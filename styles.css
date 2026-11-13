@@ -1,0 +1,162 @@
+.graphite-view-content {
+  position: relative;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.graphite-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.graphite-surface {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  background-color: var(--background-primary);
+  background-image: radial-gradient(var(--background-modifier-border) 1px, transparent 1.5px);
+  background-size: 24px 24px;
+  background-position: 0 0;
+}
+
+.graphite-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.graphite-stroke {
+  fill: none;
+  stroke: var(--text-normal);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.graphite-stroke-active {
+  stroke: var(--interactive-accent);
+}
+
+.graphite-node-debug,
+.graphite-vdb-cell,
+.graphite-vdb-occupied,
+.graphite-binding {
+  pointer-events: none;
+}
+
+.graphite-vdb-cell,
+.graphite-vdb-occupied {
+  shape-rendering: crispEdges;
+}
+
+.graphite-binding {
+  fill: none;
+  stroke-width: 1.2;
+  stroke-opacity: 0.45;
+  stroke-dasharray: 4 4;
+}
+
+.graphite-hint {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 18px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  text-align: center;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.graphite-hint.is-hidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-6px);
+}
+
+.graphite-hint-title {
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.graphite-hint-text {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.graphite-timer {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 50%;
+  background: var(--background-secondary);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.graphite-timer.is-hidden {
+  opacity: 0;
+  transform: translateY(8px) scale(0.9);
+}
+
+.graphite-timer svg {
+  position: absolute;
+  inset: 4px;
+  width: 48px;
+  height: 48px;
+  transform: rotate(-90deg);
+}
+
+.graphite-timer circle {
+  fill: none;
+  stroke-width: 3;
+}
+
+.graphite-timer-bg {
+  stroke: var(--background-modifier-border);
+}
+
+.graphite-timer-ring {
+  stroke: var(--interactive-accent);
+  stroke-linecap: round;
+  transition: stroke 0.2s ease;
+}
+
+.graphite-timer-text {
+  position: relative;
+  color: var(--text-normal);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.graphite-timer.is-done .graphite-timer-ring {
+  stroke: var(--color-green, var(--interactive-accent));
+}
+
+.graphite-timer.is-done .graphite-timer-text {
+  color: var(--color-green, var(--interactive-accent));
+}

@@ -1,0 +1,9 @@
+﻿node_modules/
+.DS_Store
+
+# Local Obsidian state
+/data.json
+/graphite-recovery/
+*.gph
+*.graphite
+*.bak

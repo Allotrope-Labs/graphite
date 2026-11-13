@@ -1,0 +1,655 @@
+let idCounter = 0;
+
+function createId(prefix = "id") {
+  idCounter += 1;
+  const stamp = Date.now().toString(36);
+  const counter = idCounter.toString(36);
+  const random = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${stamp}_${counter}_${random}`;
+}
+
+function clamp01(value) {
+  return Math.min(1, Math.max(0, value));
+}
+
+function normalizePoint(raw) {
+  if (Array.isArray(raw)) {
+    const x = Number(raw[0]);
+    const y = Number(raw[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return null;
+    }
+    const pressure = Number.isFinite(Number(raw[2])) ? clamp01(Number(raw[2])) : 0.5;
+    const t = Number.isFinite(Number(raw[3])) ? Number(raw[3]) : 0;
+    return { x, y, pressure, t };
+  }
+  if (raw && typeof raw === "object") {
+    const x = Number(raw.x);
+    const y = Number(raw.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return null;
+    }
+    const pressure = Number.isFinite(Number(raw.pressure)) ? clamp01(Number(raw.pressure)) : 0.5;
+    const t = Number.isFinite(Number(raw.t)) ? Number(raw.t) : 0;
+    return { x, y, pressure, t };
+  }
+  return null;
+}
+
+function computeBBox(points) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    if (point.x < minX) minX = point.x;
+    if (point.y < minY) minY = point.y;
+    if (point.x > maxX) maxX = point.x;
+    if (point.y > maxY) maxY = point.y;
+  }
+  if (!Number.isFinite(minX)) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function isValidBBox(bbox) {
+  return Boolean(
+    bbox &&
+      Number.isFinite(bbox.minX) &&
+      Number.isFinite(bbox.minY) &&
+      Number.isFinite(bbox.maxX) &&
+      Number.isFinite(bbox.maxY) &&
+      bbox.minX <= bbox.maxX &&
+      bbox.minY <= bbox.maxY
+  );
+}
+
+function normalizeBBox(bbox) {
+  return { minX: bbox.minX, minY: bbox.minY, maxX: bbox.maxX, maxY: bbox.maxY };
+}
+
+function createStroke(rawPoints, options = {}) {
+  const points = [];
+  const source = Array.isArray(rawPoints) ? rawPoints : [];
+  for (const raw of source) {
+    const point = normalizePoint(raw);
+    if (point) {
+      points.push(point);
+    }
+  }
+  if (points.length === 0) {
+    return null;
+  }
+  const bbox = isValidBBox(options.bbox) ? normalizeBBox(options.bbox) : computeBBox(points);
+  return {
+    id: typeof options.id === "string" && options.id ? options.id : createId("stroke"),
+    points,
+    bbox,
+    createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now()
+  };
+}
+
+function normalizeStroke(raw) {
+  if (Array.isArray(raw)) {
+    return createStroke(raw);
+  }
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.points)) {
+    return null;
+  }
+  return createStroke(raw.points, {
+    id: raw.id,
+    createdAt: raw.createdAt,
+    bbox: raw.bbox
+  });
+}
+
+function unionBBox(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  return {
+    minX: Math.min(a.minX, b.minX),
+    minY: Math.min(a.minY, b.minY),
+    maxX: Math.max(a.maxX, b.maxX),
+    maxY: Math.max(a.maxY, b.maxY)
+  };
+}
+
+function bboxOfStrokes(strokes) {
+  let bbox = null;
+  for (const stroke of strokes) {
+    bbox = unionBBox(bbox, stroke.bbox);
+  }
+  return bbox || { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+}
+
+function expandBBox(bbox, margin) {
+  return {
+    minX: bbox.minX - margin,
+    minY: bbox.minY - margin,
+    maxX: bbox.maxX + margin,
+    maxY: bbox.maxY + margin
+  };
+}
+
+function boxesWithinDistance(a, b, distance) {
+  const dx = Math.max(0, b.minX - a.maxX, a.minX - b.maxX);
+  const dy = Math.max(0, b.minY - a.maxY, a.minY - b.maxY);
+  return dx * dx + dy * dy <= distance * distance;
+}
+
+function pointSegmentDistanceSq(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  if (dx === 0 && dy === 0) {
+    const ddx = px - ax;
+    const ddy = py - ay;
+    return ddx * ddx + ddy * ddy;
+  }
+  let t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  const ddx = px - cx;
+  const ddy = py - cy;
+  return ddx * ddx + ddy * ddy;
+}
+
+function orientation(ax, ay, bx, by, cx, cy) {
+  const value = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  if (value > 0) return 1;
+  if (value < 0) return -1;
+  return 0;
+}
+
+function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+  const o1 = orientation(ax, ay, bx, by, cx, cy);
+  const o2 = orientation(ax, ay, bx, by, dx, dy);
+  const o3 = orientation(cx, cy, dx, dy, ax, ay);
+  const o4 = orientation(cx, cy, dx, dy, bx, by);
+  return o1 !== o2 && o3 !== o4;
+}
+
+function segmentSegmentDistanceSq(ax, ay, bx, by, cx, cy, dx, dy) {
+  if (segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) {
+    return 0;
+  }
+  return Math.min(
+    pointSegmentDistanceSq(ax, ay, cx, cy, dx, dy),
+    pointSegmentDistanceSq(bx, by, cx, cy, dx, dy),
+    pointSegmentDistanceSq(cx, cy, ax, ay, bx, by),
+    pointSegmentDistanceSq(dx, dy, ax, ay, bx, by)
+  );
+}
+
+function strokeDistanceSq(a, b) {
+  const pa = a.points;
+  const pb = b.points;
+  if (pa.length === 0 || pb.length === 0) {
+    return Infinity;
+  }
+  let best = Infinity;
+  const countA = Math.max(1, pa.length - 1);
+  const countB = Math.max(1, pb.length - 1);
+  for (let i = 0; i < countA; i += 1) {
+    const a1 = pa[i];
+    const a2 = pa[Math.min(i + 1, pa.length - 1)];
+    for (let j = 0; j < countB; j += 1) {
+      const b1 = pb[j];
+      const b2 = pb[Math.min(j + 1, pb.length - 1)];
+      const distance = segmentSegmentDistanceSq(a1.x, a1.y, a2.x, a2.y, b1.x, b1.y, b2.x, b2.y);
+      if (distance < best) {
+        best = distance;
+        if (best === 0) {
+          return 0;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+function strokeDistance(a, b) {
+  return Math.sqrt(strokeDistanceSq(a, b));
+}
+
+function bboxWidth(bbox) {
+  return Math.max(0, bbox.maxX - bbox.minX);
+}
+
+function bboxHeight(bbox) {
+  return Math.max(0, bbox.maxY - bbox.minY);
+}
+
+function bboxCenter(bbox) {
+  return {
+    x: (bbox.minX + bbox.maxX) / 2,
+    y: (bbox.minY + bbox.maxY) / 2
+  };
+}
+
+function bboxGapX(a, b) {
+  return Math.max(0, b.minX - a.maxX, a.minX - b.maxX);
+}
+
+function bboxGapY(a, b) {
+  return Math.max(0, b.minY - a.maxY, a.minY - b.maxY);
+}
+
+function bboxOverlapX(a, b) {
+  return Math.max(0, Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX));
+}
+
+function bboxOverlapY(a, b) {
+  return Math.max(0, Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY));
+}
+
+function pointInBBox(x, y, bbox) {
+  return x >= bbox.minX && x <= bbox.maxX && y >= bbox.minY && y <= bbox.maxY;
+}
+
+function pointToBBoxDistanceSq(x, y, bbox) {
+  const dx = Math.max(bbox.minX - x, 0, x - bbox.maxX);
+  const dy = Math.max(bbox.minY - y, 0, y - bbox.maxY);
+  return dx * dx + dy * dy;
+}
+
+function median(values) {
+  if (!Array.isArray(values) || values.length === 0) {
+    return 0;
+  }
+  const sorted = values.slice().sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[middle];
+  }
+  return (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function computePrincipalAngle(points) {
+  if (!Array.isArray(points) || points.length < 2) {
+    return 0;
+  }
+  let meanX = 0;
+  let meanY = 0;
+  for (const point of points) {
+    meanX += point.x;
+    meanY += point.y;
+  }
+  meanX /= points.length;
+  meanY /= points.length;
+  let sxx = 0;
+  let syy = 0;
+  let sxy = 0;
+  for (const point of points) {
+    const dx = point.x - meanX;
+    const dy = point.y - meanY;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
+  }
+  if (sxx + syy === 0) {
+    return 0;
+  }
+  let degrees = (0.5 * Math.atan2(2 * sxy, sxx - syy) * 180) / Math.PI;
+  while (degrees > 90) {
+    degrees -= 180;
+  }
+  while (degrees < -90) {
+    degrees += 180;
+  }
+  return degrees;
+}
+
+function strokeStartTime(stroke) {
+  if (stroke && Array.isArray(stroke.points) && stroke.points.length > 0) {
+    const first = stroke.points[0];
+    if (Number.isFinite(first.t)) {
+      return first.t;
+    }
+  }
+  return Number.isFinite(stroke && stroke.createdAt) ? stroke.createdAt : 0;
+}
+
+function strokeEndTime(stroke) {
+  if (stroke && Array.isArray(stroke.points) && stroke.points.length > 0) {
+    const last = stroke.points[stroke.points.length - 1];
+    if (Number.isFinite(last.t)) {
+      return last.t;
+    }
+  }
+  return Number.isFinite(stroke && stroke.createdAt) ? stroke.createdAt : 0;
+}
+
+function strokeTimeKnown(stroke) {
+  if (stroke && Array.isArray(stroke.points)) {
+    for (const point of stroke.points) {
+      if (Number.isFinite(point.t) && point.t !== 0) {
+        return true;
+      }
+    }
+  }
+  return Boolean(stroke && Number.isFinite(stroke.createdAt) && stroke.createdAt !== 0);
+}
+
+function strokeTimeGap(a, b) {
+  if (!strokeTimeKnown(a) || !strokeTimeKnown(b)) {
+    return Infinity;
+  }
+  const aStart = strokeStartTime(a);
+  const aEnd = strokeEndTime(a);
+  const bStart = strokeStartTime(b);
+  const bEnd = strokeEndTime(b);
+  if (aEnd < bStart) {
+    return bStart - aEnd;
+  }
+  if (bEnd < aStart) {
+    return aStart - bEnd;
+  }
+  return 0;
+}
+
+function strokeLength(stroke) {
+  const points = stroke && Array.isArray(stroke.points) ? stroke.points : [];
+  let length = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    length += Math.sqrt(
+      (points[i].x - points[i - 1].x) ** 2 + (points[i].y - points[i - 1].y) ** 2
+    );
+  }
+  return length;
+}
+
+function closestPointOnSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  if (dx === 0 && dy === 0) {
+    return { x: ax, y: ay };
+  }
+  let t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+  t = Math.max(0, Math.min(1, t));
+  return { x: ax + t * dx, y: ay + t * dy };
+}
+
+function closestPointsBetweenSegments(ax, ay, bx, by, cx, cy, dx, dy) {
+  if (segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) {
+    const x = (ax + bx) / 2;
+    const y = (ay + by) / 2;
+    return {
+      pointA: { x, y },
+      pointB: { x, y },
+      distanceSq: 0
+    };
+  }
+  const candidates = [];
+  let point = closestPointOnSegment(ax, ay, cx, cy, dx, dy);
+  candidates.push({
+    pointA: { x: ax, y: ay },
+    pointB: point,
+    distanceSq: (ax - point.x) ** 2 + (ay - point.y) ** 2
+  });
+  point = closestPointOnSegment(bx, by, cx, cy, dx, dy);
+  candidates.push({
+    pointA: { x: bx, y: by },
+    pointB: point,
+    distanceSq: (bx - point.x) ** 2 + (by - point.y) ** 2
+  });
+  point = closestPointOnSegment(cx, cy, ax, ay, bx, by);
+  candidates.push({
+    pointA: point,
+    pointB: { x: cx, y: cy },
+    distanceSq: (cx - point.x) ** 2 + (cy - point.y) ** 2
+  });
+  point = closestPointOnSegment(dx, dy, ax, ay, bx, by);
+  candidates.push({
+    pointA: point,
+    pointB: { x: dx, y: dy },
+    distanceSq: (dx - point.x) ** 2 + (dy - point.y) ** 2
+  });
+  let best = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (candidates[i].distanceSq < best.distanceSq) {
+      best = candidates[i];
+    }
+  }
+  return best;
+}
+
+function strokeSeparation(a, b) {
+  const pa = a.points;
+  const pb = b.points;
+  if (pa.length === 0 || pb.length === 0) {
+    return { dx: Infinity, dy: Infinity, distance: Infinity };
+  }
+  let best = null;
+  const countA = Math.max(1, pa.length - 1);
+  const countB = Math.max(1, pb.length - 1);
+  for (let i = 0; i < countA; i += 1) {
+    const a1 = pa[i];
+    const a2 = pa[Math.min(i + 1, pa.length - 1)];
+    for (let j = 0; j < countB; j += 1) {
+      const b1 = pb[j];
+      const b2 = pb[Math.min(j + 1, pb.length - 1)];
+      const result = closestPointsBetweenSegments(
+        a1.x,
+        a1.y,
+        a2.x,
+        a2.y,
+        b1.x,
+        b1.y,
+        b2.x,
+        b2.y
+      );
+      if (!best || result.distanceSq < best.distanceSq) {
+        best = result;
+        if (best.distanceSq === 0) {
+          return { dx: 0, dy: 0, distance: 0 };
+        }
+      }
+    }
+  }
+  return {
+    dx: best.pointB.x - best.pointA.x,
+    dy: best.pointB.y - best.pointA.y,
+    distance: Math.sqrt(best.distanceSq)
+  };
+}
+
+function cellKey(cx, cy) {
+  return `${cx},${cy}`;
+}
+
+function parseCellKey(key) {
+  const separator = key.indexOf(",");
+  return [Number(key.slice(0, separator)), Number(key.slice(separator + 1))];
+}
+
+function pointToCell(x, y, cellSize) {
+  return [Math.floor(x / cellSize), Math.floor(y / cellSize)];
+}
+
+function rasterizeStroke(points, cellSize) {
+  const cells = new Set();
+  if (!Array.isArray(points) || points.length === 0) {
+    return cells;
+  }
+  const addPoint = (x, y) => {
+    const [cx, cy] = pointToCell(x, y, cellSize);
+    cells.add(cellKey(cx, cy));
+  };
+  if (points.length === 1) {
+    addPoint(points[0].x, points[0].y);
+    return cells;
+  }
+  const step = Math.max(0.5, cellSize / 2);
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = Math.sqrt(dx * dx + dy * dy);
+    const steps = Math.max(1, Math.ceil(length / step));
+    for (let s = 0; s <= steps; s += 1) {
+      const t = s / steps;
+      addPoint(a.x + dx * t, a.y + dy * t);
+    }
+  }
+  return cells;
+}
+
+function dilateCellSet(cells, radiusCells) {
+  if (!Number.isFinite(radiusCells) || radiusCells <= 0) {
+    return new Set(cells);
+  }
+  const radius = Math.round(radiusCells);
+  const result = new Set();
+  for (const key of cells) {
+    const [cx, cy] = parseCellKey(key);
+    for (let dx = -radius; dx <= radius; dx += 1) {
+      for (let dy = -radius; dy <= radius; dy += 1) {
+        result.add(cellKey(cx + dx, cy + dy));
+      }
+    }
+  }
+  return result;
+}
+
+function erodeCellSet(cells, radiusCells) {
+  if (!Number.isFinite(radiusCells) || radiusCells <= 0) {
+    return new Set(cells);
+  }
+  const radius = Math.round(radiusCells);
+  const result = new Set();
+  for (const key of cells) {
+    const [cx, cy] = parseCellKey(key);
+    let keep = true;
+    for (let dx = -radius; dx <= radius && keep; dx += 1) {
+      for (let dy = -radius; dy <= radius; dy += 1) {
+        if (!cells.has(cellKey(cx + dx, cy + dy))) {
+          keep = false;
+          break;
+        }
+      }
+    }
+    if (keep) {
+      result.add(key);
+    }
+  }
+  return result;
+}
+
+function closeCellSet(cells, radiusCells) {
+  if (!Number.isFinite(radiusCells) || radiusCells <= 0) {
+    return new Set(cells);
+  }
+  return erodeCellSet(dilateCellSet(cells, radiusCells), radiusCells);
+}
+
+function extractBoundary(cells) {
+  const boundary = new Set();
+  for (const key of cells) {
+    const [cx, cy] = parseCellKey(key);
+    if (
+      !cells.has(cellKey(cx + 1, cy)) ||
+      !cells.has(cellKey(cx - 1, cy)) ||
+      !cells.has(cellKey(cx, cy + 1)) ||
+      !cells.has(cellKey(cx, cy - 1))
+    ) {
+      boundary.add(key);
+    }
+  }
+  return boundary;
+}
+
+function cellPairs(cells) {
+  return Array.from(cells)
+    .map(parseCellKey)
+    .sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+}
+
+function pairsToCellSet(pairs) {
+  const cells = new Set();
+  if (!Array.isArray(pairs)) {
+    return cells;
+  }
+  for (const pair of pairs) {
+    if (Array.isArray(pair) && Number.isFinite(pair[0]) && Number.isFinite(pair[1])) {
+      cells.add(cellKey(pair[0], pair[1]));
+    }
+  }
+  return cells;
+}
+
+function mergeCellRuns(cells) {
+  const rows = new Map();
+  for (const key of cells) {
+    const [cx, cy] = parseCellKey(key);
+    if (!rows.has(cy)) {
+      rows.set(cy, []);
+    }
+    rows.get(cy).push(cx);
+  }
+  const runs = [];
+  for (const [cy, xs] of rows) {
+    xs.sort((a, b) => a - b);
+    let start = xs[0];
+    let end = xs[0];
+    for (let i = 1; i < xs.length; i += 1) {
+      if (xs[i] === end + 1) {
+        end = xs[i];
+        continue;
+      }
+      runs.push({ cy, start, end });
+      start = xs[i];
+      end = xs[i];
+    }
+    runs.push({ cy, start, end });
+  }
+  runs.sort((a, b) => a.cy - b.cy || a.start - b.start);
+  return runs;
+}
+
+module.exports = {
+  bboxCenter,
+  bboxGapX,
+  bboxGapY,
+  bboxHeight,
+  bboxOfStrokes,
+  bboxOverlapX,
+  bboxOverlapY,
+  bboxWidth,
+  boxesWithinDistance,
+  cellKey,
+  cellPairs,
+  closeCellSet,
+  closestPointOnSegment,
+  closestPointsBetweenSegments,
+  computeBBox,
+  computePrincipalAngle,
+  createId,
+  createStroke,
+  dilateCellSet,
+  erodeCellSet,
+  expandBBox,
+  extractBoundary,
+  isValidBBox,
+  median,
+  mergeCellRuns,
+  normalizePoint,
+  normalizeStroke,
+  pairsToCellSet,
+  parseCellKey,
+  pointInBBox,
+  pointToBBoxDistanceSq,
+  pointToCell,
+  rasterizeStroke,
+  strokeDistance,
+  strokeDistanceSq,
+  strokeEndTime,
+  strokeLength,
+  strokeSeparation,
+  strokeStartTime,
+  strokeTimeGap,
+  strokeTimeKnown,
+  unionBBox
+};
