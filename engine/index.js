@@ -5,8 +5,11 @@ const {
   expandEllipseToStrokes,
   extractPrimitives
 } = require("./primitives");
-const { computeBBox } = require("./geometry");
+const { computeBBox, createId } = require("./geometry");
 const { snapPrimitiveStroke } = require("./snapping");
+const { findEraseTargets } = require("./erase-gesture");
+const { recognizeArrow, ARROW_GAP_MS } = require("./arrows");
+const { normalizeCanvas, magnetizeStroke } = require("./paper");
 
 const ENGINE_DEFAULTS = {
   cellSize: 32,
@@ -16,11 +19,14 @@ const ENGINE_DEFAULTS = {
   fastTimeGapMs: 400,
   lineTolerancePx: 16,
   lineMinVoxels: 12,
+  lineSensitivity: 1,
   ellipseSensitivity: 1,
   paddingCells: 0,
   smoothingCells: 2,
   blockingMaxGapCells: 16,
   structuralModifiers: false,
+  scratchErase: false,
+  arrowGestures: true,
   historyLimit: 200
 };
 
@@ -52,6 +58,7 @@ class GraphiteEngine {
         options.lineMinVoxels,
         ENGINE_DEFAULTS.lineMinVoxels
       ),
+      lineSensitivity: Math.max(0.5, Math.min(2, pickNumber(options.lineSensitivity, ENGINE_DEFAULTS.lineSensitivity))),
       ellipseSensitivity: pickNumber(
         options.ellipseSensitivity,
         ENGINE_DEFAULTS.ellipseSensitivity
@@ -72,6 +79,8 @@ class GraphiteEngine {
         )
       ),
       historyLimit: pickNumber(options.historyLimit, ENGINE_DEFAULTS.historyLimit),
+      scratchErase: typeof options.scratchErase === "boolean" ? options.scratchErase : ENGINE_DEFAULTS.scratchErase,
+      arrowGestures: typeof options.arrowGestures === "boolean" ? options.arrowGestures : ENGINE_DEFAULTS.arrowGestures,
       structuralModifiers:
         typeof options.structuralModifiers === "boolean"
           ? options.structuralModifiers
@@ -91,7 +100,9 @@ class GraphiteEngine {
       blockingMaxGapCells: this.options.blockingMaxGapCells
     });
     this.document.mergeOptions = this.getMergeOptions();
+    this.primitiveCache = new WeakMap();
     this.pipeline = this.createPipeline();
+    this.recentGestureStrokes = [];
   }
 
   getMergeOptions() {
@@ -106,11 +117,20 @@ class GraphiteEngine {
   createPipeline() {
     return new CompilePipeline({
       document: this.document,
-      options: this.options
+      primitiveCache: this.primitiveCache,
+      options: { ...this.options, canvas: this.document.canvas }
     });
   }
 
   configure(options = {}) {
+    const previousLineSensitivity = this.options.lineSensitivity;
+    this.primitiveCache = new WeakMap();
+    for (const key of ["scratchErase", "arrowGestures"]) {
+      if (typeof options[key] === "boolean") {
+        if (this.options[key] !== options[key]) this.recentGestureStrokes = [];
+        this.options[key] = options[key];
+      }
+    }
     const previousMergeOptions = { ...(this.document.mergeOptions || {}) };
     if (Number.isFinite(options.cellSize)) {
       this.options.cellSize = options.cellSize;
@@ -145,6 +165,9 @@ class GraphiteEngine {
     if (Number.isFinite(options.lineMinVoxels)) {
       this.options.lineMinVoxels = Math.max(1, options.lineMinVoxels);
     }
+    if (Number.isFinite(options.lineSensitivity)) {
+      this.options.lineSensitivity = Math.max(0.5, Math.min(2, options.lineSensitivity));
+    }
     if (Number.isFinite(options.ellipseSensitivity)) {
       this.options.ellipseSensitivity = Math.max(
         0.5,
@@ -166,10 +189,12 @@ class GraphiteEngine {
       changed = true;
     }
     this.pipeline = this.createPipeline();
-    return changed;
+    return changed || previousLineSensitivity !== this.options.lineSensitivity;
   }
 
   load(raw) {
+    this.primitiveCache = new WeakMap();
+    this.recentGestureStrokes = [];
     this.document = GraphiteDocument.fromJSON(raw, {
       cellSize: this.options.cellSize,
       paddingCells: this.options.paddingCells,
@@ -177,12 +202,15 @@ class GraphiteEngine {
       blockingMaxGapCells: this.options.blockingMaxGapCells
     });
     this.document.mergeOptions = this.getMergeOptions();
+    this.options.cellSize = this.document.cellSize;
     this.document.rebuildIndexesAndGrid();
     this.document.mergeContentNodesByFieldOverlap();
     this.pipeline = this.createPipeline();
     this.history.clear();
     return {
       canvasHeight: this.document.canvasHeight,
+      canvas: this.document.canvas,
+      canvasModeStored: this.document.canvasModeStored,
       wetStrokes: this.document.wetStrokes.length,
       nodes: this.document.nodes.length
     };
@@ -190,7 +218,7 @@ class GraphiteEngine {
 
   preparePrimitiveStrokes() {
     let changed = 0;
-    const primitive = extractPrimitives(this.document.wetStrokes, this.options);
+    const primitive = extractPrimitives(this.document.wetStrokes, { ...this.options, canvas: this.document.canvas }, this.primitiveCache);
     for (const item of primitive.lines.concat(primitive.shapes)) {
       const stroke = this.document.getWetStroke(item.stroke.id);
       if (stroke === item.stroke) continue;
@@ -225,31 +253,93 @@ class GraphiteEngine {
     return changed;
   }
 
+  warmPrimitiveCache(stroke) {
+    extractPrimitives([stroke], { ...this.options, canvas: this.document.canvas }, this.primitiveCache);
+  }
+
+  applyBackgroundResult(result, operation) {
+    if (!result) return false;
+    const before = operation === "compile" ? this.document.captureHistoryState() : null;
+    const document = this.document;
+    const existing = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke]));
+    for (const stroke of result.changedStrokes) existing.set(stroke.id, stroke);
+    document.wetStrokes = result.state.wetStrokes.map((id) => existing.get(id));
+    if (operation === "compile") {
+      document.nodes = result.state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((id) => existing.get(id)) }));
+    } else {
+      for (const [id, vdb] of result.nodeVdb || []) {
+        const node = document.getNode(id);
+        if (node) node.vdb = vdb;
+      }
+    }
+    document.wetIndex = new Map(document.wetStrokes.map((stroke) => [stroke.id, stroke]));
+    document.nodeIndex = new Map(document.nodes.map((node) => [node.id, node]));
+    document.grid.cells = result.grid.cells;
+    document.grid.owners = result.grid.owners;
+    document.barrierCells = result.grid.barriers;
+    if (operation === "compile") {
+      this.history.record({ label: "compile", before, after: document.captureHistoryState() });
+    }
+    return true;
+  }
+
   getWetVdbPreview() {
     return this.document.getWetVdbPreview();
   }
 
   addStroke(rawPoints, meta = {}) {
+    this.lastStrokeChange = { nodesChanged: false };
     let stroke = this.document.createStroke(rawPoints, meta);
     if (!stroke) {
       return null;
     }
-    const before = this.document.captureState();
+    const before = this.document.captureHistoryState();
+    const eraseTargets = this.previewErase(stroke.points, meta.eraseState);
+    if (eraseTargets.length) {
+      this.lastStrokeChange.nodesChanged = true;
+      this.document.removeStrokes(eraseTargets.map((item) => item.id));
+      this.recentGestureStrokes = [];
+      this.history.record({ label: "erase", before, after: this.document.captureHistoryState() });
+      return { gesture: "erase", erasedStrokeIds: eraseTargets.map((item) => item.id) };
+    }
+    const existingIds = new Set(this.getContentStrokes().map((item) => item.id));
+    const startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
+    const rawStroke = { ...stroke, startedAt, points: stroke.points.map((point) => ({ ...point })) };
+    // Keep the shaft while a recently finished wing is eligible, even when
+    // drawing that wing took longer than the gap allowed between strokes.
+    const windowStart = this.recentGestureStrokes.reduce((earliest, item) => {
+      const gap = startedAt - item.createdAt;
+      return gap >= 0 && gap <= ARROW_GAP_MS
+        ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest;
+    }, startedAt);
+    this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => existingIds.has(item.id) &&
+      item.createdAt <= startedAt && windowStart - item.createdAt <= ARROW_GAP_MS);
+    const arrow = this.options.arrowGestures ? recognizeArrow(stroke, this.recentGestureStrokes, startedAt) : null;
+    if (arrow && arrow.stroke) {
+      this.lastStrokeChange.nodesChanged = true;
+      stroke = arrow.stroke;
+      const replaced = this.document.removeStrokes(arrow.consumed, stroke);
+      if (!replaced) this.document.addWetStroke(stroke);
+      this.recentGestureStrokes = [];
+      this.history.record({ label: "arrow", before, after: this.document.captureHistoryState() });
+      return stroke;
+    }
     const targets = this.document.wetStrokes.map((item) => ({ stroke: item }));
     for (const node of this.document.nodes) {
       if ((node.kind === "line" || node.kind === "shape") && node.strokes.length === 1) {
         targets.push({ node, stroke: { ...node.strokes[0], primitive: node.primitive || node.strokes[0].primitive } });
       }
     }
-    const snapped = snapPrimitiveStroke(stroke, targets, this.options);
+    const snapped = arrow && arrow.pending ? null : snapPrimitiveStroke(stroke, targets, this.options);
     if (snapped) {
-      stroke = snapped.stroke;
+      stroke = magnetizeStroke(snapped.stroke, this.document.canvas);
       for (const target of snapped.targets) {
         if (!target.node) this.document.removeWetStroke(target.stroke.id);
       }
     }
     const saved = snapped ? snapped.targets.filter((target) => target.node) : [];
     if (saved.length > 0) {
+      this.lastStrokeChange.nodesChanged = true;
       const node = saved[0].node;
       node.strokes = [stroke];
       node.bbox = stroke.bbox;
@@ -274,16 +364,64 @@ class GraphiteEngine {
       this.document.addWetStroke(stroke);
     }
     if (snapped) this.document.rebuildIndexesAndGrid();
+    if (!snapped) this.recentGestureStrokes.push(rawStroke);
     this.history.record({
       label: "stroke",
       before,
-      after: this.document.captureState()
+      after: this.document.captureHistoryState()
     });
     return stroke;
   }
 
+  previewErase(points, state = null) {
+    return this.options.scratchErase ? findEraseTargets(points, this.getContentStrokes(), state) : [];
+  }
+
+  reprocessArrows() {
+    const before = this.document.captureHistoryState();
+    const strokes = this.getContentStrokes().filter((stroke) => !stroke.primitive || stroke.primitive === "line")
+      .sort((a, b) => a.createdAt - b.createdAt);
+    let recent = [], count = 0;
+    for (const stroke of strokes) {
+      const duration = Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0));
+      const startedAt = stroke.createdAt - duration;
+      // The original point timestamps retain the inter-stroke pen-down gap
+      // even when these strokes have already been compiled into text nodes.
+      const windowStart = recent.reduce((earliest, item) => {
+        const gap = startedAt - item.createdAt;
+        return gap >= 0 && gap <= ARROW_GAP_MS ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest;
+      }, startedAt);
+      recent = recent.filter((item) => item.createdAt <= startedAt && windowStart - item.createdAt <= ARROW_GAP_MS);
+      const result = recognizeArrow(stroke, recent, startedAt);
+      if (!result?.stroke) {
+        recent.push({ ...stroke, startedAt });
+        continue;
+      }
+      const selected = new Set([stroke.id, ...result.consumed]);
+      const wasCompiled = this.document.nodes.some((node) => node.strokes.some((item) => selected.has(item.id)));
+      const replaced = this.document.removeStrokes([...selected], result.stroke);
+      if (!replaced) {
+        if (wasCompiled) {
+          const arrow = result.stroke;
+          this.document.addNode({ id: createId("node"), kind: "shape", primitive: "arrow", barrier: true, closed: false,
+            strokes: [arrow], bbox: arrow.bbox, createdAt: arrow.createdAt, angle: arrow.angle, arrow: arrow.arrow });
+        } else this.document.addWetStroke(result.stroke);
+      }
+      recent = recent.filter((item) => !selected.has(item.id));
+      count += 1;
+    }
+    if (count) {
+      this.recentGestureStrokes = [];
+      this.primitiveCache = new WeakMap();
+      this.pipeline = this.createPipeline();
+      this.history.record({ label: "arrows", before, after: this.document.captureHistoryState() });
+    }
+    return count;
+  }
+
   compileWetStrokes() {
-    const before = this.document.captureState();
+    if (this.document.wetStrokes.length === 0) return null;
+    const before = this.document.captureHistoryState();
     const record = this.pipeline.run();
     if (!record) {
       this.document.restoreState(before);
@@ -292,20 +430,20 @@ class GraphiteEngine {
     this.history.record({
       label: "compile",
       before,
-      after: this.document.captureState()
+      after: this.document.captureHistoryState()
     });
     return record;
   }
 
   setNodeText(nodeId, text, meta = {}) {
-    const before = this.document.captureState();
+    const before = this.document.captureHistoryState();
     if (!this.document.setNodeText(nodeId, text, meta)) {
       return false;
     }
     this.history.record({
       label: "recognize",
       before,
-      after: this.document.captureState()
+      after: this.document.captureHistoryState()
     });
     return true;
   }
@@ -314,7 +452,7 @@ class GraphiteEngine {
     if (!Array.isArray(items) || items.length === 0) {
       return false;
     }
-    const before = this.document.captureState();
+    const before = this.document.captureHistoryState();
     let changed = false;
     for (const item of items) {
       if (!item || typeof item.nodeId !== "string") {
@@ -330,20 +468,20 @@ class GraphiteEngine {
     this.history.record({
       label: "recognize",
       before,
-      after: this.document.captureState()
+      after: this.document.captureHistoryState()
     });
     return true;
   }
 
   clearNodeText(nodeId) {
-    const before = this.document.captureState();
+    const before = this.document.captureHistoryState();
     if (!this.document.clearNodeText(nodeId)) {
       return false;
     }
     this.history.record({
       label: "restore-ink",
       before,
-      after: this.document.captureState()
+      after: this.document.captureHistoryState()
     });
     return true;
   }
@@ -352,7 +490,7 @@ class GraphiteEngine {
     if (!Array.isArray(nodeIds) || nodeIds.length === 0) {
       return false;
     }
-    const before = this.document.captureState();
+    const before = this.document.captureHistoryState();
     let changed = false;
     for (const nodeId of nodeIds) {
       if (this.document.clearNodeText(nodeId)) {
@@ -365,12 +503,13 @@ class GraphiteEngine {
     this.history.record({
       label: "restore-ink",
       before,
-      after: this.document.captureState()
+      after: this.document.captureHistoryState()
     });
     return true;
   }
 
   undo() {
+    this.recentGestureStrokes = [];
     const entry = this.history.undo();
     if (!entry) {
       return null;
@@ -380,6 +519,7 @@ class GraphiteEngine {
   }
 
   redo() {
+    this.recentGestureStrokes = [];
     const entry = this.history.redo();
     if (!entry) {
       return null;
@@ -418,6 +558,19 @@ class GraphiteEngine {
 
   setCanvasHeight(height) {
     this.document.setCanvasHeight(height);
+  }
+
+  setCanvas(options) {
+    if (this.getContentStrokes().length) return false;
+    this.history.clear();
+    this.recentGestureStrokes = [];
+    this.document.canvas = normalizeCanvas({ ...this.document.canvas, ...options }, this.options.cellSize);
+    this.document.setCanvasHeight(this.document.canvas.height);
+    this.options.cellSize = this.document.canvas.cellSize;
+    this.primitiveCache = new WeakMap();
+    this.document.configure({ cellSize: this.options.cellSize });
+    this.pipeline = this.createPipeline();
+    return true;
   }
 
   serialize(canvasHeight) {

@@ -1,0 +1,376 @@
+const { describe, test, expect } = require("bun:test");
+const { GraphiteEngine } = require("../engine");
+const { createStroke } = require("../engine/geometry");
+const { analyzeEraseGesture, findEraseTargets } = require("../engine/erase-gesture");
+const { detectArrow, extractPrimitives } = require("../engine/primitives");
+const arrowContours = require("./fixtures/contours").arrows;
+
+function path(vertices, steps = 16) {
+  const points = [];
+  for (let side = 1; side < vertices.length; side += 1) {
+    for (let step = 0; step < steps; step += 1) {
+      const u = step / steps;
+      points.push({ x: vertices[side - 1][0] + (vertices[side][0] - vertices[side - 1][0]) * u,
+        y: vertices[side - 1][1] + (vertices[side][1] - vertices[side - 1][1]) * u, t: points.length * 5 });
+    }
+  }
+  const [x, y] = vertices.at(-1);
+  return points.concat({ x, y, t: points.length * 5 });
+}
+const engine = (options = {}) => new GraphiteEngine({ cellSize: 16, smoothingCells: 0, blockingMaxGapCells: 0, ...options });
+const zigzag = () => path([[0,-18],[12,18],[24,-18],[36,18],[48,-18],[60,18],[72,-18],[84,18],[96,-18]]);
+const wave = (width = 100) => Array.from({ length: 241 }, (_, index) => ({
+  x: width * index / 240, y: 16 * Math.sin(index / 240 * Math.PI * 8), t: index * 4
+}));
+const transform = (points, angle) => points.map((point) => ({ ...point,
+  x: 500 + point.x * Math.cos(angle) - point.y * Math.sin(angle),
+  y: 500 + point.x * Math.sin(angle) + point.y * Math.cos(angle) }));
+
+describe("scratch erasing", () => {
+  test("gesture is opt-in and can be toggled live", () => {
+    const instance = engine();
+    instance.addStroke(path([[0,0],[100,0]]));
+    expect(instance.previewErase(zigzag())).toHaveLength(0);
+    instance.configure({ scratchErase: true });
+    expect(instance.previewErase(zigzag())).toHaveLength(1);
+    instance.configure({ scratchErase: false });
+    expect(instance.addStroke(zigzag()).gesture).toBeUndefined();
+    expect(instance.getContentStrokes()).toHaveLength(2);
+  });
+
+  test("preview and commit select the same strokes; undo never restores the eraser", () => {
+    const instance = engine({ scratchErase: true });
+    const target = instance.addStroke(path([[5,0],[90,0]]));
+    const neighbour = instance.addStroke(path([[5,60],[90,60]]));
+    const snapshot = instance.serialize();
+    expect(instance.previewErase(zigzag()).map((stroke) => stroke.id)).toEqual([target.id]);
+    expect(instance.serialize()).toBe(snapshot);
+    expect(instance.addStroke(zigzag()).gesture).toBe("erase");
+    expect(instance.getContentStrokes().map((stroke) => stroke.id)).toEqual([neighbour.id]);
+    expect(instance.undo()).toBe("erase");
+    expect(instance.getContentStrokes().map((stroke) => stroke.id)).toEqual([target.id, neighbour.id]);
+    expect(instance.redo()).toBe("erase");
+    expect(instance.getContentStrokes()).toHaveLength(1);
+  });
+
+  test("only covered strokes inside a compiled text node are deleted and its VDB shrinks", () => {
+    const instance = engine({ scratchErase: true });
+    const a = createStroke(path([[5,0],[90,0]]));
+    const b = createStroke(path([[5,35],[90,35]]));
+    instance.document.addNode({ id: "text", kind: "text", strokes: [a,b], bbox: { minX: 5, minY: 0, maxX: 90, maxY: 35 },
+      renderMode: "text", recognizedText: "old", lines: [{ id: "row", strokeIds: [a.id,b.id], bbox: a.bbox, baseline: 35 }] });
+    instance.addStroke(zigzag());
+    expect(instance.getNodes()).toHaveLength(1);
+    const node = instance.getNodes()[0];
+    expect(node.strokes.map((stroke) => stroke.id)).toEqual([b.id]);
+    expect(node.lines[0].strokeIds).toEqual([b.id]);
+    expect(node.bbox.minY).toBe(35);
+    expect(node.recognizedText).toBeUndefined();
+    expect(node.vdb.cells.every(([,y]) => y >= 2)).toBe(true);
+    instance.undo();
+    expect(instance.getNodes()[0].recognizedText).toBe("old");
+    expect(instance.getNodes()[0].strokes).toHaveLength(2);
+    instance.redo();
+    const loaded = engine(); loaded.load(instance.serialize());
+    expect(loaded.getNodes()[0].strokes).toHaveLength(1);
+  });
+
+  test("50% coverage activates deletion, then all touched strokes are targets", () => {
+    expect(analyzeEraseGesture(zigzag()).sharp).toBe(true);
+    expect(analyzeEraseGesture(wave()).sharp).toBe(false);
+    const targets = [createStroke(path([[0,0],[100,0]])), createStroke(path([[-100,0],[200,0]]))];
+    expect(findEraseTargets(wave(), targets)).toHaveLength(2);
+    expect(findEraseTargets(zigzag(), targets)).toHaveLength(2);
+    expect(findEraseTargets(zigzag(), [targets[1]])).toHaveLength(0);
+    const sparse = createStroke([{x:0,y:0},{x:100,y:0}]);
+    expect(findEraseTargets(wave(), [sparse])).toHaveLength(1);
+    const nearThreshold = [createStroke(path([[0,0],[200,0]])), createStroke(path([[0,0],[220,0]]))];
+    expect(findEraseTargets(wave(), [nearThreshold[0]])).toHaveLength(1);
+    expect(findEraseTargets(wave(), nearThreshold)).toHaveLength(2);
+    expect(findEraseTargets(wave(), [nearThreshold[1]])).toHaveLength(0);
+  });
+
+  test("ordinary crosses, loops, bends and distant waves do not erase", () => {
+    const target = createStroke(path([[0,0],[100,0]]));
+    for (const points of [path([[50,-30],[50,30]]), path([[0,-10],[50,10],[100,-10]]),
+      path([[0,-20],[100,-20],[100,20],[0,20],[0,-20]]), wave().map((point) => ({...point,y:point.y+100}))]) {
+      expect(findEraseTargets(points, [target])).toHaveLength(0);
+    }
+    expect(findEraseTargets(zigzag(), [createStroke([{ x:50, y:50 }])])).toHaveLength(0);
+  });
+
+  test("activation is latched until pen-up; a single later contact deletes the whole stroke", () => {
+    const instance=engine({scratchErase:true});
+    const initial=instance.addStroke(path([[0,0],[100,0]]));
+    const later=instance.addStroke(path([[200,-100],[200,150]]));
+    const state={active:false};
+    expect(instance.previewErase(zigzag().slice(0,35),state)).toHaveLength(0);
+    expect(state.active).toBe(false);
+    expect(instance.previewErase(zigzag(),state).map((stroke)=>stroke.id)).toEqual([initial.id]);
+    expect(state.active).toBe(true);
+    const continued=zigzag().concat(path([[96,-18],[200,50]]).slice(1));
+    expect(instance.previewErase(continued,state).map((stroke)=>stroke.id)).toEqual([initial.id,later.id]);
+    expect(instance.addStroke(continued,{eraseState:state}).gesture).toBe("erase");
+    expect(instance.getContentStrokes()).toHaveLength(0);
+    instance.undo();expect(instance.getContentStrokes()).toHaveLength(2);
+    expect(findEraseTargets(path([[190,50],[210,50]]),[later])).toHaveLength(0);
+  });
+
+  test("an activated eraser follows real ink contact rather than empty space inside the gesture hull", () => {
+    const initial=createStroke(path([[0,0],[100,0]]));
+    const inHull=createStroke([{x:12,y:0},{x:13,y:0}]);
+    expect(findEraseTargets(zigzag(),[initial,inHull]).map((stroke)=>stroke.id)).toEqual([initial.id]);
+  });
+
+  test("the selection follows rotated ink rather than its axis-aligned bounding box", () => {
+    for (const angle of [0.4, Math.PI/2, 2.2]) {
+      const target = createStroke(transform(path([[5,0],[90,0]]), angle));
+      const outside = createStroke(transform(path([[5,50],[90,50]]), angle));
+      expect(findEraseTargets(transform(zigzag(),angle),[target,outside]).map((stroke) => stroke.id)).toEqual([target.id]);
+    }
+  });
+
+  test("removing the final stroke clears bindings and barriers; redo and reload keep it deleted", () => {
+    const instance = engine({scratchErase:true,lineMinVoxels:4});
+    instance.addStroke(path([[0,0],[100,0]]));
+    instance.compileWetStrokes();
+    const targetId = instance.getNodes()[0].id;
+    instance.document.addNode({id:"reference",kind:"drawing",strokes:[createStroke(path([[0,100],[80,100]]))],
+      bbox:{minX:0,minY:100,maxX:80,maxY:100},targetNodeId:targetId,targetLineId:"line",groupedNodeIds:[targetId]});
+    instance.addStroke(zigzag());
+    expect(instance.getNodes()).toHaveLength(1);
+    expect(instance.getNodes()[0].targetNodeId).toBeNull();
+    expect(instance.getNodes()[0].groupedNodeIds).toEqual([]);
+    expect(instance.document.barrierCells.size).toBe(0);
+    instance.undo();
+    expect(instance.getNodes()).toHaveLength(2);
+    expect(instance.document.barrierCells.size).toBeGreaterThan(0);
+    instance.redo();
+    const loaded = engine(); loaded.load(instance.serialize());
+    expect(loaded.getContentStrokes()).toHaveLength(1);
+  });
+});
+
+describe("arrow primitive gestures", () => {
+  test("all 25 arrow variants are recognized on input, after preview and after compilation", () => {
+    for (const [index, contour] of arrowContours.entries()) {
+      for (const mode of ["input", "preview", "compiled"]) {
+        const instance = engine({scratchErase:true});
+        for (const [createdAt,duration,...vertices] of contour) {
+          const points=vertices.map(([x,y],sample)=>({x,y,t:duration*sample/(vertices.length-1)}));
+          instance.addStroke(points,{createdAt,startedAt:createdAt-duration});
+          if(mode==="preview") instance.preparePrimitiveStrokes();
+          if(mode==="compiled") instance.compileWetStrokes();
+        }
+        expect(instance.getContentStrokes(),`arrow ${index}, ${mode}`).toHaveLength(1);
+        expect(instance.getContentStrokes()[0].primitive,`arrow ${index}, ${mode}`).toBe("arrow");
+      }
+    }
+  });
+
+  test("saved arrows inside text nodes can be reprocessed once and restored with one undo", () => {
+    const instance=engine();
+    const nodes=arrowContours.map((contour,index)=> {
+      const strokes=contour.map(([end,duration,...vertices],part)=>createStroke(vertices.map(([x,y],sample)=>({
+        x:x+index*400,y:y+100,t:duration*sample/(vertices.length-1)
+      })),{id:`arrow-${index}-${part}`,createdAt:10000*index+end}));
+      return {id:`old-${index}`,kind:"text",strokes,bbox:require("../engine/geometry").bboxOfStrokes(strokes)};
+    });
+    instance.load(JSON.stringify({nodes}));
+    const before=instance.document.captureState();
+    expect(instance.reprocessArrows()).toBe(25);
+    expect(instance.getContentStrokes()).toHaveLength(25);
+    expect(instance.getNodes().every((node)=>node.primitive==="arrow")).toBe(true);
+    expect(instance.reprocessArrows()).toBe(0);
+    const arrows=instance.getContentStrokes().map((stroke)=>stroke.arrow);
+    expect(instance.undo()).toBe("arrows");
+    expect(instance.document.captureState()).toEqual(before);
+    expect(instance.redo()).toBe("arrows");
+    const restored=engine();restored.load(instance.serialize());
+    expect(restored.getContentStrokes().map((stroke)=>stroke.arrow)).toEqual(arrows);
+  });
+
+  test("arrow contours work in every orientation without distorting the detected shaft", () => {
+    for(const [index,contour] of arrowContours.entries()) for(let turn=0;turn<8;turn+=1) {
+      const instance=engine();
+      for(const [createdAt,duration,...vertices] of contour) {
+        const points=transform(vertices.map(([x,y],sample)=>({x,y,t:duration*sample/(vertices.length-1)})),turn*Math.PI/4);
+        instance.addStroke(points,{createdAt,startedAt:createdAt-duration});
+      }
+      const strokes=instance.getContentStrokes();
+      expect(strokes,`arrow ${index}, turn ${turn}`).toHaveLength(1);
+      expect(strokes[0].primitive,`arrow ${index}, turn ${turn}`).toBe("arrow");
+      expect(strokes[0].angle%45).toBeCloseTo(0,6);
+      const raw=contour.flatMap(([, ,...vertices])=>vertices.map(([x,y])=>({x,y})));
+      const bbox=require("../engine/geometry").computeBBox(raw);
+      const extent=Math.hypot(bbox.maxX-bbox.minX,bbox.maxY-bbox.minY);
+      const shaft=strokes[0].arrow.shaft;
+      expect(Math.hypot(shaft.at(-1).x-shaft[0].x,shaft.at(-1).y-shaft[0].y)).toBeGreaterThan(extent*0.6);
+    }
+  });
+
+  test("reprocessing retains unrelated ink and bindings in a mixed compiled node", () => {
+    const instance=engine();
+    const contour=arrowContours[0];
+    const strokes=contour.map(([end,duration,...vertices],index)=>createStroke(vertices.map(([x,y],sample)=>({x,y,t:sample*duration/(vertices.length-1)})),{
+      id:`part-${index}`,createdAt:end
+    }));
+    const unrelated=createStroke([{x:300,y:20},{x:302,y:24},{x:301,y:30}],{id:"ink",createdAt:6000});
+    instance.document.addNode({id:"mixed",kind:"text",strokes:strokes.concat(unrelated),bbox:require("../engine/geometry").bboxOfStrokes(strokes.concat(unrelated))});
+    const reference=createStroke([{x:500,y:20},{x:500,y:30}],{createdAt:10000});
+    instance.document.addNode({id:"reference",kind:"drawing",strokes:[reference],bbox:reference.bbox,targetNodeId:"mixed"});
+    expect(instance.reprocessArrows()).toBe(1);
+    expect(instance.document.getNode("mixed").strokes).toEqual([unrelated]);
+    expect(instance.document.getNode("reference").targetNodeId).toBe("mixed");
+    expect(instance.getNodes().filter((node)=>node.primitive==="arrow")).toHaveLength(1);
+    instance.undo();
+    expect(instance.document.getNode("mixed").strokes).toHaveLength(4);
+  });
+
+  test("reprocessing a complete compiled arrow preserves its node identity and incoming references", () => {
+    const instance=engine();
+    const strokes=arrowContours[0].map(([end,duration,...vertices])=>createStroke(vertices.map(([x,y],sample)=>({x,y,t:sample*duration/(vertices.length-1)})),{createdAt:end}));
+    instance.document.addNode({id:"old-arrow",kind:"text",strokes,bbox:require("../engine/geometry").bboxOfStrokes(strokes)});
+    const reference=createStroke([{x:500,y:20},{x:500,y:30}],{createdAt:10000});
+    instance.document.addNode({id:"reference",kind:"drawing",strokes:[reference],bbox:reference.bbox,targetNodeId:"old-arrow",groupedNodeIds:["old-arrow"]});
+    expect(instance.reprocessArrows()).toBe(1);
+    expect(instance.document.getNode("old-arrow").primitive).toBe("arrow");
+    expect(instance.document.getNode("reference").targetNodeId).toBe("old-arrow");
+    expect(instance.document.getNode("reference").groupedNodeIds).toEqual(["old-arrow"]);
+  });
+
+  test("three quick strokes form a single arrow in all eight directions and either endpoint", () => {
+    for (let turn = 0; turn < 8; turn += 1) {
+      for (const reverse of [false,true]) {
+        const instance = engine();
+        const shaft = path([[0,0],[200,0]]);
+        instance.addStroke(transform(reverse ? shaft.reverse() : shaft, turn * Math.PI / 4 + 0.08), { createdAt: 1000 });
+        instance.addStroke(transform(path([[200,0],[174,-18]]), turn * Math.PI / 4 + 0.08), { createdAt: 1300 });
+        const arrow = instance.addStroke(transform(path([[174,18],[200,0]]), turn * Math.PI / 4 + 0.08), { createdAt: 1600 });
+        expect(arrow.primitive).toBe("arrow");
+        expect(instance.getContentStrokes()).toHaveLength(1);
+        expect(arrow.angle % 45).toBeCloseTo(0, 6);
+        expect(arrow.arrow.head.length).toBeGreaterThan(20);
+      }
+    }
+  });
+
+  test("continuous return gesture is detected and extracted as a primitive", () => {
+    const raw = createStroke(path([[0,0],[200,0],[173,-20],[200,0],[173,20]]));
+    expect(detectArrow(raw)?.kind).toBe("arrow");
+    const primitives = extractPrimitives([raw], { cellSize:16 });
+    expect(primitives.shapes[0].shape.kind).toBe("arrow");
+    expect(primitives.shapes[0].stroke.primitive).toBe("arrow");
+    const instance = engine();
+    expect(instance.addStroke(raw.points).primitive).toBe("arrow");
+    instance.preparePrimitiveStrokes();
+    instance.compileWetStrokes();
+    expect(instance.getNodes()[0].primitive).toBe("arrow");
+    expect(instance.getNodes()[0].barrier).toBe(true);
+    expect(instance.getNodes()[0].vdb.cells.length).toBeGreaterThan(0);
+  });
+
+  test("a gently curved shaft keeps its bow after 45-degree rotation snapping", () => {
+    const shaft = Array.from({length:81}, (_,i) => ({x:200*i/80,y:12*4*(i/80)*(1-i/80),t:i*5}));
+    const instance = engine();
+    instance.addStroke(transform(shaft,0.16),{createdAt:1000});
+    instance.preparePrimitiveStrokes();
+    instance.addStroke(transform(path([[200,0],[172,-15]]),0.16),{createdAt:1500});
+    const arrow = instance.addStroke(transform(path([[200,0],[177,21]]),0.16),{createdAt:2000});
+    expect(arrow.primitive).toBe("arrow");
+    expect(arrow.arrow.curvature).toBeGreaterThan(8);
+    expect(arrow.arrow.curvature).toBeLessThan(13);
+    const a=arrow.arrow.shaft[0], b=arrow.arrow.shaft.at(-1), m=arrow.arrow.shaft[16];
+    expect(Math.abs((b.x-a.x)*(m.y-a.y)-(b.y-a.y)*(m.x-a.x))/200).toBeGreaterThan(8);
+    expect(arrow.angle).toBe(0);
+  });
+
+  test("continuous arrows retain a gentle bow and tolerate imperfect retracing", () => {
+    for (const rotation of [0,0.7,Math.PI/2,2.4]) {
+      const shaft = Array.from({length:81}, (_,i) => ({x:200*i/80,y:10*4*(i/80)*(1-i/80),t:i*5}));
+      const head = path([[200,0],[172,-18],[198,2],[175,21]]);
+      const arrow = detectArrow(createStroke(transform(shaft.concat(head.slice(1)),rotation)));
+      expect(arrow?.kind).toBe("arrow");
+      expect(arrow.arrow.curvature).toBeGreaterThan(5);
+      expect(arrow.angle % 45).toBeCloseTo(0,6);
+    }
+  });
+
+  test("slightly bowed head arms and a rounded shaft tip are recognized", () => {
+    const shaft = path([[0,0],[198,1]]);
+    const arm = (a,b) => Array.from({length:21},(_,i) => {
+      const u=i/20;
+      return {x:a[0]+(b[0]-a[0])*u,y:a[1]+(b[1]-a[1])*u+2*Math.sin(Math.PI*u)};
+    });
+    const points = shaft.concat(arm([198,1],[173,-19]).slice(1),arm([173,-19],[199,2]).slice(1),arm([199,2],[174,22]).slice(1));
+    expect(detectArrow(createStroke(points))?.kind).toBe("arrow");
+    const instance=engine();
+    instance.addStroke(shaft,{createdAt:1000});
+    instance.addStroke(arm([198,1],[173,-19]),{createdAt:1300});
+    expect(instance.addStroke(arm([199,2],[174,22]),{createdAt:1600}).primitive).toBe("arrow");
+  });
+
+  test("the short timing window is measured at pen-down rather than after a long head stroke", () => {
+    const instance=engine();
+    instance.addStroke(path([[0,0],[200,0]]),{createdAt:1000});
+    instance.addStroke(path([[200,0],[175,-20]]),{startedAt:1300,createdAt:6000});
+    expect(instance.addStroke(path([[200,0],[175,20]]),{startedAt:6300,createdAt:10000}).primitive).toBe("arrow");
+  });
+
+  test("symmetric curved pen head has equal arms, rounded apex and stable preview", () => {
+    const instance = engine();
+    const arrow = instance.addStroke(path([[0,0],[200,0],[170,-18],[200,0],[176,23]]));
+    const head = arrow.arrow.head;
+    const a=head[0], b=head.at(-1), tip=arrow.arrow.shaft.at(-1);
+    expect(Math.hypot(a.x-tip.x,a.y-tip.y)).toBeCloseTo(Math.hypot(b.x-tip.x,b.y-tip.y),6);
+    expect(a.y-tip.y).toBeCloseTo(-(b.y-tip.y),6);
+    expect(head.some((point) => Math.abs(point.y-tip.y)>2 && Math.abs(point.y-tip.y)<8)).toBe(true);
+    const original = JSON.parse(JSON.stringify(arrow));
+    for (let pass=0;pass<3;pass+=1) instance.preparePrimitiveStrokes();
+    expect(instance.getWetStrokes()[0]).toEqual(original);
+    instance.compileWetStrokes();
+    expect(instance.getNodes()[0].arrow).toEqual(original.arrow);
+  });
+
+  test("line and a single V-shaped head also form an arrow", () => {
+    const instance = engine();
+    instance.addStroke(path([[0,0],[200,0]]), { createdAt:1000 });
+    const arrow = instance.addStroke(path([[175,-20],[200,0],[175,20]]), {createdAt:1400});
+    expect(arrow.primitive).toBe("arrow");
+  });
+
+  test("arrow survives compile, undo/redo and reload without losing its geometry", () => {
+    const instance = engine();
+    instance.addStroke(path([[0,0],[200,0]]), { createdAt:1000 });
+    instance.compileWetStrokes();
+    const nodeId = instance.getNodes()[0].id;
+    instance.addStroke(path([[200,0],[175,-20]]), {createdAt:1300});
+    const arrow = instance.addStroke(path([[200,0],[175,20]]), {createdAt:1600});
+    expect(instance.getNodes()[0].id).toBe(nodeId);
+    expect(instance.getNodes()[0].primitive).toBe("arrow");
+    expect(instance.getWetStrokes()).toHaveLength(0);
+    expect(instance.undo()).toBe("arrow");
+    expect(instance.getNodes()[0].primitive).toBe("line");
+    expect(instance.getWetStrokes()).toHaveLength(1);
+    expect(instance.redo()).toBe("arrow");
+    const loaded = engine(); loaded.load(instance.serialize());
+    expect(loaded.getNodes()[0].arrow).toEqual(arrow.arrow);
+    expect(loaded.getNodes()[0].strokes[0].arrow).toEqual(arrow.arrow);
+    expect(loaded.getNodes()[0].strokes[0].points).toEqual(arrow.points);
+    expect(loaded.getNodes()[0].closed).toBe(false);
+  });
+
+  test("timeouts, unrelated ticks, ordinary angles and disabled recognition stay separate", () => {
+    for (const options of [{delay:3000}, {arrowGestures:false,delay:300}]) {
+      const instance = engine(options);
+      instance.addStroke(path([[0,0],[200,0]]), {createdAt:1000});
+      instance.addStroke(path([[200,0],[175,-20]]), {createdAt:1000+options.delay});
+      const result = instance.addStroke(path([[200,0],[175,20]]), {createdAt:1300+options.delay});
+      expect(result.primitive).not.toBe("arrow");
+    }
+    for (const vertices of [ [[0,0],[200,0],[200,100]], [[0,0],[200,0],[170,-20],[160,-40],[120,20]],
+      [[0,0],[200,0],[170,-20],[200,0],[170,-30]] ]) {
+      expect(detectArrow(createStroke(path(vertices)))).toBeNull();
+    }
+  });
+});

@@ -2,13 +2,15 @@ const { clusterStrokes, summarizeCluster } = require("./clustering");
 const { classifyWetStrokes } = require("./classify");
 const { bindStructuralItem } = require("./binding");
 const { expandEllipseToStrokes, extractPrimitives } = require("./primitives");
-const { computeBBox, rasterizeStroke } = require("./geometry");
+const { computeBBox, bboxOfStrokes, rasterizeStroke } = require("./geometry");
+const { paperRegion } = require("./paper");
 
 const EMPTY_RECORD = { nodes: [], strokes: [] };
 
 class CompilePipeline {
   constructor(options = {}) {
     this.document = options.document;
+    this.primitiveCache = options.primitiveCache || null;
     this.options = options.options || options;
     this.paddingCells = Number.isFinite(this.options.paddingCells)
       ? Math.max(0, Math.round(this.options.paddingCells))
@@ -36,8 +38,11 @@ class CompilePipeline {
     const primitive = extractPrimitives(wetStrokes, {
       cellSize: this.options.cellSize,
       lineMinVoxels: this.options.lineMinVoxels,
-      ellipseSensitivity: this.options.ellipseSensitivity
-    });
+      lineSensitivity: this.options.lineSensitivity,
+      ellipseSensitivity: this.options.ellipseSensitivity,
+      arrowGestures: this.options.arrowGestures,
+      canvas: this.document.canvas
+    }, this.primitiveCache);
     const ellipseGroups = primitive.shapes.some((item) => item.shape.kind === "ellipse")
       ? this.document.getEllipseContentGroups(primitive.textStrokes.concat(
           primitive.lines.concat(primitive.shapes).map((item) => item.stroke)
@@ -88,6 +93,7 @@ class CompilePipeline {
             ...this.clusterOptions,
             grid: this.document.grid,
             barrierCells,
+            canvas: this.document.canvas,
             cellSize: this.document.cellSize
           })
         : [];
@@ -112,7 +118,10 @@ class CompilePipeline {
         closed: shape.closed,
         speed: shape.speed,
         speedFactor: shape.speedFactor,
-        ellipse: shape.ellipse || null
+        ellipse: shape.ellipse || null,
+        wave: shape.wave || null,
+        arrow: shape.arrow || null,
+        angle: shape.angle
       }
     }));
     const textDescriptors = lineDescriptors
@@ -126,7 +135,8 @@ class CompilePipeline {
             meta: {
               lines: summary.lines,
               angle: summary.angle,
-              baseline: summary.baseline
+              baseline: summary.baseline,
+              paperRegion: paperRegion({ bbox: bboxOfStrokes(strokes) }, this.document.canvas)
             }
           };
         })

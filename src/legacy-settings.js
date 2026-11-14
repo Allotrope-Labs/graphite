@@ -13,7 +13,10 @@ const DEFAULT_DEBUG_SETTINGS = {
   fastTimeGapMs: ENGINE_DEFAULTS.fastTimeGapMs,
   lineTolerancePx: ENGINE_DEFAULTS.lineTolerancePx,
   lineMinVoxels: ENGINE_DEFAULTS.lineMinVoxels,
+  lineSensitivity: ENGINE_DEFAULTS.lineSensitivity,
   ellipseSensitivity: ENGINE_DEFAULTS.ellipseSensitivity,
+  scratchErase: ENGINE_DEFAULTS.scratchErase,
+  arrowGestures: ENGINE_DEFAULTS.arrowGestures,
   recognitionLanguage: "auto"
 };
 
@@ -26,11 +29,24 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Graphite: отладка VDB" });
+    containerEl.createEl("h2", { text: "Graphite" });
     containerEl.createEl("p", {
       text: "Настройки применяются ко всем открытым листам Graphite."
     });
 
+    containerEl.createEl("h3", { text: "Жесты пера" });
+    new Setting(containerEl)
+      .setName("Штриховое удаление")
+      .setDesc("Заштрихуйте не менее 50% штриха зигзагом: до отпускания пера жест станет ластиком и удалит любой штрих, которого коснётся. Цели подсвечиваются красным; Undo возвращает удалённое.")
+      .addToggle((toggle) => toggle.setValue(this.plugin.debugSettings.scratchErase)
+        .onChange((value) => this.plugin.setDebugSettings({ scratchErase: value })));
+    new Setting(containerEl)
+      .setName("Жест стрелки")
+      .setDesc("Линия и два коротких штриха у её конца с паузой до 1,4 секунды. Можно нарисовать всё одним движением с возвратом к кончику. Направление выравнивается с шагом 45°; лёгкий изгиб сохраняется.")
+      .addToggle((toggle) => toggle.setValue(this.plugin.debugSettings.arrowGestures)
+        .onChange((value) => this.plugin.setDebugSettings({ arrowGestures: value })));
+
+    containerEl.createEl("h3", { text: "Отладка VDB" });
     new Setting(containerEl)
       .setName("Разрешение VDB")
       .setDesc("Размер вокселя в пикселях. Чем больше значение, тем ниже разрешение.")
@@ -150,6 +166,8 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
           });
       });
 
+    containerEl.createEl("h3", { text: "Распознавание фигур" });
+
     new Setting(containerEl)
       .setName("Линия: мин. длина (воксели)")
       .setDesc("Кривая длиннее этого порога заменяется прямой, если она похожа на линию.")
@@ -162,6 +180,14 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
             this.plugin.setDebugSettings({ lineMinVoxels: value });
           });
       });
+
+    new Setting(containerEl)
+      .setName("Прямая линия: чувствительность")
+      .setDesc("Больше значение — сильнее изогнутые и неровные штрихи превращаются в прямую. Минимальная длина задаётся отдельно. Стандартное значение: 1.")
+      .addSlider((slider) => slider.setLimits(0.5, 2, 0.1)
+        .setValue(this.plugin.debugSettings.lineSensitivity)
+        .setDynamicTooltip()
+        .onChange((value) => this.plugin.setDebugSettings({ lineSensitivity: value })));
 
     new Setting(containerEl)
       .setName("Эллипс: чувствительность")
@@ -221,7 +247,7 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Сбросить настройки")
-      .setDesc("Вернуть стандартные значения VDB и кластеризации.")
+      .setDesc("Вернуть стандартные значения жестов, VDB и кластеризации.")
       .addButton((button) => {
         button.setButtonText("Сбросить").onClick(() => {
           this.plugin.setDebugSettings({ ...DEFAULT_DEBUG_SETTINGS });

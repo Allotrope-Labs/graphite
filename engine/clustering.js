@@ -1,5 +1,7 @@
 const {
   bboxOfStrokes,
+  bboxGapX,
+  bboxGapY,
   computePrincipalAngle,
   createId,
   median,
@@ -7,6 +9,7 @@ const {
   strokeSeparation,
   strokeTimeGap
 } = require("./geometry");
+const { samePaperRegion } = require("./paper");
 
 const CLUSTER_DEFAULTS = {
   xRadiusFast: 64,
@@ -36,11 +39,12 @@ function barrierBlocksPair(a, b, options) {
 }
 
 function shouldMerge(a, b, options) {
-  if (barrierBlocksPair(a, b, options)) {
-    return false;
-  }
+  if (!samePaperRegion(a, b, options.canvas)) return false;
   const gap = strokeTimeGap(a, b);
   const radiusX = gap <= options.fastTimeGapMs ? options.xRadiusFast : options.xRadiusSlow;
+  const minX = bboxGapX(a.bbox, b.bbox) / radiusX;
+  const minY = bboxGapY(a.bbox, b.bbox) / options.yRadius;
+  if (minX * minX + minY * minY > 1 || barrierBlocksPair(a, b, options)) return false;
   const separation = strokeSeparation(a, b);
   const nx = Math.abs(separation.dx) / radiusX;
   const ny = Math.abs(separation.dy) / options.yRadius;
@@ -56,6 +60,7 @@ function clusterStrokes(strokes, options = {}) {
       ? options.fastTimeGapMs
       : CLUSTER_DEFAULTS.fastTimeGapMs,
     barrierCells: options.barrierCells || null,
+    canvas: options.canvas,
     cellSize: Number.isFinite(options.cellSize) ? options.cellSize : 32
   };
   const grid = options.grid || null;

@@ -39,6 +39,20 @@ const angle = () => primitive("angle", [[0, 0], [200, 0], [200, 120]]);
 const openBox = () => primitive("open-rectangle", [[0, 0], [200, 0], [200, 120], [0, 120]]);
 
 describe("directed endpoint snapping", () => {
+  test("a fast long line keeps its pen-down anchor beside an existing figure", () => {
+    const points=Array.from({length:41},(_,i)=>({x:102.3+i*6,y:125.7+i*.15,t:i*2}));
+    const target=primitive("rectangle",[[0,0],[100,0],[100,120],[0,120],[0,0]]);
+    expect(snapPrimitiveStroke(createStroke(points),[{stroke:target}],{cellSize:16})).toBeNull();
+    const instance=engine();instance.setCanvas({mode:"a4-grid"});
+    instance.document.addNode({id:"box",kind:"shape",primitive:"rectangle",barrier:true,strokes:[target],bbox:target.bbox});
+    instance.addStroke(points,{id:"flick"});instance.preparePrimitiveStrokes();
+    expect(instance.getWetStrokes()[0].primitive).toBe("line");
+    expect(instance.getWetStrokes()[0].points[0].x).toBe(points[0].x);
+    expect(instance.getWetStrokes()[0].points[0].y).toBe(points[0].y);
+    instance.compileWetStrokes();
+    expect(instance.getNodes().find((node)=>node.primitive==="line").strokes[0].points[0]).toEqual(createStroke(points).points[0]);
+  });
+
   test("short finishing line snaps to a line endpoint and creates an angle", () => {
     const target = primitive("line", [[0, 0], [200, 0]]);
     const result = snapPrimitiveStroke(createStroke(path([[205, 4], [205, 122]])), [{ stroke: target }], { cellSize: 16 });

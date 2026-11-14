@@ -1,0 +1,57 @@
+// Transfer pen samples as one numeric buffer. Structured-cloning hundreds of
+// thousands of tiny point objects would itself block the UI before work starts.
+function packState(state, versions = null) {
+  const byId = new Map();
+  for (const stroke of state.wetStrokes) byId.set(stroke.id, stroke);
+  for (const node of state.nodes) for (const stroke of node.strokes) byId.set(stroke.id, stroke);
+  let length = 0;
+  for (const stroke of byId.values()) length += stroke.points.length * 4;
+  const samples = new Float64Array(length);
+  const strokes = [];
+  const geometryVersions = [];
+  let offset = 0;
+  for (const stroke of byId.values()) {
+    const start = offset;
+    for (const point of stroke.points) {
+      samples[offset++] = point.x;
+      samples[offset++] = point.y;
+      samples[offset++] = point.pressure ?? 0.5;
+      samples[offset++] = point.t ?? 0;
+    }
+    strokes.push({ ...stroke, points: [start, stroke.points.length] });
+    if (versions) {
+      if (!versions.points.has(stroke.points)) versions.points.set(stroke.points, ++versions.next);
+      geometryVersions.push([stroke.id, versions.points.get(stroke.points)]);
+    }
+  }
+  return { samples, strokes, geometryVersions, canvas: state.canvas, wetStrokes: state.wetStrokes.map((stroke) => stroke.id),
+    nodes: state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((stroke) => stroke.id) })) };
+}
+
+function unpackState(packed, previous = null) {
+  const byId = new Map();
+  const versions = new Map(packed.geometryVersions);
+  for (const stroke of packed.strokes) {
+    const cached = previous?.get(stroke.id);
+    if (cached && cached.version === versions.get(stroke.id) &&
+      cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier) {
+      byId.set(stroke.id, cached.stroke);
+      continue;
+    }
+    const [start, count] = stroke.points;
+    const points = Array.from({ length: count }, (_, index) => {
+      const offset = start + index * 4;
+      return { x: packed.samples[offset], y: packed.samples[offset + 1],
+        pressure: packed.samples[offset + 2], t: packed.samples[offset + 3] };
+    });
+    byId.set(stroke.id, { ...stroke, points });
+  }
+  if (previous) {
+    previous.clear();
+    for (const [id, stroke] of byId) previous.set(id, { version: versions.get(id), stroke });
+  }
+  return { canvas: packed.canvas, wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
+    nodes: packed.nodes.map((node) => ({ ...node, strokes: node.strokes.map((id) => byId.get(id)) })) };
+}
+
+module.exports = { packState, unpackState };

@@ -105,12 +105,15 @@ function normalizeStroke(raw) {
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
   }
+  if (stroke.primitive === "line" && raw.anchorStart === true) stroke.anchorStart = true;
   if (raw.barrier === true) {
     stroke.barrier = true;
   }
   if (Number.isFinite(raw.angle)) {
     stroke.angle = raw.angle;
   }
+  const arrow = normalizeArrow(raw.arrow);
+  if (arrow) stroke.arrow = arrow;
   if (
     raw.ellipse &&
     Number.isFinite(raw.ellipse.cx) &&
@@ -137,7 +140,44 @@ function normalizeStroke(raw) {
   ) {
     stroke.ellipseBase = { ...raw.ellipseBase };
   }
+  if (
+    raw.wave &&
+    Number.isFinite(raw.wave.amplitude) &&
+    Number.isFinite(raw.wave.wavelength) &&
+    Number.isFinite(raw.wave.cycles) &&
+    Number.isFinite(raw.wave.angle)
+  ) {
+    stroke.wave = {
+      angle: raw.wave.angle,
+      amplitude: raw.wave.amplitude,
+      wavelength: raw.wave.wavelength,
+      cycles: raw.wave.cycles,
+      phase: Number.isFinite(raw.wave.phase) ? raw.wave.phase : 0,
+      baseline:
+        raw.wave.baseline && typeof raw.wave.baseline === "object"
+          ? {
+              cx: Number.isFinite(raw.wave.baseline.cx) ? raw.wave.baseline.cx : 0,
+              cy: Number.isFinite(raw.wave.baseline.cy) ? raw.wave.baseline.cy : 0,
+              dx: Number.isFinite(raw.wave.baseline.dx) ? raw.wave.baseline.dx : 1,
+              dy: Number.isFinite(raw.wave.baseline.dy) ? raw.wave.baseline.dy : 0
+            }
+          : null,
+      score: Number.isFinite(raw.wave.score) ? raw.wave.score : 0,
+      residual: Number.isFinite(raw.wave.residual) ? raw.wave.residual : 0,
+      peakSpread: Number.isFinite(raw.wave.peakSpread) ? raw.wave.peakSpread : 0
+    };
+  }
   return stroke;
+}
+
+function normalizeArrow(raw) {
+  if (!raw || !Number.isFinite(raw.angle) || !Number.isFinite(raw.curvature) || !Number.isFinite(raw.headLength)) return null;
+  const normalizePath = (points) => Array.isArray(points) ? points.filter((point) =>
+    point && Number.isFinite(point.x) && Number.isFinite(point.y)
+  ).map(({ x, y }) => ({ x, y })) : [];
+  const shaft = normalizePath(raw.shaft), head = normalizePath(raw.head);
+  if (shaft.length < 2 || head.length < 3) return null;
+  return { angle: raw.angle, curvature: raw.curvature, headLength: raw.headLength, shaft, head };
 }
 
 function unionBBox(a, b) {
@@ -451,6 +491,20 @@ function closestPointsBetweenSegments(ax, ay, bx, by, cx, cy, dx, dy) {
   return best;
 }
 
+const segmentBoundsCache = new WeakMap();
+
+function strokeSegments(points) {
+  let segments = segmentBoundsCache.get(points);
+  if (segments) return segments;
+  segments = Array.from({ length: Math.max(1, points.length - 1) }, (_, index) => {
+    const a = points[index], b = points[Math.min(index + 1, points.length - 1)];
+    return { a, b, minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x),
+      minY: Math.min(a.y, b.y), maxY: Math.max(a.y, b.y) };
+  });
+  segmentBoundsCache.set(points, segments);
+  return segments;
+}
+
 function strokeSeparation(a, b) {
   const pa = a.points;
   const pb = b.points;
@@ -458,14 +512,14 @@ function strokeSeparation(a, b) {
     return { dx: Infinity, dy: Infinity, distance: Infinity };
   }
   let best = null;
-  const countA = Math.max(1, pa.length - 1);
-  const countB = Math.max(1, pb.length - 1);
-  for (let i = 0; i < countA; i += 1) {
-    const a1 = pa[i];
-    const a2 = pa[Math.min(i + 1, pa.length - 1)];
-    for (let j = 0; j < countB; j += 1) {
-      const b1 = pb[j];
-      const b2 = pb[Math.min(j + 1, pb.length - 1)];
+  const segmentsA = strokeSegments(pa), segmentsB = strokeSegments(pb);
+  for (const segmentA of segmentsA) {
+    const a1 = segmentA.a, a2 = segmentA.b;
+    for (const segmentB of segmentsB) {
+      const dx = Math.max(0, segmentA.minX - segmentB.maxX, segmentB.minX - segmentA.maxX);
+      const dy = Math.max(0, segmentA.minY - segmentB.maxY, segmentB.minY - segmentA.maxY);
+      if (best && dx * dx + dy * dy >= best.distanceSq) continue;
+      const b1 = segmentB.a, b2 = segmentB.b;
       const result = closestPointsBetweenSegments(
         a1.x,
         a1.y,
@@ -506,29 +560,48 @@ function pointToCell(x, y, cellSize) {
 
 function rasterizeStroke(points, cellSize) {
   const cells = new Set();
-  if (!Array.isArray(points) || points.length === 0) {
+  if (!Array.isArray(points) || points.length === 0 || !Number.isFinite(cellSize) || cellSize <= 0) {
     return cells;
   }
-  const addPoint = (x, y) => {
-    const [cx, cy] = pointToCell(x, y, cellSize);
-    cells.add(cellKey(cx, cy));
-  };
-  if (points.length === 1) {
-    addPoint(points[0].x, points[0].y);
-    return cells;
-  }
-  const step = Math.max(0.5, cellSize / 2);
+  // Keep a seed for dots/short marks. An additional voxel needs at least 40%
+  // of one cell side in travelled ink; a corner graze or endpoint is not ink.
+  const lengths = new Map();
+  const threshold = cellSize * 0.4;
   for (let i = 0; i < points.length - 1; i += 1) {
     const a = points[i];
     const b = points[i + 1];
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    const length = Math.sqrt(dx * dx + dy * dy);
-    const steps = Math.max(1, Math.ceil(length / step));
-    for (let s = 0; s <= steps; s += 1) {
-      const t = s / steps;
-      addPoint(a.x + dx * t, a.y + dy * t);
+    const length = Math.hypot(dx, dy);
+    if (!length) continue;
+    let [cx, cy] = pointToCell(a.x, a.y, cellSize);
+    const sx = Math.sign(dx), sy = Math.sign(dy);
+    const stepX = dx ? cellSize / Math.abs(dx) : Infinity;
+    const stepY = dy ? cellSize / Math.abs(dy) : Infinity;
+    let nextX = dx ? ((cx + (sx > 0 ? 1 : 0)) * cellSize - a.x) / dx : Infinity;
+    let nextY = dy ? ((cy + (sy > 0 ? 1 : 0)) * cellSize - a.y) / dy : Infinity;
+    let t = 0;
+    while (t < 1) {
+      const next = Math.min(1, nextX, nextY);
+      if (next > t) {
+        const key = cellKey(cx, cy);
+        const covered = (lengths.get(key) || 0) + (next - t) * length;
+        lengths.set(key, covered);
+        if (covered + 1e-8 >= threshold) cells.add(key);
+      }
+      if (next === 1) break;
+      // Cross both axes at a corner, avoiding zero-length side voxels.
+      const crossX = nextX <= nextY;
+      const crossY = nextY <= nextX;
+      if (crossX) { cx += sx; nextX += stepX; }
+      if (crossY) { cy += sy; nextY += stepY; }
+      t = next;
     }
+  }
+  if (!cells.size) {
+    let seed = cellKey(...pointToCell(points[0].x, points[0].y, cellSize)), longest = 0;
+    for (const [key, length] of lengths) if (length > longest) { seed = key; longest = length; }
+    cells.add(seed);
   }
   return cells;
 }
@@ -752,6 +825,7 @@ function mergeCellRuns(cells) {
 }
 
 module.exports = {
+  normalizeArrow,
   bboxCenter,
   bboxGapX,
   bboxGapY,

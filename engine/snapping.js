@@ -160,6 +160,9 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
   if (rawTargets.length === 0) return null;
   const stroke = asPrimitive(rawStroke, options);
   if (!stroke || !OPEN_KINDS.has(stroke.primitive)) return null;
+  // A deliberate long flick starts where the pen touched down, even beside
+  // another shape. Joining or moving its far end can translate that anchor.
+  if (stroke.primitive === "line" && stroke.anchorStart === true) return null;
   const radius = Number.isFinite(options.snapDistancePx) ? Math.max(0, options.snapDistancePx) : SNAP_DISTANCE_PX;
   const ends = [stroke.points[0], stroke.points[stroke.points.length - 1]];
   const targets = rawTargets.filter((target) => {

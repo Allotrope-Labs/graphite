@@ -2,9 +2,12 @@ const { describe, test, expect } = require("bun:test");
 const { GraphiteEngine } = require("../engine");
 const { GraphiteDocument } = require("../engine/document");
 const { createStroke } = require("../engine/geometry");
+const waveContours = require("./fixtures/contours").waves;
 const {
   detectEllipse,
+  detectLine,
   detectShape,
+  detectWave,
   ellipseContainsStroke,
   ellipseStrokeCoverage,
   ellipseVdbCoverage,
@@ -45,10 +48,75 @@ function pathPoints(vertices, steps = 30) {
   return points;
 }
 
+function wavePoints(options = {}) {
+  const {
+    length = 640,
+    amplitude = 48,
+    cycles = 3,
+    rotation = 0,
+    phase = 0,
+    count = 280,
+    noise = 0,
+    reverse = false
+  } = options;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const points = Array.from({ length: count + 1 }, (_, index) => {
+    const fraction = index / count;
+    const x = -length / 2 + fraction * length;
+    const y = amplitude * Math.sin(Math.PI * 2 * cycles * fraction + phase) +
+      noise * Math.sin(index * 1.7);
+    return {
+      x: x * cos - y * sin,
+      y: x * sin + y * cos,
+      t: index * 8
+    };
+  });
+  if (!reverse) return points;
+  return points.reverse().map((point, index) => ({ ...point, t: index * 8 }));
+}
+
 const circle = { cx: 0, cy: 0, rx: 100, ry: 100, rotation: 0 };
 const line = (a, b) => createStroke([{ x: a[0], y: a[1] }, { x: b[0], y: b[1] }]);
 
 describe("shape recognition", () => {
+  test("only fast strokes longer than 12 voxels straighten from their first point in every direction", () => {
+    for(const angle of [0.12,Math.PI/2+0.12,Math.PI+0.12,Math.PI*1.5+0.12,Math.PI/4+0.12]) {
+      const points=Array.from({length:41},(_,i)=>({x:75+i*6*Math.cos(angle),y:85+i*6*Math.sin(angle),t:i*4}));
+      const fast=detectLine(createStroke(points),{cellSize:16});
+      expect(fast.anchorStart).toBe(true);
+      expect(fast.points[0]).toEqual(createStroke(points).points[0]);
+      expect(Math.hypot(fast.points[1].x-75,fast.points[1].y-85)).toBeCloseTo(240,8);
+      const slow=detectLine(createStroke(points.map((point)=>({...point,t:point.t*10}))),{cellSize:16});
+      expect(slow.anchorStart).toBe(false);
+      expect((slow.points[0].x+slow.points[1].x)/2).toBeCloseTo((points[0].x+points.at(-1).x)/2,8);
+      expect((slow.points[0].y+slow.points[1].y)/2).toBeCloseTo((points[0].y+points.at(-1).y)/2,8);
+      const untimed=detectLine(createStroke(points.map((point)=>({...point,t:0}))),{cellSize:16});
+      expect(untimed.anchorStart).toBe(false);
+      const short=detectLine(createStroke(points.slice(0,26)),{cellSize:16,lineMinVoxels:1});
+      expect(short.anchorStart).toBe(false);
+    }
+    expect(detectLine(createStroke([{x:0,y:0,t:0},{x:192,y:0,t:100}]),{cellSize:16})).toBeNull();
+  });
+
+  test("line sensitivity changes deviation tolerance without changing minimum length", () => {
+    const bowed=createStroke(Array.from({length:121},(_,index)=>({x:index*2.5,y:20*Math.sin(index/120*Math.PI),t:index*16})));
+    expect(detectLine(bowed,{cellSize:16,lineSensitivity:1})).toBeNull();
+    expect(detectLine(bowed,{cellSize:16,lineSensitivity:2})).not.toBeNull();
+    const straighter=createStroke(bowed.points.map((point)=>({...point,y:point.y/2.5})));
+    expect(detectLine(straighter,{cellSize:16,lineSensitivity:0.5})).toBeNull();
+    expect(detectLine(straighter,{cellSize:16,lineSensitivity:1})).not.toBeNull();
+    expect(detectLine(line([0,0],[100,0]),{cellSize:16,lineSensitivity:2})).toBeNull();
+    for(const operation of ["preview","compile"]) {
+      const engine=new GraphiteEngine({cellSize:16,lineSensitivity:0.5});
+      engine.addStroke(bowed.points);engine.preparePrimitiveStrokes();
+      expect(engine.getWetStrokes()[0].primitive).toBeUndefined();
+      engine.configure({lineSensitivity:2});
+      if(operation==="preview") engine.preparePrimitiveStrokes();else engine.compileWetStrokes();
+      expect(engine.getContentStrokes()[0].primitive).toBe("line");
+    }
+  });
+
   test("circles and ellipses keep their form across VDB resolutions and pen speeds", () => {
     for (const cellSize of [8, 16, 32, 48]) {
       for (const rx of [100, 160, 260]) {
@@ -203,6 +271,224 @@ describe("shape recognition", () => {
       pathPoints(hexagon)
     ]) {
       expect(detectEllipse(createStroke(points), { ellipseSensitivity: 2 })).toBeNull();
+    }
+  });
+});
+
+describe("wave recognition", () => {
+  test("smooth sine waves are recognized regardless of tilt", () => {
+    for (const rotation of [0, 0.35, -0.6, Math.PI / 2, 2.1]) {
+      for (const cycles of [1.5, 2.5, 4]) {
+        const stroke = createStroke(wavePoints({ rotation, cycles }));
+        const wave = detectWave(stroke, { cellSize: 16 });
+        expect(wave).not.toBeNull();
+        expect(wave.kind).toBe("wave");
+        expect(wave.cycles).toBeCloseTo(cycles, 1);
+        expect(wave.amplitude).toBeCloseTo(48, 0);
+        expect(detectShape(stroke, { cellSize: 16 })).toBeNull();
+        expect(detectEllipse(stroke, { cellSize: 16 })).toBeNull();
+        expect(detectLine(stroke, { cellSize: 16 })).toBeNull();
+      }
+    }
+  });
+
+  test("tilted, noisy and reversed waves keep their sine form", () => {
+    for (const reverse of [false, true]) {
+      for (const noise of [0, 2.5, 5]) {
+        const stroke = createStroke(wavePoints({ rotation: 0.8, noise, cycles: 2.5, reverse }));
+        const wave = detectWave(stroke, { cellSize: 16 });
+        expect(wave).not.toBeNull();
+        expect(wave.kind).toBe("wave");
+        expect(wave.wave.score).toBeGreaterThan(0.9);
+        expect(wave.wave.peakSpread).toBeGreaterThan(0.5);
+        expect(wave.points.length).toBeGreaterThanOrEqual(48);
+      }
+    }
+  });
+
+  test("real uneven waves survive rotation, reversal and large canvas coordinates", () => {
+    for (const contour of waveContours) {
+      for (const rotation of [0, 0.8]) {
+        for (const reverse of [false, true]) {
+          const points = contour.map(([x, y]) => ({
+            x: 1e7 + x * Math.cos(rotation) - y * Math.sin(rotation),
+            y: 1e7 + x * Math.sin(rotation) + y * Math.cos(rotation)
+          }));
+          if (reverse) points.reverse();
+          const wave = detectWave(createStroke(points), { cellSize: 16 });
+          expect({ example: waveContours.indexOf(contour), rotation, reverse, kind: wave?.kind })
+            .toEqual({ example: waveContours.indexOf(contour), rotation, reverse, kind: "wave" });
+          expect(wave.points.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.t))).toBe(true);
+          expect(wave.wave.cycles).toBeGreaterThanOrEqual(1.5);
+          expect(wave.wave.cycles).toBeLessThanOrEqual(20);
+          for (const index of [0, -1]) {
+            const a = wave.points.at(index);
+            const b = points.at(index);
+            expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeLessThan(5);
+          }
+        }
+      }
+    }
+  });
+
+  test("waves with changing wavelength and decaying amplitude are still waves", () => {
+    const points = Array.from({ length: 501 }, (_, index) => {
+      const u = index / 500;
+      return { x: u * 320, y: 16 * (1 - 0.65 * u) * Math.sin(2 * Math.PI * (2 * u + 3 * u * u)), t: index * 8 };
+    });
+    const wave = detectWave(createStroke(points), { cellSize: 16 });
+    expect(wave?.kind).toBe("wave");
+    expect(wave.points.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y))).toBe(true);
+    const early = wave.points.filter((point) => point.x < 100).map((point) => point.y);
+    const late = wave.points.filter((point) => point.x > 220).map((point) => point.y);
+    expect(Math.max(...early) - Math.min(...early)).toBeGreaterThan((Math.max(...late) - Math.min(...late)) * 1.4);
+  });
+
+  test("uneven waves become moderately more regular in spacing and height", () => {
+    const anchors = [
+      [0, 0], [22, 14], [62, -8], [115, 20], [137, -16], [180, 11], [206, -19],
+      [241, 18], [260, -11], [287, 14], [302, -20], [325, 21], [340, -13], [355, 0]
+    ];
+    const points = [];
+    for (let side = 1; side < anchors.length; side += 1) {
+      const [ax, ay] = anchors[side - 1];
+      const [bx, by] = anchors[side];
+      for (let step = side === 1 ? 0 : 1; step <= 30; step += 1) {
+        const u = step / 30;
+        points.push({ x: ax + (bx - ax) * u, y: ay + (by - ay) * (1 - Math.cos(Math.PI * u)) / 2, t: points.length * 8 });
+      }
+    }
+    function measure(points) {
+      const peaks = points.filter((point, index) => index > 0 && index < points.length - 1 &&
+        (point.y - points[index - 1].y) * (points[index + 1].y - point.y) < 0);
+      const gaps = peaks.slice(1).map((point, index) => point.x - peaks[index].x);
+      const swings = peaks.slice(1).map((point, index) => Math.abs(point.y - peaks[index].y));
+      const variation = (values) => {
+        const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+        return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length) / mean;
+      };
+      return { peaks, spacing: variation(gaps), height: variation(swings) };
+    }
+    const wave = detectWave(createStroke(points), { cellSize: 16 });
+    expect(wave?.kind).toBe("wave");
+    const before = measure(points);
+    const after = measure(wave.points);
+    expect(after.peaks.length).toBe(before.peaks.length);
+    expect(after.spacing).toBeLessThan(before.spacing * 0.8);
+    expect(after.height).toBeLessThan(before.height * 0.85);
+    expect(after.spacing).toBeGreaterThan(before.spacing * 0.2);
+    expect(after.height).toBeGreaterThan(before.height * 0.2);
+    expect(Math.hypot(wave.points[0].x, wave.points[0].y)).toBeLessThan(3);
+    expect(Math.hypot(wave.points.at(-1).x - 355, wave.points.at(-1).y)).toBeLessThan(3);
+    expect(wave.points.every((point, index) => index === 0 || point.t >= wave.points[index - 1].t)).toBe(true);
+  });
+
+  test("extractPrimitives emits a wave primitive with a smoothed stroke", () => {
+    const stroke = createStroke(wavePoints({ rotation: -0.4, cycles: 3 }));
+    const result = extractPrimitives([stroke], { cellSize: 16 });
+    expect(result.lines).toHaveLength(0);
+    expect(result.textStrokes).toHaveLength(0);
+    expect(result.shapes).toHaveLength(1);
+    const [{ stroke: smoothed, shape }] = result.shapes;
+    expect(shape.kind).toBe("wave");
+    expect(smoothed.primitive).toBe("wave");
+    expect(smoothed.barrier).toBe(true);
+    expect(shape.cycles).toBeCloseTo(3, 1);
+    expect(shape.wave.wavelength).toBeCloseTo(640 / 3, 0);
+  });
+
+  test("straight lines, single bends and irregular squiggles are not waves", () => {
+    const straight = createStroke(Array.from({ length: 80 }, (_, index) => ({
+      x: index * 6,
+      y: Math.sin(index * 0.9) * 2.5,
+      t: index * 8
+    })));
+    expect(detectWave(straight, { cellSize: 16 })).toBeNull();
+    expect(detectLine(straight, { cellSize: 16 })).not.toBeNull();
+
+    const arc = createStroke(Array.from({ length: 80 }, (_, index) => ({
+      x: index * 6,
+      y: Math.sin(index / 79 * Math.PI) * 36,
+      t: index * 8
+    })));
+    expect(detectWave(arc, { cellSize: 16 })).toBeNull();
+
+    const squiggle = createStroke(pathPoints([
+      [0, 0], [50, 34], [80, -12], [150, 48], [170, -30],
+      [260, 14], [250, -48], [340, 8], [330, -55], [420, 20]
+    ], 18));
+    expect(detectWave(squiggle, { cellSize: 16 })).toBeNull();
+  });
+
+  test("sharp zigzags and waves confined to a small part of a line stay ink", () => {
+    const zigzag = pathPoints(Array.from({ length: 17 }, (_, index) => [
+      index * 25, index % 2 ? 20 : -20
+    ]), 16);
+    const localWave = wavePoints({ length: 100, amplitude: 14, cycles: 3 })
+      .concat(pathPoints([[50, 0], [550, 0]], 100).slice(1));
+    for (const points of [zigzag, localWave, ellipsePoints(100)]) {
+      expect(detectWave(createStroke(points), { cellSize: 16 })?.kind).toBeUndefined();
+    }
+  });
+
+  test("tiny jitter and excessively dense oscillations are not promoted by the bend fallback", () => {
+    for (const options of [
+      { length: 400, amplitude: 1, cycles: 6, noise: 0.5 },
+      { length: 640, amplitude: 12, cycles: 28 },
+      { length: 40, amplitude: 8, cycles: 6 }
+    ]) {
+      expect(detectWave(createStroke(wavePoints(options)), { cellSize: 16 })?.kind).toBeUndefined();
+    }
+  });
+
+  test("wave previews survive preparation and compilation", () => {
+    const engine = new GraphiteEngine({ cellSize: 16, smoothingCells: 0, blockingMaxGapCells: 0 });
+    engine.addStroke(wavePoints({ rotation: 0.5, cycles: 2.5 }));
+    engine.preparePrimitiveStrokes();
+    const preview = engine.getWetStrokes().find((stroke) => stroke.primitive === "wave");
+    expect(preview).toBeDefined();
+    expect(preview.wave.cycles).toBeCloseTo(2.5, 1);
+    const record = engine.compileWetStrokes();
+    const node = record.nodes.find((item) => item.primitive === "wave");
+    expect(node).toBeDefined();
+    expect(node.kind).toBe("shape");
+    expect(node.wave.cycles).toBeCloseTo(2.5, 1);
+  });
+
+  test("wave geometry and metadata remain stable through preview, compile, history and reload", () => {
+    for (const contour of waveContours) {
+      const settings = { cellSize: 16, paddingCells: 1, smoothingCells: 3, blockingMaxGapCells: 16 };
+      const engine = new GraphiteEngine(settings);
+      const direct = new GraphiteEngine(settings);
+      const points = contour.map(([x, y]) => ({ x, y }));
+      engine.addStroke(points);
+      direct.addStroke(points);
+      engine.preparePrimitiveStrokes();
+      const preview = engine.getWetStrokes()[0];
+      expect({ example: waveContours.indexOf(contour), kind: preview.primitive })
+        .toEqual({ example: waveContours.indexOf(contour), kind: "wave" });
+      const geometry = JSON.parse(JSON.stringify(preview.points));
+      const metadata = { ...preview.wave };
+      for (let pass = 0; pass < 3; pass += 1) engine.preparePrimitiveStrokes();
+      expect(engine.getWetStrokes()[0].points).toEqual(geometry);
+      const wetReload = new GraphiteEngine(settings);
+      wetReload.load(engine.serialize());
+      wetReload.compileWetStrokes();
+      engine.compileWetStrokes();
+      direct.compileWetStrokes();
+      for (const compiled of [engine, direct, wetReload]) {
+        const node = compiled.getNodes()[0];
+        expect(node.primitive).toBe("wave");
+        expect(node.wave).toEqual(metadata);
+        expect(node.strokes[0].points).toEqual(geometry);
+      }
+      expect(engine.undo()).toBe("compile");
+      expect(engine.redo()).toBe("compile");
+      const loaded = new GraphiteEngine(settings);
+      loaded.load(engine.serialize());
+      expect(loaded.getNodes()[0].wave).toEqual(metadata);
+      expect(loaded.getNodes()[0].strokes[0].wave).toEqual(metadata);
+      expect(loaded.getNodes()[0].strokes[0].points).toEqual(geometry);
     }
   });
 });
@@ -377,6 +663,7 @@ describe("preview and compilation", () => {
     document.nodes = [node, { id: "ellipse", kind: "shape", primitive: "ellipse", barrier: true, ellipse: circle, strokes: [] }];
     const cells = document.computeNodeCells(node);
     expect(cells.has("15,0")).toBe(true);
-    expect(cells.has("18,0")).toBe(true);
+    expect(cells.has("17,0")).toBe(true);
+    expect(cells.has("18,0")).toBe(false); // Endpoint alone does not occupy the next voxel.
   });
 });

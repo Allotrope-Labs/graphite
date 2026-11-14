@@ -1,6 +1,7 @@
 const { VDBGrid } = require("./vdb-grid");
 const { clusterStrokes, summarizeCluster } = require("./clustering");
 const { ellipseContainsStroke } = require("./primitives");
+const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
 const {
   bboxGapX,
   bboxOfStrokes,
@@ -13,6 +14,7 @@ const {
   extractBoundary,
   isValidBBox,
   normalizeStroke,
+  normalizeArrow,
   pairsToCellSet,
   parseCellKey,
   rasterizeStroke,
@@ -157,6 +159,7 @@ function applyNodeMetadata(target, source, fallbackBBox) {
   if (!source) {
     return;
   }
+  if (source.paperRegion === "body" || source.paperRegion === "margin") target.paperRegion = source.paperRegion;
   if (Array.isArray(source.lines)) {
     target.lines = source.lines
       .filter((line) => line && typeof line === "object")
@@ -208,12 +211,15 @@ function applyNodeMetadata(target, source, fallbackBBox) {
   if (typeof source.primitive === "string") {
     target.primitive = source.primitive;
   }
+  const arrow = normalizeArrow(source.arrow);
+  if (arrow) target.arrow = arrow;
   if (Number.isFinite(source.angle)) {
     target.angle = source.angle;
   }
   if (typeof source.barrier === "boolean") {
     target.barrier = source.barrier;
   }
+  if (typeof source.closed === "boolean") target.closed = source.closed;
   if (
     source.ellipse &&
     Number.isFinite(source.ellipse.cx) &&
@@ -228,6 +234,33 @@ function applyNodeMetadata(target, source, fallbackBBox) {
       rx: source.ellipse.rx,
       ry: source.ellipse.ry,
       rotation: source.ellipse.rotation
+    };
+  }
+  if (
+    source.wave &&
+    Number.isFinite(source.wave.amplitude) &&
+    Number.isFinite(source.wave.wavelength) &&
+    Number.isFinite(source.wave.cycles) &&
+    Number.isFinite(source.wave.angle)
+  ) {
+    target.wave = {
+      angle: source.wave.angle,
+      amplitude: source.wave.amplitude,
+      wavelength: source.wave.wavelength,
+      cycles: source.wave.cycles,
+      phase: Number.isFinite(source.wave.phase) ? source.wave.phase : 0,
+      baseline:
+        source.wave.baseline && typeof source.wave.baseline === "object"
+          ? {
+              cx: Number.isFinite(source.wave.baseline.cx) ? source.wave.baseline.cx : 0,
+              cy: Number.isFinite(source.wave.baseline.cy) ? source.wave.baseline.cy : 0,
+              dx: Number.isFinite(source.wave.baseline.dx) ? source.wave.baseline.dx : 1,
+              dy: Number.isFinite(source.wave.baseline.dy) ? source.wave.baseline.dy : 0
+            }
+          : null,
+      score: Number.isFinite(source.wave.score) ? source.wave.score : 0,
+      residual: Number.isFinite(source.wave.residual) ? source.wave.residual : 0,
+      peakSpread: Number.isFinite(source.wave.peakSpread) ? source.wave.peakSpread : 0
     };
   }
   if (source.renderMode === "text" || source.renderMode === "ink") {
@@ -278,7 +311,13 @@ class GraphiteDocument {
     this.nodeIndex = new Map();
     this.barrierCells = new Set();
     this.mergeOptions = {};
-    this.canvasHeight = Number.isFinite(options.canvasHeight) ? options.canvasHeight : 2400;
+    this.historyStrokeCache = new WeakMap();
+    this.historyNodeCache = new WeakMap();
+    this.canvas = normalizeCanvas(options.canvas, this.cellSize);
+    this.canvasModeStored = false;
+    this.canvasHeight = Number.isFinite(options.canvasHeight) ? options.canvasHeight : this.canvas.height;
+    this.canvas.cellSize = this.cellSize;
+    this.canvas.height = this.canvasHeight;
   }
 
   getWetStrokes() {
@@ -342,6 +381,7 @@ class GraphiteDocument {
   setCanvasHeight(height) {
     if (Number.isFinite(height)) {
       this.canvasHeight = height;
+      this.canvas.height = height;
     }
   }
 
@@ -390,6 +430,7 @@ class GraphiteDocument {
       return false;
     }
     this.grid = new VDBGrid(this.cellSize);
+    this.canvas.cellSize = this.cellSize;
     this.rebuildIndexesAndGrid();
     this.mergeContentNodesByFieldOverlap();
     return true;
@@ -400,6 +441,35 @@ class GraphiteDocument {
       wetStrokes: cloneValue(this.wetStrokes),
       nodes: cloneValue(this.nodes)
     };
+  }
+
+  captureHistoryState() {
+    // Geometry is replaced, never edited in place. Retain one detached copy
+    // per geometry version instead of cloning every pen sample for every undo.
+    const copyStroke = (stroke) => {
+      const cached = this.historyStrokeCache.get(stroke);
+      const keys = Object.keys(stroke);
+      if (cached && keys.length === cached.keys.length &&
+        keys.every((key) => cached.source[key] === stroke[key])) return cached.copy;
+      const source = { ...stroke };
+      const copy = cloneValue(stroke);
+      this.historyStrokeCache.set(stroke, { keys, source, copy });
+      return copy;
+    };
+    const copyNode = (node) => {
+      const strokes = node.strokes.map(copyStroke);
+      const keys = Object.keys(node).filter((key) => key !== "strokes");
+      const cached = this.historyNodeCache.get(node);
+      if (cached && keys.length === cached.keys.length && keys.every((key) => cached.source[key] === node[key]) &&
+        strokes.length === cached.copy.strokes.length && strokes.every((stroke, index) => stroke === cached.copy.strokes[index])) {
+        return cached.copy;
+      }
+      const source = Object.fromEntries(keys.map((key) => [key, node[key]]));
+      const copy = { ...cloneValue(source), strokes };
+      this.historyNodeCache.set(node, { keys, source, copy });
+      return copy;
+    };
+    return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode) };
   }
 
   restoreState(state) {
@@ -460,6 +530,7 @@ class GraphiteDocument {
         cells.add(key);
       }
     }
+    const paperInk = marginX(this.canvas) !== null ? new Set(cells) : null;
     if (cells.size > 0) {
       if (
         options.applySmoothing !== false &&
@@ -523,6 +594,14 @@ class GraphiteDocument {
         }
       }
     }
+    if (!isBarrierNode(node) && options.applyPaperClip !== false && marginX(this.canvas) !== null) {
+      const edgeCell = this.canvas.widthCells - 4;
+      const region = paperRegion(node.bbox ? node : { ...node, bbox: bboxOfStrokes(node.strokes || []) }, this.canvas);
+      for (const key of cells) {
+        const [cx] = parseCellKey(key);
+        if (!paperInk.has(key) && (region === "margin" ? cx < edgeCell : cx >= edgeCell)) cells.delete(key);
+      }
+    }
     return cells;
   }
 
@@ -559,18 +638,27 @@ class GraphiteDocument {
       for (const key of this.barrierCells) {
         field.delete(key);
       }
+      if (marginX(this.canvas) !== null) {
+        const edgeCell = this.canvas.widthCells - 4;
+        const region = paperRegion(node, this.canvas);
+        for (const key of field) {
+          const [cx] = parseCellKey(key);
+          if (!cells.has(key) && (region === "margin" ? cx < edgeCell : cx >= edgeCell)) field.delete(key);
+        }
+      }
     }
     return field;
   }
 
   getWetVdbPreview() {
     const contentCells = new Set();
+    const marginCells = new Set();
     const barrierCells = new Set();
     for (const stroke of this.wetStrokes) {
       const target =
         stroke.barrier === true || stroke.primitive === "line"
           ? barrierCells
-          : contentCells;
+          : paperRegion(stroke, this.canvas) === "margin" ? marginCells : contentCells;
       for (const key of this.grid.getOwnerCells(stroke.id)) {
         target.add(key);
       }
@@ -581,16 +669,28 @@ class GraphiteDocument {
     }
     for (const key of cutCells) {
       contentCells.delete(key);
+      marginCells.delete(key);
     }
     const paddingCells = this.getPaddingCells();
     const contentField = dilateCellSet(contentCells, paddingCells);
+    const marginField = dilateCellSet(marginCells, paddingCells);
+    const edgeCell = marginX(this.canvas) === null ? null : this.canvas.widthCells - 4;
+    if (edgeCell !== null) {
+      for (const key of contentField) {
+        if (parseCellKey(key)[0] >= edgeCell && !contentCells.has(key)) contentField.delete(key);
+      }
+      for (const key of marginField) {
+        if (parseCellKey(key)[0] < edgeCell && !marginCells.has(key)) marginField.delete(key);
+      }
+    }
     for (const key of cutCells) {
       contentField.delete(key);
+      marginField.delete(key);
     }
     return {
       cellSize: this.cellSize,
       paddingCells,
-      boundary: cellPairs(extractBoundary(contentField)),
+      boundary: cellPairs(new Set([...extractBoundary(contentField), ...extractBoundary(marginField)])),
       barrierBoundary: cellPairs(
         extractBoundary(dilateCellSet(barrierCells, paddingCells))
       )
@@ -621,6 +721,7 @@ class GraphiteDocument {
     };
 
     const union = (a, b) => {
+      if (!samePaperRegion(contentNodes[a], contentNodes[b], this.canvas)) return;
       const rootA = find(a);
       const rootB = find(b);
       if (rootA !== rootB) {
@@ -639,9 +740,10 @@ class GraphiteDocument {
         if (barrierField.has(key)) {
           continue;
         }
-        const owner = cellOwner.get(key);
+        const regionKey = marginX(this.canvas) === null ? key : `${paperRegion(node, this.canvas)}:${key}`;
+        const owner = cellOwner.get(regionKey);
         if (owner === undefined) {
-          cellOwner.set(key, i);
+          cellOwner.set(regionKey, i);
         } else if (owner !== i) {
           union(owner, i);
         }
@@ -722,6 +824,7 @@ class GraphiteDocument {
         lines: summary.lines,
         angle: summary.angle,
         baseline: summary.baseline,
+        ...(marginX(this.canvas) !== null ? { paperRegion: paperRegion(primary, this.canvas) } : {}),
         vdb: {
           cellSize: this.cellSize,
           paddingCells,
@@ -879,6 +982,65 @@ class GraphiteDocument {
     return node;
   }
 
+  removeStrokes(ids, replacement = null) {
+    const selected = new Set(ids);
+    this.wetStrokes = this.wetStrokes.filter((stroke) => !selected.has(stroke.id));
+    const removedNodes = new Set();
+    let replacementNode = null;
+    this.nodes = this.nodes.filter((node) => {
+      const remaining = node.strokes.filter((stroke) => !selected.has(stroke.id));
+      if (remaining.length === node.strokes.length) return true;
+      if (remaining.length === 0) {
+        if (replacement && !replacementNode) {
+          replacementNode = node;
+          node.strokes = [replacement];
+          node.kind = "shape";
+          node.primitive = replacement.primitive;
+          node.barrier = true;
+          node.closed = false;
+          node.arrow = replacement.arrow;
+          node.angle = replacement.angle;
+          node.bbox = { ...replacement.bbox };
+          for (const key of ["lines", "baseline", "ellipse", "wave", "recognizedText", "recognition", "renderMode"]) delete node[key];
+          return true;
+        }
+        removedNodes.add(node.id);
+        return false;
+      }
+      node.strokes = remaining;
+      node.bbox = bboxOfStrokes(remaining);
+      this.clearNodeText(node.id);
+      if (Array.isArray(node.lines)) {
+        node.lines = node.lines.map((line) => {
+          const strokes = remaining.filter((stroke) => line.strokeIds.includes(stroke.id));
+          const bbox = bboxOfStrokes(strokes);
+          return { ...line, strokeIds: strokes.map((stroke) => stroke.id), bbox, baseline: bbox ? bbox.maxY : 0 };
+        }).filter((line) => line.strokeIds.length);
+      }
+      if (Number.isFinite(node.baseline)) node.baseline = node.bbox.maxY;
+      return true;
+    });
+    for (const node of this.nodes) {
+      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"]) {
+        if (removedNodes.has(node[key])) {
+          node[key] = replacementNode ? replacementNode.id : null;
+          if (key === "targetNodeId") node.targetLineId = null;
+        }
+      }
+      if (node.targetLineId) {
+        const target = this.nodes.find((item) => item.id === node.targetNodeId);
+        if (!target?.lines?.some((line) => line.id === node.targetLineId)) node.targetLineId = null;
+      }
+      for (const key of ["groupedNodeIds", "enclosedNodeIds"]) {
+        if (Array.isArray(node[key])) node[key] = Array.from(new Set(node[key].flatMap((id) =>
+          removedNodes.has(id) ? replacementNode ? [replacementNode.id] : [] : [id]
+        )));
+      }
+    }
+    this.rebuildIndexesAndGrid();
+    return replacementNode;
+  }
+
   createBakeRecord(clusters, options = {}) {
     const paddingCells = Number.isFinite(options.paddingCells)
       ? Math.max(0, Math.round(options.paddingCells))
@@ -997,7 +1159,9 @@ class GraphiteDocument {
       xRadiusFast: this.mergeOptions.bridgeXRadiusPx,
       yRadius: this.mergeOptions.bridgeYRadiusPx,
       fastTimeGapMs: this.mergeOptions.bridgeTimeGapMs,
-      cellSize: this.cellSize
+      cellSize: this.cellSize,
+      canvas: this.canvas,
+      grid: this.grid
     });
     for (const strokes of clusters) addGroup(strokes);
     for (const stroke of wetStrokes) {
@@ -1054,7 +1218,7 @@ class GraphiteDocument {
     return JSON.stringify({
       format: DOCUMENT_FORMAT,
       version: DOCUMENT_VERSION,
-      canvas: { height: Math.round(this.canvasHeight) },
+      canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
       wetStrokes: this.wetStrokes,
       nodes: this.nodes
     });
@@ -1087,9 +1251,16 @@ class GraphiteDocument {
       return document;
     }
 
-    if (data.canvas && Number.isFinite(data.canvas.height)) {
-      document.canvasHeight = data.canvas.height;
+    document.canvas = normalizeCanvas(data.canvas, document.cellSize);
+    if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
+    if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
+      document.canvasModeStored = true;
+      document.cellSize = document.canvas.cellSize;
+      document.grid = new VDBGrid(document.cellSize);
+    } else {
+      document.canvas.cellSize = document.cellSize;
     }
+    document.canvas.height = document.canvasHeight;
 
     const wetList = Array.isArray(data.wetStrokes) ? data.wetStrokes : [];
     const nodeList = Array.isArray(data.nodes) ? data.nodes : [];

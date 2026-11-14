@@ -1,7 +1,12 @@
 const { computeBBox, strokeLength } = require("./geometry");
+const { continuousArrow } = require("./arrows");
+const { magnetizeStroke, magnetizeLineEnd } = require("./paper");
 
 const PRIMITIVE_DEFAULTS = {
   lineMinVoxels: 12,
+  lineSensitivity: 1,
+  lineFlickMinSpeed: 1,
+  lineFlickMinVoxels: 12,
   lineMaxAngleDeviationDeg: 60,
   lineMaxMeanAngleDeviationDeg: 25,
   lineMaxDeviationRatio: 0.045,
@@ -22,7 +27,23 @@ const PRIMITIVE_DEFAULTS = {
   ellipseSmoothPoints: 72,
   ellipseClearancePx: 3,
   ellipseEnclosureRatio: 0.7,
-  ellipseMaxExpansionScale: 1.6
+  ellipseMaxExpansionScale: 1.6,
+  waveMinLengthCells: 4,
+  waveMinCycles: 1.5,
+  waveMaxCycles: 20,
+  waveMinWavelengthCells: 0.75,
+  waveMinAmplitudeCells: 0.3,
+  waveMinAmplitudeRatio: 0.015,
+  waveMaxAmplitudeRatio: 0.5,
+  waveMinPathRatio: 1.015,
+  waveMinSineFit: 0.75,
+  waveMaxResidualRatio: 0.3,
+  waveMaxBacktrackRatio: 0.22,
+  waveCrossingDeviationRatio: 0.45,
+  wavePeakSpreadRatio: 0.3,
+  waveRegularization: 0.4,
+  waveSamplePoints: 160,
+  waveSmoothPointsPerCycle: 28
 };
 
 function strokeSpeed(stroke) {
@@ -126,6 +147,8 @@ function detectLine(stroke, options = {}) {
   }
   const straightness = chord / length;
   const sensitivity = speedSensitivity(stroke, options);
+  const lineSensitivity = Number.isFinite(options.lineSensitivity)
+    ? Math.max(0.5, Math.min(2, options.lineSensitivity)) : PRIMITIVE_DEFAULTS.lineSensitivity;
   const quality = lineQuality(stroke.points, first, last, chord, cellSize);
   const baseDeviation = Math.max(
     Math.min(
@@ -134,7 +157,7 @@ function detectLine(stroke, options = {}) {
     ),
     chord * PRIMITIVE_DEFAULTS.lineMaxDeviationRatio
   );
-  const maxDeviation = Math.min(
+  const maxDeviation = lineSensitivity * Math.min(
     baseDeviation * sensitivity.factor,
     Math.max(
       PRIMITIVE_DEFAULTS.lineMaxDeviationPx,
@@ -143,9 +166,9 @@ function detectLine(stroke, options = {}) {
   );
   if (
     (quality.maxAngleDeviation * 180) / Math.PI >
-      PRIMITIVE_DEFAULTS.lineMaxAngleDeviationDeg ||
+      Math.min(85, PRIMITIVE_DEFAULTS.lineMaxAngleDeviationDeg * lineSensitivity) ||
     (quality.meanAngleDeviation * 180) / Math.PI >
-      PRIMITIVE_DEFAULTS.lineMaxMeanAngleDeviationDeg ||
+      PRIMITIVE_DEFAULTS.lineMaxMeanAngleDeviationDeg * lineSensitivity ||
     quality.maxDeviation > maxDeviation
   ) {
     return null;
@@ -159,7 +182,9 @@ function detectLine(stroke, options = {}) {
   const midY = (first.y + last.y) / 2;
   const dx = Math.cos(snappedAngle) * half;
   const dy = Math.sin(snappedAngle) * half;
-  const points = [
+  const anchorStart = sensitivity.speed >= PRIMITIVE_DEFAULTS.lineFlickMinSpeed &&
+    length > cellSize * PRIMITIVE_DEFAULTS.lineFlickMinVoxels;
+  let points = [
     {
       ...first,
       x: midX - dx,
@@ -171,6 +196,13 @@ function detectLine(stroke, options = {}) {
       y: midY + dy
     }
   ];
+
+  if (anchorStart) {
+    points = magnetizeLineEnd([
+      { ...first },
+      { ...last, x: first.x + Math.cos(snappedAngle) * chord, y: first.y + Math.sin(snappedAngle) * chord }
+    ], options.canvas);
+  }
 
   return {
     angle: normalizeLineAngle((snappedAngle * 180) / Math.PI),
@@ -184,7 +216,594 @@ function detectLine(stroke, options = {}) {
     meanAngleDeviation: quality.meanAngleDeviation,
     speed: sensitivity.speed,
     speedFactor: sensitivity.factor,
+    anchorStart,
     voxels: length / cellSize
+  };
+}
+
+function solveLinearSystem(matrix, vector) {
+  const size = vector.length;
+  const rows = matrix.map((row, index) => row.concat([vector[index]]));
+  for (let column = 0; column < size; column += 1) {
+    let pivot = column;
+    for (let row = column + 1; row < size; row += 1) {
+      if (Math.abs(rows[row][column]) > Math.abs(rows[pivot][column])) {
+        pivot = row;
+      }
+    }
+    if (Math.abs(rows[pivot][column]) < 1e-9) {
+      return null;
+    }
+    [rows[column], rows[pivot]] = [rows[pivot], rows[column]];
+    const divisor = rows[column][column];
+    for (let index = column; index <= size; index += 1) {
+      rows[column][index] /= divisor;
+    }
+    for (let row = 0; row < size; row += 1) {
+      if (row === column) continue;
+      const factor = rows[row][column];
+      if (factor === 0) continue;
+      for (let index = column; index <= size; index += 1) {
+        rows[row][index] -= factor * rows[column][index];
+      }
+    }
+  }
+  return rows.map((row) => row[size]);
+}
+
+function linearResidualSse(t, values) {
+  let meanT = 0;
+  let meanValue = 0;
+  for (let index = 0; index < t.length; index += 1) {
+    meanT += t[index];
+    meanValue += values[index];
+  }
+  meanT /= t.length;
+  meanValue /= t.length;
+  let covariance = 0;
+  let variance = 0;
+  for (let index = 0; index < t.length; index += 1) {
+    covariance += (t[index] - meanT) * (values[index] - meanValue);
+    variance += (t[index] - meanT) ** 2;
+  }
+  const slope = variance > 0 ? covariance / variance : 0;
+  const offset = meanValue - slope * meanT;
+  let sse = 0;
+  for (let index = 0; index < t.length; index += 1) {
+    const residual = values[index] - (offset + slope * t[index]);
+    sse += residual * residual;
+  }
+  return { sse, slope, offset };
+}
+
+function fitHarmonic(t, values, omega) {
+  const matrix = Array.from({ length: 4 }, () => Array(4).fill(0));
+  const vector = Array(4).fill(0);
+  const basis = new Array(t.length);
+  for (let index = 0; index < t.length; index += 1) {
+    const row = [
+      1,
+      t[index] - 0.5,
+      Math.sin(omega * t[index]),
+      Math.cos(omega * t[index])
+    ];
+    basis[index] = row;
+    for (let a = 0; a < 4; a += 1) {
+      for (let b = 0; b < 4; b += 1) {
+        matrix[a][b] += row[a] * row[b];
+      }
+      vector[a] += row[a] * values[index];
+    }
+  }
+  const coefficients = solveLinearSystem(matrix, vector);
+  if (!coefficients) {
+    return null;
+  }
+  let sse = 0;
+  for (let index = 0; index < t.length; index += 1) {
+    const row = basis[index];
+    let predicted = 0;
+    for (let term = 0; term < 4; term += 1) {
+      predicted += coefficients[term] * row[term];
+    }
+    sse += (values[index] - predicted) ** 2;
+  }
+  return {
+    coefficients,
+    sse,
+    amplitude: Math.hypot(coefficients[2], coefficients[3])
+  };
+}
+
+function smoothSeries(values, window) {
+  if (!Number.isFinite(window) || window < 3 || values.length < window) {
+    return values.slice();
+  }
+  const radius = Math.floor(window / 2);
+  return values.map((_, index) => {
+    let sum = 0;
+    let count = 0;
+    for (let offset = -radius; offset <= radius; offset += 1) {
+      const sample = index + offset;
+      if (sample < 0 || sample >= values.length) continue;
+      sum += values[sample];
+      count += 1;
+    }
+    return count > 0 ? sum / count : 0;
+  });
+}
+
+// A sine wave is only a wave when the bends are regular: zero crossings must
+// alternate at a steady rhythm and every half-cycle must reach a similar peak.
+function waveOscillationStats(t, residual, cycles, amplitude) {
+  const smoothed = smoothSeries(residual, 3);
+  const crossings = [];
+  for (let index = 1; index < smoothed.length; index += 1) {
+    const previous = smoothed[index - 1];
+    const current = smoothed[index];
+    if (previous === 0 || current === 0 || Math.sign(previous) === Math.sign(current)) {
+      continue;
+    }
+    const fraction = previous / (previous - current);
+    crossings.push(t[index - 1] + (t[index] - t[index - 1]) * fraction);
+  }
+  const expected = cycles * 2;
+  if (crossings.length < Math.max(3, Math.floor(expected) - 1)) {
+    return null;
+  }
+  if (crossings.length > Math.ceil(expected) + 2) {
+    return null;
+  }
+  const gaps = [];
+  for (let index = 1; index < crossings.length; index += 1) {
+    gaps.push(crossings[index] - crossings[index - 1]);
+  }
+  const meanGap = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
+  if (!(meanGap > 0)) {
+    return null;
+  }
+  const variance =
+    gaps.reduce((sum, gap) => sum + (gap - meanGap) ** 2, 0) / gaps.length;
+  const deviation = Math.sqrt(variance) / meanGap;
+  if (
+    deviation > PRIMITIVE_DEFAULTS.waveCrossingDeviationRatio ||
+    Math.max(...gaps) > meanGap * 2.2 ||
+    Math.min(...gaps) < meanGap * 0.35
+  ) {
+    return null;
+  }
+  const peaks = [];
+  for (let index = 0; index < crossings.length - 1; index += 1) {
+    const from = crossings[index];
+    const to = crossings[index + 1];
+    let peak = 0;
+    let peakValue = 0;
+    for (let sample = 0; sample < t.length; sample += 1) {
+      if (t[sample] <= from || t[sample] >= to) continue;
+      if (Math.abs(smoothed[sample]) > peak) {
+        peak = Math.abs(smoothed[sample]);
+        peakValue = smoothed[sample];
+      }
+    }
+    if (peak > 0) {
+      peaks.push({ value: peakValue, magnitude: peak });
+    }
+  }
+  if (peaks.length < 2) {
+    return null;
+  }
+  const positive = peaks.filter((peak) => peak.value > 0);
+  const negative = peaks.filter((peak) => peak.value < 0);
+  if (positive.length === 0 || negative.length === 0) {
+    return null;
+  }
+  const peakSizes = peaks.map((peak) => peak.magnitude);
+  const maxPeak = Math.max(...peakSizes);
+  const minPeak = Math.min(...peakSizes);
+  if (
+    minPeak < maxPeak * PRIMITIVE_DEFAULTS.wavePeakSpreadRatio ||
+    minPeak < amplitude * 0.35 ||
+    maxPeak > amplitude * 1.75
+  ) {
+    return null;
+  }
+  return {
+    crossings: crossings.length,
+    gaps,
+    peakSpread: minPeak / maxPeak
+  };
+}
+
+function fitWaveBends(t, values, span) {
+  const baseline = linearResidualSse(t, values);
+  const residual = smoothSeries(values.map((value, index) =>
+    value - baseline.offset - baseline.slope * t[index]
+  ), 3);
+  const sorted = residual.slice().sort((a, b) => a - b);
+  const range = sorted[Math.floor(sorted.length * 0.95)] - sorted[Math.floor(sorted.length * 0.05)];
+  if (range < 3) return null;
+  const threshold = Math.max(1.5, range * 0.17);
+  const extrema = [];
+  let direction = 0;
+  let low = 0;
+  let high = 0;
+  for (let index = 1; index < residual.length; index += 1) {
+    if (direction === 0) {
+      if (residual[index] < residual[low]) low = index;
+      if (residual[index] > residual[high]) high = index;
+      if (residual[high] - residual[low] >= threshold) {
+        direction = high > low ? 1 : -1;
+      }
+    } else if (direction > 0) {
+      if (residual[index] >= residual[high]) high = index;
+      else if (residual[high] - residual[index] >= threshold) {
+        extrema.push({ index: high, t: t[high], value: residual[high], sign: 1 });
+        direction = -1;
+        low = index;
+      }
+    } else {
+      if (residual[index] <= residual[low]) low = index;
+      else if (residual[index] - residual[low] >= threshold) {
+        extrema.push({ index: low, t: t[low], value: residual[low], sign: -1 });
+        direction = 1;
+        high = index;
+      }
+    }
+  }
+  const lastExtreme = direction > 0 ? high : low;
+  const hasTerminalExtreme = extrema.length > 0 && lastExtreme > extrema[extrema.length - 1].index &&
+    Math.abs(residual[lastExtreme] - extrema[extrema.length - 1].value) >= threshold;
+  if (hasTerminalExtreme) {
+    extrema.push({ index: lastExtreme, t: t[lastExtreme], value: residual[lastExtreme], sign: direction });
+  }
+  const confirmed = hasTerminalExtreme ? extrema.slice(0, -1) : extrema;
+  if (confirmed.length < 4) return null;
+  const gaps = [];
+  const swings = [];
+  for (let index = 1; index < confirmed.length; index += 1) {
+    gaps.push(confirmed[index].t - confirmed[index - 1].t);
+    swings.push(Math.abs(confirmed[index].value - confirmed[index - 1].value));
+  }
+  // An endpoint can finish partway through the last bend. Keep it for
+  // smoothing, but do not treat that partial interval as a full half-cycle.
+  const meanGap = gaps.reduce((sum, value) => sum + value, 0) / gaps.length;
+  // Compare whole periods so steep rises and shallow falls are still valid.
+  const periods = gaps.slice(1).map((gap, index) => gap + gaps[index]);
+  const meanPeriod = periods.reduce((sum, value) => sum + value, 0) / periods.length;
+  const deviation = Math.sqrt(periods.reduce((sum, value) => sum + (value - meanPeriod) ** 2, 0) / periods.length) / meanPeriod;
+  const medianSwing = swings.slice().sort((a, b) => a - b)[Math.floor(swings.length / 2)];
+  if (gaps.some((gap) => gap <= 0) || deviation > 0.6 ||
+    Math.max(...periods) > meanPeriod * 2.6 || Math.min(...periods) * span < 6 ||
+    Math.min(...swings) < medianSwing * 0.22 || Math.max(...swings) > medianSwing * 4.5) return null;
+  const period = 2 * meanGap;
+  if (period * span < 7 || confirmed[0].t > period * 2.5 ||
+    1 - confirmed[confirmed.length - 1].t > period * 2.5 ||
+    confirmed[confirmed.length - 1].t - confirmed[0].t < 0.5) return null;
+  // Fit each bend separately: hand-drawn waves can have unequal half-cycles
+  // and a decaying amplitude without matching a single global sinusoid.
+  let error = 0;
+  let count = 0;
+  let straightBends = 0;
+  for (let side = 1; side < confirmed.length; side += 1) {
+    const a = confirmed[side - 1];
+    const b = confirmed[side];
+    for (let index = a.index; index <= b.index; index += 1) {
+      const fraction = (t[index] - a.t) / (b.t - a.t);
+      const predicted = (a.value + b.value) / 2 + (a.value - b.value) / 2 * Math.cos(Math.PI * fraction);
+      error += ((residual[index] - predicted) / Math.abs(b.value - a.value)) ** 2;
+      count += 1;
+    }
+    const trim = Math.max(1, Math.floor((b.index - a.index) * 0.1));
+    const start = a.index + trim;
+    const end = b.index - trim + 1;
+    if (end - start >= 5) {
+      const straight = linearResidualSse(t.slice(start, end), residual.slice(start, end));
+      if (Math.sqrt(straight.sse / (end - start)) / Math.abs(b.value - a.value) < 0.015) straightBends += 1;
+    }
+  }
+  const fitError = Math.sqrt(error / count);
+  if (fitError > 0.24) return null;
+  const amplitude = medianSwing / 2;
+  return { extrema, confirmed, amplitude, period, baseline, residual, fitError,
+    straightBendRatio: straightBends / gaps.length,
+    peakSpread: Math.min(...swings) / Math.max(...swings) };
+}
+
+function regularizeWaveBends(bends) {
+  const strength = PRIMITIVE_DEFAULTS.waveRegularization;
+  const first = bends.confirmed[0];
+  const last = bends.confirmed[bends.confirmed.length - 1];
+  const spacing = (last.t - first.t) / (bends.confirmed.length - 1);
+  // Pull peaks toward an even rhythm, while retaining their order and the
+  // extent of the oscillating section. Partial end bends stay in place.
+  const envelopes = new Map([-1, 1].map((sign) => {
+    const peaks = bends.confirmed.filter((point) => point.sign === sign);
+    return [sign, linearResidualSse(peaks.map((point) => point.t), peaks.map((point) => point.value))];
+  }));
+  const extrema = bends.extrema.map((point, index) => {
+    if (index >= bends.confirmed.length) return { ...point };
+    const t = point.t + strength * (first.t + index * spacing - point.t);
+    // Separate crest/trough trends tame individual bumps without removing
+    // a gradual taper or drift along the whole hand-drawn wave.
+    const envelope = envelopes.get(point.sign);
+    const target = envelope.offset + envelope.slope * t;
+    return { ...point, t, value: point.value + strength * (target - point.value) };
+  });
+  const swings = extrema.slice(1, bends.confirmed.length).map((point, index) =>
+    Math.abs(point.value - extrema[index].value)
+  );
+  const amplitude = swings.slice().sort((a, b) => a - b)[Math.floor(swings.length / 2)] / 2;
+  return { extrema, amplitude, peakSpread: Math.min(...swings) / Math.max(...swings) };
+}
+
+function detectWave(stroke, options = {}) {
+  if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
+    return null;
+  }
+  const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
+  const length = strokeLength(stroke);
+  if (length <= cellSize * PRIMITIVE_DEFAULTS.waveMinLengthCells) {
+    return null;
+  }
+  const samples = resamplePath(stroke.points, PRIMITIVE_DEFAULTS.waveSamplePoints);
+  if (samples.length < 16) {
+    return null;
+  }
+  let meanX = 0;
+  let meanY = 0;
+  for (const point of samples) {
+    meanX += point.x;
+    meanY += point.y;
+  }
+  meanX /= samples.length;
+  meanY /= samples.length;
+  let covarianceXX = 0;
+  let covarianceXY = 0;
+  let covarianceYY = 0;
+  for (const point of samples) {
+    const dx = point.x - meanX;
+    const dy = point.y - meanY;
+    covarianceXX += dx * dx;
+    covarianceXY += dx * dy;
+    covarianceYY += dy * dy;
+  }
+  if (covarianceXX + covarianceYY <= 0) {
+    return null;
+  }
+  let axisAngle = 0.5 * Math.atan2(2 * covarianceXY, covarianceXX - covarianceYY);
+  let axisX = Math.cos(axisAngle);
+  let axisY = Math.sin(axisAngle);
+  let normalX = -axisY;
+  let normalY = axisX;
+  let along = [];
+  let across = [];
+  let minAlong = Infinity;
+  let maxAlong = -Infinity;
+  for (const point of samples) {
+    const dx = point.x - meanX;
+    const dy = point.y - meanY;
+    const u = dx * axisX + dy * axisY;
+    along.push(u);
+    across.push(dx * normalX + dy * normalY);
+    minAlong = Math.min(minAlong, u);
+    maxAlong = Math.max(maxAlong, u);
+  }
+  // Keep the baseline pointing the way the stroke was drawn; otherwise the
+  // crossing analysis sees a time-reversed signal through most of a turn.
+  if (along[along.length - 1] < along[0]) {
+    axisX = -axisX;
+    axisY = -axisY;
+    normalX = -normalX;
+    normalY = -normalY;
+    axisAngle = Math.atan2(axisY, axisX);
+    for (let index = 0; index < along.length; index += 1) {
+      along[index] = -along[index];
+      across[index] = -across[index];
+    }
+    const previousMin = minAlong;
+    minAlong = -maxAlong;
+    maxAlong = -previousMin;
+  }
+  const span = maxAlong - minAlong;
+  if (!(span > 0) || length / span < PRIMITIVE_DEFAULTS.waveMinPathRatio) {
+    return null;
+  }
+  let backward = 0;
+  for (let index = 1; index < along.length; index += 1) {
+    if (along[index] < along[index - 1]) {
+      backward += along[index - 1] - along[index];
+    }
+  }
+  if (backward > span * PRIMITIVE_DEFAULTS.waveMaxBacktrackRatio) {
+    return null;
+  }
+  const minAmplitude = Math.max(
+    cellSize * PRIMITIVE_DEFAULTS.waveMinAmplitudeCells,
+    span * PRIMITIVE_DEFAULTS.waveMinAmplitudeRatio
+  );
+  const maxAmplitude = span * PRIMITIVE_DEFAULTS.waveMaxAmplitudeRatio;
+  if (maxAmplitude < minAmplitude) {
+    return null;
+  }
+  const normalized = along.map((value) => (value - minAlong) / span);
+  const linear = linearResidualSse(normalized, across);
+  if (linear.sse / normalized.length < minAmplitude * minAmplitude * 0.2) {
+    return null;
+  }
+  const maxCycles = Math.min(
+    PRIMITIVE_DEFAULTS.waveMaxCycles,
+    span / (cellSize * PRIMITIVE_DEFAULTS.waveMinWavelengthCells)
+  );
+  if (maxCycles < PRIMITIVE_DEFAULTS.waveMinCycles) {
+    return null;
+  }
+  const bends = fitWaveBends(normalized, across, span);
+  // A triangle wave also fits a sine very well, but its half-cycles are
+  // straight sides joined by sharp corners rather than rounded bends.
+  if (bends && bends.straightBendRatio > 0.75) return null;
+  const totalLength = length;
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  const firstAlong = (first.x - meanX) * axisX + (first.y - meanY) * axisY;
+  const lastAlong = (last.x - meanX) * axisX + (last.y - meanY) * axisY;
+  const reversed = lastAlong < firstAlong;
+  const evaluate = (cycles) => {
+    const fit = fitHarmonic(normalized, across, Math.PI * 2 * cycles);
+    if (!fit) {
+      return null;
+    }
+    if (fit.amplitude < minAmplitude || fit.amplitude > maxAmplitude) {
+      return null;
+    }
+    const explained = 1 - fit.sse / linear.sse;
+    if (explained < PRIMITIVE_DEFAULTS.waveMinSineFit) {
+      return null;
+    }
+    const residual = Math.sqrt(fit.sse / normalized.length);
+    if (residual / fit.amplitude > PRIMITIVE_DEFAULTS.waveMaxResidualRatio) {
+      return null;
+    }
+    const residualSeries = across.map(
+      (value, index) => value - (linear.offset + linear.slope * normalized[index])
+    );
+    const oscillation = waveOscillationStats(
+      normalized,
+      residualSeries,
+      cycles,
+      fit.amplitude
+    );
+    if (!oscillation) {
+      return null;
+    }
+    return { fit, explained, residual, oscillation };
+  };
+  const candidates = [];
+  const step = 0.1;
+  for (let cycles = PRIMITIVE_DEFAULTS.waveMinCycles; cycles <= maxCycles; cycles += step) {
+    const fit = fitHarmonic(normalized, across, Math.PI * 2 * cycles);
+    if (fit) {
+      candidates.push({ cycles, sse: fit.sse });
+    }
+  }
+  candidates.sort((a, b) => a.sse - b.sse);
+  const tried = new Set();
+  for (const candidate of candidates) {
+    const key = candidate.cycles.toFixed(2);
+    if (tried.has(key)) continue;
+    tried.add(key);
+    if (tried.size > 6) break;
+    const result = evaluate(candidate.cycles);
+    if (!result) continue;
+    const { fit, explained, residual } = result;
+    const omega = Math.PI * 2 * candidate.cycles;
+    const firstPoint = samples[0];
+    const lastPoint = samples[samples.length - 1];
+    const startT = Number.isFinite(firstPoint.t) ? firstPoint.t : 0;
+    const endT = Number.isFinite(lastPoint.t) ? lastPoint.t : samples.length - 1;
+    const pointCount = Math.max(
+      48,
+      Math.min(400, Math.ceil(candidate.cycles * PRIMITIVE_DEFAULTS.waveSmoothPointsPerCycle))
+    );
+    const points = [];
+    for (let index = 0; index <= pointCount; index += 1) {
+      const fraction = index / pointCount;
+      const position = reversed ? 1 - fraction : fraction;
+      const u = minAlong + position * span;
+      const value =
+        fit.coefficients[0] +
+        fit.coefficients[1] * (position - 0.5) +
+        fit.coefficients[2] * Math.sin(omega * position) +
+        fit.coefficients[3] * Math.cos(omega * position);
+      points.push({
+        x: meanX + axisX * u + normalX * value,
+        y: meanY + axisY * u + normalY * value,
+        pressure: 0.5,
+        t: startT + (endT - startT) * fraction
+      });
+    }
+    const angle = normalizeLineAngle((axisAngle * 180) / Math.PI);
+    const wave = {
+      angle,
+      amplitude: fit.amplitude,
+      wavelength: span / candidate.cycles,
+      cycles: candidate.cycles,
+      phase: Math.atan2(fit.coefficients[3], fit.coefficients[2]),
+      baseline: { cx: meanX, cy: meanY, dx: axisX, dy: axisY },
+      score: explained,
+      residual,
+      peakSpread: result.oscillation.peakSpread
+    };
+    const sensitivity = speedSensitivity(stroke, options);
+    return {
+      kind: "wave",
+      points,
+      bbox: computeBBox(points),
+      angle,
+      wave,
+      amplitude: fit.amplitude,
+      wavelength: wave.wavelength,
+      cycles: wave.cycles,
+      length: totalLength,
+      span,
+      closed: false,
+      smoothed: true,
+      speed: sensitivity.speed,
+      speedFactor: sensitivity.factor
+    };
+  }
+  if (!bends) return null;
+  const bendCycles = 1 / bends.period;
+  // Local bends remain visible when a wave tapers below the amplitude needed
+  // for a single global sine fit. Retain the overall energy check above.
+  const minBendAmplitude = Math.max(1.5, cellSize * 0.12, span * 0.005);
+  if (bendCycles < PRIMITIVE_DEFAULTS.waveMinCycles || bendCycles > PRIMITIVE_DEFAULTS.waveMaxCycles ||
+    bends.period * span < Math.max(7, cellSize * 0.5) ||
+    bends.amplitude < minBendAmplitude || bends.amplitude > maxAmplitude) return null;
+  const regularized = regularizeWaveBends(bends);
+  const points = [];
+  const firstTime = Number.isFinite(samples[0].t) ? samples[0].t : 0;
+  const lastTime = Number.isFinite(samples[samples.length - 1].t) ? samples[samples.length - 1].t : samples.length - 1;
+  const anchors = [
+    { t: normalized[0], value: bends.residual[0], sign: 0 },
+    ...regularized.extrema,
+    { t: normalized[normalized.length - 1], value: bends.residual[bends.residual.length - 1], sign: 0 }
+  ];
+  for (let side = 1; side < anchors.length; side += 1) {
+    const a = anchors[side - 1];
+    const b = anchors[side];
+    if (b.t <= a.t) continue;
+    const steps = Math.max(4, Math.ceil((b.t - a.t) / bends.period * PRIMITIVE_DEFAULTS.waveSmoothPointsPerCycle));
+    for (let step = side === 1 ? 0 : 1; step <= steps; step += 1) {
+      const fraction = step / steps;
+      const position = a.t + (b.t - a.t) * fraction;
+      const blend = a.sign && b.sign ? (1 - Math.cos(Math.PI * fraction)) / 2
+        : a.sign ? 1 - Math.cos(Math.PI * fraction / 2)
+        : Math.sin(Math.PI * fraction / 2);
+      const value = a.value + (b.value - a.value) * blend + bends.baseline.offset + bends.baseline.slope * position;
+      const u = minAlong + position * span;
+      points.push({
+        x: meanX + axisX * u + normalX * value,
+        y: meanY + axisY * u + normalY * value,
+        pressure: 0.5,
+        t: firstTime + (lastTime - firstTime) * position
+      });
+    }
+  }
+  const angle = normalizeLineAngle(axisAngle * 180 / Math.PI);
+  const wave = {
+    angle, amplitude: regularized.amplitude, wavelength: bends.period * span,
+    cycles: bendCycles, phase: 0,
+    baseline: { cx: meanX, cy: meanY, dx: axisX, dy: axisY },
+    score: 1 - bends.fitError * bends.fitError,
+    residual: bends.fitError * bends.amplitude,
+    peakSpread: regularized.peakSpread
+  };
+  const sensitivity = speedSensitivity(stroke, options);
+  return {
+    kind: "wave", points, bbox: computeBBox(points), angle, wave,
+    amplitude: wave.amplitude, wavelength: wave.wavelength, cycles: wave.cycles,
+    length, span, closed: false, smoothed: true,
+    speed: sensitivity.speed, speedFactor: sensitivity.factor
   };
 }
 
@@ -990,14 +1609,33 @@ function straightenLineStroke(stroke, options = {}) {
       points: line.points,
       bbox: line.bbox,
       primitive: "line",
+      anchorStart: line.anchorStart,
       angle: line.angle,
       barrier: true
     },
     line
   };
 }
+function straightenWaveStroke(stroke, options = {}) {
+  const wave = detectWave(stroke, options);
+  if (!wave) {
+    return null;
+  }
+  return {
+    stroke: {
+      ...stroke,
+      points: wave.points,
+      bbox: wave.bbox,
+      primitive: "wave",
+      angle: wave.angle,
+      wave: wave.wave,
+      barrier: true
+    },
+    shape: wave
+  };
+}
 
-function extractPrimitives(strokes, options = {}) {
+function extractPrimitives(strokes, options = {}, cache = null) {
   const lines = [];
   const shapes = [];
   const textStrokes = [];
@@ -1008,24 +1646,66 @@ function extractPrimitives(strokes, options = {}) {
       else shapes.push(prepared);
       continue;
     }
+    const cached = cache?.get(stroke);
+    if (cached && cached.points === stroke.points) {
+      if (cached.result?.line) lines.push(cached.result);
+      else if (cached.result?.shape) shapes.push(cached.result);
+      else textStrokes.push(stroke);
+      continue;
+    }
+    const remember = (result) => cache?.set(stroke, { points: stroke.points, result });
+    const arrow = options.arrowGestures !== false ? detectArrow(stroke) : null;
+    if (arrow) {
+      const result = { stroke: { ...stroke, points: arrow.points, bbox: arrow.bbox,
+        primitive: "arrow", barrier: true, angle: arrow.angle, arrow: arrow.arrow }, shape: arrow };
+      remember(result);
+      shapes.push(result);
+      continue;
+    }
     const shapeResult = straightenShapeStroke(stroke, options);
     if (shapeResult) {
+      remember(shapeResult);
       shapes.push(shapeResult);
       continue;
     }
     const ellipseResult = straightenEllipseStroke(stroke, options);
     if (ellipseResult) {
+      remember(ellipseResult);
       shapes.push(ellipseResult);
+      continue;
+    }
+    const waveResult = straightenWaveStroke(stroke, options);
+    if (waveResult) {
+      remember(waveResult);
+      shapes.push(waveResult);
       continue;
     }
     const lineResult = straightenLineStroke(stroke, options);
     if (lineResult) {
+      remember(lineResult);
       lines.push(lineResult);
     } else {
+      remember(null);
       textStrokes.push(stroke);
     }
   }
+  if (options.canvas?.mode === "a4-grid") {
+    for (const item of lines.concat(shapes)) {
+      const stroke = magnetizeStroke(item.stroke, options.canvas);
+      if (stroke === item.stroke) continue;
+      item.stroke = stroke;
+      if (item.line) item.line = { ...item.line, points: stroke.points, bbox: stroke.bbox, angle: stroke.angle };
+      if (item.shape) item.shape = { ...item.shape, points: stroke.points, bbox: stroke.bbox };
+    }
+  }
   return { lines, shapes, textStrokes };
+}
+
+function detectArrow(stroke) {
+  if (!stroke || !Array.isArray(stroke.points)) return null;
+  const result = continuousArrow(stroke);
+  return result ? { kind: "arrow", points: result.points, bbox: result.bbox, angle: result.angle,
+    arrow: result.arrow, closed: false, smoothed: true } : null;
 }
 
 function preparedPrimitive(stroke) {
@@ -1033,7 +1713,7 @@ function preparedPrimitive(stroke) {
   if (kind === "line") {
     return { stroke, line: { angle: stroke.angle, length: strokeLength(stroke), straightness: 1 } };
   }
-  if (!["ellipse", "rectangle", "angle", "open-rectangle"].includes(kind)) {
+  if (!["ellipse", "rectangle", "angle", "open-rectangle", "wave", "arrow"].includes(kind)) {
     return null;
   }
   if (kind === "ellipse" && !stroke.ellipse) return null;
@@ -1042,6 +1722,9 @@ function preparedPrimitive(stroke) {
     shape: {
       kind, points: stroke.points, bbox: stroke.bbox,
       ellipse: stroke.ellipse,
+      wave: stroke.wave,
+      arrow: stroke.arrow,
+      angle: stroke.angle,
       closed: kind === "ellipse" || kind === "rectangle"
     }
   };
@@ -1059,9 +1742,11 @@ function extractLineStrokes(strokes, options = {}) {
 
 module.exports = {
   PRIMITIVE_DEFAULTS,
+  detectArrow,
   detectEllipse,
   detectLine,
   detectShape,
+  detectWave,
   ellipseContainsStroke,
   ellipseStrokeCoverage,
   ellipseTouchesStroke,
@@ -1076,6 +1761,7 @@ module.exports = {
   straightenEllipseStroke,
   straightenLineStroke,
   straightenShapeStroke,
+  straightenWaveStroke,
   strokeSpeed
 };
 

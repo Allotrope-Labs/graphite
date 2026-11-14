@@ -1,0 +1,165 @@
+const { describe, test, expect } = require("bun:test");
+const { GraphiteEngine } = require("../engine");
+const { createStroke } = require("../engine/geometry");
+const { magnetizeStroke, marginX } = require("../engine/paper");
+const { BackgroundEngine } = require("../engine/background");
+const path = require("path");
+
+const makeEngine = (cellSize=16) => new GraphiteEngine({cellSize,paddingCells:1,smoothingCells:1,blockingMaxGapCells:4});
+const ink = (x,y=60) => Array.from({length:41},(_,i)=>({x:x+Math.sin(i/40*Math.PI*2)*3,y:y+i/2,t:i*4,pressure:0.5}));
+const rawLine = () => Array.from({length:81},(_,i)=>({x:2+i*3,y:34,t:i*4}));
+const polyline = (vertices) => vertices.slice(1).flatMap((b,index) => {
+  const a=vertices[index];
+  return Array.from({length:24},(_,step)=>({x:a[0]+(b[0]-a[0])*step/23,y:a[1]+(b[1]-a[1])*step/23,t:(index*24+step)*4}));
+});
+
+describe("notebook paper", () => {
+  test("fast diagonal flicks keep their exact first point through grid magnetism, preview, compile and reload", async () => {
+    const background=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
+    try {
+      for (const cellSize of [16,28,32]) {
+        const points=Array.from({length:41},(_,i)=>({x:cellSize*2+2+i*cellSize*.4*Math.cos(.9),
+          y:cellSize*3+3+i*cellSize*.4*Math.sin(.9),t:i*2,pressure:.4}));
+        const preview=makeEngine(cellSize),direct=makeEngine(cellSize),worker=makeEngine(cellSize);
+        for(const engine of [preview,direct,worker]) {
+          engine.setCanvas({mode:"a4-grid"});engine.addStroke(points,{id:"flick",createdAt:1000});
+        }
+        preview.preparePrimitiveStrokes();
+        const expected=preview.getWetStrokes()[0].points;
+        expect(expected[0].x).toBe(points[0].x);
+        expect(expected[0].y).toBe(points[0].y);
+        expect(expected[1].x-expected[0].x).toBeCloseTo(expected[1].y-expected[0].y,8);
+        const snapped=preview.getWetStrokes()[0];
+        expect(magnetizeStroke(snapped,preview.document.canvas)).toBe(snapped);
+        preview.preparePrimitiveStrokes();expect(preview.getWetStrokes()[0].points).toEqual(expected);
+        preview.compileWetStrokes();direct.compileWetStrokes();
+        const result=await background.run("compile",worker.options,{wetStrokes:worker.getWetStrokes(),nodes:[],canvas:worker.document.canvas});
+        worker.applyBackgroundResult(result,"compile");
+        expect(direct.getContentStrokes()[0].points).toEqual(expected);
+        expect(worker.getContentStrokes()[0].points).toEqual(expected);
+        preview.undo();preview.redo();
+        const loaded=makeEngine();loaded.load(preview.serialize());
+        expect(loaded.getContentStrokes()[0].points).toEqual(expected);
+        expect(loaded.getContentStrokes()[0].anchorStart).toBe(true);
+        expect(magnetizeStroke(loaded.getContentStrokes()[0],loaded.document.canvas).points).toEqual(expected);
+      }
+    } finally {background.close();}
+  });
+
+  test("canvas mode, width, height and local VDB resolution survive reload and legacy files stay free", () => {
+    const engine=makeEngine(); engine.setCanvas({mode:"a4-grid",widthCells:40,cellSize:28,height:4500});
+    const canvas=JSON.parse(engine.serialize()).canvas;
+    expect(canvas).toEqual({mode:"a4-grid",widthCells:40,cellSize:28,height:4500});
+    expect(marginX(canvas)).toBe(1008);
+    const loaded=makeEngine(8); loaded.load(engine.serialize());
+    expect(loaded.options.cellSize).toBe(28);
+    expect(loaded.document.grid.cellSize).toBe(28);
+    expect(loaded.document.canvas).toEqual(canvas);
+    const legacy=makeEngine(); legacy.load(JSON.stringify({canvas:{height:2600,cellSize:28},strokes:[rawLine()]}));
+    expect(legacy.document.canvas.mode).toBe("free-dots");
+    expect(legacy.document.canvas.cellSize).toBe(legacy.document.grid.cellSize);
+    expect(legacy.getWetStrokes()).toHaveLength(1);
+    expect(legacy.setCanvas({mode:"a4-grid"})).toBe(false);
+  });
+
+  test("fast main-text and margin strokes never merge, including later bakes and reload", () => {
+    const engine=makeEngine(); engine.setCanvas({mode:"a4-grid"});
+    engine.addStroke(ink(565),{createdAt:1000});
+    engine.addStroke(ink(586),{createdAt:1100});
+    engine.compileWetStrokes();
+    expect(engine.getNodes()).toHaveLength(2);
+    expect(new Set(engine.getNodes().map((node)=>node.paperRegion))).toEqual(new Set(["body","margin"]));
+    engine.addStroke(ink(570,90),{createdAt:1200}); engine.compileWetStrokes();
+    expect(engine.getNodes()).toHaveLength(2);
+    engine.undo(); engine.redo();
+    const loaded=makeEngine(); loaded.load(engine.serialize());
+    expect(loaded.getNodes()).toHaveLength(2);
+    const free=makeEngine(); free.addStroke(ink(565)); free.addStroke(ink(586)); free.compileWetStrokes();
+    expect(free.getNodes()).toHaveLength(1);
+  });
+
+  test("magnetic paper preserves right angles and snaps only nearby grid coordinates", () => {
+    const canvas={mode:"a4-grid",cellSize:28,widthCells:40};
+    const rectangle={...createStroke([[2,3],[282,3],[282,143],[2,143],[2,3]]),primitive:"rectangle",barrier:true};
+    const snapped=magnetizeStroke(rectangle,canvas);
+    expect(snapped.points.map(({x,y})=>[x,y])).toEqual([[0,0],[280,0],[280,140],[0,140],[0,0]]);
+    expect(magnetizeStroke(snapped,canvas)).toBe(snapped);
+    expect(magnetizeStroke(rectangle,{...canvas,mode:"free-dots"})).toBe(rectangle);
+    const distant={...createStroke([[6.5,6.5],[286.5,6.5]]),primitive:"line"};
+    expect(magnetizeStroke(distant,canvas)).toBe(distant);
+    expect(magnetizeStroke({...rectangle,primitive:"arrow"},canvas).points).toBe(rectangle.points);
+    for (const kind of ["angle","open-rectangle"]) {
+      const corners=kind==="angle"?[[5,5],[325,5],[325,165]]:[[5,5],[325,5],[325,165],[5,165]];
+      const result=magnetizeStroke({...createStroke(corners),primitive:kind},{...canvas,cellSize:32});
+      expect(result.points.every((point)=>point.x%16===0&&point.y%16===0)).toBe(true);
+    }
+  });
+
+  test("preview, direct compile, undo and reload keep the same magnetic line", () => {
+    const preview=makeEngine(), direct=makeEngine();
+    for (const engine of [preview,direct]) {engine.setCanvas({mode:"a4-grid"});engine.addStroke(rawLine(),{id:"line"});}
+    preview.preparePrimitiveStrokes();
+    const expected=preview.getWetStrokes()[0].points;
+    expect(expected.map(({x,y})=>[x,y])).toEqual([[0,32],[240,32]]);
+    for(let i=0;i<3;i+=1) preview.preparePrimitiveStrokes();
+    expect(preview.getWetStrokes()[0].points).toEqual(expected);
+    preview.compileWetStrokes(); direct.compileWetStrokes();
+    expect(direct.getNodes()[0].strokes[0].points).toEqual(expected);
+    preview.undo(); preview.redo();
+    const loaded=makeEngine();loaded.load(preview.serialize());
+    expect(loaded.getNodes()[0].strokes[0].points).toEqual(expected);
+  });
+
+  test("background processing uses document paper and keeps main text separate from margin notes", async () => {
+    const background=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
+    try {
+      const engine=makeEngine();engine.setCanvas({mode:"a4-grid"});
+      engine.addStroke(ink(565));engine.addStroke(ink(586));engine.addStroke(rawLine());
+      const result=await background.run("compile",engine.options,{wetStrokes:engine.getWetStrokes(),nodes:[],canvas:engine.document.canvas});
+      engine.applyBackgroundResult(result,"compile");
+      expect(engine.getNodes()).toHaveLength(3);
+      expect(engine.getNodes().find((node)=>node.primitive==="line").strokes[0].points.map(({x,y})=>[x,y])).toEqual([[0,32],[240,32]]);
+      expect(engine.getNodes().filter((node)=>node.paperRegion==="margin")).toHaveLength(1);
+    } finally {background.close();}
+  });
+
+  test("malformed canvas metadata remains loadable and crossing ink retains its occupied cells", () => {
+    const engine=makeEngine();engine.load('{"canvas":null,"nodes":[]}');
+    expect(engine.document.canvas.mode).toBe("free-dots");
+    engine.setCanvas({mode:"a4-grid"});
+    const stroke=createStroke(ink(575));
+    const node=engine.document.addNode({id:"crossing",kind:"text",strokes:[stroke],bbox:stroke.bbox});
+    const cells=engine.document.grid.getOwnerCells(node.id);
+    for(const key of require("../engine/geometry").rasterizeStroke(stroke.points,16)) expect(cells.has(key)).toBe(true);
+  });
+
+  test("paper leaves freehand ink, waves, ellipses and continuous arrows identical to free canvas", () => {
+    const wave=require("./fixtures/contours").waves[0].map(([x,y],index)=>({x:x+2,y:y+102,t:index*4}));
+    const ellipse=Array.from({length:101},(_,index)=>({x:200+80*Math.cos(index/100*Math.PI*2),y:200+50*Math.sin(index/100*Math.PI*2),t:index*4}));
+    const arrow=polyline([[2,34],[202,34],[175,14],[202,34],[175,54]]);
+    for (const [points,primitive] of [[ink(102),undefined],[wave,"wave"],[ellipse,"ellipse"],[arrow,"arrow"]]) {
+      const paper=makeEngine(),free=makeEngine();paper.setCanvas({mode:"a4-grid"});
+      for(const engine of [paper,free]) {
+        engine.addStroke(points);engine.preparePrimitiveStrokes();
+      }
+      expect(paper.getWetStrokes()[0].primitive).toBe(primitive);
+      expect(paper.getWetStrokes()[0].points).toEqual(free.getWetStrokes()[0].points);
+      paper.compileWetStrokes();free.compileWetStrokes();
+      expect(paper.getNodes()[0].strokes[0].points).toEqual(free.getNodes()[0].strokes[0].points);
+    }
+  });
+
+  test("magnetic shafts still accept arrow wings and compiled notebook ink can be erased and restored", () => {
+    const engine=makeEngine();engine.setCanvas({mode:"a4-grid"});
+    engine.addStroke(polyline([[2,34],[202,34]]),{createdAt:1000});engine.preparePrimitiveStrokes();
+    engine.addStroke(polyline([[202,34],[176,16]]),{createdAt:1300});
+    expect(engine.addStroke(polyline([[176,52],[202,34]]),{createdAt:1600}).primitive).toBe("arrow");
+    const eraser=makeEngine();eraser.setCanvas({mode:"a4-grid"});eraser.configure({scratchErase:true});
+    eraser.addStroke(rawLine());eraser.preparePrimitiveStrokes();eraser.compileWetStrokes();
+    const scratch=polyline([[0,14],[30,50],[60,14],[90,50],[120,14],[150,50],[180,14],[210,50],[240,14]]);
+    expect(eraser.addStroke(scratch).gesture).toBe("erase");
+    expect(eraser.getContentStrokes()).toHaveLength(0);
+    eraser.undo();
+    expect(eraser.getNodes()[0].strokes[0].points.map(({x,y})=>[x,y])).toEqual([[0,32],[240,32]]);
+  });
+});

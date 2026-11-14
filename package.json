@@ -3,7 +3,7 @@
   "version": "0.14.1",
   "private": true,
   "scripts": {
-    "build": "bun build src/main.js --target=node --format=cjs --external obsidian --outfile=main.js",
-    "test": "bun test ./scripts/primitives.test.js ./scripts/snapping.test.js"
+    "build": "bun build engine/worker.js --target=node --format=cjs --outfile=engine-worker.js && bun build src/main.js --target=node --format=cjs --external obsidian --outfile=main.js",
+    "test": "bun test ./scripts/primitives.test.js ./scripts/snapping.test.js ./scripts/gestures.test.js ./scripts/view-gestures.test.js ./scripts/performance.test.js ./scripts/background.test.js ./scripts/paper.test.js ./scripts/vdb.test.js ./scripts/plugin.test.js"
   }
 }
