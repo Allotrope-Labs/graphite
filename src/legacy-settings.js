@@ -1,11 +1,20 @@
 // Settings tab and defaults for this version of Graphite.
-const { PluginSettingTab, Setting } = require("obsidian");
+const { Notice, PluginSettingTab, Setting } = require("obsidian");
 const { ENGINE_DEFAULTS } = require("../engine/index.js");
 
 const DEFAULT_DEBUG_SETTINGS = {
   cellSize: ENGINE_DEFAULTS.cellSize,
   paddingCells: ENGINE_DEFAULTS.paddingCells,
-  smoothingCells: ENGINE_DEFAULTS.smoothingCells
+  smoothingCells: ENGINE_DEFAULTS.smoothingCells,
+  blockingMaxGapCells: ENGINE_DEFAULTS.blockingMaxGapCells,
+  clusterXRadiusFast: ENGINE_DEFAULTS.clusterXRadiusFast,
+  clusterXRadiusSlow: ENGINE_DEFAULTS.clusterXRadiusSlow,
+  clusterYRadius: ENGINE_DEFAULTS.clusterYRadius,
+  fastTimeGapMs: ENGINE_DEFAULTS.fastTimeGapMs,
+  lineTolerancePx: ENGINE_DEFAULTS.lineTolerancePx,
+  lineMinVoxels: ENGINE_DEFAULTS.lineMinVoxels,
+  ellipseSensitivity: ENGINE_DEFAULTS.ellipseSensitivity,
+  recognitionLanguage: "auto"
 };
 
 class GraphiteDebugSettingsTab extends PluginSettingTab {
@@ -62,8 +71,157 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
+      .setName("Блокировка VDB: макс. щель (воксели)")
+      .setDesc("Заполняет L-углы и горизонтальные/вертикальные щели до указанной длины.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(0, 16, 1)
+          .setValue(this.plugin.debugSettings.blockingMaxGapCells)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ blockingMaxGapCells: value });
+          });
+      });
+
+    containerEl.createEl("h3", { text: "Кластеризация" });
+
+    new Setting(containerEl)
+      .setName("Горизонтальный радиус: быстро (px)")
+      .setDesc("Радиус по горизонтали, если следующий штрих начат в пределах быстрой паузы.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(24, 120, 4)
+          .setValue(this.plugin.debugSettings.clusterXRadiusFast)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ clusterXRadiusFast: value });
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Горизонтальный радиус: пауза (px)")
+      .setDesc("Радиус по горизонтали после более длинной паузы между штрихами.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(12, 80, 2)
+          .setValue(this.plugin.debugSettings.clusterXRadiusSlow)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ clusterXRadiusSlow: value });
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Вертикальный радиус (px)")
+      .setDesc("Вертикальное расстояние, при котором штрихи ещё считаются одной строкой.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(8, 40, 2)
+          .setValue(this.plugin.debugSettings.clusterYRadius)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ clusterYRadius: value });
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Быстрая пауза (мс)")
+      .setDesc("Пауза после отпускания пера, в течение которой действует быстрый горизонтальный радиус.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(100, 1000, 50)
+          .setValue(this.plugin.debugSettings.fastTimeGapMs)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ fastTimeGapMs: value });
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Допуск строки (px)")
+      .setDesc("Насколько низ штриха может отличаться, чтобы попасть в ту же строку.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(8, 32, 2)
+          .setValue(this.plugin.debugSettings.lineTolerancePx)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ lineTolerancePx: value });
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Линия: мин. длина (воксели)")
+      .setDesc("Кривая длиннее этого порога заменяется прямой, если она похожа на линию.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(4, 32, 1)
+          .setValue(this.plugin.debugSettings.lineMinVoxels)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ lineMinVoxels: value });
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Эллипс: чувствительность")
+      .setDesc("Больше значение — эллипс распознаётся при более сильном дрожании и нахлёсте.")
+      .addSlider((slider) => {
+        slider
+          .setLimits(0.5, 2, 0.1)
+          .setValue(this.plugin.debugSettings.ellipseSensitivity)
+          .setDynamicTooltip()
+          .onChange((value) => {
+            this.plugin.setDebugSettings({ ellipseSensitivity: value });
+          });
+      });
+
+    if (this.plugin.recognitionEnabled) {
+      containerEl.createEl("h3", { text: "Распознавание" });
+
+      new Setting(containerEl)
+        .setName("Язык рукописи")
+        .setDesc("Авто выбирает русский или английский по кандидатам распознавания.")
+        .addDropdown((dropdown) => {
+          dropdown
+            .addOptions({
+              auto: "Авто",
+              ru: "Русский",
+              en: "English"
+            })
+            .setValue(this.plugin.debugSettings.recognitionLanguage || "auto")
+            .onChange((value) => {
+              this.plugin.setDebugSettings({ recognitionLanguage: value });
+            });
+        });
+
+      new Setting(containerEl)
+        .setName("Windows Ink helper")
+        .setDesc("Локальное распознавание работает без сети. Проверьте, что helper собран.")
+        .addButton((button) => {
+          button.setButtonText("Проверить").onClick(() => {
+            new Notice(
+              this.plugin.isRecognitionAvailable()
+                ? "Windows Ink helper готов."
+                : "Windows Ink helper не найден. Соберите native/windows-ink-helper/build.ps1."
+            );
+          });
+        })
+        .addButton((button) => {
+          button.setButtonText("Распознать лист").onClick(() => {
+            const view = this.plugin.getActiveGraphiteView();
+            if (!view) {
+              new Notice("Откройте файл .gph или .graphite.");
+              return;
+            }
+            view.recognizeText();
+          });
+        });
+    }
+
+    new Setting(containerEl)
       .setName("Сбросить настройки")
-      .setDesc(`Вернуть разрешение ${DEFAULT_DEBUG_SETTINGS.cellSize}px, паддинг ${DEFAULT_DEBUG_SETTINGS.paddingCells} вокс. и сглаживание ${DEFAULT_DEBUG_SETTINGS.smoothingCells} вокс.`)
+      .setDesc("Вернуть стандартные значения VDB и кластеризации.")
       .addButton((button) => {
         button.setButtonText("Сбросить").onClick(() => {
           this.plugin.setDebugSettings({ ...DEFAULT_DEBUG_SETTINGS });
@@ -77,3 +235,4 @@ module.exports = {
   DEFAULT_DEBUG_SETTINGS,
   GraphiteDebugSettingsTab
 };
+

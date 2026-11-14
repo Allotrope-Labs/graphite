@@ -1,16 +1,22 @@
-const { Plugin, TextFileView, Notice } = require("obsidian");
+const { Modal, Plugin, TextFileView, Notice } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometry");
 const { DEFAULT_DEBUG_SETTINGS, GraphiteDebugSettingsTab } = require("../src/legacy-settings.js");
+const {
+  isAvailable: isRecognitionAvailable,
+  recognizeNode
+} = require("./recognition/index.js");
 
 const VIEW_TYPE = "graphite-canvas";
 const EXTENSIONS = ["gph", "graphite"];
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SAVE_DELAY_MS = 10000;
+const VDB_PREVIEW_DELAY_MS = 1000;
 const TIMER_RADIUS = 20;
 const TIMER_CIRCUMFERENCE = 2 * Math.PI * TIMER_RADIUS;
 const MIN_SURFACE_HEIGHT = 2400;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
+const RECOGNITION_ENABLED = false;
 
 function createSvgElement(tag, attributes) {
   const element = document.createElementNS(SVG_NS, tag);
@@ -28,6 +34,83 @@ function emptyElement(element) {
   }
 }
 
+class RecognitionModal extends Modal {
+  constructor(app, items, onApply) {
+    super(app);
+    this.items = Array.isArray(items) ? items : [];
+    this.onApply = onApply;
+    this.textareas = new Map();
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: "Распознавание рукописи" });
+    contentEl.createEl("p", {
+      cls: "graphite-recognition-hint",
+      text: "Проверьте текст. Штрихи останутся в файле и их можно будет вернуть."
+    });
+
+    for (const item of this.items) {
+      const block = contentEl.createDiv({ cls: "graphite-recognition-item" });
+      block.createDiv({
+        cls: "graphite-recognition-meta",
+        text: `${item.language || "auto"} · ${String(item.nodeId || "").slice(0, 20)}`
+      });
+      const textarea = block.createEl("textarea", {
+        cls: "graphite-recognition-text"
+      });
+      textarea.value = item.text || "";
+      textarea.rows = Math.max(2, (item.text || "").split(/\r?\n/).length + 1);
+      textarea.spellcheck = false;
+      this.textareas.set(item.nodeId, textarea);
+
+      const candidates = Array.isArray(item.candidates)
+        ? Array.from(new Set(item.candidates.filter(Boolean))).slice(0, 6)
+        : [];
+      if (candidates.length > 0) {
+        const chips = block.createDiv({ cls: "graphite-recognition-candidates" });
+        for (const candidate of candidates) {
+          const chip = chips.createEl("button", {
+            cls: "graphite-recognition-candidate",
+            text: candidate
+          });
+          chip.addEventListener("click", () => {
+            textarea.value = candidate;
+            textarea.focus();
+          });
+        }
+      }
+    }
+
+    const actions = contentEl.createDiv({ cls: "graphite-recognition-actions" });
+    const apply = actions.createEl("button", {
+      cls: "mod-cta",
+      text: "Заменить штрихи текстом"
+    });
+    apply.addEventListener("click", () => {
+      const edited = [];
+      for (const item of this.items) {
+        const textarea = this.textareas.get(item.nodeId);
+        const text = textarea ? textarea.value.trim() : "";
+        if (text) {
+          edited.push({ ...item, text });
+        }
+      }
+      this.close();
+      if (edited.length > 0) {
+        this.onApply(edited);
+      }
+    });
+    const cancel = actions.createEl("button", { text: "Оставить рукопись" });
+    cancel.addEventListener("click", () => this.close());
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 class GraphiteView extends TextFileView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -36,7 +119,15 @@ class GraphiteView extends TextFileView {
     this.engine = new GraphiteEngine({
       cellSize: settings.cellSize,
       paddingCells: settings.paddingCells,
-      smoothingCells: settings.smoothingCells
+      smoothingCells: settings.smoothingCells,
+      blockingMaxGapCells: settings.blockingMaxGapCells,
+      clusterXRadiusFast: settings.clusterXRadiusFast,
+      clusterXRadiusSlow: settings.clusterXRadiusSlow,
+      clusterYRadius: settings.clusterYRadius,
+      fastTimeGapMs: settings.fastTimeGapMs,
+      lineTolerancePx: settings.lineTolerancePx,
+      lineMinVoxels: settings.lineMinVoxels,
+      ellipseSensitivity: settings.ellipseSensitivity
     });
     this.ready = false;
     this.drawing = false;
@@ -50,6 +141,7 @@ class GraphiteView extends TextFileView {
     this.timerFrame = null;
     this.saveTimeout = null;
     this.hideTimeout = null;
+    this.vdbPreviewTimeout = null;
     this.timerDeadline = 0;
     this.timerDone = false;
   }
@@ -85,10 +177,10 @@ class GraphiteView extends TextFileView {
     this.surfaceEl.appendChild(this.svg);
 
     this.hintEl = this.contentEl.createDiv({ cls: "graphite-hint" });
-    this.hintEl.createDiv({ cls: "graphite-hint-title", text: "РҐРѕР»СЃС‚ Graphite" });
+    this.hintEl.createDiv({ cls: "graphite-hint-title", text: "Холст Graphite" });
     this.hintEl.createDiv({
       cls: "graphite-hint-text",
-      text: "Р РёСЃСѓР№С‚Рµ РјС‹С€СЊСЋ РёР»Рё РїРµСЂРѕРј. Р§РµСЂРµР· 10 СЃРµРєСѓРЅРґ РїРѕСЃР»Рµ РѕС‚РїСѓСЃРєР°РЅРёСЏ С€С‚СЂРёС…Рё РєРѕРјРїРёР»РёСЂСѓСЋС‚СЃСЏ РІ СѓР·Р»С‹ Рё РїРѕР»СѓС‡Р°СЋС‚ VDB-РіСЂР°РЅРёС†Сѓ."
+      text: "Рисуйте мышью или пером. Через 10 секунд после отпускания штрихи компилируются в узлы и получают VDB-границу."
     });
 
     this.buildTimer();
@@ -117,7 +209,7 @@ class GraphiteView extends TextFileView {
   buildTimer() {
     this.timerEl = this.contentEl.createDiv({ cls: "graphite-timer is-hidden" });
     this.timerEl.setAttribute("aria-live", "polite");
-    this.timerEl.setAttribute("title", "РљРѕРјРїРёР»СЏС†РёСЏ С‡РµСЂРµР· 10 СЃРµРєСѓРЅРґ РїРѕСЃР»Рµ РїРѕСЃР»РµРґРЅРµРіРѕ С€С‚СЂРёС…Р°");
+    this.timerEl.setAttribute("title", "VDB-превью через 1 секунду, компиляция через 10 секунд после последнего штриха");
 
     const timerSvg = createSvgElement("svg", { viewBox: "0 0 48 48" });
     this.timerBg = createSvgElement("circle", {
@@ -349,10 +441,54 @@ class GraphiteView extends TextFileView {
     this.debugGroup.appendChild(debugLayer);
 
     const nodeLayer = createSvgElement("g", { class: "graphite-node" });
-    for (const stroke of node.strokes || []) {
-      nodeLayer.appendChild(this.createStrokePath(stroke));
+    if (node.renderMode === "text" && typeof node.recognizedText === "string") {
+      this.renderRecognizedText(node, nodeLayer, color);
+    } else {
+      for (const stroke of node.strokes || []) {
+        nodeLayer.appendChild(this.createStrokePath(stroke));
+      }
     }
     this.nodeGroup.appendChild(nodeLayer);
+  }
+
+  renderRecognizedText(node, nodeLayer, color) {
+    const text = node.recognizedText || "";
+    const textLines = text.split(/\r?\n/);
+    const lines =
+      Array.isArray(node.lines) && node.lines.length > 0
+        ? node.lines
+        : [
+            {
+              bbox: node.bbox,
+              baseline: Number.isFinite(node.baseline) ? node.baseline : null
+            }
+          ];
+
+    for (let index = 0; index < Math.max(lines.length, textLines.length); index += 1) {
+      const lineText = textLines[index] || "";
+      if (!lineText) {
+        continue;
+      }
+      const line = lines[Math.min(index, lines.length - 1)] || {};
+      const bbox = line.bbox && Number.isFinite(line.bbox.minX) ? line.bbox : node.bbox;
+      const height = Math.max(12, bbox.maxY - bbox.minY);
+      const fontSize = Math.max(10, Math.min(120, height * 0.74));
+      const baseline = Number.isFinite(line.baseline)
+        ? line.baseline
+        : bbox.maxY - fontSize * 0.18;
+      const textElement = createSvgElement("text", {
+        class: "graphite-recognized-text",
+        x: bbox.minX,
+        y: baseline,
+        fill: color,
+        "font-size": fontSize,
+        "font-family": "'Segoe UI', 'SF Pro Text', system-ui, sans-serif",
+        "font-weight": "500",
+        "data-node-id": node.id
+      });
+      textElement.textContent = lineText;
+      nodeLayer.appendChild(textElement);
+    }
   }
 
   renderAll() {
@@ -368,10 +504,38 @@ class GraphiteView extends TextFileView {
     for (const node of nodes) {
       this.renderNode(node, nodeMap);
     }
+    this.renderWetVdbPreview();
     for (const stroke of this.engine.getWetStrokes()) {
       this.wetGroup.appendChild(this.createStrokePath(stroke));
     }
     this.updateHint();
+  }
+
+  renderWetVdbPreview() {
+    const preview = this.engine.getWetVdbPreview();
+    if (!preview || !Array.isArray(preview.boundary) || preview.boundary.length === 0) {
+      return;
+    }
+    const cellSize = preview.cellSize || 32;
+    const layer = createSvgElement("g", { class: "graphite-vdb-preview" });
+    for (const run of mergeCellRuns(pairsToCellSet(preview.boundary))) {
+      layer.appendChild(
+        createSvgElement("rect", {
+          class: "graphite-vdb-preview-cell",
+          x: run.start * cellSize,
+          y: run.cy * cellSize,
+          width: (run.end - run.start + 1) * cellSize,
+          height: cellSize,
+          fill: "#5b8def",
+          "fill-opacity": "0.08",
+          stroke: "#5b8def",
+          "stroke-opacity": "0.45",
+          "stroke-width": "1",
+          "stroke-dasharray": "4 3"
+        })
+      );
+    }
+    this.debugGroup.appendChild(layer);
   }
 
   updateHint() {
@@ -484,7 +648,7 @@ class GraphiteView extends TextFileView {
       }
       const stroke = this.engine.addStroke(points);
       if (stroke) {
-        this.wetGroup.appendChild(this.createStrokePath(stroke));
+        this.renderAll();
         this.dirty = true;
       }
     }
@@ -533,6 +697,115 @@ class GraphiteView extends TextFileView {
     await this.saveNow();
   }
 
+  async recognizeText() {
+    if (!this.plugin.recognitionEnabled) {
+      return;
+    }
+    if (typeof process !== "undefined" && process.platform !== "win32") {
+      new Notice("Распознавание рукописи пока доступно только в Windows.");
+      return;
+    }
+    const pluginDir = this.plugin.getPluginDirectory();
+    if (!isRecognitionAvailable(pluginDir)) {
+      new Notice(
+        "Windows Ink helper не найден. Соберите native/windows-ink-helper/build.ps1."
+      );
+      return;
+    }
+    const nodes = this.engine
+      .getNodes()
+      .filter(
+        (node) =>
+          node.kind === "text" &&
+          node.renderMode !== "text" &&
+          Array.isArray(node.strokes) &&
+          node.strokes.length > 0
+      );
+    if (nodes.length === 0) {
+      new Notice("Нет рукописных текстовых узлов для распознавания.");
+      return;
+    }
+
+    const language = this.plugin.debugSettings.recognitionLanguage || "auto";
+    const items = [];
+    const failures = [];
+    for (const node of nodes) {
+      const result = await recognizeNode(node, { pluginDir, language });
+      if (!result.ok || !result.text) {
+        failures.push(node.id);
+        continue;
+      }
+      const lines = Array.isArray(result.lines) ? result.lines : [];
+      const languages = Array.from(
+        new Set(lines.map((line) => line.language).filter(Boolean))
+      );
+      const candidates =
+        lines.length === 1 && Array.isArray(lines[0].candidates)
+          ? Array.from(new Set(lines[0].candidates)).slice(0, 8)
+          : [];
+      items.push({
+        nodeId: node.id,
+        text: result.text,
+        language: languages.length === 1 ? languages[0] : "mixed",
+        candidates,
+        provider: result.provider
+      });
+    }
+
+    if (items.length === 0) {
+      new Notice("Не удалось распознать рукопись.");
+      return;
+    }
+    if (failures.length > 0) {
+      new Notice(`Не распознано узлов: ${failures.length}.`);
+    }
+    new RecognitionModal(this.app, items, (edited) => {
+      this.applyRecognition(edited).catch((error) => {
+        console.error("Graphite Files: recognition apply failed", error);
+        new Notice("Не удалось применить распознанный текст.");
+      });
+    }).open();
+  }
+
+  async applyRecognition(items) {
+    const changed = this.engine.setNodesText(
+      items.map((item) => ({
+        nodeId: item.nodeId,
+        text: item.text,
+        meta: {
+          provider: item.provider,
+          language: item.language,
+          candidates: item.candidates
+        }
+      }))
+    );
+    if (!changed) {
+      return;
+    }
+    this.renderAll();
+    this.dirty = true;
+    await this.saveNow();
+    new Notice(`Распознано узлов: ${items.length}.`);
+  }
+
+  async restoreText() {
+    const ids = this.engine
+      .getNodes()
+      .filter((node) => node.renderMode === "text")
+      .map((node) => node.id);
+    if (ids.length === 0) {
+      new Notice("Нет распознанных текстовых узлов.");
+      return;
+    }
+    if (!this.engine.clearNodesText(ids)) {
+      return;
+    }
+    this.renderAll();
+    this.dirty = true;
+    await this.saveNow();
+    new Notice(`Возвращена рукопись: ${ids.length}.`);
+  }
+
   startTimer() {
     this.cancelTimer();
     this.timerDone = false;
@@ -556,6 +829,28 @@ class GraphiteView extends TextFileView {
     };
     this.timerFrame = requestAnimationFrame(tick);
     this.saveTimeout = setTimeout(() => this.completeTimer(), SAVE_DELAY_MS + 50);
+    this.scheduleVdbPreview();
+  }
+
+  scheduleVdbPreview() {
+    if (this.vdbPreviewTimeout) {
+      clearTimeout(this.vdbPreviewTimeout);
+    }
+    this.vdbPreviewTimeout = setTimeout(() => {
+      this.vdbPreviewTimeout = null;
+      this.prepareVdbPreview();
+    }, VDB_PREVIEW_DELAY_MS);
+  }
+
+  prepareVdbPreview() {
+    if (!this.ready || this.drawing) {
+      return;
+    }
+    const changed = this.engine.preparePrimitiveStrokes();
+    this.renderAll();
+    if (changed > 0) {
+      this.dirty = true;
+    }
   }
 
   updateTimerVisual(remainingMs) {
@@ -577,9 +872,13 @@ class GraphiteView extends TextFileView {
       clearTimeout(this.saveTimeout);
       this.saveTimeout = null;
     }
+    if (this.vdbPreviewTimeout) {
+      clearTimeout(this.vdbPreviewTimeout);
+      this.vdbPreviewTimeout = null;
+    }
 
     this.timerRing.style.strokeDashoffset = "0";
-    this.timerText.textContent = "вњ“";
+    this.timerText.textContent = "✓";
     this.timerEl.classList.add("is-done");
     this.compileAndSave();
 
@@ -599,7 +898,7 @@ class GraphiteView extends TextFileView {
       }
     } catch (error) {
       console.error("Graphite Files: compilation failed", error);
-      new Notice("РќРµ СѓРґР°Р»РѕСЃСЊ СЃРєРѕРјРїРёР»РёСЂРѕРІР°С‚СЊ РѕСЃС‚СЂРѕРІРєРё Graphite");
+      new Notice("Не удалось скомпилировать островки Graphite");
     }
     await this.saveNow();
   }
@@ -612,6 +911,10 @@ class GraphiteView extends TextFileView {
     if (this.saveTimeout) {
       clearTimeout(this.saveTimeout);
       this.saveTimeout = null;
+    }
+    if (this.vdbPreviewTimeout) {
+      clearTimeout(this.vdbPreviewTimeout);
+      this.vdbPreviewTimeout = null;
     }
     if (this.hideTimeout) {
       clearTimeout(this.hideTimeout);
@@ -632,7 +935,7 @@ class GraphiteView extends TextFileView {
       await this.save(false);
     } catch (error) {
       console.error("Graphite Files: failed to save drawing", error);
-      new Notice("РќРµ СѓРґР°Р»РѕСЃСЊ СЃРѕС…СЂР°РЅРёС‚СЊ С„Р°Р№Р» Graphite");
+      new Notice("Не удалось сохранить файл Graphite");
       return;
     }
     this.dirty = false;
@@ -645,7 +948,15 @@ class GraphiteView extends TextFileView {
     const changed = this.engine.configure({
       cellSize: settings.cellSize,
       paddingCells: settings.paddingCells,
-      smoothingCells: settings.smoothingCells
+      smoothingCells: settings.smoothingCells,
+      blockingMaxGapCells: settings.blockingMaxGapCells,
+      clusterXRadiusFast: settings.clusterXRadiusFast,
+      clusterXRadiusSlow: settings.clusterXRadiusSlow,
+      clusterYRadius: settings.clusterYRadius,
+      fastTimeGapMs: settings.fastTimeGapMs,
+      lineTolerancePx: settings.lineTolerancePx,
+      lineMinVoxels: settings.lineMinVoxels,
+      ellipseSensitivity: settings.ellipseSensitivity
     });
     if (changed && this.ready) {
       this.renderAll();
@@ -736,11 +1047,108 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
           : DEFAULT_DEBUG_SETTINGS.paddingCells,
       smoothingCells: Number.isFinite(saved && saved.smoothingCells)
         ? saved.smoothingCells
-        : DEFAULT_DEBUG_SETTINGS.smoothingCells
+        : DEFAULT_DEBUG_SETTINGS.smoothingCells,
+      blockingMaxGapCells: Number.isFinite(saved && saved.blockingMaxGapCells)
+        ? saved.blockingMaxGapCells
+        : DEFAULT_DEBUG_SETTINGS.blockingMaxGapCells,
+      clusterXRadiusFast: Number.isFinite(saved && saved.clusterXRadiusFast)
+        ? saved.clusterXRadiusFast
+        : DEFAULT_DEBUG_SETTINGS.clusterXRadiusFast,
+      clusterXRadiusSlow: Number.isFinite(saved && saved.clusterXRadiusSlow)
+        ? saved.clusterXRadiusSlow
+        : DEFAULT_DEBUG_SETTINGS.clusterXRadiusSlow,
+      clusterYRadius: Number.isFinite(saved && saved.clusterYRadius)
+        ? saved.clusterYRadius
+        : DEFAULT_DEBUG_SETTINGS.clusterYRadius,
+      fastTimeGapMs: Number.isFinite(saved && saved.fastTimeGapMs)
+        ? saved.fastTimeGapMs
+        : DEFAULT_DEBUG_SETTINGS.fastTimeGapMs,
+      lineTolerancePx: Number.isFinite(saved && saved.lineTolerancePx)
+        ? saved.lineTolerancePx
+        : DEFAULT_DEBUG_SETTINGS.lineTolerancePx,
+      lineMinVoxels: Number.isFinite(saved && saved.lineMinVoxels)
+        ? saved.lineMinVoxels
+        : DEFAULT_DEBUG_SETTINGS.lineMinVoxels,
+      ellipseSensitivity: Number.isFinite(saved && saved.ellipseSensitivity)
+        ? saved.ellipseSensitivity
+        : DEFAULT_DEBUG_SETTINGS.ellipseSensitivity,
+      recognitionLanguage:
+        saved &&
+        (saved.recognitionLanguage === "ru" ||
+          saved.recognitionLanguage === "en" ||
+          saved.recognitionLanguage === "auto")
+          ? saved.recognitionLanguage
+          : "auto"
     };
+    this.recognitionEnabled = RECOGNITION_ENABLED;
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
     this.registerExtensions(EXTENSIONS, VIEW_TYPE);
     this.addSettingTab(new GraphiteDebugSettingsTab(this.app, this));
+    if (RECOGNITION_ENABLED) {
+      this.addCommand({
+        id: "recognize-handwriting",
+        name: "Распознать рукописный текст",
+        callback: () => {
+          const view = this.getActiveGraphiteView();
+          if (!view) {
+            new Notice("Откройте файл .gph или .graphite.");
+            return;
+          }
+          view.recognizeText();
+        }
+      });
+      this.addCommand({
+        id: "restore-handwriting",
+        name: "Вернуть рукопись вместо текста",
+        callback: () => {
+          const view = this.getActiveGraphiteView();
+          if (!view) {
+            new Notice("Откройте файл .gph или .graphite.");
+            return;
+          }
+          view.restoreText();
+        }
+      });
+    }
+  }
+
+  getActiveGraphiteView() {
+    return this.app.workspace.getActiveViewOfType(GraphiteView);
+  }
+
+  isRecognitionAvailable() {
+    return isRecognitionAvailable(this.getPluginDirectory());
+  }
+
+  getPluginDirectory() {
+    const adapter = this.app.vault.adapter;
+    let dir = this.manifest && this.manifest.dir ? this.manifest.dir : "";
+    if (!dir && this.manifest && this.manifest.id) {
+      const configDir = this.app.vault.configDir || ".obsidian";
+      dir = `${configDir}/plugins/${this.manifest.id}`;
+    }
+    if (!dir) {
+      return "";
+    }
+    if (adapter && typeof adapter.getFullPath === "function") {
+      try {
+        const nodePath = require("path");
+        if (nodePath.isAbsolute(dir)) {
+          return dir;
+        }
+      } catch (error) {
+        return dir;
+      }
+      return adapter.getFullPath(dir);
+    }
+    if (adapter && typeof adapter.basePath === "string") {
+      try {
+        return require("path").join(adapter.basePath, dir);
+      } catch (error) {
+        return `${adapter.basePath}/${dir}`;
+      }
+    }
+    return dir;
   }
 
   setDebugSettings(partial) {
@@ -767,3 +1175,5 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     }
   }
 };
+
+

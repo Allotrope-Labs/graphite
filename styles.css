@@ -48,12 +48,15 @@
 .graphite-node-debug,
 .graphite-vdb-cell,
 .graphite-vdb-occupied,
+.graphite-vdb-preview,
+.graphite-vdb-preview-cell,
 .graphite-binding {
   pointer-events: none;
 }
 
 .graphite-vdb-cell,
-.graphite-vdb-occupied {
+.graphite-vdb-occupied,
+.graphite-vdb-preview-cell {
   shape-rendering: crispEdges;
 }
 
@@ -159,4 +162,54 @@
 
 .graphite-timer.is-done .graphite-timer-text {
   color: var(--color-green, var(--interactive-accent));
+}
+
+.graphite-recognized-text {
+  pointer-events: none;
+  user-select: none;
+}
+
+.graphite-recognition-hint {
+  color: var(--text-muted);
+  margin-bottom: 16px;
+}
+
+.graphite-recognition-item {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+}
+
+.graphite-recognition-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-bottom: 6px;
+}
+
+.graphite-recognition-text {
+  box-sizing: border-box;
+  font-family: var(--font-text);
+  min-height: 52px;
+  resize: vertical;
+  width: 100%;
+}
+
+.graphite-recognition-candidates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.graphite-recognition-candidate {
+  font-size: 12px;
+  padding: 2px 8px;
+}
+
+.graphite-recognition-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
 }

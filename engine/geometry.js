@@ -97,11 +97,47 @@ function normalizeStroke(raw) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.points)) {
     return null;
   }
-  return createStroke(raw.points, {
+  const stroke = createStroke(raw.points, {
     id: raw.id,
     createdAt: raw.createdAt,
     bbox: raw.bbox
   });
+  if (typeof raw.primitive === "string") {
+    stroke.primitive = raw.primitive;
+  }
+  if (raw.barrier === true) {
+    stroke.barrier = true;
+  }
+  if (Number.isFinite(raw.angle)) {
+    stroke.angle = raw.angle;
+  }
+  if (
+    raw.ellipse &&
+    Number.isFinite(raw.ellipse.cx) &&
+    Number.isFinite(raw.ellipse.cy) &&
+    Number.isFinite(raw.ellipse.rx) &&
+    Number.isFinite(raw.ellipse.ry) &&
+    Number.isFinite(raw.ellipse.rotation)
+  ) {
+    stroke.ellipse = {
+      cx: raw.ellipse.cx,
+      cy: raw.ellipse.cy,
+      rx: raw.ellipse.rx,
+      ry: raw.ellipse.ry,
+      rotation: raw.ellipse.rotation
+    };
+  }
+  if (
+    raw.ellipseBase &&
+    Number.isFinite(raw.ellipseBase.cx) &&
+    Number.isFinite(raw.ellipseBase.cy) &&
+    raw.ellipseBase.rx > 0 && Number.isFinite(raw.ellipseBase.rx) &&
+    raw.ellipseBase.ry > 0 && Number.isFinite(raw.ellipseBase.ry) &&
+    Number.isFinite(raw.ellipseBase.rotation)
+  ) {
+    stroke.ellipseBase = { ...raw.ellipseBase };
+  }
+  return stroke;
 }
 
 function unionBBox(a, b) {
@@ -545,6 +581,112 @@ function closeCellSet(cells, radiusCells) {
   return erodeCellSet(dilateCellSet(cells, radiusCells), radiusCells);
 }
 
+function fillLCorners(cells) {
+  const candidates = new Set();
+  for (const key of cells) {
+    const [cx, cy] = parseCellKey(key);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        if (dx === 0 && dy === 0) {
+          continue;
+        }
+        const candidate = cellKey(cx + dx, cy + dy);
+        if (!cells.has(candidate)) {
+          candidates.add(candidate);
+        }
+      }
+    }
+  }
+
+  const additions = [];
+  for (const key of candidates) {
+    const [cx, cy] = parseCellKey(key);
+    const east = cells.has(cellKey(cx + 1, cy));
+    const west = cells.has(cellKey(cx - 1, cy));
+    const south = cells.has(cellKey(cx, cy + 1));
+    const north = cells.has(cellKey(cx, cy - 1));
+    if ((east && south) || (east && north) || (west && south) || (west && north)) {
+      additions.push(key);
+    }
+  }
+
+  const result = new Set(cells);
+  for (const key of additions) {
+    result.add(key);
+  }
+  return result;
+}
+
+function bridgeCellRuns(cells, maxGapCells) {
+  if (!Number.isFinite(maxGapCells) || maxGapCells <= 0) {
+    return new Set(cells);
+  }
+  const maxGap = Math.round(maxGapCells);
+  const result = new Set(cells);
+  const rows = new Map();
+  const columns = new Map();
+
+  for (const key of cells) {
+    const [cx, cy] = parseCellKey(key);
+    if (!rows.has(cy)) {
+      rows.set(cy, []);
+    }
+    rows.get(cy).push(cx);
+    if (!columns.has(cx)) {
+      columns.set(cx, []);
+    }
+    columns.get(cx).push(cy);
+  }
+
+  for (const [cy, xs] of rows) {
+    xs.sort((a, b) => a - b);
+    for (let i = 1; i < xs.length; i += 1) {
+      const gap = xs[i] - xs[i - 1] - 1;
+      if (gap > 0 && gap <= maxGap) {
+        for (let x = xs[i - 1] + 1; x < xs[i]; x += 1) {
+          result.add(cellKey(x, cy));
+        }
+      }
+    }
+  }
+
+  for (const [cx, ys] of columns) {
+    ys.sort((a, b) => a - b);
+    for (let i = 1; i < ys.length; i += 1) {
+      const gap = ys[i] - ys[i - 1] - 1;
+      if (gap > 0 && gap <= maxGap) {
+        for (let y = ys[i - 1] + 1; y < ys[i]; y += 1) {
+          result.add(cellKey(cx, y));
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+function blockCellSet(cells, options = {}) {
+  const maxGapCells = Number.isFinite(options.maxGapCells)
+    ? Math.max(0, Math.round(options.maxGapCells))
+    : 0;
+  if (maxGapCells <= 0) {
+    return new Set(cells);
+  }
+  const passes = Number.isFinite(options.passes)
+    ? Math.max(1, Math.round(options.passes))
+    : 2;
+  let result = new Set(cells);
+  for (let pass = 0; pass < passes; pass += 1) {
+    const before = result.size;
+    result = fillLCorners(result);
+    result = bridgeCellRuns(result, maxGapCells);
+    if (result.size === before) {
+      break;
+    }
+  }
+  return result;
+}
+
 function extractBoundary(cells) {
   const boundary = new Set();
   for (const key of cells) {
@@ -618,7 +760,9 @@ module.exports = {
   bboxOverlapX,
   bboxOverlapY,
   bboxWidth,
+  blockCellSet,
   boxesWithinDistance,
+  bridgeCellRuns,
   cellKey,
   cellPairs,
   closeCellSet,
@@ -632,6 +776,7 @@ module.exports = {
   erodeCellSet,
   expandBBox,
   extractBoundary,
+  fillLCorners,
   isValidBBox,
   median,
   mergeCellRuns,
@@ -653,3 +798,4 @@ module.exports = {
   strokeTimeKnown,
   unionBBox
 };
+

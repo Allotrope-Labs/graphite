@@ -1,7 +1,10 @@
 const { VDBGrid } = require("./vdb-grid");
-const { summarizeCluster } = require("./clustering");
+const { clusterStrokes, summarizeCluster } = require("./clustering");
+const { ellipseContainsStroke } = require("./primitives");
 const {
+  bboxGapX,
   bboxOfStrokes,
+  blockCellSet,
   cellPairs,
   closeCellSet,
   createId,
@@ -11,7 +14,9 @@ const {
   isValidBBox,
   normalizeStroke,
   pairsToCellSet,
-  rasterizeStroke
+  parseCellKey,
+  rasterizeStroke,
+  strokeTimeGap
 } = require("./geometry");
 
 const DOCUMENT_FORMAT = "graphite";
@@ -19,6 +24,8 @@ const DOCUMENT_VERSION = 3;
 const DEFAULT_CELL_SIZE = 32;
 const DEFAULT_PADDING_CELLS = 0;
 const DEFAULT_SMOOTHING_CELLS = 2;
+const DEFAULT_BLOCKING_MAX_GAP_CELLS = 16;
+const BLOCKING_PASSES = 2;
 
 function cloneValue(value) {
   if (typeof structuredClone === "function") {
@@ -29,6 +36,121 @@ function cloneValue(value) {
 
 function isContentNode(node) {
   return Boolean(node) && (!node.kind || node.kind === "text" || node.kind === "drawing");
+}
+
+function isBarrierNode(node) {
+  return Boolean(node) && (node.kind === "line" || node.barrier === true);
+}
+
+function ellipseRhoAt(ellipse, x, y) {
+  const dx = x - ellipse.cx;
+  const dy = y - ellipse.cy;
+  const cosR = Math.cos(ellipse.rotation);
+  const sinR = Math.sin(ellipse.rotation);
+  const localX = dx * cosR + dy * sinR;
+  const localY = -dx * sinR + dy * cosR;
+  return Math.hypot(localX / ellipse.rx, localY / ellipse.ry);
+}
+
+function nodeInsideEllipse(node, ellipse) {
+  const strokes = node.strokes || [];
+  return strokes.length > 0 && strokes.every((stroke) => ellipseContainsStroke(ellipse, stroke));
+}
+
+function textBaseline(node) {
+  if (node && Number.isFinite(node.baseline)) {
+    return node.baseline;
+  }
+  let bottom = -Infinity;
+  for (const stroke of (node && node.strokes) || []) {
+    if (stroke && stroke.bbox && Number.isFinite(stroke.bbox.maxY)) {
+      bottom = Math.max(bottom, stroke.bbox.maxY);
+    }
+  }
+  if (Number.isFinite(bottom)) {
+    return bottom;
+  }
+  return node && node.bbox && Number.isFinite(node.bbox.maxY) ? node.bbox.maxY : 0;
+}
+
+function strokeHasPointTime(stroke) {
+  return Boolean(
+    stroke &&
+      Array.isArray(stroke.points) &&
+      stroke.points.some((point) => Number.isFinite(point.t) && point.t > 0)
+  );
+}
+
+function textBaselines(node) {
+  const baselines = [];
+  if (node && Array.isArray(node.lines)) {
+    for (const line of node.lines) {
+      if (line && Number.isFinite(line.baseline)) {
+        baselines.push(line.baseline);
+      }
+    }
+  }
+  if (baselines.length === 0) {
+    baselines.push(textBaseline(node));
+  }
+  return baselines;
+}
+
+function baselineDistance(a, b) {
+  let best = Infinity;
+  for (const baselineA of textBaselines(a)) {
+    for (const baselineB of textBaselines(b)) {
+      best = Math.min(best, Math.abs(baselineA - baselineB));
+    }
+  }
+  return best;
+}
+
+function textNodeTimeGap(a, b) {
+  let best = Infinity;
+  for (const strokeA of (a && a.strokes) || []) {
+    if (!strokeHasPointTime(strokeA)) {
+      continue;
+    }
+    for (const strokeB of (b && b.strokes) || []) {
+      if (!strokeHasPointTime(strokeB)) {
+        continue;
+      }
+      const gap = strokeTimeGap(strokeA, strokeB);
+      if (gap < best) {
+        best = gap;
+        if (best === 0) {
+          return 0;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+function shouldBridgeTextNodes(a, b, options) {
+  if (!a || !b || a.kind !== "text" || b.kind !== "text") {
+    return false;
+  }
+  const xRadius = Number.isFinite(options.bridgeXRadiusPx)
+    ? options.bridgeXRadiusPx
+    : 0;
+  const yRadius = Number.isFinite(options.bridgeYRadiusPx)
+    ? options.bridgeYRadiusPx
+    : 0;
+  const maxTimeGap = Number.isFinite(options.bridgeTimeGapMs)
+    ? options.bridgeTimeGapMs
+    : 0;
+  if (xRadius <= 0 || yRadius <= 0 || maxTimeGap <= 0) {
+    return false;
+  }
+  const dx = bboxGapX(a.bbox, b.bbox);
+  const dy = baselineDistance(a, b);
+  if ((dx / xRadius) ** 2 + (dy / yRadius) ** 2 > 1) {
+    return false;
+  }
+  const timeGap = textNodeTimeGap(a, b);
+  return Number.isFinite(timeGap) && timeGap <= maxTimeGap;
 }
 
 function applyNodeMetadata(target, source, fallbackBBox) {
@@ -83,6 +205,58 @@ function applyNodeMetadata(target, source, fallbackBBox) {
       side: typeof source.alignment.side === "string" ? source.alignment.side : null
     };
   }
+  if (typeof source.primitive === "string") {
+    target.primitive = source.primitive;
+  }
+  if (Number.isFinite(source.angle)) {
+    target.angle = source.angle;
+  }
+  if (typeof source.barrier === "boolean") {
+    target.barrier = source.barrier;
+  }
+  if (
+    source.ellipse &&
+    Number.isFinite(source.ellipse.cx) &&
+    Number.isFinite(source.ellipse.cy) &&
+    Number.isFinite(source.ellipse.rx) &&
+    Number.isFinite(source.ellipse.ry) &&
+    Number.isFinite(source.ellipse.rotation)
+  ) {
+    target.ellipse = {
+      cx: source.ellipse.cx,
+      cy: source.ellipse.cy,
+      rx: source.ellipse.rx,
+      ry: source.ellipse.ry,
+      rotation: source.ellipse.rotation
+    };
+  }
+  if (source.renderMode === "text" || source.renderMode === "ink") {
+    target.renderMode = source.renderMode;
+  }
+  if (typeof source.recognizedText === "string") {
+    target.recognizedText = source.recognizedText;
+  }
+  if (source.recognition && typeof source.recognition === "object") {
+    target.recognition = {
+      provider:
+        typeof source.recognition.provider === "string"
+          ? source.recognition.provider
+          : null,
+      language:
+        typeof source.recognition.language === "string"
+          ? source.recognition.language
+          : null,
+      confidence: Number.isFinite(source.recognition.confidence)
+        ? source.recognition.confidence
+        : null,
+      createdAt: Number.isFinite(source.recognition.createdAt)
+        ? source.recognition.createdAt
+        : Date.now(),
+      candidates: Array.isArray(source.recognition.candidates)
+        ? source.recognition.candidates.filter((item) => typeof item === "string")
+        : []
+    };
+  }
 }
 
 class GraphiteDocument {
@@ -94,11 +268,16 @@ class GraphiteDocument {
     this.smoothingCells = Number.isFinite(options.smoothingCells)
       ? Math.max(0, Math.round(options.smoothingCells))
       : DEFAULT_SMOOTHING_CELLS;
+    this.blockingMaxGapCells = Number.isFinite(options.blockingMaxGapCells)
+      ? Math.max(0, Math.round(options.blockingMaxGapCells))
+      : DEFAULT_BLOCKING_MAX_GAP_CELLS;
     this.grid = new VDBGrid(this.cellSize);
     this.wetStrokes = [];
     this.nodes = [];
     this.wetIndex = new Map();
     this.nodeIndex = new Map();
+    this.barrierCells = new Set();
+    this.mergeOptions = {};
     this.canvasHeight = Number.isFinite(options.canvasHeight) ? options.canvasHeight : 2400;
   }
 
@@ -116,6 +295,48 @@ class GraphiteDocument {
 
   getNode(id) {
     return this.nodeIndex.get(id) || null;
+  }
+
+  setNodeText(nodeId, text, meta = {}) {
+    const node = this.getNode(nodeId);
+    if (!node || typeof text !== "string" || text.trim().length === 0) {
+      return false;
+    }
+    const nextText = text.trim();
+    const provider = typeof meta.provider === "string" ? meta.provider : null;
+    const language = typeof meta.language === "string" ? meta.language : null;
+    if (
+      node.renderMode === "text" &&
+      node.recognizedText === nextText &&
+      node.recognition &&
+      node.recognition.provider === provider &&
+      node.recognition.language === language
+    ) {
+      return false;
+    }
+    node.renderMode = "text";
+    node.recognizedText = nextText;
+    node.recognition = {
+      provider,
+      language,
+      confidence: Number.isFinite(meta.confidence) ? meta.confidence : null,
+      createdAt: Number.isFinite(meta.createdAt) ? meta.createdAt : Date.now(),
+      candidates: Array.isArray(meta.candidates)
+        ? meta.candidates.filter((item) => typeof item === "string")
+        : []
+    };
+    return true;
+  }
+
+  clearNodeText(nodeId) {
+    const node = this.getNode(nodeId);
+    if (!node || node.renderMode !== "text") {
+      return false;
+    }
+    node.renderMode = "ink";
+    delete node.recognizedText;
+    delete node.recognition;
+    return true;
   }
 
   setCanvasHeight(height) {
@@ -154,6 +375,17 @@ class GraphiteDocument {
       this.smoothingCells = Math.max(0, Math.round(options.smoothingCells));
       changed = true;
     }
+    if (
+      Number.isFinite(options.blockingMaxGapCells) &&
+      options.blockingMaxGapCells >= 0 &&
+      Math.round(options.blockingMaxGapCells) !== this.blockingMaxGapCells
+    ) {
+      this.blockingMaxGapCells = Math.max(
+        0,
+        Math.round(options.blockingMaxGapCells)
+      );
+      changed = true;
+    }
     if (!changed) {
       return false;
     }
@@ -184,10 +416,25 @@ class GraphiteDocument {
     this.wetIndex.clear();
     this.nodeIndex.clear();
     this.grid.clear();
+    this.barrierCells.clear();
 
     for (const stroke of this.wetStrokes) {
       this.wetIndex.set(stroke.id, stroke);
       this.grid.registerStroke(stroke.id, stroke.points);
+      if (stroke.barrier === true || stroke.primitive === "line") {
+        for (const key of this.grid.getOwnerCells(stroke.id)) {
+          this.barrierCells.add(key);
+        }
+      }
+    }
+
+    for (const node of this.nodes) {
+      if (!isBarrierNode(node)) {
+        continue;
+      }
+      for (const key of this.computeNodeCells(node, { applyBarriers: false })) {
+        this.barrierCells.add(key);
+      }
     }
 
     const paddingCells = this.getPaddingCells();
@@ -198,32 +445,82 @@ class GraphiteDocument {
         cellSize: this.cellSize,
         paddingCells,
         cells: cellPairs(cells),
-        boundary: cellPairs(extractBoundary(dilateCellSet(cells, paddingCells)))
+        boundary: cellPairs(
+          extractBoundary(this.nodeBoundaryCells(node, cells, paddingCells))
+        )
       };
       this.grid.registerCells(node.id, cells);
     }
   }
 
-  computeNodeCells(node) {
-    const cells = new Set();
+  computeNodeCells(node, options = {}) {
+    let cells = new Set();
     for (const stroke of node.strokes || []) {
       for (const key of rasterizeStroke(stroke.points, this.cellSize)) {
         cells.add(key);
       }
     }
     if (cells.size > 0) {
-      return this.smoothingCells > 0
-        ? closeCellSet(cells, this.smoothingCells)
-        : cells;
-    }
-    if (
+      if (
+        options.applySmoothing !== false &&
+        !isBarrierNode(node) &&
+        this.smoothingCells > 0
+      ) {
+        cells = closeCellSet(cells, this.smoothingCells);
+      }
+    } else if (
       node.vdb &&
       Array.isArray(node.vdb.cells) &&
       Number.isFinite(node.vdb.cellSize) &&
       node.vdb.cellSize === this.cellSize
     ) {
-      for (const key of pairsToCellSet(node.vdb.cells)) {
-        cells.add(key);
+      cells = pairsToCellSet(node.vdb.cells);
+    }
+
+    if (
+      options.applyBlocking !== false &&
+      !isBarrierNode(node) &&
+      this.blockingMaxGapCells > 0 &&
+      cells.size > 0
+    ) {
+      cells = blockCellSet(cells, {
+        maxGapCells: this.blockingMaxGapCells,
+        passes: BLOCKING_PASSES
+      });
+    }
+
+    if (
+      options.applyBarriers !== false &&
+      !isBarrierNode(node) &&
+      this.barrierCells.size > 0
+    ) {
+      for (const key of this.barrierCells) {
+        cells.delete(key);
+      }
+    }
+
+    if (
+      options.applyEllipseClip !== false &&
+      !isBarrierNode(node) &&
+      cells.size > 0
+    ) {
+      for (const ellipseNode of this.nodes) {
+        if (
+          ellipseNode === node ||
+          ellipseNode.primitive !== "ellipse" ||
+          !ellipseNode.ellipse ||
+          !nodeInsideEllipse(node, ellipseNode.ellipse)
+        ) {
+          continue;
+        }
+        for (const key of Array.from(cells)) {
+          const [cx, cy] = parseCellKey(key);
+          const x = (cx + 0.5) * this.cellSize;
+          const y = (cy + 0.5) * this.cellSize;
+          if (ellipseRhoAt(ellipseNode.ellipse, x, y) > 1) {
+            cells.delete(key);
+          }
+        }
       }
     }
     return cells;
@@ -233,13 +530,81 @@ class GraphiteDocument {
     return this.computeNodeCells(node);
   }
 
-  mergeContentNodesByFieldOverlap(options = {}) {
+  barrierBlocksBridge(a, b) {
+    if (this.barrierCells.size === 0 || !a || !b || !a.bbox || !b.bbox) {
+      return false;
+    }
+    const bbox = {
+      minX: Math.min(a.bbox.minX, b.bbox.minX),
+      minY: Math.min(a.bbox.minY, b.bbox.minY),
+      maxX: Math.max(a.bbox.maxX, b.bbox.maxX),
+      maxY: Math.max(a.bbox.maxY, b.bbox.maxY)
+    };
+    const minCx = Math.floor(bbox.minX / this.cellSize);
+    const minCy = Math.floor(bbox.minY / this.cellSize);
+    const maxCx = Math.floor(bbox.maxX / this.cellSize);
+    const maxCy = Math.floor(bbox.maxY / this.cellSize);
+    for (const key of this.barrierCells) {
+      const [cx, cy] = parseCellKey(key);
+      if (cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  nodeBoundaryCells(node, cells, paddingCells) {
+    const field = dilateCellSet(cells, paddingCells);
+    if (!isBarrierNode(node)) {
+      for (const key of this.barrierCells) {
+        field.delete(key);
+      }
+    }
+    return field;
+  }
+
+  getWetVdbPreview() {
+    const contentCells = new Set();
+    const barrierCells = new Set();
+    for (const stroke of this.wetStrokes) {
+      const target =
+        stroke.barrier === true || stroke.primitive === "line"
+          ? barrierCells
+          : contentCells;
+      for (const key of this.grid.getOwnerCells(stroke.id)) {
+        target.add(key);
+      }
+    }
+    const cutCells = new Set(this.barrierCells);
+    for (const key of barrierCells) {
+      cutCells.add(key);
+    }
+    for (const key of cutCells) {
+      contentCells.delete(key);
+    }
+    const paddingCells = this.getPaddingCells();
+    const contentField = dilateCellSet(contentCells, paddingCells);
+    for (const key of cutCells) {
+      contentField.delete(key);
+    }
+    return {
+      cellSize: this.cellSize,
+      paddingCells,
+      boundary: cellPairs(extractBoundary(contentField)),
+      barrierBoundary: cellPairs(
+        extractBoundary(dilateCellSet(barrierCells, paddingCells))
+      )
+    };
+  }
+
+  mergeContentNodesByFieldOverlap(options = this.mergeOptions) {
     const contentNodes = this.nodes.filter((node) => isContentNode(node));
     if (contentNodes.length < 2) {
       return { merged: 0, idMap: new Map(), affectedIds: new Set() };
     }
 
     const paddingCells = this.getPaddingCells();
+    const barrierField = dilateCellSet(this.barrierCells, paddingCells);
     const parent = contentNodes.map((_, index) => index);
 
     const find = (index) => {
@@ -267,15 +632,29 @@ class GraphiteDocument {
     const cellOwner = new Map();
     for (let i = 0; i < contentNodes.length; i += 1) {
       const node = contentNodes[i];
-      const cells = this.getNodeOccupiedCells(node);
+      const cells = this.computeNodeCells(node, { applyBlocking: false });
       occupiedById.set(node.id, cells);
       const field = dilateCellSet(cells, paddingCells);
       for (const key of field) {
+        if (barrierField.has(key)) {
+          continue;
+        }
         const owner = cellOwner.get(key);
         if (owner === undefined) {
           cellOwner.set(key, i);
         } else if (owner !== i) {
           union(owner, i);
+        }
+      }
+    }
+
+    for (let i = 0; i < contentNodes.length; i += 1) {
+      for (let j = i + 1; j < contentNodes.length; j += 1) {
+        if (
+          !this.barrierBlocksBridge(contentNodes[i], contentNodes[j]) &&
+          shouldBridgeTextNodes(contentNodes[i], contentNodes[j], options)
+        ) {
+          union(i, j);
         }
       }
     }
@@ -326,6 +705,10 @@ class GraphiteDocument {
 
       const summary = summarizeCluster(strokes, { lineTolerancePx });
       const bbox = bboxOfStrokes(strokes);
+      const allRenderedText = group.every(
+        (node) =>
+          node.renderMode === "text" && typeof node.recognizedText === "string"
+      );
       const mergedNode = {
         id: primary.id,
         kind,
@@ -348,6 +731,17 @@ class GraphiteDocument {
           )
         }
       };
+
+      if (allRenderedText) {
+        const recognition = group.find((node) => node.recognition);
+        mergedNode.renderMode = "text";
+        mergedNode.recognizedText = group
+          .map((node) => node.recognizedText)
+          .join("\n");
+        if (recognition) {
+          mergedNode.recognition = { ...recognition.recognition };
+        }
+      }
 
       replacements.set(primary.id, mergedNode);
       for (let k = 1; k < group.length; k += 1) {
@@ -448,7 +842,9 @@ class GraphiteDocument {
 
     const cells = this.computeNodeCells(node);
     const paddingCells = this.getPaddingCells();
-    const boundary = extractBoundary(dilateCellSet(cells, paddingCells));
+    const boundary = extractBoundary(
+      this.nodeBoundaryCells(node, cells, paddingCells)
+    );
 
     node.vdb = {
       cellSize: this.cellSize,
@@ -460,6 +856,9 @@ class GraphiteDocument {
     this.nodes.push(node);
     this.nodeIndex.set(node.id, node);
     this.grid.registerCells(node.id, cells);
+    if (isBarrierNode(node)) {
+      this.rebuildIndexesAndGrid();
+    }
     return node;
   }
 
@@ -474,6 +873,9 @@ class GraphiteDocument {
     }
     this.nodeIndex.delete(id);
     this.grid.unregisterOwner(id);
+    if (isBarrierNode(node)) {
+      this.rebuildIndexesAndGrid();
+    }
     return node;
   }
 
@@ -570,6 +972,38 @@ class GraphiteDocument {
       }
     }
     return strokes;
+  }
+
+  getEllipseContentGroups(wetStrokes = this.wetStrokes) {
+    const groups = [];
+    const addGroup = (strokes, node = { strokes }) => {
+      if (strokes.length === 0) return;
+      // Coverage must be measured before ellipse clipping or barrier cuts;
+      // otherwise a previous preview can make a partly enclosed VDB look full.
+      const cells = this.computeNodeCells(node, {
+        applyBarriers: false,
+        applyEllipseClip: false
+      });
+      groups.push({
+        strokes,
+        vdb: { cellSize: this.cellSize, cells: cellPairs(cells) }
+      });
+    };
+    for (const node of this.nodes) {
+      addGroup(node.strokes || [], node);
+    }
+    const wetContent = wetStrokes.filter((stroke) => stroke.barrier !== true && !stroke.primitive);
+    const clusters = clusterStrokes(wetContent, {
+      xRadiusFast: this.mergeOptions.bridgeXRadiusPx,
+      yRadius: this.mergeOptions.bridgeYRadiusPx,
+      fastTimeGapMs: this.mergeOptions.bridgeTimeGapMs,
+      cellSize: this.cellSize
+    });
+    for (const strokes of clusters) addGroup(strokes);
+    for (const stroke of wetStrokes) {
+      if (stroke.barrier === true || stroke.primitive) addGroup([stroke]);
+    }
+    return groups;
   }
 
   normalizeNode(raw) {
@@ -686,6 +1120,7 @@ class GraphiteDocument {
 }
 
 module.exports = {
+  DEFAULT_BLOCKING_MAX_GAP_CELLS,
   DEFAULT_CELL_SIZE,
   DEFAULT_PADDING_CELLS,
   DEFAULT_SMOOTHING_CELLS,

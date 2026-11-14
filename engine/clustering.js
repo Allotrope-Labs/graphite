@@ -3,19 +3,42 @@ const {
   computePrincipalAngle,
   createId,
   median,
+  parseCellKey,
   strokeSeparation,
   strokeTimeGap
 } = require("./geometry");
 
 const CLUSTER_DEFAULTS = {
-  xRadiusFast: 40,
+  xRadiusFast: 64,
   xRadiusSlow: 24,
-  yRadius: 16,
+  yRadius: 20,
   fastTimeGapMs: 400,
-  lineTolerancePx: 14
+  lineTolerancePx: 16
 };
 
+function barrierBlocksPair(a, b, options) {
+  const barrierCells = options.barrierCells;
+  if (!barrierCells || barrierCells.size === 0) {
+    return false;
+  }
+  const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
+  const minCx = Math.floor(Math.min(a.bbox.minX, b.bbox.minX) / cellSize);
+  const minCy = Math.floor(Math.min(a.bbox.minY, b.bbox.minY) / cellSize);
+  const maxCx = Math.floor(Math.max(a.bbox.maxX, b.bbox.maxX) / cellSize);
+  const maxCy = Math.floor(Math.max(a.bbox.maxY, b.bbox.maxY) / cellSize);
+  for (const key of barrierCells) {
+    const [cx, cy] = parseCellKey(key);
+    if (cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function shouldMerge(a, b, options) {
+  if (barrierBlocksPair(a, b, options)) {
+    return false;
+  }
   const gap = strokeTimeGap(a, b);
   const radiusX = gap <= options.fastTimeGapMs ? options.xRadiusFast : options.xRadiusSlow;
   const separation = strokeSeparation(a, b);
@@ -31,7 +54,9 @@ function clusterStrokes(strokes, options = {}) {
     yRadius: Number.isFinite(options.yRadius) ? options.yRadius : CLUSTER_DEFAULTS.yRadius,
     fastTimeGapMs: Number.isFinite(options.fastTimeGapMs)
       ? options.fastTimeGapMs
-      : CLUSTER_DEFAULTS.fastTimeGapMs
+      : CLUSTER_DEFAULTS.fastTimeGapMs,
+    barrierCells: options.barrierCells || null,
+    cellSize: Number.isFinite(options.cellSize) ? options.cellSize : 32
   };
   const grid = options.grid || null;
   const indexById = new Map();

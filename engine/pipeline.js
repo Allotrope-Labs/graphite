@@ -1,6 +1,8 @@
 const { clusterStrokes, summarizeCluster } = require("./clustering");
 const { classifyWetStrokes } = require("./classify");
 const { bindStructuralItem } = require("./binding");
+const { expandEllipseToStrokes, extractPrimitives } = require("./primitives");
+const { computeBBox, rasterizeStroke } = require("./geometry");
 
 const EMPTY_RECORD = { nodes: [], strokes: [] };
 
@@ -31,29 +33,104 @@ class CompilePipeline {
       return null;
     }
 
+    const primitive = extractPrimitives(wetStrokes, {
+      cellSize: this.options.cellSize,
+      lineMinVoxels: this.options.lineMinVoxels,
+      ellipseSensitivity: this.options.ellipseSensitivity
+    });
+    const ellipseGroups = primitive.shapes.some((item) => item.shape.kind === "ellipse")
+      ? this.document.getEllipseContentGroups(primitive.textStrokes.concat(
+          primitive.lines.concat(primitive.shapes).map((item) => item.stroke)
+        ))
+      : [];
+    const ellipseContent = ellipseGroups.flatMap((group) => group.strokes);
+    for (const item of primitive.shapes) {
+      if (item.shape.kind !== "ellipse" || !item.shape.ellipse) {
+        continue;
+      }
+      const content = ellipseContent.filter((stroke) => stroke.id !== item.stroke.id);
+      const expanded = expandEllipseToStrokes(item.shape.ellipse, content, {
+        baseEllipse: item.stroke.ellipseBase || item.shape.ellipse,
+        groups: ellipseGroups
+      });
+      if (
+        expanded.ellipse.rx <= item.shape.ellipse.rx + 0.01 &&
+        expanded.ellipse.ry <= item.shape.ellipse.ry + 0.01
+      ) {
+        continue;
+      }
+      item.shape = {
+        ...item.shape,
+        ellipse: expanded.ellipse,
+        points: expanded.points,
+        bbox: computeBBox(expanded.points)
+      };
+      item.stroke = {
+        ...item.stroke,
+        points: expanded.points,
+        bbox: item.shape.bbox,
+        ellipse: expanded.ellipse
+      };
+    }
+
+    const barrierCells = new Set(this.document.barrierCells);
+    for (const item of primitive.lines.concat(primitive.shapes)) {
+      for (const key of rasterizeStroke(item.stroke.points, this.document.cellSize)) {
+        barrierCells.add(key);
+      }
+    }
     const classified = this.structuralModifiersEnabled
-      ? classifyWetStrokes(wetStrokes, this.classifierOptions)
-      : { textStrokes: wetStrokes, structural: [] };
+      ? classifyWetStrokes(primitive.textStrokes, this.classifierOptions)
+      : { textStrokes: primitive.textStrokes, structural: [] };
     const clusters =
       classified.textStrokes.length > 0
         ? clusterStrokes(classified.textStrokes, {
             ...this.clusterOptions,
-            grid: this.document.grid
+            grid: this.document.grid,
+            barrierCells,
+            cellSize: this.document.cellSize
           })
         : [];
 
-    const textDescriptors = clusters.map((strokes) => {
-      const summary = summarizeCluster(strokes, this.lineOptions);
-      return {
-        strokes,
-        kind: "text",
-        meta: {
-          lines: summary.lines,
-          angle: summary.angle,
-          baseline: summary.baseline
-        }
-      };
-    });
+    const lineDescriptors = primitive.lines.map(({ stroke, line }) => ({
+      strokes: [stroke],
+      kind: "line",
+      meta: {
+        primitive: "line",
+        angle: line.angle,
+        barrier: true,
+        length: line.length,
+        straightness: line.straightness
+      }
+    }));
+    const shapeDescriptors = primitive.shapes.map(({ stroke, shape }) => ({
+      strokes: [stroke],
+      kind: "shape",
+      meta: {
+        primitive: shape.kind,
+        barrier: true,
+        closed: shape.closed,
+        speed: shape.speed,
+        speedFactor: shape.speedFactor,
+        ellipse: shape.ellipse || null
+      }
+    }));
+    const textDescriptors = lineDescriptors
+      .concat(shapeDescriptors)
+      .concat(
+        clusters.map((strokes) => {
+          const summary = summarizeCluster(strokes, this.lineOptions);
+          return {
+            strokes,
+            kind: "text",
+            meta: {
+              lines: summary.lines,
+              angle: summary.angle,
+              baseline: summary.baseline
+            }
+          };
+        })
+      );
 
     const textRecord =
       textDescriptors.length > 0
@@ -65,7 +142,10 @@ class CompilePipeline {
       this.document.applyBake(textRecord);
     }
     this.document.mergeContentNodesByFieldOverlap({
-      lineTolerancePx: this.options.lineTolerancePx
+      lineTolerancePx: this.options.lineTolerancePx,
+      bridgeXRadiusPx: this.options.clusterXRadiusFast,
+      bridgeYRadiusPx: this.options.clusterYRadius,
+      bridgeTimeGapMs: this.options.fastTimeGapMs
     });
 
     const structuralDescriptors = [];
@@ -116,3 +196,4 @@ class CompilePipeline {
 }
 
 module.exports = { CompilePipeline };
+
