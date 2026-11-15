@@ -149,11 +149,12 @@ describe("notebook paper", () => {
     }
   });
 
-  test("magnetic shafts still accept arrow wings and compiled notebook ink can be erased and restored", () => {
+  test("previewed magnetic shafts can become arrows and compiled notebook ink can be erased and restored", () => {
     const engine=makeEngine();engine.setCanvas({mode:"a4-grid"});
     engine.addStroke(polyline([[2,34],[202,34]]),{createdAt:1000});engine.preparePrimitiveStrokes();
     engine.addStroke(polyline([[202,34],[176,16]]),{createdAt:1300});
     expect(engine.addStroke(polyline([[176,52],[202,34]]),{createdAt:1600}).primitive).toBe("arrow");
+    expect(engine.getContentStrokes()[0].primitive).toBe("arrow");
     const eraser=makeEngine();eraser.setCanvas({mode:"a4-grid"});eraser.configure({scratchErase:true});
     eraser.addStroke(rawLine());eraser.preparePrimitiveStrokes();eraser.compileWetStrokes();
     const scratch=polyline([[0,14],[30,50],[60,14],[90,50],[120,14],[150,50],[180,14],[210,50],[240,14]]);

@@ -8,6 +8,7 @@ function harness(saved = {}) {
   const filename=path.resolve(__dirname,"../src/main.js"),nativeRequire=createRequire(filename);
   const files=new Map(),events=new Map(),opened=[],settings=[];
   class TFolder { constructor(path) {this.path=path;} }
+  let modalOpens=0,layoutReady;
   class Plugin {
     constructor() {this.commands=[];}
     async loadData() {return saved;}
@@ -28,16 +29,21 @@ function harness(saved = {}) {
       callback(slider);return this;
     }
     addToggle(callback) {
-      const toggle={setValue:()=>toggle,onChange:()=>toggle};callback(toggle);return this;
+      const toggle={setValue:value=>{this.value=value;return toggle;},onChange:fn=>{this.change=fn;return toggle;}};callback(toggle);return this;
     }
     addButton() {return this;}
+    addDropdown(callback) {
+      const dropdown={addOption:()=>dropdown,setValue:value=>{this.value=value;return dropdown;},
+        onChange:fn=>{this.change=fn;return dropdown;}};callback(dropdown);return this;
+    }
   }
   const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {},
     normalizePath:(value)=>value.replace(/\\/g,"/").replace(/\/+/g,"/")};
-  const debugContext={module:{exports:{}},require:(name)=>name==="obsidian"?obsidian:nativeRequire(name)};
+  const debugRequire=createRequire(path.resolve(__dirname,"../src/legacy-settings.js"));
+  const debugContext={module:{exports:{}},require:(name)=>name==="obsidian"?obsidian:debugRequire(name)};
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,"../src/legacy-settings.js"),"utf8"),debugContext);
   const context={module:{exports:{}},console,performance,setTimeout,clearTimeout,
-    require:(name)=>name==="obsidian"?obsidian:name==="../src/legacy-settings.js"?debugContext.module.exports:nativeRequire(name)};
+    require:(name)=>name==="obsidian"?obsidian:name==="./symbol-recorder"?{SymbolRecorderModal:class {open(){modalOpens+=1;} close(){}}}:name==="../src/legacy-settings.js"?debugContext.module.exports:nativeRequire(name)};
   vm.runInNewContext(fs.readFileSync(filename,"utf8"),context);
   const plugin=new context.module.exports();
   const root=new TFolder("/");
@@ -45,8 +51,8 @@ function harness(saved = {}) {
     if(files.has(path)) throw new Error("File exists");
     const file={path,data};files.set(path,file);return file;
   }},workspace:{on:(name,callback)=>{events.set(name,callback);return {};},
-    getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[]}};
-  return {plugin,files,events,opened,TFolder,settings};
+    getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],onLayoutReady:(fn)=>{layoutReady=fn;}}};
+  return {plugin,files,events,opened,TFolder,settings,ready:()=>layoutReady(),modalOpens:()=>modalOpens};
 }
 
 test("file explorer menu creates and opens a Graphite document in the selected folder without overwriting names", async () => {
@@ -72,8 +78,92 @@ test("line sensitivity loads from settings and the slider persists updates", asy
   plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
   const slider=settings.find((setting)=>setting.name==="Прямая линия: чувствительность");
   expect(slider.value).toBe(1.6);expect(slider.limits).toEqual([0.5,2,0.1]);
-  slider.change(0.8);plugin.onunload();
+  slider.change(0.8);await plugin.settingsSave;plugin.onunload();
   expect(plugin.saved.lineSensitivity).toBe(0.8);
   const defaults=harness();await defaults.plugin.onload();
   expect(defaults.plugin.debugSettings.lineSensitivity).toBe(1);
+});
+
+test("first launch opens mandatory onboarding but completed calibration does not reopen it", async () => {
+  const first=harness();await first.plugin.onload();first.ready();
+  expect(first.modalOpens()).toBe(1);expect(first.plugin.runtimeSymbolSettings().enabled).toBe(false);
+  first.plugin.openSymbolRecorder();expect(first.modalOpens()).toBe(1);
+  const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
+  const {cleanSample}=require("../engine/symbol-templates");
+  const samples=CORE_SYMBOLS.flatMap((symbol)=>Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find((item)=>item.symbol===symbol))));
+  const complete=harness({symbols:{samples}});await complete.plugin.onload();complete.ready();
+  expect(complete.modalOpens()).toBe(0);expect(complete.plugin.runtimeSymbolSettings().enabled).toBe(true);
+});
+
+test("symbol recognition switch persists without disabling primitives or requiring calibration when off", async () => {
+  const {plugin,settings,ready,modalOpens}=harness({symbols:{enabled:false},lineSensitivity:1.6,arrowGestures:true});
+  await plugin.onload();ready();
+  expect(modalOpens()).toBe(0);expect(plugin.needsSymbolCalibration()).toBe(false);
+  expect(plugin.runtimeSymbolSettings().enabled).toBe(false);
+  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
+  const toggle=settings.find(setting=>setting.name==="Распознавание значков и символов");
+  expect(toggle.value).toBe(false);
+  await toggle.change(true);expect(plugin.saved.symbols.enabled).toBe(true);
+  await toggle.change(false);expect(plugin.saved.symbols.enabled).toBe(false);
+  expect(plugin.saved.lineSensitivity).toBe(1.6);expect(plugin.saved.arrowGestures).toBe(true);
+  const {GraphiteEngine}=require("../engine");
+  const engine=new GraphiteEngine({...plugin.debugSettings,cellSize:16,symbols:plugin.runtimeSymbolSettings()});
+  engine.addStroke([{x:0,y:0},{x:300,y:0}]);engine.preparePrimitiveStrokes();
+  expect(engine.getWetStrokes()[0].primitive).toBe("line");
+  plugin.onunload();
+});
+
+test("template and slider writes preserve each other and unrelated saved data", async () => {
+  const {plugin}=harness({customSetting:{keep:true}});await plugin.onload();
+  const {cleanSample}=require("../engine/symbol-templates");
+  const sample=cleanSample(require("../default_templates.json").templates[0]);
+  const change=plugin.updateSymbolSettings({samples:[sample]});
+  plugin.setDebugSettings({lineSensitivity:1.7});
+  await change;await plugin.settingsSave;plugin.onunload();
+  expect(plugin.saved.customSetting).toEqual({keep:true});
+  expect(plugin.saved.lineSensitivity).toBe(1.7);expect(plugin.saved.symbols.samples[0].id).toBe(sample.id);
+});
+
+test("gesture verification mode defaults to veto and persists through settings and runtime",async()=>{
+  const {plugin,settings}=harness({symbols:{enabled:false}});await plugin.onload();
+  expect(plugin.runtimeSymbolSettings().gestureMode).toBe("veto");
+  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
+  const dropdown=settings.find(setting=>setting.name==="Жестовая проверка символов");
+  expect(dropdown.value).toBe("veto");
+  for(const mode of ["soft","off","veto"]){
+    await dropdown.change(mode);
+    expect(plugin.saved.symbols.gestureMode).toBe(mode);
+    expect(plugin.runtimeSymbolSettings().gestureMode).toBe(mode);
+    const reloaded=harness(plugin.saved);await reloaded.plugin.onload();
+    expect(reloaded.plugin.runtimeSymbolSettings().gestureMode).toBe(mode);
+    reloaded.plugin.onunload();
+  }
+  plugin.onunload();
+  expect(require("../engine/symbol-templates").normalizeSymbolSettings({gestureMode:"invalid"}).gestureMode).toBe("veto");
+});
+
+test("standalone bullets are opt-in and persist through UI, runtime and reload",async()=>{
+  const {plugin,settings}=harness({symbols:{enabled:false}});await plugin.onload();
+  expect(plugin.runtimeSymbolSettings().standaloneBullets).toBe(false);
+  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
+  const toggle=settings.find(s=>s.name==="Самостоятельные буллеты");expect(toggle.value).toBe(false);
+  for(const enabled of [true,false]){
+    await toggle.change(enabled);expect(plugin.saved.symbols.standaloneBullets).toBe(enabled);
+    expect(plugin.runtimeSymbolSettings().standaloneBullets).toBe(enabled);
+    const loaded=harness(plugin.saved);await loaded.plugin.onload();
+    expect(loaded.plugin.runtimeSymbolSettings().standaloneBullets).toBe(enabled);loaded.plugin.onunload();
+  }
+  plugin.onunload();
+});
+
+test("recorded default_templates.json loads separately from personal calibration", async () => {
+  const {plugin}=harness();
+  plugin.manifest={id:"graphite-files",dir:".obsidian/plugins/graphite-files"};
+  const {cleanSample,exportSamples}=require("../engine/symbol-templates");
+  const sample=cleanSample(require("../default_templates.json").templates[0],"recorded");
+  plugin.app.vault.adapter={exists:async()=>true,read:async()=>exportSamples([sample],true)};
+  await plugin.onload();
+  expect(plugin.defaultSymbolTemplates).toHaveLength(1);
+  expect(plugin.defaultSymbolTemplates[0].source).toBe("default");
+  expect(plugin.symbolSettings.samples).toHaveLength(0);
 });

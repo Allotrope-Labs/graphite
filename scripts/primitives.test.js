@@ -80,6 +80,34 @@ const circle = { cx: 0, cy: 0, rx: 100, ry: 100, rotation: 0 };
 const line = (a, b) => createStroke([{ x: a[0], y: a[1] }, { x: b[0], y: b[1] }]);
 
 describe("shape recognition", () => {
+  test("personal symbol calibration never disables live primitive recognition", () => {
+    const { cleanSample } = require("../engine/symbol-templates");
+    const { DEFAULT_TEMPLATES } = require("../engine/symbol-catalog");
+    // A large calibration sign used to reserve every smaller stroke for symbols.
+    const sample = cleanSample({ symbol: "#", strokes: DEFAULT_TEMPLATES.templates.find(s => s.symbol === "#").strokes
+      .map(path => path.map(([x, y]) => [x * 3, y * 3])) });
+    const cases = [
+      ["wave", wavePoints({ length: 140, amplitude: 10, cycles: 3 })],
+      ["angle", pathPoints([[0, 0], [115, 0], [115, 90]])],
+      ["open-rectangle", pathPoints([[0, 0], [115, 0], [115, 90], [0, 90]])],
+      ["rectangle", pathPoints([[0, 0], [115, 0], [115, 90], [0, 90], [0, 0]])],
+      ["ellipse", ellipsePoints(75, 70)],
+      ["line", pathPoints([[0, 0], [500, 3]])],
+      ["arrow", pathPoints([[0, 0], [130, 0], [105, -20], [130, 0], [105, 20]])]
+    ];
+    for (const [kind, points] of cases) for (const cellSize of [16, 32]) {
+      const engine = new GraphiteEngine({ cellSize, symbols: { enabled: true, samples: [sample] } });
+      engine.addStroke(points, { id: kind });
+      engine.preparePrimitiveStrokes();
+      expect(engine.getContentStrokes()[0].primitive, `${kind}, cell ${cellSize}`).toBe(kind);
+      engine.compileWetStrokes();
+      expect(engine.getNodes()[0].primitive, kind).toBe(kind);
+      const loaded = new GraphiteEngine({ symbols: { enabled: true, samples: [sample] } });
+      loaded.load(engine.serialize());
+      expect(loaded.getContentStrokes()[0].primitive, kind).toBe(kind);
+    }
+  });
+
   test("only fast strokes longer than 12 voxels straighten from their first point in every direction", () => {
     for(const angle of [0.12,Math.PI/2+0.12,Math.PI+0.12,Math.PI*1.5+0.12,Math.PI/4+0.12]) {
       const points=Array.from({length:41},(_,i)=>({x:75+i*6*Math.cos(angle),y:85+i*6*Math.sin(angle),t:i*4}));
@@ -499,6 +527,12 @@ describe("stroke-based ellipse expansion", () => {
     expect(ellipseStrokeCoverage(circle, line([-10, 0], [105, 0]))).toBeGreaterThan(0.95);
   });
 
+  test("ellipse coverage does not invent connecting ink across a pen lift",()=>{
+    const points=[{x:-20,y:0},{x:20,y:0},{x:300,y:0,move:true},{x:340,y:0}];
+    expect(ellipseStrokeCoverage(circle,{points})).toBeCloseTo(.5,6);
+    expect(expandEllipseToStrokes(circle,[{points}]).ellipse).toEqual(circle);
+  });
+
   test("expands just beyond a selected stroke, with fixed pixel clearance", () => {
     const stroke = line([-20, 0], [105, 0]);
     const result = expandEllipseToStrokes(circle, [stroke]);
@@ -572,6 +606,39 @@ describe("stroke-based ellipse expansion", () => {
 });
 
 describe("preview and compilation", () => {
+  test("ellipses adapt to later ink before and after compilation, reload and undo without capturing neighbours", () => {
+    for (const mode of ["free-dots","a4-grid"]) for (const enabled of [false,true]) {
+      const config={cellSize:16,deferPrimitives:true,symbols:{enabled},scratchErase:false,smoothingCells:0,blockingMaxGapCells:0};
+      const engine=new GraphiteEngine(config);engine.setCanvas({mode});
+      engine.addStroke(ellipsePoints());
+      const ellipse=engine.getWetStrokes()[0], base={...ellipse.ellipseBase};
+      engine.addStroke(line([-20,0],[108,0]).points,{preserveInk:true});
+      engine.preparePrimitiveStrokes();
+      expect(ellipse.ellipse.rx).toBeGreaterThan(base.rx);
+      engine.compileWetStrokes();
+      const saved=engine.getNodes().find(node=>node.primitive==="ellipse");
+      const before={...saved.ellipse};
+      engine.addStroke(line([-20,10],[125,10]).points,{preserveInk:true});
+      engine.preparePrimitiveStrokes();
+      expect(saved.ellipse.rx).toBeGreaterThan(before.rx);
+      const after={...saved.ellipse};
+      engine.preparePrimitiveStrokes();expect(saved.ellipse).toEqual(after);
+      expect(saved.strokes[0].ellipse).toEqual(after);
+      expect(saved.strokes[0].ellipseBase).toEqual(base);
+      const loaded=new GraphiteEngine(config);loaded.load(engine.serialize());loaded.preparePrimitiveStrokes();
+      expect(loaded.getNodes().find(n=>n.id===saved.id).ellipse).toEqual(after);
+      expect(engine.undo()).toBe("stroke");
+      expect(engine.getNodes().find(n=>n.id===saved.id).ellipse).toEqual(before);
+      engine.redo();
+      expect(engine.getNodes().find(n=>n.id===saved.id).ellipse).toEqual(after);
+      engine.addStroke(line([150,0],[1500,0]).points,{preserveInk:true});engine.preparePrimitiveStrokes();
+      expect(engine.getNodes().find(n=>n.id===saved.id).ellipse).toEqual(after);
+      const direct=new GraphiteEngine(config);direct.load(engine.serialize());
+      direct.addStroke(line([-20,-10],[140,-10]).points,{preserveInk:true});direct.compileWetStrokes();
+      expect(direct.getNodes().find(n=>n.id===saved.id).ellipse.rx).toBeGreaterThan(after.rx);
+    }
+  });
+
   function makeEngine() {
     return new GraphiteEngine({ cellSize: 16, smoothingCells: 0, blockingMaxGapCells: 0 });
   }
@@ -596,6 +663,20 @@ describe("preview and compilation", () => {
     expect(engine.undo()).toBe("compile");
     engine.compileWetStrokes();
     expect(engine.getNodes().find((node) => node.primitive === "ellipse").ellipse).toEqual(before);
+  });
+
+  test("an immediate ellipse expands around existing ink once and stays stable through preview and reload", () => {
+    const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,smoothingCells:0,blockingMaxGapCells:0});
+    engine.addStroke(line([-20,0],[108,0]).points);
+    const ellipse=engine.addStroke(ellipsePoints());
+    expect(ellipse.primitive).toBe("ellipse");
+    expect(ellipse.ellipse.rx).toBeGreaterThan(110);
+    expect(ellipse.ellipse.rx).toBeLessThan(112);
+    const before={...ellipse.ellipse};
+    engine.preparePrimitiveStrokes();engine.preparePrimitiveStrokes();
+    expect(ellipse.ellipse).toEqual(before);
+    const loaded=new GraphiteEngine(engine.options);loaded.load(engine.serialize());loaded.compileWetStrokes();
+    expect(loaded.getNodes().find(node=>node.primitive==="ellipse").ellipse).toEqual(before);
   });
 
   test("direct compilation and preview use the same recognition and expansion", () => {

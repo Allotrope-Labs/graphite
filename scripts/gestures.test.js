@@ -75,7 +75,7 @@ describe("scratch erasing", () => {
     expect(loaded.getNodes()[0].strokes).toHaveLength(1);
   });
 
-  test("50% coverage activates deletion, then all touched strokes are targets", () => {
+  test("85% coverage activates deletion, then all touched strokes are targets", () => {
     expect(analyzeEraseGesture(zigzag()).sharp).toBe(true);
     expect(analyzeEraseGesture(wave()).sharp).toBe(false);
     const targets = [createStroke(path([[0,0],[100,0]])), createStroke(path([[-100,0],[200,0]]))];
@@ -84,7 +84,7 @@ describe("scratch erasing", () => {
     expect(findEraseTargets(zigzag(), [targets[1]])).toHaveLength(0);
     const sparse = createStroke([{x:0,y:0},{x:100,y:0}]);
     expect(findEraseTargets(wave(), [sparse])).toHaveLength(1);
-    const nearThreshold = [createStroke(path([[0,0],[200,0]])), createStroke(path([[0,0],[220,0]]))];
+    const nearThreshold = [createStroke(path([[0,0],[118,0]])), createStroke(path([[0,0],[122,0]]))];
     expect(findEraseTargets(wave(), [nearThreshold[0]])).toHaveLength(1);
     expect(findEraseTargets(wave(), nearThreshold)).toHaveLength(2);
     expect(findEraseTargets(wave(), [nearThreshold[1]])).toHaveLength(0);
@@ -342,22 +342,35 @@ describe("arrow primitive gestures", () => {
   test("arrow survives compile, undo/redo and reload without losing its geometry", () => {
     const instance = engine();
     instance.addStroke(path([[0,0],[200,0]]), { createdAt:1000 });
-    instance.compileWetStrokes();
-    const nodeId = instance.getNodes()[0].id;
     instance.addStroke(path([[200,0],[175,-20]]), {createdAt:1300});
     const arrow = instance.addStroke(path([[200,0],[175,20]]), {createdAt:1600});
-    expect(instance.getNodes()[0].id).toBe(nodeId);
+    instance.compileWetStrokes();
     expect(instance.getNodes()[0].primitive).toBe("arrow");
     expect(instance.getWetStrokes()).toHaveLength(0);
-    expect(instance.undo()).toBe("arrow");
-    expect(instance.getNodes()[0].primitive).toBe("line");
+    expect(instance.undo()).toBe("compile");
+    expect(instance.getNodes()).toHaveLength(0);
     expect(instance.getWetStrokes()).toHaveLength(1);
-    expect(instance.redo()).toBe("arrow");
+    expect(instance.redo()).toBe("compile");
     const loaded = engine(); loaded.load(instance.serialize());
     expect(loaded.getNodes()[0].arrow).toEqual(arrow.arrow);
     expect(loaded.getNodes()[0].strokes[0].arrow).toEqual(arrow.arrow);
     expect(loaded.getNodes()[0].strokes[0].points).toEqual(arrow.points);
     expect(loaded.getNodes()[0].closed).toBe(false);
+  });
+
+  test("a compiled line never turns into a later arrow", () => {
+    for (const mode of ["compile"]) {
+      const instance = engine();
+      instance.addStroke(path([[0,0],[200,0]]), {createdAt:1000});
+      if (mode === "preview") instance.preparePrimitiveStrokes(); else instance.compileWetStrokes();
+      const original = instance.getContentStrokes()[0], points = original.points;
+      instance.addStroke(path([[200,0],[175,-20]]), {createdAt:1300});
+      instance.addStroke(path([[200,0],[175,20]]), {createdAt:1600});
+      instance.reprocessArrows();
+      expect(instance.getContentStrokes().find(stroke => stroke.id === original.id).primitive).toBe("line");
+      expect(original.points).toBe(points);
+      expect(instance.getContentStrokes().some(stroke => stroke.primitive === "arrow")).toBe(false);
+    }
   });
 
   test("timeouts, unrelated ticks, ordinary angles and disabled recognition stay separate", () => {

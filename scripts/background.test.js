@@ -10,6 +10,27 @@ const state = (engine) => ({ wetStrokes: engine.getWetStrokes(), nodes: engine.g
 const geometry = (engine) => engine.getNodes().map((node) => ({kind:node.kind,primitive:node.primitive,
   strokes:node.strokes, bbox:node.bbox, vdb:node.vdb, arrow:node.arrow}));
 
+test("worker preview grows compiled ellipses and transfers node geometry, VDB and undo state", async () => {
+  const background=new BackgroundEngine(workerPath);
+  try {
+    const engine=new GraphiteEngine({...options,deferPrimitives:true});
+    engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
+    engine.compileWetStrokes();
+    const node=engine.getNodes()[0], before={...node.ellipse};
+    engine.addStroke([{x:280,y:300},{x:425,y:300}],{preserveInk:true});
+    const result=await background.run("primitive-preview",engine.options,state(engine));
+    expect(result.nodeGeometry).toHaveLength(1);
+    engine.applyBackgroundResult(result,"preview");
+    expect(node.ellipse.rx).toBeGreaterThan(before.rx);
+    expect(node.strokes[0].ellipse).toEqual(node.ellipse);
+    expect(node.bbox).toEqual(node.strokes[0].bbox);
+    expect(engine.document.grid.getOwnerCells(node.id)).toEqual(new Set(node.vdb.cells.map(([x,y])=>`${x},${y}`)));
+    const after={...node.ellipse};
+    expect(engine.undo()).toBe("stroke");expect(engine.getNodes()[0].ellipse).toEqual(before);
+    expect(engine.redo()).toBe("stroke");expect(engine.getNodes()[0].ellipse).toEqual(after);
+  } finally {background.close();}
+});
+
 test("background preview and compile match inline geometry, barriers and undo/reload", async () => {
   const background = new BackgroundEngine(workerPath);
   try {
@@ -58,6 +79,116 @@ test("cancelled background jobs settle without applying stale work and can resta
   } finally { background.close(); }
 });
 
+test("deferred pen-up replay matches worker geometry, metadata-only updates, compile and undo", async () => {
+  const background=new BackgroundEngine(workerPath);
+  try {
+    for(const mode of ["free-dots","a4-grid"]) {
+      const config={...options,lineMinVoxels:4,deferPrimitives:true,symbols:{enabled:true}};
+      const engine=new GraphiteEngine(config),direct=new GraphiteEngine(config);
+      engine.setCanvas({mode});direct.setCanvas({mode});
+      const paths=[[[20,100],[240,100]],[[240,100],[240,260]],
+        [[400,400],[600,400],[575,380],[600,400],[575,420]],[[750,300],[759,307],[753,312]]];
+      for(const [i,vertices] of paths.entries())for(const e of [engine,direct])e.addStroke(vertices.map(([x,y],j)=>({x,y,t:j*100})),
+        {id:`pending-${i}`,createdAt:1000+i*500,startedAt:800+i*500});
+      expect(engine.getWetStrokes().map(stroke=>stroke.primitive)).toEqual(["angle","arrow",undefined]);
+      expect(engine.getWetStrokes().at(-1).pendingPrimitive).toBe(true);
+      const loaded=new GraphiteEngine(config);loaded.load(engine.serialize());
+      const before=loaded.getWetStrokes().map(stroke=>({id:stroke.id,primitive:stroke.primitive,points:stroke.points}));
+      expect(loaded.getWetStrokes().at(-1).pendingPrimitive).toBe(true);
+      const input=()=>({...state(engine),canvas:engine.document.canvas});
+      const first=await background.run("primitive-preview",engine.options,input());
+      engine.applyBackgroundResult(first,"preview");direct.preparePrimitiveStrokes({symbols:false});
+      expect(engine.getWetStrokes()).toEqual(direct.getWetStrokes());
+      expect(engine.getWetStrokes().some(stroke=>stroke.primitive==="angle")).toBe(true);
+      expect(engine.getWetStrokes().some(stroke=>stroke.primitive==="arrow")).toBe(true);
+      expect(engine.getWetStrokes().every(stroke=>!stroke.pendingPrimitive)).toBe(true);
+      const second=await background.run("primitive-preview",engine.options,input());
+      expect(second.changed).toBe(0);
+      engine.applyBackgroundResult(second,"preview");
+      engine.applyBackgroundResult(await background.run("compile",engine.options,input()),"compile");direct.compileWetStrokes();
+      expect(geometry(engine)).toEqual(geometry(direct));
+      expect(engine.undo()).toBe("compile");expect(engine.redo()).toBe("compile");
+      loaded.compileWetStrokes();expect(geometry(loaded)).toEqual(geometry(direct));
+      expect(loaded.undo()).toBe("compile");
+      expect(loaded.getWetStrokes().map(stroke=>({id:stroke.id,primitive:stroke.primitive,points:stroke.points}))).toEqual(before);
+      expect(loaded.getWetStrokes().at(-1).pendingPrimitive).toBe(true);
+    }
+  } finally {background.close();}
+});
+
+test("fast worker previews reserve raw symbol ink and preserve draft metadata across cached requests", async () => {
+  const background = new BackgroundEngine(workerPath);
+  const { DEFAULT_TEMPLATES } = require("../engine/symbol-catalog");
+  const engine = new GraphiteEngine({...options,symbols:{enabled:true},arrowGestures:false});
+  try {
+    const points = DEFAULT_TEMPLATES.templates.find(item => item.symbol === "□").strokes[0]
+      .map(([x,y],i) => ({x:x*.35+200,y:y*.35+200,t:i*100}));
+    engine.addStroke(points, {id:"box",createdAt:1000});
+    const fast = await background.run("primitive-preview",engine.options,state(engine));
+    expect(fast.symbolChanged).toBe(0);
+    engine.applyBackgroundResult(fast,"preview");
+    expect(engine.getWetStrokes()[0].primitive).toBeUndefined();
+    expect(engine.getWetStrokes()[0].points).toEqual(engine.document.createStroke(points).points);
+    const preview = await background.run("preview",engine.options,state(engine));
+    engine.applyBackgroundResult(preview,"preview");
+    expect(engine.getWetStrokes()[0].symbol?.value).toBe("□");
+    const loaded = new GraphiteEngine(engine.options);loaded.load(engine.serialize());
+    loaded.restoreSymbols();
+    expect(loaded.getWetStrokes()[0].points).toEqual(engine.document.createStroke(points).points);
+
+    const shaft = new GraphiteEngine({...options,lineMinVoxels:6});
+    shaft.addStroke([{x:0,y:0,t:0},{x:180,y:0,t:500}],{id:"shaft",createdAt:1000});
+    const quick = await background.run("primitive-preview",shaft.options,state(shaft));
+    shaft.applyBackgroundResult(quick,"preview");
+    expect(shaft.getWetStrokes()[0].primitiveDraft).toBe(true);
+    const compiled = await background.run("compile",shaft.options,state(shaft));
+    shaft.applyBackgroundResult(compiled,"compile");
+    expect(shaft.getContentStrokes()[0].primitiveDraft).toBeUndefined();
+    expect(shaft.getContentStrokes()[0].primitiveSources).toBeUndefined();
+    expect(shaft.undo()).toBe("compile");
+    const restored = new GraphiteEngine(shaft.options); restored.load(shaft.serialize());
+    restored.addStroke([{x:180,y:0},{x:155,y:-20}],{createdAt:1300});
+    restored.addStroke([{x:180,y:0},{x:155,y:20}],{createdAt:1600});
+    expect(restored.getContentStrokes().map(stroke => stroke.primitive)).toEqual(["arrow"]);
+  } finally { background.close(); }
+});
+
+test("worker never reclassifies created corners or neighboring waves, including legacy sources", async () => {
+  const { cleanSample } = require("../engine/symbol-templates");
+  const corner = [{x:220,y:200},{x:284,y:200},{x:284,y:264}];
+  const waves = [0,28].map(offset => Array.from({length:161}, (_,i) =>
+    ({x:450+i,y:220+offset+10*Math.sin(i*Math.PI*6/160),t:i*8})));
+  const symbols = {enabled:true,packs:["math"],samples:[
+    cleanSample({symbol:"✓",strokes:[corner]}),cleanSample({symbol:"≈",strokes:waves})]};
+  const engine = new GraphiteEngine({...options,lineMinVoxels:6,symbols,arrowGestures:false});
+  const background = new BackgroundEngine(workerPath);
+  try {
+    for (const [i,points] of [corner,...waves].entries()) {
+      engine.addStroke(points,{id:`stable-${i}`,createdAt:1000+i*500});
+      engine.applyBackgroundResult(await background.run("primitive-preview",engine.options,state(engine)),"preview");
+    }
+    expect(engine.getWetStrokes().map(s=>s.primitive)).toEqual(["angle","wave","wave"]);
+    // Old documents can still carry raw samples attached to final geometry.
+    for (const stroke of engine.getWetStrokes()) stroke.primitiveSources = [{...stroke,primitive:undefined}];
+    const frozen = engine.getWetStrokes().map(s=>({id:s.id,primitive:s.primitive,points:s.points}));
+    const snapshot = engine.serialize();
+    for (let i=0;i<2;i++) {
+      const result = await background.run("preview",engine.options,state(engine));
+      expect(result.symbolChanged).toBe(0);
+      engine.applyBackgroundResult(result,"preview");
+      expect(engine.getWetStrokes().map(s=>({id:s.id,primitive:s.primitive,points:s.points}))).toEqual(frozen);
+    }
+    const compiled = await background.run("compile",engine.options,state(engine));
+    engine.applyBackgroundResult(compiled,"compile");
+    expect(engine.getContentStrokes().map(s=>({id:s.id,primitive:s.primitive,points:s.points}))).toEqual(frozen);
+    expect(engine.undo()).toBe("compile");
+    const loaded = new GraphiteEngine(engine.options);loaded.load(snapshot);
+    loaded.preparePrimitiveStrokes();loaded.compileWetStrokes();
+    expect(loaded.getContentStrokes().map(s=>({id:s.id,primitive:s.primitive,points:s.points}))).toEqual(frozen);
+    expect(engine.redo()).toBe("compile");
+  } finally { background.close(); }
+});
+
 test("packed background recognition preserves saved wave contours and repeated preview", async () => {
   const background = new BackgroundEngine(workerPath);
   try {
@@ -79,6 +210,24 @@ test("packed background recognition preserves saved wave contours and repeated p
     direct.compileWetStrokes();
     expect(geometry(engine)).toEqual(geometry(direct));
     expect(engine.getNodes().every((node)=>node.primitive==="wave")).toBe(true);
+  } finally { background.close(); }
+});
+
+test("calibrated symbols coexist with small live waves and corners in the worker", async () => {
+  const { cleanSample } = require("../engine/symbol-templates");
+  const sample = cleanSample({ symbol: "#", strokes: [[[0,0],[0,300]],[[100,0],[100,300]],[[0,100],[300,100]],[[0,200],[300,200]]] });
+  const engine = new GraphiteEngine({ ...options, symbols: { enabled: true, samples: [sample] } });
+  const paths = [Array.from({ length: 161 }, (_, i) => ({ x: i, y: 12 * Math.sin(i / 160 * Math.PI * 6), t: i * 8 })),
+    [{x:400,y:0},{x:520,y:0},{x:520,y:100}]];
+  for (const [i, points] of paths.entries()) engine.addStroke(points, { id: `mixed-${i}`, createdAt: i * 10000 });
+  const background = new BackgroundEngine(workerPath);
+  try {
+    const preview = await background.run("preview", engine.options, state(engine));
+    engine.applyBackgroundResult(preview, "preview");
+    expect(engine.getWetStrokes().map(s => s.primitive)).toEqual(["wave", "angle"]);
+    const compiled = await background.run("compile", engine.options, state(engine));
+    engine.applyBackgroundResult(compiled, "compile");
+    expect(engine.getNodes().map(n => n.primitive).sort()).toEqual(["angle", "wave"]);
   } finally { background.close(); }
 });
 

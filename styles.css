@@ -320,3 +320,15 @@
   justify-content: flex-end;
   margin-top: 16px;
 }
+.graphite-stroke.graphite-symbol-filled { fill: var(--text-normal); }
+.graphite-recorder-modal { width: min(720px, 95vw); }
+.graphite-recorder-modal progress { width: 100%; accent-color: var(--interactive-accent); }
+.graphite-recorder-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.graphite-recorder-glyph { font-size: 48px; line-height: 1.4; text-align: center; }
+.graphite-recorder-pad {
+  width: 100%; max-width: 384px; height: 240px; margin-inline: auto; display: block; touch-action: none; user-select: none;
+  background-color: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px;
+}
+.graphite-recorder-grid { stroke: var(--background-modifier-border); stroke-width: 0.5; fill: none; }
+.graphite-recorder-pad .graphite-stroke { stroke: var(--text-normal); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.graphite-recorder-pad .graphite-symbol-filled { fill: var(--text-normal); }

@@ -2,6 +2,7 @@ const { VDBGrid } = require("./vdb-grid");
 const { clusterStrokes, summarizeCluster } = require("./clustering");
 const { ellipseContainsStroke } = require("./primitives");
 const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
+const { normalizeSymbol } = require("./symbol-data");
 const {
   bboxGapX,
   bboxOfStrokes,
@@ -37,7 +38,8 @@ function cloneValue(value) {
 }
 
 function isContentNode(node) {
-  return Boolean(node) && (!node.kind || node.kind === "text" || node.kind === "drawing");
+  return Boolean(node) && !node.primitive && !node.strokes?.some(stroke => stroke.primitive) &&
+    (!node.kind || node.kind === "text" || node.kind === "drawing");
 }
 
 function isBarrierNode(node) {
@@ -213,6 +215,8 @@ function applyNodeMetadata(target, source, fallbackBBox) {
   }
   const arrow = normalizeArrow(source.arrow);
   if (arrow) target.arrow = arrow;
+  const symbol = normalizeSymbol(source.symbol);
+  if (symbol) target.symbol = symbol;
   if (Number.isFinite(source.angle)) {
     target.angle = source.angle;
   }
@@ -315,6 +319,7 @@ class GraphiteDocument {
     this.historyNodeCache = new WeakMap();
     this.canvas = normalizeCanvas(options.canvas, this.cellSize);
     this.canvasModeStored = false;
+    this.captureInk = false;
     this.canvasHeight = Number.isFinite(options.canvasHeight) ? options.canvasHeight : this.canvas.height;
     this.canvas.cellSize = this.cellSize;
     this.canvas.height = this.canvasHeight;
@@ -1218,6 +1223,7 @@ class GraphiteDocument {
     return JSON.stringify({
       format: DOCUMENT_FORMAT,
       version: DOCUMENT_VERSION,
+      ...(this.captureInk ? { captureInk: true } : {}),
       canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
       wetStrokes: this.wetStrokes,
       nodes: this.nodes
@@ -1251,6 +1257,7 @@ class GraphiteDocument {
       return document;
     }
 
+    document.captureInk = data.captureInk === true;
     document.canvas = normalizeCanvas(data.canvas, document.cellSize);
     if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
     if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {

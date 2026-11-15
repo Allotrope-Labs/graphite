@@ -3,6 +3,8 @@ const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
 const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometry");
 const { InkPath, strokePathData } = require("./stroke-path");
+const { SymbolRecorderModal } = require("./symbol-recorder");
+const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { DEFAULT_DEBUG_SETTINGS, GraphiteDebugSettingsTab } = require("../src/legacy-settings.js");
 const {
   isAvailable: isRecognitionAvailable,
@@ -13,7 +15,8 @@ const VIEW_TYPE = "graphite-canvas";
 const EXTENSIONS = ["gph", "graphite"];
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SAVE_DELAY_MS = 10000;
-const VDB_PREVIEW_DELAY_MS = 1000;
+const VDB_PREVIEW_DELAY_MS = 1500;
+const PRIMITIVE_PREVIEW_DELAY_MS = 650;
 const TIMER_RADIUS = 20;
 const TIMER_CIRCUMFERENCE = 2 * Math.PI * TIMER_RADIUS;
 const MIN_SURFACE_HEIGHT = 2400;
@@ -136,7 +139,9 @@ class GraphiteView extends TextFileView {
       lineSensitivity: settings.lineSensitivity,
       ellipseSensitivity: settings.ellipseSensitivity,
       scratchErase: settings.scratchErase,
-      arrowGestures: settings.arrowGestures
+      arrowGestures: settings.arrowGestures,
+      deferPrimitives: true,
+      symbols: plugin?.runtimeSymbolSettings?.()
     });
     this.engine.setCanvas({ mode: "a4-grid" });
     this.canvasOrigin = { x: 0, y: 0 };
@@ -159,6 +164,7 @@ class GraphiteView extends TextFileView {
     this.saveTimeout = null;
     this.hideTimeout = null;
     this.vdbPreviewTimeout = null;
+    this.primitivePreviewTimeout = null;
     this.timerDeadline = 0;
     this.timerDone = false;
     this.strokePaths = new Map();
@@ -444,9 +450,11 @@ class GraphiteView extends TextFileView {
       return cached.path;
     }
     const path = createSvgElement("path", { class: "graphite-stroke" });
-    path.setAttribute("d", stroke.primitive === "arrow" && stroke.arrow
+    path.setAttribute("d", stroke.symbol ? stroke.symbol.paths.map((points) => this.pathData(points)).join(" ") : stroke.primitive === "arrow" && stroke.arrow
       ? this.pathData(stroke.arrow.shaft) + " " + this.pathData(stroke.arrow.head)
       : this.pathData(stroke.points, !stroke.primitive));
+    if (stroke.symbol?.value === "•" || stroke.symbol?.value === "■") path.classList.add("graphite-symbol-filled");
+    if (stroke.symbol) path.setAttribute("aria-label", stroke.symbol.value);
     this.strokePaths.set(stroke.id, path);
     this.pathCache.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, path });
     return path;
@@ -769,6 +777,11 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerDown(event) {
+    if (!this.engine.document.captureInk && this.plugin?.needsSymbolCalibration?.()) {
+      event.preventDefault();
+      this.plugin.openSymbolRecorder();
+      return;
+    }
     if (!this.ready || this.drawing) {
       return;
     }
@@ -1108,6 +1121,11 @@ class GraphiteView extends TextFileView {
   }
 
   scheduleVdbPreview() {
+    if (this.primitivePreviewTimeout) clearTimeout(this.primitivePreviewTimeout);
+    this.primitivePreviewTimeout = setTimeout(() => {
+      this.primitivePreviewTimeout = null;
+      this.prepareVdbPreview({ symbols: false });
+    }, PRIMITIVE_PREVIEW_DELAY_MS);
     if (this.vdbPreviewTimeout) {
       clearTimeout(this.vdbPreviewTimeout);
     }
@@ -1117,12 +1135,13 @@ class GraphiteView extends TextFileView {
     }, VDB_PREVIEW_DELAY_MS);
   }
 
-  async prepareVdbPreview() {
+  async prepareVdbPreview(options = {}) {
     if (!this.ready || this.drawing) {
       return;
     }
     this.cancelPreviewWork();
-    const background = this.runBackground("preview");
+    const primitiveOnly = options.symbols === false;
+    const background = this.runBackground(primitiveOnly ? "primitive-preview" : "preview");
     if (background) {
       const result = await background;
       if (result === null) return;
@@ -1152,7 +1171,11 @@ class GraphiteView extends TextFileView {
         return;
       }
       this.previewJob = null;
-      const changed = this.engine.preparePrimitiveStrokes();
+      const before = !primitiveOnly && this.engine.symbolMatcher ? this.engine.document.captureHistoryState() : null;
+      const changed = this.engine.preparePrimitiveStrokes({ symbols: !primitiveOnly });
+      if (this.engine.lastSymbolChange) this.engine.history.record({
+        label: "symbols", before, after: this.engine.document.captureHistoryState()
+      });
       if (changed > 0 && this.engine.getNodes().length) this.renderAll();
       else this.syncWetPaths();
       this.renderWetVdbPreview();
@@ -1173,7 +1196,7 @@ class GraphiteView extends TextFileView {
   runBackground(operation) {
     const wet = this.engine.getWetStrokes();
     const nodes = this.engine.getNodes();
-    if (wet.length < 128 && nodes.reduce((total, node) => total + node.strokes.length, 0) < 256 &&
+    if ((operation === "primitive-preview" || !this.engine.symbolMatcher) && wet.length < 128 && nodes.reduce((total, node) => total + node.strokes.length, 0) < 256 &&
       wet.reduce((total, stroke) => total + stroke.points.length, 0) < 12000) return null;
     if (this.backgroundUnavailable || typeof this.plugin.getPluginDirectory !== "function") return null;
     if (!this.backgroundEngine) {
@@ -1208,6 +1231,10 @@ class GraphiteView extends TextFileView {
       return;
     }
     this.timerDone = true;
+    if (this.primitivePreviewTimeout) {
+      clearTimeout(this.primitivePreviewTimeout);
+      this.primitivePreviewTimeout = null;
+    }
     if (this.timerFrame) {
       cancelAnimationFrame(this.timerFrame);
       this.timerFrame = null;
@@ -1267,6 +1294,10 @@ class GraphiteView extends TextFileView {
   }
 
   cancelTimer() {
+    if (this.primitivePreviewTimeout) {
+      clearTimeout(this.primitivePreviewTimeout);
+      this.primitivePreviewTimeout = null;
+    }
     this.cancelPreviewWork();
     if (this.wetPreviewFrame !== null) cancelAnimationFrame(this.wetPreviewFrame);
     this.wetPreviewFrame = null;
@@ -1349,7 +1380,8 @@ class GraphiteView extends TextFileView {
       lineSensitivity: settings.lineSensitivity,
       ellipseSensitivity: settings.ellipseSensitivity,
       scratchErase: settings.scratchErase,
-      arrowGestures: settings.arrowGestures
+      arrowGestures: settings.arrowGestures,
+      symbols: this.plugin?.runtimeSymbolSettings?.()
     });
     if (Number.isFinite(settings.cellSize)) this.settingsCellSize = settings.cellSize;
     if (changed && this.ready) {
@@ -1389,6 +1421,9 @@ class GraphiteView extends TextFileView {
     }
     this.cancelPreviewWork();
     const info = this.engine.load(data);
+    // Older loaded plugin versions may have saved these sheets without the
+    // capture header. Preserve their existing raw ink when reopened as samples.
+    if (this.file?.path?.startsWith("Образцы значков/")) this.engine.enableInkCapture();
     if (!info.wetStrokes && !info.nodes && !info.canvasModeStored) this.engine.setCanvas({ mode: "a4-grid" });
     this.layoutKey = null;
     this.chooserDismissed = false;
@@ -1448,6 +1483,21 @@ class GraphiteView extends TextFileView {
 module.exports = class GraphiteFilesPlugin extends Plugin {
   async onload() {
     const saved = await this.loadData();
+    this.savedData = saved || {};
+    this.symbolSettings = normalizeSymbolSettings(saved?.symbols);
+    this.defaultSymbolTemplates = [];
+    const directory = this.manifest?.dir || (this.manifest?.id ? `${this.app.vault.configDir || ".obsidian"}/plugins/${this.manifest.id}` : "");
+    if (directory && this.app.vault.adapter?.read) {
+      const file = normalizePath(`${directory}/default_templates.json`);
+      try {
+        if (!this.app.vault.adapter.exists || await this.app.vault.adapter.exists(file)) {
+          const text = await this.app.vault.adapter.read(file);
+          // Canonical display vectors live separately, so replacing this file
+          // with pen recordings remains safe even after the next source build.
+          this.defaultSymbolTemplates = importSamples(text, "default");
+        }
+      } catch (error) { console.error("Graphite: failed to load default templates", error); new Notice("Не удалось загрузить default_templates.json; используются встроенные эталоны."); }
+    }
     this.debugSettings = {
       cellSize: Number.isFinite(saved && saved.cellSize)
         ? saved.cellSize
@@ -1507,6 +1557,25 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         .onClick(() => this.createGraphiteFile(file)));
     }));
     this.addCommand({
+      id: "calibrate-symbols", name: "Калибровка символов",
+      callback: () => this.openSymbolRecorder()
+    });
+    this.addCommand({
+      id: "record-default-symbols", name: "Отладка: записать встроенную базу символов",
+      callback: () => this.openSymbolRecorder({ debug: true })
+    });
+    this.addCommand({
+      id: "restore-symbol-ink", name: "Вернуть исходную рукопись символов",
+      callback: async () => {
+        const view = this.getActiveGraphiteView();
+        if (!view) return;
+        view.abortActiveStroke(); view.cancelTimer();
+        const count = view.engine.restoreSymbols();
+        if (count) { view.renderAll(); view.markDirty(); await view.saveNow(); }
+        new Notice(`Восстановлено символов: ${count}`);
+      }
+    });
+    this.addCommand({
       id: "recognize-arrows",
       name: "Распознать стрелки на текущем холсте",
       callback: () => {
@@ -1541,10 +1610,44 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         }
       });
     }
+    this.app.workspace.onLayoutReady?.(() => {
+      if (this.needsSymbolCalibration()) this.openSymbolRecorder();
+    });
   }
 
   getActiveGraphiteView() {
     return this.app.workspace.getActiveViewOfType(GraphiteView);
+  }
+
+  needsSymbolCalibration() { return this.symbolSettings?.enabled !== false && missingCalibration(this.symbolSettings).length > 0; }
+
+  runtimeSymbolSettings() {
+    const settings = this.symbolSettings;
+    if (!settings) return undefined;
+    return { enabled: settings.enabled && !this.needsSymbolCalibration(), sensitivity:settings.sensitivity, packs: settings.packs,
+      gestureMode: settings.gestureMode, standaloneBullets: settings.standaloneBullets,
+      greek: settings.greek, samples: settings.samples, defaultTemplates: this.defaultSymbolTemplates };
+  }
+
+  openSymbolRecorder(options = {}) {
+    if (this.symbolRecorder) return;
+    this.symbolRecorder = new SymbolRecorderModal(this.app, this, options);
+    this.symbolRecorder.open();
+  }
+
+  async updateSymbolSettings(partial) {
+    const previous = this.symbolSettings;
+    const next = normalizeSymbolSettings({ ...previous, ...partial });
+    this.symbolSettings = next;
+    try { await this.persistSettings(); }
+    catch (error) { if (this.symbolSettings === next) this.symbolSettings = previous; throw error; }
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.applyDebugSettings?.(this.debugSettings);
+  }
+
+  persistSettings() {
+    const data = { ...this.savedData, ...this.debugSettings, symbols: this.symbolSettings };
+    this.settingsSave = (this.settingsSave || Promise.resolve()).catch(() => {}).then(() => this.saveData(data));
+    return this.settingsSave;
   }
 
   async createGraphiteFile(context) {
@@ -1605,7 +1708,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
 
   setDebugSettings(partial) {
     this.debugSettings = { ...this.debugSettings, ...partial };
-    this.saveData(this.debugSettings);
+    this.persistSettings().catch((error) => { console.error("Graphite settings save failed", error); new Notice("Не удалось сохранить настройки Graphite"); });
     if (this.debugApplyTimer) {
       clearTimeout(this.debugApplyTimer);
     }
@@ -1621,6 +1724,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   onunload() {
+    this.symbolRecorder?.close();
     if (this.debugApplyTimer) {
       clearTimeout(this.debugApplyTimer);
       this.debugApplyTimer = null;

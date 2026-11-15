@@ -38,15 +38,19 @@ class Element {
 
 function harness(mode = "free-dots") {
   const frames = new Map(); let frameId = 0;
+  const timers = new Map(); let timerId = 0, now = 0;
   const sourcePath = path.resolve(__dirname,"../src/main.js");
   const nativeRequire = createRequire(sourcePath);
   const context = {
-    module:{exports:{}}, console, performance, setTimeout, clearTimeout,
+    module:{exports:{}}, console, performance,
+    setTimeout:(fn,delay) => { timers.set(++timerId,{fn,at:now+delay});return timerId; },
+    clearTimeout:id => timers.delete(id),
     requestAnimationFrame: (fn) => { frames.set(++frameId,fn); return frameId; },
     cancelAnimationFrame: (id) => frames.delete(id),
     document: { createElementNS: () => new Element() },
     require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, TextFileView:class {}, Notice:class {} }
       : name === "../src/legacy-settings.js" ? { DEFAULT_DEBUG_SETTINGS:ENGINE_DEFAULTS, GraphiteDebugSettingsTab:class {} }
+      : name === "./symbol-recorder" ? { SymbolRecorderModal:class {} }
       : nativeRequire(name)
   };
   vm.runInNewContext(fs.readFileSync(sourcePath,"utf8") + "\nmodule.exports.GraphiteView = GraphiteView;",context);
@@ -63,15 +67,60 @@ function harness(mode = "free-dots") {
     for (const point of gesture.slice(1)) view.onPointerMove(event(...point));
     tick();
   };
-  return { view, tick, event, draw, frames };
+  const advance = ms => {
+    now += ms;
+    for (const [id,timer] of [...timers].sort((a,b) => a[1].at-b[1].at)) {
+      if (timer.at <= now && timers.delete(id)) timer.fn();
+    }
+  };
+  return { view, tick, event, draw, frames, advance, timers };
 }
 
 describe("gesture view feedback", () => {
+  test("mandatory calibration intercepts drawing until personal samples are complete", () => {
+    const {view,event}=harness();let opened=0;
+    view.plugin.needsSymbolCalibration=()=>true;view.plugin.openSymbolRecorder=()=>{opened+=1;};
+    view.onPointerDown(event(20,30,"pointerdown"));
+    expect(opened).toBe(1);expect(view.drawing).toBe(false);expect(view.engine.getWetStrokes()).toHaveLength(0);
+  });
+
+  test("symbol rendering keeps paths separate and fills the calibrated solid bullet", () => {
+    const {view}=harness();
+    const stroke={id:"bullet",points:[{x:1,y:1},{x:2,y:2}],primitive:"symbol",symbol:{value:"•",paths:[[{x:1,y:1},{x:2,y:2}],[{x:6,y:6},{x:7,y:7}]]}};
+    const path=view.createStrokePath(stroke);
+    expect(path.attributes.d.match(/M /g)).toHaveLength(2);
+    expect(path.classList.contains("graphite-symbol-filled")).toBe(true);
+    expect(path.attributes["aria-label"]).toBe("•");
+  });
+
   test("line sensitivity updates reach the view engine without replacing local paper resolution", () => {
     const {view}=harness();view.applyCanvasLayout();
     view.applyDebugSettings({lineSensitivity:1.8});
     expect(view.engine.options.lineSensitivity).toBe(1.8);
     expect(view.engine.document.cellSize).toBe(16);
+  });
+
+  test("adaptive compiled ellipse redraws after inline and worker previews and redo without another timer",async()=>{
+    const {BackgroundEngine}=require("../engine/background");
+    for(const worker of [false,true]){
+      const {view,tick}=harness(),background=worker?new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js")):null;
+      try{
+        view.engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
+        view.engine.compileWetStrokes();view.renderAll();
+        const node=view.engine.getNodes()[0],stroke=node.strokes[0],oldPath=view.strokePaths.get(stroke.id).attributes.d;
+        view.engine.addStroke([{x:280,y:300},{x:425,y:300}],{preserveInk:true});
+        if(background)view.runBackground=operation=>background.run(operation,view.engine.options,{
+          wetStrokes:view.engine.getWetStrokes(),nodes:view.engine.getNodes(),canvas:view.engine.document.canvas});
+        await view.prepareVdbPreview({symbols:false});tick();
+        const expanded={...node.ellipse},newPath=view.strokePaths.get(stroke.id).attributes.d;
+        expect(newPath).not.toBe(oldPath);expect(view.dirty).toBe(true);
+        view.saveNow=async()=>{};
+        await view.undo();expect(view.strokePaths.get(stroke.id).attributes.d).toBe(oldPath);
+        await view.redo();
+        expect(view.engine.getNodes()[0].ellipse).toEqual(expanded);
+        expect(view.strokePaths.get(stroke.id).attributes.d).toBe(newPath);
+      }finally{background?.close();}
+    }
   });
 
   test("reprocessing a saved page cancels background work, renders arrows and saves one undoable change", async () => {
@@ -194,7 +243,9 @@ describe("gesture view feedback", () => {
   test("an arrow is drawn as separate curved shaft and rounded head subpaths", () => {
     const {view} = harness();
     const points = [[0,0],[200,0],[175,-20],[200,0],[175,20]].map(([x,y]) => ({x,y}));
-    const arrow = view.engine.addStroke(points);
+    view.engine.addStroke(points);
+    view.engine.preparePrimitiveStrokes({symbols:false});
+    const arrow = view.engine.getWetStrokes()[0];
     expect(arrow.primitive).toBe("arrow");
     const rendered = view.createStrokePath(arrow);
     expect(rendered.attributes.d.match(/M /g)).toHaveLength(2);
@@ -237,6 +288,146 @@ describe("gesture view feedback", () => {
     view.prepareVdbPreview(); tick();
     expect(view.previewJob).toBeNull();
     expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
+  });
+
+  test("primitive preview waits 650ms after pen-up, bypasses symbols and cancels on resumed input", () => {
+    const {view,tick,advance,timers,event}=harness();
+    view.engine.configure({symbols:{enabled:true}});
+    view.engine.addStroke([{x:200,y:200},{x:420,y:201}]);view.renderAll();
+    let calls=0;const recognize=view.engine.prepareSymbolStrokes.bind(view.engine);
+    view.engine.prepareSymbolStrokes=(...args)=>{calls++;return recognize(...args);};
+    view.scheduleVdbPreview();
+    advance(649);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    advance(1);tick();expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
+    expect(calls).toBe(0);
+    advance(850);tick();expect(calls).toBeGreaterThan(0);
+    view.scheduleVdbPreview();
+    // Use the real cancellation method rather than the harness's lightweight stub.
+    Object.getPrototypeOf(view).cancelTimer.call(view);
+    expect(timers.size).toBe(0);
+    view.onPointerDown(event(500,500,"pointerdown"));
+    advance(2000);tick();expect(view.previewJob).toBeNull();
+    view.abortActiveStroke();
+  });
+
+  test("a line waits but a completed two-stroke corner renders on pen-up before the timer", () => {
+    const {view,event,tick,advance}=harness();
+    view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
+    view.startTimer=()=>view.scheduleVdbPreview();
+    view.engine.configure({scratchErase:false,arrowGestures:false,lineMinVoxels:4});
+    view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
+    expect(view.engine.getWetStrokes()[0].pendingPrimitive).toBe(true);
+    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    advance(500);tick();
+    view.onPointerDown(event(240,100,"pointerdown"));
+    advance(200);tick();
+    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    view.onPointerEnd(event(240,260,"pointerup"));
+    expect(view.engine.getWetStrokes().map(stroke=>stroke.primitive)).toEqual(["angle"]);
+    expect(view.wetGroup.children).toHaveLength(1);
+    const corner=view.engine.getWetStrokes()[0], rendered=view.strokePaths.get(corner.id);
+    expect(rendered.attributes.d).toBe(view.pathData(corner.points));
+    advance(649);tick();expect(view.engine.getWetStrokes()).toHaveLength(1);
+    advance(1);tick();
+    expect(view.engine.getWetStrokes().map(stroke=>stroke.primitive)).toEqual(["angle"]);
+    expect(view.engine.options.deferPrimitives).toBe(true);
+    view.applyDebugSettings({lineSensitivity:1.2});expect(view.engine.options.deferPrimitives).toBe(true);
+  });
+
+  test("a list marker waits for later text through both preview timers and a save-length pause",async()=>{
+    for(const mode of ["free-dots","a4-grid"]){
+      const {view,event,tick,advance}=harness(mode);
+      view.engine.configure({symbols:{enabled:true},scratchErase:false,arrowGestures:false});
+      view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
+      view.startTimer=()=>view.scheduleVdbPreview();view.saveNow=async()=>{};
+      const circle=Array.from({length:49},(_,i)=>[20+4*Math.cos(i*Math.PI/24),100+4*Math.sin(i*Math.PI/24)]);
+      view.onPointerDown(event(...circle[0],"pointerdown"));
+      for(const p of circle.slice(1,-1))view.onPointerMove(event(...p));
+      view.onPointerEnd(event(...circle.at(-1),"pointerup"));
+      const marker=view.engine.getWetStrokes()[0],original=marker.points;
+      advance(650);tick();advance(850);tick();
+      expect(view.engine.getContentStrokes()[0].symbol).toBeUndefined();
+      advance(10000);await view.compileAndSave();
+      expect(view.engine.getNodes()).toHaveLength(0);expect(view.engine.getWetStrokes()[0].points).toEqual(original);
+      view.onPointerDown(event(30,92,"pointerdown"));
+      for(const p of [[40,108],[50,92],[60,108],[70,92]])view.onPointerMove(event(...p));
+      view.onPointerEnd(event(80,108,"pointerup"));
+      advance(649);tick();expect(view.engine.getContentStrokes().find(s=>s.id===marker.id).symbol).toBeUndefined();
+      advance(1);tick();advance(850);tick();
+      const clean=view.engine.getContentStrokes().find(s=>s.id===marker.id);
+      expect(clean.symbol?.value).toBe("◦");
+      expect(view.strokePaths.get(clean.id).attributes.d).toBe(view.pathData(clean.points));
+      expect(view.engine.undo()).toBe("symbols");expect(view.engine.getWetStrokes().find(s=>s.id===marker.id).points).toEqual(original);
+    }
+  });
+
+  test("another standalone line restarts the full pause while finished figures render immediately", () => {
+    const {view,event,tick,advance}=harness();
+    view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
+    view.startTimer=()=>view.scheduleVdbPreview();
+    view.engine.configure({scratchErase:false,lineMinVoxels:4});
+    view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
+    advance(500);tick();
+    view.onPointerDown(event(20,220,"pointerdown"));advance(200);tick();
+    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    view.onPointerEnd(event(240,220,"pointerup"));
+    advance(649);tick();expect(view.engine.getWetStrokes().every(s=>!s.primitive)).toBe(true);
+    advance(1);tick();expect(view.engine.getWetStrokes().map(s=>s.primitive)).toEqual(["line","line"]);
+
+    for(const [kind,vertices] of [
+      ["angle",[[20,100],[84,100],[84,148]]],
+      ["rectangle",[[20,100],[84,100],[84,148],[20,148],[20,100]]],
+      ["arrow",[[20,100],[220,100],[195,80],[220,100],[195,120]]]
+    ]){
+      const h=harness();h.view.engine.configure({scratchErase:false});
+      h.view.onPointerDown(h.event(...vertices[0],"pointerdown"));
+      for(const p of vertices.slice(1,-1))h.view.onPointerMove(h.event(...p));
+      h.view.onPointerEnd(h.event(...vertices.at(-1),"pointerup"));
+      expect(h.view.engine.getWetStrokes().map(s=>s.primitive),kind).toEqual([kind]);
+      expect(h.view.wetGroup.children).toHaveLength(1);
+    }
+  });
+
+  test("an arrow completes immediately after its raw shaft and first wing", () => {
+    const {view,event}=harness();view.engine.configure({scratchErase:false});
+    const draw=vertices=>{
+      view.onPointerDown(event(...vertices[0],"pointerdown"));
+      for(const p of vertices.slice(1,-1))view.onPointerMove(event(...p));
+      view.onPointerEnd(event(...vertices.at(-1),"pointerup"));
+    };
+    draw([[20,100],[220,100]]);
+    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    draw([[220,100],[195,80]]);
+    expect(view.engine.getWetStrokes().every(s=>!s.primitive)).toBe(true);
+    draw([[220,100],[195,120]]);
+    expect(view.engine.getWetStrokes().map(s=>s.primitive)).toEqual(["arrow"]);
+    expect(view.wetGroup.children).toHaveLength(1);
+    expect(view.engine.undo()).toBe("arrow");
+    expect(view.engine.getWetStrokes().every(s=>!s.primitive)).toBe(true);
+  });
+
+  test("sample sheets bypass calibration and retain the raw capture flag on save", () => {
+    const {view,event}=harness();
+    view.plugin.needsSymbolCalibration=()=>true;
+    view.setViewData(JSON.stringify({format:"graphite",version:3,captureInk:true,wetStrokes:[],nodes:[]}),false);
+    view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
+    expect(view.engine.getWetStrokes()[0].preserveInk).toBe(true);
+    expect(JSON.parse(view.getViewData()).captureInk).toBe(true);
+  });
+
+  test("sample folder restores capture mode for sheets saved by an older plugin without rewriting pen contours", () => {
+    const {view,event}=harness();
+    const points=[{x:20,y:200,pressure:.7,t:20},{x:240,y:200,pressure:.6,t:500}];
+    view.file={path:"Образцы значков/Галочка.gph"};
+    view.setViewData(JSON.stringify({format:"graphite",version:3,canvas:{mode:"free-dots",cellSize:16},
+      wetStrokes:[{id:"old-raw",points,createdAt:1000}],nodes:[]}),false);
+    expect(view.engine.document.captureInk).toBe(true);
+    expect(view.engine.getWetStrokes()[0].preserveInk).toBe(true);
+    view.engine.preparePrimitiveStrokes();view.engine.compileWetStrokes();
+    expect(view.engine.getContentStrokes()[0].points).toEqual(points);
+    view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
+    expect(view.engine.getWetStrokes()[0].preserveInk).toBe(true);
+    expect(JSON.parse(view.getViewData()).captureInk).toBe(true);
   });
 
   test("saving is serialized and cannot clear edits made while a save is pending", async () => {
@@ -399,8 +590,15 @@ describe("canvas zoom", () => {
         }
         tick();view.onPointerEnd(screen(...end,"pointerup",1100));
         const raw=view.engine.getWetStrokes()[0];
-        expect(raw.points.at(-1).x).toBeCloseTo(end[0],8);
-        expect(raw.points.at(-1).y).toBeCloseTo(end[1],8);
+        if(Math.hypot(end[0]-start[0],end[1]-start[1])>24*16){
+          expect(raw.primitive).toBe("line");
+          expect(raw.points[0].x).toBeCloseTo(start[0],8);
+          expect(raw.points[0].y).toBeCloseTo(start[1],8);
+        }else{
+          expect(raw.primitive).toBeUndefined();
+          expect(raw.points.at(-1).x).toBeCloseTo(end[0],8);
+          expect(raw.points.at(-1).y).toBeCloseTo(end[1],8);
+        }
         view.engine.preparePrimitiveStrokes();
         const line=view.engine.getWetStrokes()[0];
         expect(line.primitive).toBe("line");expect(line.points).toHaveLength(2);
@@ -484,9 +682,10 @@ describe("canvas zoom", () => {
   test("free paper extends towards negative coordinates at zoom without moving content under the cursor", () => {
     const {view,event}=zoomHarness("free-dots");view.setZoom(2);
     view.scrollEl.scrollLeft=100;view.scrollEl.scrollTop=100;
-    const before=view.getPoint(event(300,250)),height=view.canvasHeight();
+    const pointer=event(300,250);pointer.timeStamp=1234;
+    const before=view.getPoint(pointer),height=view.canvasHeight();
     view.maybeGrow();
-    expect(view.getPoint(event(300,250))).toEqual(before);
+    expect(view.getPoint(pointer)).toEqual(before);
     expect(view.canvasHeight()).toBe(height);
     expect(view.surfaceEl.style.width).toBe(`${view.surfaceWidth*2}px`);
   });

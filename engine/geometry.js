@@ -1,3 +1,4 @@
+const { normalizeSymbol } = require("./symbol-data");
 let idCounter = 0;
 
 function createId(prefix = "id") {
@@ -31,7 +32,7 @@ function normalizePoint(raw) {
     }
     const pressure = Number.isFinite(Number(raw.pressure)) ? clamp01(Number(raw.pressure)) : 0.5;
     const t = Number.isFinite(Number(raw.t)) ? Number(raw.t) : 0;
-    return { x, y, pressure, t };
+    return { x, y, pressure, t, ...(raw.move === true ? { move: true } : {}) };
   }
   return null;
 }
@@ -105,6 +106,21 @@ function normalizeStroke(raw) {
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
   }
+  if (raw.primitiveDraft === true && ["line", "angle", "open-rectangle"].includes(stroke.primitive)) stroke.primitiveDraft = true;
+  if (Array.isArray(raw.primitiveSources)) {
+    const sources = raw.primitiveSources.slice(0, 12).map(source => {
+      if (!source || !Array.isArray(source.points)) return null;
+      const original = createStroke(source.points, source);
+      if (original && Number.isFinite(source.startedAt)) original.startedAt = source.startedAt;
+      return original;
+    }).filter(Boolean);
+    if (sources.length) stroke.primitiveSources = sources;
+  }
+  const symbol = normalizeSymbol(raw.symbol);
+  if (symbol) stroke.symbol = symbol;
+  if (raw.preserveInk === true) stroke.preserveInk = true;
+  if (Number.isFinite(raw.startedAt)) stroke.startedAt = raw.startedAt;
+  if (!stroke.primitive && raw.pendingPrimitive === true) stroke.pendingPrimitive = true;
   if (stroke.primitive === "line" && raw.anchorStart === true) stroke.anchorStart = true;
   if (raw.barrier === true) {
     stroke.barrier = true;
@@ -429,6 +445,7 @@ function strokeLength(stroke) {
   const points = stroke && Array.isArray(stroke.points) ? stroke.points : [];
   let length = 0;
   for (let i = 1; i < points.length; i += 1) {
+    if (points[i].move) continue;
     length += Math.sqrt(
       (points[i].x - points[i - 1].x) ** 2 + (points[i].y - points[i - 1].y) ** 2
     );
@@ -496,11 +513,14 @@ const segmentBoundsCache = new WeakMap();
 function strokeSegments(points) {
   let segments = segmentBoundsCache.get(points);
   if (segments) return segments;
-  segments = Array.from({ length: Math.max(1, points.length - 1) }, (_, index) => {
-    const a = points[index], b = points[Math.min(index + 1, points.length - 1)];
-    return { a, b, minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x),
-      minY: Math.min(a.y, b.y), maxY: Math.max(a.y, b.y) };
-  });
+  segments = [];
+  for (let index = 0; index < points.length; index += 1) {
+    const a = points[index], next = points[index + 1];
+    const b = next && !next.move ? next : a;
+    if (b === a && index > 0 && !a.move) continue;
+    segments.push({ a, b, minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x),
+      minY: Math.min(a.y, b.y), maxY: Math.max(a.y, b.y) });
+  }
   segmentBoundsCache.set(points, segments);
   return segments;
 }
@@ -563,6 +583,15 @@ function rasterizeStroke(points, cellSize) {
   if (!Array.isArray(points) || points.length === 0 || !Number.isFinite(cellSize) || cellSize <= 0) {
     return cells;
   }
+  if (points.some((point, index) => index > 0 && point.move)) {
+    let start = 0;
+    for (let end = 1; end <= points.length; end += 1) {
+      if (end < points.length && !points[end].move) continue;
+      for (const key of rasterizeStroke(points.slice(start, end), cellSize)) cells.add(key);
+      start = end;
+    }
+    return cells;
+  }
   // Keep a seed for dots/short marks. An additional voxel needs at least 40%
   // of one cell side in travelled ink; a corner graze or endpoint is not ink.
   const lengths = new Map();
@@ -570,6 +599,7 @@ function rasterizeStroke(points, cellSize) {
   for (let i = 0; i < points.length - 1; i += 1) {
     const a = points[i];
     const b = points[i + 1];
+    if (b.move) continue;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const length = Math.hypot(dx, dy);

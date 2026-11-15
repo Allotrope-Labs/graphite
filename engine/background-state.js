@@ -18,7 +18,8 @@ function packState(state, versions = null) {
       samples[offset++] = point.pressure ?? 0.5;
       samples[offset++] = point.t ?? 0;
     }
-    strokes.push({ ...stroke, points: [start, stroke.points.length] });
+    const moves = stroke.points.flatMap((point, index) => point.move ? [index] : []);
+    strokes.push({ ...stroke, points: [start, stroke.points.length], ...(moves.length ? { moves } : {}) });
     if (versions) {
       if (!versions.points.has(stroke.points)) versions.points.set(stroke.points, ++versions.next);
       geometryVersions.push([stroke.id, versions.points.get(stroke.points)]);
@@ -34,17 +35,23 @@ function unpackState(packed, previous = null) {
   for (const stroke of packed.strokes) {
     const cached = previous?.get(stroke.id);
     if (cached && cached.version === versions.get(stroke.id) &&
-      cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier) {
+      cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier &&
+      cached.stroke.primitiveDraft === stroke.primitiveDraft &&
+      cached.stroke.pendingPrimitive === stroke.pendingPrimitive &&
+      cached.stroke.preserveInk === stroke.preserveInk &&
+      Boolean(cached.stroke.primitiveSources) === Boolean(stroke.primitiveSources)) {
       byId.set(stroke.id, cached.stroke);
       continue;
     }
     const [start, count] = stroke.points;
+    const moves = new Set(stroke.moves || []);
     const points = Array.from({ length: count }, (_, index) => {
       const offset = start + index * 4;
       return { x: packed.samples[offset], y: packed.samples[offset + 1],
-        pressure: packed.samples[offset + 2], t: packed.samples[offset + 3] };
+        pressure: packed.samples[offset + 2], t: packed.samples[offset + 3], ...(moves.has(index) ? { move: true } : {}) };
     });
-    byId.set(stroke.id, { ...stroke, points });
+    const { moves: ignored, ...metadata } = stroke;
+    byId.set(stroke.id, { ...metadata, points });
   }
   if (previous) {
     previous.clear();

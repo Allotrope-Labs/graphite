@@ -7,6 +7,7 @@ class BackgroundEngine {
     this.pending = null;
     this.nextId = 0;
     this.versions = { points: new WeakMap(), next: 0 };
+    this.sentOptions = null;
   }
 
   async run(operation, options, state) {
@@ -15,6 +16,7 @@ class BackgroundEngine {
       const { Worker } = require("worker_threads");
       const worker = new Worker(this.workerPath);
       this.worker = worker;
+      this.sentOptions = null;
       worker.on("message", (result) => {
         if (this.worker !== worker || this.pending?.id !== result.id) return;
         const pending = this.pending;
@@ -42,7 +44,14 @@ class BackgroundEngine {
       this.pending = { id, resolve, reject };
       try {
         const packed = packState(state, this.versions);
-        this.worker.postMessage({ id, operation, options, packed }, [packed.samples.buffer]);
+        const keys = Object.keys(options);
+        const unchanged = this.sentOptions && keys.length === Object.keys(this.sentOptions).length &&
+          keys.every((key) => this.sentOptions[key] === options[key]);
+        // Templates are immutable settings snapshots. Transfer them only once
+        // per worker/configuration, rather than cloning thousands of examples
+        // at every pen pause.
+        this.worker.postMessage({ id, operation, options: unchanged ? undefined : options, packed }, [packed.samples.buffer]);
+        if (!unchanged) this.sentOptions = { ...options };
       } catch (error) {
         this.pending = null;
         reject(error);

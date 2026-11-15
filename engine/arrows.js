@@ -1,4 +1,5 @@
 const { computeBBox, strokeLength } = require("./geometry");
+const { numericStroke } = require("./ink-guard");
 
 const ARROW_GAP_MS = 1400;
 const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -61,6 +62,7 @@ function fitWing(points, shaft) {
   const outer = points.reduce((best, point) => distance(point, shaft.tip) > distance(best, shaft.tip) ? point : best, far);
   const length = distance(near, outer);
   if (length < 7 || length > Math.min(100, shaft.length * 0.85) || strokeLength({ points }) > length * 1.7 + 4) return null;
+  if (distance(near, shaft.tip) > Math.max(3, length * 0.45)) return null;
   const vx = outer.x - near.x, vy = outer.y - near.y;
   let error = 0;
   for (const point of samplePath(points, 24)) {
@@ -77,6 +79,10 @@ function fitWing(points, shaft) {
 
 function makeArrow(stroke, shaft, a, b) {
   if (a.side * b.side >= 0 || Math.max(a.length, b.length) > Math.min(a.length, b.length) * 2.6) return null;
+  // The shaft must dominate the head. Two intersecting strokes of a digit/#
+  // can otherwise supply long, shallow "wings" around an arbitrary endpoint.
+  if (Math.max(a.length, b.length) > shaft.length * 0.72 ||
+    a.back < Math.hypot(a.back, a.side) * 0.3 || b.back < Math.hypot(b.back, b.side) * 0.3) return null;
   const angle = Math.round(Math.atan2(shaft.dy, shaft.dx) / (Math.PI / 4)) * Math.PI / 4;
   const dx = Math.cos(angle), dy = Math.sin(angle);
   const cx = (shaft.tail.x + shaft.tip.x) / 2, cy = (shaft.tail.y + shaft.tip.y) / 2;
@@ -129,6 +135,12 @@ function shaftCandidates(stroke) {
 }
 
 function continuousArrow(stroke) {
+  if (stroke.preserveInk || stroke.primitive) return null;
+  const box = stroke.bbox || computeBBox(stroke.points);
+  const extent = Math.max(box.maxX - box.minX, box.maxY - box.minY);
+  // Closed/near-closed handwriting (0, 8, infinity) has no tail distinct from
+  // its head. Local bends must not be reinterpreted as a shaft and two wings.
+  if (stroke.points.length < 3 || distance(stroke.points[0], stroke.points.at(-1)) < extent * 0.3) return null;
   for (const {shaft,tipIndex} of shaftCandidates(stroke)) {
     const rest = stroke.points.slice(tipIndex);
     const vertices = require("./primitives").simplifyPoints(rest, 3);
@@ -160,9 +172,10 @@ function continuousArrow(stroke) {
 }
 
 function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
+  if (stroke.primitive || stroke.preserveInk) return null;
   const continuous = continuousArrow(stroke);
   if (continuous) return { stroke: continuous, consumed: [] };
-  const candidates = recent.filter((item) => item.createdAt <= startedAt);
+  const candidates = recent.filter((item) => !item.primitive && !item.preserveInk && item.createdAt <= startedAt);
   let pending = false;
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const candidate = candidates[index];
@@ -175,7 +188,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
         const a = fitWing(stroke.points.slice(0,apexIndex+1), shaft), b = fitWing(stroke.points.slice(apexIndex), shaft);
         if (a && b) {
           const arrow = makeArrow(stroke, shaft, a, b);
-          if (arrow) return { stroke: arrow, consumed: [candidate.id] };
+          if (arrow && !numericStroke(stroke)) return { stroke: arrow, consumed: [candidate.id] };
         }
       }
       const wing = fitWing(stroke.points, shaft);

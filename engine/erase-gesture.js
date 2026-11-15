@@ -74,6 +74,7 @@ function gestureCoverage(stroke, gesture) {
   let covered = 0, length = 0;
   for (let index = 1; index < stroke.points.length; index += 1) {
     const a = stroke.points[index - 1], b = stroke.points[index];
+    if (b.move) continue;
     const segmentLength = Math.hypot(b.x - a.x, b.y - a.y);
     const steps = Math.max(1, Math.ceil(segmentLength / 3));
     for (let step = 0; step < steps; step += 1) {
@@ -101,7 +102,7 @@ function findEraseTargets(points, strokes, state = null) {
   if (!state?.active) {
     // Coverage activates the eraser once per pen-down. After activation the
     // actual pen path, not its convex hull, determines every victim by touch.
-    const activates = (gesture) => gesture && touching.some((stroke) => gestureCoverage(stroke, gesture) >= 0.5);
+    const activates = (gesture) => gesture && touching.some((stroke) => gestureCoverage(stroke, gesture) >= 0.85);
     const gesture = analyzeEraseGesture(points);
     let active = activates(gesture);
     if (!active && !gesture) {

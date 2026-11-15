@@ -1,6 +1,4 @@
 const { clusterStrokes, summarizeCluster } = require("./clustering");
-const { classifyWetStrokes } = require("./classify");
-const { bindStructuralItem } = require("./binding");
 const { expandEllipseToStrokes, extractPrimitives } = require("./primitives");
 const { computeBBox, bboxOfStrokes, rasterizeStroke } = require("./geometry");
 const { paperRegion } = require("./paper");
@@ -15,9 +13,8 @@ class CompilePipeline {
     this.paddingCells = Number.isFinite(this.options.paddingCells)
       ? Math.max(0, Math.round(this.options.paddingCells))
       : 0;
-    this.structuralModifiersEnabled = this.options.structuralModifiers === true;
-    this.classifierOptions = this.options.classifier || {};
-    this.bindingOptions = this.options.binding || {};
+    this.prepareSymbols = options.prepareSymbols || null;
+    this.deferStroke = options.deferStroke || null;
     this.clusterOptions = {
       xRadiusFast: this.options.clusterXRadiusFast,
       xRadiusSlow: this.options.clusterXRadiusSlow,
@@ -30,7 +27,8 @@ class CompilePipeline {
   }
 
   run() {
-    const wetStrokes = this.document.getWetStrokes();
+    this.prepareSymbols?.();
+    const wetStrokes = this.document.getWetStrokes().filter(stroke=>!this.deferStroke?.(stroke));
     if (wetStrokes.length === 0) {
       return null;
     }
@@ -80,16 +78,14 @@ class CompilePipeline {
 
     const barrierCells = new Set(this.document.barrierCells);
     for (const item of primitive.lines.concat(primitive.shapes)) {
+      if (item.stroke.symbol) continue;
       for (const key of rasterizeStroke(item.stroke.points, this.document.cellSize)) {
         barrierCells.add(key);
       }
     }
-    const classified = this.structuralModifiersEnabled
-      ? classifyWetStrokes(primitive.textStrokes, this.classifierOptions)
-      : { textStrokes: primitive.textStrokes, structural: [] };
     const clusters =
-      classified.textStrokes.length > 0
-        ? clusterStrokes(classified.textStrokes, {
+      primitive.textStrokes.length > 0
+        ? clusterStrokes(primitive.textStrokes, {
             ...this.clusterOptions,
             grid: this.document.grid,
             barrierCells,
@@ -99,7 +95,7 @@ class CompilePipeline {
         : [];
 
     const lineDescriptors = primitive.lines.map(({ stroke, line }) => ({
-      strokes: [stroke],
+      strokes: [{ ...stroke, primitiveDraft: undefined, primitiveSources: undefined }],
       kind: "line",
       meta: {
         primitive: "line",
@@ -110,17 +106,18 @@ class CompilePipeline {
       }
     }));
     const shapeDescriptors = primitive.shapes.map(({ stroke, shape }) => ({
-      strokes: [stroke],
-      kind: "shape",
+      strokes: [{ ...stroke, primitiveDraft: undefined, primitiveSources: undefined }],
+      kind: shape.kind === "symbol" ? "symbol" : "shape",
       meta: {
         primitive: shape.kind,
-        barrier: true,
+        barrier: shape.kind !== "symbol",
         closed: shape.closed,
         speed: shape.speed,
         speedFactor: shape.speedFactor,
         ellipse: shape.ellipse || null,
         wave: shape.wave || null,
         arrow: shape.arrow || null,
+        symbol: shape.symbol || null,
         angle: shape.angle
       }
     }));
@@ -158,49 +155,13 @@ class CompilePipeline {
       bridgeTimeGapMs: this.options.fastTimeGapMs
     });
 
-    const structuralDescriptors = [];
-    for (const item of classified.structural) {
-      const bound = bindStructuralItem(item, {
-        document: this.document,
-        options: this.bindingOptions
-      });
-      if (!bound) {
-        const summary = summarizeCluster(item.strokes, this.lineOptions);
-        structuralDescriptors.push({
-          strokes: item.strokes,
-          kind: "text",
-          meta: {
-            lines: summary.lines,
-            angle: summary.angle,
-            baseline: summary.baseline
-          }
-        });
-        continue;
-      }
-      structuralDescriptors.push({
-        strokes: item.strokes,
-        kind: bound.kind,
-        meta: bound.meta
-      });
-    }
-
-    const structuralRecord =
-      structuralDescriptors.length > 0
-        ? this.document.createBakeRecord(structuralDescriptors, {
-            paddingCells: this.paddingCells
-          })
-        : EMPTY_RECORD;
-    if (structuralRecord.nodes.length > 0) {
-      this.document.applyBake(structuralRecord);
-    }
-
-    const nodes = textRecord.nodes.concat(structuralRecord.nodes);
+    const nodes = textRecord.nodes;
     if (nodes.length === 0) {
       return null;
     }
     return {
       nodes,
-      strokes: textRecord.strokes.concat(structuralRecord.strokes)
+      strokes: textRecord.strokes
     };
   }
 }

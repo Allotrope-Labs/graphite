@@ -1,6 +1,7 @@
 const { computeBBox, strokeLength } = require("./geometry");
 const { continuousArrow } = require("./arrows");
 const { magnetizeStroke, magnetizeLineEnd } = require("./paper");
+const { numericStroke } = require("./ink-guard");
 
 const PRIMITIVE_DEFAULTS = {
   lineMinVoxels: 12,
@@ -1460,6 +1461,7 @@ function ellipseStrokeCoverage(ellipse, stroke, margin = 1) {
   let inside = 0;
   let length = 0;
   for (let index = 1; index < points.length; index += 1) {
+    if (points[index].move) continue;
     const start = ellipseLocalPoint(ellipse, points[index - 1]);
     const end = ellipseLocalPoint(ellipse, points[index]);
     const dx = end.x - start.x;
@@ -1593,6 +1595,8 @@ function straightenShapeStroke(stroke, options = {}) {
       points: shape.points,
       bbox: shape.bbox,
       primitive: shape.kind,
+      primitiveDraft: ["angle", "open-rectangle"].includes(shape.kind) ? true : undefined,
+      primitiveSources: stroke.primitiveSources || (["angle", "open-rectangle"].includes(shape.kind) ? [{ ...stroke }] : undefined),
       barrier: true
     },
     shape
@@ -1609,6 +1613,8 @@ function straightenLineStroke(stroke, options = {}) {
       points: line.points,
       bbox: line.bbox,
       primitive: "line",
+      primitiveDraft: true,
+      primitiveSources: stroke.primitiveSources || [{ ...stroke }],
       anchorStart: line.anchorStart,
       angle: line.angle,
       barrier: true
@@ -1640,6 +1646,7 @@ function extractPrimitives(strokes, options = {}, cache = null) {
   const shapes = [];
   const textStrokes = [];
   for (const stroke of strokes) {
+    if (stroke.preserveInk) { textStrokes.push(stroke); continue; }
     const prepared = preparedPrimitive(stroke);
     if (prepared) {
       if (prepared.line) lines.push(prepared);
@@ -1692,6 +1699,7 @@ function extractPrimitives(strokes, options = {}, cache = null) {
   if (options.canvas?.mode === "a4-grid") {
     for (const item of lines.concat(shapes)) {
       const stroke = magnetizeStroke(item.stroke, options.canvas);
+      if (strokes.some(original => original === item.stroke && original.primitive)) continue;
       if (stroke === item.stroke) continue;
       item.stroke = stroke;
       if (item.line) item.line = { ...item.line, points: stroke.points, bbox: stroke.bbox, angle: stroke.angle };
@@ -1713,7 +1721,7 @@ function preparedPrimitive(stroke) {
   if (kind === "line") {
     return { stroke, line: { angle: stroke.angle, length: strokeLength(stroke), straightness: 1 } };
   }
-  if (!["ellipse", "rectangle", "angle", "open-rectangle", "wave", "arrow"].includes(kind)) {
+  if (!["ellipse", "rectangle", "angle", "open-rectangle", "wave", "arrow", "symbol"].includes(kind)) {
     return null;
   }
   if (kind === "ellipse" && !stroke.ellipse) return null;
@@ -1724,6 +1732,7 @@ function preparedPrimitive(stroke) {
       ellipse: stroke.ellipse,
       wave: stroke.wave,
       arrow: stroke.arrow,
+      symbol: stroke.symbol,
       angle: stroke.angle,
       closed: kind === "ellipse" || kind === "rectangle"
     }

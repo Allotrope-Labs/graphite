@@ -1,5 +1,7 @@
 // Settings tab and defaults for this version of Graphite.
 const { Notice, PluginSettingTab, Setting } = require("obsidian");
+const { PACKS } = require("../engine/symbol-catalog");
+const { missingCalibration } = require("../engine/symbol-templates");
 const { ENGINE_DEFAULTS } = require("../engine/index.js");
 
 const DEFAULT_DEBUG_SETTINGS = {
@@ -34,10 +36,39 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
       text: "Настройки применяются ко всем открытым листам Graphite."
     });
 
+    containerEl.createEl("h3", { text: "Символы и персональная калибровка" });
+    const symbols = this.plugin.symbolSettings || { enabled: true, packs: [], greek: [] };
+    new Setting(containerEl).setName("Распознавание значков и символов")
+      .setDesc("Преобразует рукописные значки из каталога после паузы. Можно отключить: линии, углы, прямоугольники, эллипсы, волны и геометрические стрелки продолжат работать. Личная калибровка сохраняется.")
+      .addToggle((toggle) => toggle.setValue(symbols.enabled).onChange((enabled) => this.plugin.updateSymbolSettings({ enabled })));
+    new Setting(containerEl).setName("Чувствительность символов")
+      .setDesc("Меньше — строже совпадение и меньше случайных подмен текста. По умолчанию 0,75; 1 — прежняя чувствительность.")
+      .addSlider(slider=>slider.setLimits(.5,1,.05).setValue(symbols.sensitivity ?? .75).setDynamicTooltip()
+        .onChange(sensitivity=>this.plugin.updateSymbolSettings({sensitivity})));
+    new Setting(containerEl).setName("Жестовая проверка символов")
+      .setDesc("Проверяет порядок движений пера после обычной паузы. Запрет: явное противоречие жесту сохраняет рукопись. Мягкий режим снижает уверенность. Новые личные примеры добавляют варианты рисования.")
+      .addDropdown(dropdown => dropdown.addOption("veto","Запрещать подмену при противоречии")
+        .addOption("soft","Снижать уверенность").addOption("off","Выключена")
+        .setValue(symbols.gestureMode || "veto").onChange(gestureMode => this.plugin.updateSymbolSettings({gestureMode})));
+    new Setting(containerEl).setName("Самостоятельные буллеты")
+      .setDesc("По умолчанию ◦ и • распознаются только перед текстом рядом. Включите, чтобы распознавать и отдельные маркеры без текста; для крупных маркеров используются личные образцы.")
+      .addToggle(toggle => toggle.setValue(symbols.standaloneBullets === true)
+        .onChange(standaloneBullets => this.plugin.updateSymbolSettings({standaloneBullets})));
+    new Setting(containerEl).setName("Базовые символы")
+      .setDesc(`Нужно дополнить: ${missingCalibration(symbols).join(" ") || "все символы заполнены"}. По 5–10 примеров; прогресс не сбрасывается.`)
+      .addButton((button) => button.setButtonText("Калибровать").onClick(() => this.plugin.openSymbolRecorder()));
+    for (const pack of PACKS) {
+      new Setting(containerEl).setName(pack.title).setDesc(pack.symbols.join(" "))
+        .addButton((button) => button.setButtonText("Калибровать пак").onClick(() => this.plugin.openSymbolRecorder({ symbols: pack.symbols })));
+    }
+    new Setting(containerEl).setName("Отладка: запись встроенной базы")
+      .setDesc("Все символы, по 10–20 живых примеров. Отдельное хранилище и экспорт default_templates.json.")
+      .addButton((button) => button.setButtonText("Открыть рекордер").onClick(() => this.plugin.openSymbolRecorder({ debug: true })));
+
     containerEl.createEl("h3", { text: "Жесты пера" });
     new Setting(containerEl)
       .setName("Штриховое удаление")
-      .setDesc("Заштрихуйте не менее 50% штриха зигзагом: до отпускания пера жест станет ластиком и удалит любой штрих, которого коснётся. Цели подсвечиваются красным; Undo возвращает удалённое.")
+      .setDesc("Заштрихуйте не менее 85% штриха зигзагом: до отпускания пера жест станет ластиком и удалит любой штрих, которого коснётся. Цели подсвечиваются красным; Undo возвращает удалённое.")
       .addToggle((toggle) => toggle.setValue(this.plugin.debugSettings.scratchErase)
         .onChange((value) => this.plugin.setDebugSettings({ scratchErase: value })));
     new Setting(containerEl)
@@ -166,7 +197,7 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
           });
       });
 
-    containerEl.createEl("h3", { text: "Распознавание фигур" });
+    containerEl.createEl("h3", { text: "Геометрические примитивы" });
 
     new Setting(containerEl)
       .setName("Линия: мин. длина (воксели)")

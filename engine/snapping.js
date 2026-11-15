@@ -1,4 +1,5 @@
-const { computeBBox } = require("./geometry");
+const { computeBBox, strokeLength } = require("./geometry");
+const { numericStroke } = require("./ink-guard");
 const {
   straightenLineStroke,
   straightenShapeStroke,
@@ -22,17 +23,19 @@ function directionDot(a, b) {
   return length > 0 ? (a.x * b.x + a.y * b.y) / length : -1;
 }
 
-function asPrimitive(stroke, options, target = false) {
+function asPrimitive(stroke, options) {
   if (OPEN_KINDS.has(stroke.primitive) || stroke.primitive === "rectangle") {
     return stroke;
   }
   if (stroke.primitive || stroke.barrier) return null;
+  if (stroke.preserveInk) return null;
+  if (numericStroke(stroke)) return null;
   const shape = straightenShapeStroke(stroke, options);
   if (shape) return shape.stroke;
-  // Short finishing strokes need not meet the standalone-line length setting.
-  // Existing unclassified ink has a higher threshold to avoid text anchors.
+  // These are temporary assembly candidates, not standalone line conversions.
+  // Both the first side and the finishing side may be below lineMinVoxels.
   const cellSize = options.cellSize || 32;
-  const minimum = target ? Math.max(48, cellSize * 1.5) : Math.max(16, cellSize * 0.5);
+  const minimum = Math.max(16, cellSize * 0.5);
   const line = straightenLineStroke(stroke, { ...options, lineMinVoxels: minimum / cellSize });
   return line ? line.stroke : null;
 }
@@ -63,7 +66,7 @@ function anchorsFor(target) {
   const count = target.stroke.primitive === "rectangle" ? points.length - 1 : points.length;
   return Array.from({ length: count }, (_, index) => ({
     target, index, point: points[index],
-    join: OPEN_KINDS.has(target.stroke.primitive) && (index === 0 || index === points.length - 1)
+    join: !target.final && OPEN_KINDS.has(target.stroke.primitive) && (index === 0 || index === points.length - 1)
   }));
 }
 
@@ -123,7 +126,7 @@ function partialRectangle(stroke) {
   const missing = vector(last, first);
   const incoming = vector(points[points.length - 2], last);
   if (directionDot(incoming, missing) < DIRECTION_COS) return null;
-  return { ...stroke, primitive: "open-rectangle", barrier: true, points, bbox: computeBBox(points) };
+  return { ...stroke, primitive: "open-rectangle", primitiveDraft: true, barrier: true, points, bbox: computeBBox(points) };
 }
 
 function mergePaths(stroke, points, start, end, options) {
@@ -147,9 +150,14 @@ function mergePaths(stroke, points, start, end, options) {
       targets.push(b.target);
     }
   }
-  const combined = { ...stroke, points: joined, bbox: computeBBox(joined) };
+  const sources = [...new Set(targets.flatMap(target => target.stroke.primitiveSources || [target.stroke])
+    .concat(stroke.primitiveSources || [stroke]))].sort((a, b) => a.createdAt - b.createdAt);
+  const combined = { ...stroke, points: joined, bbox: computeBBox(joined), primitiveSources: sources };
   const shape = straightenShapeStroke(combined, options);
-  if (shape) return { stroke: shape.stroke, targets };
+  if (shape) {
+    delete shape.stroke.anchorStart;
+    return { stroke: shape.stroke, targets };
+  }
   const partial = partialRectangle(combined);
   if (partial) return { stroke: partial, targets };
   const line = straightenLineStroke(combined, { ...options, lineMinVoxels: 0 });
@@ -161,17 +169,23 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
   const stroke = asPrimitive(rawStroke, options);
   if (!stroke || !OPEN_KINDS.has(stroke.primitive)) return null;
   // A deliberate long flick starts where the pen touched down, even beside
-  // another shape. Joining or moving its far end can translate that anchor.
-  if (stroke.primitive === "line" && stroke.anchorStart === true) return null;
+  // another shape. Shorter deferred strokes may instead prove a corner.
+  if (stroke.primitive === "line" && stroke.anchorStart === true &&
+    (!options.deferLines || strokeLength(rawStroke) > 24 * (options.cellSize || 32))) return null;
   const radius = Number.isFinite(options.snapDistancePx) ? Math.max(0, options.snapDistancePx) : SNAP_DISTANCE_PX;
   const ends = [stroke.points[0], stroke.points[stroke.points.length - 1]];
   const targets = rawTargets.filter((target) => {
     const bbox = target.stroke.bbox || computeBBox(target.stroke.points);
     return ends.some((point) => point.x >= bbox.minX - radius && point.x <= bbox.maxX + radius &&
       point.y >= bbox.minY - radius && point.y <= bbox.maxY + radius);
-  }).map((target) => ({
-    ...target, stroke: asPrimitive(target.stroke, options, true)
-  })).filter((target) => target.stroke);
+  }).map((target) => {
+    const fitted = asPrimitive(target.stroke, options);
+    const assemblyOnly = !target.stroke.primitive && fitted?.primitive === "line" &&
+      (!straightenLineStroke(target.stroke, options) || options.isPendingSymbolPath?.(target.stroke));
+    return { ...target, assemblyOnly,
+      final: !!target.node || target.expired || (!!target.stroke.primitive && target.stroke.primitiveDraft !== true),
+      stroke: fitted };
+  }).filter((target) => target.stroke && !(target.assemblyOnly && target.final));
   if (targets.length === 0) return null;
   const anchors = targets.flatMap(anchorsFor);
   const last = stroke.points.length - 1;
@@ -180,6 +194,10 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
     const away = vector(point, neighbour(stroke.points, index));
     return anchors.filter((anchor) => {
       if (distance(point, anchor.point) > Math.min(radius, Math.hypot(away.x, away.y) * 0.4)) return false;
+      // Fitting may rotate a crossing glyph stroke towards a short bar's end.
+      // Assembly also needs an actual pen endpoint nearby, before that fit.
+      const rawEnd = rawStroke.points[index === 0 ? 0 : rawStroke.points.length - 1];
+      if (anchor.target.assemblyOnly && distance(rawEnd, anchor.point) > radius) return false;
       if (!allowsContinuation(anchor.target.stroke, anchor.index, away)) return false;
       return !anchor.join || allowsContinuation(stroke, index,
         vector(anchor.point, neighbour(anchor.target.stroke.points, anchor.index)));
@@ -194,6 +212,11 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
       if (!points) continue;
       const merged = mergePaths(stroke, points, start, end, options);
       const snapped = { ...stroke, points, bbox: computeBBox(points) };
+      // A short raw side can help prove a corner/closure, but proximity alone
+      // must not turn two short collinear text strokes into visible lines.
+      if ([start, end].some(anchor => anchor?.target.assemblyOnly) &&
+        (!merged || merged.stroke.primitive === "line")) continue;
+      if (options.deferLines && (merged?.stroke || snapped).primitive === "line") continue;
       const count = Number(Boolean(start)) + Number(Boolean(end));
       const score = count * 100 + (merged ? 25 : 0) -
         (start ? distance(stroke.points[0], start.point) : 0) -
