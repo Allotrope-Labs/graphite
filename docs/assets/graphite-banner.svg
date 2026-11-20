@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title description">
+  <title id="title">Graphite</title>
+  <desc id="description">A pen-first vector canvas for Obsidian. A graphite-colored banner with a drawn G, connected ink fields and a subtle dot grid.</desc>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#15171c"/>
+      <stop offset="1" stop-color="#252830"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4eee4"/>
+      <stop offset="1" stop-color="#aeb7cc"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#a6afc4" opacity="0.15"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="400" rx="24" fill="url(#surface)"/>
+  <rect x="1" y="1" width="1198" height="398" rx="23" fill="none" stroke="#383c46"/>
+  <rect x="702" y="24" width="474" height="352" rx="16" fill="url(#dots)"/>
+
+  <g transform="translate(72 100)">
+    <rect width="108" height="108" rx="28" fill="#30343e" stroke="#515866"/>
+    <path d="M77 34 C64 22 41 26 31 43 C17 66 35 91 59 85 C73 82 81 70 80 56 L56 56"
+          fill="none" stroke="url(#ink)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="80" cy="56" r="3.2" fill="#c4b4ed"/>
+  </g>
+
+  <text x="208" y="112" fill="#b8a6df" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="3">INK. IDEAS. CONNECTIONS.</text>
+  <text x="204" y="207" fill="#f1eee8" font-family="Segoe UI, Arial, sans-serif" font-size="76" font-weight="600" letter-spacing="-3">Graphite</text>
+  <text x="74" y="262" fill="#b9bec9" font-family="Segoe UI, Arial, sans-serif" font-size="23">A pen-first vector canvas for Obsidian</text>
+  <path d="M75 291 C164 285 260 294 345 287" fill="none" stroke="#a89abb" stroke-width="2" stroke-linecap="round" opacity="0.65"/>
+  <text x="74" y="337" fill="#8f96a5" font-family="Segoe UI, Arial, sans-serif" font-size="13" letter-spacing="1.2">VECTOR INK / STRUCTURED FIELDS / PERSONAL SYMBOLS</text>
+
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="755" y="75" width="178" height="92" rx="23" fill="#b1a0d7" fill-opacity="0.06" stroke="#9384b0" stroke-width="1.5"/>
+    <path d="M778 125 C786 101 792 139 801 116 S816 138 824 115 S838 131 849 114 M778 144 C799 139 829 146 858 140"
+          stroke="#dbd5e7" stroke-width="3"/>
+    <path d="M880 111 L900 131 M900 111 L880 131" stroke="#b6a2dd" stroke-width="2.5"/>
+
+    <path d="M934 123 C1001 124 1045 147 1045 201" stroke="#959eb1" stroke-width="1.8" stroke-dasharray="5 7"/>
+    <path d="M1038 191 L1045 202 L1052 191" stroke="#959eb1" stroke-width="1.8"/>
+
+    <rect x="951" y="221" width="171" height="102" rx="23" fill="#a6bcd0" fill-opacity="0.05" stroke="#8095a9" stroke-width="1.5"/>
+    <path d="M976 249 L1033 249 L1033 296 L976 296 Z M1047 251 C1059 241 1075 247 1077 259 C1077 271 1064 277 1051 273"
+          stroke="#d3dce5" stroke-width="2.5"/>
+    <path d="M987 271 L997 282 L1022 262" stroke="#b6c7bb" stroke-width="2.5"/>
+
+    <path d="M870 169 C876 198 857 229 831 248" stroke="#959eb1" stroke-width="1.8" stroke-dasharray="5 7"/>
+    <ellipse cx="818" cy="278" rx="62" ry="34" stroke="#a99ab9" stroke-width="1.5"/>
+    <path d="M790 280 C799 257 804 293 814 274 S828 290 843 271" stroke="#d9d1df" stroke-width="2.5"/>
+    <path d="M880 278 L933 278 M925 271 L934 278 L925 285" stroke="#959eb1" stroke-width="1.8"/>
+  </g>
+
+  <g fill="#22252d" stroke="#b6a2dd" stroke-width="1.5">
+    <circle cx="755" cy="75" r="4"/>
+    <circle cx="933" cy="75" r="4"/>
+    <circle cx="755" cy="167" r="4"/>
+    <circle cx="933" cy="167" r="4"/>
+  </g>
+</svg>
