@@ -1,0 +1,79 @@
+const TEXT_COLOR_MS = 160 / 1.75;
+const WAVE_FADE_MS = 180 / 1.75;
+
+class ColorFeedback {
+  constructor(view, svg) {
+    this.view = view;
+    this.svg = svg;
+    this.animations = new Set();
+    this.layer = null;
+  }
+
+  style(element) {
+    return element?.ownerDocument?.defaultView?.getComputedStyle(element);
+  }
+
+  capture(stroke, targets) {
+    const paths = targets.map(target => {
+      const path = this.view.strokePaths.get(target.id), style = this.style(path);
+      return { id: target.id, stroke: style?.stroke, fill: style?.fill };
+    });
+    const ids = new Set(targets.map(target => target.id));
+    const text = [];
+    for (const node of this.view.engine.getNodes()) {
+      if (node.renderMode !== "text" || !node.strokes.some(item => ids.has(item.id))) continue;
+      const layer = this.view.renderedNodes.get(node.id)?.nodeLayer;
+      text.push({ id: node.id, colors: [...(layer?.children || [])].map(element => this.style(element)?.fill) });
+    }
+    return { wave: this.view.createStrokePath(stroke, true), paths, text };
+  }
+
+  animate(element, keyframes, duration, cleanup = () => {}) {
+    if (!element?.animate) { cleanup(); return; }
+    const animation = element.animate(keyframes, { duration, easing: "ease-out" });
+    this.animations.add(animation);
+    const finish = () => {
+      this.animations.delete(animation);
+      animation.onfinish = animation.oncancel = null;
+      cleanup();
+    };
+    animation.onfinish = animation.oncancel = finish;
+  }
+
+  play({ wave, paths, text }) {
+    if (this.view.motionQuery?.matches) return;
+    for (const previous of paths) {
+      const path = this.view.strokePaths.get(previous.id), style = this.style(path);
+      if (!path || !previous.stroke || !style || previous.stroke === style.stroke) continue;
+      const from = { stroke: previous.stroke }, to = { stroke: style.stroke };
+      if (previous.fill !== "none" && style.fill !== "none") { from.fill = previous.fill; to.fill = style.fill; }
+      this.animate(path, [from, to], TEXT_COLOR_MS);
+    }
+    for (const previous of text) {
+      const layer = this.view.renderedNodes.get(previous.id)?.nodeLayer;
+      [...(layer?.children || [])].forEach((element, index) => {
+        const from = previous.colors[index], to = this.style(element)?.fill;
+        if (from && to && from !== to) this.animate(element, [{ fill: from }, { fill: to }], TEXT_COLOR_MS);
+      });
+    }
+    if (!this.layer) {
+      this.layer = this.svg("g", { class: "graphite-color-feedback", "aria-hidden": "true", "pointer-events": "none" });
+      this.view.svg.appendChild(this.layer);
+    }
+    this.layer.appendChild(wave);
+    wave.style.opacity = "0";
+    this.animate(wave, [{ opacity: 1 }, { opacity: 0 }], WAVE_FADE_MS, () => wave.parentNode?.removeChild(wave));
+  }
+
+  clear() {
+    for (const animation of [...this.animations]) {
+      const finish = animation.oncancel;
+      animation.onfinish = animation.oncancel = null;
+      animation.cancel(); finish?.();
+    }
+    this.layer?.parentNode?.removeChild(this.layer);
+    this.layer = null;
+  }
+}
+
+module.exports = { ColorFeedback, TEXT_COLOR_MS, WAVE_FADE_MS };

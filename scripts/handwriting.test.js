@@ -131,7 +131,7 @@ test("generated handwriting recognition agrees with the persistent worker and re
       engine.applyBackgroundResult(result, operation === "compile" ? "compile" : "preview");
     }
     expect(engine.getContentStrokes().map(outputOf)).toEqual(["{"]);
-    expect(engine.getContentStrokes()[0].symbol.source).toBe("handwriting");
+    expect(engine.getContentStrokes()[0].symbol.source).toBe("brace");
     const loaded = new GraphiteEngine(engine.options);
     loaded.load(engine.serialize());
     expect(loaded.restoreSymbols()).toBe(1);

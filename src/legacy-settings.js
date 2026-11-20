@@ -3,6 +3,7 @@ const { Notice, PluginSettingTab, Setting } = require("obsidian");
 const { PACKS } = require("../engine/symbol-catalog");
 const { missingCalibration } = require("../engine/symbol-templates");
 const { ENGINE_DEFAULTS } = require("../engine/index.js");
+const { PIE_DEFAULTS } = require("./pie-menu");
 
 const DEFAULT_DEBUG_SETTINGS = {
   cellSize: ENGINE_DEFAULTS.cellSize,
@@ -19,6 +20,9 @@ const DEFAULT_DEBUG_SETTINGS = {
   ellipseSensitivity: ENGINE_DEFAULTS.ellipseSensitivity,
   scratchErase: ENGINE_DEFAULTS.scratchErase,
   arrowGestures: ENGINE_DEFAULTS.arrowGestures,
+  smoothZoom: true,
+  smoothScroll: true,
+  pieMenu: { ...PIE_DEFAULTS },
   recognitionLanguage: "auto"
 };
 
@@ -36,11 +40,24 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
       text: "Настройки применяются ко всем открытым листам Graphite."
     });
 
+    containerEl.createEl("h3", { text: "Навигация по холсту" });
+    new Setting(containerEl).setName("Плавный зум")
+      .setDesc("Мягкий разгон и затухание масштаба с инерцией (ease-in-out). Ctrl + колесо приближает к курсору; Ctrl + +/− и возврат к 100% тоже работают плавно.")
+      .addToggle(toggle => toggle.setValue(this.plugin.debugSettings.smoothZoom)
+        .onChange(smoothZoom => this.plugin.setDebugSettings({ smoothZoom })));
+    new Setting(containerEl).setName("Плавная прокрутка")
+      .setDesc("Колесо прокручивает холст с мягким разгоном и инерционным затуханием. Shift + колесо — по горизонтали. Начало письма или перетаскивания сразу останавливает движение.")
+      .addToggle(toggle => toggle.setValue(this.plugin.debugSettings.smoothScroll)
+        .onChange(smoothScroll => this.plugin.setDebugSettings({ smoothScroll })));
+
     containerEl.createEl("h3", { text: "Символы и персональная калибровка" });
     const symbols = this.plugin.symbolSettings || { enabled: true, packs: [], greek: [] };
-    new Setting(containerEl).setName("Распознавание значков и символов")
-      .setDesc("Преобразует рукописные значки из каталога после паузы. Можно отключить: линии, углы, прямоугольники, эллипсы, волны и геометрические стрелки продолжат работать. Личная калибровка сохраняется.")
-      .addToggle((toggle) => toggle.setValue(symbols.enabled).onChange((enabled) => this.plugin.updateSymbolSettings({ enabled })));
+    new Setting(containerEl).setName("Режим значков и символов")
+      .setDesc("Только калибруемые значки из каталога. В автоматическом режиме пограничное совпадение предлагает замену; в режиме предложений даже уверенный значок ждёт нижнюю кнопку пера (Пробел). Линии, углы, примитивы, геометрические стрелки и волны работают независимо. Калибровка сохраняется.")
+      .addDropdown(dropdown => dropdown.addOption("auto", "Автоматически подставлять (по умолчанию)")
+        .addOption("suggest", "Только предложения").addOption("off", "Отключить авто-значки")
+        .setValue(symbols.mode || (symbols.enabled === false ? "off" : "auto"))
+        .onChange(mode => this.plugin.updateSymbolSettings({ mode, enabled: mode !== "off" })));
     new Setting(containerEl).setName("Чувствительность символов")
       .setDesc("Меньше — строже совпадение и меньше случайных подмен текста. По умолчанию 0,75; 1 — прежняя чувствительность.")
       .addSlider(slider=>slider.setLimits(.5,1,.05).setValue(symbols.sensitivity ?? .75).setDynamicTooltip()
@@ -76,6 +93,10 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
       .setDesc("Линия и два коротких штриха у её конца с паузой до 1,4 секунды. Можно нарисовать всё одним движением с возвратом к кончику. Направление выравнивается с шагом 45°; лёгкий изгиб сохраняется.")
       .addToggle((toggle) => toggle.setValue(this.plugin.debugSettings.arrowGestures)
         .onChange((value) => this.plugin.setDebugSettings({ arrowGestures: value })));
+    new Setting(containerEl)
+      .setName("Pie-menu по давлению")
+      .setDesc("Порог давления, тихая выдержка, скорость загрузки и мёртвые зоны. Открывает окно с настройками и тестовым полем.")
+      .addButton((button) => button.setButtonText("Настроить").onClick(() => this.plugin.openPieSettings()));
 
     containerEl.createEl("h3", { text: "Отладка VDB" });
     new Setting(containerEl)
@@ -278,7 +299,7 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Сбросить настройки")
-      .setDesc("Вернуть стандартные значения жестов, VDB и кластеризации.")
+      .setDesc("Вернуть стандартные значения навигации, жестов, VDB и кластеризации.")
       .addButton((button) => {
         button.setButtonText("Сбросить").onClick(() => {
           this.plugin.setDebugSettings({ ...DEFAULT_DEBUG_SETTINGS });

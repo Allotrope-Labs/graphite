@@ -1,9 +1,24 @@
-const { Modal, Plugin, TextFileView, Notice, TFolder, normalizePath } = require("obsidian");
+const { Modal, Plugin, Setting, TextFileView, Notice, TFolder, normalizePath } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
 const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometry");
 const { InkPath, strokePathData } = require("./stroke-path");
+const { CanvasCursor } = require("./canvas-cursor");
+const { SmoothValue } = require("./smooth-value");
+const { PressurePieMenu, normalizePieSettings, PIE_SECTORS } = require("./pie-menu");
+const { createAlternativeActionRegistry } = require("./alternative-actions");
+const { runAlternativeTool } = require("./alternative-tools");
+const { ColorFeedback } = require("./alternative-tools/color-feedback");
+const { AlternativeActionMenu } = require("./alternative-menu");
+const { AlternativeButtonGesture } = require("./alternative-button");
+const { SymbolSuggestionIndicator } = require("./symbol-suggestion");
+const { createPieSettingsModal } = require("./pie-settings");
 const { SymbolRecorderModal } = require("./symbol-recorder");
+const { captureInputDiagnostics } = require("./input-diagnostics");
+const { ToolHost, TOOL_DEFINITIONS } = require("./tools");
+const { renderJoins } = require("./tools/overlay");
+const { StrokeLinkController } = require("./stroke-links/controller");
+const { resolvesStroke } = require("../engine/stroke-identity");
 const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { DEFAULT_DEBUG_SETTINGS, GraphiteDebugSettingsTab } = require("../src/legacy-settings.js");
 const {
@@ -17,14 +32,24 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const SAVE_DELAY_MS = 10000;
 const VDB_PREVIEW_DELAY_MS = 1500;
 const PRIMITIVE_PREVIEW_DELAY_MS = 650;
+const { WRITING_SETTLE_MS } = require("../engine/writing-flow");
 const TIMER_RADIUS = 20;
 const TIMER_CIRCUMFERENCE = 2 * Math.PI * TIMER_RADIUS;
 const MIN_SURFACE_HEIGHT = 2400;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 1.2;
+const ZOOM_DECAY_MS = 90;
+const PAN_VELOCITY_WINDOW_MS = 80;
+const PAN_VELOCITY_WEIGHT_MS = 24;
+const PAN_INERTIA_DECAY_MS = 100;
+const PAN_INERTIA_REMAINDER_PX = 0.01;
+const ALTERNATIVE_PAN_EASE_PX = 12;
+const SPACE_TAP_MAX_MS = 250;
+const SPACE_DOUBLE_TAP_MS = 350;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
 const RECOGNITION_ENABLED = false;
+const PieSettingsModal = createPieSettingsModal(Modal, Setting);
 
 function createSvgElement(tag, attributes) {
   const element = document.createElementNS(SVG_NS, tag);
@@ -119,6 +144,34 @@ class RecognitionModal extends Modal {
   }
 }
 
+class InputDiagnosticsModal extends Modal {
+  constructor(app, report) {
+    super(app);
+    this.report = JSON.stringify(report, null, 2);
+  }
+
+  onOpen() {
+    this.contentEl.createEl("h2", { text: "Диагностика кнопки пера" });
+    this.contentEl.createEl("p", { text: "Скопируйте отчёт и отправьте его для проверки событий Windows Ink." });
+    const field = this.contentEl.createEl("textarea");
+    field.value = this.report;
+    field.readOnly = true;
+    field.style.width = "100%";
+    field.style.height = "300px";
+    this.contentEl.createEl("button", { text: "Скопировать отчёт" }).addEventListener("click", async () => {
+      try {
+        await field.ownerDocument.defaultView.navigator.clipboard.writeText(this.report);
+        new Notice("Отчёт скопирован.");
+      } catch (error) {
+        field.focus(); field.select();
+        new Notice("Нажмите Ctrl+C, чтобы скопировать выделенный отчёт.");
+      }
+    });
+  }
+
+  onClose() { this.contentEl.empty(); }
+}
+
 class GraphiteView extends TextFileView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -147,6 +200,15 @@ class GraphiteView extends TextFileView {
     this.canvasOrigin = { x: 0, y: 0 };
     this.surfaceWidth = 0;
     this.zoom = 1;
+    this.smoothZoom = settings.smoothZoom !== false;
+    this.smoothScroll = settings.smoothScroll !== false;
+    this.zoomMotion = null;
+    this.zoomFrame = null;
+    this.zoomPreview = null;
+    this.navigationResumeTimer = false;
+    this.motionQuery = null;
+    this.wheelScroll = null;
+    this.wheelScrollFrame = null;
     this.layoutKey = null;
     this.ready = false;
     this.drawing = false;
@@ -168,12 +230,34 @@ class GraphiteView extends TextFileView {
     this.timerDeadline = 0;
     this.timerDone = false;
     this.strokePaths = new Map();
+    this.colorFeedback = new ColorFeedback(this, createSvgElement);
     this.pathCache = new Map();
+    this.renderedNodes = new Map();
     this.wetRendered = new Map();
     this.activeRenderFrame = null;
     this.wetPreviewFrame = null;
     this.erasePreviewFrame = null;
     this.erasePreviewIds = new Set();
+    this.pressMode = null;
+    this.pieMenu = null;
+    this.alternativeMenu = null;
+    this.symbolSuggestion = null;
+    this.lastPenSample = null;
+    this.nativeBarrel = null;
+    this.alternativeResumeTimer = false;
+    this.alternativeButton = new AlternativeButtonGesture({
+      onPan: sample => { this.alternativeMenu?.close(); this.startAlternativePan(sample); },
+      onTap: () => { if (!this.toolHost?.mode) this.confirmAlternativeAction(); }
+    });
+    this.activeInkPath = null;
+    this.panState = null;
+    this.panInertiaFrame = null;
+    this.panInertia = null;
+    this.panInertiaResumeTimer = false;
+    this.cameraOffset = { x:0, y:0 };
+    this.spaceHeld = false;
+    this.resetSpaceTaps();
+    this.activePointerSample = null;
   }
 
   getViewType() {
@@ -193,6 +277,9 @@ class GraphiteView extends TextFileView {
     this.contentEl.classList.add("graphite-view-content");
 
     this.scrollEl = this.contentEl.createDiv({ cls: "graphite-scroll" });
+    this.scrollEl.setAttribute("tabindex", "0");
+    this.scrollEl.setAttribute("aria-label", "Холст Graphite");
+    this.motionQuery = this.scrollEl.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)");
     this.surfaceEl = this.scrollEl.createDiv({ cls: "graphite-surface" });
     this.marginEl = this.surfaceEl.createDiv({ cls: "graphite-paper-margin" });
     this.marginEl.setAttribute("aria-hidden", "true");
@@ -202,39 +289,111 @@ class GraphiteView extends TextFileView {
     this.nodeGroup = createSvgElement("g", { class: "graphite-node-group" });
     this.wetGroup = createSvgElement("g", { class: "graphite-wet-group" });
     this.activeGroup = createSvgElement("g", { class: "graphite-active-group" });
+    this.toolGroup = createSvgElement("g", { class: "graphite-tool-layer", "aria-hidden": "true" });
     this.svg.appendChild(this.debugGroup);
     this.svg.appendChild(this.nodeGroup);
     this.svg.appendChild(this.wetGroup);
     this.svg.appendChild(this.activeGroup);
+    this.svg.appendChild(this.toolGroup);
     this.surfaceEl.appendChild(this.svg);
+    this.canvasCursor = new CanvasCursor(this.scrollEl, {
+      isPanning: event => Boolean(this.panState) || this.isPanPointer(event)
+    });
 
     this.buildCanvasChooser();
 
     this.buildTimer();
+    this.pieMenu = new PressurePieMenu(this.contentEl, {
+      onOpen: () => this.enterPieMode(),
+      settings: this.plugin?.debugSettings?.pieMenu
+    });
+    this.alternativeMenu = new AlternativeActionMenu(this.surfaceEl, {
+      registry: this.plugin.alternativeActions,
+      onSelect: (tool, context) => runAlternativeTool(tool, { ...context, view: this, engine: this.engine })
+    });
+    this.symbolSuggestion = new SymbolSuggestionIndicator(this.surfaceEl);
     this.zoomEl = this.contentEl.createEl("button", { cls: "graphite-zoom", text: "100%" });
+    this.toolHost = new ToolHost(this, { svg: createSvgElement,
+      requestFrame: callback => requestAnimationFrame(callback), cancelFrame: id => cancelAnimationFrame(id) });
+    this.toolStatusEl = this.contentEl.createEl("button", { cls: "graphite-tool-status" });
+    this.strokeLinks = new StrokeLinkController(this,createSvgElement);
+    this.toolStatusEl.hidden = true;
+    this.toolStatusEl.setAttribute("aria-live", "polite");
+    this.registerDomEvent(this.toolStatusEl, "click", () => this.toolHost.deactivate());
     this.zoomEl.setAttribute("title", "Масштаб: Ctrl + колесо или Ctrl + +/−. Нажмите для 100% (Ctrl + 0).");
     this.zoomEl.setAttribute("aria-label", "Масштаб 100%. Вернуть 100%.");
-    this.registerDomEvent(this.zoomEl, "click", () => this.setZoom(1));
+    this.registerDomEvent(this.zoomEl, "click", () => this.requestZoom(1));
 
     this.setSurfaceHeight(Math.max(MIN_SURFACE_HEIGHT, Math.round(window.innerHeight * 2.5)));
 
-    this.registerDomEvent(this.scrollEl, "scroll", () => this.maybeGrow());
+    this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover(); });
     this.registerDomEvent(this.scrollEl, "wheel", (event) => this.onWheel(event), { passive: false, capture: true });
+    this.registerDomEvent(this.svg.ownerDocument, "pointerdown", event => this.alternativeMenu?.handlePointer(event), { capture: true });
+    this.registerDomEvent(this.svg.ownerDocument,"pointerdown",event=>this.strokeLinks?.menuPointer(event),{capture:true});
+    this.registerDomEvent(this.scrollEl, "pointerdown", (event) => {
+      const zooming = Boolean(this.zoomPreview);
+      this.stopSmoothNavigation();
+      if (zooming || this.isPanPointer(event)) this.onPointerDown(event);
+    }, { capture: true });
+    // Hovering pens cannot take pointer capture. Keep following an active drag
+    // across the document even if its pointer leaves the canvas element.
+    this.registerDomEvent(this.svg.ownerDocument, "pointermove", (event) => {
+      if (this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerMove(event);
+    }, { capture:true });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture", "pointerout"]) {
+      this.registerDomEvent(this.svg.ownerDocument, type, (event) => {
+        if (this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer) this.onPointerEnd(event);
+      }, { capture:true });
+    }
     this.registerDomEvent(this.svg, "pointerdown", (event) => this.onPointerDown(event));
-    this.registerDomEvent(this.svg, "pointermove", (event) => this.onPointerMove(event));
+    this.registerDomEvent(this.svg.ownerDocument, "pointerrawupdate", (event) => {
+      if (this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.scrollEl.contains(event.target)) this.onPointerRawUpdate(event);
+    }, { capture:true });
     this.registerDomEvent(this.svg, "pointerup", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "pointercancel", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "lostpointercapture", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "dragstart", (event) => event.preventDefault());
+    this.registerDomEvent(this.svg.ownerDocument,"pointerout",event=>{
+      if(event.relatedTarget===null)this.strokeLinks?.hideHover();
+    });
+    this.registerDomEvent(this.scrollEl, "contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    this.registerDomEvent(window, "blur", () => this.onWindowBlur());
+    this.registerDomEvent(window, "resize", () => this.onViewportResize());
+    const ResizeObserver = this.scrollEl.ownerDocument.defaultView.ResizeObserver;
+    if (ResizeObserver) {
+      this.viewportSize = { width:this.scrollEl.offsetWidth, height:this.scrollEl.offsetHeight };
+      this.canvasResizeObserver = new ResizeObserver(() => this.onViewportResize());
+      this.canvasResizeObserver.observe(this.scrollEl, { box:"border-box" });
+    }
+    this.registerEvent(this.app.workspace.on("active-leaf-change", leaf => { if (leaf !== this.leaf) this.onWindowBlur(); }));
     this.registerDomEvent(window, "keydown", (event) => this.onKeyDown(event), { capture: true });
+    this.registerDomEvent(window, "keyup", (event) => this.onKeyUp(event), { capture: true });
 
     this.ready = true;
     this.applyLoadedDocument();
   }
 
   async onClose() {
+    this.strokeLinks?.destroy();
+    this.colorFeedback.clear();
+    this.canvasResizeObserver?.disconnect();
+    this.canvasResizeObserver = null;
+    this.toolHost?.destroy();
+    this.inputDiagnostics?.stop(false);
+    this.canvasCursor?.destroy();
+    this.canvasCursor = null;
+    this.spaceHeld = false;
     this.abortActiveStroke();
     this.cancelTimer();
+    this.pieMenu?.destroy();
+    this.pieMenu = null;
+    this.alternativeMenu?.destroy();
+    this.symbolSuggestion?.destroy();
+    this.symbolSuggestion = null;
+    this.alternativeMenu = null;
     this.backgroundEngine?.close();
     await this.saveNow();
     this.ready = false;
@@ -290,6 +449,9 @@ class GraphiteView extends TextFileView {
   }
 
   async chooseCanvasMode(mode) {
+    this.stopSmoothNavigation();
+    this.stopPanInertia();
+    this.stopPanning(false);
     this.cancelTimer();
     if (!this.engine.setCanvas({ mode })) return;
     this.chooserDismissed = true;
@@ -302,22 +464,80 @@ class GraphiteView extends TextFileView {
 
   updateCanvasViewport() {
     if (!this.svg || !this.surfaceEl) return;
+    if (this.zoomPreview) return;
     const canvas = this.engine.document.canvas;
+    const key = `${canvas.mode}:${this.surfaceHeight}:${this.surfaceWidth}:${this.zoom}:${this.canvasOrigin.x}:${this.canvasOrigin.y}:${canvas.cellSize}`;
+    if (this.viewportKey === key) { this.updateHorizontalBounds(); return; }
+    this.viewportKey = key;
     this.surfaceEl.style.height = `${this.surfaceHeight * this.zoom}px`;
     if (!this.surfaceWidth) return;
     this.surfaceEl.style.width = `${this.surfaceWidth * this.zoom}px`;
-    this.surfaceEl.style.setProperty("--graphite-cell-size", `${canvas.cellSize * this.zoom}px`);
-    this.surfaceEl.style.setProperty("--graphite-half-cell", `${canvas.cellSize * this.zoom / 2}px`);
-    this.surfaceEl.style.setProperty("--graphite-margin-width", `${canvas.cellSize * 4 * this.zoom}px`);
-    this.svg.setAttribute("viewBox", `${this.canvasOrigin.x} ${this.canvasOrigin.y} ${this.surfaceWidth} ${this.surfaceHeight}`);
-    this.svg.setAttribute("preserveAspectRatio", "none");
+    const size = canvas.cellSize * this.zoom;
+    // Background geometry is local CSS, never inherited custom properties that
+    // invalidate the style of thousands of unchanged SVG descendants.
+    const backgroundSize = canvas.mode === "a4-grid"
+      ? `${size}px ${size}px, ${size}px ${size}px, ${size / 2}px ${size / 2}px, ${size / 2}px ${size / 2}px`
+      : `${size}px ${size}px`;
+    if (this.surfaceEl.style.backgroundSize !== backgroundSize) this.surfaceEl.style.backgroundSize = backgroundSize;
+    if (this.marginEl) this.marginEl.style.right = `${size * 4}px`;
+    const viewBox = `${this.canvasOrigin.x} ${this.canvasOrigin.y} ${this.surfaceWidth} ${this.surfaceHeight}`;
+    if (viewBox !== this.svgViewBox) {
+      this.svgViewBox = viewBox;
+      this.svg.setAttribute("viewBox", viewBox);
+      this.svg.setAttribute("preserveAspectRatio", "none");
+    }
     this.surfaceEl.style.backgroundPosition = `${-this.canvasOrigin.x * this.zoom}px ${-this.canvasOrigin.y * this.zoom}px`;
+    this.alternativeMenu?.updateViewport({ zoom: this.zoom, origin: this.canvasOrigin });
+    this.symbolSuggestion?.updateViewport({ zoom: this.zoom, origin: this.canvasOrigin });
+    this.updateHorizontalBounds();
+  }
+
+  maxCameraLeft() {
+    // Descendants and translated compositor layers can enlarge scrollWidth.
+    // Notebook navigation is bounded by the paper itself, never that overflow.
+    const width = this.engine.document.canvas.mode === "a4-grid"
+      ? this.surfaceWidth * this.zoom : this.scrollEl.scrollWidth;
+    if (!Number.isFinite(width)) return Infinity;
+    const overflow = width - this.scrollEl.clientWidth;
+    // exp(log(zoom)) can put an exactly fitting sheet a few ulps past its edge.
+    return overflow > 1e-7 ? overflow : 0;
+  }
+
+  updateHorizontalBounds() {
+    const locked = this.engine.document.canvas.mode === "a4-grid" && this.maxCameraLeft() === 0;
+    this.scrollEl.classList.toggle("is-x-locked", locked);
+    if (locked && (this.scrollEl.scrollLeft || this.cameraOffset.x)) {
+      this.setCameraScroll(0, this.scrollEl.scrollTop - this.cameraOffset.y);
+    }
+  }
+
+  onViewportResize() {
+    if (!this.ready || !this.scrollEl) return;
+    // Observe pane dimensions, not scrollbar-driven client-size changes caused
+    // by our own zoom commit, which must not interrupt the next zoom gesture.
+    const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
+    const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
+    if (this.viewportSize?.width === width && this.viewportSize?.height === height) return;
+    this.strokeLinks?.reset();
+    this.viewportSize = { width, height };
+    this.stopSmoothNavigation();
+    this.stopPanInertia();
+    this.updateHorizontalBounds();
+    this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x,
+      this.scrollEl.scrollTop - this.cameraOffset.y);
   }
 
   setZoom(value, anchor = null) {
+    this.stopSmoothNavigation();
+    this.stopPanInertia();
+    this.applyZoom(value, anchor);
+  }
+
+  applyZoom(value, anchor = null) {
+    this.strokeLinks?.reset();
     if (!this.ready || !this.surfaceWidth || !Number.isFinite(value)) return;
     const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
-    if (Math.abs(next - this.zoom) < 1e-6) return;
+    if (next === this.zoom) return;
     const rect = this.scrollEl.getBoundingClientRect();
     const screen = anchor || { x: rect.left + this.scrollEl.clientWidth / 2,
       y: rect.top + this.scrollEl.clientHeight / 2 };
@@ -327,32 +547,271 @@ class GraphiteView extends TextFileView {
     this.zoom = next;
     this.updateCanvasViewport();
     const after = this.svg.getBoundingClientRect();
-    this.scrollEl.scrollLeft += after.left + (worldX - this.canvasOrigin.x) * next - screen.x;
-    this.scrollEl.scrollTop += after.top + (worldY - this.canvasOrigin.y) * next - screen.y;
+    this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x + after.left + (worldX - this.canvasOrigin.x) * next - screen.x,
+      this.scrollEl.scrollTop - this.cameraOffset.y + after.top + (worldY - this.canvasOrigin.y) * next - screen.y);
     this.maybeGrow();
-    if (this.zoomEl) {
-      this.zoomEl.textContent = `${Math.round(next * 100)}%`;
-      this.zoomEl.setAttribute("aria-label", `Масштаб ${Math.round(next * 100)}%. Вернуть 100%.`);
+    this.updateZoomLabel();
+    this.toolHost?.render();
+  }
+
+  updateZoomLabel() {
+    const percent = Math.round(this.zoom * 100);
+    if (!this.zoomEl || percent === this.zoomLabelPercent) return;
+    this.zoomLabelPercent = percent;
+    this.zoomEl.textContent = `${percent}%`;
+    this.zoomEl.setAttribute("aria-label", `Масштаб ${percent}%. Вернуть 100%.`);
+  }
+
+  beginZoomPreview(anchor) {
+    const scroll = this.scrollEl, rect = scroll.getBoundingClientRect(), bounds = this.svg.getBoundingClientRect();
+    const screen = anchor || { x:rect.left + scroll.clientWidth / 2, y:rect.top + scroll.clientHeight / 2 };
+    this.zoomPreview = { baseZoom:this.zoom, left:bounds.left, top:bounds.top, x:0, y:0,
+      screen, worldX:this.canvasOrigin.x + (screen.x - bounds.left) / this.zoom,
+      worldY:this.canvasOrigin.y + (screen.y - bounds.top) / this.zoom,
+      viewportLeft:rect.left, viewportTop:rect.top, width:scroll.clientWidth, height:scroll.clientHeight,
+      paper:this.engine.document.canvas.mode === "a4-grid" };
+    // SVG transform attributes are painted from vector geometry, unlike CSS
+    // scale on a promoted surface, which resamples a cached bitmap on zoom-out.
+    this.zoomGroup ||= createSvgElement("g");
+    for (const group of [this.debugGroup, this.nodeGroup, this.wetGroup, this.activeGroup, this.toolGroup]) {
+      if (group?.parentNode === this.svg) this.zoomGroup.appendChild(group);
     }
+    const width = this.zoomPreview.width, height = this.zoomPreview.height;
+    this.zoomLayer = (this.contentEl || this.scrollEl).createDiv({ cls:"graphite-zoom-layer" });
+    this.zoomLayer.style.width = `${width}px`; this.zoomLayer.style.height = `${height}px`;
+    this.zoomPaperEl = this.zoomLayer.createDiv({ cls:`graphite-surface${this.zoomPreview.paper ? " is-a4-grid" : ""}` });
+    this.zoomPaperEl.style.margin = "0";
+    this.zoomMarginEl = this.zoomPaperEl.createDiv({ cls:"graphite-paper-margin" });
+    this.zoomSvg = createSvgElement("svg", { class:"graphite-zoom-preview", viewBox:`0 0 ${width} ${height}`,
+      width, height, "aria-hidden":"true" });
+    this.zoomSvg.style.width = `${width}px`; this.zoomSvg.style.height = `${height}px`;
+    this.zoomSvg.appendChild(this.zoomGroup);
+    this.zoomLayer.appendChild(this.zoomSvg);
+    this.scrollEl.classList.add("is-zooming");
+    this.previewZoom(this.zoom);
+  }
+
+  previewZoom(value) {
+    const preview = this.zoomPreview;
+    if (!preview) return;
+    this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+    let left = preview.screen.x - (preview.worldX - this.canvasOrigin.x) * this.zoom;
+    let top = preview.screen.y - (preview.worldY - this.canvasOrigin.y) * this.zoom;
+    if (preview.paper) {
+      const width = this.surfaceWidth * this.zoom;
+      const minLeft = preview.viewportLeft + Math.min(0, preview.width - width);
+      const maxLeft = preview.viewportLeft;
+      left = width < preview.width ? preview.viewportLeft + (preview.width - width) / 2
+        : Math.max(minLeft, Math.min(maxLeft, left));
+      top = Math.min(preview.viewportTop + 24, top);
+    }
+    preview.x = left - preview.left; preview.y = top - preview.top;
+    const x = left - preview.viewportLeft - this.canvasOrigin.x * this.zoom;
+    const y = top - preview.viewportTop - this.canvasOrigin.y * this.zoom;
+    const matrix = `matrix(${this.zoom} 0 0 ${this.zoom} ${x} ${y})`;
+    this.zoomGroup.setAttribute("transform", matrix);
+    // Keep the paper's exact CSS grid, margin and shadow in an isolated layer.
+    // Only ink is vector-scaled; the grid's one-screen-pixel lines stay stable.
+    const paper = this.zoomPaperEl, size = this.engine.document.canvas.cellSize * this.zoom;
+    paper.style.backgroundSize = preview.paper
+      ? `${size}px ${size}px, ${size}px ${size}px, ${size / 2}px ${size / 2}px, ${size / 2}px ${size / 2}px`
+      : `${size}px ${size}px`;
+    if (preview.paper) {
+      const centered = Math.max(0, (preview.width - this.surfaceWidth * this.zoom) / 2);
+      const layoutLeft = centered - Math.round(centered - left + preview.viewportLeft);
+      const layoutTop = 24 - Math.round(24 - top + preview.viewportTop);
+      paper.style.left = `${layoutLeft}px`;
+      paper.style.top = `${layoutTop}px`;
+      paper.style.translate = `${left - preview.viewportLeft - layoutLeft}px ${top - preview.viewportTop - layoutTop}px`;
+      paper.style.width = `${this.surfaceWidth * this.zoom}px`;
+      paper.style.height = `${Math.max(this.surfaceHeight * this.zoom, preview.height - top + preview.viewportTop + 32)}px`;
+      this.zoomMarginEl.style.right = `${size * 4}px`;
+      this.zoomSvg.style.clipPath = `inset(${Math.max(0, top - preview.viewportTop)}px ${Math.max(0,
+        preview.viewportLeft + preview.width - left - this.surfaceWidth * this.zoom)}px 0 ${Math.max(0, left - preview.viewportLeft)}px)`;
+    } else paper.style.backgroundPosition = `${x}px ${y}px`;
+    this.updateZoomLabel();
+  }
+
+  commitZoomPreview() {
+    const preview = this.zoomPreview;
+    if (!preview) return;
+    let left = preview.left + preview.x, top = preview.top + preview.y;
+    if (!preview.paper) {
+      // Allocate the visible world rectangle once, before replacing the preview
+      // with real dimensions. Otherwise zoom-out can clamp scroll before grow.
+      const worldLeft = this.canvasOrigin.x + (preview.viewportLeft - left) / this.zoom;
+      const worldTop = this.canvasOrigin.y + (preview.viewportTop - top) / this.zoom;
+      const growX = Math.max(0, Math.ceil((this.canvasOrigin.x + 200 - worldLeft) / 1200)) * 1200;
+      const growY = Math.max(0, Math.ceil((this.canvasOrigin.y + 200 - worldTop) / 1200)) * 1200;
+      this.canvasOrigin.x -= growX; this.canvasOrigin.y -= growY;
+      left -= growX * this.zoom; top -= growY * this.zoom;
+      this.surfaceWidth = Math.max(this.surfaceWidth + growX,
+        worldLeft - this.canvasOrigin.x + (preview.width + 32) / this.zoom + 600);
+      this.surfaceHeight = Math.max(this.surfaceHeight + growY,
+        worldTop - this.canvasOrigin.y + (preview.height + 32) / this.zoom + 600);
+    } else {
+      this.surfaceHeight = Math.max(this.surfaceHeight,
+        Math.ceil((preview.viewportTop + preview.height - top + 32) / this.zoom + 600));
+    }
+    this.zoomPreview = null;
+    this.zoomGroup?.removeAttribute("transform");
+    if (this.zoomGroup) this.svg.appendChild(this.zoomGroup);
+    this.zoomLayer?.parentNode?.removeChild(this.zoomLayer);
+    this.zoomSvg = this.zoomLayer = this.zoomPaperEl = this.zoomMarginEl = null;
+    this.scrollEl.classList.remove("is-zooming");
+    this.updateCanvasViewport();
+    const after = this.svg.getBoundingClientRect();
+    this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x + after.left - left,
+      this.scrollEl.scrollTop - this.cameraOffset.y + after.top - top);
+    this.maybeGrow();
+    this.toolHost?.render();
   }
 
   onWheel(event) {
-    if (!event.ctrlKey || !this.ready) return;
+    this.strokeLinks?.navigation.cancel();this.strokeLinks?.hideHover();this.strokeLinks?.clearPending();
+    this.stopPanInertia();
+    if (!this.ready || event.defaultPrevented) return;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.scrollEl.clientHeight : 1;
+    const delta = event.deltaY * unit;
+    if (event.ctrlKey) {
+      if (!Number.isFinite(delta) || !delta) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.requestZoom(this.zoomTarget() * Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.002),
+        { x: event.clientX, y: event.clientY });
+      return;
+    }
+    this.stopSmoothZoom();
+    if (!this.smoothScroll || !this.canAnimateNavigation()) { this.stopWheelScroll(); return; }
+    let x = (event.deltaX || 0) * (event.deltaMode === 2 ? this.scrollEl.clientWidth : unit), y = delta;
+    if (event.shiftKey && !x) { x = y; y = 0; }
+    if (!Number.isFinite(x) || !Number.isFinite(y) || (!x && !y)) return;
     event.preventDefault();
     event.stopPropagation();
-    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.scrollEl.clientHeight : 1);
-    this.setZoom(this.zoom * Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.002),
-      { x: event.clientX, y: event.clientY });
+    const now = performance.now();
+    this.pauseNavigationWork();
+    const motion = this.wheelScroll ||= { x: new SmoothValue(0, now), y: new SmoothValue(0, now), appliedX: 0, appliedY: 0 };
+    motion.x.retarget(motion.x.target + x, now);
+    motion.y.retarget(motion.y.target + y, now);
+    if (this.wheelScrollFrame !== null) return;
+    const step = timestamp => {
+      this.wheelScrollFrame = null;
+      if (!this.navigationActive() || !this.smoothScroll) { this.stopWheelScroll(); return; }
+      const time = Number.isFinite(timestamp) ? timestamp : performance.now();
+      const nextX = motion.x.sample(time), nextY = motion.y.sample(time);
+      const dx = nextX.value - motion.appliedX, dy = nextY.value - motion.appliedY;
+      const moved = this.panBy(-dx, -dy);
+      motion.appliedX = nextX.value; motion.appliedY = nextY.value;
+      // Discard blocked-axis momentum at paper edges so reversing the wheel
+      // responds immediately, rather than first paying back invisible motion.
+      if (Math.abs(moved.x + dx) > 0.01) { motion.x = new SmoothValue(0, time); motion.appliedX = 0; nextX.done = true; }
+      if (Math.abs(moved.y + dy) > 0.01) { motion.y = new SmoothValue(0, time); motion.appliedY = 0; nextY.done = true; }
+      if (nextX.done && nextY.done) this.stopWheelScroll();
+      else this.wheelScrollFrame = requestAnimationFrame(step);
+    };
+    this.wheelScrollFrame = requestAnimationFrame(step);
+  }
+
+  canAnimateNavigation() {
+    return !this.drawing && !this.panState && !this.toolHost?.busy && !this.alternativeButton.press &&
+      !(this.motionQuery ||= this.svg.ownerDocument?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)"))?.matches;
+  }
+
+  navigationActive() {
+    return this.ready && this.canAnimateNavigation() && (!this.app || this.app.workspace.activeLeaf === this.leaf);
+  }
+
+  zoomTarget() {
+    return this.zoomMotion ? Math.exp(this.zoomMotion.target) : this.zoom;
+  }
+
+  requestZoom(value, anchor = null) {
+    this.strokeLinks?.reset();
+    if (!this.ready || !this.surfaceWidth || !Number.isFinite(value)) return;
+    value = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+    if (!this.zoomMotion && value === this.zoom) return;
+    if (!this.smoothZoom || !this.canAnimateNavigation()) { this.setZoom(value, anchor); return; }
+    this.stopWheelScroll();
+    this.stopPanInertia();
+    const now = performance.now();
+    this.pauseNavigationWork();
+    if (!this.zoomPreview) this.beginZoomPreview(anchor);
+    else {
+      const preview = this.zoomPreview;
+      const screen = anchor || { x:preview.viewportLeft + preview.width / 2, y:preview.viewportTop + preview.height / 2 };
+      if (screen.x !== preview.screen.x || screen.y !== preview.screen.y) {
+        preview.worldX = this.canvasOrigin.x + (screen.x - preview.left - preview.x) / this.zoom;
+        preview.worldY = this.canvasOrigin.y + (screen.y - preview.top - preview.y) / this.zoom;
+        preview.screen = screen;
+      }
+    }
+    // Logarithmic scale gives equal perceived speed when zooming in and out.
+    this.zoomMotion ||= new SmoothValue(Math.log(this.zoom), now, { decayMs:ZOOM_DECAY_MS, precision: 0.0001 });
+    this.zoomMotion.retarget(Math.log(value), now);
+    if (this.zoomFrame !== null) return;
+    const step = timestamp => {
+      this.zoomFrame = null;
+      if (!this.navigationActive() || !this.smoothZoom) { this.stopSmoothZoom(); return; }
+      const next = this.zoomMotion.sample(Number.isFinite(timestamp) ? timestamp : performance.now());
+      this.previewZoom(Math.exp(next.value));
+      if (next.done) this.stopSmoothZoom();
+      else this.zoomFrame = requestAnimationFrame(step);
+    };
+    this.zoomFrame = requestAnimationFrame(step);
+  }
+
+  stopSmoothZoom() {
+    if (this.zoomFrame === null && !this.zoomMotion && !this.zoomPreview) return;
+    if (this.zoomFrame !== null) cancelAnimationFrame(this.zoomFrame);
+    this.zoomFrame = null;
+    this.zoomMotion = null;
+    this.commitZoomPreview();
+    this.resumeNavigationWork();
+  }
+
+  stopWheelScroll() {
+    if (this.wheelScrollFrame === null && !this.wheelScroll) return;
+    if (this.wheelScrollFrame !== null) cancelAnimationFrame(this.wheelScrollFrame);
+    this.wheelScrollFrame = null;
+    this.wheelScroll = null;
+    this.resumeNavigationWork();
+  }
+
+  pauseNavigationWork() {
+    if (this.navigationResumeTimer) return;
+    this.navigationResumeTimer = Boolean(this.timerFrame || this.saveTimeout || this.primitivePreviewTimeout ||
+      this.writingPreviewTimeout || this.vdbPreviewTimeout || this.previewJob || this.backgroundJob);
+    if (this.navigationResumeTimer) this.cancelTimer();
+  }
+
+  resumeNavigationWork() {
+    if (this.zoomMotion || this.wheelScroll || this.strokeLinks?.navigation.motion) return;
+    const resume = this.navigationResumeTimer;
+    this.navigationResumeTimer = false;
+    if (resume && this.ready && !this.drawing && !this.panState && !this.toolHost?.busy && this.engine.getWetStrokes().length) this.startTimer();
+  }
+
+  stopSmoothNavigation() {
+    this.strokeLinks?.navigation.cancel();
+    this.stopSmoothZoom();
+    this.stopWheelScroll();
   }
 
   applyCanvasLayout() {
     if (!this.surfaceEl) return;
     const canvas = this.engine.document.canvas;
     const key = `${canvas.mode}:${canvas.widthCells}:${canvas.cellSize}`;
+    if (key !== this.layoutKey) {
+      this.stopSmoothNavigation();
+      this.stopPanInertia();
+      this.stopPanning(false);
+    }
     this.surfaceEl.classList.toggle("is-a4-grid", canvas.mode === "a4-grid");
     this.scrollEl.classList.toggle("is-a4-grid", canvas.mode === "a4-grid");
     if (key === this.layoutKey) { this.updateCanvasViewport(); return; }
     this.layoutKey = key;
+    this.cameraOffset = { x:0, y:0 };
+    this.surfaceEl.style.translate = "";
     if (canvas.mode === "a4-grid") {
       this.canvasOrigin = { x: 0, y: 0 };
       this.surfaceWidth = canvas.widthCells * canvas.cellSize;
@@ -382,27 +841,31 @@ class GraphiteView extends TextFileView {
   }
 
   maybeGrow() {
-    if (!this.scrollEl) {
+    if (!this.scrollEl || this.panInertia || this.zoomPreview) {
       return;
     }
+    let changed = false;
     if ((this.scrollEl.scrollTop + this.scrollEl.clientHeight) / this.zoom > this.surfaceHeight - 600) {
       this.setSurfaceHeight(this.surfaceHeight + Math.max(1200, this.scrollEl.clientHeight / this.zoom));
     }
     if (this.engine.document.canvas.mode === "free-dots" && this.surfaceWidth) {
       if ((this.scrollEl.scrollLeft + this.scrollEl.clientWidth) / this.zoom > this.surfaceWidth - 600) {
         this.surfaceWidth += 1600;
+        changed = true;
       }
       if (this.scrollEl.scrollLeft / this.zoom < 200) {
         this.canvasOrigin.x -= 1200; this.surfaceWidth += 1200;
         this.updateCanvasViewport();
-        this.scrollEl.scrollLeft += 1200 * this.zoom;
+        this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x + 1200 * this.zoom,
+          this.scrollEl.scrollTop - this.cameraOffset.y);
       }
       if (this.scrollEl.scrollTop / this.zoom < 200) {
         this.canvasOrigin.y -= 1200;
         this.setSurfaceHeight(this.surfaceHeight + 1200);
-        this.scrollEl.scrollTop += 1200 * this.zoom;
+        this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x,
+          this.scrollEl.scrollTop - this.cameraOffset.y + 1200 * this.zoom);
       }
-      this.updateCanvasViewport();
+      if (changed) this.updateCanvasViewport();
     }
   }
 
@@ -425,7 +888,9 @@ class GraphiteView extends TextFileView {
     }
   }
 
-  getPoint(event, rect = this.svg.getBoundingClientRect()) {
+  getPoint(event, rect = null) {
+    const preview = this.zoomPreview;
+    rect ||= preview ? { left:preview.left + preview.x, top:preview.top + preview.y } : this.svg.getBoundingClientRect();
     let pressure = Number(event.pressure);
     if (!Number.isFinite(pressure) || pressure <= 0) {
       pressure = 0.5;
@@ -443,9 +908,10 @@ class GraphiteView extends TextFileView {
     return strokePathData(points, smooth);
   }
 
-  createStrokePath(stroke) {
+  createStrokePath(stroke, detached = false) {
     const cached = this.pathCache.get(stroke.id);
-    if (cached?.points === stroke.points && cached.arrow === stroke.arrow) {
+    if (!detached && cached?.points === stroke.points && cached.arrow === stroke.arrow && cached.symbol === stroke.symbol && cached.primitive === stroke.primitive && cached.color === stroke.color) {
+      cached.path.classList.toggle("graphite-stroke-link",Boolean(this.linkVisualIds?.has(stroke.id)));
       this.strokePaths.set(stroke.id, cached.path);
       return cached.path;
     }
@@ -455,10 +921,34 @@ class GraphiteView extends TextFileView {
       : this.pathData(stroke.points, !stroke.primitive));
     if (stroke.symbol?.value === "•" || stroke.symbol?.value === "■") path.classList.add("graphite-symbol-filled");
     if (stroke.symbol) path.setAttribute("aria-label", stroke.symbol.value);
-    this.strokePaths.set(stroke.id, path);
-    this.pathCache.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, path });
+    if (stroke.color) path.style.setProperty("--graphite-stroke-color", stroke.color);
+    path.classList.toggle("graphite-stroke-link",Boolean(this.linkVisualIds?.has(stroke.id)));
+    if (!detached) {
+      this.strokePaths.set(stroke.id, path);
+      this.pathCache.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, symbol:stroke.symbol, primitive:stroke.primitive, color:stroke.color, path });
+    }
     return path;
   }
+
+  refreshLinkStyles() {
+    const sources=new Set(this.engine.links.all.flatMap(link=>link.sourceStrokeIds));
+    const referenced=new Set(this.engine.links.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds)));
+    const content=this.engine.getContentStrokes();
+    this.linkVisualIds=new Set(content.filter(stroke=>resolvesStroke(stroke,sources)).map(stroke=>stroke.id));
+    this.linkReferencedIds=new Set(content.filter(stroke=>resolvesStroke(stroke,referenced)).map(stroke=>stroke.id));
+    const draft=this.toolHost?.adapter;
+    if(draft)for(const stroke of this.engine.links.resolve(draft.sourceIds))this.linkVisualIds.add(stroke.id);
+    for(const [id,path] of this.strokePaths)path.classList.toggle("graphite-stroke-link",this.linkVisualIds.has(id));
+    this.strokeLinks?.sync();
+  }
+
+  nodeHasLinkedInk(node) {
+    return node.strokes.some(stroke=>this.linkReferencedIds?.has(stroke.id));
+  }
+
+  captureColorFeedback(stroke, targets) { return this.colorFeedback.capture(stroke, targets); }
+
+  playColorFeedback(feedback) { this.colorFeedback.play(feedback); }
 
   clearErasePreview() {
     if (this.erasePreviewFrame !== null) cancelAnimationFrame(this.erasePreviewFrame);
@@ -469,7 +959,8 @@ class GraphiteView extends TextFileView {
   }
 
   scheduleErasePreview() {
-    if (this.erasePreviewFrame !== null || !this.engine.options.scratchErase) return;
+    if (this.erasePreviewFrame !== null || !this.engine.options.scratchErase ||
+      this.pressMode !== "ink") return;
     this.erasePreviewFrame = requestAnimationFrame(() => {
       this.erasePreviewFrame = null;
       if (!this.drawing) return;
@@ -498,23 +989,51 @@ class GraphiteView extends TextFileView {
   }
 
   syncWetPaths() {
+    this.refreshLinkStyles();
     const ids = new Set();
     for (const stroke of this.engine.getWetStrokes()) {
       ids.add(stroke.id);
       const previous = this.wetRendered.get(stroke.id);
-      if (previous?.points === stroke.points && previous.arrow === stroke.arrow) continue;
+      if (previous?.points === stroke.points && previous.arrow === stroke.arrow && previous.symbol === stroke.symbol && previous.primitive === stroke.primitive && previous.color === stroke.color) {
+        previous.path.classList.toggle("graphite-stroke-link",this.linkVisualIds.has(stroke.id));
+        this.strokePaths.set(stroke.id, previous.path);
+        continue;
+      }
       if (previous) previous.path.parentNode?.removeChild(previous.path);
       const path = this.createStrokePath(stroke);
       this.wetGroup.appendChild(path);
-      this.wetRendered.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, path });
+      this.wetRendered.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, symbol:stroke.symbol, primitive:stroke.primitive, color:stroke.color, path });
     }
     for (const [id, item] of this.wetRendered) {
       if (ids.has(id)) continue;
       item.path.parentNode?.removeChild(item.path);
       this.wetRendered.delete(id);
       this.strokePaths.delete(id);
-      this.pathCache.delete(id);
     }
+    this.syncAlternativeMenu();
+  }
+
+  syncAlternativeMenu() {
+    this.alternativeMenu?.sync(this.engine.links.visibleStrokes(), { cellSize: this.engine.document.cellSize });
+    this.symbolSuggestion?.sync(this.engine.getSymbolSuggestions());
+    // One lower-button target at a time: the most recent input wins.
+    if (this.symbolSuggestion?.isAvailable && this.alternativeMenu?.isAvailable) {
+      if (this.symbolSuggestion.target.sequence >= this.alternativeMenu.target.sequence) this.alternativeMenu.hide();
+      else this.symbolSuggestion.hide();
+    }
+    this.alternativeMenu?.updateViewport({ zoom: this.zoom, origin: this.canvasOrigin });
+    this.symbolSuggestion?.updateViewport({ zoom: this.zoom, origin: this.canvasOrigin });
+  }
+
+  confirmAlternativeAction() {
+    const suggestion = this.symbolSuggestion?.target?.suggestion;
+    if (!suggestion) { this.alternativeMenu?.toggle(); return; }
+    this.cancelPreviewWork();
+    this.symbolSuggestion.hide();
+    if (!this.engine.acceptSymbolSuggestion(suggestion)) return;
+    this.renderAll();
+    this.markDirty();
+    this.startTimer();
   }
 
   scheduleWetPreviewRender() {
@@ -609,7 +1128,19 @@ class GraphiteView extends TextFileView {
     }
   }
 
-  renderNode(node, nodeMap) {
+  renderNode(node, nodeMap, detached = false) {
+    const showText=node.renderMode==="text"&&typeof node.recognizedText==="string"&&!this.nodeHasLinkedInk(node);
+    const references = [node, showText, ...Object.keys(node).filter(key => key !== "strokes").flatMap(key => [key, node[key]]),
+      ...node.strokes.flatMap(stroke => [stroke, ...Object.keys(stroke).flatMap(key => [key, stroke[key]])]),
+      ...[node.targetNodeId, node.fromNodeId, node.toNodeId, ...(node.groupedNodeIds || []), ...(node.enclosedNodeIds || [])]
+        .flatMap(id => [id, nodeMap.get(id)?.bbox])];
+    const cached = this.renderedNodes.get(node.id);
+    if (!detached && cached && references.length === cached.references.length && references.every((value,index) => value === cached.references[index])) {
+      if (!showText) {
+        for (const stroke of node.strokes) this.createStrokePath(stroke);
+      }
+      return cached;
+    }
     const color = this.colorForNode(node.id);
     const debugLayer = createSvgElement("g", { class: "graphite-node-debug" });
 
@@ -651,17 +1182,19 @@ class GraphiteView extends TextFileView {
     }
 
     this.renderBindings(node, nodeMap, debugLayer, color);
-    this.debugGroup.appendChild(debugLayer);
 
     const nodeLayer = createSvgElement("g", { class: "graphite-node" });
-    if (node.renderMode === "text" && typeof node.recognizedText === "string") {
+    renderJoins(node, nodeLayer, createSvgElement);
+    if (showText) {
       this.renderRecognizedText(node, nodeLayer, color);
     } else {
       for (const stroke of node.strokes || []) {
-        nodeLayer.appendChild(this.createStrokePath(stroke));
+        nodeLayer.appendChild(this.createStrokePath(stroke, detached));
       }
     }
-    this.nodeGroup.appendChild(nodeLayer);
+    const rendered = { references, debugLayer, nodeLayer };
+    if (!detached) this.renderedNodes.set(node.id, rendered);
+    return rendered;
   }
 
   renderRecognizedText(node, nodeLayer, color) {
@@ -689,11 +1222,14 @@ class GraphiteView extends TextFileView {
       const baseline = Number.isFinite(line.baseline)
         ? line.baseline
         : bbox.maxY - fontSize * 0.18;
+      const lineIds = new Set(line.strokeIds || []);
+      const lineStrokes = lineIds.size ? node.strokes.filter(stroke => lineIds.has(stroke.id)) : node.strokes;
+      const textColor = lineStrokes.find(stroke => stroke.color)?.color || color;
       const textElement = createSvgElement("text", {
         class: "graphite-recognized-text",
         x: bbox.minX,
         y: baseline,
-        fill: color,
+        fill: textColor,
         "font-size": fontSize,
         "font-family": "'Segoe UI', 'SF Pro Text', system-ui, sans-serif",
         "font-weight": "500",
@@ -709,19 +1245,32 @@ class GraphiteView extends TextFileView {
       return;
     }
     this.clearErasePreview();
-    emptyElement(this.debugGroup);
-    emptyElement(this.nodeGroup);
-    emptyElement(this.wetGroup);
-    emptyElement(this.activeGroup);
+    this.toolHost?.clearTransformPreview();
     this.strokePaths.clear();
-    this.wetRendered.clear();
+    this.syncWetPaths();
     const nodes = this.engine.getNodes();
     const nodeMap = new Map(nodes.map((node) => [node.id, node]));
-    for (const node of nodes) {
-      this.renderNode(node, nodeMap);
+    const place = (parent, child, index) => {
+      if (parent.children[index] === child) return;
+      if (parent.insertBefore) parent.insertBefore(child, parent.children[index] || null);
+      else parent.appendChild(child);
+    };
+    for (const [id, rendered] of this.renderedNodes) if (!nodeMap.has(id)) {
+      rendered.debugLayer.parentNode?.removeChild(rendered.debugLayer);
+      rendered.nodeLayer.parentNode?.removeChild(rendered.nodeLayer);
+      this.renderedNodes.delete(id);
+    }
+    for (let index = 0; index < nodes.length; index++) {
+      const node = nodes[index], previous = this.renderedNodes.get(node.id);
+      const rendered = this.renderNode(node, nodeMap);
+      if (previous && previous !== rendered) {
+        previous.debugLayer.parentNode?.removeChild(previous.debugLayer);
+        previous.nodeLayer.parentNode?.removeChild(previous.nodeLayer);
+      }
+      place(this.debugGroup, rendered.debugLayer, index);
+      place(this.nodeGroup, rendered.nodeLayer, index);
     }
     this.renderWetVdbPreview();
-    this.syncWetPaths();
     for (const id of this.pathCache.keys()) {
       if (!this.strokePaths.has(id)) this.pathCache.delete(id);
     }
@@ -730,6 +1279,8 @@ class GraphiteView extends TextFileView {
       this.erasePreviewIds.clear();
       this.scheduleErasePreview();
     }
+    this.toolHost?.updateBBox();
+    this.toolHost?.render();
     this.updateHint();
   }
 
@@ -777,22 +1328,45 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerDown(event) {
+    this.stopSmoothNavigation();
+    if (this.handleAlternativePointer(event)) return;
+    this.stopPanInertia();
+    if (!this.ready || this.panState || !event.isPrimary) return;
+    // Drawing prevents the browser's normal focus change. Move keyboard focus
+    // off a previously clicked chooser/zoom button so Space reaches the canvas.
+    this.scrollEl.focus?.({ preventScroll:true });
+    if (this.isPanPointer(event)) {
+      if (this.drawing && event.pointerId !== this.activePointerId) return;
+      this.startPanning(event);
+      return;
+    }
+    if (this.drawing) return;
+    if (event.button !== 0) return;
+    if (this.toolHost?.pointerDown(event)) {
+      if (this.isPiePointer(event)) {
+        this.drawing = true;
+        this.activePointerId = event.pointerId;
+        this.rememberInkPointer(event);
+        this.pressMode = "tool";
+        this.pieMenu.cancel();
+        this.pieMenu.arm(event);
+        try { this.svg.setPointerCapture(event.pointerId); }
+        catch (error) { this.abortActiveStroke(); console.error("Graphite: tool menu pointer capture failed", error); }
+      }
+      return;
+    }
     if (!this.engine.document.captureInk && this.plugin?.needsSymbolCalibration?.()) {
       event.preventDefault();
       this.plugin.openSymbolRecorder();
       return;
     }
-    if (!this.ready || this.drawing) {
-      return;
-    }
-    if (!event.isPrimary || event.button !== 0) {
-      return;
-    }
     event.preventDefault();
 
+    this.strokeLinks?.begin(event);
     this.drawing = true;
     this.activeEraseState = { active: false };
     this.activePointerId = event.pointerId;
+    this.rememberInkPointer(event);
     this.cancelTimer();
     if (this.hintEl) {
       this.hintEl.classList.add("is-hidden");
@@ -803,9 +1377,16 @@ class GraphiteView extends TextFileView {
     this.ensureHeightFor(point.y);
     this.activePoints = [point];
     this.activeStartedAt = Date.now();
-    this.activeInkPath = new InkPath(this.activePoints);
-    this.activePath = this.createActivePath(this.activePoints);
-    this.activeGroup.appendChild(this.activePath);
+    this.pressMode = "ink";
+    this.startActivePath();
+    this.pieMenu?.cancel();
+    if (this.isPiePointer(event)) {
+      this.pieMenu.arm({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        pressure: event.pressure
+      });
+    }
 
     try {
       this.svg.setPointerCapture(event.pointerId);
@@ -814,13 +1395,622 @@ class GraphiteView extends TextFileView {
     }
   }
 
+  isPanPointer(event) {
+    return (event.pointerType === "mouse" || event.pointerType === "pen") &&
+      ((event.buttons & 2) !== 0 || event.button === 2 ||
+        (this.spaceHeld && event.button !== 5 && (event.buttons & 32) === 0 &&
+          (event.pointerType === "pen" || (event.buttons & 1) !== 0 ||
+            (event.type === "pointerdown" && event.button === 0))));
+  }
+
+  rememberInkPointer(event) {
+    this.activePointerSample = { pointerId:event.pointerId, pointerType:event.pointerType,
+      clientX:event.clientX, clientY:event.clientY, buttons:event.buttons, button:event.button };
+  }
+
+  alternativePointerSample(event) {
+    const anchor = this.canvasCursor?.getPanAnchor(event) || event;
+    return { pointerId: event.pointerId, pointerType: event.pointerType, buttons: event.buttons,
+      button: event.button, type: event.type, clientX: anchor.clientX, clientY: anchor.clientY, timeStamp: anchor.timeStamp,
+      target: event.target, preventDefault() {}, stopPropagation() {} };
+  }
+
+  beginAlternativePress(source, sample) {
+    const mode = this.toolHost?.mode;
+    if (!(mode || this.alternativeMenu?.isAvailable || this.symbolSuggestion?.isAvailable) || this.engine.document.captureInk ||
+        this.panState || this.pieMenu?.isOpen || this.alternativeButton.press ||
+         sample?.button === 5 || (sample?.buttons & 32) !== 0) return false;
+    this.strokeLinks?.clearPending();this.strokeLinks?.hideHover();
+    const now = performance.now();
+    const secondTap = mode && this.lastSpaceTap?.mode === mode && now - this.lastSpaceTap.at <= SPACE_DOUBLE_TAP_MS;
+    this.lastSpaceTap = null;
+    const resume = this.drawing || Boolean(this.timerFrame || this.saveTimeout || this.primitivePreviewTimeout ||
+      this.writingPreviewTimeout || this.vdbPreviewTimeout || this.previewJob || this.backgroundJob);
+    this.stopSmoothNavigation();
+    if (this.drawing) this.abortActiveStroke();
+    else this.stopPanInertia();
+    this.cancelTimer();
+    this.toolHost?.cancelGesture();
+    this.alternativeResumeTimer = resume;
+    this.alternativeButton.begin(source, sample);
+    Object.assign(this.alternativeButton.press, { toolMode: mode, startedAt: now, secondTap: Boolean(secondTap) });
+    if (mode && !secondTap && sample) this.startToolButtonPan(sample);
+    return true;
+  }
+
+  startToolButtonPan(sample) {
+    const press = this.alternativeButton.press;
+    if (!press?.toolMode || press.secondTap || !sample || this.panState) return;
+    this.startPanning(sample, press.source === "space" ? "space" : "button", sample);
+    if (this.panState) this.panState.resumeTimer ||= this.alternativeResumeTimer;
+    this.alternativeResumeTimer = false;
+  }
+
+  releaseAlternativePress(source, sample = null) {
+    const press = this.alternativeButton.press;
+    const result = this.alternativeButton.release(source, sample);
+    if (!result || !press.toolMode) return result;
+    const valid = !press.toolTapInvalid && this.toolHost?.mode === press.toolMode;
+    const short = performance.now() - press.startedAt <= SPACE_TAP_MAX_MS;
+    this.lastSpaceTap = valid && short && !press.secondTap ? { mode: press.toolMode, at: performance.now() } : null;
+    if (valid && short && press.secondTap && result.kind === "tap") {
+      this.stopPanInertia();
+      this.stopPanning();
+      this.toolHost.deactivate();
+    }
+    // The first press is ordinary pan even if it was brief. Only the second
+    // press suppresses camera motion while the existing dead-zone decides.
+    return press.secondTap ? result : { kind: "pan" };
+  }
+
+  startAlternativePan(sample) {
+    if (!sample || this.panState) return;
+    const mode = this.alternativeButton.press?.source === "space" ? "space" : "button";
+    this.startPanning(sample, mode, sample);
+    if (this.panState) {
+      this.panState.resumeTimer ||= this.alternativeResumeTimer;
+      this.panState.alternative = true;
+      this.panState.easeDistance = 0;
+      this.panState.samples[0].t = sample.observedAt ?? performance.now();
+    }
+    this.alternativeResumeTimer = false;
+  }
+
+  resumeAfterAlternativePress() {
+    const resume = this.alternativeResumeTimer;
+    this.alternativeResumeTimer = false;
+    if (resume && this.ready && !this.panState && !this.drawing && this.engine.getWetStrokes().length) this.startTimer();
+  }
+
+  handleAlternativePointer(event) {
+    if(this.strokeLinks?.menuPointer(event))return true;
+    if (this.alternativeMenu?.handlePointer(event)) return true;
+    const toolPress = this.alternativeButton.press;
+    if (toolPress?.toolMode && toolPress.source === "space" && event.pointerType === "mouse" && (event.buttons & 1) !== 0) {
+      this.resetSpaceTaps();
+      if (toolPress.secondTap) this.alternativeButton.startPan(this.alternativePointerSample(event));
+      else this.startToolButtonPan(this.alternativePointerSample(event));
+    }
+    if (event.pointerType === "mouse" && !this.alternativeButton.press?.toolMode && this.alternativeButton.press?.source === "space" &&
+        (event.buttons & 1) !== 0) this.alternativeButton.startPan(this.alternativePointerSample(event));
+    if (!this.ready || event.isPrimary === false || event.pointerType !== "pen") return false;
+    if (event.button === 5 || (event.buttons & 32) !== 0) {
+      const toolPress = this.alternativeButton.press?.toolMode;
+      this.resetSpaceTaps();
+      this.alternativeButton.cancel();
+      if (this.panState?.alternative || toolPress) this.stopPanning();
+      this.resumeAfterAlternativePress();
+      return false;
+    }
+    const sample = this.alternativePointerSample(event);
+    if (event.type !== "pointerout" && event.type !== "lostpointercapture") {
+      this.lastPenSample = { sample, at: performance.now() };
+    }
+    let press = this.alternativeButton.press;
+    const barrelDown = (event.buttons & 2) !== 0 || (event.type === "pointerdown" && event.button === 2);
+    if (!press && this.nativeBarrel?.id === event.pointerId && this.nativeBarrel.suppressed) {
+      if (!barrelDown) this.nativeBarrel = null;
+      event.preventDefault(); event.stopPropagation?.();
+      return true;
+    }
+    const wasBarrelDown = this.nativeBarrel?.id === event.pointerId && this.nativeBarrel.down;
+    if (event.type !== "lostpointercapture") this.nativeBarrel = { id: event.pointerId, down: barrelDown };
+    if (!press && !this.panState && barrelDown && !wasBarrelDown) {
+      // A tablet mapped to Space may also emit native barrel packets. Use one
+      // press owner so release cannot open the menu twice.
+      this.beginAlternativePress(this.spaceHeld ? "space" : "button", sample);
+      press = this.alternativeButton.press;
+    }
+    if (!press) return false;
+    if (press.anchor && press.anchor.pointerId !== event.pointerId) {
+      if (press.source !== "space") return false;
+      // Windows may assign a new ID after the pen leaves digitizer range.
+      // Keep the held-button decision, but rebase motion to the new pen stream.
+      if (this.panState) {
+        this.alternativeResumeTimer ||= this.panState.resumeTimer;
+        this.stopPanning(false);
+      }
+      this.alternativeButton.rebase(sample);
+    }
+    if (event.type === "pointerout" && event.relatedTarget === null && press.source === "space" && !press.panning) {
+      // Losing hover range while clicking the physical button does not release
+      // its Space mapping. Keep waiting for key-up without ink or camera input.
+      if (this.panState) {
+        this.alternativeResumeTimer ||= this.panState.resumeTimer;
+        this.stopPanning(false);
+      }
+      this.alternativeButton.rebase();
+      return true;
+    }
+    if (event.type === "pointercancel" || (event.type === "pointerout" && event.relatedTarget === null)) {
+      this.resetSpaceTaps();
+      this.alternativeButton.cancel();
+      if (event.type === "pointercancel" && press.source === "space") this.spaceHeld = false;
+      this.resumeAfterAlternativePress();
+      return false;
+    }
+    if (press.source === "button" && !barrelDown && event.type !== "lostpointercapture") {
+      event.preventDefault(); event.stopPropagation?.();
+      // A release can arrive on the regular stream while raw coordinates have
+      // a different origin. Only a known endpoint may affect the tap decision.
+      const sameStream = event.type === "pointerrawupdate" || !press.usesRawMotion || this.canvasCursor?.hasRecentRawMotion(event);
+      const current = !Number.isFinite(sample.timeStamp) || !Number.isFinite(press.inputTime) || sample.timeStamp >= press.inputTime;
+      const result = this.releaseAlternativePress("button", sameStream && current ? sample : null);
+      if (this.panState) this.stopPanning(true, result?.kind === "pan");
+      this.resumeAfterAlternativePress();
+      return true;
+    }
+    // Tip lift/capture loss is not a release of a Space-mapped barrel button.
+    if (event.type === "lostpointercapture" || event.type === "pointerup") return !press.panning;
+    if (event.type === "pointermove" && this.canvasCursor?.hasRecentRawMotion(event)) {
+      event.preventDefault(); event.stopPropagation?.();
+      return true;
+    }
+    event.preventDefault(); event.stopPropagation?.();
+    if (press.panning && !this.panState) {
+      this.startAlternativePan(sample);
+      return true;
+    }
+    const motion = event.type === "pointermove" || event.type === "pointerrawupdate";
+    if (!this.panState && press.toolMode && !press.secondTap) {
+      this.alternativeButton.rebase(sample);
+      this.startToolButtonPan(sample);
+      return true;
+    }
+    const batch = motion ? event.getCoalescedEvents?.() || [] : [];
+    const endpoint = batch.at(-1);
+    if (batch.length > 1 && endpoint.clientX === sample.clientX && endpoint.clientY === sample.clientY &&
+        endpoint.timeStamp === sample.timeStamp) {
+      // A busy frame still contains real directional evidence. Consume it in
+      // order, so recognition and the speed ramp don't depend on event batching.
+      const now = performance.now();
+      for (const point of batch) {
+        const packet = { ...sample, clientX:point.clientX, clientY:point.clientY, timeStamp:point.timeStamp,
+          observedAt:now - Math.max(0, sample.timeStamp - point.timeStamp) };
+        if (this.panState) this.movePanning(event, packet);
+        else this.alternativeButton.move(packet);
+      }
+      return true;
+    }
+    if (!this.panState) {
+      // No viewport input while a click is pending. On commitment, use the
+      // current point as the pan origin: never replay the suppressed motion.
+      if (motion) this.alternativeButton.move(sample);
+      return true;
+    }
+    return false;
+  }
+
+  startPanning(event, mode = (event.buttons & 2) !== 0 || event.button === 2 ? "button" : "space", inputAnchor = null) {
+    if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
+    this.stopSmoothNavigation();
+    if (!this.alternativeButton.press?.toolMode) this.resetSpaceTaps();
+    this.toolHost?.cancelGesture();
+    this.stopPanInertia();
+    event.preventDefault();
+    event.stopPropagation();
+    const resumeTimer = this.drawing || Boolean(this.timerFrame || this.saveTimeout || this.primitivePreviewTimeout ||
+      this.writingPreviewTimeout || this.vdbPreviewTimeout || this.previewJob || this.backgroundJob);
+    if (resumeTimer) this.cancelTimer();
+    // Pen contact can already have implicit capture on the SVG or an ink path.
+    // Keep that capture, including when the barrel button was held at tip-down:
+    // transferring it would emit lostpointercapture before the first drag move.
+    const captureTarget = mode === "space" && event.pointerType === "pen" && !event.buttons ? null
+      : this.drawing ? this.svg
+      : event.target?.hasPointerCapture?.(event.pointerId) ? event.target
+      : this.svg.hasPointerCapture(event.pointerId) ? this.svg : this.scrollEl;
+    if (this.drawing) {
+      this.activePointerId = null;
+      this.abortActiveStroke();
+    }
+    const anchor = inputAnchor || this.canvasCursor?.getPanAnchor(event) || event;
+    this.panState = { pointerId: event.pointerId, pointerType:event.pointerType,
+      x: anchor.clientX, y: anchor.clientY, inputTime:anchor.timeStamp,
+      usesRawMotion:Boolean(inputAnchor?.type === "pointerrawupdate" || this.canvasCursor?.hasRecentRawMotion(event)), captureTarget, resumeTimer, mode,
+      samples:[{ x:anchor.clientX, y:anchor.clientY, t:performance.now() }] };
+    this.scrollEl.classList.add("is-panning");
+    try {
+      captureTarget?.setPointerCapture(event.pointerId);
+    } catch (error) {
+      console.error("Graphite Files: pan pointer capture failed", error);
+      this.stopPanning();
+    }
+  }
+
+  movePanning(event, inputSample = null) {
+    const pan = this.panState;
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (pan.mode === "space" ? !this.spaceHeld || (pan.pointerType !== "pen" && (event.buttons & 1) === 0)
+      : (event.buttons & 2) === 0) {
+      this.stopPanning(true, true);
+      return;
+    }
+    const rawMotion = Boolean(this.canvasCursor?.hasRecentRawMotion(event));
+    // The cursor and viewport must consume the same stream, not a raw anchor
+    // followed by the regular move's divergent endpoint on the first frame.
+    if (event.type !== "pointerrawupdate" && rawMotion) return;
+    const point = inputSample || (rawMotion ? this.canvasCursor.getPanAnchor(event) : event);
+    const now = inputSample?.observedAt ?? performance.now();
+    // The cursor may have seen a newer raw packet before the drag switch.
+    // Don't scroll back to an older queued packet after capture changes.
+    if (Number.isFinite(point.timeStamp) && Number.isFinite(pan.inputTime) && point.timeStamp < pan.inputTime) return;
+    const inputRaw = event.type === "pointerrawupdate";
+    if (inputRaw !== pan.usesRawMotion && (inputRaw || pan.alternative)) {
+      pan.usesRawMotion = inputRaw;
+      pan.x = point.clientX; pan.y = point.clientY; pan.inputTime = point.timeStamp;
+      pan.samples = [{ x:pan.x, y:pan.y, t:now }];
+      if (pan.alternative) this.alternativeButton.rebase(this.alternativePointerSample(event), { preserveMotion: true });
+      return;
+    }
+    if (!rawMotion && event.type !== "pointerrawupdate") pan.usesRawMotion = false;
+    pan.inputTime = point.timeStamp;
+    // Use incremental screen-pixel deltas: zoom and free-canvas origin shifts
+    // must not change drag speed or make the viewport jump on the next move.
+    let dx = point.clientX - pan.x, dy = point.clientY - pan.y;
+    if (pan.alternative) {
+      const distance = Math.hypot(dx, dy), before = pan.easeDistance;
+      // Integral of smoothstep: gain grows from zero to 1 over the first few
+      // pixels, independently of packet rate. Suppressed motion is never owed.
+      const integral = value => {
+        const t = Math.min(1, value / ALTERNATIVE_PAN_EASE_PX);
+        return value >= ALTERNATIVE_PAN_EASE_PX ? value - ALTERNATIVE_PAN_EASE_PX / 2
+          : ALTERNATIVE_PAN_EASE_PX * (t * t * t - t * t * t * t / 2);
+      };
+      pan.easeDistance = Math.min(ALTERNATIVE_PAN_EASE_PX, before + distance);
+      const gain = distance ? (integral(before + distance) - integral(before)) / distance : 0;
+      dx *= gain; dy *= gain;
+    }
+    const moved = this.panBy(dx, dy);
+    pan.x = point.clientX;
+    pan.y = point.clientY;
+    const velocityPoint = pan.alternative ? { x:pan.samples.at(-1).x + moved.x, y:pan.samples.at(-1).y + moved.y }
+      : { x:pan.x, y:pan.y };
+    pan.samples.push({ ...velocityPoint, t:now });
+    while (pan.samples.length > 2 && pan.samples[1].t < now - PAN_VELOCITY_WINDOW_MS) pan.samples.shift();
+    if (pan.samples.length > 64) pan.samples.shift();
+  }
+
+  panBy(x, y) {
+    if (!x && !y) return { x:0, y:0 };
+    const left = this.scrollEl.scrollLeft - this.cameraOffset.x, top = this.scrollEl.scrollTop - this.cameraOffset.y;
+    this.setCameraScroll(left - x, top - y);
+    const moved = { x:left - (this.scrollEl.scrollLeft - this.cameraOffset.x), y:top - (this.scrollEl.scrollTop - this.cameraOffset.y) };
+    this.maybeGrow();
+    return moved;
+  }
+
+  setCameraScroll(left, top, bounds = null) {
+    const scroll = this.scrollEl;
+    const clamp = (value, extent, viewport) => Math.max(0, Number.isFinite(extent) ? Math.min(value, Math.max(0, extent - viewport)) : value);
+    left = Math.max(0, Math.min(left, this.maxCameraLeft(), bounds?.maxLeft ?? Infinity));
+    top = bounds ? Math.max(0, Math.min(bounds.maxTop, top)) : clamp(top, scroll.scrollHeight, scroll.clientHeight);
+    if (scroll.scrollLeft !== left) scroll.scrollLeft = left;
+    if (scroll.scrollTop !== top) scroll.scrollTop = top;
+    // Some Chromium/Windows configurations quantize scroll offsets. Preserve
+    // the subpixel remainder visually as well as mathematically, including
+    // after the final inertia frame. A new drag continues from that position.
+    const x = scroll.scrollLeft - left, y = scroll.scrollTop - top;
+    const offset = { x:Math.abs(x) <= 1 ? x : 0, y:Math.abs(y) <= 1 ? y : 0 };
+    if (offset.x !== this.cameraOffset.x || offset.y !== this.cameraOffset.y) {
+      this.surfaceEl.style.translate = `${offset.x}px ${offset.y}px`;
+      this.cameraOffset = offset;
+    }
+  }
+
+  stopPanning(resumeTimer = true, inertia = false) {
+    const pan = this.panState;
+    if (!pan) return;
+    this.panState = null;
+    if (pan.captureTarget?.hasPointerCapture(pan.pointerId)) {
+      try {
+        pan.captureTarget.releasePointerCapture(pan.pointerId);
+      } catch (error) {
+        console.error("Graphite Files: failed to release pan pointer capture", error);
+      }
+    }
+    const coasting = inertia && this.startPanInertia(pan);
+    this.scrollEl.classList.remove("is-panning");
+    if (coasting) this.panInertiaResumeTimer = resumeTimer && pan.resumeTimer;
+    else if (resumeTimer && pan.resumeTimer && this.ready && this.engine.getWetStrokes().length) this.startTimer();
+  }
+
+  stopPanInertia() {
+    if (this.panInertiaFrame === null && !this.panInertia && !this.panInertiaResumeTimer) return;
+    if (this.panInertiaFrame !== null) cancelAnimationFrame(this.panInertiaFrame);
+    this.panInertiaFrame = null;
+    const inertia = this.panInertia;
+    this.panInertia = null;
+    if (inertia?.animation) {
+      // currentTime is the compositor's displayed timeline position. Commit it
+      // synchronously before cancelling the effect, including interrupted coasts.
+      const elapsed = Math.max(0, Math.min(inertia.duration, Number(inertia.animation.currentTime) || 0));
+      const progress = elapsed / inertia.duration, points = inertia.points;
+      let index = 1;
+      while (index < points.length - 1 && points[index].offset < progress) index++;
+      const before = points[index - 1], after = points[index];
+      const fraction = Math.max(0, Math.min(1, (progress - before.offset) / (after.offset - before.offset)));
+      this.setCameraScroll(before.x + (after.x - before.x) * fraction,
+        before.y + (after.y - before.y) * fraction, inertia.bounds);
+      inertia.animation.onfinish = null;
+      inertia.animation.cancel();
+    }
+    this.scrollEl?.classList.remove("is-coasting");
+    const resumeTimer = this.panInertiaResumeTimer;
+    this.panInertiaResumeTimer = false;
+    if (resumeTimer && this.ready && !this.drawing && !this.toolHost?.busy && this.engine.getWetStrokes().length) this.startTimer();
+  }
+
+  reservePanInertia(vx, vy) {
+    const scroll = this.scrollEl, zoom = this.zoom;
+    let left = scroll.scrollLeft - this.cameraOffset.x, top = scroll.scrollTop - this.cameraOffset.y;
+    const endLeft = left - vx * PAN_INERTIA_DECAY_MS, endTop = top - vy * PAN_INERTIA_DECAY_MS;
+    // Reserve the entire coast once. Origin rebasing and viewport growth must
+    // not compete with animation/scroll/layout on each deceleration frame.
+    if (this.engine.document.canvas.mode === "free-dots") {
+      const growX = Math.max(0, Math.ceil((200 - Math.min(left, endLeft) / zoom) / 1200)) * 1200;
+      const growY = Math.max(0, Math.ceil((200 - Math.min(top, endTop) / zoom) / 1200)) * 1200;
+      this.canvasOrigin.x -= growX; this.canvasOrigin.y -= growY;
+      this.surfaceWidth += growX;
+      this.surfaceHeight += growY;
+      left += growX * zoom; top += growY * zoom;
+      this.surfaceWidth = Math.max(this.surfaceWidth,
+        Math.ceil((Math.max(left, endLeft + growX * zoom) + scroll.clientWidth) / zoom + 600));
+    }
+    this.surfaceHeight = Math.max(this.surfaceHeight,
+      Math.ceil((Math.max(top, top - vy * PAN_INERTIA_DECAY_MS) + scroll.clientHeight) / zoom + 600));
+    this.updateCanvasViewport();
+    this.setCameraScroll(left, top);
+  }
+
+  animatePanInertia(vx, vy, bounds) {
+    if (typeof this.surfaceEl.animate !== "function") return false;
+    const left = this.scrollEl.scrollLeft - this.cameraOffset.x, top = this.scrollEl.scrollTop - this.cameraOffset.y;
+    const speed = Math.hypot(vx, vy);
+    let duration = PAN_INERTIA_DECAY_MS * Math.log(speed * PAN_INERTIA_DECAY_MS / PAN_INERTIA_REMAINDER_PX);
+    const crossings = [[left, vx, bounds.maxLeft], [top, vy, bounds.maxTop]].map(([start, velocity, max]) => {
+      if (!velocity) return 0;
+      const fraction = (velocity > 0 ? start : max - start) / (Math.abs(velocity) * PAN_INERTIA_DECAY_MS);
+      return fraction >= 1 ? Infinity : -PAN_INERTIA_DECAY_MS * Math.log(1 - Math.max(0, fraction));
+    });
+    duration = Math.min(duration, Math.max(...crossings));
+    if (duration <= 0) return false;
+    const offset = { ...this.cameraOffset }, keyframes = [], points = [], times = [0, duration];
+    // Linear segments of the analytic exponential, with <= .02px interpolation
+    // error even at the maximum release speed. The compositor translates the
+    // existing layer without scroll writes or JS sampling during deceleration.
+    for (let elapsed = 0; elapsed < duration;) {
+      elapsed += Math.sqrt(8 * .02 * PAN_INERTIA_DECAY_MS / speed) * Math.exp(elapsed / (2 * PAN_INERTIA_DECAY_MS));
+      if (elapsed < duration) times.push(elapsed);
+    }
+    // Include exact boundary crossings so each axis stops without a kink from
+    // interpolating a segment across a clamped paper edge.
+    for (const time of crossings) if (time > 0 && time < duration) times.push(time);
+    for (const elapsed of [...new Set(times)].sort((a, b) => a - b)) {
+      const distance = PAN_INERTIA_DECAY_MS * (1 - Math.exp(-elapsed / PAN_INERTIA_DECAY_MS));
+      const x = Math.max(0, Math.min(bounds.maxLeft, left - vx * distance));
+      const y = Math.max(0, Math.min(bounds.maxTop, top - vy * distance));
+      points.push({ offset:elapsed / duration, x, y });
+      keyframes.push({ offset:elapsed / duration, translate:`${offset.x + left - x}px ${offset.y + top - y}px` });
+    }
+    let animation;
+    try {
+      animation = this.surfaceEl.animate(keyframes, { duration, easing:"linear", fill:"forwards" });
+    } catch { return false; }
+    this.panInertia = { animation, points, bounds, duration };
+    this.scrollEl.classList.add("is-coasting");
+    animation.onfinish = () => { if (this.panInertia?.animation === animation) this.stopPanInertia(); };
+    return true;
+  }
+
+  startPanInertia(pan) {
+    this.stopPanInertia();
+    const samples = pan.samples, now = performance.now();
+    if (!this.ready || this.drawing || samples.length < 2 || now - samples.at(-1).t >= PAN_VELOCITY_WINDOW_MS ||
+        (this.motionQuery ||= this.svg.ownerDocument?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)"))?.matches) return;
+    // Time-weight recent motion, not the start of the gesture. Include a pause
+    // before release as zero velocity, and let a late reversal dominate.
+    const recent = samples.concat({ ...samples.at(-1), t:now });
+    let vx = 0, vy = 0, weightSum = 0;
+    for (let i = 1; i < recent.length; i++) {
+      const before = recent[i - 1], after = recent[i], duration = after.t - before.t;
+      if (duration <= 0 || after.t <= now - PAN_VELOCITY_WINDOW_MS) continue;
+      const start = Math.max(before.t, now - PAN_VELOCITY_WINDOW_MS);
+      const weight = Math.exp((after.t - now) / PAN_VELOCITY_WEIGHT_MS) - Math.exp((start - now) / PAN_VELOCITY_WEIGHT_MS);
+      vx += (after.x - before.x) / duration * weight;
+      vy += (after.y - before.y) / duration * weight;
+      weightSum += weight;
+    }
+    if (!weightSum) return;
+    vx /= weightSum; vy /= weightSum;
+    if (this.engine.document.canvas.mode === "a4-grid") {
+      const left = this.scrollEl.scrollLeft - this.cameraOffset.x, maxLeft = this.maxCameraLeft();
+      // A blocked horizontal gesture must not consume the vertical speed budget
+      // or leave an X component in compositor keyframes or the fallback coast.
+      if (maxLeft === 0 || (left <= 0 && vx > 0) || (left >= maxLeft && vx < 0)) vx = 0;
+    }
+    const speed = Math.hypot(vx, vy);
+    if (speed * PAN_INERTIA_DECAY_MS < PAN_INERTIA_REMAINDER_PX) return;
+    // Only reject extreme device/timestamp spikes; normal release speed carries
+    // directly into the coast, with no abrupt 40% speed multiplier.
+    if (speed > 4) { vx *= 4 / speed; vy *= 4 / speed; }
+    this.reservePanInertia(vx, vy);
+    const bounds = { maxLeft:this.maxCameraLeft(),
+      maxTop:Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight) };
+    if (this.animatePanInertia(vx, vy, bounds)) return true;
+    const startX = this.scrollEl.scrollLeft - this.cameraOffset.x + this.canvasOrigin.x * this.zoom;
+    const startY = this.scrollEl.scrollTop - this.cameraOffset.y + this.canvasOrigin.y * this.zoom;
+    let activeX = vx !== 0, activeY = vy !== 0;
+    this.panInertia = { startX, startY };
+    const step = timestamp => {
+      this.panInertiaFrame = null;
+      const time = Number.isFinite(timestamp) ? timestamp : performance.now();
+      if (!this.ready || this.drawing || this.panState ||
+          (this.app && this.app.workspace.activeLeaf !== this.leaf)) { this.stopPanInertia(); return; }
+      const elapsed = Math.max(0, time - now);
+      const decay = Math.exp(-elapsed / PAN_INERTIA_DECAY_MS);
+      const distance = PAN_INERTIA_DECAY_MS * (1 - decay);
+      // Evaluate the analytic position from release, retaining fractional motion
+      // across frames and free-canvas origin growth. Rounded scroll getters must
+      // not erase tiny deltas or trigger a premature stop at the tail.
+      const x = activeX ? this.scrollEl.scrollLeft - this.cameraOffset.x + this.canvasOrigin.x * this.zoom - (startX - vx * distance) : 0;
+      const y = activeY ? this.scrollEl.scrollTop - this.cameraOffset.y + this.canvasOrigin.y * this.zoom - (startY - vy * distance) : 0;
+      // Same scroll/subpixel camera as the drag, with no layer promotion or
+      // animation-to-scroll handoff at either end of the coast.
+      const left = this.scrollEl.scrollLeft - this.cameraOffset.x;
+      const top = this.scrollEl.scrollTop - this.cameraOffset.y;
+      this.setCameraScroll(left - x, top - y, bounds);
+      const moved = { x:left - (this.scrollEl.scrollLeft - this.cameraOffset.x),
+        y:top - (this.scrollEl.scrollTop - this.cameraOffset.y) };
+      if (Math.abs(x - moved.x) > 1) activeX = false;
+      if (Math.abs(y - moved.y) > 1) activeY = false;
+      const remaining = Math.hypot(activeX ? vx : 0, activeY ? vy : 0) * PAN_INERTIA_DECAY_MS * decay;
+      if (remaining > PAN_INERTIA_REMAINDER_PX) this.panInertiaFrame = requestAnimationFrame(step);
+      else this.stopPanInertia();
+    };
+    this.panInertiaFrame = requestAnimationFrame(step);
+    return true;
+  }
+
+  isPiePointer(event) {
+    return Boolean(this.pieMenu) &&
+      event.pointerType === "pen" &&
+      this.engine.document.captureInk !== true;
+  }
+
+  startActivePath() {
+    if (!this.activePoints || this.activePath) return;
+    this.activeInkPath = new InkPath(this.activePoints);
+    this.activePath = this.createActivePath(this.activePoints);
+    this.activeGroup.appendChild(this.activePath);
+  }
+
+  enterPieMode() {
+    if (!this.drawing) return;
+    this.alternativeMenu?.close();
+    if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
+    this.pressMode = "pie";
+    // Restore any tool preview without releasing the menu's contact capture.
+    this.toolHost?.cancelGesture({ releasePointer: false });
+    this.clearErasePreview();
+    if (this.activeRenderFrame !== null) cancelAnimationFrame(this.activeRenderFrame);
+    this.activeRenderFrame = null;
+    if (this.activePath && this.activePath.parentNode) {
+      this.activePath.parentNode.removeChild(this.activePath);
+    }
+    this.activePath = null;
+    this.activeInkPath = null;
+    this.activePoints = null;
+    this.activeEraseState = { active: false };
+    this.svg.classList.add("is-pie");
+    this.scrollEl.classList.add("is-pie");
+    this.canvasCursor?.setSuspended(true);
+  }
+
+  applyPieSelection(selection) {
+    this.lastPieSelection = selection;
+    const toolId = selection?.toolId || PIE_SECTORS.find(sector => sector.id === selection)?.toolId;
+    if (toolId) this.activateTool(toolId);
+  }
+
+  activateTool(id, context) {
+    if (!this.ready || this.engine.document.captureInk) return false;
+    this.alternativeMenu?.hide();
+    this.symbolSuggestion?.hide();
+    return this.toolHost?.activate(id,context) || false;
+  }
+
+  onPointerRawUpdate(event) {
+    if (this.handleAlternativePointer(event)) return;
+    this.strokeLinks?.moveContact(event);
+    if(!this.drawing)this.strokeLinks?.hoverMove(event);
+    if (this.panState) {
+      this.movePanning(event);
+      return;
+    }
+    if (this.ready && event.isPrimary && event.pointerType === "pen" && this.isPanPointer(event)) {
+      if (!this.drawing || event.pointerId === this.activePointerId) this.startPanning(event);
+      return;
+    }
+    if (!this.drawing || event.pointerId !== this.activePointerId) {
+      return;
+    }
+    if (event.pointerType !== "pen" || this.pressMode === "pie" || !this.pieMenu?.isActive) {
+      return;
+    }
+    this.pieMenu.updatePressure(event.pressure);
+  }
+
   onPointerMove(event) {
+    if (this.handleAlternativePointer(event)) return;
+    this.strokeLinks?.moveContact(event);
+    if(!this.canvasCursor?.hasRecentRawMotion(event))this.strokeLinks?.hoverMove(event);
+    if (!this.panState && !this.isPanPointer(event) && this.pressMode === "tool" && event.pointerId === this.activePointerId) {
+      this.rememberInkPointer(event);
+      this.pieMenu?.move(event);
+    }
+    if (this.pressMode !== "pie" && !this.panState && !this.isPanPointer(event) && this.toolHost?.pointerMove(event)) return;
+    if (this.panState) {
+      this.movePanning(event);
+      return;
+    }
+    if (this.ready && event.isPrimary && event.pointerType === "pen" && this.isPanPointer(event)) {
+      if (this.drawing && event.pointerId !== this.activePointerId) return;
+      this.startPanning(event);
+      return;
+    }
     if (!this.drawing || event.pointerId !== this.activePointerId) {
       return;
     }
     event.preventDefault();
-    this.autoScrollDuringDraw(event);
+    this.rememberInkPointer(event);
 
+    if (this.pressMode === "pie") {
+      this.pieMenu?.move({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        pressure: event.pressure
+      });
+      return;
+    }
+
+    this.appendActiveSamples(event);
+
+    if (this.pieMenu?.isActive) {
+      this.pieMenu.move({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        pressure: event.pressure
+      });
+      if (this.pressMode === "pie") return;
+    }
+
+    this.scheduleActiveRender();
+    this.scheduleErasePreview();
+  }
+
+  appendActiveSamples(event) {
     const samples = typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : [];
     const rect = this.svg.getBoundingClientRect();
     for (const sample of samples.length ? samples : [event]) {
@@ -831,11 +2021,32 @@ class GraphiteView extends TextFileView {
       this.activeInkPath.add(point);
       this.ensureHeightFor(point.y);
     }
-    this.scheduleActiveRender();
-    this.scheduleErasePreview();
   }
 
   onPointerEnd(event) {
+    if (this.handleAlternativePointer(event)) return;
+    if (this.pressMode !== "pie" && !this.panState && this.toolHost?.pointerUp(event)) {
+      if (this.pressMode === "tool" && event.pointerId === this.activePointerId) {
+        this.pieMenu?.cancel();
+        this.resetPressState();
+      }
+      return;
+    }
+    if (this.panState) {
+      const pan = this.panState;
+      if (event.pointerId !== pan.pointerId) return;
+      if (event.type === "pointerout" && (pan.pointerType !== "pen" || event.relatedTarget !== null)) return;
+      // Space is the pen's drag switch. Contact/lift and implicit capture release
+      // must not interrupt it: Windows Ink can report all of them at zero force.
+      if (pan.mode === "space" && pan.pointerType === "pen" && this.spaceHeld &&
+          (event.type === "pointerup" || event.type === "lostpointercapture")) return;
+      // A delayed loss from an old target is not a loss of the current capture.
+      if (event.type === "lostpointercapture" && event.target && event.target !== pan.captureTarget &&
+          pan.captureTarget?.hasPointerCapture(pan.pointerId)) return;
+      if (event.type === "pointercancel" && pan.mode === "space") this.spaceHeld = false;
+      this.stopPanning(true, event.type === "pointerup" || event.type === "pointerout");
+      return;
+    }
     if (!this.drawing || event.pointerId !== this.activePointerId) {
       return;
     }
@@ -845,36 +2056,42 @@ class GraphiteView extends TextFileView {
       if (this.engine.getWetStrokes().length) this.startTimer();
       return;
     }
+
+    if (this.pressMode === "pie" || this.pieMenu?.isOpen) {
+      const result = this.pieMenu?.release({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        pressure: event.pressure
+      });
+      this.resetPressState();
+      if (result?.selection) this.applyPieSelection(result.selection);
+      this.updateHint();
+      if (this.engine.getWetStrokes().length) this.startTimer();
+      return;
+    }
+
+    if (this.pieMenu?.isActive) {
+      this.pieMenu.release({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        pressure: event.pressure
+      });
+    }
+
+    if (!this.activePoints) {
+      this.resetPressState();
+      return;
+    }
+
     const point = this.getPoint(event);
     const last = this.activePoints[this.activePoints.length - 1];
     if (Math.hypot(point.x - last.x, point.y - last.y) * this.zoom > 0.5) this.activePoints.push(point);
-    this.finishStroke();
-  }
-
-  autoScrollDuringDraw(event) {
-    if (!this.scrollEl) {
+    if(this.strokeLinks?.finishContact(event)) {
+      this.resetPressState();this.updateHint();
+      if(this.engine.getWetStrokes().length)this.startTimer();
       return;
     }
-    const rect = this.scrollEl.getBoundingClientRect();
-    const edge = 56;
-    let delta = 0;
-    if (event.clientY > rect.bottom - edge) {
-      delta = 18;
-    } else if (event.clientY < rect.top + edge) {
-      delta = -18;
-    }
-    const previous = this.scrollEl.scrollTop;
-    if (delta) this.scrollEl.scrollTop = previous + delta;
-    if (this.scrollEl.scrollTop !== previous) {
-      this.maybeGrow();
-    }
-    if (this.engine.document.canvas.mode === "free-dots") {
-      const horizontal = event.clientX > rect.right - edge ? 18 : event.clientX < rect.left + edge ? -18 : 0;
-      if (horizontal) {
-        this.scrollEl.scrollLeft += horizontal;
-        this.maybeGrow();
-      }
-    }
+    this.finishStroke();
   }
 
   finishStroke() {
@@ -888,11 +2105,13 @@ class GraphiteView extends TextFileView {
     const pointerId = this.activePointerId;
 
     this.drawing = false;
+    this.pressMode = null;
     this.activePoints = null;
     this.activeInkPath = null;
     this.activePath = null;
     this.activePointerId = null;
-    this.svg.classList.remove("is-drawing");
+    this.activePointerSample = null;
+    this.svg.classList.remove("is-drawing", "is-pie");
 
     if (path && path.parentNode) {
       path.parentNode.removeChild(path);
@@ -908,6 +2127,8 @@ class GraphiteView extends TextFileView {
       }
       const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState });
       if (stroke) {
+        this.alternativeMenu?.strokeCompleted(stroke);
+        this.symbolSuggestion?.strokeCompleted(stroke);
         if (this.engine.lastStrokeChange.nodesChanged) this.renderAll();
         else {
           this.syncWetPaths();
@@ -923,6 +2144,72 @@ class GraphiteView extends TextFileView {
 
   onKeyDown(event) {
     if (this.app.workspace.activeLeaf !== this.leaf) {
+      this.resetSpaceTaps();
+      return;
+    }
+    if(this.strokeLinks?.keyDown(event))return;
+    if(event.code==='Escape'&&(this.strokeLinks?.navigation.motion||this.strokeLinks?.pending)) {
+      event.preventDefault();this.strokeLinks.clearPending();this.strokeLinks.navigation.clear();return;
+    }
+    if(event.code==='Escape'&&this.strokeLinks?.preview.element){event.preventDefault();this.strokeLinks.hideHover();return;}
+    if(event.code==='Space'){this.strokeLinks?.hideHover();this.strokeLinks?.clearPending();}
+    if (event.code !== "Space" && event.key !== " ") this.resetSpaceTaps();
+    if (event.code === "Escape" && (this.alternativeMenu?.isOpen || this.symbolSuggestion?.isAvailable || this.alternativeButton.press)) {
+      event.preventDefault(); event.stopPropagation?.();
+      this.alternativeButton.cancel();
+      this.alternativeMenu?.close();
+      this.symbolSuggestion?.hide();
+      this.spaceHeld = false;
+      this.stopPanning();
+      this.resumeAfterAlternativePress();
+      return;
+    }
+    if (event.code === "Escape" && (this.pressMode === "tool" || (this.toolHost?.mode && this.pressMode === "pie"))) {
+      event.preventDefault(); event.stopPropagation?.();
+      this.abortActiveStroke();
+      if (this.engine.getWetStrokes().length) this.startTimer();
+      return;
+    }
+    if (!this.panState && this.toolHost?.keyDown(event)) return;
+    if (event.code === "Space" || event.key === " ") {
+      const target = event.target;
+      if (!this.ready || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || target?.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target?.tagName || "") ||
+          target?.closest?.(".modal-container, .menu, [role='button'], [contenteditable='true']")) {
+        this.resetSpaceTaps();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat && !this.spaceHeld) return;
+      if (event.repeat || this.spaceHeld) this.resetSpaceTaps();
+      this.stopSmoothNavigation();
+      this.stopPanInertia();
+      this.spaceHeld = true;
+      this.toolHost?.cancelGesture();
+      if (this.alternativeButton.press) {
+        // Some tablet drivers deliver the native barrel edge before its Space
+        // mapping. Let key-up own both streams regardless of their arrival order.
+        this.alternativeButton.press.source = "space";
+        if (this.panState) this.panState.mode = "space";
+        return;
+      }
+      const pen = this.lastPenSample;
+      const alternativeSample = pen && performance.now() - pen.at < 120 ? pen.sample : null;
+      if (!event.repeat && this.beginAlternativePress("space", alternativeSample)) return;
+      const sample = this.activePointerSample;
+      if (!this.panState && this.drawing && sample && (sample.pointerType === "pen" || sample.pointerType === "mouse")) {
+        this.startPanning({ ...sample, preventDefault() {}, stopPropagation() {} }, "space");
+      }
+      return;
+    }
+    if (event.code === "Escape" && (this.panState || this.panInertia || this.panInertiaFrame !== null ||
+        this.zoomFrame !== null || this.wheelScrollFrame !== null)) {
+      event.preventDefault();
+      this.spaceHeld = false;
+      this.stopSmoothNavigation();
+      this.stopPanInertia();
+      this.stopPanning();
       return;
     }
     if (event.code === "Escape" && this.drawing) {
@@ -943,7 +2230,7 @@ class GraphiteView extends TextFileView {
     if (!event.altKey && (zoomIn || zoomOut || zoomReset)) {
       event.preventDefault();
       event.stopPropagation();
-      this.setZoom(zoomReset ? 1 : this.zoom * (zoomIn ? ZOOM_STEP : 1 / ZOOM_STEP));
+      this.requestZoom(zoomReset ? 1 : this.zoomTarget() * (zoomIn ? ZOOM_STEP : 1 / ZOOM_STEP));
       return;
     }
     if (event.code === "KeyZ" && !event.shiftKey) {
@@ -957,7 +2244,54 @@ class GraphiteView extends TextFileView {
     }
   }
 
+  onKeyUp(event) {
+    if (event.code !== "Space" && event.key !== " ") return;
+    if (!this.spaceHeld) { this.resetSpaceTaps(); return; }
+    this.spaceHeld = false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.alternativeButton.press?.source === "space") {
+      const active = this.app.workspace.activeLeaf === this.leaf;
+      if (this.nativeBarrel?.down) this.nativeBarrel.suppressed = true;
+      const result = active ? this.releaseAlternativePress("space") : null;
+      if (!active) this.alternativeButton.cancel();
+      if (!active) this.resetSpaceTaps();
+      if (this.panState?.mode === "space") this.stopPanning(true, result?.kind === "pan");
+      this.resumeAfterAlternativePress();
+      return;
+    }
+    this.resetSpaceTaps();
+    if (this.panState?.mode === "space") this.stopPanning(true, true);
+  }
+
+  resetSpaceTaps() {
+    this.lastSpaceTap = null;
+    if (this.alternativeButton.press?.toolMode) this.alternativeButton.press.toolTapInvalid = true;
+  }
+
+  onWindowBlur() {
+    this.strokeLinks?.reset();
+    this.stopSmoothNavigation();
+    if (this.drawing) this.abortActiveStroke();
+    this.resetSpaceTaps();
+    this.alternativeButton.cancel();
+    this.alternativeMenu?.close();
+    this.alternativeMenu?.releasePointer();
+    this.lastPenSample = null;
+    this.nativeBarrel = null;
+    this.toolHost?.cancelGesture();
+    this.spaceHeld = false;
+    this.stopPanInertia();
+    this.stopPanning();
+    this.resumeAfterAlternativePress();
+  }
+
   async undo() {
+    this.strokeLinks?.reset();
+    this.colorFeedback.clear();
+    this.alternativeMenu?.reset();
+    this.symbolSuggestion?.reset();
+    this.toolHost?.cancelGesture();
     this.abortActiveStroke();
     this.cancelTimer();
     const label = this.engine.undo();
@@ -972,6 +2306,11 @@ class GraphiteView extends TextFileView {
   }
 
   async redo() {
+    this.strokeLinks?.reset();
+    this.colorFeedback.clear();
+    this.alternativeMenu?.reset();
+    this.symbolSuggestion?.reset();
+    this.toolHost?.cancelGesture();
     this.abortActiveStroke();
     this.cancelTimer();
     const label = this.engine.redo();
@@ -1096,6 +2435,7 @@ class GraphiteView extends TextFileView {
 
   startTimer() {
     this.cancelTimer();
+    if(this.toolHost?.defersDocumentWork)return;
     this.timerDone = false;
     this.timerDeadline = performance.now() + SAVE_DELAY_MS;
     this.timerEl.classList.remove("is-hidden");
@@ -1121,6 +2461,13 @@ class GraphiteView extends TextFileView {
   }
 
   scheduleVdbPreview() {
+    if(this.writingPreviewTimeout)clearTimeout(this.writingPreviewTimeout);
+    if(this.engine.getWetStrokes().some(stroke=>stroke.writingPending)){
+      this.writingPreviewTimeout=setTimeout(()=>{
+        this.writingPreviewTimeout=null;
+        this.prepareVdbPreview({symbols:false,writingOnly:true});
+      },WRITING_SETTLE_MS);
+    }
     if (this.primitivePreviewTimeout) clearTimeout(this.primitivePreviewTimeout);
     this.primitivePreviewTimeout = setTimeout(() => {
       this.primitivePreviewTimeout = null;
@@ -1136,32 +2483,34 @@ class GraphiteView extends TextFileView {
   }
 
   async prepareVdbPreview(options = {}) {
-    if (!this.ready || this.drawing) {
+    if (!this.ready || this.drawing || this.toolHost?.busy || this.toolHost?.defersDocumentWork) {
       return;
     }
     this.cancelPreviewWork();
     const primitiveOnly = options.symbols === false;
-    const background = this.runBackground(primitiveOnly ? "primitive-preview" : "preview");
+    const background = this.runBackground(options.writingOnly ? "writing-preview" : primitiveOnly ? "primitive-preview" : "preview");
     if (background) {
       const result = await background;
       if (result === null) return;
       if (result) {
+        if (!primitiveOnly && result.symbolSuggestions) this.engine.setSymbolSuggestions(result.symbolSuggestions);
         if (result.changed > 0) {
           this.engine.applyBackgroundResult(result, "preview");
           if (this.engine.getNodes().length) this.renderAll();
           else this.syncWetPaths();
           this.markDirty();
         }
+        this.syncAlternativeMenu();
         this.renderWetVdbPreview();
         return;
       }
     }
-    if (!this.ready || this.drawing) return;
-    const job = { strokes: this.engine.getWetStrokes().slice(), index: 0, frame: null };
+    if (!this.ready || this.drawing || this.toolHost?.busy) return;
+    const job = { strokes: options.writingOnly ? [] : this.engine.getWetStrokes().slice(), index: 0, frame: null };
     this.previewJob = job;
     const step = () => {
       job.frame = null;
-      if (this.previewJob !== job || !this.ready || this.drawing) return;
+      if (this.previewJob !== job || !this.ready || this.drawing || this.toolHost?.busy) return;
       const deadline = performance.now() + 4;
       while (job.index < job.strokes.length && performance.now() < deadline) {
         this.engine.warmPrimitiveCache(job.strokes[job.index++]);
@@ -1172,7 +2521,7 @@ class GraphiteView extends TextFileView {
       }
       this.previewJob = null;
       const before = !primitiveOnly && this.engine.symbolMatcher ? this.engine.document.captureHistoryState() : null;
-      const changed = this.engine.preparePrimitiveStrokes({ symbols: !primitiveOnly });
+      const changed = this.engine.preparePrimitiveStrokes({ symbols: !primitiveOnly, writingOnly: options.writingOnly });
       if (this.engine.lastSymbolChange) this.engine.history.record({
         label: "symbols", before, after: this.engine.document.captureHistoryState()
       });
@@ -1194,9 +2543,10 @@ class GraphiteView extends TextFileView {
   }
 
   runBackground(operation) {
+    if(this.toolHost?.defersDocumentWork)return null;
     const wet = this.engine.getWetStrokes();
     const nodes = this.engine.getNodes();
-    if ((operation === "primitive-preview" || !this.engine.symbolMatcher) && wet.length < 128 && nodes.reduce((total, node) => total + node.strokes.length, 0) < 256 &&
+    if ((operation === "primitive-preview" || operation === "writing-preview" || !this.engine.symbolMatcher) && wet.length < 128 && nodes.reduce((total, node) => total + node.strokes.length, 0) < 256 &&
       wet.reduce((total, stroke) => total + stroke.points.length, 0) < 12000) return null;
     if (this.backgroundUnavailable || typeof this.plugin.getPluginDirectory !== "function") return null;
     if (!this.backgroundEngine) {
@@ -1206,8 +2556,10 @@ class GraphiteView extends TextFileView {
     }
     const job = { operation, version: this.changeVersion, document: this.engine.document };
     this.backgroundJob = job;
-    return this.backgroundEngine.run(operation, this.engine.options, { wetStrokes: wet, nodes, canvas: this.engine.document.canvas }).then((result) => {
-      if (this.backgroundJob !== job || this.drawing || !this.ready || job.version !== this.changeVersion || job.document !== this.engine.document) return null;
+    return this.backgroundEngine.run(operation, this.engine.options, { wetStrokes: wet, nodes, canvas: this.engine.document.canvas,
+      symbolSuggestions: this.engine.getSymbolSuggestions().map(({ points, ...item }) => item),
+      separations: this.engine.document.separations, strokeLinks:this.engine.document.strokeLinks }).then((result) => {
+      if (this.backgroundJob !== job || this.drawing || this.toolHost?.busy || !this.ready || job.version !== this.changeVersion || job.document !== this.engine.document) return null;
       this.backgroundJob = null;
       return result;
     }).catch((error) => {
@@ -1227,10 +2579,14 @@ class GraphiteView extends TextFileView {
   }
 
   completeTimer() {
-    if (this.timerDone || !this.ready || this.drawing) {
+    if (this.timerDone || !this.ready || this.drawing || this.toolHost?.busy || this.toolHost?.defersDocumentWork) {
       return;
     }
     this.timerDone = true;
+    if(this.writingPreviewTimeout){
+      clearTimeout(this.writingPreviewTimeout);
+      this.writingPreviewTimeout=null;
+    }
     if (this.primitivePreviewTimeout) {
       clearTimeout(this.primitivePreviewTimeout);
       this.primitivePreviewTimeout = null;
@@ -1262,7 +2618,7 @@ class GraphiteView extends TextFileView {
 
   async compileAndSave() {
     this.cancelPreviewWork();
-    if (!this.ready || this.drawing) return;
+    if (!this.ready || this.drawing || this.toolHost?.busy || this.toolHost?.defersDocumentWork) return;
     try {
       const background = this.engine.getWetStrokes().length ? this.runBackground("compile") : null;
       const result = background ? await background : undefined;
@@ -1294,6 +2650,10 @@ class GraphiteView extends TextFileView {
   }
 
   cancelTimer() {
+    if(this.writingPreviewTimeout){
+      clearTimeout(this.writingPreviewTimeout);
+      this.writingPreviewTimeout=null;
+    }
     if (this.primitivePreviewTimeout) {
       clearTimeout(this.primitivePreviewTimeout);
       this.primitivePreviewTimeout = null;
@@ -1359,9 +2719,15 @@ class GraphiteView extends TextFileView {
   }
 
   applyDebugSettings(settings) {
+    this.toolHost?.cancelGesture();
     if (!this.engine || !settings) {
       return;
     }
+    if (typeof settings.smoothZoom === "boolean") this.smoothZoom = settings.smoothZoom;
+    if (typeof settings.smoothScroll === "boolean") this.smoothScroll = settings.smoothScroll;
+    if (!this.smoothZoom) this.stopSmoothZoom();
+    if (!this.smoothScroll) this.stopWheelScroll();
+    this.pieMenu?.setSettings(settings.pieMenu);
     const resumeCompile = this.backgroundJob?.operation === "compile";
     const resumePreview = Boolean(this.previewJob || this.backgroundJob);
     const previousCellSize = this.engine.document.cellSize;
@@ -1383,6 +2749,7 @@ class GraphiteView extends TextFileView {
       arrowGestures: settings.arrowGestures,
       symbols: this.plugin?.runtimeSymbolSettings?.()
     });
+    this.symbolSuggestion?.hide();
     if (Number.isFinite(settings.cellSize)) this.settingsCellSize = settings.cellSize;
     if (changed && this.ready) {
       this.applyCanvasLayout();
@@ -1412,15 +2779,23 @@ class GraphiteView extends TextFileView {
   }
 
   setViewData(data, clear) {
-    if (this.drawing) {
+    if (this.drawing || this.toolHost?.busy) {
       return;
     }
     if (this.lastSerializedData !== null && data === this.lastSerializedData) {
       if (this.serializedVersion === this.changeVersion) this.dirty = false;
       return;
     }
+    this.strokeLinks?.reset();
+    this.colorFeedback.clear();
+    this.toolHost?.deactivate();
     this.cancelPreviewWork();
+    this.stopSmoothNavigation();
+    this.stopPanInertia();
+    this.alternativeButton.cancel();
+    this.alternativeMenu?.reset();
     const info = this.engine.load(data);
+    this.symbolSuggestion?.reset();
     // Older loaded plugin versions may have saved these sheets without the
     // capture header. Preserve their existing raw ink when reopened as samples.
     if (this.file?.path?.startsWith("Образцы значков/")) this.engine.enableInkCapture();
@@ -1438,33 +2813,43 @@ class GraphiteView extends TextFileView {
   }
 
   getViewData() {
-    const data = this.engine.serialize(this.canvasHeight());
+    const serialized = this.engine.serialize(this.canvasHeight());
+    const data = this.toolHost?.stableData(serialized) || serialized;
     this.lastSerializedData = data;
     this.serializedVersion = this.changeVersion;
     return data;
   }
 
   clear() {
+    this.strokeLinks?.reset();
+    this.colorFeedback.clear();
+    this.alternativeMenu?.reset();
+    this.symbolSuggestion?.reset();
+    this.toolHost?.deactivate();
     this.cancelTimer();
     this.abortActiveStroke();
     if (this.debugGroup) emptyElement(this.debugGroup);
     if (this.nodeGroup) emptyElement(this.nodeGroup);
     if (this.wetGroup) emptyElement(this.wetGroup);
     if (this.activeGroup) emptyElement(this.activeGroup);
+    this.renderedNodes.clear();
+    this.wetRendered.clear();
   }
 
-  abortActiveStroke() {
-    this.activeEraseState = null;
+  resetPressState() {
+    if(this.strokeLinks)this.strokeLinks.contact=null;
     this.clearErasePreview();
     if (this.activeRenderFrame !== null) cancelAnimationFrame(this.activeRenderFrame);
     this.activeRenderFrame = null;
     this.drawing = false;
+    this.pressMode = null;
     this.activePoints = null;
     this.activeInkPath = null;
     if (this.activePath && this.activePath.parentNode) {
       this.activePath.parentNode.removeChild(this.activePath);
     }
     this.activePath = null;
+    this.activeEraseState = null;
 
     if (this.activePointerId !== null && this.svg && this.svg.hasPointerCapture(this.activePointerId)) {
       try {
@@ -1474,14 +2859,30 @@ class GraphiteView extends TextFileView {
       }
     }
     this.activePointerId = null;
+    this.activePointerSample = null;
     if (this.svg) {
-      this.svg.classList.remove("is-drawing");
+      this.svg.classList.remove("is-drawing", "is-pie");
     }
+    this.scrollEl?.classList.remove("is-pie");
+    this.canvasCursor?.setSuspended(false);
+  }
+
+  abortActiveStroke() {
+    if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
+    this.stopSmoothNavigation();
+    this.alternativeButton.cancel();
+    this.alternativeMenu?.close();
+    this.toolHost?.cancelGesture();
+    this.stopPanInertia();
+    this.stopPanning(false);
+    this.pieMenu?.cancel();
+    this.resetPressState();
   }
 }
 
 module.exports = class GraphiteFilesPlugin extends Plugin {
   async onload() {
+    this.alternativeActions = createAlternativeActionRegistry();
     const saved = await this.loadData();
     this.savedData = saved || {};
     this.symbolSettings = normalizeSymbolSettings(saved?.symbols);
@@ -1540,6 +2941,9 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         : DEFAULT_DEBUG_SETTINGS.ellipseSensitivity,
       scratchErase: typeof saved?.scratchErase === "boolean" ? saved.scratchErase : DEFAULT_DEBUG_SETTINGS.scratchErase,
       arrowGestures: typeof saved?.arrowGestures === "boolean" ? saved.arrowGestures : DEFAULT_DEBUG_SETTINGS.arrowGestures,
+      smoothZoom: typeof saved?.smoothZoom === "boolean" ? saved.smoothZoom : DEFAULT_DEBUG_SETTINGS.smoothZoom,
+      smoothScroll: typeof saved?.smoothScroll === "boolean" ? saved.smoothScroll : DEFAULT_DEBUG_SETTINGS.smoothScroll,
+      pieMenu: normalizePieSettings(saved?.pieMenu),
       recognitionLanguage:
         saved &&
         (saved.recognitionLanguage === "ru" ||
@@ -1561,8 +2965,43 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       callback: () => this.openSymbolRecorder()
     });
     this.addCommand({
+      id: "pie-menu-settings", name: "Настройки pie-menu",
+      callback: () => this.openPieSettings()
+    });
+    for (const tool of TOOL_DEFINITIONS) this.addCommand({
+      id: `tool-${tool.id}`, name: tool.title, icon: tool.icon,
+      checkCallback: checking => {
+        const view = this.getActiveGraphiteView();
+        if (!view?.ready || view.engine.document.captureInk) return false;
+        if (!checking) view.activateTool(tool.id);
+        return true;
+      }
+    });
+    this.addCommand({
+      id: "tool-ink", name: "Вернуться к письму",
+      checkCallback: checking => {
+        const view = this.getActiveGraphiteView();
+        if (!view?.toolHost?.mode) return false;
+        if (!checking) view.toolHost.deactivate();
+        return true;
+      }
+    });
+    this.addCommand({
       id: "record-default-symbols", name: "Отладка: записать встроенную базу символов",
       callback: () => this.openSymbolRecorder({ debug: true })
+    });
+    this.addCommand({
+      id: "diagnose-pen-input", name: "Отладка: диагностика кнопки пера (15 секунд)",
+      callback: () => {
+        const view = this.getActiveGraphiteView();
+        if (!view) { new Notice("Откройте файл .gph или .graphite."); return; }
+        if (view.inputDiagnostics) { view.inputDiagnostics.stop(); return; }
+        view.inputDiagnostics = captureInputDiagnostics(view, (report) => {
+          view.inputDiagnostics = null;
+          if (report) new InputDiagnosticsModal(this.app, report).open();
+        });
+        new Notice("Диагностика пера: зажмите боковую кнопку, коснитесь холста и перетащите. Отчёт откроется через 15 секунд.");
+      }
     });
     this.addCommand({
       id: "restore-symbol-ink", name: "Вернуть исходную рукопись символов",
@@ -1624,7 +3063,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   runtimeSymbolSettings() {
     const settings = this.symbolSettings;
     if (!settings) return undefined;
-    return { enabled: settings.enabled && !this.needsSymbolCalibration(), sensitivity:settings.sensitivity, packs: settings.packs,
+    return { enabled: settings.enabled && !this.needsSymbolCalibration(), mode: settings.mode,
+      sensitivity:settings.sensitivity, packs: settings.packs,
       gestureMode: settings.gestureMode, standaloneBullets: settings.standaloneBullets,
       greek: settings.greek, samples: settings.samples, defaultTemplates: this.defaultSymbolTemplates };
   }
@@ -1633,6 +3073,18 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if (this.symbolRecorder) return;
     this.symbolRecorder = new SymbolRecorderModal(this.app, this, options);
     this.symbolRecorder.open();
+  }
+
+  openPieSettings() {
+    if (this.pieSettingsModal) return;
+    this.pieSettingsModal = new PieSettingsModal(this.app, this);
+    this.pieSettingsModal.open();
+  }
+
+  updatePieSettings(partial) {
+    this.setDebugSettings({
+      pieMenu: normalizePieSettings({ ...this.debugSettings.pieMenu, ...partial })
+    });
   }
 
   async updateSymbolSettings(partial) {
@@ -1725,6 +3177,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
 
   onunload() {
     this.symbolRecorder?.close();
+    this.pieSettingsModal?.close();
     if (this.debugApplyTimer) {
       clearTimeout(this.debugApplyTimer);
       this.debugApplyTimer = null;

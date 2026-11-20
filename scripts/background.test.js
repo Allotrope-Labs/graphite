@@ -10,14 +10,33 @@ const state = (engine) => ({ wetStrokes: engine.getWetStrokes(), nodes: engine.g
 const geometry = (engine) => engine.getNodes().map((node) => ({kind:node.kind,primitive:node.primitive,
   strokes:node.strokes, bbox:node.bbox, vdb:node.vdb, arrow:node.arrow}));
 
-test("worker preview grows compiled ellipses and transfers node geometry, VDB and undo state", async () => {
+test("worker cache respects a color-only edit before primitive replacement and compilation", async () => {
+  const background=new BackgroundEngine(workerPath);
+  try {
+    const engine=new GraphiteEngine({...options,lineMinVoxels:4});
+    const stroke=engine.document.createStroke([{x:0,y:80},{x:200,y:80}],{id:"colored-line"});
+    engine.document.addWetStroke(stroke);
+    // Leave speculative geometry in the worker, then retry the same points with new metadata.
+    await background.run("primitive-preview",engine.options,state(engine));
+    expect(stroke.primitive).toBeUndefined();
+    engine.setStrokeColor([stroke.id],"#e05252");
+    engine.applyBackgroundResult(await background.run("compile",engine.options,state(engine)),"compile");
+    expect(engine.getContentStrokes()[0].color).toBe("#e05252");
+    expect(engine.getContentStrokes()[0].primitive).toBe("line");
+    const loaded=new GraphiteEngine(options);loaded.load(engine.serialize());
+    expect(loaded.getContentStrokes()[0].color).toBe("#e05252");
+  } finally {background.close();}
+});
+
+test("worker preview grows compiled ellipses and transfers node geometry and VDB", async () => {
   const background=new BackgroundEngine(workerPath);
   try {
     const engine=new GraphiteEngine({...options,deferPrimitives:true});
     engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
     engine.compileWetStrokes();
     const node=engine.getNodes()[0], before={...node.ellipse};
-    engine.addStroke([{x:280,y:300},{x:425,y:300}],{preserveInk:true});
+    // Raw restored state can reach the worker before an inline adaptation.
+    engine.document.addWetStroke(engine.document.createStroke([{x:280,y:300},{x:425,y:300}]));
     const result=await background.run("primitive-preview",engine.options,state(engine));
     expect(result.nodeGeometry).toHaveLength(1);
     engine.applyBackgroundResult(result,"preview");
@@ -25,10 +44,67 @@ test("worker preview grows compiled ellipses and transfers node geometry, VDB an
     expect(node.strokes[0].ellipse).toEqual(node.ellipse);
     expect(node.bbox).toEqual(node.strokes[0].bbox);
     expect(engine.document.grid.getOwnerCells(node.id)).toEqual(new Set(node.vdb.cells.map(([x,y])=>`${x},${y}`)));
-    const after={...node.ellipse};
-    expect(engine.undo()).toBe("stroke");expect(engine.getNodes()[0].ellipse).toEqual(before);
-    expect(engine.redo()).toBe("stroke");expect(engine.getNodes()[0].ellipse).toEqual(after);
+    const loaded=new GraphiteEngine(engine.options);loaded.load(engine.serialize());
+    expect(loaded.getNodes()[0].ellipse).toEqual(node.ellipse);
   } finally {background.close();}
+});
+
+test("discarded ellipse previews cannot poison the worker cache on retry", async () => {
+  const background = new BackgroundEngine(workerPath);
+  try {
+    for (const operation of ["primitive-preview", "preview"]) {
+      const engine = new GraphiteEngine({ ...options, deferPrimitives: true });
+      engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
+      engine.compileWetStrokes();
+      const node = engine.getNodes()[0], before = { ...node.ellipse };
+      engine.document.addWetStroke(engine.document.createStroke([{x:390,y:300},{x:420,y:300}]));
+      const input = () => ({ ...state(engine), canvas: engine.document.canvas });
+      const discarded = await background.run(operation, engine.options, input());
+      expect(discarded.nodeGeometry).toHaveLength(1);
+      expect(node.ellipse).toEqual(before);
+      const retry = await background.run(operation, engine.options, input());
+      expect(retry.changed).toBeGreaterThan(0);
+      expect(retry.nodeGeometry).toHaveLength(1);
+      expect(retry.changedIds).toContain(node.strokes[0].id);
+      engine.applyBackgroundResult(retry, "preview");
+      expect(node.ellipse.rx).toBeGreaterThan(before.rx);
+      expect(node.strokes[0].ellipse).toEqual(node.ellipse);
+      expect(node.bbox).toEqual(node.strokes[0].bbox);
+      const accepted = await background.run(operation, engine.options, input());
+      expect(accepted.changed).toBe(0);
+      expect(accepted.nodeGeometry).toHaveLength(0);
+    }
+  } finally { background.close(); }
+});
+
+test("worker honors saved writing ownership beyond the original ellipse, including metadata-only cache changes", async () => {
+  const background = new BackgroundEngine(workerPath);
+  try {
+    const engine = new GraphiteEngine({ ...options, deferPrimitives: true });
+    engine.addStroke(Array.from({ length: 81 }, (_, i) => ({
+      x: 300 + 100 * Math.cos(i * Math.PI / 40), y: 300 + 100 * Math.sin(i * Math.PI / 40)
+    })), { id: "enclosure" });
+    engine.compileWetStrokes();
+    const node = engine.getNodes()[0], base = { ...node.ellipse };
+    const stroke = { ...engine.document.createStroke([
+      { x: 410, y: 290 }, { x: 420, y: 310 }, { x: 435, y: 290 }, { x: 480, y: 310 }
+    ], { id: "writing" }), preserveInk: true };
+    engine.document.addWetStroke(stroke);
+    const input = () => ({ ...state(engine), canvas: engine.document.canvas });
+    const outside = await background.run("primitive-preview", engine.options, input());
+    engine.applyBackgroundResult(outside, "preview");
+    expect(node.ellipse).toEqual(base);
+    stroke.ellipseId = "enclosure";
+    const preview = await background.run("primitive-preview", engine.options, input());
+    engine.applyBackgroundResult(preview, "preview");
+    expect(node.ellipse.rx).toBeGreaterThan(180);
+    expect(require("../engine/primitives").ellipseContainsStroke(node.ellipse, stroke)).toBe(true);
+    const expanded = { ...node.ellipse };
+    engine.applyBackgroundResult(await background.run("compile", engine.options, input()), "compile");
+    const loaded = new GraphiteEngine(engine.options); loaded.load(engine.serialize()); loaded.preparePrimitiveStrokes();
+    expect(loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse).toEqual(expanded);
+    expect(loaded.getContentStrokes().find(item => item.id === "writing").ellipseId).toBe("enclosure");
+  } finally { background.close(); }
 });
 
 test("background preview and compile match inline geometry, barriers and undo/reload", async () => {

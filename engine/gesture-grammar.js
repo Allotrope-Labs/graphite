@@ -49,7 +49,7 @@ function gestureStructure(symbol,strokes) {
     // a real rightward overbar. A V, 7 or bare corner cannot supply all three.
     for(const vertices of [p,p.slice().reverse()])for(let i=1;i<vertices.length-2;i++)for(let j=i+1;j<vertices.length-1;j++){
       const start=vertices[0],low=vertices[i],high=vertices[j],end=vertices.at(-1);
-      if(low.y-start.y>.12&&low.y-high.y>.45&&high.x-low.x>.08&&
+      if(low.y-start.y>.12&&low.y-high.y>.45&&high.x-low.x>.04&&
         end.x-high.x>.2&&Math.abs(end.y-high.y)<.18&&low.y> end.y+.4)return true;
     }
     return false;

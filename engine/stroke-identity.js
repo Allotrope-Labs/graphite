@@ -1,0 +1,31 @@
+// Logical ink identities survive many-to-one recognition and node regrouping.
+// Originals remain addressable after restoring a symbol's handwritten paths.
+function strokeIdentityIds(stroke) {
+  const ids = new Set([stroke.id, ...(stroke.originIds || [])]);
+  for (const source of stroke.primitiveSources || stroke.symbol?.originalStrokes || []) {
+    for (const id of strokeIdentityIds(source)) ids.add(id);
+  }
+  return [...ids].filter(id => typeof id === "string" && id);
+}
+
+function originIds(strokes) {
+  return [...new Set(strokes.flatMap(strokeIdentityIds))];
+}
+
+function resolvesStroke(stroke, ids) {
+  return strokeIdentityIds(stroke).some(id => ids.has(id));
+}
+
+function canCombineSources(strokes, links = []) {
+  if (!links.length || strokes.length < 2) return true;
+  // Both roles are fixed selections. Combining selected ink with new/unselected
+  // ink would silently enlarge a link's visible source or target after recognition.
+  const memberships=links.flatMap(link=>[
+    {key:`source:${link.id}`,ids:new Set(link.sourceStrokeIds)},
+    {key:`target:${link.id}`,ids:new Set(link.targetStrokeIds)}]);
+  const signature = stroke => memberships.filter(item=>resolvesStroke(stroke,item.ids)).map(item=>item.key).sort().join("\n");
+  const first = signature(strokes[0]);
+  return strokes.every(stroke => signature(stroke) === first);
+}
+
+module.exports = { strokeIdentityIds, originIds, resolvesStroke, canCombineSources };

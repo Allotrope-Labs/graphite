@@ -1,0 +1,312 @@
+const { createId, computeBBox } = require("../geometry");
+const { summarizeCluster } = require("../clustering");
+const { copy, topologyOf, partIds, remapNodeReferences, partNode } = require("./field-topology");
+const { pathsCross, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode, distanceToPath } = require("./geometry");
+const { FieldResolver } = require("./field-resolver");
+
+function descriptorFor(node, strokes, split = false) {
+  const { topology, vdb, ...descriptor } = node;
+  const result = { ...descriptor, strokes };
+  if (split) for (const key of ["recognizedText", "recognition", "renderMode", "lines", "baseline"]) delete result[key];
+  if (split && result.kind === "text") Object.assign(result, summarizeCluster(strokes));
+  refreshNode(result);
+  return result;
+}
+
+function nodeFromParts(source, parts, joins, id) {
+  const ids = new Set(parts.flatMap(part => part.strokeIds)), strokes = source.strokes.filter(stroke => ids.has(stroke.id));
+  const base = parts.length === 1 ? partNode(source, parts[0], strokes) : { kind: "drawing", strokes, createdAt: source.createdAt };
+  const node = descriptorFor(base, strokes);
+  node.id = id;
+  node.autoMergeLocked = true;
+  node.topology = { parts, joins };
+  return node;
+}
+
+function components(parts, joins) {
+  const remaining = new Set(parts.map(part => part.id)), result = [];
+  while (remaining.size) {
+    const queue = [remaining.values().next().value], group = new Set(queue);
+    remaining.delete(queue[0]);
+    for (let i = 0; i < queue.length; i++) for (const join of joins) {
+      const other = join.fromPartId === queue[i] ? join.toPartId : join.toPartId === queue[i] ? join.fromPartId : null;
+      if (other && remaining.delete(other)) { group.add(other); queue.push(other); }
+    }
+    result.push(group);
+  }
+  return result;
+}
+
+function retainCompatibleJoins(parts, joins, separations) {
+  const groups = new Map(parts.map(part => [part.id, new Set([part.id])])), retained = [];
+  for (const join of joins) {
+    const a = groups.get(join.fromPartId), b = groups.get(join.toPartId);
+    const conflict = a !== b && separations.some(item =>
+      item.leftPartIds.some(id => a.has(id)) && item.rightPartIds.some(id => b.has(id)) ||
+      item.rightPartIds.some(id => a.has(id)) && item.leftPartIds.some(id => b.has(id)));
+    if (conflict) continue;
+    if (a !== b) {
+      const combined = new Set([...a, ...b]);
+      for (const id of combined) groups.set(id, combined);
+    }
+    retained.push(join);
+  }
+  return retained;
+}
+
+class TransformSession {
+  constructor(tools, nodeIds, options = {}) {
+    this.tools = tools;
+    this.engine = tools.engine;
+    this.before = this.engine.document.captureHistoryState();
+    this.selection = tools.resolver.selection(nodeIds);
+    if (!this.selection.strokeIds.length) throw new Error("Нет скомпилированного поля для трансформации");
+    // UI gestures stage their frozen membership and transform parameters. The
+    // default programmatic session still applies each update synchronously.
+    this.deferred = options.deferred === true;
+    const ids = new Set(this.selection.strokeIds), document = this.engine.document, next = [];
+    for (const node of document.nodes) {
+      const moving = node.strokes.filter(stroke => ids.has(stroke.id));
+      if (!moving.length || moving.length === node.strokes.length) { next.push(node); continue; }
+      const stationary = node.strokes.filter(stroke => !ids.has(stroke.id));
+      const left = descriptorFor(node, stationary, true), right = descriptorFor(node, moving, true);
+      const topology = topologyOf(node), remapping = new Map();
+      const stationaryParts = [], movingParts = [];
+      for (const part of topology.parts) {
+        const groups = [part.strokeIds.filter(id => !ids.has(id)), part.strokeIds.filter(id => ids.has(id))];
+        const children = groups.map(strokeIds => {
+          if (!strokeIds.length) return null;
+          const strokes = node.strokes.filter(stroke => strokeIds.includes(stroke.id));
+          const descriptor = descriptorFor(partNode(node, part, strokes), strokes, true);
+          delete descriptor.strokes;
+          return { id: groups.every(group => group.length) ? createId("part") : part.id, strokeIds, descriptor };
+        });
+        if (children[0]) stationaryParts.push(children[0]);
+        if (children[1]) movingParts.push(children[1]);
+        remapping.set(part.id, children.filter(Boolean).map(part => part.id));
+      }
+      left.autoMergeLocked = right.autoMergeLocked = true;
+      left.topology = { parts: stationaryParts, joins: [] };
+      right.id = createId("node");
+      right.topology = { parts: movingParts, joins: [] };
+      this.nextSeparations = (this.nextSeparations || document.separations).map(item => ({ ...item,
+        leftPartIds: item.leftPartIds.flatMap(id => remapping.get(id) || [id]),
+        rightPartIds: item.rightPartIds.flatMap(id => remapping.get(id) || [id])
+      })).concat({ id: createId("separation"), leftPartIds: stationaryParts.map(part => part.id), rightPartIds: movingParts.map(part => part.id) });
+      next.push(left, right);
+    }
+    this.partitioned = next.length !== document.nodes.length;
+    if (this.deferred) this.draftNodes = next;
+    else if (this.partitioned) {
+      document.nodes = next;
+      document.separations = this.nextSeparations;
+      document.rebuildIndexesAndGrid();
+    }
+    this.originals = copy(next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
+    this.nodeIds = this.originals.map(node => node.id);
+    this.changed = false;
+    this.closed = false;
+    this.applied = false;
+  }
+
+  update(transform = {}) {
+    if (this.closed) return false;
+    const scale = transform.scale ?? 1, dx = transform.dx ?? 0, dy = transform.dy ?? 0;
+    const origin = transform.origin || { x: 0, y: 0 };
+    if (![scale, dx, dy, origin.x, origin.y].every(Number.isFinite) || scale < 0.01 || scale > 100) return false;
+    this.transform = { scale, dx, dy, origin:{ x:origin.x, y:origin.y } };
+    this.changed = Math.abs(scale - 1) > 1e-8 || Math.abs(dx) > 1e-8 || Math.abs(dy) > 1e-8;
+    if (this.deferred) return true;
+    this.applyTransform();
+    return true;
+  }
+
+  applyTransform() {
+    const { scale, dx, dy, origin } = this.transform;
+    const p = point => ({ x: origin.x + (point.x - origin.x) * scale + dx, y: origin.y + (point.y - origin.y) * scale + dy });
+    const replacements = new Map(this.originals.map(original => {
+      // Originals are detached once at gesture start; transformed members are
+      // replaced below, so cloning every source pen sample again is redundant.
+      const node = { ...original };
+      node.strokes = original.strokes.map(stroke => transformStroke(stroke, this.transform));
+      node.autoMergeLocked = true;
+      if (Number.isFinite(original.length)) node.length = original.length * scale;
+      refreshNode(node);
+      if (Number.isFinite(original.baseline)) node.baseline = p({ x: 0, y: original.baseline }).y;
+      if (original.lines) node.lines = node.lines.map((line, index) => ({ ...line,
+        baseline: p({ x: 0, y: original.lines[index].baseline }).y }));
+      if (node.topology) {
+        node.topology = { ...node.topology };
+        node.topology.joins = node.topology.joins.map(join => ({ ...join, a: p(join.a), b: p(join.b) }));
+        node.topology.parts = node.topology.parts.map(part => {
+          const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+          const descriptor = descriptorFor({ ...part.descriptor, strokes }, strokes);
+          if (Number.isFinite(part.descriptor.length)) descriptor.length = part.descriptor.length * scale;
+          if (Number.isFinite(part.descriptor.baseline)) descriptor.baseline = p({ x: 0, y: part.descriptor.baseline }).y;
+          if (descriptor.lines) descriptor.lines = descriptor.lines.map((line, index) => ({ ...line,
+            baseline: p({ x: 0, y: part.descriptor.lines[index].baseline }).y }));
+          delete descriptor.strokes;
+          return { ...part, descriptor };
+        });
+      }
+      return [node.id, node];
+    }));
+    this.applied = true;
+    this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map(node => replacements.get(node.id) || node);
+    if (this.nextSeparations) this.engine.document.separations = this.nextSeparations;
+    this.engine.document.rebuildIndexesAndGrid();
+    return true;
+  }
+
+  commit() {
+    if (this.closed) return false;
+    if (!this.changed) {
+      if (this.applied || !this.deferred && this.partitioned) this.engine.document.restoreState(this.before);
+      this.closed = true; return false;
+    }
+    if (this.deferred) this.applyTransform();
+    this.tools.record("transform", this.before);
+    this.closed = true;
+    return true;
+  }
+
+  cancel() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.applied || !this.deferred && this.partitioned) this.engine.document.restoreState(this.before);
+  }
+}
+
+class FieldTools {
+  constructor(engine) { this.engine = engine; this.resolver = new FieldResolver(engine); }
+
+  record(label, before) {
+    this.engine.recentGestureStrokes = [];
+    this.engine.primitiveCache = new WeakMap();
+    this.engine.pipeline = this.engine.createPipeline();
+    this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState() });
+  }
+
+  beginTransform(nodeIds, options) { return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options); }
+
+  transformFields(nodeIds, transform) {
+    const session = this.beginTransform(nodeIds);
+    try { if (!session.update(transform)) { session.cancel(); return false; } return session.commit(); }
+    catch (error) { session.cancel(); throw error; }
+  }
+
+  // Intentionally internal/programmatic: there is no command or menu item.
+  unlockFieldMerge(nodeId) {
+    const node = this.engine.document.getNode(nodeId);
+    if (!node?.autoMergeLocked) return false;
+    const before = this.engine.document.captureHistoryState();
+    delete node.autoMergeLocked;
+    const ids = partIds(node);
+    this.engine.document.separations = this.engine.document.separations.map(item => ({ ...item,
+      leftPartIds: item.leftPartIds.filter(id => !ids.has(id)), rightPartIds: item.rightPartIds.filter(id => !ids.has(id))
+    })).filter(item => item.leftPartIds.length && item.rightPartIds.length);
+    this.record("unlock-field-merge", before);
+    return true;
+  }
+
+  mergeFields(nodeIds, options = {}) {
+    const document = this.engine.document;
+    const ids = new Set(nodeIds), nodes = document.nodes.filter(node => ids.has(node.id));
+    if (nodes.length < 2) return null;
+    const before = document.captureHistoryState(), topologies = nodes.map(topologyOf);
+    const topology = { parts: topologies.flatMap(item => item.parts), joins: topologies.flatMap(item => item.joins) };
+    const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 2;
+    for (let i = 1; i < nodes.length; i++) {
+      const nearest = this.resolver.nearest(nodes[i - 1], nodes[i]);
+      const partAt = (node, parts, p) => parts.reduce((best, part) => {
+        const distance = Math.min(...node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)).map(stroke => distanceToPath(p, stroke.points)));
+        return !best || distance < best.distance ? { part, distance } : best;
+      }, null).part.id;
+      topology.joins.push({ id: createId("join"), kind: nearest.distance <= (threshold + 1) * document.cellSize ? "bridge" : "tether",
+        fromPartId: partAt(nodes[i - 1], topologies[i - 1].parts, nearest.a),
+        toPartId: partAt(nodes[i], topologies[i].parts, nearest.b), a: nearest.a, b: nearest.b });
+    }
+    const strokes = nodes.flatMap(node => node.strokes), source = { strokes, createdAt: Math.min(...nodes.map(node => node.createdAt)) };
+    const merged = nodeFromParts(source, topology.parts, topology.joins, nodes[0].id);
+    // Only remove the explicitly overridden constraints; unrelated sides survive.
+    const selectedParts = new Set(topology.parts.map(part => part.id));
+    document.separations = document.separations.flatMap(item => {
+      const leftInside = item.leftPartIds.filter(id => selectedParts.has(id)), rightInside = item.rightPartIds.filter(id => selectedParts.has(id));
+      if (!leftInside.length || !rightInside.length) return [item];
+      const leftOutside = item.leftPartIds.filter(id => !selectedParts.has(id)), rightOutside = item.rightPartIds.filter(id => !selectedParts.has(id));
+      return [leftOutside.length && { ...item, leftPartIds: leftOutside },
+        rightOutside.length && { ...item, id: createId("separation"), leftPartIds: leftInside, rightPartIds: rightOutside }].filter(Boolean);
+    });
+    document.nodes = document.nodes.flatMap(node => node.id === merged.id ? [merged] : ids.has(node.id) ? [] : [node]);
+    remapNodeReferences(document.nodes, new Map(nodes.slice(1).map(node => [node.id, merged.id])));
+    document.rebuildIndexesAndGrid();
+    this.record("paperclip", before);
+    return merged;
+  }
+
+  separateFields(points) {
+    const path = (Array.isArray(points) ? points : []).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (path.length < 2 || path.every(p => Math.hypot(p.x - path[0].x, p.y - path[0].y) < 1)) return null;
+    const document = this.engine.document, next = [], splits = [], newSeparations = [], bbox = computeBBox(path);
+    let before = null;
+    let removedJoins = 0;
+    for (const node of document.nodes) {
+      // The gesture must touch an occupied voxel (or a join). Use the existing
+      // exact field as a broad phase before copying topology/rebuilding parts.
+      if (!node.topology?.joins.length && ![...document.computeNodeCells(node)].some(key => {
+        const [cx,cy] = key.split(",").map(Number), size = document.cellSize;
+        return cx * size <= bbox.maxX && (cx + 1) * size >= bbox.minX &&
+          cy * size <= bbox.maxY && (cy + 1) * size >= bbox.minY;
+      })) { next.push(node); continue; }
+      const topology = topologyOf(node), parts = [], remapping = new Map();
+      let changed = false;
+      for (const part of topology.parts) {
+        const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+        const descriptor = partNode(node, part, strokes);
+        descriptor.vdb = { cellSize: document.cellSize, cells: [...document.computeNodeCells(descriptor)].map(key => key.split(",").map(Number)) };
+        const left = [], right = [];
+        if (!descriptor.primitive && gestureCrossesField(path, descriptor)) for (const stroke of strokes) (strokeSide(stroke, path) < 0 ? left : right).push(stroke);
+        if (!left.length || !right.length) { parts.push(part); continue; }
+        changed = true;
+        const children = [left, right].map(group => {
+          const descriptor = descriptorFor(partNode(node, part, group), group, true);
+          delete descriptor.strokes;
+          return { id: createId("part"), strokeIds: group.map(stroke => stroke.id), descriptor };
+        });
+        remapping.set(part.id, children);
+        parts.push(...children);
+        newSeparations.push({ id: createId("separation"), leftPartIds: [children[0].id], rightPartIds: [children[1].id] });
+      }
+      const joins = [];
+      for (const join of topology.joins) {
+        if (pathsCross(path, [join.a, join.b])) { changed = true; removedJoins++; continue; }
+        const endpoint = (id, p) => remapping.has(id) ? remapping.get(id)[sideOfPath(p, path) < 0 ? 0 : 1].id : id;
+        joins.push({ ...join, fromPartId: endpoint(join.fromPartId, join.a), toPartId: endpoint(join.toPartId, join.b) });
+      }
+      if (!changed) { next.push(node); continue; }
+      before ||= document.captureHistoryState();
+      // Keep all previous exclusions when a part acquires new identities.
+      document.separations = document.separations.map(item => ({ ...item,
+        leftPartIds: item.leftPartIds.flatMap(id => remapping.has(id) ? remapping.get(id).map(part => part.id) : [id]),
+        rightPartIds: item.rightPartIds.flatMap(id => remapping.has(id) ? remapping.get(id).map(part => part.id) : [id]) }));
+      // A path around a gesture endpoint must not re-connect newly separated
+      // parts through a third part of the same composite field.
+      const compatibleJoins = retainCompatibleJoins(parts, joins, newSeparations);
+      removedJoins += joins.length - compatibleJoins.length;
+      const groups = components(parts, compatibleJoins);
+      const results = groups.map((ids, i) => nodeFromParts(node, parts.filter(part => ids.has(part.id)),
+        compatibleJoins.filter(join => ids.has(join.fromPartId) && ids.has(join.toPartId)), i === 0 ? node.id : createId("node")));
+      for (let i = 0; i < results.length; i++) for (let j = i + 1; j < results.length; j++) newSeparations.push({ id: createId("separation"),
+        leftPartIds: [...partIds(results[i])], rightPartIds: [...partIds(results[j])] });
+      next.push(...results); splits.push(...results.map(result => result.id));
+    }
+    if (!splits.length && !removedJoins) return null;
+    document.nodes = next;
+    document.separations = document.separations.concat(newSeparations);
+    document.rebuildIndexesAndGrid();
+    this.record("scissors", before);
+    return { nodeIds: splits, removedJoins };
+  }
+}
+
+module.exports = { FieldTools, TransformSession };

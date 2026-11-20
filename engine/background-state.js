@@ -25,7 +25,9 @@ function packState(state, versions = null) {
       geometryVersions.push([stroke.id, versions.points.get(stroke.points)]);
     }
   }
-  return { samples, strokes, geometryVersions, canvas: state.canvas, wetStrokes: state.wetStrokes.map((stroke) => stroke.id),
+  return { samples, strokes, geometryVersions, canvas: state.canvas, separations: state.separations || [], strokeLinks:state.strokeLinks || [],
+    symbolSuggestions: state.symbolSuggestions,
+    wetStrokes: state.wetStrokes.map((stroke) => stroke.id),
     nodes: state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((stroke) => stroke.id) })) };
 }
 
@@ -35,10 +37,16 @@ function unpackState(packed, previous = null) {
   for (const stroke of packed.strokes) {
     const cached = previous?.get(stroke.id);
     if (cached && cached.version === versions.get(stroke.id) &&
+      // Processing replaces geometry on these objects. A cancelled result has
+      // not updated the caller's version, so never reuse its speculative points.
+      cached.points === cached.stroke.points &&
       cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier &&
       cached.stroke.primitiveDraft === stroke.primitiveDraft &&
       cached.stroke.pendingPrimitive === stroke.pendingPrimitive &&
-      cached.stroke.preserveInk === stroke.preserveInk &&
+      cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending &&
+       cached.stroke.preserveInk === stroke.preserveInk && cached.stroke.color === stroke.color &&
+       JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) &&
+      cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform &&
       Boolean(cached.stroke.primitiveSources) === Boolean(stroke.primitiveSources)) {
       byId.set(stroke.id, cached.stroke);
       continue;
@@ -55,9 +63,9 @@ function unpackState(packed, previous = null) {
   }
   if (previous) {
     previous.clear();
-    for (const [id, stroke] of byId) previous.set(id, { version: versions.get(id), stroke });
+    for (const [id, stroke] of byId) previous.set(id, { version: versions.get(id), stroke, points: stroke.points });
   }
-  return { canvas: packed.canvas, wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
+  return { canvas: packed.canvas, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
     nodes: packed.nodes.map((node) => ({ ...node, strokes: node.strokes.map((id) => byId.get(id)) })) };
 }
 

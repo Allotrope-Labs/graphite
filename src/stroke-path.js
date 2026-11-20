@@ -8,6 +8,10 @@ class InkPath {
   }
 
   add(point) {
+    if(point.move && this.count) {
+      this.prefix=this.data()+` M ${point.x} ${point.y}`;
+      this.before=null;this.last=point;this.count=1;return;
+    }
     if (!this.count) {
       this.prefix = `M ${point.x} ${point.y}`;
     } else if (this.count === 1) {
@@ -43,7 +47,7 @@ function strokePathData(points, smooth = false) {
   if (smooth) return new InkPath(points).data();
   if (!points?.length) return "";
   let data = `M ${points[0].x} ${points[0].y}`;
-  for (let index = 1; index < points.length; index += 1) data += ` L ${points[index].x} ${points[index].y}`;
+  for (let index = 1; index < points.length; index += 1) data += ` ${points[index].move?"M":"L"} ${points[index].x} ${points[index].y}`;
   if (points.length === 1) data += ` L ${points[0].x + 0.01} ${points[0].y}`;
   return data;
 }

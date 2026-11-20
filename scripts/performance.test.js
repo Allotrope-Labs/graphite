@@ -1,6 +1,6 @@
 const { describe, test, expect } = require("bun:test");
 const { GraphiteEngine } = require("../engine");
-const { createStroke, strokeSeparation, closestPointsBetweenSegments } = require("../engine/geometry");
+const { createStroke, bboxOfStrokes, rasterizeStroke, parseCellKey, strokeSeparation, closestPointsBetweenSegments } = require("../engine/geometry");
 
 const makeEngine = () => new GraphiteEngine({ cellSize:16, smoothingCells:0, blockingMaxGapCells:0, scratchErase:false });
 const handwriting = (offset = 0) => Array.from({ length:61 }, (_, index) => ({
@@ -69,6 +69,89 @@ describe("long writing regressions", () => {
       const b=createStroke(handwriting(10+index).map((point,i) => ({...point,y:point.y+index*0.3+Math.sin(i)*2})));
       expect(strokeSeparation(a,b)).toEqual(exhaustive(a,b));
       expect(strokeSeparation(b,a)).toEqual(exhaustive(b,a));
+    }
+  });
+});
+
+describe("field tool performance and equivalence", () => {
+  const add = (engine,id,x,y=20) => {
+    const strokes = [0,50,100].map((offset,i) => createStroke(handwriting(x+offset).map(p => ({...p,y:p.y+y})),{id:`${id}-${i}`}));
+    return engine.document.addNode({id,kind:"text",strokes,bbox:bboxOfStrokes(strokes)});
+  };
+  function assertColdRebuild(document) {
+    const snapshot = () => ({
+      fields:document.nodes.map(node => ({id:node.id,vdb:node.vdb})),
+      barriers:[...document.barrierCells],
+      owners:[...document.grid.owners].map(([id,cells]) => [id,[...cells]])
+    });
+    const cached = snapshot();
+    document.nodeCellCache = new WeakMap(); document.nodeFieldCache = new WeakMap(); document.normalizedTopologies = new WeakMap();
+    document.rebuildIndexesAndGrid();
+    expect(snapshot()).toEqual(cached);
+  }
+
+  test("local transforms reuse stationary VDB and match cold rebuilds through clipping, topology, settings and history", () => {
+    const engine = new GraphiteEngine({cellSize:16,smoothingCells:2,blockingMaxGapCells:16,scratchErase:false});
+    engine.setCanvas({mode:"a4-grid"});
+    for(let i=0;i<24;i++)add(engine,`n${i}`,20+(i%3)*180,40+Math.floor(i/3)*100);
+    const document=engine.document; document.rebuildIndexesAndGrid();
+    const stationary=document.getNode("n23").vdb;
+    const compute=document.computeNodeCells.bind(document);let calls=0;
+    document.computeNodeCells=(...args)=>{calls++;return compute(...args);};
+    const session=engine.tools.beginTransform(["n0"]), source=JSON.stringify(session.originals);
+    for(let i=0;i<8;i++)session.update({dx:10+i,dy:5+i,scale:1+i*.02});
+    session.commit();
+    expect(calls).toBe(8);expect(document.getNode("n23").vdb).toBe(stationary);
+    expect(JSON.stringify(session.originals)).toBe(source);assertColdRebuild(document);
+    engine.tools.mergeFields(["n0","n1"]);assertColdRebuild(document);
+    engine.tools.separateFields([{x:70,y:-20},{x:70,y:110}]);assertColdRebuild(document);
+    engine.tools.transformFields(["n2"],{dx:200});assertColdRebuild(document);
+
+    const barrier=createStroke([{x:60,y:0},{x:60,y:900}],{id:"barrier-ink"});
+    barrier.primitive="line";barrier.barrier=true;
+    document.addNode({id:"barrier",kind:"line",barrier:true,primitive:"line",strokes:[barrier],bbox:barrier.bbox});
+    assertColdRebuild(document);
+    engine.tools.transformFields(["barrier"],{dx:35});assertColdRebuild(document);
+    document.removeNode("barrier");assertColdRebuild(document);
+
+    const ellipse={cx:250,cy:250,rx:230,ry:230,rotation:0};
+    const oval=createStroke(Array.from({length:65},(_,i)=>({x:250+230*Math.cos(i*Math.PI/32),y:250+230*Math.sin(i*Math.PI/32)})),{id:"oval-ink"});
+    Object.assign(oval,{primitive:"ellipse",barrier:true,ellipse});
+    document.addNode({id:"oval",kind:"shape",primitive:"ellipse",barrier:true,ellipse,strokes:[oval],bbox:oval.bbox});
+    assertColdRebuild(document);
+    engine.tools.transformFields(["oval"],{scale:1.1,dx:20});assertColdRebuild(document);
+    engine.configure({smoothingCells:1,paddingCells:1,cellSize:20});assertColdRebuild(document);
+    engine.undo();assertColdRebuild(document);engine.redo();assertColdRebuild(document);
+  });
+
+  test("cell cache is isolated from callers and invalidates replaced ink and processing options", () => {
+    const engine=makeEngine(),node=add(engine,"word",10),document=engine.document;
+    const initial=document.computeNodeCells(node);initial.clear();
+    expect(document.computeNodeCells(node).size).toBeGreaterThan(0);
+    for(const options of [{applySmoothing:false},{applyBlocking:false},{applyBarriers:false},{}]) {
+      expect(document.computeNodeCells(node,options)).toEqual(document.computeNodeCells({...node},options));
+    }
+    node.strokes[0].points=node.strokes[0].points.map(p=>({...p,x:p.x+75}));
+    document.rebuildIndexesAndGrid();assertColdRebuild(document);
+  });
+
+  test("indexed nearest ink cells preserve exhaustive endpoint selection, including equal-distance ties and disconnected ink", () => {
+    const engine=makeEngine(),size=engine.document.cellSize;
+    const cells=node=>[...new Set(node.strokes.flatMap(stroke=>[...rasterizeStroke(stroke.points,size)]))]
+      .map(key=>{const [x,y]=parseCellKey(key);return {x:(x+.5)*size,y:(y+.5)*size};});
+    const exhaustive=(a,b)=>{
+      let best={distance:Infinity};
+      for(const p of cells(a))for(const q of cells(b)){
+        const distance=Math.hypot(p.x-q.x,p.y-q.y);
+        if(distance<best.distance)best={distance,a:p,b:q};
+      }
+      return best;
+    };
+    for(let i=0;i<12;i++){
+      const a={strokes:[createStroke(Array.from({length:120},(_,j)=>({x:(j%15)*32,y:Math.floor(j/15)*32,move:true})))]};
+      const b={strokes:[createStroke(Array.from({length:120},(_,j)=>({x:400+(i%3)*16+(j%15)*32,y:(i-6)*16+Math.floor(j/15)*32,move:true})))]};
+      expect(engine.tools.resolver.nearest(a,b)).toEqual(exhaustive(a,b));
+      expect(engine.tools.resolver.nearest(b,a)).toEqual(exhaustive(b,a));
     }
   });
 });

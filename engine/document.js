@@ -3,6 +3,8 @@ const { clusterStrokes, summarizeCluster } = require("./clustering");
 const { ellipseContainsStroke } = require("./primitives");
 const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
 const { normalizeSymbol } = require("./symbol-data");
+const { normalizeStrokeLinks, pruneStrokeLinks } = require("./stroke-links");
+const { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require("./tools/field-topology");
 const {
   bboxGapX,
   bboxOfStrokes,
@@ -161,6 +163,9 @@ function applyNodeMetadata(target, source, fallbackBBox) {
   if (!source) {
     return;
   }
+  if (source.autoMergeLocked === true) target.autoMergeLocked = true;
+  const topology = normalizeTopology(source.topology, target.strokes || []);
+  if (topology) target.topology = topology;
   if (source.paperRegion === "body" || source.paperRegion === "margin") target.paperRegion = source.paperRegion;
   if (Array.isArray(source.lines)) {
     target.lines = source.lines
@@ -311,12 +316,17 @@ class GraphiteDocument {
     this.grid = new VDBGrid(this.cellSize);
     this.wetStrokes = [];
     this.nodes = [];
+    this.separations = [];
+    this.strokeLinks = [];
     this.wetIndex = new Map();
     this.nodeIndex = new Map();
     this.barrierCells = new Set();
     this.mergeOptions = {};
     this.historyStrokeCache = new WeakMap();
     this.historyNodeCache = new WeakMap();
+    this.nodeCellCache = new WeakMap();
+    this.nodeFieldCache = new WeakMap();
+    this.normalizedTopologies = new WeakMap();
     this.canvas = normalizeCanvas(options.canvas, this.cellSize);
     this.canvasModeStored = false;
     this.captureInk = false;
@@ -444,7 +454,9 @@ class GraphiteDocument {
   captureState() {
     return {
       wetStrokes: cloneValue(this.wetStrokes),
-      nodes: cloneValue(this.nodes)
+      nodes: cloneValue(this.nodes),
+      separations: cloneValue(this.separations),
+      strokeLinks: cloneValue(this.strokeLinks)
     };
   }
 
@@ -474,7 +486,8 @@ class GraphiteDocument {
       this.historyNodeCache.set(node, { keys, source, copy });
       return copy;
     };
-    return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode) };
+    return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
+      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks) };
   }
 
   restoreState(state) {
@@ -483,6 +496,8 @@ class GraphiteDocument {
     }
     this.wetStrokes = cloneValue(state.wetStrokes || []);
     this.nodes = cloneValue(state.nodes || []);
+    this.separations = normalizeSeparations(state.separations);
+    this.strokeLinks = normalizeStrokeLinks(state.strokeLinks);
     this.rebuildIndexesAndGrid();
     this.mergeContentNodesByFieldOverlap();
   }
@@ -491,7 +506,8 @@ class GraphiteDocument {
     this.wetIndex.clear();
     this.nodeIndex.clear();
     this.grid.clear();
-    this.barrierCells.clear();
+    const previousBarriers = this.barrierCells;
+    this.barrierCells = new Set();
 
     for (const stroke of this.wetStrokes) {
       this.wetIndex.set(stroke.id, stroke);
@@ -504,6 +520,18 @@ class GraphiteDocument {
     }
 
     for (const node of this.nodes) {
+      const normalized = this.normalizedTopologies.get(node);
+      if (node.topology && (!normalized || normalized.topology !== node.topology ||
+        normalized.strokeIds.length !== node.strokes.length || normalized.strokeIds.some((id,index) => id !== node.strokes[index].id))) {
+        pruneTopology(node);
+        this.normalizedTopologies.set(node, { topology:node.topology, strokeIds:node.strokes.map(stroke => stroke.id) });
+      }
+      if (node.topology) {
+        for (const part of node.topology.parts) {
+          const descriptor = partNode(node, part, node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)));
+          if (isBarrierNode(descriptor)) for (const key of this.computeNodeCells(descriptor, { applyBarriers: false })) this.barrierCells.add(key);
+        }
+      }
       if (!isBarrierNode(node)) {
         continue;
       }
@@ -512,9 +540,26 @@ class GraphiteDocument {
       }
     }
 
+    if (previousBarriers.size === this.barrierCells.size && [...previousBarriers].every(key => this.barrierCells.has(key))) {
+      this.barrierCells = previousBarriers;
+    }
+    const ellipses = this.nodes.filter(node => node.primitive === "ellipse" && node.ellipse);
     const paddingCells = this.getPaddingCells();
     for (const node of this.nodes) {
       this.nodeIndex.set(node.id, node);
+      // Only geometry/configuration and global clipping can change an occupied
+      // field. Reuse the complete VDB of stationary nodes during local edits.
+      const references = [this.cellSize, paddingCells, this.smoothingCells, this.blockingMaxGapCells,
+        this.canvas.mode, this.canvas.widthCells, this.canvas.cellSize, this.barrierCells,
+        node.kind, node.barrier, node.topology, node.bbox, ...node.strokes.map(stroke => stroke.points),
+        ...ellipses.flatMap(ellipse => [ellipse, ellipse.ellipse])];
+      const cached = this.nodeFieldCache.get(node);
+      if (cached && references.length === cached.references.length && references.every((value,index) => value === cached.references[index]) &&
+        (node.strokes.some(stroke => stroke.points.length) || node.vdb === cached.vdb)) {
+        node.vdb = cached.vdb;
+        this.grid.registerCells(node.id, cached.cells);
+        continue;
+      }
       const cells = this.computeNodeCells(node);
       node.vdb = {
         cellSize: this.cellSize,
@@ -524,45 +569,56 @@ class GraphiteDocument {
           extractBoundary(this.nodeBoundaryCells(node, cells, paddingCells))
         )
       };
+      this.nodeFieldCache.set(node, { references, cells, vdb:node.vdb });
       this.grid.registerCells(node.id, cells);
     }
   }
 
   computeNodeCells(node, options = {}) {
-    let cells = new Set();
-    for (const stroke of node.strokes || []) {
-      for (const key of rasterizeStroke(stroke.points, this.cellSize)) {
-        cells.add(key);
-      }
-    }
-    const paperInk = marginX(this.canvas) !== null ? new Set(cells) : null;
-    if (cells.size > 0) {
-      if (
-        options.applySmoothing !== false &&
-        !isBarrierNode(node) &&
-        this.smoothingCells > 0
+    if (node.topology) return topologyCells(this, node, options);
+    const strokes = node.strokes || [];
+    const references = [this.cellSize, this.smoothingCells, this.blockingMaxGapCells, isBarrierNode(node),
+      options.applySmoothing !== false, options.applyBlocking !== false, ...strokes.map(stroke => stroke.points)];
+    const cached = this.nodeCellCache.get(node);
+    let cells, paperInk;
+    if (cached && references.length === cached.references.length && references.every((value,index) => value === cached.references[index])) {
+      cells = new Set(cached.cells);
+      paperInk = cached.ink;
+    } else {
+      cells = new Set();
+      for (const stroke of strokes) for (const key of rasterizeStroke(stroke.points, this.cellSize)) cells.add(key);
+      paperInk = new Set(cells);
+      if (cells.size > 0) {
+        if (
+          options.applySmoothing !== false &&
+          !isBarrierNode(node) &&
+          this.smoothingCells > 0
+        ) {
+          cells = closeCellSet(cells, this.smoothingCells);
+        }
+      } else if (
+        node.vdb &&
+        Array.isArray(node.vdb.cells) &&
+        Number.isFinite(node.vdb.cellSize) &&
+        node.vdb.cellSize === this.cellSize
       ) {
-        cells = closeCellSet(cells, this.smoothingCells);
+        cells = pairsToCellSet(node.vdb.cells);
       }
-    } else if (
-      node.vdb &&
-      Array.isArray(node.vdb.cells) &&
-      Number.isFinite(node.vdb.cellSize) &&
-      node.vdb.cellSize === this.cellSize
-    ) {
-      cells = pairsToCellSet(node.vdb.cells);
-    }
 
-    if (
-      options.applyBlocking !== false &&
-      !isBarrierNode(node) &&
-      this.blockingMaxGapCells > 0 &&
-      cells.size > 0
-    ) {
-      cells = blockCellSet(cells, {
-        maxGapCells: this.blockingMaxGapCells,
-        passes: BLOCKING_PASSES
-      });
+      if (
+        options.applyBlocking !== false &&
+        !isBarrierNode(node) &&
+        this.blockingMaxGapCells > 0 &&
+        cells.size > 0
+      ) {
+        cells = blockCellSet(cells, {
+          maxGapCells: this.blockingMaxGapCells,
+          passes: BLOCKING_PASSES
+        });
+      }
+      // Empty imported fields may use their saved VDB as a fallback. Do not
+      // memoize that fallback: callers can replace it independently of ink.
+      if (paperInk.size) this.nodeCellCache.set(node, { references, cells:new Set(cells), ink:paperInk });
     }
 
     if (
@@ -711,6 +767,7 @@ class GraphiteDocument {
     const paddingCells = this.getPaddingCells();
     const barrierField = dilateCellSet(this.barrierCells, paddingCells);
     const parent = contentNodes.map((_, index) => index);
+    const members = contentNodes.map(node => [node]);
 
     const find = (index) => {
       let root = index;
@@ -729,8 +786,13 @@ class GraphiteDocument {
       if (!samePaperRegion(contentNodes[a], contentNodes[b], this.canvas)) return;
       const rootA = find(a);
       const rootB = find(b);
+      if (rootA === rootB) return;
+      const groupA = members[rootA];
+      const groupB = members[rootB];
+      if (!canAutoMerge(groupA, groupB, this.separations, options.newNodeIds)) return;
       if (rootA !== rootB) {
         parent[rootB] = rootA;
+        members[rootA] = groupA.concat(groupB);
       }
     };
 
@@ -746,12 +808,10 @@ class GraphiteDocument {
           continue;
         }
         const regionKey = marginX(this.canvas) === null ? key : `${paperRegion(node, this.canvas)}:${key}`;
-        const owner = cellOwner.get(regionKey);
-        if (owner === undefined) {
-          cellOwner.set(regionKey, i);
-        } else if (owner !== i) {
-          union(owner, i);
-        }
+        const owners = cellOwner.get(regionKey) || [];
+        for (const owner of owners) if (owner !== i) union(owner, i);
+        owners.push(i);
+        cellOwner.set(regionKey, owners);
       }
     }
 
@@ -839,6 +899,10 @@ class GraphiteDocument {
           )
         }
       };
+
+      const topology = inheritTopology(group);
+      if (topology) mergedNode.topology = topology;
+      if (group.some(node => node.autoMergeLocked)) mergedNode.autoMergeLocked = true;
 
       if (allRenderedText) {
         const recognition = group.find((node) => node.recognition);
@@ -987,7 +1051,7 @@ class GraphiteDocument {
     return node;
   }
 
-  removeStrokes(ids, replacement = null) {
+  removeStrokes(ids, replacement = null, { preserveLinks = false } = {}) {
     const selected = new Set(ids);
     this.wetStrokes = this.wetStrokes.filter((stroke) => !selected.has(stroke.id));
     const removedNodes = new Set();
@@ -1013,6 +1077,7 @@ class GraphiteDocument {
         return false;
       }
       node.strokes = remaining;
+      pruneTopology(node);
       node.bbox = bboxOfStrokes(remaining);
       this.clearNodeText(node.id);
       if (Array.isArray(node.lines)) {
@@ -1043,6 +1108,7 @@ class GraphiteDocument {
       }
     }
     this.rebuildIndexesAndGrid();
+    if (!preserveLinks && !replacement) pruneStrokeLinks(this);
     return replacementNode;
   }
 
@@ -1226,7 +1292,9 @@ class GraphiteDocument {
       ...(this.captureInk ? { captureInk: true } : {}),
       canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
       wetStrokes: this.wetStrokes,
-      nodes: this.nodes
+      nodes: this.nodes,
+      ...(this.separations.length ? { separations: this.separations } : {}),
+      ...(this.strokeLinks.length ? { strokeLinks: this.strokeLinks } : {})
     });
   }
 
@@ -1258,6 +1326,8 @@ class GraphiteDocument {
     }
 
     document.captureInk = data.captureInk === true;
+    document.separations = normalizeSeparations(data.separations);
+    document.strokeLinks = normalizeStrokeLinks(data.strokeLinks);
     document.canvas = normalizeCanvas(data.canvas, document.cellSize);
     if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
     if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
@@ -1293,6 +1363,7 @@ class GraphiteDocument {
       }
     }
 
+    pruneStrokeLinks(document);
     return document;
   }
 }

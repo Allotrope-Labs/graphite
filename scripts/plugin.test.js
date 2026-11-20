@@ -72,6 +72,23 @@ test("file explorer menu creates and opens a Graphite document in the selected f
   expect((await plugin.createGraphiteFile()).path).toBe("Без названия.graphite");
 });
 
+test("field tools register independent commands with active-view availability and no unlock command", async () => {
+  const {plugin}=harness(); await plugin.onload();
+  let active=null,activated=[],exits=0;
+  plugin.app.workspace.getActiveViewOfType=()=>active;
+  for(const id of ["transform","scissors","paperclip"]){
+    const command=plugin.commands.find(command=>command.id===`tool-${id}`);
+    expect(command.checkCallback(true)).toBe(false);
+    active={ready:true,engine:{document:{}},activateTool:id=>activated.push(id),toolHost:{mode:id,deactivate:()=>{exits++;}}};
+    expect(command.checkCallback(true)).toBe(true);expect(activated).toHaveLength(0);
+    expect(command.checkCallback(false)).toBe(true);expect(activated).toEqual([id]);activated=[];
+    active.engine.document.captureInk=true;expect(command.checkCallback(true)).toBe(false);active=null;
+  }
+  active={toolHost:{mode:"transform",deactivate:()=>{exits++;}}};
+  plugin.commands.find(command=>command.id==="tool-ink").checkCallback(false);expect(exits).toBe(1);
+  expect(plugin.commands.some(command=>command.id.includes("unlock"))).toBe(false);
+});
+
 test("line sensitivity loads from settings and the slider persists updates", async () => {
   const {plugin,settings}=harness({lineSensitivity:1.6});await plugin.onload();
   expect(plugin.debugSettings.lineSensitivity).toBe(1.6);
@@ -82,6 +99,23 @@ test("line sensitivity loads from settings and the slider persists updates", asy
   expect(plugin.saved.lineSensitivity).toBe(0.8);
   const defaults=harness();await defaults.plugin.onload();
   expect(defaults.plugin.debugSettings.lineSensitivity).toBe(1);
+});
+
+test("smooth navigation defaults on, can be switched independently and persists through reload", async () => {
+  const {plugin,settings}=harness(); await plugin.onload();
+  expect(plugin.debugSettings.smoothZoom).toBe(true); expect(plugin.debugSettings.smoothScroll).toBe(true);
+  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
+  const zoom=settings.find(setting=>setting.name==="Плавный зум");
+  const scroll=settings.find(setting=>setting.name==="Плавная прокрутка");
+  expect(zoom.value).toBe(true); expect(scroll.value).toBe(true);
+  zoom.change(false); await plugin.settingsSave;
+  expect(plugin.saved.smoothZoom).toBe(false); expect(plugin.saved.smoothScroll).toBe(true);
+  scroll.change(false); await plugin.settingsSave;
+  const loaded=harness(plugin.saved); await loaded.plugin.onload();
+  expect(loaded.plugin.debugSettings.smoothZoom).toBe(false); expect(loaded.plugin.debugSettings.smoothScroll).toBe(false);
+  zoom.change(true); await plugin.settingsSave;
+  expect(plugin.saved.smoothZoom).toBe(true); expect(plugin.saved.smoothScroll).toBe(false);
+  plugin.onunload(); loaded.plugin.onunload();
 });
 
 test("first launch opens mandatory onboarding but completed calibration does not reopen it", async () => {
@@ -95,16 +129,22 @@ test("first launch opens mandatory onboarding but completed calibration does not
   expect(complete.modalOpens()).toBe(0);expect(complete.plugin.runtimeSymbolSettings().enabled).toBe(true);
 });
 
-test("symbol recognition switch persists without disabling primitives or requiring calibration when off", async () => {
+test("three symbol modes persist without disabling primitives or requiring calibration when off", async () => {
   const {plugin,settings,ready,modalOpens}=harness({symbols:{enabled:false},lineSensitivity:1.6,arrowGestures:true});
   await plugin.onload();ready();
   expect(modalOpens()).toBe(0);expect(plugin.needsSymbolCalibration()).toBe(false);
   expect(plugin.runtimeSymbolSettings().enabled).toBe(false);
   plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
-  const toggle=settings.find(setting=>setting.name==="Распознавание значков и символов");
-  expect(toggle.value).toBe(false);
-  await toggle.change(true);expect(plugin.saved.symbols.enabled).toBe(true);
-  await toggle.change(false);expect(plugin.saved.symbols.enabled).toBe(false);
+  const dropdown=settings.find(setting=>setting.name==="Режим значков и символов");
+  expect(dropdown.value).toBe("off");
+  for (const mode of ["auto", "suggest", "off"]) {
+    await dropdown.change(mode);
+    expect(plugin.saved.symbols.enabled).toBe(mode !== "off");
+    expect(plugin.saved.symbols.mode).toBe(mode);
+    expect(plugin.runtimeSymbolSettings().mode).toBe(mode);
+    const reloaded=harness(plugin.saved);await reloaded.plugin.onload();
+    expect(reloaded.plugin.symbolSettings.mode).toBe(mode);reloaded.plugin.onunload();
+  }
   expect(plugin.saved.lineSensitivity).toBe(1.6);expect(plugin.saved.arrowGestures).toBe(true);
   const {GraphiteEngine}=require("../engine");
   const engine=new GraphiteEngine({...plugin.debugSettings,cellSize:16,symbols:plugin.runtimeSymbolSettings()});

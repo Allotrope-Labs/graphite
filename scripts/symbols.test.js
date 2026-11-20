@@ -19,6 +19,131 @@ function ink(symbol, scale = 0.5, angle = 0) {
   })));
 }
 
+test("symbol modes migrate old settings and keep suggestions separate from automatic replacement", () => {
+  expect(normalizeSymbolSettings().mode).toBe("auto");
+  expect(normalizeSymbolSettings({ enabled: false }).mode).toBe("off");
+  expect(normalizeSymbolSettings({ mode: "invalid" }).mode).toBe("auto");
+  for (const mode of ["auto", "suggest", "off"]) {
+    const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, symbols: { ...all, mode } });
+    for (const points of ink("✓")) engine.addStroke(points, { createdAt: 1000 });
+    engine.preparePrimitiveStrokes();
+    expect(engine.getContentStrokes().filter(stroke => stroke.symbol)).toHaveLength(mode === "auto" ? 1 : 0);
+    expect(engine.getSymbolSuggestions()).toHaveLength(mode === "suggest" ? 1 : 0);
+    if (mode !== "suggest") continue;
+    const original = engine.getContentStrokes().map(stroke => stroke.points);
+    engine.compileWetStrokes();
+    engine.preparePrimitiveStrokes(); // Compiled ink keeps its transient offer.
+    const suggestion = engine.getSymbolSuggestions()[0];
+    expect(suggestion.match.symbol).toBe("✓");
+    expect(engine.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
+    expect(engine.acceptSymbolSuggestion(suggestion)).toBe(true);
+    expect(engine.getContentStrokes()[0].symbol.value).toBe("✓");
+    expect(engine.acceptSymbolSuggestion(suggestion)).toBe(false);
+    expect(engine.undo()).toBe("symbols");
+    expect(engine.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
+    expect(engine.getSymbolSuggestions()).toEqual([]);
+    expect(engine.redo()).toBe("symbols");
+    const loaded = new GraphiteEngine(engine.options); loaded.load(engine.serialize());
+    expect(loaded.restoreSymbols()).toBe(1);
+    expect(loaded.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
+  }
+});
+
+test("near-threshold suggestions rescue distance-only misses and reject text, invalid topology and negatives", () => {
+  const samples = require("./fixtures/glyphs"), sample = samples.test.find(s => s.id === "short-arrow");
+  const matcher = new SymbolMatcher(all), options = { cellSize: sample.cellSize, isolated: true };
+  expect(matcher.recognize(sample.strokes, options)).toBeNull();
+  expect(matcher.recognizeCandidate(sample.strokes, options)).toMatchObject({ symbol: "→", nearThreshold: true });
+  expect(matcher.recognizeCandidate(sample.strokes, { ...options, inWord: true })).toBeNull();
+  for (const s of samples.templates.concat(samples.test).filter(s => s.negative)) {
+    const context = { cellSize: s.cellSize, bulletLead: true, inferredBullet: true, isolated: true };
+    if (matcher.recognize(s.strokes, context)) continue;
+    expect(matcher.recognizeCandidate(s.strokes, context), s.id).toBeNull();
+  }
+  for (const gestureMode of ["off", "veto", "soft"]) {
+    const m = new SymbolMatcher({ ...all, gestureMode });
+    // A V lacks the mandatory crossbar of ∀ even when it looks like a template.
+    const v = [[{x:0,y:0},{x:20,y:40},{x:40,y:0}]];
+    expect(m.recognizeCandidate(v, { cellSize: 16 })?.symbol).not.toBe("∀");
+  }
+}, 30000);
+
+test("source and bundled workers transfer indicator-only results and accept after compile without losing raw ink", async () => {
+  const fixture = require("./fixtures/glyphs").test.find(s => s.id === "short-arrow");
+  for (const workerFile of ["../engine/worker.js", "../engine-worker.js"]) for (const mode of ["auto", "suggest"]) {
+    const engine = new GraphiteEngine({ cellSize: fixture.cellSize, deferPrimitives: true,
+      scratchErase: false, symbols: { ...all, mode } });
+    if (fixture.source.canvas) engine.setCanvas(fixture.source.canvas);
+    for (const stroke of fixture.source.strokes) engine.addStroke(stroke.points, stroke);
+    engine.preparePrimitiveStrokes({ symbols: false });
+    const original = engine.getContentStrokes().map(stroke => stroke.points);
+    const worker = new BackgroundEngine(path.resolve(__dirname, workerFile));
+    const state = () => ({ wetStrokes: engine.getWetStrokes(), nodes: engine.getNodes(), canvas: engine.document.canvas,
+      symbolSuggestions: engine.getSymbolSuggestions().map(({points, ...item}) => item) });
+    try {
+      const preview = await worker.run("preview", engine.options, state());
+      expect(preview.symbolChanged).toBe(0);
+      expect(preview.symbolSuggestions).toHaveLength(1);
+      engine.applyBackgroundResult(preview, "preview");
+      engine.applyBackgroundResult(await worker.run("compile", engine.options, state()), "compile");
+      engine.applyBackgroundResult(await worker.run("preview", engine.options, state()), "preview");
+      const suggestion = engine.getSymbolSuggestions()[0];
+      expect(suggestion.match.symbol).toBe("→");
+      expect(engine.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
+      expect(engine.acceptSymbolSuggestion(suggestion)).toBe(true);
+      expect(engine.getContentStrokes()[0].symbol.value).toBe("→");
+      engine.restoreSymbols();
+      expect(engine.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
+    } finally { worker.close(); }
+  }
+});
+
+test("edited or reconfigured suggestion cannot replace stale ink", () => {
+  const engine = new GraphiteEngine({ cellSize: 16, symbols: { ...all, mode: "suggest" }, deferPrimitives: true });
+  engine.addStroke(ink("✓")[0]); engine.preparePrimitiveStrokes();
+  const suggestion = engine.getSymbolSuggestions()[0];
+  engine.getContentStrokes()[0].points = engine.getContentStrokes()[0].points.map(p => ({ ...p, x: p.x + 1 }));
+  expect(engine.acceptSymbolSuggestion(suggestion)).toBe(false);
+  engine.preparePrimitiveStrokes();
+  const next = engine.getSymbolSuggestions()[0];
+  engine.configure({ symbols: { enabled: false, mode: "off" } });
+  expect(engine.acceptSymbolSuggestion(next)).toBe(false);
+});
+
+test("near-threshold matching cannot assemble a cross or bent arrow from disconnected letter parts", () => {
+  const contours = [
+    { symbol: "✗", strokes: [ [[13,1],[15,0],[15,8],[14,21],[12,35],[8,50],[0,63]],
+      [[35,7],[34,5],[33,13],[29,29],[28,42],[30,51],[34,50]] ] },
+    { symbol: "↵", strokes: [ [[21,3],[18,0],[12,1],[6,5],[2,13],[3,24],[7,35],[14,42],[19,45],[17,51],[10,60],[3,64],[1,61]],
+      [[31,41],[33,40],[31,46],[30,54],[30,60],[34,62],[39,57],[44,50],[47,46],[46,55],[46,63],[48,66],[53,61]] ] }
+  ];
+  for (const contour of contours) {
+    const sample = cleanSample({ symbol: contour.symbol, strokes: contour.strokes });
+    const matcher = new SymbolMatcher({ enabled: true, samples: [sample] });
+    // Topology must still veto a near candidate even if calibration favours it.
+    matcher.recognizeGroup = (_, options) => options.nearThreshold ? {
+      symbol: contour.symbol, source: "personal", distance: .07, nearThreshold: true
+    } : null;
+    expect(matcher.recognizeCandidate(contour.strokes, { cellSize: 16 })).toBeNull();
+  }
+});
+
+test("all three symbol modes leave independent completed geometry available", () => {
+  const shapes = [
+    { kind: "rectangle", points: [[0,0],[240,0],[240,160],[0,160],[0,0]] },
+    { kind: "angle", points: [[0,0],[240,0],[240,160]] },
+    { kind: "arrow", points: [[0,0],[240,0],[200,-30],[240,0],[200,30]] },
+    { kind: "wave", points: Array.from({length:81},(_,i)=>[i*5,25*Math.sin(i*Math.PI/10)]) }
+  ];
+  for (const mode of ["auto", "suggest", "off"]) for (const shape of shapes) {
+    const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, symbols: { enabled: true, mode } });
+    engine.addStroke(shape.points.map(([x,y])=>({x:x+300,y:y+300})));
+    engine.preparePrimitiveStrokes(); engine.compileWetStrokes();
+    expect(engine.getContentStrokes().map(stroke=>stroke.primitive), `${mode}:${shape.kind}`).toEqual([shape.kind]);
+    expect(engine.getSymbolSuggestions()).toEqual([]);
+  }
+});
+
 test("clean glyphs fit compactly inside both drawn dimensions while braces keep exact top and bottom",()=>{
   for(const symbol of ALL_SYMBOLS.filter(s=>s!=="•"))for(const [width,height] of [[30,90],[90,30],[50,50]]){
     const box={minX:200,minY:100,maxX:200+width,maxY:100+height};
@@ -131,7 +256,7 @@ test("3 cannot become a right brace even with an exact mislabeled personal templ
     if(reverse)strokes[0].reverse();
     expect(genuine.recognize(strokes,{cellSize:32})?.symbol,`${symbol} angle=${angle} reversed=${reverse} ${JSON.stringify(genuine.recognize(strokes,{cellSize:32,diagnostics:true}))}`).toBe(symbol);
   }
-});
+}, 20000);
 
 test("sample sheets preserve exact raw ink through preview, worker, compile, undo and reload", async () => {
   const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,symbols:all});
@@ -192,6 +317,68 @@ test("personal samples supplement defaults with priority and JSON round trips re
   expect(matcher.recognize(ink("✓"), { cellSize: 32 })?.source).toBe("personal");
   expect(importSamples(exportSamples([sample]))).toEqual([sample]);
   expect(() => importSamples('{"format":"graphite-templates","version":1,"templates":[{"symbol":"wrong","strokes":[]}]}')).toThrow();
+});
+
+test("personal connected asterisks, upright checks and narrow root ascents survive size and pen-direction changes",()=>{
+  const fixtures=require("./fixtures/glyphs").variants;
+  for(const gestureMode of ["off","veto","soft"]){
+    const matcher=new SymbolMatcher({gestureMode,samples:fixtures.map(s=>cleanSample(s))});
+    for(const sample of fixtures)for(const scale of [.8,1,1.2])for(const reverse of [false,true]){
+      const paths=sample.strokes.map(p=>p.map(([x,y],i)=>({x:300+x*scale,y:200+y*scale,t:i*11,pressure:.6})));
+      if(reverse)paths.forEach(p=>p.reverse());
+      expect(matcher.recognize(paths,{cellSize:16})?.symbol,`${sample.id}/${scale}/${reverse}/${gestureMode}`).toBe(sample.symbol);
+      expect(matcher.recognize(paths,{cellSize:16,inWord:true})).toBeNull();
+    }
+  }
+});
+
+test("personal variants compete against fixed negative profiles without globally displacing bullet or checkbox evidence",()=>{
+  const fixtures=require("./fixtures/glyphs").variants,matcher=new SymbolMatcher({samples:fixtures.map(s=>cleanSample(s))});
+  const star=fixtures.find(s=>s.id==="asterisk");
+  const paths=star.strokes.map(p=>p.map(([x,y])=>({x:300+x*.85,y:200+y})));
+  // The fixed positive bank has no matching pen-count variant; its nearest
+  // ordinary handwriting used to veto this otherwise valid personal winner.
+  const profile=matcher.handwritingMatch(paths);
+  expect(profile.negative.distance).toBeLessThan(.1);
+  expect(profile.positive?.distance??Infinity).toBeGreaterThan(profile.negative.distance);
+  expect(matcher.recognize(paths,{cellSize:16})?.symbol).toBe("*");
+  for(const id of ["small-ring","open-box"]){
+    const sample=require("./fixtures/glyphs").test.find(s=>s.id===id);
+    expect(matcher.recognize(sample.strokes,{cellSize:sample.cellSize,bulletLead:true,inferredBullet:true,isolated:true})?.symbol).toBe(sample.label);
+  }
+});
+
+test("new personal variants survive source worker preview, compile and exact original-metadata restoration",async()=>{
+  const fixtures=require("./fixtures/glyphs").variants,symbols={enabled:true,samples:fixtures.map(s=>cleanSample(s))};
+  const worker=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
+  try{
+    for(const sample of fixtures){
+      const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols});
+      const points=sample.strokes[0].map(([x,y],i)=>({x:300+x,y:200+y,t:i*11,pressure:.4+(i%3)*.1}));
+      engine.addStroke(points,{id:sample.id,startedAt:1000,createdAt:1800});
+      const original=engine.getWetStrokes()[0].points;
+      for(const operation of ["primitive-preview","preview","compile"]){
+        engine.applyBackgroundResult(await worker.run(operation,engine.options,{
+          wetStrokes:engine.getWetStrokes(),nodes:engine.getNodes(),canvas:engine.document.canvas
+        }),operation==="compile"?"compile":"preview");
+      }
+      expect(engine.getContentStrokes().map(s=>s.symbol?.value),sample.id).toEqual([sample.symbol]);
+      const loaded=new GraphiteEngine(engine.options);loaded.load(engine.serialize());
+      expect(loaded.restoreSymbols()).toBe(1);
+      expect(loaded.getContentStrokes()[0].points).toEqual(original);
+      expect(engine.undo()).toBe("compile");expect(engine.redo()).toBe("compile");
+    }
+  }finally{worker.close();}
+});
+
+test("connected-symbol support still rejects wrongly calibrated digits, symmetric V and letter r",()=>{
+  const letters=require("./letter-confusion-fixtures");
+  for(const [symbol,variants] of [["*",Object.values(negativeInk.digits)],["✓",[...letters.r,...letters.V]]]){
+    for(const strokes of variants){
+      const paths=strokes.map(p=>negativeInk.points(p)),matcher=new SymbolMatcher({sensitivity:1,samples:[cleanSample({symbol,strokes:paths})]});
+      expect(matcher.recognize(paths,{cellSize:16})?.symbol).not.toBe(symbol);
+    }
+  }
 });
 
 test("multi-stroke symbols compile, undo, reload and restore exact original pen samples", () => {

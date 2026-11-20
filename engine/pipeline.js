@@ -2,6 +2,7 @@ const { clusterStrokes, summarizeCluster } = require("./clustering");
 const { expandEllipseToStrokes, extractPrimitives } = require("./primitives");
 const { computeBBox, bboxOfStrokes, rasterizeStroke } = require("./geometry");
 const { paperRegion } = require("./paper");
+const { inheritWaveColor } = require("./alternative-targets");
 
 const EMPTY_RECORD = { nodes: [], strokes: [] };
 
@@ -15,6 +16,7 @@ class CompilePipeline {
       : 0;
     this.prepareSymbols = options.prepareSymbols || null;
     this.deferStroke = options.deferStroke || null;
+    this.rawSymbolStrokeIds = options.rawSymbolStrokeIds || null;
     this.clusterOptions = {
       xRadiusFast: this.options.clusterXRadiusFast,
       xRadiusSlow: this.options.clusterXRadiusSlow,
@@ -39,8 +41,12 @@ class CompilePipeline {
       lineSensitivity: this.options.lineSensitivity,
       ellipseSensitivity: this.options.ellipseSensitivity,
       arrowGestures: this.options.arrowGestures,
+      rawStrokeIds: this.rawSymbolStrokeIds?.(),
       canvas: this.document.canvas
     }, this.primitiveCache);
+    const content = this.document.getContentStrokes().concat(primitive.textStrokes,
+      primitive.lines.concat(primitive.shapes).map(item => item.stroke));
+    for (const item of primitive.shapes) inheritWaveColor(item.stroke, { strokes: content, cellSize: this.document.cellSize });
     const ellipseGroups = primitive.shapes.some((item) => item.shape.kind === "ellipse")
       ? this.document.getEllipseContentGroups(primitive.textStrokes.concat(
           primitive.lines.concat(primitive.shapes).map((item) => item.stroke)
@@ -52,8 +58,10 @@ class CompilePipeline {
         continue;
       }
       const content = ellipseContent.filter((stroke) => stroke.id !== item.stroke.id);
-      const expanded = expandEllipseToStrokes(item.shape.ellipse, content, {
+      if (item.stroke.manualTransform) continue;
+      const expanded = expandEllipseToStrokes(item.shape.ellipse, content.filter(stroke => !stroke.manualTransform), {
         baseEllipse: item.stroke.ellipseBase || item.shape.ellipse,
+        ellipseId: item.stroke.id,
         groups: ellipseGroups
       });
       if (
@@ -149,6 +157,7 @@ class CompilePipeline {
       this.document.applyBake(textRecord);
     }
     this.document.mergeContentNodesByFieldOverlap({
+      newNodeIds: new Set(textRecord.nodes.map(node => node.id)),
       lineTolerancePx: this.options.lineTolerancePx,
       bridgeXRadiusPx: this.options.clusterXRadiusFast,
       bridgeYRadiusPx: this.options.clusterYRadius,

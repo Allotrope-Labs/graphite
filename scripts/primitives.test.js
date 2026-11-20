@@ -8,6 +8,7 @@ const {
   detectLine,
   detectShape,
   detectWave,
+  ellipseContainsPoint,
   ellipseContainsStroke,
   ellipseStrokeCoverage,
   ellipseVdbCoverage,
@@ -540,6 +541,17 @@ describe("stroke-based ellipse expansion", () => {
     expect(ellipseContainsStroke(result.ellipse, stroke)).toBe(true);
   });
 
+  test("fits short boundary crossings even when less than 70% of the ink is inside", () => {
+    for (const stroke of [line([90, 0], [120, 0]), line([-150, 0], [150, 0]),
+      line([98, -15], [110, 15])]) {
+      expect(ellipseStrokeCoverage(circle, stroke)).toBeLessThan(0.7);
+      const result = expandEllipseToStrokes(circle, [stroke]);
+      expect(result.ellipse.rx).toBeGreaterThan(circle.rx);
+      expect(ellipseContainsStroke(result.ellipse, stroke)).toBe(true);
+      expect(expandEllipseToStrokes(result.ellipse, [stroke], { baseEllipse: circle }).ellipse).toEqual(result.ellipse);
+    }
+  });
+
   test("rotated ellipses clear every segment of the enclosed ink", () => {
     const ellipse = { cx: 500, cy: 600, rx: 200, ry: 80, rotation: 0.6 };
     const points = [[-0.3, 0], [0.6, 0.1], [1.04, 0.05]].map(([x, y]) => ({
@@ -586,7 +598,7 @@ describe("stroke-based ellipse expansion", () => {
 
   test("VDB selection at exactly 70% expands to ink, not to cell edges", () => {
     const local = line([10, 0], [20, 0]);
-    const crossed = line([98, 0], [110, 0]);
+    const crossed = line([101, 0], [110, 0]);
     const vdb = { cellSize: 10, cells: Array.from({ length: 10 }, (_, index) => [index < 7 ? index : index + 20, 0]) };
     expect(ellipseVdbCoverage(circle, vdb)).toBe(0.7);
     const group = { strokes: [local, crossed], vdb };
@@ -606,6 +618,89 @@ describe("stroke-based ellipse expansion", () => {
 });
 
 describe("preview and compilation", () => {
+  test("writing started inside an existing ellipse fits beyond its original expansion limit", () => {
+    for (const compiled of [false, true]) for (const rotation of [0, 0.6]) {
+      const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, smoothingCells: 0, blockingMaxGapCells: 0 });
+      const ellipse = engine.addStroke(ellipsePoints(100, 60, { rotation }), { id: "enclosure" });
+      if (compiled) engine.compileWetStrokes();
+      const base = { ...ellipse.ellipse };
+      const points = pathPoints([[80, -8], [110, 8], [130, -8], [170, 8]]).map(point => ({
+        ...point, x: point.x * Math.cos(rotation) - point.y * Math.sin(rotation),
+        y: point.x * Math.sin(rotation) + point.y * Math.cos(rotation), pressure: .7
+      }));
+      const stroke = engine.addStroke(points, { id: "writing", preserveInk: true });
+      const enclosing = () => engine.getContentStrokes().find(item => item.id === "enclosure");
+      expect(enclosing().ellipse.rx).toBeGreaterThan(base.rx * 1.6);
+      expect(ellipseContainsStroke(enclosing().ellipse, stroke)).toBe(true);
+      expect(engine.lastStrokeChange.nodesChanged).toBe(compiled);
+      const expanded = { ...enclosing().ellipse };
+      engine.preparePrimitiveStrokes(); engine.compileWetStrokes(); engine.preparePrimitiveStrokes();
+      expect(enclosing().ellipse).toEqual(expanded);
+      expect(engine.getContentStrokes().find(item => item.id === "writing").points).toEqual(stroke.points);
+      const loaded = new GraphiteEngine(engine.options); loaded.load(engine.serialize()); loaded.preparePrimitiveStrokes();
+      expect(loaded.getContentStrokes().find(item => item.id === "writing").ellipseId).toBe("enclosure");
+      expect(loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse).toEqual(expanded);
+      expect(engine.undo()).toBe("compile");
+      expect(engine.undo()).toBe("stroke");
+      expect(enclosing().ellipse).toEqual(base);
+      expect(engine.redo()).toBe("stroke");
+      expect(enclosing().ellipse).toEqual(expanded);
+    }
+  });
+
+  test("separate letters keep their ellipse when a new letter starts outside it, including after reload", () => {
+    const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, smoothingCells: 0, blockingMaxGapCells: 0 });
+    engine.addStroke(ellipsePoints(), { id: "enclosure", createdAt: 1000 });
+    const letter = (x, end) => pathPoints([[x, -10], [x + 5, 10], [x + 15, -10], [end, 10]]);
+    engine.addStroke(letter(80, 110), { id: "first", createdAt: 2000 });
+    engine.addStroke(letter(120, 150), { id: "second", createdAt: 2400 });
+    engine.preparePrimitiveStrokes(); engine.compileWetStrokes();
+    const loaded = new GraphiteEngine(engine.options); loaded.load(engine.serialize());
+    const before = { ...loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse };
+    const outside = loaded.addStroke(letter(160, 190), { id: "outside-letter", startedAt: 2500, createdAt: 2800 });
+    expect(ellipseContainsPoint(before, outside.points[0])).toBe(false);
+    const expanded = { ...loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse };
+    expect(ellipseContainsStroke(expanded, outside)).toBe(true);
+    expect(expanded.rx).toBeGreaterThan(190);
+    loaded.preparePrimitiveStrokes(); loaded.compileWetStrokes();
+    expect(loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse).toEqual(expanded);
+    loaded.addStroke(letter(205, 240).map(point => ({ ...point, y: point.y + 300 })), { createdAt: 3200 });
+    expect(loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse).toEqual(expanded);
+  });
+
+  test("pen-up fits existing and later boundary ink with immediate compiled redraw and atomic history", () => {
+    for (const order of ["content-first", "ellipse-first"]) for (const compiled of [false, true]) {
+      const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, smoothingCells: 0, blockingMaxGapCells: 0 });
+      const points = line([90, 0], [120, 0]).points.map((point, i) => ({ ...point, pressure: .4 + i * .1, t: 20 + i * 30 }));
+      let ellipse, original, before;
+      if (order === "content-first") {
+        original = engine.addStroke(points, { preserveInk: true });
+        if (compiled) engine.compileWetStrokes();
+        ellipse = engine.addStroke(ellipsePoints());
+      } else {
+        ellipse = engine.addStroke(ellipsePoints());
+        if (compiled) { engine.compileWetStrokes(); ellipse = engine.getNodes()[0].strokes[0]; }
+        before = { ...ellipse.ellipse };
+        original = engine.addStroke(points, { preserveInk: true });
+        expect(engine.lastStrokeChange.nodesChanged).toBe(compiled);
+      }
+      expect(ellipseContainsStroke(ellipse.ellipse, original)).toBe(true);
+      expect(ellipse.ellipse.rx).toBeGreaterThan(122);
+      const expanded = { ...ellipse.ellipse }, originalPoints = original.points;
+      engine.preparePrimitiveStrokes();
+      expect(ellipse.ellipse).toEqual(expanded);
+      expect(original.points).toBe(originalPoints);
+      expect(original.points).toEqual(points);
+      const loaded = new GraphiteEngine(engine.options); loaded.load(engine.serialize()); loaded.preparePrimitiveStrokes();
+      expect(loaded.getContentStrokes().find(stroke => stroke.id === ellipse.id).ellipse).toEqual(expanded);
+      expect(engine.undo()).toBe("stroke");
+      if (before) expect(engine.getContentStrokes().find(stroke => stroke.id === ellipse.id).ellipse).toEqual(before);
+      else expect(engine.getContentStrokes().some(stroke => stroke.id === ellipse.id)).toBe(false);
+      expect(engine.redo()).toBe("stroke");
+      expect(engine.getContentStrokes().find(stroke => stroke.id === ellipse.id).ellipse).toEqual(expanded);
+    }
+  });
+
   test("ellipses adapt to later ink before and after compilation, reload and undo without capturing neighbours", () => {
     for (const mode of ["free-dots","a4-grid"]) for (const enabled of [false,true]) {
       const config={cellSize:16,deferPrimitives:true,symbols:{enabled},scratchErase:false,smoothingCells:0,blockingMaxGapCells:0};

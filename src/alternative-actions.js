@@ -1,0 +1,72 @@
+const { rectangleHasTargets, waveHasTargets } = require("./alternative-targets");
+const { ALTERNATIVE_TOOL_GROUP, registerAlternativeTools } = require("./alternative-tools");
+const { ellipseTargets } = require("../engine/stroke-selection");
+
+// Menus contain slots, slots refer to tools, and bindings choose a menu for a
+// shape. Neither the renderer nor the input gesture needs to know tool IDs.
+class AlternativeActionRegistry {
+  constructor() {
+    this.tools = new Map();
+    this.menus = new Map();
+    this.bindings = new Map();
+  }
+
+  registerTool(tool) {
+    if (!tool?.id || typeof tool.run !== "function") throw new TypeError("An alternative tool needs an id and run(context)");
+    this.tools.set(tool.id, { ...tool, group: ALTERNATIVE_TOOL_GROUP });
+    return this;
+  }
+
+  registerMenu(menu) {
+    if (!menu?.id || !Array.isArray(menu.slots)) throw new TypeError("An alternative menu needs an id and slots");
+    this.menus.set(menu.id, { ...menu, slots: menu.slots.map(slot => ({ ...slot })) });
+    return this;
+  }
+
+  bindPrimitive(primitive, menuId, options = {}) {
+    return this.registerBinding({ ...options, id: `primitive:${primitive}`, menuId, matches: shape => shape.primitive === primitive });
+  }
+
+  registerBinding(binding) {
+    if (!binding?.id || typeof binding.matches !== "function") throw new TypeError("An alternative binding needs an id and matches(shape)");
+    this.bindings.set(binding.id, { ...binding });
+    return this;
+  }
+
+  resolve(shape, context = {}) {
+    for (const binding of this.bindings.values()) {
+      const menu = this.menus.get(binding.menuId);
+      if (menu?.slots.length && binding.matches(shape, context) &&
+          (!binding.hasTargets || binding.hasTargets(shape, context))) return menu;
+    }
+    return null;
+  }
+
+  toolFor(slot) { return this.tools.get(slot?.toolId) || null; }
+}
+
+function createAlternativeActionRegistry() {
+  const registry = registerAlternativeTools(new AlternativeActionRegistry());
+  registry.registerMenu({ id: "primitive", slots: [
+    { id: "first", toolId: null },
+    { id: "second", toolId: null },
+    { id: "third", toolId: null }
+  ] });
+  registry.registerMenu({id:"ellipse",slots:[
+    {id:"first",toolId:"stroke-link"},{id:"second",toolId:null},{id:"third",toolId:null}
+  ]});
+  registry.bindPrimitive("ellipse", "ellipse", { hasTargets: (shape,{strokes=[]}={}) =>
+    ellipseTargets(shape.ellipseBase||shape.ellipse||{cx:(shape.bbox.minX+shape.bbox.maxX)/2,cy:(shape.bbox.minY+shape.bbox.maxY)/2,
+      rx:(shape.bbox.maxX-shape.bbox.minX)/2,ry:(shape.bbox.maxY-shape.bbox.minY)/2,rotation:0},strokes.filter(stroke=>stroke.id!==shape.id&&
+      !(shape.primitiveSources||[]).some(source=>source.id===stroke.id))).length>0 });
+  registry.registerMenu({ id: "wave", slots: [
+    { id: "first", toolId: "text-color" },
+    { id: "second", toolId: null },
+    { id: "third", toolId: null }
+  ] });
+  registry.bindPrimitive("wave", "wave", { hasTargets: waveHasTargets });
+  registry.bindPrimitive("rectangle", "primitive", { hasTargets: rectangleHasTargets });
+  return registry;
+}
+
+module.exports = { AlternativeActionRegistry, createAlternativeActionRegistry };

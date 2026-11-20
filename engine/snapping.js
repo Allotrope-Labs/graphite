@@ -1,5 +1,6 @@
 const { computeBBox, strokeLength } = require("./geometry");
 const { numericStroke } = require("./ink-guard");
+const { originIds } = require("./stroke-identity");
 const {
   straightenLineStroke,
   straightenShapeStroke,
@@ -28,7 +29,7 @@ function asPrimitive(stroke, options) {
     return stroke;
   }
   if (stroke.primitive || stroke.barrier) return null;
-  if (stroke.preserveInk) return null;
+  if (stroke.preserveInk || stroke.writingText) return null;
   if (numericStroke(stroke)) return null;
   const shape = straightenShapeStroke(stroke, options);
   if (shape) return shape.stroke;
@@ -152,7 +153,7 @@ function mergePaths(stroke, points, start, end, options) {
   }
   const sources = [...new Set(targets.flatMap(target => target.stroke.primitiveSources || [target.stroke])
     .concat(stroke.primitiveSources || [stroke]))].sort((a, b) => a.createdAt - b.createdAt);
-  const combined = { ...stroke, points: joined, bbox: computeBBox(joined), primitiveSources: sources };
+  const combined = { ...stroke, originIds:originIds(sources), points: joined, bbox: computeBBox(joined), primitiveSources: sources };
   const shape = straightenShapeStroke(combined, options);
   if (shape) {
     delete shape.stroke.anchorStart;

@@ -87,7 +87,9 @@ function createStroke(rawPoints, options = {}) {
     id: typeof options.id === "string" && options.id ? options.id : createId("stroke"),
     points,
     bbox,
-    createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now()
+    createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
+    ...(Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter(id => typeof id === "string" && id))] } : {}),
+    ...(typeof options.color === "string" && /^#[0-9a-f]{6}$/i.test(options.color) ? { color: options.color.toLowerCase() } : {})
   };
 }
 
@@ -101,7 +103,9 @@ function normalizeStroke(raw) {
   const stroke = createStroke(raw.points, {
     id: raw.id,
     createdAt: raw.createdAt,
-    bbox: raw.bbox
+    bbox: raw.bbox,
+    color: raw.color,
+    originIds: raw.originIds
   });
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
@@ -119,6 +123,10 @@ function normalizeStroke(raw) {
   const symbol = normalizeSymbol(raw.symbol);
   if (symbol) stroke.symbol = symbol;
   if (raw.preserveInk === true) stroke.preserveInk = true;
+  if (!stroke.primitive && raw.writingText === true) stroke.writingText = true;
+  if (!stroke.primitive && !stroke.writingText && raw.writingPending === true) stroke.writingPending = true;
+  if (raw.manualTransform === true) stroke.manualTransform = true;
+  if (typeof raw.ellipseId === "string" && raw.ellipseId) stroke.ellipseId = raw.ellipseId;
   if (Number.isFinite(raw.startedAt)) stroke.startedAt = raw.startedAt;
   if (!stroke.primitive && raw.pendingPrimitive === true) stroke.pendingPrimitive = true;
   if (stroke.primitive === "line" && raw.anchorStart === true) stroke.anchorStart = true;
@@ -190,7 +198,7 @@ function normalizeArrow(raw) {
   if (!raw || !Number.isFinite(raw.angle) || !Number.isFinite(raw.curvature) || !Number.isFinite(raw.headLength)) return null;
   const normalizePath = (points) => Array.isArray(points) ? points.filter((point) =>
     point && Number.isFinite(point.x) && Number.isFinite(point.y)
-  ).map(({ x, y }) => ({ x, y })) : [];
+  ).map(({ x, y, move }) => ({ x, y, ...(move?{move:true}:{}) })) : [];
   const shaft = normalizePath(raw.shaft), head = normalizePath(raw.head);
   if (shaft.length < 2 || head.length < 3) return null;
   return { angle: raw.angle, curvature: raw.curvature, headLength: raw.headLength, shaft, head };

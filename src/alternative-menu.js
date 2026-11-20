@@ -1,0 +1,160 @@
+const INDICATOR_SIZE = 24;
+const INDICATOR_PADDING = 8;
+
+class AlternativeActionMenu {
+  constructor(surface, { registry, onSelect = () => {} }) {
+    this.registry = registry;
+    this.onSelect = onSelect;
+    this.doc = surface.ownerDocument;
+    this.element = this.doc.createElement("div");
+    this.element.className = "graphite-alternative-anchor";
+    surface.appendChild(this.element);
+    this.indicator = this.doc.createElement("div");
+    this.indicator.className = "graphite-alternative-indicator";
+    this.indicator.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 3; i++) this.indicator.appendChild(this.doc.createElement("span"));
+    this.element.appendChild(this.indicator);
+    this.menuEl = this.doc.createElement("div");
+    this.menuEl.className = "graphite-alternative-menu";
+    this.menuEl.setAttribute("role", "menu");
+    this.menuEl.setAttribute("aria-label", "Альтернативные действия");
+    this.element.appendChild(this.menuEl);
+    this.buttons = [];
+    this.pointer = null;
+    this.isOpen = false;
+    this.reset();
+  }
+
+  get isAvailable() { return Boolean(this.target); }
+
+  reset() {
+    this.close();
+    this.releasePointer();
+    this.sequence = 0;
+    this.lastTargetSequence = 0;
+    this.recentStrokes = new Map();
+    this.target = null;
+    this.element.classList.remove("is-visible");
+    this.element.setAttribute("aria-hidden", "true");
+  }
+
+  strokeCompleted(stroke) {
+    this.sequence++;
+    if (stroke?.id) this.recentStrokes.set(stroke.id, this.sequence);
+    for (const [id, sequence] of this.recentStrokes) {
+      if (this.sequence - sequence >= 2) this.recentStrokes.delete(id);
+    }
+    if (this.target && this.sequence - this.target.sequence >= 2) this.hide();
+  }
+
+  // Recognition can finish at pen-up, in a delayed preview, or in a worker.
+  // Track completed input IDs, not object identities or render counts. This
+  // also handles rectangles assembled from several strokes and compilation.
+  sync(strokes, context = {}) {
+    let next = null;
+    for (const stroke of strokes) {
+      const sequence = Math.max(this.recentStrokes.get(stroke.id) || 0,
+        ...(stroke.primitiveSources || []).map(source => this.recentStrokes.get(source.id) || 0));
+      if (!sequence || this.sequence - sequence >= 2 || sequence < this.lastTargetSequence) continue;
+      if (sequence === this.lastTargetSequence && !this.target) continue;
+      const menu = this.registry.resolve(stroke, { ...context, strokes });
+      if (menu && stroke.bbox && (!next || sequence > next.sequence)) next = { stroke, menuId: menu.id, sequence };
+    }
+    if (!next) { this.hide(); return; }
+    if (this.target?.stroke.id !== next.stroke.id || this.target?.menuId !== next.menuId) this.close();
+    this.target = next;
+    this.lastTargetSequence = next.sequence;
+    this.element.classList.add("is-visible");
+    this.element.setAttribute("aria-hidden", "false");
+    if (this.viewport) this.updateViewport(this.viewport);
+  }
+
+  updateViewport({ zoom, origin }) {
+    this.viewport = { zoom, origin: { ...origin } };
+    if (!this.target) return;
+    const box = this.target.stroke.bbox;
+    this.element.style.left = `${(box.maxX - origin.x) * zoom - INDICATOR_SIZE}px`;
+    this.element.style.top = `${(box.maxY - origin.y) * zoom + INDICATOR_PADDING}px`;
+  }
+
+  open() {
+    if (!this.target) return false;
+    const menu = this.registry.menus.get(this.target.menuId);
+    if (!menu?.slots.length) return false;
+    while (this.menuEl.firstChild) this.menuEl.removeChild(this.menuEl.firstChild);
+    this.buttons = menu.slots.map(slot => {
+      const tool = this.registry.toolFor(slot);
+      const button = this.doc.createElement("button");
+      button.className = "graphite-alternative-slot";
+      button.setAttribute("type", "button");
+      button.setAttribute("role", "menuitem");
+      button.setAttribute("aria-disabled", String(!tool));
+      button.textContent = slot.label || tool?.label || "[None]";
+      this.menuEl.appendChild(button);
+      return { element: button, slot };
+    });
+    this.isOpen = true;
+    this.menuEl.hidden = false;
+    this.element.classList.add("is-open");
+    return true;
+  }
+
+  close() {
+    this.isOpen = false;
+    this.menuEl.hidden = true;
+    this.element.classList.remove("is-open");
+  }
+
+  toggle() { if (this.isOpen) this.close(); else this.open(); }
+
+  hide() {
+    this.close();
+    this.target = null;
+    this.element.classList.remove("is-visible");
+    this.element.setAttribute("aria-hidden", "true");
+  }
+
+  consume(event) { event.preventDefault(); event.stopPropagation?.(); }
+
+  handlePointer(event) {
+    if (this.pointer) {
+      if (event.pointerId !== this.pointer.id) return false;
+      this.consume(event);
+      if (event.type === "pointerup" || event.type === "pointercancel" || event.type === "lostpointercapture") {
+        const press = this.pointer;
+        const selected = event.type === "pointerup" && press.button?.element.contains(event.target) &&
+          Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 8;
+        const target = this.target;
+        this.releasePointer();
+        if (selected && target) {
+          const tool = this.registry.toolFor(press.button.slot);
+          this.close();
+          if (tool) this.onSelect(tool, { stroke: target.stroke, slot: press.button.slot, menuId: target.menuId });
+        }
+      }
+      return true;
+    }
+    if (!this.isOpen || event.type !== "pointerdown" || event.button !== 0 || event.isPrimary === false) return false;
+    this.consume(event);
+    const button = this.buttons.find(item => item.element.contains(event.target));
+    this.pointer = { id: event.pointerId, button, x: event.clientX, y: event.clientY };
+    if (!this.menuEl.contains(event.target)) this.close();
+    // Swallow the entire outside contact, even if it moves or leaves the view.
+    // Use the original target so implicit pen capture is not transferred.
+    if (event.target?.setPointerCapture) {
+      try { event.target.setPointerCapture(event.pointerId); this.pointer.capture = event.target; }
+      catch (_) { /* Hover-only barrel events cannot take capture. */ }
+    }
+    return true;
+  }
+
+  releasePointer() {
+    const press = this.pointer;
+    this.pointer = null;
+    if (press?.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
+  }
+
+  destroy() { this.reset(); this.element.remove(); }
+}
+
+module.exports = { AlternativeActionMenu, INDICATOR_PADDING };

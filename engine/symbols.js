@@ -3,6 +3,7 @@ const { DEFAULT_TEMPLATES } = require("./symbol-catalog");
 const { computeBBox, bboxOfStrokes, boxesWithinDistance } = require("./geometry");
 const { samePaperRegion } = require("./paper");
 const { featherPaths, fitSymbolPaths } = require("./feather");
+const { originIds, canCombineSources } = require("./stroke-identity");
 
 // Longer than the 1.5s preview delay so a deliberate pause between pen paths
 // does not permanently split a multi-stroke marker.
@@ -20,6 +21,22 @@ function cleanSymbolPaths(symbol, bbox, cellSize) {
   return fitSymbolPaths(template.strokes,bbox,!["{","}"].includes(symbol));
 }
 
+function symbolReplacement(strokes, match, box, cellSize) {
+  const paths = cleanSymbolPaths(match.symbol, box, cellSize);
+  const points = paths.flatMap((path, pathIndex) => path.map((point, index) => ({
+    ...point, pressure: .5, t: 0, ...(pathIndex && !index ? { move: true } : {})
+  })));
+  const originals = strokes.map(stroke => ({ id: stroke.id, createdAt: stroke.createdAt,
+    ...(stroke.originIds ? { originIds:stroke.originIds } : {}),
+    ...(stroke.color ? { color: stroke.color } : {}),
+    startedAt: stroke.startedAt ?? stroke.createdAt - Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0)),
+    points: stroke.points.map(point => ({ ...point })) }));
+  return { id: strokes[0].id, originIds:originIds(strokes), createdAt: strokes.at(-1).createdAt, points, bbox: computeBBox(points),
+    ...(strokes[0].color ? { color: strokes[0].color } : {}),
+    primitive: "symbol", symbol: { value: match.symbol, paths, originalStrokes: originals,
+      confidence: match.confidence, source: match.source } };
+}
+
 function recognizeSymbolStrokes(document, matcher, options = {}) {
   const cellSize = document.cellSize;
   const maxSize = Math.max(cellSize * 5, matcher.calibratedMaxSize);
@@ -31,8 +48,13 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
   if (!raw.length) return 0;
   // Converted symbols are final. Originals are retained only for explicit
   // restoration/undo, never fed back into automatic recognition.
+  // Tall structural braces are single-stroke exceptions, never permission to
+  // enlarge ordinary glyph groups or match an entire word as one symbol.
+  const tallBraces=new Set(raw.filter(stroke=>
+    Math.max(stroke.bbox.maxX-stroke.bbox.minX,stroke.bbox.maxY-stroke.bbox.minY)>maxSize&&
+    matcher.isTallBrace([stroke],cellSize)).map(stroke=>stroke.id));
   const eligible = raw.filter((stroke) => !options.protectedStrokeIds?.has(stroke.id) &&
-    Math.max(stroke.bbox.maxX - stroke.bbox.minX, stroke.bbox.maxY - stroke.bbox.minY) <= maxSize)
+    (Math.max(stroke.bbox.maxX - stroke.bbox.minX, stroke.bbox.maxY - stroke.bbox.minY) <= maxSize||tallBraces.has(stroke.id)))
     .sort((a, b) => a.createdAt - b.createdAt);
   if (!eligible.length) return 0;
   const buckets = new Map(), large = [], bucketSize = cellSize * 2;
@@ -68,6 +90,7 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
     return current;
   };
   for (const stroke of eligible) for (const other of nearby(stroke.bbox)) {
+    if(tallBraces.has(stroke.id)||tallBraces.has(other.id))continue;
     if (!parents.has(other) || stroke === other || !boxesWithinDistance(stroke.bbox, other.bbox, cellSize * 0.4)) continue;
     if (Math.abs(stroke.createdAt - other.createdAt) > 4000 || !samePaperRegion(stroke, other, document.canvas)) continue;
     const a = root(stroke), b = root(other); if (a !== b) parents.set(a, b);
@@ -123,19 +146,25 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
       options.deferredBulletIds?.add(eligible[end].id);
     }
     if (singleContext.bulletLead) {
-      const match=matcher.recognizeGroup(single,{...singleContext,bulletOnly:true});
+      const match=matcher.recognizeCandidate(single,{...singleContext,bulletOnly:true});
       if (match) best={strokes:single,match,box:eligible[end].bbox};
     }
+    if(tallBraces.has(eligible[end].id)){
+      const match=matcher.recognizeCandidate(single,singleContext);
+      if(match&&["{","}"].includes(match.symbol))best={strokes:single,match,box:eligible[end].bbox};
+      else continue;
+    }
     if (!best && Math.max(component.maxX - component.minX, component.maxY - component.minY) > maxSize) continue;
-    for (let start = best ? -1 : end; start >= Math.max(0, end - 11); start -= 1) {
+    for (let start = best ? -1 : end; start >= 0 && group.length < 12; start -= 1) {
       const stroke = eligible[start];
+      if(tallBraces.has(stroke.id))continue;
       if (consumed.has(stroke.id) || (group.length && startedAt(group[0]) - stroke.createdAt > MAX_GAP_MS)) break;
       if (group.length && (!boxesWithinDistance(stroke.bbox, bboxOfStrokes(group), Math.max(cellSize * 1.2, matcher.calibratedGap)) ||
         !samePaperRegion(stroke, group[0], document.canvas))) break;
       group.unshift(stroke);
       const box = bboxOfStrokes(group);
       if (Math.max(box.maxX - box.minX, box.maxY - box.minY) > maxSize) break;
-      let match = matcher.recognizeGroup(group, context(group));
+      let match = matcher.recognizeCandidate(group, context(group));
       // Two bars inside a three-bar run are not an approximation sign. Keep
       // the complete run available to ordinary geometry/text processing.
       if(match?.symbol==="≈"&&nearby(box).some(other=>!group.includes(other)&&!consumed.has(other.id)&&
@@ -146,21 +175,22 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
       if (match && !options.final && matcher.isPendingGroup(group, match)) {
         continue;
       }
-      if (match && (!best || (match.symbol==="∬"&&best.match.symbol==="∫") || match.distance < best.match.distance - 0.004 ||
-        (Math.abs(match.distance - best.match.distance) <= 0.004 && group.length > best.strokes.length))) {
+      if (match && (!best || (!match.nearThreshold && best.match.nearThreshold) ||
+        (Boolean(match.nearThreshold) === Boolean(best.match.nearThreshold) &&
+          ((match.symbol==="∬"&&best.match.symbol==="∫") || match.distance < best.match.distance - 0.004 ||
+          (Math.abs(match.distance - best.match.distance) <= 0.004 && group.length > best.strokes.length))))) {
         best = { strokes: group.slice(), match, box };
       }
     }
     if (!best) continue;
-    const paths = cleanSymbolPaths(best.match.symbol, best.box, cellSize);
-    const points = paths.flatMap((path, pathIndex) => path.map((point, index) => ({
-      ...point, pressure: 0.5, t: 0, ...(pathIndex && !index ? { move: true } : {})
-    })));
-    const originals = best.strokes.map((stroke) => ({ id: stroke.id, createdAt: stroke.createdAt, startedAt: startedAt(stroke),
-      points: stroke.points.map((point) => ({ ...point })) }));
-    const replacement = { id: best.strokes[0].id, createdAt: best.strokes.at(-1).createdAt, points, bbox: computeBBox(points),
-      primitive: "symbol", symbol: { value: best.match.symbol, paths, originalStrokes: originals,
-        confidence: best.match.confidence, source: best.match.source } };
+    if (!canCombineSources(best.strokes, document.strokeLinks)) continue;
+    if (best.match.nearThreshold || matcher.settings.mode === "suggest" || options.proposeOnly) {
+      options.suggestions?.push({ strokeIds: best.strokes.map(stroke => stroke.id), bbox: { ...best.box },
+        match: best.match });
+      for (const stroke of best.strokes) consumed.add(stroke.id);
+      continue;
+    }
+    const replacement = symbolReplacement(best.strokes, best.match, best.box, cellSize);
     const ids = best.strokes.map((stroke) => stroke.id);
     for (const id of ids) {document.removeWetStroke(id);options.deferredBulletIds?.delete(id);}
     document.addWetStroke(replacement);
@@ -170,4 +200,4 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
   return changed;
 }
 
-module.exports = { SymbolMatcher, recognizeSymbolStrokes, cleanSymbolPaths };
+module.exports = { SymbolMatcher, recognizeSymbolStrokes, cleanSymbolPaths, symbolReplacement };

@@ -4,7 +4,14 @@ const {rejectsSymbol}=require("./ink-guard");
 const subset=require("./recognition-subset.json");
 const handwriting=require("./handwriting-profiles.json");
 const { GestureGrammar, gestureStructure }=require("./gesture-grammar");
+const { bulletMotion }=require("./bullet-guard");
+const { strokeDistance }=require("./geometry");
 let preparedHandwriting;
+let preparedBraceReferences;
+const BRACES = ["{", "}"];
+// Suggestions extend ONLY the distance floor, never topology, context, size,
+// negative-example or ambiguity gates. Keep the band deliberately narrow.
+const suggestionLimit = limit => Math.min(limit * 1.08, limit + .006);
 
 const POINTS = 48;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -190,7 +197,28 @@ function approximationPair(paths,box) {
   return true;
 }
 
+// A connected asterisk may retrace between its arms without lifting the pen.
+// Require a real interior crossing with substantial ink before, between and
+// after the visits; a V, isolated cross, oval or tiny pen wobble is insufficient.
+function continuousAsterisk(paths,box) {
+  if(paths.length!==1||box.aspect<.25||box.aspect>2.5||box.length<box.size*2.1||box.length>box.size*6)return false;
+  const p=resample(paths[0],65);
+  for(let i=1;i<p.length;i++)for(let j=i+5;j<p.length;j++){
+    const a=p[i-1],b=p[i],c=p[j-1],d=p[j];
+    const dx=b.x-a.x,dy=b.y-a.y,ex=d.x-c.x,ey=d.y-c.y,den=dx*ey-dy*ex;
+    if(Math.abs(den)/Math.max(1e-8,Math.hypot(dx,dy)*Math.hypot(ex,ey))<.35)continue;
+    const t=((c.x-a.x)*ey-(c.y-a.y)*ex)/den,u=((c.x-a.x)*dy-(c.y-a.y)*dx)/den;
+    if(t<0||t>1||u<0||u>1)continue;
+    const x=a.x+t*dx,y=a.y+t*dy;
+    if(x<box.minX+box.width*.12||x>box.maxX-box.width*.12||y<box.minY+box.height*.18||y>box.maxY-box.height*.18)continue;
+    if([p.slice(0,i),p.slice(i,j),p.slice(j)].every(part=>
+      part.some(q=>Math.hypot(q.x-x,q.y-y)>box.size*.25)))return true;
+  }
+  return false;
+}
+
 function topologyCompatible(symbol, paths, box) {
+  if(["◦","•"].includes(symbol))return bulletMotion(paths).loop;
   if(symbol==="≈")return approximationPair(paths,box);
   if(["√","∞"].includes(symbol))return gestureStructure(symbol,paths);
   if(symbol==="∫"){
@@ -225,7 +253,7 @@ function topologyCompatible(symbol, paths, box) {
     const short=tip.y-left.y,long=tip.y-right.y;
     // r has a stem/shoulder, not a downward then upward pair of check arms.
     // Symmetric V is a letter; a check has a shorter left arm.
-    return tip.x>left.x+box.width*.1&&tip.x<right.x-box.width*.1&&
+    return tip.x>=left.x-box.width*.08&&tip.x<right.x-box.width*.1&&
       short>box.height*.12&&long>box.height*.45&&short<long*.82;
   }
   if(symbol==="∀"){
@@ -246,6 +274,7 @@ function topologyCompatible(symbol, paths, box) {
     // A pen-up lift may vary, but disconnected pieces of a word must not be
     // accepted as an arbitrary multi-stroke glyph on cloud similarity alone.
     const required={"≈":2,"≠":3,"#":4,"*":3,"⇒":3,"⇔":4};
+    if(symbol==="*"&&paths.length===1)return continuousAsterisk(paths,box);
     if(required[symbol]&&paths.length<required[symbol])return false;
   }
   if (symbol === "≡") {
@@ -313,6 +342,9 @@ function topologyCompatible(symbol, paths, box) {
     const middle=band(.32,.68),upper=band(.12,.3),lower=band(.7,.88);
     if (!middle.length || !upper.length || !lower.length) return false;
     const tip=Math.max(...middle.map(outward));
+    // E's outer bars face the same way as its middle bar. A brace's central
+    // point protrudes past the line joining its ends, even with a small lean.
+    if(tip-Math.max(...ends.map(outward))<box.width*.08)return false;
     if (tip-Math.max(...upper.map(outward))<box.width*.06 ||
       tip-Math.max(...lower.map(outward))<box.width*.06) return false;
     const cusp=sampled.some((point,i)=>{
@@ -323,8 +355,12 @@ function topologyCompatible(symbol, paths, box) {
       // Inspect the shoulders, not just the tiny retraced tip. Natural braces
       // often move almost horizontally out and back at the centre; requiring
       // vertical progress inside that tip rejected even exact personal ink.
-      while(before>0&&outward(point)-outward(sampled[before])<box.width*.5)before--;
-      while(after<sampled.length-1&&outward(point)-outward(sampled[after])<box.width*.5)after++;
+      // A little loop can return sideways before reaching either shoulder.
+      // Leave the tip in BOTH dimensions instead of stopping inside that loop.
+      while(before>0&&(outward(point)-outward(sampled[before])<box.width*.5||
+        Math.abs(point.y-sampled[before].y)<box.height*.08))before--;
+      while(after<sampled.length-1&&(outward(point)-outward(sampled[after])<box.width*.5||
+        Math.abs(point.y-sampled[after].y)<box.height*.08))after++;
       const ys=sampled.slice(before,after+1).map(p=>p.y);
       return Math.max(...ys)-Math.min(...ys)>box.height*.1;
     });
@@ -431,16 +467,18 @@ function profileTemplates() {
 }
 
 function profileTopology(symbol,paths,box) {
+  if(symbol==="•")return bulletMotion(paths).loop;
   if(["{","}","□","Δ","∑","✓","∀","∫","∬","√","∞"].includes(symbol)&&!topologyCompatible(symbol,paths,box))return false;
   if(symbol==="#"&&paths.length!==4)return false;
   if(symbol==="□")return paths.length===1&&box.length>=box.size*2.4;
   if(symbol==="◦")return isHollowBullet(paths,box);
   if(symbol==="≈")return approximationPair(paths,box);
   if(symbol==="*"){
-    if(paths.length!==3)return false;
+    if(paths.length!==3&&!(paths.length===1&&continuousAsterisk(paths,box)))return false;
     // Large crossed letterforms in the negative sheets share the same graph;
     // retain the measured writing scale as well as the normalized geometry.
     if(box.size>(profileSizes.get("*")||72)*1.7)return false;
+    if(paths.length===1)return true;
     const ends=paths.map(p=>[p[0],p.at(-1)]);
     return ends.every(([a,b])=>distance(a,b)>box.size*.35)&&
       ends.every(([a,b])=>Math.hypot((a.x+b.x)/2-(box.minX+box.maxX)/2,(a.y+b.y)/2-(box.minY+box.maxY)/2)<box.size*.22);
@@ -460,7 +498,19 @@ function profileTopology(symbol,paths,box) {
   return true;
 }
 
-function profileDistance(candidate, reference) {
+function suggestionConnected(symbol, paths, box, cellSize) {
+  // Deliberately disconnected operators retain their normal topology rules.
+  // Other near-threshold glyphs must form one actual ink graph; two neighbouring
+  // letters/stems cannot become a cross or a bent arrow just by cloud proximity.
+  if (["≈", "≠", "⇒", "⇔", "∬"].includes(symbol) || paths.length < 2) return true;
+  const reached = new Set([0]), tolerance = Math.min(cellSize * .2, box.size * .08);
+  for (const i of reached) for (let j = 0; j < paths.length; j++) {
+    if (!reached.has(j) && strokeDistance({ points: paths[i] }, { points: paths[j] }) <= tolerance) reached.add(j);
+  }
+  return reached.size === paths.length;
+}
+
+function profileDistance(candidate, reference, scaleInvariant = false) {
   const a=candidate.box,b=reference.box;
   const aspect=Math.abs(Math.atan(a.aspect)-Math.atan(b.aspect));
   if(aspect>.4)return Infinity;
@@ -474,7 +524,37 @@ function profileDistance(candidate, reference) {
     cloud=Math.min(cloud,(coarseDistance(rotated,reference.cloud)+coarseDistance(reference.cloud,rotated))/2);
   }
   const spatial=Number.isFinite(ordered)?ordered*.45+cloud*.55:cloud+.055*Math.abs(candidate.paths.length-reference.paths.length);
-  return spatial+aspect*.025+Math.min(.06,Math.abs(Math.log(Math.max(1,a.size)/Math.max(1,b.size)))*.025);
+  return spatial+aspect*.025+(scaleInvariant?0:Math.min(.06,Math.abs(Math.log(Math.max(1,a.size)/Math.max(1,b.size)))*.025));
+}
+
+// Keep the original proportions AND a transverse view. A narrow brace shares
+// most of its long stem with 1/|; the second view makes the central excursion
+// matter without stretching noise to an arbitrary square. Both positives and
+// ordinary-ink competitors use exactly the same two views and scale-free score.
+function braceViews(strokes, tall = false) {
+  const paths=pathsOf(strokes);
+  if(paths.length!==1)return null;
+  if(tall){
+    const box=metrics(paths);
+    // A structural brace can span many text lines without wider hooks. Compare
+    // its transverse shape at a bounded aspect in BOTH views and for every
+    // positive/negative reference; don't turn its height into evidence for 1/|.
+    const scale=Math.min(16,.6/Math.max(.001,box.aspect));
+    const normalized=paths.map(path=>path.map(p=>({x:(p.x-box.minX)*scale,y:p.y-box.minY})));
+    return {prepared:prepare(normalized.map(path=>path.map(p=>({x:p.x/3,y:p.y})))),transverse:prepare(normalized)};
+  }
+  return {prepared:prepare(paths),transverse:prepare(paths.map(path=>path.map(p=>({x:p.x*3,y:p.y}))))};
+}
+
+function braceReference(sample) {
+  const views=braceViews(sample.strokes);
+  return views?.prepared&&views.transverse?{label:sample.label||sample.symbol,negative:!!sample.negative,
+    ...views,tall:braceViews(sample.strokes,true)}:null;
+}
+
+function braceReferences() {
+  return preparedBraceReferences||(preparedBraceReferences=handwriting.templates.concat(subset.templates,
+    DEFAULT_TEMPLATES.templates).map(braceReference).filter(Boolean));
 }
 
 class SymbolMatcher {
@@ -513,6 +593,14 @@ class SymbolMatcher {
     this.templates = DEFAULT_TEMPLATES.templates.concat(extraDefaults, recorded, personal).filter((sample) => this.enabled.has(sample.symbol) && sample.symbol !== "•")
       .map((sample) => ({ ...sample, prepared: prepare(templatePaths(sample)), personal: sample.source === "personal" })).filter((sample) => sample.prepared);
     this.cloudTemplates=this.templates.map(template=>({...template,label:template.symbol,prepared:prepareCloud(templatePaths(template))})).filter(s=>s.prepared);
+    this.personalProfiles=this.templates.filter(template=>template.personal).map(template=>({
+      label:template.symbol,id:template.id,personal:true,prepared:template.prepared
+    }));
+    this.braceReferences=braceReferences().filter(ref=>ref.negative||this.enabled.has(ref.label))
+      .concat(personal.filter(sample=>BRACES.includes(sample.symbol)).concat(extraDefaults)
+        .map(braceReference).filter(Boolean));
+    this.braceCache=new WeakMap();
+    this.tallBraceCache=new WeakMap();
     this.personalMinSize = new Map();
     this.personalMaxSize = new Map();
     for (const template of this.templates) if (template.personal) this.personalMinSize.set(template.symbol,
@@ -572,6 +660,29 @@ class SymbolMatcher {
     const result={positive,negative,ranked};
     if(this.groupCache.size>4000)this.groupCache.clear();
     this.groupCache.set(key,result);return result;
+  }
+
+  personalMatch(strokes, symbol) {
+    const ids=strokes.map(s=>{
+      const points=s.points||s;if(!this.pointIds.has(points))this.pointIds.set(points,++this.nextPointId);
+      return this.pointIds.get(points);
+    });
+    const key=`personal:${symbol}:${ids.join(",")}`;
+    if(this.groupCache.has(key))return this.groupCache.get(key);
+    const candidate=prepare(strokes);
+    if(!candidate||!profileTopology(symbol,pathsOf(strokes),candidate.box))return null;
+    // A personal legacy winner has already passed size, structure, ambiguity
+    // and ordinary-ink cloud guards. Compare ALL its recordings in the same
+    // metric as the negative profiles instead of vetoing it with fixed seeds.
+    let best=null;
+    for(const reference of this.personalProfiles.filter(ref=>ref.label===symbol)){
+      const score=profileDistance(candidate,reference.prepared);
+      if(Number.isFinite(score)&&(!best||score<best.distance))best={
+        label:symbol,distance:score,id:reference.id,personal:true
+      };
+    }
+    if(this.groupCache.size>4000)this.groupCache.clear();
+    this.groupCache.set(key,best);return best;
   }
 
   isPendingGroup(strokes, match) {
@@ -634,10 +745,11 @@ class SymbolMatcher {
 
   recognizeGroup(strokes, options) {
     const ids = strokes.map((stroke) => {
-      if (!this.pointIds.has(stroke.points)) this.pointIds.set(stroke.points, ++this.nextPointId);
-      return this.pointIds.get(stroke.points);
+      const points = stroke.points || stroke;
+      if (!this.pointIds.has(points)) this.pointIds.set(points, ++this.nextPointId);
+      return this.pointIds.get(points);
     });
-    const key = `${ids.join(",")}:${options.cellSize}:${options.inWord}:${options.bulletLead}:${options.inferredBullet}:${options.isolated}:${options.bulletOnly}:${options.standaloneBullet}`;
+    const key = `${ids.join(",")}:${options.cellSize}:${options.inWord}:${options.bulletLead}:${options.inferredBullet}:${options.isolated}:${options.bulletOnly}:${options.standaloneBullet}:${!!options.nearThreshold}`;
     if (this.groupCache.has(key)) return this.groupCache.get(key);
     const result = this.recognize(strokes, options);
     if (this.groupCache.size > 4000) this.groupCache.clear();
@@ -645,8 +757,46 @@ class SymbolMatcher {
     return result;
   }
 
+  recognizeCandidate(strokes, options) {
+    const recognized = this.recognizeGroup(strokes, options);
+    if (recognized) return recognized;
+    const match = this.recognizeGroup(strokes, { ...options, nearThreshold: true });
+    if (!match?.nearThreshold) return null;
+    const paths = pathsOf(strokes), box = metrics(paths);
+    if (!topologyCompatible(match.symbol, paths, box) || !profileTopology(match.symbol, paths, box) ||
+        !suggestionConnected(match.symbol, paths, box, options.cellSize || 32)) return null;
+    // A near miss needs affirmative separation from ordinary ink. A negative
+    // veto or a competing glyph cannot be rescued by asking for confirmation.
+    const profile = this.handwritingMatch(strokes);
+    const own = BRACES.includes(match.symbol) ? null : this.personalMatch(strokes, match.symbol);
+    const positive = Math.min(own?.distance ?? Infinity,
+      ...((profile?.ranked || []).filter(p => !p.negative && p.label === match.symbol).map(p => p.distance)));
+    if (profile?.negative && (!Number.isFinite(positive) || positive + .012 >= profile.negative.distance)) return null;
+    if (profile?.ranked.some(p => !p.negative && p.label !== match.symbol && p.distance <= positive + .012)) return null;
+    const cloud = matchCloud(prepareCloud(strokes), this.cloudTemplates.filter(ref => ref.symbol === match.symbol), 4)[0];
+    if (rejectsSymbol(strokes, cloud?.distance ?? match.distance, match.source === "personal" || match.source === "brace")) return null;
+    if (this.gestures?.verify(match.symbol, strokes).status === "contradiction") return null;
+    return match;
+  }
+
+  isTallBrace(strokes, cellSize = 32) {
+    if(this.settings.handwritingProfiles===false)return false;
+    const paths=pathsOf(strokes),box=metrics(paths);
+    return paths.length===1&&box.height>Math.max(cellSize*5,this.calibratedMaxSize)&&
+      box.width>=cellSize*.18&&box.width<=Math.max(cellSize*5,this.calibratedMaxSize)&&box.height>=box.width*2&&
+      BRACES.some(symbol=>this.enabled.has(symbol)&&topologyCompatible(symbol,paths,box));
+  }
+
   recognize(strokes, options = {}) {
     const match=this.recognizeShape(strokes,options);
+    // Apply the floor to every route, including exact/canonical legacy matches
+    // and profile fallback, so a tiny letter fragment cannot bypass it.
+    if(match&&BRACES.includes(match.symbol)&&metrics(pathsOf(strokes)).size<
+      Math.max(options.cellSize||32,this.personalMinSize.get(match.symbol)||0))return null;
+    if(match&&["◦","•"].includes(match.symbol)){
+      const motion=bulletMotion(strokes,options.cellSize||32);
+      if(!motion.loop&&!(match.symbol==="•"&&motion.tap))return null;
+    }
     if(options.diagnostics||options.profileDiagnostics||!this.gestures||!match)return match;
     const gesture=this.gestures.verify(match.symbol,strokes);
     if(this.gestureMode==="veto"&&gesture.status==="contradiction")return null;
@@ -658,6 +808,10 @@ class SymbolMatcher {
   recognizeShape(strokes, options = {}) {
     if (!strokes.length || strokes.length > 12) return null;
     if (options.inWord && !options.bulletLead) return null;
+    if(!options.diagnostics&&!options.profileDiagnostics){
+      const brace=this.recognizeBrace(strokes,options);
+      if(brace)return brace;
+    }
     if(!options.bulletOnly&&!options.diagnostics&&!options.profileDiagnostics&&this.enabled.has("≈")){
       const paths=pathsOf(strokes),box=metrics(paths);
       if(box.size<=Math.max((options.cellSize||32)*5,this.personalMaxSize.get("≈")||0)&&approximationPair(paths,box))
@@ -697,7 +851,23 @@ class SymbolMatcher {
     // Do not replace them using a noisier nearest-neighbour profile.
     if(legacy&&legacy.source!=="geometry"&&legacy.distance<.012)return legacy;
     const profile=this.handwritingMatch(strokes,options);
-    const profilePositive=profile?.positive,profileNegative=profile?.negative;
+    // Personal evidence only supports the existing non-bullet winner. Merging
+    // it globally can displace a good checkbox/loop profile and change list
+    // arbitration before a personal symbol has passed the original guards.
+    const personal=legacy?.source==="personal"&&!["◦","•",...BRACES].includes(legacy.symbol)?
+      this.personalMatch(strokes,legacy.symbol):null;
+    const profilePositive=personal&&personal.distance<(profile?.positive?.distance??Infinity)?personal:profile?.positive;
+    const profileNegative=profile?.negative;
+    // A real loop can occur inside a letter too. List position is evidence,
+    // never permission to bypass a substantially closer ordinary-ink contour.
+    // Keep loose outline + chaotic fill permissive: a remote negative only
+    // vetoes a large distance advantage, not ordinary nearest-neighbour noise.
+    const negativeBullet=profileNegative&&(!profilePositive||
+      profileNegative.distance+.008<profilePositive.distance)&&
+      (profileNegative.distance<.035||
+        (profileNegative.distance<.05&&profilePositive&&!['◦','•'].includes(profilePositive.label))||
+        (profileNegative.distance<.2&&profilePositive&&profileNegative.distance+.08<profilePositive.distance));
+    if(legacy?.source==="geometry"&&!bulletMotion(strokes,options.cellSize||32).tap&&negativeBullet)return null;
     if(legacy?.source==="geometry"&&options.bulletLead&&!options.inferredBullet){
       const maxHollowSize=Math.max((options.cellSize||32)*.85,
         Math.min((options.cellSize||32)*1.75,this.hollowBulletSize*(options.cellSize||32)/16));
@@ -707,7 +877,8 @@ class SymbolMatcher {
     if(options.bulletOnly&&profilePositive&&!['◦','•'].includes(profilePositive.label)&&
       profilePositive.distance<.09&&(!profileNegative||profilePositive.distance+.008<profileNegative.distance))return null;
     const alternative=profile?.ranked.find(p=>!p.negative&&p.label!==profilePositive?.label);
-    const profileWins=profilePositive&&profileTopology(profilePositive.label,pathsOf(strokes),metrics(pathsOf(strokes)))&&profilePositive.distance<.14*this.sensitivity&&
+    const profileLimit=.14*this.sensitivity;
+    const profileWins=profilePositive&&profileTopology(profilePositive.label,pathsOf(strokes),metrics(pathsOf(strokes)))&&profilePositive.distance<(options.nearThreshold?suggestionLimit(profileLimit):profileLimit)&&
       (!profileNegative||profilePositive.distance+.008<profileNegative.distance)&&
       (!alternative||profilePositive.distance+.008<alternative.distance);
     // Real source contours compete against ordinary handwriting before falling
@@ -715,8 +886,9 @@ class SymbolMatcher {
     if(profileWins&&(!options.bulletOnly||["◦","•"].includes(profilePositive.label))&&
       (!options.inWord||["◦","•"].includes(profilePositive.label))&&
       (!["◦","•"].includes(profilePositive.label)||(options.bulletLead&&!options.standaloneBullet))){
-      return {symbol:profilePositive.label,source:"handwriting",distance:profilePositive.distance,
-        rawDistance:profilePositive.distance,confidence:clamp(1-profilePositive.distance*5,0,1)};
+      return {symbol:profilePositive.label,source:profilePositive.personal?"personal":"handwriting",distance:profilePositive.distance,
+        rawDistance:profilePositive.distance,confidence:clamp(1-profilePositive.distance*5,0,1),
+        ...(profilePositive.distance>=profileLimit?{nearThreshold:true}:{})};
     }
     const profileVeto=profileNegative&&profileNegative.distance<.1&&
       (!profilePositive||profileNegative.distance<profilePositive.distance+.006);
@@ -736,18 +908,51 @@ class SymbolMatcher {
     return legacy;
   }
 
+  recognizeBrace(strokes, options = {}) {
+    if(options.inWord||options.bulletOnly||this.settings.handwritingProfiles===false)return null;
+    const paths=pathsOf(strokes),box=metrics(paths),cellSize=options.cellSize||32;
+    const tall=box.size>Math.max(cellSize*5,this.calibratedMaxSize);
+    if(paths.length!==1||box.height<box.width||box.size<cellSize||
+      (tall&&!this.isTallBrace(strokes,cellSize)))return null;
+    const possible=BRACES.filter(symbol=>this.enabled.has(symbol)&&
+      box.size>=(this.personalMinSize.get(symbol)||cellSize)&&topologyCompatible(symbol,paths,box));
+    if(!possible.length)return null;
+    const key=strokes.length===1?(strokes[0].points||strokes[0]):null;
+    const cache=tall?this.tallBraceCache:this.braceCache;
+    let ranked=key&&cache.get(key);
+    if(!ranked){
+      const views=braceViews(strokes,tall);
+      ranked=this.braceReferences.map(ref=>({label:ref.label,negative:ref.negative,
+        distance:(profileDistance(views.prepared,(tall?ref.tall:ref).prepared,true)+
+          profileDistance(views.transverse,(tall?ref.tall:ref).transverse,true))*.5})).sort((a,b)=>a.distance-b.distance);
+      if(key)cache.set(key,ranked);
+    }
+    // No coarse two-per-class shortlist: it discarded the best personal brace
+    // before ordered comparison. Only structurally plausible ink reaches here.
+    const own=ranked.find(ref=>!ref.negative&&possible.includes(ref.label));
+    const rival=ranked.find(ref=>ref.negative||ref.label!==own?.label);
+    const limit=.08*this.sensitivity/.75;
+    if(!own||own.distance>(options.nearThreshold?suggestionLimit(limit):limit)||
+      (rival&&own.distance+.008*.75/this.sensitivity>=rival.distance))return null;
+    const cloud=matchCloud(prepareCloud(strokes),this.cloudTemplates.filter(ref=>ref.symbol===own.label),4)[0];
+    if(rejectsSymbol(strokes,cloud?.distance??own.distance,true))return null;
+    return {symbol:own.label,source:"brace",distance:own.distance,rawDistance:own.distance,
+      confidence:clamp(1-own.distance*5,0,1),...(own.distance>limit?{nearThreshold:true}:{})};
+  }
+
   recognizeLegacy(strokes, options = {}) {
     const cellSize = options.cellSize || 32, originalPaths = pathsOf(strokes), box = metrics(originalPaths);
+    const motion=options.bulletLead?bulletMotion(strokes,cellSize):{tap:false,loop:false};
     const simpleLoop = isSimpleLoop(originalPaths, box);
     const hollowBullet=isHollowBullet(originalPaths,box);
     const maxCircleSize = options.bulletLead || options.isolated ? Math.max(cellSize * 0.85, this.calibratedCircleSize,
       Math.min(cellSize*1.75,this.hollowBulletSize)) : cellSize * 0.85;
     // Original geometry gates precede all shape comparisons. Dots/commas never
     // enter the expensive matcher; larger O/0 loops cannot become a small bullet.
-    if (hollowBullet && options.bulletLead && box.size >= cellSize*.18 && box.size <= maxCircleSize) {
+    if (hollowBullet && motion.loop && options.bulletLead && box.size >= cellSize*.18 && box.size <= maxCircleSize) {
       return { symbol: "◦", confidence: 1, source: "geometry", distance: 0 };
     }
-    if (strokes.length === 1 && !hollowBullet && !simpleLoop && bulletCandidate(box, cellSize, options, this.personalBullets,this.filledBulletSize)) {
+    if ((motion.tap||motion.loop) && !hollowBullet && !simpleLoop && bulletCandidate(box, cellSize, options, this.personalBullets,this.filledBulletSize)) {
       return { symbol: "•", confidence: 1, source: "geometry", distance: 0 };
     }
     if(options.geometryOnly)return null;
@@ -792,12 +997,17 @@ class SymbolMatcher {
     }
     const bestBySymbol = new Map();
     const perSymbol = new Map();
-    const finalists = shortlist.sort((a, b) => a.coarse - b.coarse).filter(({ template }) => {
+    const sorted = shortlist.sort((a, b) => a.coarse - b.coarse);
+    const finalists = sorted.filter(({ template }) => {
       const key = `${template.symbol}:${template.personal ? "personal" : "default"}`;
       const count = perSymbol.get(key) || 0;
       perSymbol.set(key, count + 1);
       return count < 2;
     }).slice(0, 18);
+    // Keep the established default shortlist, but don't discard a personal
+    // recording merely because two coarser siblings ranked ahead of it.
+    const included=new Set(finalists.map(item=>item.template));
+    finalists.push(...sorted.filter(item=>item.template.personal&&!included.has(item.template)));
     for (const { template, ratio, countDelta } of finalists) {
       const reference = template.prepared;
       const maxRotation = CATALOG.get(template.symbol).maxRotation;
@@ -823,14 +1033,16 @@ class SymbolMatcher {
     }
     const ranked = [...bestBySymbol.values()].sort((a, b) => a.distance - b.distance), best = ranked[0];
     if (options.diagnostics) return { candidates: ranked.slice(0, 3) };
-    if (!best || best.rawDistance > (best.source === "personal" ? 0.095 : 0.075) * this.sensitivity) return null;
+    const limit=(best?.source === "personal" ? 0.095 : 0.075) * this.sensitivity;
+    if (!best || best.rawDistance > (options.nearThreshold ? suggestionLimit(limit) : limit)) return null;
     if (best.symbol === "□" && box.size > Math.max(cellSize * 2.5, (this.personalMaxSize.get("□") || 0) * 1.3)) return null;
     const margin = (best.source === "personal" ? Math.max(0.002, best.distance * 0.1) : 0.012) / this.sensitivity;
     if (ranked[1] && ranked[1].distance - best.distance < margin && best.distance > 0.006) return null;
     const referenceCloud=prepareCloud(strokes);
     const cloudBest=matchCloud(referenceCloud,this.cloudTemplates.filter(s=>s.symbol===best.symbol),4)[0];
     if(!["!", "?"].includes(best.symbol) && rejectsSymbol(strokes,cloudBest?.distance??best.distance,best.source==="personal"))return null;
-    return { ...best, confidence: clamp(1 - best.distance * 4, 0, 1) };
+    return { ...best, confidence: clamp(1 - best.distance * 4, 0, 1),
+      ...(best.rawDistance>limit?{nearThreshold:true}:{}) };
   }
 }
 

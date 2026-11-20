@@ -1,7 +1,20 @@
-﻿node_modules/
-.DS_Store
+﻿# Dependencies and native build intermediates
+node_modules/
 native/windows-ink-helper/bin/
 native/windows-ink-helper/obj/
+
+# Operating-system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local credentials and temporary output
+.env
+.env.*
+!.env.example
+*.log
+/--no-filename
+/.{0,100}pressure.{0,140}
 
 # Local Obsidian state
 /data.json

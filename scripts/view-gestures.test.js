@@ -18,9 +18,15 @@ class Element {
     this.scrollTop = 0; this.scrollLeft = 0; this.clientHeight = 800; this.clientWidth = 800; this.events = {};
   }
   setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) { delete this.attributes[name]; }
   appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); this.children.push(child); child.parentNode = this; return child; }
+  insertBefore(child, sibling) { if (child === sibling) return child; if (child.parentNode) child.parentNode.removeChild(child);
+    this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length,0,child);child.parentNode=this;return child; }
   removeChild(child) { this.children.splice(this.children.indexOf(child),1); child.parentNode = null; }
+  remove() { this.parentNode?.removeChild(this); }
+  focus() { if(this.ownerDocument)this.ownerDocument.activeElement=this; }
   get firstChild() { return this.children[0]; }
+  contains(target) { return target === this || this.children.some(child => child.contains(target)); }
   getBoundingClientRect() { return { left:0, top:0, right:800, bottom:1000 }; }
   setPointerCapture(id) { this.pointerId = id; }
   hasPointerCapture(id) { return this.pointerId === id; }
@@ -42,12 +48,14 @@ function harness(mode = "free-dots") {
   const sourcePath = path.resolve(__dirname,"../src/main.js");
   const nativeRequire = createRequire(sourcePath);
   const context = {
-    module:{exports:{}}, console, performance,
+    module:{exports:{}}, console, performance:{now:()=>now},
     setTimeout:(fn,delay) => { timers.set(++timerId,{fn,at:now+delay});return timerId; },
     clearTimeout:id => timers.delete(id),
     requestAnimationFrame: (fn) => { frames.set(++frameId,fn); return frameId; },
     cancelAnimationFrame: (id) => frames.delete(id),
-    document: { createElementNS: () => new Element() },
+    document: { createElementNS: () => { const element=new Element();element.ownerDocument=context.document;return element; },
+      defaultView:{getComputedStyle:element=>({stroke:element.style["--graphite-stroke-color"]||"#222222",
+        fill:element.classList.contains("graphite-symbol-filled")?element.style["--graphite-stroke-color"]||"#222222":element.attributes.fill||"none"})} },
     require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, TextFileView:class {}, Notice:class {} }
       : name === "../src/legacy-settings.js" ? { DEFAULT_DEBUG_SETTINGS:ENGINE_DEFAULTS, GraphiteDebugSettingsTab:class {} }
       : name === "./symbol-recorder" ? { SymbolRecorderModal:class {} }
@@ -57,9 +65,9 @@ function harness(mode = "free-dots") {
   const view = new context.module.exports.GraphiteView({}, {debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
   if (mode) view.engine.setCanvas({mode});
   view.ready = true;
-  for (const key of ["svg","scrollEl","surfaceEl","debugGroup","nodeGroup","wetGroup","activeGroup","hintEl"]) view[key] = new Element();
+  for (const key of ["svg","scrollEl","surfaceEl","debugGroup","nodeGroup","wetGroup","activeGroup","hintEl","toolGroup","toolStatusEl"]) view[key] = new Element();
   view.startTimer = () => {}; view.cancelTimer = () => { view.cancelPreviewWork(); };
-  const tick = () => { const pending = Array.from(frames.values()); frames.clear(); pending.forEach((fn) => fn()); };
+  const tick = (elapsed=0) => { now+=elapsed; const pending = Array.from(frames.values()); frames.clear(); pending.forEach((fn) => fn()); };
   const event = (x,y,type="pointermove") => ({ clientX:x,clientY:y,timeStamp:Date.now(),pressure:0.5,pointerId:1,isPrimary:true,button:0,type,preventDefault(){} });
   const gesture = [[0,32],[12,68],[24,32],[36,68],[48,32],[60,68],[72,32],[84,68],[96,32]];
   const draw = () => {
@@ -73,8 +81,1419 @@ function harness(mode = "free-dots") {
       if (timer.at <= now && timers.delete(id)) timer.fn();
     }
   };
-  return { view, tick, event, draw, frames, advance, timers };
+  const { ToolHost } = require("../src/tools");
+  view.toolHost = new ToolHost(view, { svg: (tag, attrs) => { const el = new Element();
+    for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value); return el; },
+    requestFrame: context.requestAnimationFrame, cancelFrame: context.cancelAnimationFrame });
+  const attachPie = () => {
+    const win = { ...context, requestAnimationFrame:callback=>context.requestAnimationFrame(()=>callback(now)) };
+    const doc = { createElement:()=>new Element(), createElementNS:()=>new Element(), defaultView:win, body:new Element() };
+    const container = new Element(); container.ownerDocument = doc;
+    view.pieMenu = new (require("../src/pie-menu").PressurePieMenu)(container, {
+      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode()
+    });
+    return view.pieMenu;
+  };
+  const attachAlternative = () => {
+    const doc = { createElement: () => new Element() };
+    view.surfaceEl.ownerDocument = doc;
+    const { createAlternativeActionRegistry } = require("../src/alternative-actions");
+    const { AlternativeActionMenu } = require("../src/alternative-menu");
+    const registry = createAlternativeActionRegistry();
+    view.alternativeMenu = new AlternativeActionMenu(view.surfaceEl, { registry,
+      onSelect: (tool, context) => require("../src/alternative-tools").runAlternativeTool(tool, { ...context, view, engine: view.engine }) });
+    return view.alternativeMenu;
+  };
+  const attachSuggestion = () => {
+    view.surfaceEl.ownerDocument = { createElement: () => new Element(), createElementNS: () => new Element() };
+    view.symbolSuggestion = new (require("../src/symbol-suggestion").SymbolSuggestionIndicator)(view.surfaceEl);
+    return view.symbolSuggestion;
+  };
+  const attachLinks = () => {
+    const doc=context.document;
+    doc.createElement=()=>{const element=new Element();element.ownerDocument=doc;return element;};
+    doc.body=new Element();doc.defaultView={...doc.defaultView,performance:context.performance,
+      setTimeout:context.setTimeout,clearTimeout:context.clearTimeout,
+      requestAnimationFrame:fn=>context.requestAnimationFrame(()=>fn(now)),cancelAnimationFrame:context.cancelAnimationFrame};
+    view.svg.ownerDocument=doc;
+    for(const layer of [view.debugGroup,view.nodeGroup,view.wetGroup,view.activeGroup,view.toolGroup])view.svg.appendChild(layer);
+    view.strokeLinks=new (require("../src/stroke-links/controller").StrokeLinkController)(view,(tag,attrs)=>{
+      const el=doc.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attrs))el.setAttribute(key,value);return el;
+    });
+    return view.strokeLinks;
+  };
+  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, document:context.document };
 }
+
+describe("stroke link interactions",()=>{
+  function setup(mode="a4-grid",zoom=1) {
+    const h=zoomHarness(mode),{view,event}=h;view.setZoom(zoom);view.engine.configure({symbols:{enabled:false}});
+    const links=h.attachLinks();
+    const pen=(x,y,type="pointermove",extra={})=>({...event(x,y,type),pointerType:"pen",buttons:0,
+      pressure:0,target:view.svg,stopPropagation(){},...extra});
+    const ink=(id,points)=>{const s=require("../engine/geometry").createStroke(points.map(([x,y])=>view.getPoint(pen(x,y))),{id,createdAt:1000});
+      s.preserveInk=true;view.engine.document.addWetStroke(s);return s;};
+    const a=ink("a",[[230,250],[250,250]]),b=ink("b",[[400,400],[430,400]]),c=ink("c",[[520,500],[550,500]]);
+    const draw=points=>{view.onPointerDown(pen(...points[0],"pointerdown",{buttons:1,pressure:.5}));
+      for(const point of points.slice(1))view.onPointerMove(pen(...point,"pointermove",{buttons:1,pressure:.5}));
+      view.onPointerEnd(pen(...points.at(-1),"pointerup"));};
+    const tap=(x=240,y=250)=>draw([[x,y]]);
+    const create=()=>{const link=view.engine.links.create([a.id],[b.id]);view.renderAll();return link;};
+    return {...h,links,pen,ink,a,b,c,draw,tap,create};
+  }
+  test("single tap waits for the double-tap interval with no ink, history or save; different letters share one double tap",()=>{
+    for(const zoom of [.5,1,2]){
+      const {view,links,create,tap,advance}=setup("a4-grid",zoom),link=create(),before=view.getViewData(),undo=view.engine.history.undoCount;
+      let navigated=0;links.navigation.navigate=()=>navigated++;
+      tap();advance(349);expect(navigated).toBe(0);expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);
+      advance(1);expect(navigated).toBe(1);tap(231);advance(100);tap(249);advance(400);
+      expect(navigated).toBe(1);expect(links.menu.linkId).toBe(link.id);expect(view.getViewData()).toBe(before);
+      expect(view.engine.history.undoCount).toBe(undo);expect(view.activeGroup.children).toHaveLength(0);
+    }
+  });
+  test("second contact can become handwriting, keeping initial and coalesced points and cancelling navigation",()=>{
+    const {view,links,create,tap,pen,advance}=setup();create();let navigated=0;links.navigation.navigate=()=>navigated++;
+    tap();advance(100);view.onPointerDown(pen(240,250,"pointerdown",{buttons:1,pressure:.5}));
+    view.onPointerMove(pen(270,280,"pointermove",{buttons:1,pressure:.5,getCoalescedEvents:()=>[pen(243,252),pen(260,270)]}));
+    expect(view.activePoints[0]).toMatchObject({x:120,y:166});
+    expect(view.activePoints).toHaveLength(3);
+    view.onPointerEnd(pen(280,290,"pointerup"));advance(500);
+    expect(navigated).toBe(0);expect(links.menu).toBeNull();expect(view.engine.getContentStrokes()).toHaveLength(4);
+    expect(view.engine.getContentStrokes().at(-1).points[0]).toMatchObject({x:120,y:166});
+  });
+  test("raw excursions and long contacts are never misread as a tap, and blur cancels uncommitted ink",()=>{
+    for(const reason of ["raw","long","blur","cancel","capture"]){
+      const {view,links,create,pen,advance}=setup();create();let navigated=0;links.navigation.navigate=()=>navigated++;
+      const before=view.getViewData();view.onPointerDown(pen(240,250,"pointerdown",{buttons:1,pressure:.5}));
+      if(reason==="raw")view.onPointerRawUpdate(pen(260,250,"pointerrawupdate",{buttons:1,pressure:.5}));
+      if(reason==="long")advance(251);
+      if(reason==="blur")view.onWindowBlur();
+      else view.onPointerEnd(pen(240,250,reason==="cancel"?"pointercancel":reason==="capture"?"lostpointercapture":"pointerup"));
+      advance(600);expect(navigated).toBe(0);
+      if(["blur","cancel","capture"].includes(reason))expect(view.getViewData()).toBe(before);
+      else expect(view.engine.getContentStrokes()).toHaveLength(4);
+    }
+  });
+  test("creation through the ellipse action is transactional; misses and cancellation retain original ink",()=>{
+    const {view,a,b,ink,draw}=setup(),shape=ink("ellipse",[[200,200],[280,300]]);
+    const center=view.getPoint({clientX:240,clientY:250});shape.primitive="ellipse";
+    shape.ellipse=shape.ellipseBase={cx:center.x,cy:center.y,rx:50,ry:35,rotation:0};view.renderAll();
+    const before=view.getViewData(),history=view.engine.history.undoCount;
+    const tool=require("../src/alternative-tools").ALTERNATIVE_TOOL_DEFINITIONS.find(t=>t.id==="stroke-link");
+    expect(require("../src/alternative-tools").runAlternativeTool(tool,{view,engine:view.engine,stroke:shape})).toBe(true);
+    expect(view.toolHost.mode).toBe("stroke-link");expect(view.strokePaths.get(a.id).classList.contains("graphite-stroke-link")).toBe(true);
+    draw([[650,600],[700,600]]);expect(view.toolHost.mode).toBe("stroke-link");expect(view.engine.history.undoCount).toBe(history);
+    view.toolHost.deactivate();expect(view.getViewData()).toBe(before);expect(view.strokePaths.get(a.id).classList.contains("graphite-stroke-link")).toBe(false);
+    view.activateTool("stroke-link",{sourceIds:[a.id],ellipseId:shape.id});draw([[390,410],[440,410]]);
+    expect(view.toolHost.mode).toBeNull();expect(view.engine.links.all).toHaveLength(1);
+    expect(view.engine.links.all[0].targetStrokeIds).toEqual([b.id]);expect(view.engine.getContentStrokes().some(s=>s.id===shape.id)).toBe(false);
+    expect(view.engine.history.undoCount).toBe(history+1);expect(view.toolGroup.children).toHaveLength(0);
+  });
+  test("append keeps the source fixed and the session active with one undo per new selection",()=>{
+    const {view,links,a,b,c,create,draw}=setup(),link=create(),history=view.engine.history.undoCount;
+    links.selectAction("append",link.id);draw([[510,510],[560,510]]);
+    expect(view.toolHost.mode).toBe("stroke-link");expect(view.engine.links.get(link.id).targetStrokeIds).toEqual([b.id,c.id]);
+    expect(view.engine.links.get(link.id).sourceStrokeIds).toEqual([a.id]);expect(view.engine.history.undoCount).toBe(history+1);
+    draw([[510,510],[560,510]]);expect(view.engine.history.undoCount).toBe(history+1);
+    view.toolHost.deactivate();expect(view.engine.links.get(link.id).targetStrokeIds).toEqual([b.id,c.id]);
+  });
+  test("the contextual link mode reuses Space/native exit ownership, keeps draft context through pan and cancels Pie gestures",()=>{
+    for(const source of ["space","native"]){
+      const h=setup(),{view,a,pen,advance}=h,before=view.getViewData(),space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      view.activateTool("stroke-link",{sourceIds:[a.id],ellipseId:"draft-ellipse"});
+      const press=()=>source==="space"?view.onKeyDown(space):view.onPointerRawUpdate(pen(600,500,"pointerrawupdate",{button:2,buttons:2}));
+      const release=()=>source==="space"?view.onKeyUp(space):view.onPointerMove(pen(600,500));
+      view.onPointerMove(pen(600,500));press();advance(60);release();
+      expect(view.toolHost.mode).toBe("stroke-link");expect(view.toolHost.adapter.sourceIds).toEqual([a.id]);
+      advance(80);press();advance(60);release();expect(view.toolHost.mode).toBeNull();expect(view.getViewData()).toBe(before);
+      view.activateTool("stroke-link",{sourceIds:[a.id],ellipseId:"draft-ellipse"});h.attachPie();
+      view.onPointerDown(pen(600,500,"pointerdown",{buttons:1,pressure:.5}));expect(view.toolHost.busy).toBe(true);
+      view.enterPieMode();expect(view.toolHost.busy).toBe(false);expect(view.toolHost.mode).toBe("stroke-link");
+      view.abortActiveStroke();expect(view.getViewData()).toBe(before);
+    }
+  });
+  test("hover waiting and a delayed single tap are cleared by Undo and source removal",async()=>{
+    const {view,links,create,tap,pen,advance}=setup(),link=create();let navigated=0;links.navigation.navigate=()=>navigated++;
+    view.onPointerMove(pen(240,250));await view.undo();advance(500);expect(links.preview.element).toBeNull();
+    await view.redo();tap();view.engine.document.removeStrokes(["a"]);view.renderAll();advance(500);
+    expect(navigated).toBe(0);expect(view.engine.links.get(link.id)).toBeNull();
+  });
+  test("edit menu consumes the complete outside contact; delete removes only the link and keyboard append works",()=>{
+    const {view,links,create,pen,draw,document}=setup(),link=create(),before=view.getViewData();links.openMenu(link.id);
+    draw([[700,550],[730,580]]);expect(links.menu).toBeNull();expect(links.pointer).toBeNull();expect(view.getViewData()).toBe(before);
+    links.openMenu(link.id);const remove=links.menu.buttons[1].element;
+    view.onPointerDown(pen(240,260,"pointerdown",{target:remove,buttons:1}));view.onPointerEnd(pen(240,260,"pointerup",{target:remove}));
+    expect(view.engine.links.all).toHaveLength(0);expect(view.engine.getContentStrokes()).toHaveLength(3);
+    view.engine.undo();view.renderAll();links.openMenu(link.id);document.activeElement=links.menu.buttons[0].element;
+    view.onKeyDown({code:"Enter",preventDefault(){}});expect(view.toolHost.mode).toBe("stroke-link");
+  });
+  test("hover uses a fixed anchor, survives its corridor and preview, then closes after 140ms",()=>{
+    const {view,links,create,pen,advance}=setup();create();
+    view.onPointerMove(pen(230,250));advance(300);view.onPointerMove(pen(243,250));advance(200);
+    expect(links.preview.element).toBeNull();advance(250);expect(links.preview.element).toBeTruthy();
+    const preview=links.preview,box=preview.bounds,source=preview.sourceBox;
+    view.onPointerMove(pen((source.left+source.right)/2,(box.bottom+source.top)/2));advance(200);
+    expect(preview.element).toBeTruthy();view.onPointerMove(pen(box.left+10,box.top+10,"pointermove",{target:preview.element}));advance(200);
+    expect(preview.element).toBeTruthy();view.onPointerMove(pen(800,650));advance(139);expect(preview.element).toBeTruthy();
+    advance(1);expect(preview.element).toBeNull();
+  });
+  test("previews use current target geometry/colors and scroll large selections; broken links remain editable",()=>{
+    const {view,links,create,ink}=setup(),link=create();
+    const huge=ink("huge",[[100,100],[10100,10100]]);huge.color="#e05252";view.engine.links.append(link.id,[huge.id]);view.renderAll();
+    links.preview.open(view.engine.links.get(link.id),links.sourceBox(link.id));
+    const content=links.preview.element.firstChild,svg=content.firstChild;
+    expect(svg.children).toHaveLength(2);expect(svg.children[1].style["--graphite-stroke-color"]).toBe("#e05252");
+    expect(parseFloat(svg.attributes.width)).toBeGreaterThan(parseFloat(content.style.maxWidth));
+    view.engine.document.removeStrokes(["b","huge"]);view.renderAll();
+    links.preview.open(view.engine.links.get(link.id),links.sourceBox(link.id));expect(links.preview.element.firstChild.textContent).toContain("Цель удалена");
+    links.openMenu(link.id);expect(links.menu.buttons).toHaveLength(2);
+  });
+  test("semantic source styling updates cached wet and compiled paths and unlink restores the original color",()=>{
+    for(const compiled of [false,true]){
+      const {view,a,b}=setup();a.color="#e05252";if(compiled)view.engine.compileWetStrokes();view.renderAll();
+      const path=view.strokePaths.get(a.id),link=view.engine.links.create([a.id],[b.id]);view.renderAll();
+      expect(view.strokePaths.get(a.id)).toBe(path);expect(path.classList.contains("graphite-stroke-link")).toBe(true);
+      expect(view.strokePaths.get(b.id).classList.contains("graphite-stroke-link")).toBe(false);expect(a.color).toBe("#e05252");
+      view.engine.links.remove(link.id);view.renderAll();expect(path.classList.contains("graphite-stroke-link")).toBe(false);
+      expect(path.style["--graphite-stroke-color"]).toBe("#e05252");
+    }
+  });
+  test("hidden recognized handwriting is excluded until a linked node switches back to visible ink",()=>{
+    const {view,a,b}=setup();view.engine.compileWetStrokes();
+    const node=view.engine.getNodes().find(n=>n.strokes.some(s=>s.id===a.id));node.renderMode="text";node.recognizedText="word";view.renderAll();
+    expect(view.engine.links.visibleStrokes().some(s=>s.id===a.id)).toBe(false);expect(view.strokePaths.has(a.id)).toBe(false);
+    const link=view.engine.links.create([a.id],[b.id]);view.renderAll();expect(view.strokePaths.has(a.id)).toBe(true);
+    expect(view.engine.links.visibleStrokes().some(s=>s.id===a.id)).toBe(true);
+    view.engine.links.remove(link.id);view.renderAll();expect(view.strokePaths.has(a.id)).toBe(false);
+  });
+  test("navigation highlights visible independent strokes separately below ink and moves only to the primary group",()=>{
+    const {view,links,create,ink,tick}=setup(),link=create();
+    links.navigation.navigate(link.id);expect(links.navigation.motion).toBeNull();expect(links.navigation.highlight.children).toHaveLength(1);
+    expect(view.svg.children.indexOf(links.navigation.highlight)).toBeLessThan(view.svg.children.indexOf(view.nodeGroup));
+    const distant=ink("distant",[[400,5000],[420,5000]]);view.engine.links.append(link.id,[distant.id]);view.renderAll();
+    links.navigation.navigate(link.id);expect(links.navigation.motion).toBeNull();expect(links.navigation.highlight.children).toHaveLength(2);
+    view.engine.document.removeStrokes(["b"]);view.renderAll();links.navigation.navigate(link.id);
+    expect(links.navigation.motion).toBeTruthy();const duration=links.navigation.motion.duration;tick(duration);
+    expect(links.navigation.motion).toBeNull();expect(links.navigation.visible(distant.bbox)).toBe(true);expect(links.navigation.highlight).toBeTruthy();
+  });
+  test("new input, blur and reduced motion cancel camera work without a delayed highlight",()=>{
+    for(const action of ["ink","blur","reduced"]){
+      const {view,links,a,ink,pen,tick}=setup(),far=ink("far",[[400,5000],[420,5000]]),link=view.engine.links.create([a.id],[far.id]);view.renderAll();
+      if(action==="reduced")view.motionQuery={matches:true};links.navigation.navigate(link.id);
+      if(action==="reduced"){expect(links.navigation.motion).toBeNull();expect(links.navigation.highlight).toBeTruthy();continue;}
+      tick(40);if(action==="ink")view.onPointerDown(pen(600,500,"pointerdown",{buttons:1,pressure:.5}));else view.onWindowBlur();
+      const top=view.scrollEl.scrollTop;tick(1000);expect(view.scrollEl.scrollTop).toBe(top);expect(links.navigation.motion).toBeNull();
+      expect(links.navigation.highlight).toBeNull();
+    }
+  });
+  test("free-canvas navigation handles negative targets at different zooms without changing scale",()=>{
+    for(const zoom of [.5,2]){
+      const {view,links,a,tick}=setup("free-dots",zoom),{createStroke}=require("../engine/geometry");
+      const target=createStroke([{x:-4000,y:-3000},{x:-3980,y:-2990}],{id:"negative"});target.preserveInk=true;view.engine.document.addWetStroke(target);
+      const link=view.engine.links.create([a.id],[target.id]);view.renderAll();links.navigation.navigate(link.id);tick(1000);
+      expect(links.navigation.visible(target.bbox)).toBe(true);expect(view.zoom).toBe(zoom);
+    }
+  });
+});
+
+describe("independent symbol suggestion indicator", () => {
+  function setup() {
+    const h = zoomHarness(), { view } = h;
+    const indicator = h.attachSuggestion(); h.attachAlternative();
+    view.engine.configure({ symbols: { enabled: true, mode: "suggest" } });
+    const template = require("../engine/symbol-catalog").DEFAULT_TEMPLATES.templates.find(s => s.symbol === "✓");
+    const points = template.strokes[0].map(([x,y]) => ({ x: 200 + x*.5, y: 200 + y*.5 }));
+    const stroke = view.engine.addStroke(points, { createdAt: 1000 });
+    indicator.strokeCompleted(stroke); view.alternativeMenu.strokeCompleted(stroke);
+    view.engine.preparePrimitiveStrokes(); view.syncWetPaths();
+    const space = { code: "Space", key: " ", preventDefault() {}, stopPropagation() {} };
+    return { ...h, indicator, stroke, space };
+  }
+
+  test("renders a vector-only indicator under the ink box; Space confirms directly and undo restores ink", async () => {
+    const { view, indicator, stroke, space, advance } = setup();
+    expect(indicator.isAvailable).toBe(true);
+    expect(indicator.element.children).toHaveLength(1);
+    expect(indicator.icon.children.length).toBeGreaterThan(0);
+    expect(view.alternativeMenu.isOpen).toBe(false);
+    const box = stroke.bbox, original = stroke.points;
+    expect(indicator.element.style.left).toBe(`${(box.maxX-view.canvasOrigin.x)*view.zoom-24}px`);
+    expect(indicator.element.style.top).toBe(`${(box.maxY-view.canvasOrigin.y)*view.zoom+8}px`);
+    view.onKeyDown(space); advance(600); view.onKeyUp(space);
+    expect(view.engine.getContentStrokes()[0].symbol.value).toBe("✓");
+    expect(indicator.isAvailable).toBe(false); expect(view.alternativeMenu.isOpen).toBe(false);
+    await view.undo();
+    expect(view.engine.getContentStrokes()[0].points).toEqual(original);
+    expect(indicator.isAvailable).toBe(false);
+  });
+
+  test("native lower pen button confirms without a menu; movement pans without confirmation", () => {
+    for (const move of [false, true]) {
+      const { view, indicator, event } = setup();
+      const pen = (x, buttons, type="pointermove") => ({ ...event(x,300,type), pointerType:"pen", buttons,
+        button:-1, target:view.svg, pressure:0, stopPropagation() {} });
+      view.onPointerMove(pen(400, 2));
+      if (move) view.onPointerMove(pen(460, 2));
+      view.onPointerMove(pen(move ? 460 : 400, 0));
+      expect(Boolean(view.engine.getContentStrokes()[0].symbol)).toBe(!move);
+      expect(view.alternativeMenu.isOpen).toBe(false);
+      if (!move) expect(indicator.isAvailable).toBe(false);
+    }
+  });
+
+  test("second completed stroke expires the offer and Escape dismisses without changing ink", () => {
+    const { view, indicator, stroke } = setup();
+    indicator.strokeCompleted({id:"later-1"}); view.syncAlternativeMenu(); expect(indicator.isAvailable).toBe(true);
+    indicator.strokeCompleted({id:"later-2"}); view.syncAlternativeMenu(); expect(indicator.isAvailable).toBe(false);
+    view.renderAll(); expect(indicator.isAvailable).toBe(false);
+    const second=setup(); second.view.onKeyDown({code:"Escape",preventDefault(){},stopPropagation(){}});
+    expect(second.indicator.isAvailable).toBe(false); second.view.renderAll(); expect(second.indicator.isAvailable).toBe(false);
+    expect(view.engine.getContentStrokes()[0].points).toEqual(stroke.points);
+  });
+
+  test("a newer alternative action replaces the suggestion and remains the lower-button target", () => {
+    const { view, indicator, space } = setup();
+    const {createStroke}=require("../engine/geometry");
+    const content=createStroke([{x:610,y:610},{x:630,y:620}],{id:"content",createdAt:10000});
+    content.preserveInk=true;view.engine.document.addWetStroke(content);
+    const rectangle=view.engine.addStroke([[500,500],[740,500],[740,740],[500,740],[500,500]].map(([x,y])=>({x,y})),{createdAt:11000});
+    indicator.strokeCompleted(rectangle); view.alternativeMenu.strokeCompleted(rectangle);
+    view.syncWetPaths();
+    expect(indicator.isAvailable).toBe(false);expect(view.alternativeMenu.isAvailable).toBe(true);
+    view.onKeyDown(space);view.onKeyUp(space);
+    expect(view.alternativeMenu.isOpen).toBe(true);
+    expect(view.engine.getContentStrokes().some(stroke=>stroke.symbol)).toBe(false);
+  });
+
+  test("new adjacent handwriting invalidates confirmation of the older suggestion", () => {
+    const { view, indicator, stroke, space } = setup();
+    const { createStroke }=require("../engine/geometry"), box=stroke.bbox;
+    const neighbour=createStroke([{x:box.maxX+2,y:box.minY},{x:box.maxX+15,y:box.maxY}],{createdAt:1500});
+    view.engine.document.addWetStroke(neighbour);
+    view.onKeyDown(space);view.onKeyUp(space);
+    expect(view.engine.getContentStrokes().some(stroke=>stroke.symbol)).toBe(false);
+    expect(indicator.isAvailable).toBe(false);
+  });
+
+  test("worker preview shows suggestions even when it changes no document geometry", async () => {
+    const { view, indicator } = setup(); indicator.reset();
+    indicator.strokeCompleted(view.engine.getContentStrokes()[0]);
+    const suggestions=view.engine.getSymbolSuggestions().map(({points,...item})=>item);
+    view.engine.symbolSuggestions=[];
+    view.runBackground=()=>Promise.resolve({ changed:0, symbolChanged:0, symbolSuggestions:suggestions });
+    await view.prepareVdbPreview();
+    expect(indicator.isAvailable).toBe(true);
+    expect(view.engine.getContentStrokes()[0].symbol).toBeUndefined();
+  });
+});
+
+describe("alternative action menu", () => {
+  function setup(mode = "a4-grid", withContent = true) {
+    const h = zoomHarness(mode), { view, event } = h, menu = h.attachAlternative();
+    const pen = (x, y, type = "pointermove", extra = {}) => ({ ...event(x, y, type),
+      pointerType: "pen", target: view.svg, buttons: 0, button: -1, pressure: 0, stopPropagation() {}, ...extra });
+    const space = { code: "Space", key: " ", preventDefault() {}, stopPropagation() {} };
+    const draw = points => {
+      view.onPointerDown(pen(...points[0], "pointerdown", { button: 0, buttons: 1, pressure: .5 }));
+      for (const point of points.slice(1)) view.onPointerMove(pen(...point, "pointermove", { buttons: 1, pressure: .5 }));
+      view.onPointerEnd(pen(...points.at(-1), "pointerup", { button: 0 }));
+    };
+    const addInk = (points, screen = true) => {
+      const {createStroke}=require("../engine/geometry");
+      const stroke=createStroke(points.map(([x,y])=>screen?view.getPoint(pen(x,y)):{x,y}),{createdAt:Date.now()-10000});
+      stroke.preserveInk=true;view.engine.document.addWetStroke(stroke);return stroke;
+    };
+    if(withContent)addInk([[230,250],[238,255]]);
+    const rectangle = (offset = 0) => {
+      if(offset&&withContent)addInk([[230+offset,250],[238+offset,255]]);
+      draw([[140+offset,180],[340+offset,180],[340+offset,340],[140+offset,340],[140+offset,180]]);
+    };
+    return { ...h, menu, pen, space, draw, rectangle, addInk };
+  }
+
+  test("a recognised shape has a click-through indicator which expires only after the second completed stroke", () => {
+    const {view,menu,rectangle,draw,pen}=setup();
+    rectangle();
+    expect(menu.target.stroke.primitive).toBe("rectangle");expect(menu.element.classList.contains("is-visible")).toBe(true);
+    const box=menu.target.stroke.bbox;
+    expect(menu.element.style.left).toBe(`${(box.maxX-view.canvasOrigin.x)*view.zoom-24}px`);
+    expect(menu.element.style.top).toBe(`${(box.maxY-view.canvasOrigin.y)*view.zoom+8}px`);
+    // Drawing at the indicator is ordinary ink; it is never an open button.
+    const x=parseFloat(menu.element.style.left)+view.svg.getBoundingClientRect().left+8;
+    const y=parseFloat(menu.element.style.top)+view.svg.getBoundingClientRect().top+8;
+    draw([[x,y],[x+8,y+4]]);expect(menu.isOpen).toBe(false);expect(menu.isAvailable).toBe(true);
+    view.onPointerDown(pen(500,500,"pointerdown",{button:0,buttons:1,pressure:.5}));
+    expect(menu.isAvailable).toBe(true);
+    view.onPointerMove(pen(515,505,"pointermove",{buttons:1,pressure:.5}));
+    expect(menu.isAvailable).toBe(true);
+    view.onPointerEnd(pen(515,505,"pointerup",{button:0}));
+    expect(menu.isAvailable).toBe(false);view.renderAll();expect(menu.isAvailable).toBe(false);
+  });
+
+  test("short Space opens three slots on release without ink or camera motion; another tap closes", () => {
+    const {view,menu,rectangle,space,advance}=setup();rectangle();
+    const before=view.getViewData(),top=view.scrollEl.scrollTop;
+    view.onKeyDown(space);expect(view.panState).toBeNull();expect(menu.isOpen).toBe(false);
+    advance(80);view.onKeyUp(space);
+    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["[None]","[None]","[None]"]);
+    expect(view.scrollEl.scrollTop).toBe(top);expect(view.getViewData()).toBe(before);
+    view.onKeyDown(space);advance(80);view.onKeyUp(space);expect(menu.isOpen).toBe(false);
+  });
+
+  test("slow clicks tolerate pen tremor with a stationary camera throughout the press and release", () => {
+    for(const duration of [120,360,700,1500])for(const source of ["space","button"]){
+      const {view,menu,rectangle,space,pen,advance}=setup();rectangle();
+      view.scrollEl.scrollTop=800;view.onPointerMove(pen(400,300));const before=view.getViewData();let panCalls=0;
+      const panBy=view.panBy.bind(view);view.panBy=(x,y)=>{panCalls++;return panBy(x,y);};
+      if(source==="space")view.onKeyDown(space);
+      else view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons:2}));
+      for(let i=0;i<8;i++){
+        advance(duration/8);
+        view.onPointerRawUpdate(pen(400+(i%2?7:-7),300+(i%3?5:-5),"pointerrawupdate",{buttons:source==="space"?0:2}));
+        expect(view.scrollEl.scrollTop).toBe(800);expect(view.panState).toBeNull();
+        if(source==="space"&&i===4)view.onKeyDown({...space,repeat:true});
+      }
+      expect(view.alternativeButton.press.panning).toBe(false);
+      expect(view.scrollEl.scrollTop).toBe(800);
+      if(source==="space")view.onKeyUp(space);
+      else view.onPointerMove(pen(411,306,"pointermove",{buttons:0}));
+      expect(menu.isOpen,`${source}:${duration}`).toBe(true);expect(view.scrollEl.scrollTop).toBe(800);expect(panCalls).toBe(0);
+      expect(view.panState).toBeNull();expect(view.panInertiaFrame).toBeNull();expect(view.panInertia).toBeNull();
+      expect(view.getViewData()).toBe(before);
+    }
+  });
+
+  test("wider tremor and modest directed click drift stay stationary for both button sources", () => {
+    for(const source of ["space","button"])for(const stream of ["pointermove","pointerrawupdate"]){
+      const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();tick();view.scrollEl.scrollTop=800;
+      const send=(x,y,buttons)=>{
+        const packet=pen(x,y,stream,{buttons,button:buttons===2?2:-1});
+        if(stream==="pointerrawupdate")view.onPointerRawUpdate(packet);else view.onPointerMove(packet);
+      };
+      view.onPointerMove(pen(400,300));
+      if(source==="space")view.onKeyDown(space);else send(400,300,2);
+      const points=[[4,0],[8,0],[12,0],[8,0],[4,0],[0,0],[18,0],[-18,0],[18,0],[-18,0],[18,0]];
+      for(const [x,y] of points){
+        advance(16);send(400+x,300+y,source==="space"?0:2);
+        expect(view.panState).toBeNull();expect(view.scrollEl.scrollTop).toBe(800);
+      }
+      if(source==="space")view.onKeyUp(space);else send(418,300,0);
+      expect(menu.isOpen).toBe(true);expect(view.panInertiaFrame).toBeNull();
+      tick(500);expect(view.scrollEl.scrollTop).toBe(800);
+    }
+  });
+
+  test("a brief excursion and a stationary hold cannot move the camera or promote a click by timeout", () => {
+    for(const sustained of [false,true]){
+      const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+      view.onPointerMove(pen(400,300));view.onKeyDown(space);
+      view.onPointerRawUpdate(pen(420,300,"pointerrawupdate"));expect(view.panState).toBeNull();
+      expect(view.scrollEl.scrollLeft).toBe(0);expect(view.alternativeButton.press.panning).toBe(false);
+      advance(20);
+      if(!sustained)view.onPointerRawUpdate(pen(403,302,"pointerrawupdate"));
+      advance(60);
+      if(sustained){
+        expect(view.panState).toBeNull();
+        view.onPointerRawUpdate(pen(425,325,"pointerrawupdate"));
+        expect(view.panState.mode).toBe("space");
+        expect(view.scrollEl.scrollTop).toBe(800);
+      }else {
+        expect(view.alternativeButton.press.panning).toBe(false);
+        expect(view.scrollEl.scrollTop).toBe(800);
+      }
+      view.onKeyUp(space);expect(menu.isOpen).toBe(!sustained);
+    }
+  });
+
+  test("a stale hover position and loss of hover range do not reject a stationary button click", () => {
+    for(const leave of [false,true]){
+      const {view,menu,rectangle,space,pen,advance}=setup();rectangle();
+      view.onPointerMove(pen(100,100));advance(500);view.onKeyDown(space);
+      view.onPointerMove(pen(400,300));expect(view.alternativeButton.press.panning).toBe(false);
+      if(leave)view.onPointerEnd(pen(400,300,"pointerout",{relatedTarget:null}));
+      advance(600);view.onKeyUp(space);expect(menu.isOpen).toBe(true);expect(view.panState).toBeNull();
+    }
+  });
+
+  test("fractional drag starts from its commitment point and eases to 1:1 without replay at any zoom", () => {
+    for(const mode of ["a4-grid","free-dots"])for(const zoom of [.5,1,2])for(const source of ["space","button"])
+      for(const stream of ["pointermove","pointerrawupdate"]){
+      const {view,menu,rectangle,space,pen,advance}=setup(mode);rectangle();view.setZoom(zoom);view.setSurfaceHeight(12000);
+      view.scrollEl.scrollTop=800;if(mode==="free-dots")view.scrollEl.scrollLeft=1200;
+      view.onPointerMove(pen(400,300));const before=view.getViewData(),deltas=[];
+      const panBy=view.panBy.bind(view);view.panBy=(x,y)=>{deltas.push({x,y});return panBy(x,y);};
+      if(source==="space")view.onKeyDown(space);
+      else view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons:2}));
+       advance(500);let state,committedAt,previousTop=800,previousGain=0;
+      for(let i=1;i<=112;i++){
+        advance(8);
+        const packet=pen(400+i*.25,300+i*.125,stream,{buttons:source==="space"?0:2});
+        if(stream==="pointerrawupdate")view.onPointerRawUpdate(packet);else view.onPointerMove(packet);
+        const moved=previousTop-view.scrollEl.scrollTop;
+        if(!state){
+          expect(view.scrollEl.scrollTop).toBe(800);
+          if(view.panState){state=view.panState;committedAt=i;}
+        }else {
+          expect(view.panState).toBe(state);
+          const gain=moved/.125;
+          expect(gain).toBeGreaterThanOrEqual(previousGain-1e-9);expect(gain).toBeLessThanOrEqual(1+1e-9);
+          previousGain=gain;
+        }
+        previousTop=view.scrollEl.scrollTop;
+      }
+      expect(view.alternativeButton.press.panning).toBe(true);
+      expect(committedAt).toBeLessThan(64);expect(previousGain).toBeCloseTo(1,8);
+      expect(deltas.filter(delta=>delta.x||delta.y)).toHaveLength(112-committedAt);
+      for(const delta of deltas){expect(Math.abs(delta.x)).toBeLessThanOrEqual(.25);expect(Math.abs(delta.y)).toBeLessThanOrEqual(.125);}
+      if(source==="space")view.onKeyUp(space);else view.onPointerMove(pen(428,314,"pointermove",{buttons:0}));
+      expect(menu.isOpen).toBe(false);expect(view.panInertiaFrame).not.toBeNull();expect(view.getViewData()).toBe(before);
+      view.stopPanInertia();
+    }
+  });
+
+  test("a coherent run after prolonged tremor commits early and ramps up without a camera discontinuity", () => {
+    const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+    view.onPointerMove(pen(400,300));view.onKeyDown(space);
+    for(let i=0;i<80;i++){advance(8);view.onPointerMove(pen(400,300+(i%2?0:4)));}
+    expect(view.panState).toBeNull();expect(view.scrollEl.scrollTop).toBe(800);
+    for(let i=1;i<=4;i++){
+      advance(8);view.onPointerMove(pen(400,300+i*4));
+      expect(view.scrollEl.scrollTop).toBe(800);expect(view.alternativeButton.press.panning).toBe(i===4);
+    }
+    const state=view.panState;let previous=800,previousDelta=0;
+    for(let i=1;i<=8;i++){
+      advance(8);view.onPointerMove(pen(400,316+i*2));
+      const delta=previous-view.scrollEl.scrollTop;
+      expect(delta).toBeGreaterThan(previousDelta-1e-9);expect(delta).toBeLessThanOrEqual(2);
+      if(i===1)expect(delta).toBeLessThan(.25);
+      previous=view.scrollEl.scrollTop;previousDelta=delta;
+    }
+    expect(previousDelta).toBe(2);view.onPointerMove(pen(400,300));expect(view.panState).toBe(state);
+    view.onKeyUp(space);expect(menu.isOpen).toBe(false);
+    view.stopPanInertia();
+  });
+
+  test("small click drift never reaches the camera, including after release and later animation frames", () => {
+    const {view,menu,rectangle,space,pen,advance,tick,frames}=setup();rectangle();tick();view.scrollEl.scrollTop=800;
+    view.onPointerMove(pen(400,300));view.onKeyDown(space);
+    for(let i=1;i<=5;i++){advance(8);view.onPointerMove(pen(400+i,300+i));}
+    expect(view.scrollEl.scrollTop).toBe(800);expect(view.panState).toBeNull();view.onKeyUp(space);
+    expect(menu.isOpen).toBe(true);
+    expect(view.panInertiaFrame).toBeNull();expect(view.panInertia).toBeNull();expect(frames.size).toBe(0);
+    tick(500);expect(view.scrollEl.scrollTop).toBe(800);
+  });
+
+  test("a sustained drag reaches ordinary speed and has the same relative inertia trajectory", () => {
+    const positions=[];
+    for(const alternative of [false,true]){
+      const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();tick();view.scrollEl.scrollTop=800;
+      if(!alternative)menu.hide();
+      view.onPointerMove(pen(400,300));view.onKeyDown(space);view.onPointerMove(pen(400,300));
+      for(let i=1;i<=40;i++){advance(8);view.onPointerMove(pen(400,300+i*3));}
+      const top=view.scrollEl.scrollTop;view.onKeyUp(space);
+      const frames=[];
+      for(const elapsed of [8,16,32,64,128,256,512]){tick(elapsed);frames.push(view.scrollEl.scrollTop-top);}
+      positions.push(frames);expect(menu.isOpen).toBe(false);
+    }
+    for(let i=0;i<positions[0].length;i++)expect(positions[1][i]).toBeCloseTo(positions[0][i],8);
+  });
+
+  test("a click during either inertia implementation opens the menu on its first release without waiting", () => {
+    for(const source of ["space","button"])for(const compositor of [false,true])for(const delay of [0,80,500]){
+      const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();tick();view.scrollEl.scrollTop=800;
+      let animation;
+      if(compositor)view.surfaceEl.animate=()=>animation={currentTime:0,onfinish:null,cancelled:false,cancel(){this.cancelled=true;}};
+      view.onPointerMove(pen(400,300));view.onKeyDown(space);
+      for(let i=1;i<=10;i++){advance(8);view.onPointerMove(pen(400,300+i*6));}
+      view.onKeyUp(space);expect(Boolean(view.panInertia||view.panInertiaFrame!==null)).toBe(true);
+      tick(delay);
+      if(source==="space")view.onKeyDown(space);
+      else view.onPointerRawUpdate(pen(400,360,"pointerrawupdate",{button:2,buttons:2}));
+      expect(view.panInertiaFrame).toBeNull();expect(view.panInertia).toBeNull();
+      if(compositor)expect(animation.cancelled).toBe(true);
+      const top=view.scrollEl.scrollTop;
+      advance(40);
+      if(source==="space")view.onKeyUp(space);
+      else view.onPointerRawUpdate(pen(400,360,"pointerrawupdate",{buttons:0}));
+      expect(menu.isOpen,`${source}:${compositor}:${delay}`).toBe(true);
+      tick(1000);expect(view.scrollEl.scrollTop).toBe(top);expect(view.panState).toBeNull();
+    }
+  });
+
+  test("a new drag during inertia remains a drag and does not open the menu when released", () => {
+    for(const source of ["space","button"]){
+      const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+      view.onPointerMove(pen(400,300));view.onKeyDown(space);
+      for(let i=1;i<=10;i++){advance(8);view.onPointerMove(pen(400,300+i*6));}
+      view.onKeyUp(space);expect(view.panInertiaFrame).not.toBeNull();
+      if(source==="space")view.onKeyDown(space);
+      else view.onPointerMove(pen(400,360,"pointermove",{button:2,buttons:2}));
+      expect(view.panInertiaFrame).toBeNull();
+      for(let i=1;i<=8;i++){
+        advance(8);view.onPointerMove(pen(400,360+i*4,"pointermove",{buttons:source==="space"?0:2}));
+      }
+      expect(view.alternativeButton.press.panning).toBe(true);
+      if(source==="space")view.onKeyUp(space);else view.onPointerMove(pen(400,392,"pointermove",{buttons:0}));
+      expect(menu.isOpen).toBe(false);expect(view.panInertiaFrame).not.toBeNull();view.stopPanInertia();
+    }
+  });
+
+  test("raw motion and divergent regular packets share one stream for both camera and intent", () => {
+    const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+    let raw=false,anchor=pen(400,300,"pointermove",{timeStamp:0});
+    view.canvasCursor={getPanAnchor:()=>anchor,hasRecentRawMotion:()=>raw};
+    view.onPointerMove(anchor);view.onKeyDown(space);
+    for(let i=1;i<=5;i++){
+      advance(8);raw=true;anchor=pen(400,300+i,"pointerrawupdate",{timeStamp:i*8});
+      view.onPointerRawUpdate(anchor);expect(view.scrollEl.scrollTop).toBe(800);
+      view.onPointerMove(pen(600,600,"pointermove",{timeStamp:i*8+1}));
+      expect(view.scrollEl.scrollTop).toBe(800);expect(view.alternativeButton.press.panning).toBe(false);
+    }
+    view.onKeyUp(space);expect(menu.isOpen).toBe(true);expect(view.panInertiaFrame).toBeNull();
+  });
+
+  test("switching input streams rebases motion without a false drag or deferred camera jump", () => {
+    const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+    view.onPointerMove(pen(400,300,"pointermove",{timeStamp:0}));view.onKeyDown(space);
+    advance(8);view.onPointerMove(pen(400.1,300.1,"pointermove",{timeStamp:8}));
+    expect(view.scrollEl.scrollTop).toBe(800);
+    advance(8);view.onPointerRawUpdate(pen(600,500,"pointerrawupdate",{timeStamp:16}));
+    // The raw stream has a different origin, not 200 px of user movement.
+    expect(view.scrollEl.scrollTop).toBe(800);expect(view.alternativeButton.press.panning).toBe(false);
+    advance(8);view.onPointerRawUpdate(pen(600.1,500.1,"pointerrawupdate",{timeStamp:24}));
+    expect(view.scrollEl.scrollTop).toBe(800);
+    // An older queued packet must change neither intent nor camera position.
+    view.onPointerRawUpdate(pen(900,900,"pointerrawupdate",{timeStamp:20}));
+    expect(view.scrollEl.scrollTop).toBe(800);expect(view.alternativeButton.press.panning).toBe(false);
+    view.onKeyUp(space);expect(menu.isOpen).toBe(true);expect(view.panInertiaFrame).toBeNull();
+  });
+
+  test("a sparse displaced release neither opens a menu nor replays tentative motion", () => {
+    const {view,menu,rectangle,pen}=setup();rectangle();view.scrollEl.scrollTop=800;
+    view.onPointerMove(pen(400,300,"pointermove",{button:2,buttons:2}));
+    view.onPointerMove(pen(400,324,"pointermove",{buttons:0}));
+    expect(menu.isOpen).toBe(false);expect(view.scrollEl.scrollTop).toBe(800);
+    expect(view.panState).toBeNull();expect(view.panInertiaFrame).toBeNull();
+  });
+
+  test("a native click uses its raw endpoint when the release packet has divergent regular coordinates", () => {
+    const {view,menu,rectangle,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+    view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{buttons:2,button:2,timeStamp:0}));
+    advance(8);view.onPointerRawUpdate(pen(401,301,"pointerrawupdate",{buttons:2,timeStamp:8}));
+    view.onPointerMove(pen(800,800,"pointermove",{buttons:0,timeStamp:9}));
+    expect(menu.isOpen).toBe(true);expect(view.scrollEl.scrollTop).toBe(800);expect(view.panState).toBeNull();
+  });
+
+  test("coalesced and individually delivered motion have matching recognition, onset and inertia", () => {
+    const results=[];
+    for(const batched of [false,true]){
+      const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();tick();view.scrollEl.scrollTop=800;
+      view.onPointerMove(pen(400,300,"pointermove",{timeStamp:0}));view.onKeyDown(space);
+      const packets=Array.from({length:16},(_,i)=>pen(400,302+i*2,"pointermove",{timeStamp:8+i*8}));
+      if(batched){advance(128);view.onPointerMove({...packets.at(-1),getCoalescedEvents:()=>packets});}
+      else for(const packet of packets){advance(8);view.onPointerMove(packet);}
+      expect(view.alternativeButton.press.panning).toBe(true);
+      const positions=[view.scrollEl.scrollTop];view.onKeyUp(space);
+      for(const elapsed of [8,16,32,64,128]){tick(elapsed);positions.push(view.scrollEl.scrollTop);}
+      results.push(positions);expect(menu.isOpen).toBe(false);
+    }
+    for(let i=0;i<results[0].length;i++)expect(results[1][i]).toBeCloseTo(results[0][i],8);
+  });
+
+  test("release during the speed ramp uses camera velocity rather than the suppressed pen velocity", () => {
+    const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();tick();view.scrollEl.scrollTop=800;
+    view.onPointerMove(pen(400,300));view.onKeyDown(space);
+    for(let i=1;i<=4;i++){advance(8);view.onPointerMove(pen(400,300+i*4));}
+    expect(view.scrollEl.scrollTop).toBe(800);expect(view.panState).not.toBeNull();
+    advance(8);view.onPointerMove(pen(400,317));
+    const moved=800-view.scrollEl.scrollTop;expect(moved).toBeGreaterThan(0);expect(moved).toBeLessThan(.01);
+    view.onKeyUp(space);tick(8);
+    expect(800-view.scrollEl.scrollTop).toBeLessThan(.02);expect(menu.isOpen).toBe(false);
+    view.stopPanInertia();
+  });
+
+  test("switching streams during a pan rebases both directions without adding motion or another ease-in", () => {
+    const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+    view.onPointerMove(pen(400,300,"pointermove",{timeStamp:0}));view.onKeyDown(space);
+    for(let i=1;i<=8;i++){advance(8);view.onPointerMove(pen(400,300+i*4,"pointermove",{timeStamp:i*8}));}
+    const state=view.panState,top=view.scrollEl.scrollTop;
+    advance(8);view.onPointerRawUpdate(pen(700,600,"pointerrawupdate",{timeStamp:72}));
+    expect(view.scrollEl.scrollTop).toBe(top);
+    advance(8);view.onPointerRawUpdate(pen(700,601,"pointerrawupdate",{timeStamp:80}));
+    expect(view.scrollEl.scrollTop).toBe(top-1);
+    view.onPointerRawUpdate(pen(900,900,"pointerrawupdate",{timeStamp:76}));expect(view.scrollEl.scrollTop).toBe(top-1);
+    advance(100);view.onPointerMove(pen(1000,900,"pointermove",{timeStamp:180}));
+    expect(view.scrollEl.scrollTop).toBe(top-1);
+    advance(8);view.onPointerMove(pen(1000,902,"pointermove",{timeStamp:188}));
+    expect(view.scrollEl.scrollTop).toBe(top-3);expect(view.panState).toBe(state);
+    view.onKeyUp(space);expect(menu.isOpen).toBe(false);view.stopPanInertia();
+  });
+
+  test("empty shapes stay hidden, and the first enclosed input enables the fading click-through indicator", () => {
+    const {view,menu,rectangle,draw}=setup("a4-grid",false);rectangle();
+    expect(menu.isAvailable).toBe(false);expect(menu.element.classList.contains("is-visible")).toBe(false);
+    draw([[230,250],[238,255]]);
+    expect(menu.isAvailable).toBe(true);expect(menu.element.classList.contains("is-visible")).toBe(true);
+    expect(menu.element.attributes["aria-hidden"]).toBe("false");menu.open();
+    const left=menu.element.style.left,top=menu.element.style.top;
+    menu.hide();expect(menu.isAvailable).toBe(false);expect(menu.open()).toBe(false);
+    expect(menu.element.classList.contains("is-visible")).toBe(false);expect(menu.menuEl.hidden).toBe(true);
+    // Keep the visual at its last position for CSS fade-out, without an active context.
+    expect(menu.element.style.left).toBe(left);expect(menu.element.style.top).toBe(top);
+    expect(menu.element.attributes["aria-hidden"]).toBe("true");
+    view.syncWetPaths();expect(menu.isAvailable).toBe(false);
+  });
+
+  test("interaction rules use real contours, exclude source strokes and ignore pen-up jumps", () => {
+    const {createAlternativeActionRegistry}=require("../src/alternative-actions"),{createStroke}=require("../engine/geometry");
+    const registry=createAlternativeActionRegistry();
+    const stroke=(points,id)=>createStroke(points.map(([x,y,move])=>({x,y,...(move?{move:true}:{})})),{id});
+    const rect=stroke([[0,0],[100,0],[100,100],[0,100],[0,0]],"rectangle");rect.primitive="rectangle";
+    const ellipse=stroke(Array.from({length:73},(_,i)=>[50+50*Math.cos(i*Math.PI/36),50+30*Math.sin(i*Math.PI/36)]),"ellipse");
+    ellipse.primitive="ellipse";ellipse.ellipse={cx:50,cy:50,rx:50,ry:30,rotation:0};
+    const enabled=(shape,ink)=>Boolean(registry.resolve(shape,{strokes:[shape,...ink],cellSize:16}));
+    for(const shape of [rect,ellipse]){
+      expect(enabled(shape,[])).toBe(false);
+      expect(enabled(shape,[stroke([[45,45],[55,55]],"inside")])).toBe(true);
+      expect(enabled(shape,[stroke([[-10,50],[110,50]],"crossing")])).toBe(true);
+      expect(enabled(shape,[stroke([[-10,50],[110,50,true]],"jump")])).toBe(false);
+      expect(enabled(shape,[stroke([[200,200],[210,210]],"outside")])).toBe(false);
+      shape.primitiveSources=[stroke([[45,45],[55,55]],"source")];
+      expect(enabled(shape,[shape.primitiveSources[0]])).toBe(false);
+    }
+    expect(enabled(rect,[stroke([[0,0],[100,0]],"border")])).toBe(false);
+    expect(enabled(ellipse,[stroke([[2,21],[5,22]],"bbox-corner")])).toBe(false);
+    // A diamond-shaped rectangle must not use its axis-aligned bounding box.
+    const diamond=stroke([[50,0],[100,50],[50,100],[0,50],[50,0]],"diamond");diamond.primitive="rectangle";
+    expect(enabled(diamond,[stroke([[2,2],[5,5]],"bbox-only")])).toBe(false);
+  });
+
+  test("wave interactions are limited to nearby ink above its actual path, including rotated and reversed waves", () => {
+    const {createAlternativeActionRegistry}=require("../src/alternative-actions"),{createStroke}=require("../engine/geometry");
+    const registry=createAlternativeActionRegistry();
+    for(const angle of [0,.5])for(const reverse of [false,true]){
+      const project=([x,y])=>({x:x*Math.cos(angle)-y*Math.sin(angle),y:x*Math.sin(angle)+y*Math.cos(angle)});
+      const points=Array.from({length:101},(_,i)=>[i*2,8*Math.sin(i*Math.PI/10)]);
+      const shape=createStroke((reverse?points.toReversed():points).map(project),{id:"wave"});
+      shape.primitive="wave";shape.wave={baseline:{dx:Math.cos(angle),dy:Math.sin(angle)}};
+      const enabled=vertices=>{
+        const ink=createStroke(vertices.map(project),{id:"ink"});
+        return Boolean(registry.resolve(shape,{strokes:[shape,ink],cellSize:16}));
+      };
+      expect(Boolean(registry.resolve(shape,{strokes:[shape],cellSize:16}))).toBe(false);
+      expect(enabled([[80,-20],[85,-25]])).toBe(true);
+      expect(enabled([[80,25],[85,30]])).toBe(false);
+      expect(enabled([[80,-100],[85,-110]])).toBe(false);
+      expect(enabled([[300,-20],[310,-25]])).toBe(false);
+    }
+  });
+
+  test("deliberate movement after any hold and key repeats commits to pan and cannot open a menu", () => {
+    for(const action of ["move","hold","repeat"]){
+      const {view,menu,rectangle,space,pen,advance}=setup();rectangle();
+      view.scrollEl.scrollTop=800;view.onPointerMove(pen(400,300));
+      const before=view.getViewData();view.onKeyDown(space);
+      if(action!=="move") {advance(250);if(action==="repeat")view.onKeyDown({...space,repeat:true});}
+      view.onPointerMove(pen(430,350));
+      expect(view.panState.mode).toBe("space");expect(view.scrollEl.scrollTop).toBe(800);
+      advance(8);view.onPointerMove(pen(430,354));expect(view.scrollEl.scrollTop).toBeLessThan(800);
+      expect(view.scrollEl.scrollTop).toBeGreaterThan(796);
+      view.onKeyUp(space);expect(menu.isOpen).toBe(false);expect(view.panState).toBeNull();
+      expect(view.getViewData()).toBe(before);
+    }
+  });
+
+  test("native barrel transitions support hover taps and drags, including release during tip contact", () => {
+    for(const drag of [false,true]){
+      const {view,menu,rectangle,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+      view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons:2}));
+      expect(menu.isOpen).toBe(false);expect(view.alternativeButton.press.panning).toBe(false);
+      if(drag){
+        view.onPointerRawUpdate(pen(420,330,"pointerrawupdate",{buttons:3}));expect(view.scrollEl.scrollTop).toBe(800);
+        advance(8);view.onPointerRawUpdate(pen(420,334,"pointerrawupdate",{buttons:3}));
+        expect(view.scrollEl.scrollTop).toBeLessThan(800);expect(view.scrollEl.scrollTop).toBeGreaterThan(796);
+      }
+      advance(50);view.onPointerMove(pen(drag?420:400,drag?330:300,"pointermove",{buttons:1}));
+      expect(menu.isOpen).toBe(!drag);expect(view.panState).toBeNull();
+      view.onPointerEnd(pen(420,330,"pointerup",{button:0}));expect(view.engine.getContentStrokes()).toHaveLength(2);
+    }
+  });
+
+  test("Space mapping and simultaneous native packets have a single release owner", () => {
+    const {view,menu,rectangle,pen,space,advance}=setup();rectangle();
+    view.onPointerMove(pen(400,300));
+    view.onKeyDown(space);view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons:2}));
+    advance(50);view.onKeyUp(space);expect(menu.isOpen).toBe(true);
+    // A queued native down packet after key-up must not create another tap.
+    view.onPointerMove(pen(400,300,"pointermove",{buttons:2}));
+    expect(view.alternativeButton.press).toBeNull();expect(view.panState).toBeNull();
+    view.onPointerMove(pen(400,300,"pointermove",{buttons:0}));expect(menu.isOpen).toBe(true);
+  });
+
+  test("a reacquired primary pen rebases a pending or active Space gesture without turning pan into a tap", () => {
+    for(const held of [false,true]){
+      const {view,menu,rectangle,pen,space,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+      view.onPointerMove(pen(400,300));view.onKeyDown(space);
+      if(held)advance(250);
+      view.onPointerMove(pen(600,400,"pointermove",{pointerId:22}));
+      view.onPointerMove(pen(620,430,"pointermove",{pointerId:22}));
+      expect(view.panState.pointerId).toBe(22);expect(view.scrollEl.scrollTop).toBe(800);
+      advance(8);view.onPointerMove(pen(620,434,"pointermove",{pointerId:22}));
+      expect(view.scrollEl.scrollTop).toBeLessThan(800);expect(view.scrollEl.scrollTop).toBeGreaterThan(796);
+      view.onKeyUp(space);expect(menu.isOpen).toBe(false);expect(view.panState).toBeNull();
+    }
+  });
+
+  test("ellipse, wave and a four-contact rectangle activate through real recognition", () => {
+    for(const primitive of ["ellipse","wave","rectangle"]){
+      const {view,menu,draw}=setup();view.engine.configure({scratchErase:false,arrowGestures:false});
+      if(primitive==="ellipse")draw(Array.from({length:81},(_,i)=>[300+110*Math.cos(i*Math.PI/40),300+80*Math.sin(i*Math.PI/40)]));
+      else if(primitive==="wave")draw(Array.from({length:161},(_,i)=>[100+i*4,300+48*Math.sin(i*6*Math.PI/160)]));
+      else for(const side of [[[140,180],[340,180]],[[340,180],[340,340]],[[340,340],[140,340]],[[140,340],[140,180]]])draw(side);
+      expect(menu.target?.stroke.primitive,primitive).toBe(primitive);
+      expect(menu.element.classList.contains("is-visible"),primitive).toBe(true);
+    }
+  });
+
+  test("worker recognition updates recent input context without reactivating expired indicators", async () => {
+    const {view,menu,tick,addInk}=setup(),{createStroke}=require("../engine/geometry");
+    const {BackgroundEngine}=require("../engine/background"),background=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
+    try{
+      addInk([[300,280],[310,290]],false);
+      const shape=createStroke(Array.from({length:81},(_,i)=>({x:300+110*Math.cos(i*Math.PI/40),y:300+80*Math.sin(i*Math.PI/40)})),{id:"worker-ellipse"});
+      shape.pendingPrimitive=true;view.engine.document.addWetStroke(shape);menu.strokeCompleted(shape);
+      view.runBackground=operation=>background.run(operation,view.engine.options,{
+        wetStrokes:view.engine.getWetStrokes(),nodes:view.engine.getNodes(),canvas:view.engine.document.canvas});
+      await view.prepareVdbPreview({symbols:false});tick();expect(menu.target?.stroke.primitive).toBe("ellipse");
+      menu.strokeCompleted({id:"next"});menu.strokeCompleted({id:"second"});
+      await view.prepareVdbPreview({symbols:false});tick();expect(menu.isAvailable).toBe(false);
+    }finally{background.close();}
+  });
+
+  test("contact and lift while Space is pending do not ink, while an eraser cannot start an alternative pan", () => {
+    const {view,menu,rectangle,pen,space,advance}=setup();rectangle();const before=view.getViewData();
+    view.onKeyDown(space);
+    view.onPointerDown(pen(140,180,"pointerdown",{button:0,buttons:1,pressure:.5}));
+    view.onPointerEnd(pen(140,180,"pointerup",{button:0}));
+    view.onPointerEnd(pen(140,180,"lostpointercapture"));advance(40);view.onKeyUp(space);
+    expect(menu.isOpen).toBe(true);expect(view.getViewData()).toBe(before);
+    menu.close();view.onKeyDown(space);
+    view.onPointerDown(pen(400,300,"pointerdown",{button:5,buttons:32}));
+    view.onPointerMove(pen(430,350,"pointermove",{buttons:32}));
+    advance(300);view.onKeyUp(space);expect(menu.isOpen).toBe(false);expect(view.panState).toBeNull();
+  });
+
+  test("outside dismissal consumes the entire contact, and empty slots close without ink", () => {
+    for(const where of ["outside","slot"]){
+      const {view,menu,rectangle,pen}=setup();rectangle();menu.open();const before=view.getViewData();
+      const target=where==="slot"?menu.buttons[0].element:view.svg;
+      view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
+      view.onPointerMove(pen(400,300,"pointermove",{buttons:1,target}));
+      view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
+      expect(menu.isOpen).toBe(false);expect(view.drawing).toBe(false);expect(view.getViewData()).toBe(before);
+      expect(menu.pointer).toBeNull();
+    }
+  });
+
+  test("a new shape replaces the context, while pan/zoom and compilation retain its current bbox", () => {
+    for(const mode of ["a4-grid","free-dots"]){
+      const {view,menu,rectangle}=setup(mode);rectangle();const first=menu.target.stroke.id;
+      rectangle(300);expect(menu.target.stroke.id).not.toBe(first);const id=menu.target.stroke.id;
+      view.setZoom(2);const box=menu.target.stroke.bbox;
+      expect(menu.element.style.left).toBe(`${(box.maxX-view.canvasOrigin.x)*2-24}px`);
+      view.engine.compileWetStrokes();view.renderAll();expect(menu.target.stroke.id).toBe(id);
+      view.engine.document.removeStrokes([id]);view.renderAll();expect(menu.isAvailable).toBe(false);
+    }
+  });
+
+  test("delayed recognition and worker replacements activate only recent input, not old loaded shapes", () => {
+    const {view,menu,addInk}=setup(),{createStroke}=require("../engine/geometry");
+    addInk([[45,45],[55,55]],false);
+    const shape=createStroke([{x:0,y:0},{x:100,y:100}],{id:"late"});
+    view.engine.document.addWetStroke(shape);menu.strokeCompleted(shape);view.syncWetPaths();expect(menu.isAvailable).toBe(false);
+    const recognised={...shape,primitive:"ellipse"};
+    view.engine.document.wetStrokes=view.engine.document.wetStrokes.map(stroke=>stroke.id===shape.id?recognised:stroke);view.syncWetPaths();
+    expect(menu.target.stroke).toBe(recognised);
+    menu.strokeCompleted({id:"one"});view.syncWetPaths();expect(menu.isAvailable).toBe(true);
+    menu.strokeCompleted({id:"two"});view.syncWetPaths();expect(menu.isAvailable).toBe(false);
+    menu.reset();view.syncWetPaths();expect(menu.isAvailable).toBe(false);
+  });
+
+  test("custom bindings, menus and tools work through the same slots and receive shape context", () => {
+    const {view,menu,pen}=setup(),{createStroke}=require("../engine/geometry");let selected;
+    menu.registry.registerTool({id:"custom",label:"Custom",run:context=>{selected=context;}})
+      .registerMenu({id:"custom-menu",slots:[{id:"custom-slot",toolId:"custom"}]})
+      .bindPrimitive("custom-shape","custom-menu");
+    const shape=createStroke([{x:20,y:20},{x:200,y:200}],{id:"custom-ink"});shape.primitive="custom-shape";
+    view.engine.document.addWetStroke(shape);menu.strokeCompleted(shape);view.syncWetPaths();menu.open();
+    expect(menu.buttons[0].element.textContent).toBe("Custom");const target=menu.buttons[0].element;
+    view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
+    view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
+    expect(selected.stroke).toBe(shape);expect(selected.view).toBe(view);expect(selected.slot.id).toBe("custom-slot");
+    expect(menu.isOpen).toBe(false);expect(view.drawing).toBe(false);
+  });
+
+  test("the wave color action resolves connected ink, saves once and redraws wet and compiled paths through undo/redo", async () => {
+    const {view,menu,addInk,pen,document}=setup("free-dots",false);
+    const animations=[],createElement=document.createElementNS;
+    document.createElementNS=()=>{
+      const element=createElement();element.animate=(keyframes,options)=>{
+        const animation={keyframes,options,element,cancel(){this.cancelled=true;}};animations.push(animation);return animation;
+      };return element;
+    };
+    const {createStroke,bboxOfStrokes}=require("../engine/geometry");
+    const {TEST_TEXT_COLOR}=require("../src/alternative-tools");
+    const first=addInk([[40,80],[40,20]],false);
+    const crossing=createStroke([{x:35,y:25},{x:160,y:25}],{id:"crossing",createdAt:1000});
+    const untouched=createStroke([{x:200,y:25},{x:220,y:30}],{id:"untouched",createdAt:1000});
+    view.engine.document.addNode({id:"compiled",kind:"text",strokes:[crossing,untouched],bbox:bboxOfStrokes([crossing,untouched])});
+    const wave=createStroke(Array.from({length:81},(_,i)=>({x:i,y:100+5*Math.sin(i*Math.PI/10)})),{id:"wave"});
+    wave.primitive="wave";view.engine.document.addWetStroke(wave);menu.strokeCompleted(wave);view.renderAll();
+    const previous=view.strokePaths.get(first.id),otherPath=view.strokePaths.get(untouched.id);
+    let saves=0;view.saveNow=async()=>{saves++;};
+    menu.open();expect(menu.buttons.map(button=>button.element.textContent)).toEqual(["Изменить цвет текста","[None]","[None]"]);
+    const target=menu.buttons[0].element;
+    view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
+    view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
+    expect(menu.isOpen).toBe(false);expect(view.drawing).toBe(false);expect(view.toolHost.mode).toBeNull();
+    expect(first.color).toBe(TEST_TEXT_COLOR);expect(crossing.color).toBe(TEST_TEXT_COLOR);
+    expect(untouched.color).toBeUndefined();expect(view.engine.getContentStrokes().some(stroke=>stroke.id===wave.id)).toBe(false);
+    expect(view.strokePaths.get(first.id)).not.toBe(previous);
+    for(const id of [first.id,crossing.id])expect(view.strokePaths.get(id).style["--graphite-stroke-color"]).toBe(TEST_TEXT_COLOR);
+    expect(view.strokePaths.get(untouched.id)).toBe(otherPath);
+    expect(view.engine.history.undoCount).toBe(1);expect(saves).toBe(1);
+    expect(menu.isAvailable).toBe(false);
+    const fade=animations.find(animation=>animation.keyframes[0].opacity===1);
+    expect(fade.options.duration).toBe(180 / 1.75);expect(fade.keyframes.at(-1).opacity).toBe(0);
+    expect(fade.element.parentNode).toBe(view.colorFeedback.layer);
+    const recolors=animations.filter(animation=>animation.keyframes[0].stroke);
+    expect(recolors).toHaveLength(2);
+    expect(recolors.every(animation=>animation.options.duration===160 / 1.75&&animation.keyframes.at(-1).stroke===TEST_TEXT_COLOR)).toBe(true);
+    await view.undo();expect(view.strokePaths.get(first.id).style["--graphite-stroke-color"]).toBeUndefined();
+    expect(view.engine.getContentStrokes().some(stroke=>stroke.id===wave.id)).toBe(true);
+    expect(animations.every(animation=>animation.cancelled)).toBe(true);expect(view.colorFeedback.layer).toBeNull();
+    await view.redo();expect(view.strokePaths.get(first.id).style["--graphite-stroke-color"]).toBe(TEST_TEXT_COLOR);
+    expect(view.engine.getContentStrokes().some(stroke=>stroke.id===wave.id)).toBe(false);
+  });
+
+  test("blur, Escape, cancellation, clear, undo and close cancel pending opens and timers", async () => {
+    for(const reason of ["blur","escape","cancel","clear","undo","close"]){
+      const {view,menu,rectangle,space,advance,pen,timers}=setup();rectangle();view.onKeyDown(space);
+      if(reason==="blur")view.onWindowBlur();
+      else if(reason==="escape")view.onKeyDown({code:"Escape",preventDefault(){}});
+      else if(reason==="cancel")view.onPointerEnd(pen(140,180,"pointercancel"));
+      else if(reason==="clear")view.clear();
+      else if(reason==="undo")await view.undo();
+      else {menu.element.remove=()=>{};await view.onClose();}
+      advance(1000);view.onKeyUp(space);expect(menu.isOpen,reason).toBe(false);
+      expect(view.alternativeButton.press,reason).toBeNull();expect(timers.size,reason).toBe(0);
+    }
+  });
+});
+
+describe("short color feedback", () => {
+  test("filled ink and recognized text interpolate and the faded gesture is removed on completion", () => {
+    const {ColorFeedback}=require("../src/alternative-tools/color-feedback"),animations=[];
+    const doc={defaultView:{getComputedStyle:element=>({stroke:element.stroke,fill:element.fill})}};
+    const element=(stroke,fill)=>{
+      const el=new Element();el.ownerDocument=doc;el.stroke=stroke;el.fill=fill;
+      el.animate=(keyframes,options)=>{const animation={keyframes,options,cancel(){}};animations.push(animation);return animation;};
+      return el;
+    };
+    const old=element("black","black"),oldText=element("none","black"),nodeLayer=new Element();nodeLayer.appendChild(oldText);
+    const view={strokePaths:new Map([["ink",old]]),engine:{getNodes:()=>[{id:"text",renderMode:"text",strokes:[{id:"ink"}]}]},
+      renderedNodes:new Map([["text",{nodeLayer}]]),svg:new Element(),createStrokePath:()=>element("black","none")};
+    const feedback=new ColorFeedback(view,()=>new Element()),captured=feedback.capture({id:"wave"},[{id:"ink"}]);
+    view.strokePaths.set("ink",element("red","red"));nodeLayer.children[0]=element("none","red");
+    feedback.play(captured);
+    expect(animations.map(animation=>animation.options.duration)).toEqual([160 / 1.75,160 / 1.75,180 / 1.75]);
+    expect(animations[0].keyframes).toEqual([{stroke:"black",fill:"black"},{stroke:"red",fill:"red"}]);
+    expect(animations[1].keyframes).toEqual([{fill:"black"},{fill:"red"}]);
+    for(const animation of animations)animation.onfinish();
+    expect(feedback.animations.size).toBe(0);expect(feedback.layer.children).toHaveLength(0);
+    expect(captured.wave.parentNode).toBeNull();feedback.clear();expect(view.svg.children).toHaveLength(0);
+  });
+
+  test("reduced motion leaves no temporary wave or animation", () => {
+    const {view}=harness(),{createStroke}=require("../engine/geometry");
+    view.motionQuery={matches:true};
+    const wave=createStroke([{x:0,y:10},{x:20,y:10}],{id:"wave"});wave.primitive="wave";
+    const feedback=view.captureColorFeedback(wave,[]);view.playColorFeedback(feedback);
+    expect(view.colorFeedback.layer).toBeNull();expect(view.colorFeedback.animations.size).toBe(0);
+  });
+});
+
+describe("field tool view integration", () => {
+  function addField(view, id, x, y = 50, width = 60) {
+    const { createStroke, bboxOfStrokes } = require("../engine/geometry");
+    const strokes = [createStroke([{x,y},{x:x+width,y:y+20}], {id:`${id}-ink`,createdAt:1000})];
+    return view.engine.document.addNode({id,kind:"text",strokes,bbox:bboxOfStrokes(strokes),createdAt:1000});
+  }
+  function keyboard(view, code) {
+    view.leaf = {}; view.app = {workspace:{activeLeaf:view.leaf}};
+    view.onKeyDown({code,preventDefault(){},stopPropagation(){}});
+  }
+
+  test("tool routing precedes calibration, previews once per frame, saves only committed state and supports undo", async () => {
+    const {view,event,tick,frames} = harness();
+    addField(view,"field",40); view.renderAll();
+    let saves=0,calibrations=0;
+    view.saveNow=async()=>{saves++;};
+    view.plugin.needsSymbolCalibration=()=>true; view.plugin.openSymbolRecorder=()=>{calibrations++;};
+    view.activateTool("transform");
+    view.onPointerDown(event(70,60,"pointerdown"));
+    view.onPointerMove(event(80,70)); view.onPointerMove(event(90,80));
+    expect(frames.size).toBe(1); expect(view.engine.document.getNode("field").bbox.minX).toBe(40);
+    tick(); expect(view.engine.document.getNode("field").bbox.minX).toBe(40);
+    expect(view.toolHost.bbox.minX).toBe(60);
+    expect(view.renderedNodes.get("field").nodeLayer.attributes.transform).toBe("matrix(1 0 0 1 20 20)");
+    expect(JSON.parse(view.getViewData()).nodes[0].bbox.minX).toBe(40);
+    expect(view.engine.history.undoCount).toBe(0); expect(calibrations).toBe(0);
+    view.onPointerEnd(event(100,90,"pointerup"));
+    expect(view.engine.document.getNode("field").bbox.minX).toBe(70);
+    expect(view.engine.history.undoCount).toBe(1); expect(saves).toBe(1);
+    expect(view.engine.getWetStrokes()).toHaveLength(0); expect(view.toolGroup.children.length).toBeGreaterThan(0);
+    await view.undo(); expect(view.engine.document.getNode("field").bbox.minX).toBe(40);
+    await view.redo(); expect(view.engine.document.getNode("field").bbox.minX).toBe(70);
+  });
+
+  test("uniform corner scaling keeps its opposite corner fixed", () => {
+    const {view,event,tick}=harness(); addField(view,"field",40);
+    view.activateTool("transform"); view.onPointerDown(event(70,60,"pointerdown")); view.onPointerEnd(event(70,60,"pointerup"));
+    view.onPointerDown(event(100,70,"pointerdown")); view.onPointerMove(event(160,90)); tick();
+    expect(view.engine.document.getNode("field").bbox).toEqual({minX:40,minY:50,maxX:100,maxY:70});
+    expect(view.toolHost.bbox).toEqual({minX:40,minY:50,maxX:160,maxY:90});
+    expect(view.renderedNodes.get("field").nodeLayer.attributes.transform).toBe("matrix(2 0 0 2 -40 -50)");
+    expect(view.toolHost.transformOverlay.handles.every(handle=>handle.attributes.width===9)).toBe(true);
+    view.onPointerEnd(event(160,90,"pointerup"));
+    expect(view.engine.document.getNode("field").bbox).toEqual({minX:40,minY:50,maxX:160,maxY:90});
+    expect(view.engine.history.undoCount).toBe(1);
+  });
+
+  test("overlap taps cycle layers without geometry/history changes, while a drag moves the chosen layer", () => {
+    const {view,event,tick}=harness();
+    for(const id of ["a","b","c"])addField(view,id,40);
+    view.renderAll();view.saveNow=()=>{};view.activateTool("transform");
+    const before=view.getViewData();
+    const tap=(x=70,y=60)=>{view.onPointerDown(event(70,60,"pointerdown"));view.onPointerEnd(event(x,y,"pointerup"));};
+    for(const id of ["a","b","c","a"]){
+      tap(72,61);expect(view.toolHost.selectedIds).toEqual([id]);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
+    }
+    view.onPointerDown(event(70,60,"pointerdown"));view.onPointerMove(event(73,60));tick();
+    expect(view.toolHost.bbox.minX).toBe(40);
+    view.onPointerMove(event(100,80));tick();
+    expect(view.toolHost.selectedIds).toEqual(["a"]);expect(view.toolHost.bbox.minX).toBe(70);
+    view.onPointerEnd(event(110,80,"pointerup"));
+    expect(view.engine.document.getNode("a").bbox.minX).toBe(80);
+    expect(view.engine.document.getNode("b").bbox.minX).toBe(40);
+    expect(view.engine.history.undoCount).toBe(1);
+  });
+
+  test("only true overlaps defer transforms; Alt, nearby fields and handles do not cycle selection", () => {
+    for(const zoom of [.5,1,2]){
+      const {view,event,tick}=harness();view.zoom=zoom;
+      addField(view,"a",40);addField(view,"nearby",40,65);view.renderAll();view.saveNow=()=>{};
+      const point=(x,y,type)=>({...event(x*zoom,y*zoom,type),altKey:true});
+      view.activateTool("transform");
+      expect(view.engine.tools.resolver.at({x:70,y:60},14/zoom).length).toBeGreaterThan(1);
+      expect(view.engine.tools.resolver.at({x:70,y:60},0).map(node=>node.id)).toEqual(["a"]);
+      view.onPointerDown(point(70,60,"pointerdown"));view.onPointerEnd(point(70,60,"pointerup"));
+      view.onPointerDown(point(70,60,"pointerdown"));
+      expect(view.toolHost.selectedIds).toEqual(["a"]);
+      view.onPointerMove(point(70+.5/zoom,60));tick();
+      expect(view.toolHost.bbox.minX).toBeCloseTo(40+.5/zoom);
+      view.onPointerEnd(point(70+.5/zoom,60,"pointerup"));
+      expect(view.engine.history.undoCount).toBe(1);
+    }
+    const {view,event,tick}=harness();addField(view,"a",40);addField(view,"b",40);view.renderAll();view.saveNow=()=>{};
+    view.activateTool("transform");view.onPointerDown(event(70,60,"pointerdown"));view.onPointerEnd(event(70,60,"pointerup"));
+    view.onPointerDown(event(100,70,"pointerdown"));view.onPointerMove(event(101,70));tick();
+    expect(view.toolHost.bbox.maxX).toBeGreaterThan(100);
+    view.onPointerEnd(event(101,70,"pointerup"));expect(view.toolHost.selectedIds).toEqual(["a"]);
+  });
+
+  test("a coalesced excursion or cancelled overlap contact cannot become a layer-selection tap", () => {
+    for(const end of ["pointerup","pointercancel","lostpointercapture"]){
+      const {view,event}=harness();addField(view,"a",40);addField(view,"b",40);view.renderAll();
+      view.activateTool("transform");
+      view.onPointerDown(event(70,60,"pointerdown"));view.onPointerEnd(event(70,60,"pointerup"));
+      view.onPointerDown(event(70,60,"pointerdown"));
+      view.onPointerMove({...event(70,60),getCoalescedEvents:()=>[event(90,60),event(70,60)]});
+      view.onPointerEnd(event(70,60,end));
+      expect(view.toolHost.selectedIds).toEqual(["a"]);expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("many visual preview frames perform no geometry work or full renders and commit only the final pointer position", () => {
+    for(const text of [false,true]){
+      const {view,event,tick,frames}=harness();addField(view,"field",40);addField(view,"stationary",300);
+      if(text)view.engine.document.setNodeText("field","hello");
+      view.engine.document.rebuildIndexesAndGrid();view.renderAll();
+      const document=view.engine.document,nodes=document.nodes,node=document.getNode("field"),vdb=node.vdb,points=node.strokes[0].points;
+      const moving=view.renderedNodes.get("field"),stationary=view.renderedNodes.get("stationary"),before=view.getViewData();
+      let rebuilds=0,computations=0,renders=0;
+      const rebuild=document.rebuildIndexesAndGrid.bind(document),compute=document.computeNodeCells.bind(document),render=view.renderAll.bind(view);
+      document.rebuildIndexesAndGrid=()=>{rebuilds++;return rebuild();};
+      document.computeNodeCells=(...args)=>{computations++;return compute(...args);};
+      view.renderAll=()=>{renders++;return render();};view.saveNow=()=>{};
+      view.activateTool("transform");view.onPointerDown(event(70,60,"pointerdown"));
+      const overlay=view.toolHost.transformOverlay;
+      for(let i=1;i<=20;i++){view.onPointerMove(event(70+i*2.25,60+i*.5));tick();}
+      expect(rebuilds).toBe(0);expect(computations).toBe(0);expect(renders).toBe(0);
+      expect(document.nodes).toBe(nodes);expect(node.vdb).toBe(vdb);expect(node.strokes[0].points).toBe(points);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
+      expect(view.toolHost.transformOverlay).toBe(overlay);expect(view.renderedNodes.get("field")).toBe(moving);
+      expect(moving.nodeLayer.attributes.transform).toBe("matrix(1 0 0 1 45 10)");
+      expect(moving.debugLayer.attributes.transform).toBe(moving.nodeLayer.attributes.transform);
+      expect(overlay.fieldLayer.attributes.transform).toBe(moving.nodeLayer.attributes.transform);
+      if(text)expect(moving.nodeLayer.children[0].textContent).toBe("hello");
+      view.onPointerEnd(event(122.75,82.5,"pointerup"));
+      expect(rebuilds).toBe(1);expect(computations).toBe(1);expect(renders).toBe(1);expect(frames.size).toBe(0);
+      expect(document.getNode("field").bbox.minX).toBe(92.75);expect(document.getNode("field").bbox.minY).toBe(72.5);
+      expect(view.engine.history.undoCount).toBe(1);expect(view.renderedNodes.get("stationary")).toBe(stationary);
+      expect(moving.nodeLayer.attributes.transform).toBeUndefined();expect(view.toolHost.transformPreview).toBeNull();
+    }
+  });
+
+  test("cancel and an identity release leave geometry, VDB, grid and SVG identities intact", () => {
+    for(const finish of ["cancel","identity"]){
+      const {view,event,tick}=harness();addField(view,"field",40);view.renderAll();
+      const document=view.engine.document,nodes=document.nodes,node=nodes[0],vdb=node.vdb,rendered=view.renderedNodes.get("field"),before=view.getViewData();
+      let rebuilds=0;const rebuild=document.rebuildIndexesAndGrid.bind(document);
+      document.rebuildIndexesAndGrid=()=>{rebuilds++;return rebuild();};
+      view.activateTool("transform");view.onPointerDown(event(70,60,"pointerdown"));view.onPointerMove(event(120,90));tick();
+      if(finish==="cancel")view.onPointerEnd(event(120,90,"pointercancel"));
+      else view.onPointerEnd(event(70,60,"pointerup"));
+      expect(rebuilds).toBe(0);expect(document.nodes).toBe(nodes);expect(node.vdb).toBe(vdb);
+      expect(view.getViewData()).toBe(before);expect(view.renderedNodes.get("field")).toBe(rendered);
+      expect(rendered.nodeLayer.attributes.transform).toBeUndefined();expect(rendered.debugLayer.attributes.transform).toBeUndefined();
+      expect(view.engine.history.undoCount).toBe(0);expect(view.toolHost.selectedIds).toEqual(["field"]);
+    }
+  });
+
+  test("partial enclosure uses temporary stroke layers, freezes ownership, and never splits the live document during preview", () => {
+    for(const finish of ["cancel","identity","commit"]){
+      const {view,event,tick}=harness(),{createStroke,bboxOfStrokes}=require("../engine/geometry");
+      const strokes=[createStroke([{x:20,y:20},{x:40,y:35}],{id:"inside"}),createStroke([{x:150,y:20},{x:170,y:35}],{id:"outside"})];
+      view.engine.document.addNode({id:"word",kind:"text",strokes,bbox:bboxOfStrokes(strokes),recognizedText:"word",renderMode:"text"});
+      const box=createStroke([{x:0,y:0},{x:100,y:0},{x:100,y:100},{x:0,y:100},{x:0,y:0}],{id:"box-ink"});box.primitive="rectangle";box.barrier=true;
+      view.engine.document.addNode({id:"box",kind:"shape",primitive:"rectangle",barrier:true,strokes:[box],bbox:box.bbox});
+      addField(view,"stationary",400);view.engine.document.rebuildIndexesAndGrid();view.renderAll();
+      const document=view.engine.document,nodes=document.nodes,before=view.getViewData(),source=view.renderedNodes.get("word"),stationary=view.renderedNodes.get("stationary");
+      const pathEntries=[...view.pathCache],vdbs=nodes.map(node=>node.vdb);
+      let rebuilds=0,computations=0;const rebuild=document.rebuildIndexesAndGrid.bind(document),compute=document.computeNodeCells.bind(document);
+      document.rebuildIndexesAndGrid=()=>{rebuilds++;return rebuild();};document.computeNodeCells=(...args)=>{computations++;return compute(...args);};
+      view.saveNow=()=>{};view.activateTool("transform");view.onPointerDown(event(50,0,"pointerdown"));
+      const preview=view.toolHost.transformPreview,startComputations=computations;
+      expect(preview.temporary).toHaveLength(4);expect(source.nodeLayer.style.visibility).toBe("hidden");
+      expect(preview.nodes.flatMap(node=>node.strokes.map(stroke=>stroke.id)).sort()).toEqual(["box-ink","inside"]);
+      expect(view.nodeGroup.children.indexOf(preview.temporary[0])).toBeLessThan(view.nodeGroup.children.indexOf(source.nodeLayer));
+      for(let i=1;i<=10;i++){view.onPointerMove(event(50+i*13,i*.3));tick();}
+      expect(computations).toBe(startComputations);expect(rebuilds).toBe(0);expect(document.nodes).toBe(nodes);
+      expect(nodes.map(node=>node.vdb)).toEqual(vdbs);expect(view.getViewData()).toBe(before);expect([...view.pathCache]).toEqual(pathEntries);
+      expect(view.renderedNodes.get("stationary")).toBe(stationary);
+      if(finish==="cancel")view.onPointerEnd(event(180,3,"pointercancel"));
+      else view.onPointerEnd(event(finish==="identity"?50:180,0,"pointerup"));
+      expect(preview.temporary.every(layer=>!layer.parentNode)).toBe(true);expect(source.nodeLayer.style.visibility).toBe("");
+      expect(view.strokePaths.get("stationary-ink")).toBe(pathEntries.find(([id])=>id==="stationary-ink")[1].path);
+      expect(view.nodeGroup.children).toHaveLength(finish==="commit"?4:3);
+      if(finish==="commit"){
+        expect(rebuilds).toBe(1);expect(view.engine.history.undoCount).toBe(1);
+        expect(view.engine.getContentStrokes().find(stroke=>stroke.id==="inside").bbox.minX).toBe(150);
+        expect(view.engine.getContentStrokes().find(stroke=>stroke.id==="outside").bbox.minX).toBe(150);
+        expect(document.separations).toHaveLength(1);
+      }else{
+        expect(rebuilds).toBe(0);expect(view.getViewData()).toBe(before);expect(document.nodes).toBe(nodes);
+        expect(view.renderedNodes.get("word")).toBe(source);expect(view.engine.history.undoCount).toBe(0);
+        expect(view.toolHost.selectedIds).toEqual(["box"]);
+      }
+    }
+  });
+
+  test("local edits retain stationary SVG layers and wet paths, invalidate bindings/text and preserve node order", () => {
+    const {view}=harness();
+    addField(view,"a",40);const b=addField(view,"b",240);
+    b.targetNodeId="a";
+    const wet=view.engine.document.createStroke([{x:500,y:20},{x:510,y:25}]);view.engine.document.addWetStroke(wet);
+    view.renderAll();const first=view.renderedNodes.get("a"),second=view.renderedNodes.get("b"),wetPath=view.strokePaths.get(wet.id);
+    view.renderAll();
+    expect(view.renderedNodes.get("a")).toBe(first);expect(view.renderedNodes.get("b")).toBe(second);
+    expect(view.strokePaths.get(wet.id)).toBe(wetPath);
+    view.engine.tools.transformFields(["a"],{dx:30});view.renderAll();
+    expect(view.renderedNodes.get("b").debugLayer).not.toBe(second.debugLayer);
+    const unchanged=view.renderedNodes.get("b");
+    view.engine.document.nodes.reverse();view.renderAll();
+    expect(view.nodeGroup.children[0]).toBe(unchanged.nodeLayer);
+    view.engine.document.setNodeText("b","hello");view.renderAll();
+    expect(view.nodeGroup.children[0].children[0].textContent).toBe("hello");
+    view.engine.document.clearNodeText("b");view.renderAll();
+    expect(view.strokePaths.get("b-ink")).toBeDefined();
+    view.engine.document.removeNode("a");view.renderAll();
+    expect(view.nodeGroup.children).toHaveLength(1);expect(view.renderedNodes.has("a")).toBe(false);
+    expect(view.strokePaths.get(wet.id)).toBe(wetPath);
+  });
+
+  test("cancel, capture loss, blur, Space, clear and close restore transform and discard queued frames", async () => {
+    for (const end of ["pointercancel","lostpointercapture","Escape","blur","Space","clear","close"]) {
+      const {view,event,tick,frames}=harness(); addField(view,"field",40);
+      view.activateTool("transform"); view.onPointerDown(event(70,60,"pointerdown")); view.onPointerMove(event(110,80)); tick();
+      expect(view.engine.document.getNode("field").bbox.minX).toBe(40);
+      expect(view.toolHost.bbox.minX).toBe(80);
+      view.onPointerMove(event(150,90));
+      if(end==="Escape"||end==="Space") keyboard(view,end);
+      else if(end==="blur") view.onWindowBlur();
+      else if(end==="clear") view.clear();
+      else if(end==="close") await view.onClose();
+      else view.onPointerEnd(event(150,90,end));
+      tick();
+      expect(view.engine.document.getNode("field").bbox.minX).toBe(40);
+      expect(view.engine.history.undoCount).toBe(0); expect(view.toolHost.busy).toBe(false);
+      expect(frames.size).toBe(0);
+    }
+  });
+
+  test("scissors are transient, paperclip renders a tether and pan retains priority", () => {
+    const {view,event}=harness();
+    addField(view,"a",40); addField(view,"b",350);
+    view.activateTool("paperclip"); view.onPointerDown(event(65,60,"pointerdown")); view.onPointerMove(event(380,60));
+    expect(view.toolGroup.children.some(child=>child.attributes.class?.includes("graphite-tool-gesture"))).toBe(true);
+    view.onPointerEnd(event(380,60,"pointerup"));
+    expect(view.engine.getNodes()).toHaveLength(1);
+    expect(view.nodeGroup.children[0].children[0].attributes.class).toBe("graphite-field-join is-tether");
+    view.activateTool("scissors"); view.onPointerDown(event(210,0,"pointerdown")); view.onPointerEnd(event(210,130,"pointerup"));
+    expect(view.engine.getNodes()).toHaveLength(2);
+    expect(view.toolGroup.children.some(child=>child.attributes.class?.includes("graphite-tool-gesture"))).toBe(false);
+    expect(view.engine.getWetStrokes()).toHaveLength(0); expect(view.engine.document.barrierCells.size).toBe(0);
+    view.activateTool("transform"); view.onPointerDown({...event(70,60,"pointerdown"),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    expect(view.panState).not.toBeNull(); expect(view.toolHost.busy).toBe(false);
+  });
+
+  test("background requests retain separations and cannot compile a live transform", async () => {
+    const {view,event,tick}=harness(); addField(view,"word",10);
+    for(let i=0;i<128;i++)view.engine.document.addWetStroke(require("../engine/geometry").createStroke([{x:500+i,y:10},{x:505+i,y:20}]));
+    let state,resolve;
+    view.plugin.getPluginDirectory=()=>".";
+    view.backgroundEngine={cancel(){},run:(operation,options,input)=>{state=input;return new Promise(done=>{resolve=done;});}};
+    view.engine.document.separations=[{id:"s",leftPartIds:["a"],rightPartIds:["b"]}];
+    const pending=view.runBackground("compile"); expect(state.separations).toEqual(view.engine.document.separations);
+    view.activateTool("transform");view.onPointerDown(event(40,60,"pointerdown"));view.onPointerMove(event(70,80));tick();
+    resolve({changed:1});expect(await pending).toBeNull();
+    await view.compileAndSave();expect(view.engine.getWetStrokes()).toHaveLength(128);
+    keyboard(view,"Escape");keyboard(view,"Escape");expect(view.toolHost.mode).toBeNull();
+  });
+
+  test("Pie-menu release activates the tool in each assigned direction without leaving ink or capture", () => {
+    const {PIE_SECTORS}=require("../src/pie-menu");
+    for(const [sectorId,toolId,dx,dy,label] of [
+      ["top","transform",0,-65,"Трансформация"],
+      ["upper-left","scissors",-56,-33,"Ножницы"],
+      ["lower-left","paperclip",-56,33,"Скрепка"],
+      ["upper-right",null,56,-33,"[None]"]
+    ]){
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
+      const pen=(x,y,type)=>({...event(x,y,type),pointerType:"pen",pressure:1});
+      view.onPointerDown(pen(200,200,"pointerdown"));expect(pie.stateName).toBe("holding");
+      advance(0);expect(pie.stateName).toBe("charging");tick(16);tick(32);
+      expect(pie.isOpen).toBe(true);expect(view.pressMode).toBe("pie");
+      const sector=PIE_SECTORS.find(sector=>sector.id===sectorId);
+      expect(sector.toolId||null).toBe(toolId);expect(sector.label).toBe(label);
+      expect(pie.sectorEls.get(sectorId).children[1].textContent).toBe(label);
+      view.onPointerMove(pen(200+dx,200+dy,"pointermove"));
+      expect(pie.activeSector.id).toBe(sectorId);
+      view.onPointerEnd(pen(200+dx,200+dy,"pointerup"));
+      expect(view.lastPieSelection).toBe(sectorId);expect(view.toolHost.mode).toBe(toolId);
+      expect(view.drawing).toBe(false);expect(view.svg.hasPointerCapture(1)).toBe(false);
+      expect(view.engine.getContentStrokes()).toHaveLength(0);expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("two short Space taps exit each tool; one tap keeps the tool and cancels an active preview", () => {
+    for(const mode of ["transform","scissors","paperclip"]){
+      const {view,event,advance,tick}=harness();addField(view,"field",40);
+      view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      view.activateTool(mode);
+      view.onPointerDown(event(70,60,"pointerdown"));view.onPointerMove(event(110,80));tick();
+      view.onKeyDown(space);advance(40);view.onKeyUp(space);
+      expect(view.toolHost.mode).toBe(mode);expect(view.toolHost.busy).toBe(false);
+      expect(view.engine.document.getNode("field").bbox.minX).toBe(40);
+      advance(100);view.onKeyDown(space);advance(40);view.onKeyUp(space);
+      expect(view.toolHost.mode).toBeNull();expect(view.spaceHeld).toBe(false);expect(view.panState).toBeNull();
+      expect(view.engine.history.undoCount).toBe(0);expect(view.toolStatusEl.hidden).toBe(true);
+    }
+  });
+
+  test("lower pen button: the first brief press pans, the second tolerates drift without camera motion and exits every tool", () => {
+    for(const source of ["space","button"])for(const mode of ["transform","scissors","paperclip"]){
+      const {view,event,advance}=zoomHarness("a4-grid");
+      const pen=(x,y,buttons)=>({...event(x,y),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      view.activateTool(mode);view.scrollEl.scrollTop=800;view.onPointerMove(pen(400,300,0));
+      const down=()=>source==="space"?view.onKeyDown(space):view.onPointerMove(pen(400,300,2));
+      const up=(x,y)=>source==="space"?view.onKeyUp(space):view.onPointerMove(pen(x,y,0));
+      down();view.onPointerMove(pen(400,308,source==="space"?0:2));
+      expect(view.scrollEl.scrollTop).toBe(792);advance(40);up(400,308);
+      expect(view.toolHost.mode).toBe(mode);expect(view.lastSpaceTap?.mode).toBe(mode);
+      advance(100);view.onPointerMove(pen(400,300,0));down();
+      const top=view.scrollEl.scrollTop;
+      view.onPointerMove(pen(410,308,source==="space"?0:2));
+      expect(view.scrollEl.scrollTop).toBe(top);expect(view.panState).toBeNull();
+      advance(40);up(410,308);
+      expect(view.toolHost.mode).toBeNull();expect(view.scrollEl.scrollTop).toBe(top);
+      expect(view.alternativeButton.press).toBeNull();expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("a second lower-button drag commits to pan without jumping, then the next press starts ordinary pan again", () => {
+    for(const source of ["space","button"]){
+      const {view,event,advance}=zoomHarness("a4-grid");
+      const pen=(y,buttons)=>({...event(400,y),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      view.activateTool("scissors");view.scrollEl.scrollTop=800;view.onPointerMove(pen(300,0));
+      const down=y=>source==="space"?view.onKeyDown(space):view.onPointerMove(pen(y,2));
+      const up=y=>source==="space"?view.onKeyUp(space):view.onPointerMove(pen(y,0));
+      down(300);advance(40);up(300);advance(80);view.onPointerMove(pen(300,0));down(300);
+      const top=view.scrollEl.scrollTop;
+      for(const y of [306,312,318])view.onPointerMove(pen(y,source==="space"?0:2));
+      expect(view.panState?.alternative).toBe(true);expect(view.scrollEl.scrollTop).toBe(top);
+      view.onPointerMove(pen(350,source==="space"?0:2));expect(view.scrollEl.scrollTop).toBeLessThan(top);
+      advance(40);up(350);expect(view.toolHost.mode).toBe("scissors");expect(view.lastSpaceTap).toBeNull();
+      advance(40);view.onPointerMove(pen(350,0));down(350);
+      const nextTop=view.scrollEl.scrollTop;
+      view.onPointerMove(pen(352,source==="space"?0:2));expect(view.scrollEl.scrollTop).toBe(nextTop-2);
+      up(352);expect(view.toolHost.mode).toBe("scissors");
+    }
+  });
+
+  test("native holds and cancelled presses reset the exit sequence; Space/native duplicate packets have one owner", () => {
+    for(const interruption of ["hold","cancel","blur","duplicate","native-first"]){
+      const {view,event,advance}=zoomHarness("a4-grid");
+      const pen=(buttons,type="pointermove")=>({...event(400,300,type),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      view.activateTool("paperclip");view.onPointerMove(pen(0));
+      if(interruption==="duplicate")view.onKeyDown(space);
+      view.onPointerMove(pen(2));
+      if(interruption==="native-first")view.onKeyDown(space);
+      advance(interruption==="hold"?300:40);
+      if(interruption==="cancel")view.onPointerEnd(pen(2,"pointercancel"));
+      if(interruption==="blur")view.onWindowBlur();
+      if(interruption==="duplicate"||interruption==="native-first")view.onKeyUp(space);
+      view.onPointerMove(pen(0));advance(40);view.onPointerMove(pen(2));advance(40);view.onPointerMove(pen(0));
+      expect(view.toolHost.mode).toBe(["duplicate","native-first"].includes(interruption)?null:"paperclip");
+      expect(view.alternativeButton.press).toBeNull();
+    }
+  });
+
+  test("holding the second lower-button press cannot exit the tool or arm another second tap", () => {
+    for(const source of ["space","button"]){
+      const {view,event,advance}=zoomHarness("a4-grid");
+      const pen=(buttons)=>({...event(400,300),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      const down=()=>source==="space"?view.onKeyDown(space):view.onPointerMove(pen(2));
+      const up=()=>source==="space"?view.onKeyUp(space):view.onPointerMove(pen(0));
+      view.activateTool("transform");view.onPointerMove(pen(0));down();advance(40);up();
+      advance(40);view.onPointerMove(pen(0));down();advance(300);up();
+      expect(view.toolHost.mode).toBe("transform");expect(view.lastSpaceTap).toBeNull();
+      advance(40);view.onPointerMove(pen(0));down();advance(40);up();
+      expect(view.toolHost.mode).toBe("transform");expect(view.lastSpaceTap?.mode).toBe("transform");
+    }
+  });
+
+  test("leaving pen range rebases an immediate tool pan, and the eraser cancels its exit sequence", () => {
+    const {view,event,advance}=zoomHarness("a4-grid");
+    const pen=(y,extra={})=>({...event(400,y),pointerType:"pen",buttons:0,button:-1,target:view.svg,pressure:0,stopPropagation(){},...extra});
+    const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+    view.activateTool("transform");view.scrollEl.scrollTop=800;view.onPointerMove(pen(300));view.onKeyDown(space);
+    view.onPointerMove(pen(310));expect(view.scrollEl.scrollTop).toBe(790);
+    view.onPointerEnd(pen(310,{type:"pointerout",relatedTarget:null}));expect(view.panState).toBeNull();
+    view.onPointerMove(pen(500,{pointerId:2}));expect(view.scrollEl.scrollTop).toBe(790);
+    view.onPointerMove(pen(505,{pointerId:2}));expect(view.scrollEl.scrollTop).toBe(785);
+    advance(40);view.onKeyUp(space);expect(view.lastSpaceTap?.mode).toBe("transform");
+    view.onPointerMove(pen(505,{pointerId:2,button:5,buttons:32}));expect(view.lastSpaceTap).toBeNull();
+    advance(40);view.onPointerMove(pen(505,{pointerId:2}));view.onKeyDown(space);advance(40);view.onKeyUp(space);
+    expect(view.toolHost.mode).toBe("transform");
+  });
+
+  test("Pie-Menu opens inside every tool, rolls back its preview and switches tools without ink or edits", () => {
+    for(const mode of ["transform","scissors","paperclip"]){
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
+      addField(view,"field",40);view.renderAll();view.activateTool(mode);
+      const before=view.getViewData(),pen=(x,y,type,pressure=1)=>({...event(x,y,type),pointerType:"pen",pressure});
+      view.onPointerDown(pen(70,60,"pointerdown"));
+      view.onPointerMove(pen(73,60));tick();
+      expect(view.toolHost.busy).toBe(true);expect(pie.stateName).toBe("holding");
+      advance(0);tick(16);tick(32);
+      expect(pie.isOpen).toBe(true);expect(view.pressMode).toBe("pie");expect(view.toolHost.busy).toBe(false);
+      expect(view.svg.hasPointerCapture(1)).toBe(true);expect(view.toolHost.transformPreview).toBeFalsy();
+      expect(view.getViewData()).toBe(before);
+      view.onPointerMove(pen(17,27));expect(pie.activeSector.id).toBe("upper-left");
+      view.onPointerEnd(pen(17,27,"pointerup"));
+      expect(view.toolHost.mode).toBe("scissors");expect(view.drawing).toBe(false);
+      expect(view.svg.hasPointerCapture(1)).toBe(false);expect(view.engine.getWetStrokes()).toHaveLength(0);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("tool Pie-Menu accepts raw pressure, cancels cleanly, and normal pen drags remain tool operations", () => {
+    for(const finish of ["drag","release","cancel","blur","Escape","deactivate"]){
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
+      addField(view,"field",40);view.renderAll();view.saveNow=()=>{};view.activateTool("transform");
+      view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};
+      const pen=(x,y,type,pressure=.4)=>({...event(x,y,type),pointerType:"pen",pressure});
+      view.onPointerDown(pen(70,60,"pointerdown"));expect(pie.stateName).toBe("armed");
+      if(finish==="drag"){
+        view.onPointerMove(pen(110,60));advance(500);tick(32);view.onPointerEnd(pen(110,60,"pointerup"));
+        expect(view.engine.document.getNode("field").bbox.minX).toBe(80);expect(view.engine.history.undoCount).toBe(1);
+      }else{
+        view.onPointerRawUpdate(pen(70,60,"pointerrawupdate",1));advance(0);tick(16);tick(32);
+        expect(pie.isOpen).toBe(true);
+        if(finish==="release")view.onPointerEnd(pen(70,60,"pointerup"));
+        if(finish==="cancel")view.onPointerEnd(pen(70,60,"pointercancel"));
+        if(finish==="blur")view.onWindowBlur();
+        if(finish==="Escape")view.onKeyDown({code:"Escape",preventDefault(){},stopPropagation(){}});
+        if(finish==="deactivate")view.toolHost.deactivate();
+        expect(view.engine.document.getNode("field").bbox.minX).toBe(40);expect(view.engine.history.undoCount).toBe(0);
+      }
+      expect(view.drawing).toBe(false);expect(pie.isActive).toBe(false);expect(view.toolHost.busy).toBe(false);
+      expect(view.svg.hasPointerCapture(1)).toBe(false);expect(view.pressMode).toBeNull();
+    }
+  });
+
+  test("Space holds, repeat, slow taps, panning and interrupted taps cannot accidentally exit a tool", () => {
+    for(const interruption of ["hold","repeat","slow","pan","blur","other-key","control","modifier","other-leaf","tool-switch","pointer"]){
+      const {view,event,advance}=harness();
+      view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      const tap=()=>{view.onKeyDown(space);advance(40);view.onKeyUp(space);};
+      view.activateTool("scissors");
+      if(interruption==="hold"){
+        view.onKeyDown(space);advance(300);view.onKeyUp(space);
+      }else if(interruption==="repeat"){
+        view.onKeyDown(space);view.onKeyDown({...space,repeat:true});advance(40);view.onKeyUp(space);
+      }else if(interruption==="pan"){
+        view.onKeyDown(space);
+        view.onPointerDown({...event(200,200,"pointerdown"),pointerType:"mouse",buttons:1,stopPropagation(){}});
+        view.onKeyUp(space);
+      }else{
+        tap();
+        if(interruption==="slow")advance(400);
+        if(interruption==="blur")view.onWindowBlur();
+        if(interruption==="other-key")view.onKeyDown({...space,code:"KeyA",key:"a"});
+        if(interruption==="control"){view.onKeyDown({...space,target:{tagName:"INPUT"}});view.onKeyUp(space);}
+        if(interruption==="modifier"){view.onKeyDown({...space,ctrlKey:true});view.onKeyUp(space);}
+        if(interruption==="other-leaf"){
+          view.app.workspace.activeLeaf={};view.onKeyDown(space);view.onKeyUp(space);view.app.workspace.activeLeaf=view.leaf;
+        }
+        if(interruption==="tool-switch")view.activateTool("paperclip");
+        if(interruption==="pointer"){
+          view.onPointerDown(event(200,200,"pointerdown"));view.onPointerEnd(event(200,200,"pointerup"));
+        }
+      }
+      advance(40);tap();expect(view.toolHost.mode,interruption).not.toBeNull();expect(view.spaceHeld).toBe(false);
+    }
+  });
+});
 
 describe("gesture view feedback", () => {
   test("mandatory calibration intercepts drawing until personal samples are complete", () => {
@@ -100,26 +1519,45 @@ describe("gesture view feedback", () => {
     expect(view.engine.document.cellSize).toBe(16);
   });
 
-  test("adaptive compiled ellipse redraws after inline and worker previews and redo without another timer",async()=>{
+  test("adaptive compiled ellipse redraws at pen-up and stays stable through worker previews and redo",async()=>{
     const {BackgroundEngine}=require("../engine/background");
     for(const worker of [false,true]){
-      const {view,tick}=harness(),background=worker?new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js")):null;
+      const {view,tick,event}=harness(),background=worker?new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js")):null;
       try{
+        view.engine.configure({scratchErase:false});
         view.engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
         view.engine.compileWetStrokes();view.renderAll();
         const node=view.engine.getNodes()[0],stroke=node.strokes[0],oldPath=view.strokePaths.get(stroke.id).attributes.d;
-        view.engine.addStroke([{x:280,y:300},{x:425,y:300}],{preserveInk:true});
+        view.onPointerDown(event(390,300,"pointerdown"));view.onPointerEnd(event(420,300,"pointerup"));
+        const expanded={...node.ellipse},newPath=view.strokePaths.get(stroke.id).attributes.d;
+        expect(newPath).not.toBe(oldPath);expect(view.dirty).toBe(true);
         if(background)view.runBackground=operation=>background.run(operation,view.engine.options,{
           wetStrokes:view.engine.getWetStrokes(),nodes:view.engine.getNodes(),canvas:view.engine.document.canvas});
         await view.prepareVdbPreview({symbols:false});tick();
-        const expanded={...node.ellipse},newPath=view.strokePaths.get(stroke.id).attributes.d;
-        expect(newPath).not.toBe(oldPath);expect(view.dirty).toBe(true);
+        expect(view.strokePaths.get(stroke.id).attributes.d).toBe(newPath);
         view.saveNow=async()=>{};
         await view.undo();expect(view.strokePaths.get(stroke.id).attributes.d).toBe(oldPath);
         await view.redo();
         expect(view.engine.getNodes()[0].ellipse).toEqual(expanded);
         expect(view.strokePaths.get(stroke.id).attributes.d).toBe(newPath);
       }finally{background?.close();}
+    }
+  });
+
+  test("an ellipse drawn across existing ink fits that ink on pen-up in both paper modes",()=>{
+    const {ellipseContainsStroke}=require("../engine/primitives");
+    for(const mode of ["free-dots","a4-grid"])for(const compiled of [false,true]){
+      const {view,event}=harness(mode);view.engine.configure({scratchErase:false});
+      const ink=view.engine.addStroke([{x:390,y:300},{x:420,y:300}],{preserveInk:true});
+      if(compiled)view.engine.compileWetStrokes();
+      view.renderAll();
+      const points=Array.from({length:81},(_,i)=>[300+100*Math.cos(i*Math.PI/40),300+100*Math.sin(i*Math.PI/40)]);
+      view.onPointerDown(event(...points[0],"pointerdown"));
+      for(const point of points.slice(1,-1))view.onPointerMove(event(...point));
+      view.onPointerEnd(event(...points.at(-1),"pointerup"));
+      const ellipse=view.engine.getWetStrokes().find(stroke=>stroke.primitive==="ellipse");
+      expect(ellipseContainsStroke(ellipse.ellipse,ink)).toBe(true);
+      expect(view.strokePaths.get(ellipse.id).attributes.d).toBe(view.pathData(ellipse.points));
     }
   });
 
@@ -310,6 +1748,33 @@ describe("gesture view feedback", () => {
     view.abortActiveStroke();
   });
 
+  test("uncertain letter-scale geometry settles at 350ms and pen-down cancels it before a long next letter", () => {
+    for(const resume of [false,true]){
+      const {view,event,tick,advance,timers}=harness();
+      view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
+      view.startTimer=()=>view.scheduleVdbPreview();
+      view.engine.configure({scratchErase:false,arrowGestures:false});
+      view.onPointerDown(event(200,100,"pointerdown"));
+      view.onPointerMove(event(230,100));view.onPointerEnd(event(230,140,"pointerup"));
+      expect(view.engine.getWetStrokes()[0].writingPending).toBe(true);
+      advance(349);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+      if(!resume){
+        advance(1);tick();expect(view.engine.getWetStrokes()[0].primitive).toBe("angle");
+      }else{
+        view.onPointerDown(event(242,100,"pointerdown"));
+        expect(timers.size).toBe(0);
+        advance(900);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+        view.onPointerMove(event(247,140));view.onPointerMove(event(255,100));
+        view.onPointerEnd(event(265,140,"pointerup"));
+        advance(1500);tick();
+        expect(view.engine.getWetStrokes().every(s=>s.writingText&&!s.primitive)).toBe(true);
+        view.engine.compileWetStrokes();
+        expect(view.engine.getContentStrokes().every(s=>s.writingText&&!s.primitive)).toBe(true);
+      }
+      view.cancelTimer();
+    }
+  });
+
   test("a line waits but a completed two-stroke corner renders on pen-up before the timer", () => {
     const {view,event,tick,advance}=harness();
     view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
@@ -480,8 +1945,7 @@ describe("paper view layout", () => {
     expect(view.canvasButtons.size).toBe(2);
     expect(view.canvasButtons.get("a4-grid").attributes["aria-pressed"]).toBe("true");
     expect(view.surfaceWidth).toBe(640);
-    expect(view.surfaceEl.style["--graphite-cell-size"]).toBe("16px");
-    expect(view.surfaceEl.style["--graphite-margin-width"]).toBe("64px");
+    expect(view.surfaceEl.style.backgroundSize).toBe("16px 16px, 16px 16px, 8px 8px, 8px 8px");
     await view.chooseCanvasMode("free-dots");
     expect(view.engine.document.canvas.mode).toBe("free-dots");
     expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
@@ -557,24 +2021,1235 @@ function zoomHarness(mode = "a4-grid") {
   view.applyCanvasLayout();
   view.zoomEl = new Element();
   const scroll = view.scrollEl;
+  const paper = () => view.engine.document.canvas.mode === "a4-grid";
   scroll.clientWidth = 800; scroll.clientHeight = 600;
   scroll.getBoundingClientRect = () => ({left:40,top:60,right:840,bottom:660});
   let left = 0, top = 0;
   Object.defineProperties(scroll, {
-    scrollLeft: {get:()=>left,set:(value)=>{left=Math.max(0,Math.min(value,parseFloat(view.surfaceEl.style.width)-scroll.clientWidth));}},
-    scrollTop: {get:()=>top,set:(value)=>{top=Math.max(0,Math.min(value,parseFloat(view.surfaceEl.style.height)+(mode==="a4-grid"?24:0)-scroll.clientHeight));}}
+    scrollWidth:{get:()=>Math.max(scroll.clientWidth,parseFloat(view.surfaceEl.style.width)),configurable:true},
+    scrollHeight:{get:()=>Math.max(scroll.clientHeight,parseFloat(view.surfaceEl.style.height)+(paper()?24:0))},
+    scrollLeft: {get:()=>left,set:(value)=>{left=Math.max(0,Math.min(value,parseFloat(view.surfaceEl.style.width)-scroll.clientWidth));},configurable:true},
+    scrollTop: {get:()=>top,set:(value)=>{top=Math.max(0,Math.min(value,parseFloat(view.surfaceEl.style.height)+(paper()?24:0)-scroll.clientHeight));}}
   });
   view.svg.getBoundingClientRect = () => {
     const width=parseFloat(view.surfaceEl.style.width),height=parseFloat(view.surfaceEl.style.height);
-    const x=40+(mode==="a4-grid"?Math.max(0,(scroll.clientWidth-width)/2):0)-scroll.scrollLeft;
-    const y=60+(mode==="a4-grid"?24:0)-scroll.scrollTop;
+    const x=40+(paper()?Math.max(0,(scroll.clientWidth-width)/2):0)-scroll.scrollLeft+view.cameraOffset.x;
+    const y=60+(paper()?24:0)-scroll.scrollTop+view.cameraOffset.y;
     return {left:x,top:y,width,height,right:x+width,bottom:y+height};
   };
   view.app={workspace:{activeLeaf:view.leaf}};
   return result;
 }
 
+function cursorHarness(options) {
+  const {CanvasCursor} = require("../src/canvas-cursor");
+  const container = new Element(), child = container.appendChild(new Element());
+  const frames = new Map(), listeners = new Map();
+  let now = 0, frameId = 0, reducedMotion = false;
+  const eventTarget = scope => ({
+    addEventListener(type, handler) {
+      const key = `${scope}:${type}`;
+      if (!listeners.has(key)) listeners.set(key, new Set());
+      listeners.get(key).add(handler);
+    },
+    removeEventListener(type, handler) {
+      const key = `${scope}:${type}`, handlers = listeners.get(key);
+      handlers.delete(handler);
+      if (!handlers.size) listeners.delete(key);
+    }
+  });
+  const win = {...eventTarget("window"), performance:{now:()=>now}, matchMedia:()=>({get matches(){return reducedMotion;}}),
+    requestAnimationFrame:fn=>{frames.set(++frameId,fn);return frameId;}, cancelAnimationFrame:id=>frames.delete(id)};
+  const doc = {...eventTarget("document"), defaultView:win, body:new Element(), createElement:()=>{
+    const element = new Element(); element.remove=()=>element.parentNode?.removeChild(element); return element;
+  }};
+  container.ownerDocument = doc;
+  const cursor = new CanvasCursor(container, options);
+  const send = (type, x=100, y=100, extra={}) => {
+    const event = {type, target:child, pointerType:"pen", pointerId:11, isPrimary:true,
+      clientX:x, clientY:y, timeStamp:now, pressure:0, buttons:0, preventDefault(){}, stopPropagation(){}, ...extra};
+    for (const handler of listeners.get(`${type === "blur" ? "window" : "document"}:${type}`) || []) handler(event);
+    return event;
+  };
+  const tick = elapsed => {
+    now += elapsed;
+    const pending = [...frames.values()]; frames.clear(); pending.forEach(fn=>fn(now));
+  };
+  return {cursor, container, doc, send, tick, frames, listeners, advance:ms=>{now+=ms;}, reduce:()=>{reducedMotion=true;}};
+}
+
+describe("canvas cursor recovery", () => {
+  test("high-rate raw input caches canvas bounds and drops duplicate moves before touching layout or styles", () => {
+    const {cursor,container,send,advance,frames}=cursorHarness();let reads=0,writes=0;
+    const bounds=container.getBoundingClientRect.bind(container);container.getBoundingClientRect=()=>{reads++;return bounds();};
+    cursor.element.style=new Proxy(cursor.element.style,{set(target,key,value){writes++;target[key]=value;return true;}});
+    send("pointerrawupdate",100,100);
+    for(let i=0;i<80;i++){
+      advance(1);send("pointerrawupdate",100+i*.01,100+i*.01);
+      const before=reads;send("pointermove",700,600);expect(reads).toBe(before);
+    }
+    expect(reads).toBe(1);expect(writes).toBeLessThan(5);expect(frames.size).toBe(0);
+    advance(101);send("pointerrawupdate",110,110);expect(reads).toBe(2);
+    cursor.destroy();expect(frames.size).toBe(0);
+  });
+
+  test("coalesced hover samples are processed in order but update the cursor DOM only once per packet", () => {
+    const {cursor,send,frames}=cursorHarness();let writes=0;
+    cursor.element.style=new Proxy(cursor.element.style,{set(target,key,value){if(key==="transform")writes++;target[key]=value;return true;}});
+    send("pointerrawupdate",100,100);
+    const before=writes;
+    send("pointerrawupdate",200,200,{getCoalescedEvents:()=>Array.from({length:50},(_,i)=>({clientX:102+i*2,clientY:102+i*2,timeStamp:i}))});
+    expect(writes-before).toBe(1);expect(cursor.position).toEqual({x:200,y:200});expect(frames.size).toBe(0);
+    cursor.destroy();
+  });
+
+  test("only a large pen jump after an input gap gets a short, frame-independent lerp", () => {
+    for (const schedule of [[40,40],[8,8,8,8,8,8,2,15,15],[80]]) {
+      const {cursor,container,send,tick,advance,frames}=cursorHarness();
+      send("pointermove");
+      expect(cursor.position).toEqual({x:100,y:100});expect(frames.size).toBe(0);
+      expect(cursor.element.hidden).toBe(false);
+      expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(true);
+      advance(120);send("pointerrawupdate",500,300);
+      expect(cursor.position).toEqual({x:100,y:100});expect(frames.size).toBe(1);
+      expect(cursor.element.hidden).toBe(false);
+      expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(true);
+      send("pointermove",500,300); // The matching move must not cancel raw-update recovery.
+      let elapsed=0;
+      for(const ms of schedule){
+        tick(ms);elapsed+=ms;
+        expect(cursor.position.x).toBeCloseTo(100+400*elapsed/80,8);
+        expect(cursor.position.y).toBeCloseTo(100+200*elapsed/80,8);
+      }
+      expect(cursor.position).toEqual({x:500,y:300});expect(frames.size).toBe(0);
+      expect(cursor.element.hidden).toBe(false);
+      expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(true);
+      cursor.destroy();
+    }
+  });
+
+  test("fast continuous pen movement, small corrections and coalesced sweeps never start lerp", () => {
+    const {cursor,send,advance,frames}=cursorHarness();
+    send("pointermove",50,100);
+    advance(8);send("pointerrawupdate",750,900);
+    expect(cursor.position).toEqual({x:750,y:900});expect(frames.size).toBe(0);
+    advance(200);send("pointermove",740,890);
+    expect(cursor.position).toEqual({x:740,y:890});expect(frames.size).toBe(0);
+    advance(120);send("pointermove",140,290,{getCoalescedEvents:()=>Array.from({length:6},(_,i)=>({
+      clientX:640-i*100,clientY:790-i*100,timeStamp:228+i*20
+    }))});
+    expect(cursor.position).toEqual({x:140,y:290});expect(frames.size).toBe(0);
+    cursor.destroy();
+  });
+
+  test("recovery follows new coordinates without restarting or adding continuous input lag", () => {
+    const {cursor,send,tick,advance,frames}=cursorHarness();
+    send("pointermove");advance(200);send("pointermove",500,300);
+    tick(25);expect(cursor.position).toEqual({x:225,y:162.5});
+    advance(8);send("pointermove",520,320);
+    expect(cursor.position.x).toBeCloseTo(285,8);expect(cursor.position.y).toBeCloseTo(202.5,8);
+    tick(47);expect(cursor.position).toEqual({x:520,y:320});expect(frames.size).toBe(0);
+    advance(8);send("pointermove",700,600);
+    expect(cursor.position).toEqual({x:700,y:600});expect(frames.size).toBe(0);
+    cursor.destroy();
+  });
+
+  test("leaving digitizer range retains the same cursor and recovers across a new pen ID", () => {
+    const {cursor,container,send,tick}=cursorHarness();
+    send("pointermove");
+    send("pointerout",100,100,{relatedTarget:container});
+    expect(cursor.outOfRange).toBe(false); // Moving across SVG children isn't range loss.
+    send("pointerout",100,100,{relatedTarget:null});
+    expect(cursor.element.hidden).toBe(false);expect(cursor.outOfRange).toBe(true);
+    send("pointerover",500,300,{pointerId:12});
+    expect(cursor.position).toEqual({x:100,y:100});
+    tick(40);expect(cursor.position).toEqual({x:300,y:200});
+    tick(40);expect(cursor.position).toEqual({x:500,y:300});
+    cursor.destroy();
+  });
+
+  test("contact and eraser input snap immediately; hover panning can recover without altering events", () => {
+    for(const extra of [{type:"pointerdown",buttons:1},{buttons:1},{buttons:32},{pressure:.01},{type:"pointerup"}]){
+      const {cursor,send,advance,tick,frames}=cursorHarness();
+      send("pointermove");advance(100);send("pointermove",500,300,{buttons:2});
+      tick(20);expect(cursor.position).toEqual({x:200,y:150});
+      const event=send(extra.type || "pointermove",550,350,extra);
+      expect(cursor.position).toEqual({x:550,y:350});expect(frames.size).toBe(0);
+      expect(event.clientX).toBe(550);expect(event.clientY).toBe(350);
+      cursor.destroy();
+    }
+  });
+
+  test("barrel-button and capture packets never move a moving cursor backwards or cancel its recovery", () => {
+    const {cursor,send,advance,tick,frames}=cursorHarness();
+    send("pointermove",100,100);advance(8);send("pointerrawupdate",140,130);
+    send("pointerdown",130,120,{button:2,buttons:2});
+    expect(cursor.position).toEqual({x:140,y:130});expect(frames.size).toBe(0);
+    send("pointermove",130,120,{button:2,buttons:2});
+    send("pointerover",130,120,{buttons:2});
+    expect(cursor.position).toEqual({x:140,y:130});
+    advance(8);send("pointerrawupdate",160,150,{button:-1,buttons:2});
+    expect(cursor.position).toEqual({x:160,y:150});expect(frames.size).toBe(0);
+    advance(120);send("pointermove",500,300,{button:-1,buttons:2});tick(20);
+    const position={...cursor.position},recovery=cursor.recovery;
+    cursor.setSuspended(false);
+    expect(cursor.position).toEqual(position);expect(cursor.recovery).toBe(recovery);expect(frames.size).toBe(1);
+    send("pointerdown",490,290,{button:2,buttons:3,pressure:.1});
+    expect(cursor.position).toEqual(position);expect(cursor.recovery).toBe(recovery);
+    advance(8);send("pointermove",510,310,{button:-1,buttons:3,pressure:.1});
+    expect(cursor.recovery).toBe(recovery);tick(52);
+    expect(cursor.position).toEqual({x:510,y:310});expect(frames.size).toBe(0);
+    cursor.destroy();
+  });
+
+  test("touch, other views, cancellation and blur hide the software cursor and clear recovery", () => {
+    for(const reason of ["touch","outside","edge","pointercancel","blur"]){
+      const {cursor,container,send,advance,tick,frames}=cursorHarness();
+      send("pointermove");advance(100);send("pointermove",500,300);
+      expect(frames.size).toBe(1);
+      if(reason==="touch")send("pointermove",500,300,{pointerType:reason});
+      else if(reason==="outside")send("pointerout",500,300,{relatedTarget:new Element()});
+      else if(reason==="edge")send("pointermove",900,1100); // Capture can keep an inside target outside its bounds.
+      else send(reason);
+      expect(cursor.element.hidden).toBe(true);expect(frames.size).toBe(0);
+      expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(true);
+      tick(100);send("pointermove",600,400);
+      expect(cursor.position).toEqual({x:600,y:400});expect(frames.size).toBe(0);
+      cursor.destroy();
+    }
+  });
+
+  test("mouse hover, drawing and panning reuse the same crosshair with no lerp even after a gap", () => {
+    const {cursor,container,send,advance,tick,frames}=cursorHarness();
+    const element=cursor.element;
+    send("pointermove");advance(100);send("pointermove",500,300);tick(20);
+    expect(cursor.recovery).not.toBeNull();
+    for(const [type,buttons] of [["pointerover",0],["pointermove",0],["pointerdown",1],["pointermove",1],
+      ["pointerup",0],["pointerdown",2],["pointermove",2],["pointerup",0]]){
+      advance(150);send(type,700,600,{pointerType:"mouse",pointerId:1,buttons});
+      expect(cursor.element).toBe(element);expect(element.hidden).toBe(false);
+      expect(cursor.position).toEqual({x:700,y:600});expect(frames.size).toBe(0);
+      expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(true);
+    }
+    send("pointerout",700,600,{pointerId:1,pointerType:"mouse",relatedTarget:null});
+    expect(element.hidden).toBe(true);expect(cursor.outOfRange).toBe(false);
+    send("pointermove",400,400);expect(cursor.position).toEqual({x:400,y:400});
+    expect(element.hidden).toBe(false);expect(frames.size).toBe(0);
+    cursor.destroy();
+  });
+
+  test("a raw pen stream doesn't suppress a different primary device or pen reacquisition", () => {
+    const {cursor,send,advance,tick}=cursorHarness();
+    send("pointerrawupdate",100,100);
+    advance(8);send("pointermove",300,200,{pointerType:"mouse",pointerId:1});
+    expect(cursor.position).toEqual({x:300,y:200});
+    advance(8);send("pointermove",400,300);
+    expect(cursor.position).toEqual({x:400,y:300});
+    advance(8);send("pointerrawupdate",410,310);
+    send("pointerout",410,310,{relatedTarget:null});
+    advance(8);send("pointermove",500,400);
+    expect(cursor.recovery).not.toBeNull();
+    tick(80);expect(cursor.position).toEqual({x:500,y:400});
+    cursor.destroy();
+  });
+
+  test("reduced motion bypasses recovery and destruction removes overlays and all listeners", () => {
+    const {cursor,container,doc,send,advance,frames,listeners,reduce}=cursorHarness();
+    send("pointermove");reduce();advance(200);send("pointermove",500,300);
+    expect(cursor.position).toEqual({x:500,y:300});expect(frames.size).toBe(0);
+    cursor.destroy();expect(listeners.size).toBe(0);expect(doc.body.children).toHaveLength(0);
+    expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(false);
+  });
+
+  test("Pie-menu hides the crosshair and restores its current position at release without another move", () => {
+    const {cursor,container,send,advance,frames}=cursorHarness(), {view}=harness();
+    view.canvasCursor=cursor;view.scrollEl=container;view.drawing=true;
+    send("pointermove");advance(100);send("pointermove",500,300);
+    expect(cursor.element.hidden).toBe(false);expect(frames.size).toBe(1);
+    view.enterPieMode();
+    expect(cursor.element.hidden).toBe(true);expect(cursor.suspended).toBe(true);expect(frames.size).toBe(0);
+    expect(container.classList.contains("is-pie")).toBe(true);
+    send("pointermove",600,400);advance(100);send("pointermove",100,100);
+    expect(cursor.position).toEqual({x:100,y:100});expect(cursor.element.hidden).toBe(true);expect(frames.size).toBe(0);
+    view.resetPressState();
+    expect(cursor.suspended).toBe(false);expect(container.classList.contains("is-pie")).toBe(false);
+    expect(cursor.position).toEqual({x:100,y:100});expect(cursor.element.hidden).toBe(false);expect(frames.size).toBe(0);
+    send("pointermove",200,200);
+    expect(cursor.position).toEqual({x:200,y:200});expect(cursor.element.hidden).toBe(false);
+    cursor.destroy();
+  });
+});
+
+describe("canvas navigation", () => {
+  test("pen dragging and its cursor share raw motion instead of jumping to newer pointermove endpoints", () => {
+    for(const mode of ["button","space"]){
+      const {view}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
+      const {cursor,send,advance,frames}=cursorHarness({isPanning:e=>Boolean(view.panState)||view.isPanPointer(e)});
+      view.canvasCursor=cursor;
+      const emit=(type,x,y,extra={})=>{
+        const event=send(type,x,y,{button:-1,...extra});
+        if(type==="pointerrawupdate")view.onPointerRawUpdate(event);
+        else if(type==="pointerdown")view.onPointerDown(event);
+        else if(type==="pointermove")view.onPointerMove(event);
+      };
+      emit("pointerrawupdate",400,300);advance(8);emit("pointerrawupdate",410,310);
+      const top=view.scrollEl.scrollTop,left=view.scrollEl.scrollLeft;
+      if(mode==="space")view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+      else { advance(1);emit("pointerdown",430,330,{button:2,buttons:2}); }
+      // A queued regular move may have a NEWER timestamp and different endpoint
+      // than raw input. A timestamp-only stale-event check doesn't reject it.
+      advance(1);emit("pointermove",435,335,{buttons:mode==="button"?2:0});
+      expect(cursor.position).toEqual({x:410,y:310});
+      expect(view.scrollEl.scrollTop).toBe(top);expect(view.scrollEl.scrollLeft).toBe(left);
+      advance(6);emit("pointerrawupdate",415,315,{buttons:mode==="button"?2:0});
+      expect(cursor.position).toEqual({x:415,y:315});
+      expect(view.scrollEl.scrollTop).toBe(top-5);expect(view.scrollEl.scrollLeft).toBe(left-5);
+      advance(1);emit("pointermove",440,340,{buttons:mode==="button"?2:0});
+      expect(cursor.position).toEqual({x:415,y:315});
+      expect(view.scrollEl.scrollTop).toBe(top-5);expect(view.scrollEl.scrollLeft).toBe(left-5);
+      advance(7);emit("pointerrawupdate",420,320,{buttons:mode==="button"?2:0});
+      expect(cursor.position).toEqual({x:420,y:320});expect(frames.size).toBe(0);
+      expect(view.scrollEl.scrollTop).toBe(top-10);expect(view.scrollEl.scrollLeft).toBe(left-10);
+      view.abortActiveStroke();cursor.destroy();
+    }
+  });
+
+  test("dragging falls back when raw motion stops and reanchors once when raw motion resumes", () => {
+    for(const pointerType of ["pen","mouse"]){
+      const {view}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
+      const {cursor,send,advance,frames}=cursorHarness({isPanning:e=>Boolean(view.panState)||view.isPanPointer(e)});
+      view.canvasCursor=cursor;
+      const emit=(type,x,y,extra={})=>{
+        const event=send(type,x,y,{pointerType,button:-1,buttons:2,...extra});
+        if(type==="pointerrawupdate")view.onPointerRawUpdate(event);
+        else if(type==="pointerdown")view.onPointerDown(event);
+        else view.onPointerMove(event);
+      };
+      send("pointerrawupdate",400,300,{pointerType});
+      advance(8);emit("pointerdown",430,330,{button:2});
+      const top=view.scrollEl.scrollTop,left=view.scrollEl.scrollLeft;
+      advance(8);emit("pointerrawupdate",411,311,{getCoalescedEvents:()=>[
+        {clientX:405,clientY:305,timeStamp:14},{clientX:410,clientY:310,timeStamp:15}
+      ]});
+      expect(cursor.position).toEqual({x:410,y:310});
+      expect(view.scrollEl.scrollTop).toBe(top-10);expect(view.scrollEl.scrollLeft).toBe(left-10);
+      advance(80);emit("pointermove",420,320);
+      expect(cursor.position).toEqual({x:420,y:320});
+      expect(view.scrollEl.scrollTop).toBe(top-20);expect(view.scrollEl.scrollLeft).toBe(left-20);
+      advance(8);emit("pointerrawupdate",415,315); // Source change establishes a new baseline.
+      expect(view.scrollEl.scrollTop).toBe(top-20);expect(view.scrollEl.scrollLeft).toBe(left-20);
+      advance(8);emit("pointerrawupdate",420,320);
+      expect(cursor.position).toEqual({x:420,y:320});expect(frames.size).toBe(0);
+      expect(view.scrollEl.scrollTop).toBe(top-25);expect(view.scrollEl.scrollLeft).toBe(left-25);
+      advance(1);emit("pointerrawupdate",420,320,{buttons:0});
+      expect(view.panState).toBeNull();
+      view.abortActiveStroke();cursor.destroy();
+    }
+  });
+
+  test("switching moving ink to pan anchors to the newest raw packet and keeps the cursor continuous", () => {
+    for(const mode of ["button","space"]){
+      const {view,event}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
+      const {cursor,send,advance,tick,frames}=cursorHarness({isPanning:e=>Boolean(view.panState)||view.isPanPointer(e)});
+      view.canvasCursor=cursor;
+      view.onPointerDown({...event(100,100,"pointerdown"),pointerId:11,pointerType:"pen",buttons:1});
+      send("pointermove",100,100);advance(120);send("pointerrawupdate",500,300);tick(20);
+      const position={...cursor.position}, recovery=cursor.recovery;
+      // This frame's movement has already updated the cursor; the mode-change
+      // packet or last ink sample can still carry coordinates from a frame ago.
+      if(mode==="button")view.onPointerMove(send("pointermove",490,290,{button:2,buttons:3,pressure:.1}));
+      else view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+      expect(view.panState.x).toBe(500);expect(view.panState.y).toBe(300);
+      expect(view.drawing).toBe(false);expect(cursor.recovery).toBe(recovery);
+      expect(cursor.position).toEqual(position);expect(frames.size).toBe(1);
+      const top=view.scrollEl.scrollTop,left=view.scrollEl.scrollLeft;
+      view.onPointerMove({...event(490,290),pointerType:"pen",pointerId:11,button:-1,buttons:3,timeStamp:119,stopPropagation(){}});
+      expect(view.scrollEl.scrollTop).toBe(top);expect(view.scrollEl.scrollLeft).toBe(left);
+      advance(8);view.onPointerRawUpdate(send("pointerrawupdate",510,310,{button:-1,buttons:3,pressure:.1}));
+      expect(view.scrollEl.scrollTop).toBe(top-10);expect(view.scrollEl.scrollLeft).toBe(left-10);
+      expect(cursor.recovery).toBe(recovery);tick(52);
+      expect(cursor.position).toEqual({x:510,y:310});expect(frames.size).toBe(0);
+      expect(view.engine.getContentStrokes()).toHaveLength(0);
+      view.abortActiveStroke();cursor.destroy();
+    }
+  });
+
+  test("opt-in pen diagnostics captures event and capture state, filters other views and removes listeners", () => {
+    const {captureInputDiagnostics}=require("../src/input-diagnostics");
+    const {view}=harness(),listeners=new Map(),timers=new Map(),reports=[];
+    let now=0;
+    const document={addEventListener:(type,handler,capture)=>{expect(capture).toBe(true);listeners.set(type,handler);},
+      removeEventListener:(type,handler,capture)=>{expect(capture).toBe(true);expect(listeners.get(type)).toBe(handler);listeners.delete(type);}};
+    const window={...document,performance:{now:()=>now},navigator:{userAgent:"Windows test"},
+      setTimeout:(fn,delay)=>{expect(delay).toBe(15000);timers.set(1,fn);return 1;},clearTimeout:id=>timers.delete(id)};
+    document.defaultView=window;view.svg.ownerDocument=document;view.scrollEl.appendChild(view.svg);
+    view.scrollEl.scrollTop=800;
+    const child=view.svg.appendChild(new Element()),outside=new Element();
+    const trace=captureInputDiagnostics(view,report=>reports.push(report));
+    const send=(type,extra={})=>listeners.get(type)({type,target:child,pointerId:7,pointerType:"pen",isPrimary:true,
+      button:-1,buttons:2,clientX:400,clientY:300,pressure:.5,cancelable:true,defaultPrevented:false,...extra});
+    send("pointermove",{target:outside});
+    send("pointerdown",{button:2});
+    view.panState={pointerId:7,captureTarget:view.svg};view.svg.setPointerCapture(7);
+    for(let i=0;i<10;i++){now=i;send("pointerrawupdate");}
+    now=25;send("pointerrawupdate",{target:outside});
+    send("pointerrawupdate",{buttons:0}); // Button transitions must not be throttled.
+    trace.stop();trace.stop();
+    expect(listeners.size).toBe(0);expect(timers.size).toBe(0);expect(reports).toHaveLength(1);
+    const report=reports[0];expect(report.userAgent).toBe("Windows test");expect(report.events).toHaveLength(4);
+    expect(report.events[0]).toMatchObject({type:"pointerdown",target:"canvas-child",button:2,panPointerId:null});
+    expect(report.events[1]).toMatchObject({type:"pointerrawupdate",pointerId:7,panPointerId:7,panTarget:"svg",svgCapture:true,scrollTop:800});
+    expect(report.events[2].target).toBe("outside");expect(report.events[3].buttons).toBe(0);
+    expect(view.engine.getContentStrokes()).toHaveLength(0);expect(view.dirty).toBe(false);
+    captureInputDiagnostics(view,report=>reports.push(report));timers.get(1)();
+    expect(reports).toHaveLength(2);expect(listeners.size).toBe(0);
+    captureInputDiagnostics(view,report=>reports.push(report)).stop(false);
+    expect(reports.at(-1)).toBeNull();expect(listeners.size).toBe(0);expect(timers.size).toBe(0);
+  });
+
+  test("diagnostics includes Space on the active canvas without recording other keys", () => {
+    const {captureInputDiagnostics}=require("../src/input-diagnostics");
+    const {view}=zoomHarness(),listeners=new Map();let report;
+    const document={addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener:type=>listeners.delete(type)};
+    document.defaultView={...document,performance:{now:()=>0},navigator:{userAgent:"test"},setTimeout:()=>1,clearTimeout(){}};
+    view.svg.ownerDocument=document;
+    const trace=captureInputDiagnostics(view,value=>{report=value;});
+    const send=(type,code,key)=>listeners.get(type)({type,target:new Element(),code,key});
+    send("keydown","KeyA","a");send("keyup","KeyA","a");
+    send("keydown","Space"," ");view.spaceHeld=true;send("keyup","Space"," ");
+    view.app.workspace.activeLeaf={};send("keydown","Space"," ");
+    trace.stop();expect(report.events).toHaveLength(2);
+    expect(report.events[0]).toMatchObject({type:"keydown",spaceKey:"keydown",spaceHeld:false});
+    expect(report.events[1]).toMatchObject({type:"keyup",spaceKey:"keyup",spaceHeld:true});
+    expect(report.events.every(event=>!("key" in event))).toBe(true);
+  });
+
+  test("Space plus Windows Ink contact or left mouse drag pans without requiring a right-button event", () => {
+    for(const mode of ["a4-grid","free-dots"])for(const zoom of [.5,1,2])for(const pointerType of ["pen","mouse"]){
+      const {view,event}=zoomHarness(mode);view.setZoom(zoom);view.setSurfaceHeight(12000);
+      view.scrollEl.scrollTop=2192;if(mode==="free-dots")view.scrollEl.scrollLeft=1200;
+      const original=view.engine.addStroke([{x:20,y:20},{x:30,y:35}],{preserveInk:true});
+      const points=original.points,history=view.engine.history.entries.length,data=view.getViewData();
+      let calibration=0,cancelled=0;
+      view.plugin.needsSymbolCalibration=()=>true;view.plugin.openSymbolRecorder=()=>{calibration++;};
+      view.cancelTimer=()=>{cancelled++;};
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      view.onKeyDown(space);
+      const pen=(x,y,type,extra={})=>({...event(x,y,type),target:view.svg,pointerType,pointerId:11,
+        button:-1,buttons:0,pressure:0,stopPropagation(){},...extra});
+      if(pointerType==="mouse"){
+        view.onPointerMove(pen(400,300,"pointermove"));expect(view.panState).toBeNull();
+      }
+      view.svg.setPointerCapture(11); // Implicit capture at actual Ink tip-down.
+      view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,pressure: 0.0}));
+      expect(view.panState.mode).toBe("space");expect(view.panState.captureTarget).toBe(view.svg);
+      const left=view.scrollEl.scrollLeft,top=view.scrollEl.scrollTop;
+      view.onPointerMove(pen(430,350,"pointermove",{buttons:1,pressure: 0.07}));
+      expect(view.scrollEl.scrollTop).toBe(top-50);
+      expect(view.scrollEl.scrollLeft).toBe(mode==="free-dots"||zoom===2?left-30:0);
+      view.onKeyUp(space);
+      expect(view.panState).toBeNull();expect(view.spaceHeld).toBe(false);expect(view.svg.hasPointerCapture(11)).toBe(false);
+      view.onPointerMove(pen(460,380,"pointermove",{buttons:1,pressure:.1}));
+      view.onPointerEnd(pen(460,380,"pointerup",{button:0}));
+      expect(view.engine.getContentStrokes()).toEqual([original]);expect(original.points).toBe(points);
+      expect(view.engine.history.entries).toHaveLength(history);expect(view.getViewData()).toBe(data);
+      expect(view.dirty).toBe(false);expect(calibration).toBe(0);expect(cancelled).toBe(0);
+    }
+  });
+
+  test("Space pressed during pen ink immediately switches to pan and preserves atomic history", () => {
+    const {view,event,tick}=zoomHarness();view.engine.configure({scratchErase:false});view.scrollEl.scrollTop=800;
+    const original=view.engine.addStroke([{x:20,y:20},{x:30,y:35}],{preserveInk:true});
+    const history=view.engine.history.entries.length;
+    let cancelled=0,resumed=0;view.pieMenu={cancel(){cancelled++;},arm(){}};view.startTimer=()=>{resumed++;};
+    const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
+    view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerMove(pen(405,305,"pointermove"));tick();
+    view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+    expect(view.drawing).toBe(false);expect(view.activePoints).toBeNull();expect(view.activeGroup.children).toHaveLength(0);
+    expect(view.panState.mode).toBe("space");expect(view.panState.captureTarget).toBe(view.svg);
+    expect(cancelled).toBe(2);
+    view.onPointerMove(pen(430,330,"pointermove"));expect(view.scrollEl.scrollTop).toBe(775);
+    view.onKeyDown({code:"Space",repeat:true,preventDefault(){},stopPropagation(){}});
+    expect(view.panState.x).toBe(430); // Auto-repeat cannot reset the drag anchor.
+    view.app.workspace.activeLeaf={};
+    view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
+    expect(view.panState).toBeNull();expect(resumed).toBe(1);expect(view.spaceHeld).toBe(false);
+    view.onPointerMove(pen(440,340,"pointermove"));view.onPointerEnd(pen(440,340,"pointerup",{buttons:0}));
+    expect(view.engine.getContentStrokes()).toEqual([original]);expect(view.engine.history.entries).toHaveLength(history);
+    view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerEnd(pen(405,305,"pointerup",{buttons:0}));
+    expect(view.engine.getContentStrokes()).toHaveLength(2);expect(view.activePointerSample).toBeNull();
+  });
+
+  test("Space pen pan stops on key release, cancellation, blur or Escape without leaving stuck input", () => {
+    for(const reason of ["key","pointercancel","blur","escape","abort"]){
+      const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+      const space={code:"Space",preventDefault(){},stopPropagation(){}};
+      const pen=(type,extra={})=>({...event(400,300,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
+      view.onKeyDown(space);view.onPointerDown(pen("pointerdown"));expect(view.panState.mode).toBe("space");
+      if(reason==="key")view.onKeyUp(space);
+      else if(reason==="blur")view.onWindowBlur();
+      else if(reason==="escape")view.onKeyDown({code:"Escape",preventDefault(){}});
+      else if(reason==="abort")view.abortActiveStroke();
+      else view.onPointerEnd(pen(reason,{buttons:0}));
+      expect(view.panState).toBeNull();expect(view.scrollEl.hasPointerCapture(1)).toBe(false);
+      if(reason==="escape"||reason==="blur"){
+        view.onKeyDown({...space,repeat:true});view.onPointerMove(pen("pointermove"));
+        expect(view.panState).toBeNull();expect(view.spaceHeld).toBe(false);
+      }
+      view.onKeyUp(space);
+      view.onPointerDown(pen("pointerdown"));view.onPointerEnd(pen("pointerup",{buttons:0}));
+      expect(view.engine.getContentStrokes()).toHaveLength(1);
+    }
+  });
+
+  test("holding Space keeps pen pan continuous through contact, lift and capture changes", () => {
+    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+    const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
+    for(let i=0;i<2;i++){
+      view.onPointerDown(pen(400+30*i,300+50*i,"pointerdown"));
+      view.onPointerMove(pen(430+30*i,350+50*i,"pointermove"));
+      view.onPointerEnd(pen(430+30*i,350+50*i,"pointerup",{buttons:0}));
+      view.onPointerEnd(pen(430+30*i,350+50*i,"lostpointercapture",{buttons:0}));
+      expect(view.panState.mode).toBe("space");
+    }
+    expect(view.spaceHeld).toBe(true);expect(view.scrollEl.scrollTop).toBe(700);
+    view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
+    view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+    view.onPointerDown(pen(400,300,"pointerdown",{button:5,buttons:32}));
+    view.onPointerMove(pen(430,350,"pointermove",{button:-1,buttons:32}));
+    expect(view.panState).toBeNull();expect(view.drawing).toBe(false);
+    expect(view.isPanPointer(pen(400,300,"pointerdown",{pointerType:"touch"}))).toBe(false);
+    expect(view.engine.getContentStrokes()).toHaveLength(0);
+  });
+
+  test("Space leaves text, controls, dialogs, modified shortcuts and other leaves alone", () => {
+    for(const extra of [{target:{tagName:"INPUT"}},{target:{tagName:"TEXTAREA"}},{target:{tagName:"SELECT"}},
+      {target:{tagName:"BUTTON"}},{target:{isContentEditable:true}},{target:{closest:()=>({})}},
+      {ctrlKey:true},{metaKey:true},{altKey:true},{shiftKey:true},{inactive:true}]){
+      const {view}=zoomHarness();let intercepted=0;
+      if(extra.inactive)view.app.workspace.activeLeaf={};
+      view.onKeyDown({code:"Space",key:" ",preventDefault(){intercepted++;},stopPropagation(){intercepted++;},...extra});
+      expect(view.spaceHeld).toBe(false);expect(intercepted).toBe(0);
+    }
+  });
+
+  test("canvas contact restores keyboard focus after a control so Space can start dragging", () => {
+    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    let focused={tagName:"BUTTON"},focusCount=0;
+    view.scrollEl.focus=options=>{expect(options.preventScroll).toBe(true);focused=view.scrollEl;focusCount++;};
+    const pen=(x,y,type)=>({...event(x,y,type),pointerType:"pen",buttons:1,stopPropagation(){}});
+    view.onPointerDown(pen(400,300,"pointerdown"));
+    view.onKeyDown({code:"Space",target:focused,preventDefault(){},stopPropagation(){}});
+    view.onPointerMove(pen(430,350,"pointermove"));
+    expect(focusCount).toBe(1);expect(view.panState.mode).toBe("space");expect(view.scrollEl.scrollTop).toBe(750);
+    expect(view.engine.getContentStrokes()).toHaveLength(0);
+  });
+
+  test("zero-pressure pen movement pans on Space without contact or a pointer-capture request", () => {
+    for(const mode of ["a4-grid","free-dots"]){
+      const {view,event}=zoomHarness(mode);view.scrollEl.scrollTop=800;
+      let captures=0,calibration=0;
+      view.scrollEl.setPointerCapture=()=>{captures++;throw Error("A hovering pen cannot be captured");};
+      view.svg.setPointerCapture=view.scrollEl.setPointerCapture;
+      view.plugin.needsSymbolCalibration=()=>true;view.plugin.openSymbolRecorder=()=>{calibration++;};
+      const pen=(x,y,type="pointermove",extra={})=>({...event(x,y,type),pointerType:"pen",button:-1,buttons:0,pressure:0,stopPropagation(){},...extra});
+      view.onPointerMove(pen(400,300));expect(view.panState).toBeNull();
+      view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+      view.onPointerMove(pen(400,300));expect(view.panState.captureTarget).toBeNull();
+      // Even a subpixel motion is applied with no pressure or distance threshold.
+      view.onPointerMove(pen(400.1,300.1));expect(view.scrollEl.scrollTop).toBeCloseTo(799.9,8);
+      view.onPointerDown(pen(400.1,300.1,"pointerdown",{button:0,buttons:1,pressure:.001}));
+      view.onPointerMove(pen(430,350));expect(view.scrollEl.scrollTop).toBeCloseTo(750,8);
+      view.onPointerEnd(pen(430,350,"pointerup"));
+      view.onPointerEnd(pen(430,350,"lostpointercapture"));
+      view.onPointerMove(pen(450,370));expect(view.scrollEl.scrollTop).toBeCloseTo(730,8);
+      expect(captures).toBe(0);expect(calibration).toBe(0);expect(view.engine.getContentStrokes()).toHaveLength(0);
+      expect(view.engine.history.entries).toHaveLength(0);expect(view.dirty).toBe(false);
+      view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.panState).toBeNull();
+    }
+  });
+
+  test("released pan carries its velocity into a smooth longer coast at any zoom", () => {
+    for(const mode of ["a4-grid","free-dots"])for(const zoom of [.5,1,2])for(const pointerType of ["mouse","pen"]){
+      const {view,event,advance,tick}=zoomHarness(mode);view.setZoom(zoom);view.setSurfaceHeight(12000);
+      view.scrollEl.scrollTop=800;if(mode==="free-dots")view.scrollEl.scrollLeft=1200;
+      const data=view.getViewData(),history=view.engine.history.entries.length;
+      const pen=(x,y,type="pointermove",extra={})=>({...event(x,y,type),pointerType,
+        button:pointerType==="pen"?-1:2,buttons:pointerType==="pen"?0:2,pressure:0,stopPropagation(){},...extra});
+      if(pointerType==="pen"){
+        view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});view.onPointerMove(pen(400,300));
+      }else view.onPointerDown(pen(400,300,"pointerdown"));
+      advance(16);view.onPointerMove(pen(410,310));advance(16);view.onPointerMove(pen(420,320));
+      const top=view.scrollEl.scrollTop;
+      if(pointerType==="pen"){
+        view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
+      }else view.onPointerEnd(pen(420,320,"pointerup",{buttons:0}));
+      expect(view.panState).toBeNull();expect(view.panInertiaFrame).not.toBeNull();
+      tick(16);const first=top-view.scrollEl.scrollTop;expect(first).toBeGreaterThan(8);expect(first).toBeLessThan(10);
+      const previous=view.scrollEl.scrollTop;tick(16);const second=previous-view.scrollEl.scrollTop;
+      expect(second).toBeGreaterThan(0);expect(second).toBeLessThan(first);
+      for(let i=0;i<60;i++)tick(16);
+      const coast=top-view.scrollEl.scrollTop;
+      expect(coast).toBeGreaterThan(60);expect(coast).toBeLessThan(65);expect(view.panInertiaFrame).toBeNull();
+      const stopped=view.scrollEl.scrollTop;tick(100);expect(view.scrollEl.scrollTop).toBe(stopped);
+      expect(view.getViewData()).toBe(data);expect(view.engine.history.entries).toHaveLength(history);expect(view.dirty).toBe(false);
+    }
+  });
+
+  test("inertia reaches the same position at different frame rates and after a delayed frame", () => {
+    const positions=[];
+    for(const schedule of [Array(36).fill(8),Array(18).fill(16),Array(9).fill(32),Array(6).fill(48),[288]]){
+      const {view,event,advance,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+      const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+      advance(16);view.onPointerMove(mouse(320));view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+      for(const elapsed of schedule)tick(elapsed);
+      positions.push(view.scrollEl.scrollTop);
+      expect(view.scrollEl.scrollTop).toBeGreaterThan(721);expect(view.scrollEl.scrollTop).toBeLessThan(722);
+      for(let i=0;i<45;i++)tick(16);
+      expect(view.panInertiaFrame).toBeNull();expect(view.scrollEl.scrollTop).toBeCloseTo(717.5,1);
+    }
+    for(const position of positions)expect(position).toBeCloseTo(positions[0],8);
+  });
+
+  test("the unrounded inertia tail decreases to an imperceptible step without a terminal snap", () => {
+    const {view,event,advance,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+    advance(16);view.onPointerMove(mouse(320));view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+    const steps=[];
+    for(let i=0;i<120&&view.panInertiaFrame!==null;i++){
+      const before=view.scrollEl.scrollTop;tick(8);steps.push(before-view.scrollEl.scrollTop);
+    }
+    expect(view.panInertiaFrame).toBeNull();expect(steps.length).toBeGreaterThan(50);
+    for(let i=1;i<steps.length;i++){expect(steps[i]).toBeGreaterThan(0);expect(steps[i]).toBeLessThan(steps[i-1]);}
+    expect(steps.at(-1)).toBeLessThan(.002);
+    expect(view.scrollEl.scrollTop-717.5).toBeLessThan(.01);
+    const stopped=view.scrollEl.scrollTop;tick(100);expect(view.scrollEl.scrollTop).toBe(stopped);
+  });
+
+  test("rounded scroll getters retain fractional inertia instead of ending the coast early", () => {
+    const {view,event,advance,tick}=zoomHarness();let top=800;
+    Object.defineProperty(view.scrollEl,"scrollTop",{get:()=>top,set:value=>{top=Math.max(0,Math.round(value));}});
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+    advance(16);view.onPointerMove(mouse(320));view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+    let plateauThenMovement=false,plateau=false,previous=top;
+    for(let i=0;i<130&&view.panInertiaFrame!==null;i++){
+      tick(8);expect(top).toBeLessThanOrEqual(previous);
+      if(top===previous)plateau=true;else if(plateau)plateauThenMovement=true;
+      previous=top;
+    }
+    expect(plateauThenMovement).toBe(true);expect(Math.abs(top-717.5)).toBeLessThanOrEqual(.5);
+    expect(view.panInertiaFrame).toBeNull();const stopped=top;tick(100);expect(top).toBe(stopped);
+  });
+
+  test("rounded-scroll inertia has a continuously decreasing visual tail and retains precise input/zoom anchors", () => {
+    const {view,event,advance,tick}=zoomHarness();let top=800;
+    Object.defineProperty(view.scrollEl,"scrollTop",{get:()=>top,set:value=>{top=Math.max(0,Math.round(value));}});
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+    advance(16);view.onPointerMove(mouse(320));view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+    const steps=[];let previous=view.svg.getBoundingClientRect().top;
+    while(view.panInertiaFrame!==null&&steps.length<130){
+      tick(8);const current=view.svg.getBoundingClientRect().top;steps.push(current-previous);previous=current;
+    }
+    for(let i=1;i<steps.length;i++){expect(steps[i]).toBeGreaterThan(0);expect(steps[i]).toBeLessThan(steps[i-1]);}
+    expect(steps.at(-1)).toBeLessThan(.002);expect(top-view.cameraOffset.y).toBeCloseTo(717.5,1);
+    tick(100);expect(view.svg.getBoundingClientRect().top).toBe(previous);
+    const point=view.getPoint(event(400,300));
+    view.setZoom(2,{x:400,y:300});const zoomed=view.getPoint(event(400,300));
+    expect(zoomed.x).toBeCloseTo(point.x,8);expect(zoomed.y).toBeCloseTo(point.y,8);
+    const before=top-view.cameraOffset.y;view.panBy(0,.125);
+    expect(before-(top-view.cameraOffset.y)).toBeCloseTo(.125,8);
+    view.scrollEl.scrollTop=0;view.panBy(0,10);
+    expect(top).toBe(0);expect(view.cameraOffset.y).toBe(0);
+  });
+
+  test("pan and inertia do not rewrite viewport geometry until the free canvas grows", () => {
+    const {view,event,advance,tick}=zoomHarness("free-dots");let writes=0;
+    const set=view.svg.setAttribute.bind(view.svg);view.svg.setAttribute=(key,value)=>{if(key==="viewBox")writes++;set(key,value);};
+    view.scrollEl.scrollLeft=1000;view.scrollEl.scrollTop=1000;
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+    advance(16);view.onPointerMove(mouse(320));view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+    for(let i=0;i<70;i++)tick(16);
+    expect(writes).toBe(0);
+    view.scrollEl.scrollLeft=190;view.panBy(.25,0);expect(writes).toBe(1);
+  });
+
+  function webAnimationHarness(mode = "a4-grid") {
+    const result=zoomHarness(mode),{view}=result;
+    let animation;
+    view.surfaceEl.animate=(keyframes,options)=>animation={keyframes,options,currentTime:0,onfinish:null,cancelled:false,cancel(){this.cancelled=true;}};
+    const rect=view.svg.getBoundingClientRect;
+    view.svg.getBoundingClientRect=()=>{
+      const bounds=rect();if(!animation||animation.cancelled)return bounds;
+      const progress=animation.currentTime/animation.options.duration,keys=animation.keyframes;
+      let index=1;while(index<keys.length-1&&keys[index].offset<progress)index++;
+      const a=keys[index-1],b=keys[index],t=Math.max(0,Math.min(1,(progress-a.offset)/(b.offset-a.offset)));
+      const start=a.translate.split(" ").map(parseFloat),end=b.translate.split(" ").map(parseFloat);
+      const x=start[0]+(end[0]-start[0])*t-view.cameraOffset.x,y=start[1]+(end[1]-start[1])*t-view.cameraOffset.y;
+      return {...bounds,left:bounds.left+x,right:bounds.right+x,top:bounds.top+y,bottom:bounds.bottom+y};
+    };
+    return {...result,animation:()=>animation,tick:elapsed=>{
+      result.tick(elapsed);
+      if(animation&&!animation.cancelled){
+        animation.currentTime=Math.min(animation.options.duration,animation.currentTime+elapsed);
+        if(animation.currentTime===animation.options.duration)animation.onfinish?.();
+      }
+    }};
+  }
+
+  test("switching from a zoomed free canvas stops both inertia implementations before laying out paper", async () => {
+    for(const native of [false,true])for(const zoom of [.5,1.25,2]){
+      const h=native?webAnimationHarness("free-dots"):zoomHarness("free-dots"),{view,tick,advance}=h;
+      view.setZoom(zoom);view.setCameraScroll(1200.375,800.625);advance(32);
+      view.startPanInertia({samples:[{x:400,y:300,t:0},{x:380,y:290,t:32}]});tick(80);
+      expect(view.panInertia).not.toBeNull();
+      await view.chooseCanvasMode("a4-grid");
+      expect(view.panInertia).toBeNull();expect(view.panInertiaFrame).toBeNull();
+      if(native)expect(h.animation().cancelled).toBe(true);
+      expect(view.canvasOrigin).toEqual({x:0,y:0});expect(view.surfaceWidth).toBe(640);
+      expect(view.scrollEl.scrollLeft).toBe(0);expect(view.cameraOffset.x).toBe(0);
+      const before=view.svg.getBoundingClientRect();tick(1500);
+      expect(view.svg.getBoundingClientRect()).toEqual(before);
+    }
+  });
+
+  test("paper bounds ignore descendant overflow and discard horizontal momentum without slowing the vertical coast", () => {
+    for(const native of [false,true])for(const zoom of [.5,1.25,2]){
+      const h=native?webAnimationHarness():zoomHarness(),{view,tick,advance}=h;
+      view.setZoom(zoom);view.setSurfaceHeight(12000);
+      // A child or an old translated layer can extend the browser's scroll area.
+      Object.defineProperty(view.scrollEl,"scrollWidth",{get:()=>5000,configurable:true});
+      let left=0;Object.defineProperty(view.scrollEl,"scrollLeft",{get:()=>left,set:value=>{left=Math.max(0,Math.min(4200,Math.round(value)));},configurable:true});
+      view.setCameraScroll(900.375,800);
+      const max=Math.max(0,640*zoom-800);
+      expect(view.scrollEl.scrollLeft-view.cameraOffset.x).toBe(max);
+      view.panBy(1200.125,0);expect(view.scrollEl.scrollLeft).toBe(0);expect(view.cameraOffset.x).toBe(0);
+      view.panBy(-1200.375,0);expect(view.scrollEl.scrollLeft-view.cameraOffset.x).toBe(max);
+      advance(32);view.startPanInertia({samples:[{x:400,y:300,t:0},{x:272,y:268,t:32}]});
+      const top=view.svg.getBoundingClientRect().top;tick(100);
+      // At a blocked horizontal edge, the full 1px/ms vertical velocity remains.
+      expect(top-view.svg.getBoundingClientRect().top).toBeCloseTo(100*(1-Math.exp(-1)),1);
+      expect(view.svg.getBoundingClientRect().left).toBeCloseTo(40+Math.max(0,(800-640*zoom)/2)-max,8);
+      tick(1500);expect(view.panInertia).toBeNull();
+    }
+  });
+
+  test("native inertia advances without JavaScript frames or scroll writes and commits only when finished", () => {
+    const {view,event,advance,tick,frames,animation}=webAnimationHarness();view.scrollEl.scrollTop=800;
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+    advance(16);view.onPointerMove(mouse(320));view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+    expect(Boolean(animation())).toBe(true);expect(view.panInertiaFrame).toBeNull();expect(frames.size).toBe(0);
+    const before=view.svg.getBoundingClientRect().top;
+    const scroll=view.scrollEl.scrollTop;let writes=0;
+    const setCamera=view.setCameraScroll.bind(view);view.setCameraScroll=(...args)=>{writes++;return setCamera(...args);};
+    let previous=0;
+    for(const time of [8,16,32,100,288,700]){
+      tick(time-previous);previous=time;
+      expect(view.svg.getBoundingClientRect().top-before).toBeCloseTo(62.5*(1-Math.exp(-time/100)),1);
+      expect(view.scrollEl.scrollTop).toBe(scroll);expect(writes).toBe(0);expect(frames.size).toBe(0);
+    }
+    const data=view.getViewData();tick(1000);
+    expect(view.panInertia).toBeNull();expect(frames.size).toBe(0);
+    expect(writes).toBe(1);expect(animation().cancelled).toBe(true);
+    const stopped=view.scrollEl.scrollTop;tick(1000);expect(view.scrollEl.scrollTop).toBe(stopped);
+    expect(view.getViewData()).toBe(data);
+  });
+
+  test("interrupting inertia preserves the displayed position for ink, zoom, drag, Escape and blur", () => {
+    for(const reason of ["ink","zoom","drag","escape","blur","wheel","close"]){
+      const {view,event,advance,tick,animation}=webAnimationHarness("free-dots");
+      view.scrollEl.scrollTop=900;view.scrollEl.scrollLeft=900;
+      const mouse=(x,y,type="pointermove")=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(400,300,"pointerdown"));advance(16);view.onPointerMove(mouse(416,316));
+      view.onPointerEnd({...mouse(416,316,"pointerup"),buttons:0});
+       tick(123.456);expect(animation().cancelled).toBe(false);
+      const before=view.getPoint(event(400,300));
+      if(reason==="ink")view.onPointerDown(event(400,300,"pointerdown"));
+      else if(reason==="zoom")view.setZoom(1.7,{x:400,y:300});
+      else if(reason==="drag")view.onPointerDown(mouse(400,300,"pointerdown"));
+      else if(reason==="escape")view.onKeyDown({code:"Escape",preventDefault(){}});
+      else if(reason==="blur")view.onWindowBlur();
+      else if(reason==="wheel")view.onWheel({ctrlKey:false});
+      else view.onClose();
+      expect(view.panInertia).toBeNull();
+      const after=view.getPoint(event(400,300));
+      expect(after.x).toBeCloseTo(before.x,8);expect(after.y).toBeCloseTo(before.y,8);
+      if(reason==="ink"){expect(view.activePoints[0].x).toBeCloseTo(before.x,8);expect(view.activePoints[0].y).toBeCloseTo(before.y,8);}
+    }
+  });
+
+  test("coasting reserves free-canvas space before animation and clamps paper axes without a terminal jump", () => {
+    for(const mode of ["free-dots","a4-grid"])for(const zoom of [.5,1,2]){
+      const {view,event,advance,tick}=webAnimationHarness(mode);view.setZoom(zoom);view.scrollEl.scrollTop=100;
+      view.scrollEl.scrollLeft=mode==="free-dots"?100:0;
+      const mouse=(x,y,type="pointermove")=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(400,300,"pointerdown"));advance(16);view.onPointerMove(mouse(410,310));
+      if(mode==="free-dots"){view.scrollEl.scrollTop=190*zoom;view.scrollEl.scrollLeft=190*zoom;}
+      const before=view.getPoint(event(400,300));view.onPointerEnd({...mouse(410,310,"pointerup"),buttons:0});
+      expect(view.panInertia).not.toBeNull();
+      const start=view.getPoint(event(400,300));expect(start.x).toBeCloseTo(before.x,8);expect(start.y).toBeCloseTo(before.y,8);
+      const origin={...view.canvasOrigin};tick(1000);expect(view.canvasOrigin).toEqual(origin);
+      const probe=event(400,300),finished=view.getPoint(probe);tick(1000);
+      expect(view.getPoint(probe)).toEqual(finished);
+      if(mode==="a4-grid"){expect(view.scrollEl.scrollLeft).toBe(0);expect(view.scrollEl.scrollTop).toBeGreaterThanOrEqual(0);}
+    }
+  });
+
+  test("pan suspends pending recognition until deceleration finishes", () => {
+    const {view,event,advance,tick}=webAnimationHarness();
+    view.engine.document.addWetStroke(view.engine.document.createStroke([{x:0,y:0},{x:10,y:10}]));
+    let resumed=0,cancelled=0;view.timerFrame=12;view.startTimer=()=>{resumed++;};
+    view.cancelTimer=()=>{cancelled++;view.timerFrame=null;};
+    view.scrollEl.scrollTop=800;
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+    view.onPointerEnd({...mouse(310,"pointerup"),buttons:0});
+    expect(cancelled).toBe(1);expect(resumed).toBe(0);
+    tick(1000);expect(resumed).toBe(1);
+  });
+
+  test("native coasting stops at the paper edge and animation failure retains the frame-based fallback", () => {
+    for(const fail of [false,true]){
+      const {view,event,advance,tick,animation}=webAnimationHarness();view.scrollEl.scrollTop=25;
+      if(fail)view.surfaceEl.animate=()=>{throw Error("Unavailable compositor");};
+      const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+      view.onPointerEnd({...mouse(310,"pointerup"),buttons:0});
+      if(!fail)expect(animation().options.duration).toBeLessThan(40);
+      else expect(view.panInertiaFrame).not.toBeNull();
+      tick(50);expect(view.panInertia).toBeNull();expect(view.scrollEl.scrollTop).toBeCloseTo(0,10);
+      tick(100);expect(view.scrollEl.scrollTop).toBeCloseTo(0,10);
+    }
+  });
+
+  test("release velocity follows a late reversal and fades when the hand pauses", () => {
+    const distances=[];
+    for(const pause of [0,40,100]){
+      const {view,event,advance,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+      const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+      advance(16);view.onPointerMove(mouse(320));advance(pause);
+      view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+      for(let i=0;i<60;i++)tick(16);
+      distances.push(780-view.scrollEl.scrollTop);
+    }
+    expect(distances[0]).toBeGreaterThan(60);expect(distances[1]).toBeGreaterThan(0);
+    expect(distances[1]).toBeLessThan(distances[0]*.25);expect(distances[2]).toBe(0);
+    const {view,event,advance,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));
+    for(const y of [320,340,320,300]){advance(16);view.onPointerMove(mouse(y));}
+    view.onPointerEnd({...mouse(300,"pointerup"),buttons:0});const before=view.scrollEl.scrollTop;
+    tick(16);expect(view.scrollEl.scrollTop).toBeGreaterThan(before);
+  });
+
+  test("hover pan can resume with a new pen pointer after leaving digitizer range", () => {
+    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    const pen=(x,y,type="pointermove",extra={})=>({...event(x,y,type),pointerType:"pen",button:-1,buttons:0,pressure:0,stopPropagation(){},...extra});
+    view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+    view.onPointerMove(pen(400,300));view.onPointerMove(pen(430,350));
+    view.onPointerEnd(pen(430,350,"pointerout",{relatedTarget:view.svg}));expect(view.panState).not.toBeNull();
+    view.onPointerEnd(pen(430,350,"pointerout",{relatedTarget:null}));expect(view.panState).toBeNull();
+    view.onPointerMove(pen(500,500,"pointermove",{pointerId:2}));
+    expect(view.panState.pointerId).toBe(2);expect(view.scrollEl.scrollTop).toBe(750);
+    view.onPointerMove(pen(510,510,"pointermove",{pointerId:2}));expect(view.scrollEl.scrollTop).toBe(740);
+    expect(view.engine.getContentStrokes()).toHaveLength(0);
+  });
+
+  test("coasting cancels immediately on writing, another drag, wheel, zoom, Escape, blur or abort", () => {
+    for(const reason of ["ink","drag","wheel","zoom","escape","blur","abort"]){
+      const {view,event,advance,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+      const mouse=(x,y,type="pointermove")=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(400,300,"pointerdown"));advance(16);view.onPointerMove(mouse(430,330));
+      view.onPointerEnd({...mouse(430,330,"pointerup"),buttons:0});expect(view.panInertiaFrame).not.toBeNull();
+      if(reason==="ink")view.onPointerDown(event(400,300,"pointerdown"));
+      else if(reason==="drag")view.onPointerDown(mouse(400,300,"pointerdown"));
+      else if(reason==="wheel")view.onWheel({ctrlKey:false});
+      else if(reason==="zoom")view.setZoom(2);
+      else if(reason==="escape")view.onKeyDown({code:"Escape",preventDefault(){}});
+      else if(reason==="blur")view.onWindowBlur();
+      else view.abortActiveStroke();
+      expect(view.panInertiaFrame).toBeNull();const top=view.scrollEl.scrollTop;
+      tick(16);tick(16);expect(view.scrollEl.scrollTop).toBe(top);
+      if(reason==="ink"){expect(view.drawing).toBe(true);expect(view.activePoints).toHaveLength(1);}
+      expect(view.engine.getContentStrokes()).toHaveLength(0);
+    }
+  });
+
+  test("loading another document cancels inertia before the new viewport can move", () => {
+    const {view,event,advance,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+    const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
+    view.onPointerEnd({...mouse(310,"pointerup"),buttons:0});expect(view.panInertia).not.toBeNull();
+    view.setViewData("",false);expect(view.panInertia).toBeNull();expect(view.panInertiaFrame).toBeNull();
+    const top=view.scrollEl.scrollTop;tick(1000);expect(view.scrollEl.scrollTop).toBe(top);
+  });
+
+  test("paused or cancelled drags do not coast and reduced-motion disables inertia", () => {
+    for(const reason of ["pause","pointercancel","lostpointercapture","reduced-motion"]){
+      const {view,event,advance,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+      const mouse=(x,y,type="pointermove")=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      if(reason==="reduced-motion")view.svg.ownerDocument={defaultView:{matchMedia:()=>({matches:true})}};
+      view.onPointerDown(mouse(400,300,"pointerdown"));advance(16);view.onPointerMove(mouse(430,330));
+      if(reason==="pause")advance(100);
+      view.onPointerEnd({...mouse(430,330,reason==="pointercancel"||reason==="lostpointercapture"?reason:"pointerup"),buttons:0});
+      expect(view.panInertiaFrame).toBeNull();const top=view.scrollEl.scrollTop;tick(16);expect(view.scrollEl.scrollTop).toBe(top);
+    }
+  });
+
+  test("inertia respects paper boundaries and free-canvas origin growth without viewport jumps", () => {
+    for(const mode of ["a4-grid","free-dots"]){
+      const {view,event,advance,tick}=zoomHarness(mode);view.scrollEl.scrollLeft=100;view.scrollEl.scrollTop=100;
+      const mouse=(x,y,type="pointermove")=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(400,300,"pointerdown"));advance(16);view.onPointerMove(mouse(410,310));
+      if(mode==="free-dots"){view.scrollEl.scrollLeft=190;view.scrollEl.scrollTop=190;}
+      else view.scrollEl.scrollTop=0;
+      const before={x:view.scrollEl.scrollLeft+view.canvasOrigin.x,y:view.scrollEl.scrollTop+view.canvasOrigin.y};
+      view.onPointerEnd({...mouse(410,310,"pointerup"),buttons:0});tick(16);
+      if(mode==="free-dots"){
+        const after={x:view.scrollEl.scrollLeft+view.canvasOrigin.x,y:view.scrollEl.scrollTop+view.canvasOrigin.y};
+        expect(before.x-after.x).toBeGreaterThan(8);expect(before.x-after.x).toBeLessThan(10);
+        expect(before.y-after.y).toBeGreaterThan(8);expect(before.y-after.y).toBeLessThan(10);
+      }else{expect(view.scrollEl.scrollLeft).toBe(0);expect(view.scrollEl.scrollTop).toBe(0);expect(view.panInertiaFrame).toBeNull();}
+    }
+  });
+
+  test("writing beside every viewport edge keeps the viewport fixed", () => {
+    for (const mode of ["a4-grid", "free-dots"]) for (const zoom of [.5, 1, 2]) {
+      const {view, event, tick} = zoomHarness(mode); view.setZoom(zoom);
+      view.engine.configure({scratchErase:false});
+      view.scrollEl.scrollTop = 800;
+      if (mode === "free-dots") view.scrollEl.scrollLeft = 1200;
+      const before = {left:view.scrollEl.scrollLeft, top:view.scrollEl.scrollTop};
+      const points = [[50,80], [830,80], [830,650], [50,650]];
+      view.onPointerDown(event(100,200,"pointerdown"));
+      for (const [x,y] of points) {
+        const expected = view.getPoint(event(x,y));
+        view.onPointerMove(event(x,y)); tick();
+        expect(view.scrollEl.scrollLeft).toBe(before.left);
+        expect(view.scrollEl.scrollTop).toBe(before.top);
+        expect(view.activePoints.at(-1).x).toBeCloseTo(expected.x,8);
+        expect(view.activePoints.at(-1).y).toBeCloseTo(expected.y,8);
+      }
+      view.onPointerEnd(event(55,645,"pointerup"));
+      expect(view.scrollEl.scrollLeft).toBe(before.left);
+      expect(view.scrollEl.scrollTop).toBe(before.top);
+    }
+  });
+
+  test("mouse and pen right-button drag pans at screen speed without ink, calibration or history changes", () => {
+    for (const mode of ["a4-grid", "free-dots"]) for (const zoom of [.5, 1, 2])
+      for (const [pointerType, buttons] of [["mouse",2],["pen",2],["pen",3]]) {
+      const {view, event} = zoomHarness(mode); view.setZoom(zoom);
+      view.setSurfaceHeight(12000);
+      const ink = view.engine.addStroke([{x:30,y:40},{x:45,y:55}],{preserveInk:true});
+      view.renderAll();
+      view.scrollEl.scrollTop = 800;
+      if (mode === "free-dots") view.scrollEl.scrollLeft = 1200;
+      const left = view.scrollEl.scrollLeft, top = view.scrollEl.scrollTop;
+      const history = view.engine.history.entries.length, data = view.getViewData(), points = ink.points;
+      let calibration = 0, cancelled = 0, prevented = 0, stopped = 0;
+      view.plugin.needsSymbolCalibration = () => true;
+      view.plugin.openSymbolRecorder = () => { calibration++; };
+      view.cancelTimer = () => { cancelled++; };
+      const mouse = (x,y,type) => ({...event(x,y,type),pointerType,button:buttons===3?0:2,buttons:type==="pointerup"?0:buttons,
+        preventDefault(){prevented++;},stopPropagation(){stopped++;}});
+      const anchor = view.getPoint(mouse(400,300,"pointerdown"));
+      view.onPointerDown(mouse(400,300,"pointerdown"));
+      expect(view.scrollEl.hasPointerCapture(1)).toBe(true);
+      expect(view.scrollEl.classList.contains("is-panning")).toBe(true);
+      expect(view.drawing).toBe(false); expect(view.activePoints).toBeNull();
+      view.onPointerMove(mouse(450,350));
+      expect(view.scrollEl.scrollTop).toBe(top-50);
+      expect(view.scrollEl.scrollLeft).toBe(mode==="free-dots" || zoom===2?left-50:0);
+      const moved = view.getPoint(mouse(450,350));
+      if (mode==="free-dots" || zoom===2) expect(moved.x).toBeCloseTo(anchor.x,8);
+      expect(moved.y).toBeCloseTo(anchor.y,8);
+      view.onPointerMove(mouse(470,370));
+      expect(view.scrollEl.scrollTop).toBe(top-70);
+      view.onPointerEnd(mouse(470,370,"pointerup"));
+      expect(view.panState).toBeNull(); expect(view.scrollEl.hasPointerCapture(1)).toBe(false);
+      expect(view.scrollEl.classList.contains("is-panning")).toBe(false);
+      expect(view.engine.getContentStrokes()).toHaveLength(1);
+      expect(ink.points).toBe(points); expect(view.engine.history.entries.length).toBe(history);
+      expect(view.getViewData()).toBe(data); expect(view.dirty).toBe(false);
+      expect(calibration).toBe(0); expect(cancelled).toBe(0);
+      expect(prevented).toBe(3); expect(stopped).toBe(3);
+    }
+  });
+
+  test("a barrel-button pointermove switches unfinished pen ink to dragging without leaving a mark", () => {
+    for (const mode of ["a4-grid", "free-dots"]) {
+      const {view,event,tick} = zoomHarness(mode); view.engine.configure({scratchErase:false});
+      const original = view.engine.addStroke([{x:20,y:20},{x:30,y:30}],{preserveInk:true});
+      view.scrollEl.scrollTop=800;
+      let cancelled=0, armed=0, resumed=0;
+      view.pieMenu={cancel(){cancelled++;},arm(){armed++;}};
+      view.startTimer=()=>{resumed++;};
+      const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
+      view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerMove(pen(405,305));tick();
+      expect(view.activePoints).toHaveLength(2);expect(armed).toBe(1);
+      const history=view.engine.history.entries.length;
+      view.onPointerMove(pen(405,305,"pointermove",{button:2,buttons:3}));
+      expect(view.drawing).toBe(false);expect(view.activePoints).toBeNull();
+      expect(view.activeGroup.children).toHaveLength(0);expect(cancelled).toBe(2);
+      expect(view.panState.captureTarget).toBe(view.svg);expect(view.svg.hasPointerCapture(1)).toBe(true);
+      view.onPointerMove(pen(430,330,"pointermove",{button:-1,buttons:3}));
+      expect(view.scrollEl.scrollTop).toBe(775);
+      view.onPointerMove(pen(430,330,"pointermove",{button:2,buttons:1}));
+      expect(view.panState).toBeNull();expect(view.svg.hasPointerCapture(1)).toBe(false);expect(resumed).toBe(1);
+      view.onPointerMove(pen(450,350));view.onPointerEnd(pen(450,350,"pointerup",{buttons:0}));
+      expect(view.engine.getContentStrokes()).toEqual([original]);
+      expect(view.engine.history.entries.length).toBe(history);expect(view.dirty).toBe(false);
+      view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerEnd(pen(405,305,"pointerup",{buttons:0}));
+      expect(view.engine.getContentStrokes()).toHaveLength(2);
+    }
+  });
+
+  test("pen pan retains implicit capture instead of cancelling on its first captured move", () => {
+    for (const mode of ["a4-grid", "free-dots"]) for (const childTarget of [false,true]) {
+      const {view,event}=zoomHarness(mode);view.scrollEl.scrollTop=800;
+      const target=childTarget?view.svg.appendChild(new Element()):view.svg;
+      let captured=target,pending=target;
+      for(const element of [target,view.svg,view.scrollEl]) {
+        element.hasPointerCapture=id=>id===1&&pending===element;
+        element.setPointerCapture=()=>{pending=element;};
+        element.releasePointerCapture=()=>{if(pending===element) pending=null;};
+      }
+      const pen=(x,y,type,extra={})=>({...event(x,y,type),target,pointerType:"pen",button:2,buttons:2,stopPropagation(){},...extra});
+      view.onPointerDown(pen(400,300,"pointerdown"));
+      // Browsers process pending capture before dispatching the next move.
+      if(captured!==pending) {
+        const old=captured;captured=pending;
+        view.onPointerEnd(pen(430,350,"lostpointercapture",{target:old}));
+      }
+      view.onPointerMove(pen(430,350,"pointermove",{button:-1}));
+      expect(view.panState).not.toBeNull();
+      expect(view.panState.captureTarget).toBe(target);
+      expect(view.scrollEl.scrollTop).toBe(750);
+      view.onPointerEnd(pen(430,350,"pointerup",{buttons:0}));
+      expect(view.panState).toBeNull();expect(pending).toBeNull();
+      expect(view.engine.getContentStrokes()).toHaveLength(0);
+      expect(view.engine.history.entries).toHaveLength(0);
+    }
+  });
+
+  test("capture loss on a previous element does not terminate a new pan capture", () => {
+    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:2,buttons:2,stopPropagation(){},...extra});
+    view.onPointerDown(pen(400,300,"pointerdown"));
+    view.onPointerEnd(pen(400,300,"lostpointercapture",{target:view.svg}));
+    view.onPointerMove(pen(430,350,"pointermove",{button:-1}));
+    expect(view.panState).not.toBeNull();expect(view.scrollEl.scrollTop).toBe(750);
+    view.onPointerEnd(pen(430,350,"lostpointercapture",{target:view.scrollEl}));
+    expect(view.panState).toBeNull();expect(view.engine.getContentStrokes()).toHaveLength(0);
+  });
+
+  test("a hovering pen can start dragging through a button-change move and eraser input is ignored", () => {
+    const {view,event} = zoomHarness("free-dots");view.scrollEl.scrollTop=800;
+    const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:-1,buttons:2,pressure:0,stopPropagation(){},...extra});
+    view.onPointerMove(pen(400,300,"pointermove"));expect(view.panState).not.toBeNull();
+    view.onPointerMove(pen(430,350,"pointermove"));expect(view.scrollEl.scrollTop).toBe(750);
+    view.onPointerEnd(pen(430,350,"pointerup",{button:2,buttons:0}));
+    expect(view.panState).toBeNull();expect(view.engine.getContentStrokes()).toHaveLength(0);
+    view.onPointerDown(pen(400,300,"pointerdown",{button:5,buttons:32}));
+    view.onPointerMove(pen(430,350,"pointermove",{buttons:32}));
+    expect(view.panState).toBeNull();expect(view.drawing).toBe(false);
+  });
+
+  test("free-canvas drag remains continuous after growing to the left and above", () => {
+    const {view,event} = zoomHarness("free-dots"); view.setZoom(2);
+    view.scrollEl.scrollLeft=100; view.scrollEl.scrollTop=100;
+    const mouse=(x,y,type)=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
+    const anchor=view.getPoint(mouse(300,250,"pointerdown"));
+    view.onPointerDown(mouse(300,250,"pointerdown"));
+    for(const [x,y] of [[320,270],[350,300],[370,330]]){
+      view.onPointerMove(mouse(x,y));
+      const current=view.getPoint(mouse(x,y));
+      expect(current.x).toBeCloseTo(anchor.x,8);expect(current.y).toBeCloseTo(anchor.y,8);
+    }
+    view.onPointerEnd(mouse(370,330,"pointerup"));
+    expect(view.engine.getContentStrokes()).toHaveLength(0);
+  });
+
+  test("cancelled drag, Escape and released buttons clear capture and allow writing again", () => {
+    for (const reason of ["pointercancel", "lostpointercapture", "escape", "buttons", "abort"]) {
+      const {view,event} = zoomHarness(); view.engine.configure({scratchErase:false});
+      const mouse = (type, extra={}) => ({...event(300,300,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){},...extra});
+      view.onPointerDown(mouse("pointerdown"));
+      view.onPointerEnd(mouse("pointerup",{pointerId:2})); expect(view.panState).not.toBeNull();
+      if (reason === "escape") view.onKeyDown({code:"Escape",preventDefault(){}});
+      else if (reason === "buttons") view.onPointerMove(mouse("pointermove",{buttons:0}));
+      else if (reason === "abort") view.abortActiveStroke();
+      else view.onPointerEnd(mouse(reason));
+      expect(view.panState).toBeNull(); expect(view.scrollEl.hasPointerCapture(1)).toBe(false);
+      expect(view.scrollEl.classList.contains("is-panning")).toBe(false);
+      view.onPointerDown(event(300,300,"pointerdown"));view.onPointerEnd(event(305,305,"pointerup"));
+      expect(view.engine.getContentStrokes()).toHaveLength(1);
+    }
+  });
+});
+
 describe("canvas zoom", () => {
+  test("mode changes commit a free-canvas zoom before resetting the notebook origin and horizontal camera", async () => {
+    for(const zoom of [.5,1.25]){
+      const {view,tick}=zoomHarness("free-dots");view.setCameraScroll(1200.375,800.625);
+      view.requestZoom(zoom,{x:680,y:300});tick(64);
+      expect(view.zoomPreview.paper).toBe(false);
+      await view.chooseCanvasMode("a4-grid");
+      expect(view.zoomPreview).toBeNull();expect(view.zoomFrame).toBeNull();
+      expect(view.canvasOrigin).toEqual({x:0,y:0});expect(view.surfaceWidth).toBe(640);
+      expect(view.scrollEl.scrollLeft).toBe(0);expect(view.cameraOffset.x).toBe(0);
+      const before=view.svg.getBoundingClientRect();tick(2000);expect(view.svg.getBoundingClientRect()).toEqual(before);
+    }
+  });
+
+  test("off-centre zoom-out locks fitting paper in preview and after commit while retaining the vertical anchor", () => {
+    for(const smooth of [false,true])for(const zoom of [.5,1.25,1.2501]){
+      const {view,event,tick}=zoomHarness();view.setZoom(3);view.setCameraScroll(700.375,1800.625);
+      const anchor=event(720,300),before=view.getPoint(anchor);view.smoothZoom=smooth;
+      view.requestZoom(zoom,{x:anchor.clientX,y:anchor.clientY});
+      for(let i=0;i<100;i++){
+        tick(16);expect(view.getPoint(anchor).y).toBeCloseTo(before.y,8);
+        if(view.surfaceWidth*view.zoom<=800){
+          const left=view.zoomPreview?view.zoomPreview.left+view.zoomPreview.x:view.svg.getBoundingClientRect().left;
+          expect(left).toBeCloseTo(40+(800-640*view.zoom)/2,8);
+        }
+      }
+      expect(view.zoomPreview).toBeNull();expect(view.cameraOffset.x).toBe(0);
+      expect(view.scrollEl.classList.contains("is-x-locked")).toBe(zoom<=1.25);
+      view.panBy(-40.375,0);
+      expect(view.scrollEl.scrollLeft-view.cameraOffset.x).toBeCloseTo(Math.max(0,640*zoom-800),8);
+    }
+  });
+
+  test("horizontal and Shift wheel cannot move fitting paper, and unlock as soon as the paper is wider", () => {
+    for(const shiftKey of [false,true]){
+      const {view,event,tick}=zoomHarness();
+      for(const zoom of [.5,1.25,2,1]){
+        view.setZoom(zoom);view.setCameraScroll(0,800);
+        const before=view.getPoint(event(440,300));
+        view.onWheel({...event(440,300),deltaX:shiftKey?0:120.375,deltaY:shiftKey?120.375:0,shiftKey,stopPropagation(){}});
+        for(let i=0;i<90;i++){
+          tick(16);
+          expect(view.getPoint(event(440,300)).y).toBeCloseTo(before.y,8);
+          if(zoom<=1.25){expect(view.scrollEl.scrollLeft).toBe(0);expect(view.cameraOffset.x).toBe(0);}
+        }
+        expect(view.scrollEl.scrollLeft-view.cameraOffset.x).toBeCloseTo(zoom>1.25?120.375:0,8);
+      }
+    }
+  });
+
+  test("pane resizing clamps the camera to paper width, clears a fractional X remainder and preserves Y", () => {
+    const {view}=zoomHarness();view.setZoom(2);
+    let left=0,top=0;
+    Object.defineProperty(view.scrollEl,"scrollLeft",{get:()=>left,set:value=>{left=Math.max(0,Math.round(value));},configurable:true});
+    Object.defineProperty(view.scrollEl,"scrollTop",{get:()=>top,set:value=>{top=Math.max(0,Math.round(value));},configurable:true});
+    view.setCameraScroll(350.375,800.625);expect(view.cameraOffset.x).not.toBe(0);
+    for(const width of [1000,1280,1400,800]){
+      const before=left-view.cameraOffset.x;
+      view.scrollEl.clientWidth=width;view.onViewportResize();
+      expect(left-view.cameraOffset.x).toBe(Math.min(before,Math.max(0,1280-width)));
+      expect(top-view.cameraOffset.y).toBe(800.625);
+      expect(view.scrollEl.classList.contains("is-x-locked")).toBe(width>=1280);
+      if(width>=1280)expect(view.cameraOffset.x).toBe(0);
+      view.setCameraScroll(350.375,800.625);
+    }
+  });
+
+  test("smooth zoom only transforms the existing layer between start and commit, with no layout reads or SVG rebuilds", () => {
+    const {view,event,tick,frames}=zoomHarness("free-dots");
+    view.scrollEl.scrollLeft=1200;view.scrollEl.scrollTop=800;
+    let bounds=0,viewportBounds=0,viewBoxes=0,toolRenders=0,grows=0,queries=0;
+    const box=view.svg.getBoundingClientRect,rect=view.scrollEl.getBoundingClientRect;
+    view.svg.getBoundingClientRect=()=>{bounds++;return box();};
+    view.scrollEl.getBoundingClientRect=()=>{viewportBounds++;return rect();};
+    const set=view.svg.setAttribute.bind(view.svg);
+    view.svg.setAttribute=(key,value)=>{if(key==="viewBox")viewBoxes++;set(key,value);};
+    view.toolHost.render=()=>{toolRenders++;};
+    const grow=view.maybeGrow.bind(view);view.maybeGrow=()=>{grows++;grow();};
+    view.svg.ownerDocument={defaultView:{matchMedia:()=>{queries++;return {matches:false};}}};
+    const wheel={...event(440,300),ctrlKey:true,deltaY:-120,stopPropagation(){}};
+    view.onWheel(wheel);
+    const initialBounds=bounds;
+    for(let i=0;i<20;i++) {
+      tick(8);if(i===9)view.onWheel({...wheel,clientX:480,clientY:340});
+    }
+    expect(bounds).toBe(initialBounds);expect(viewportBounds).toBe(1);expect(viewBoxes).toBe(0);
+    expect(toolRenders).toBe(0);expect(grows).toBe(0);expect(queries).toBe(1);
+    expect(view.zoomGroup.attributes.transform).toContain("matrix(");expect(view.zoomPreview).not.toBeNull();
+    expect(view.surfaceEl.style.transform).toBeUndefined();
+    tick(1000);
+    expect(bounds).toBe(initialBounds+1);expect(toolRenders).toBe(1);expect(grows).toBe(1);
+    expect(view.zoomGroup.attributes.transform).toBeUndefined();expect(view.scrollEl.classList.contains("is-zooming")).toBe(false);
+    expect(frames.size).toBe(0);
+    const settledBounds=bounds;for(let i=0;i<60;i++)tick(16);
+    expect(bounds).toBe(settledBounds);expect(frames.size).toBe(0);
+    view.requestZoom(view.zoom);expect(frames.size).toBe(0);expect(bounds).toBe(settledBounds);
+  });
+
+  test("preview reuses every ink layer and restores them after an interruption without clipping to the old SVG", () => {
+    const {view,event,tick}=zoomHarness("free-dots");view.contentEl=new Element();
+    view.contentEl.appendChild(view.scrollEl);view.scrollEl.appendChild(view.surfaceEl);view.surfaceEl.appendChild(view.svg);
+    const groups=[view.debugGroup,view.nodeGroup,view.wetGroup,view.activeGroup,view.toolGroup];
+    const ink=view.wetGroup.appendChild(new Element());
+    for(const group of groups)view.svg.appendChild(group);
+    view.requestZoom(.5,{x:400,y:300});tick(32);
+    const layer=view.zoomLayer;
+    expect(layer.parentNode).toBe(view.contentEl);expect(view.zoomSvg.parentNode).toBe(layer);
+    expect(view.zoomGroup.children).toEqual(groups);expect(ink.parentNode).toBe(view.wetGroup);
+    expect(view.zoomGroup.parentNode).toBe(view.zoomSvg);expect(view.zoomSvg.attributes.viewBox).toBe("0 0 800 600");
+    const point=view.getPoint(event(400,300));view.onPointerDown(event(400,300,"pointerdown"));
+    expect(view.zoomPreview).toBeNull();expect(view.zoomLayer).toBeNull();expect(layer.parentNode).toBeNull();
+    expect(view.zoomGroup.parentNode).toBe(view.svg);expect(view.zoomGroup.children).toEqual(groups);
+    expect(view.activePoints[0].x).toBeCloseTo(point.x,8);expect(view.activePoints[0].y).toBeCloseTo(point.y,8);
+  });
+
+  test("zooming out at the bottom of paper reserves the displayed extent before committing", () => {
+    const {view,event}=zoomHarness();view.setSurfaceHeight(2400);
+    view.scrollEl.scrollTop=view.scrollEl.scrollHeight-view.scrollEl.clientHeight;
+    view.beginZoomPreview({x:400,y:300});view.previewZoom(.25);
+    const before=view.getPoint(event(400,300));view.stopSmoothZoom();const after=view.getPoint(event(400,300));
+    expect(after.x).toBeCloseTo(before.x,8);expect(after.y).toBeCloseTo(before.y,8);
+    expect(view.surfaceHeight).toBeGreaterThan(2400);
+  });
+
+  test("ordinary dragging starts no smooth-navigation loop and keeps a stable zero translation instead of toggling transforms", () => {
+    const {view,event,tick,frames}=zoomHarness();view.scrollEl.scrollTop=800;
+    let calls=0;const writes=[];
+    view.surfaceEl.style=new Proxy(view.surfaceEl.style,{set(target,key,value){writes.push([key,value]);target[key]=value;return true;}});
+    const apply=view.updateCanvasViewport.bind(view);view.updateCanvasViewport=()=>{calls++;apply();};
+    const mouse=y=>({...event(400,y,"pointermove"),pointerType:"mouse",buttons:2,button:2,stopPropagation(){}});
+    view.onPointerDown({...mouse(300),type:"pointerdown"});
+    for(let i=1;i<=32;i++)view.onPointerMove(mouse(300+i*.125));
+    expect(frames.size).toBe(0);expect(calls).toBe(0);
+    expect(view.zoomPreview).toBeNull();expect(view.wheelScroll).toBeNull();
+    // Subpixel camera correction never alternates translate:none and translate:0,
+    // which would change SVG paint containment on rounded-scroll Windows hosts.
+    for(const [key,value] of writes)if(key==="translate")expect(value).not.toBe("");
+    view.stopPanning();tick(1000);expect(frames.size).toBe(0);
+  });
+
+  test("zoom and wheel scrolling suspend pending recognition and resume only after settling", () => {
+    for(const ctrlKey of [false,true]){
+      const {view,event,tick}=zoomHarness();view.scrollEl.scrollTop=800;
+      view.engine.document.addWetStroke(view.engine.document.createStroke([{x:0,y:0},{x:10,y:10}]));
+      let cancelled=0,resumed=0;
+      view.timerFrame=12;view.startTimer=()=>{resumed++;};
+      view.cancelTimer=()=>{cancelled++;view.timerFrame=null;};
+      view.onWheel({...event(440,300),ctrlKey,deltaY:-120,stopPropagation(){}});
+      tick(32);view.onWheel({...event(440,300),ctrlKey,deltaY:-120,stopPropagation(){}});
+      expect(cancelled).toBe(1);expect(resumed).toBe(0);
+      tick(1000);expect(resumed).toBe(1);expect(view.navigationResumeTimer).toBe(false);
+    }
+  });
+
   test("notebook flicks cross every paper edge without clamping, hooks or moving pen-down at any zoom", () => {
     for (const zoom of [.5,1,2]) {
       for (const [start,end] of [[[100.3,250.7],[720.3,260.7]],[[540.3,250.7],[-80.3,260.7]],[[300.3,200.7],[310.3,-120.7]]]) {
@@ -614,6 +3289,7 @@ describe("canvas zoom", () => {
   test("Ctrl+wheel anchors the cursor, scales paper and grid, and keeps document data and paths intact", () => {
     for (const mode of ["a4-grid","free-dots"]) {
       const {view,event}=zoomHarness(mode);
+      view.smoothZoom = false; view.smoothScroll = false;
       const stroke=view.engine.addStroke([{x:10,y:10},{x:30,y:20}]);
       view.renderAll();
       view.scrollEl.scrollLeft=mode==="free-dots"?1200:0;view.scrollEl.scrollTop=800;
@@ -626,8 +3302,7 @@ describe("canvas zoom", () => {
       expect(view.getPoint(anchor).x).toBeCloseTo(before.x,8);
       expect(view.getPoint(anchor).y).toBeCloseTo(before.y,8);
       expect(parseFloat(view.surfaceEl.style.width)).toBeCloseTo(view.surfaceWidth*view.zoom,8);
-      expect(parseFloat(view.surfaceEl.style["--graphite-cell-size"])).toBeCloseTo(16*view.zoom,8);
-      expect(parseFloat(view.surfaceEl.style["--graphite-margin-width"])).toBeCloseTo(64*view.zoom,8);
+      expect(parseFloat(view.surfaceEl.style.backgroundSize)).toBeCloseTo(16*view.zoom,8);
       expect(view.getViewData()).toBe(data);
       expect(view.engine.history.entries.length).toBe(history);
       expect(view.strokePaths.get(stroke.id)).toBe(path);
@@ -639,6 +3314,7 @@ describe("canvas zoom", () => {
 
   test("Ctrl plus/minus, numpad and reset stay local to the active non-editable view and respect limits", () => {
     const {view}=zoomHarness();let prevented=0,stopped=0;
+    view.smoothZoom = false;
     const key=(code,extra={})=>({code,ctrlKey:true,preventDefault(){prevented++;},stopPropagation(){stopped++;},...extra});
     view.onKeyDown(key("Equal"));expect(view.zoom).toBeCloseTo(1.2);
     view.onKeyDown(key("NumpadSubtract"));expect(view.zoom).toBeCloseTo(1);
@@ -654,6 +3330,184 @@ describe("canvas zoom", () => {
     view.setZoom(0.01);expect(view.zoom).toBe(0.25);
     view.onKeyDown(key("Numpad0"));expect(view.zoom).toBe(1);
     expect(prevented).toBe(stopped);
+  });
+
+  test("smooth zoom eases in and out, anchors every frame and preserves ink, grid and undo history", () => {
+    for (const mode of ["a4-grid", "free-dots"]) {
+      const {view, event, tick, frames} = zoomHarness(mode);
+      const stroke = view.engine.addStroke([{x:10,y:10},{x:30,y:20}]); view.renderAll();
+      view.scrollEl.scrollLeft = mode === "free-dots" ? 1200 : 0; view.scrollEl.scrollTop = 800;
+      const anchor = event(440,300), before = view.getPoint(anchor), data = view.getViewData();
+      const path = view.strokePaths.get(stroke.id), history = view.engine.history.entries.length;
+      view.onWheel({...anchor, ctrlKey:true, deltaY:-120, deltaMode:0, stopPropagation(){}});
+      expect(view.zoom).toBe(1); expect(frames.size).toBe(1);
+      const deltas = []; let previous = 0;
+      for (let i = 0; i < 90; i++) {
+        tick(16);
+        const current = Math.log(view.zoom); deltas.push(current - previous); previous = current;
+        expect(view.getPoint(anchor).x).toBeCloseTo(before.x,8);
+        expect(view.getPoint(anchor).y).toBeCloseTo(before.y,8);
+        const displayedCell = parseFloat((view.zoomPaperEl || view.surfaceEl).style.backgroundSize);
+        expect(displayedCell).toBeCloseTo(16*view.zoom,8);
+        expect(view.zoom).toBeLessThanOrEqual(Math.exp(.24) + 1e-9);
+      }
+      expect(deltas[1]).toBeGreaterThan(deltas[0]); expect(deltas[2]).toBeGreaterThan(deltas[1]);
+      expect(deltas[10]).toBeLessThan(deltas[4]); expect(deltas[20]).toBeLessThan(deltas[10]);
+      expect(view.zoom).toBeCloseTo(Math.exp(.24),10); expect(frames.size).toBe(0);
+      expect(view.getViewData()).toBe(data); expect(view.engine.history.entries.length).toBe(history);
+      expect(view.strokePaths.get(stroke.id)).toBe(path); expect(view.dirty).toBe(false);
+    }
+  });
+
+  test("wheel bursts accumulate on the destination without resetting velocity and are frame-rate independent", () => {
+    const results = [];
+    for (const interval of [4, 8, 16, 32]) {
+      const {view, event, tick, frames} = zoomHarness("free-dots");
+      view.scrollEl.scrollLeft = 1200; view.scrollEl.scrollTop = 800;
+      const wheel = deltaY => view.onWheel({...event(440,300), ctrlKey:true, deltaY, deltaMode:0, stopPropagation(){}});
+      wheel(-120);
+      for (let time = 0; time < 64; time += interval) tick(interval);
+      const velocity = view.zoomMotion.sample(64).velocity;
+      wheel(-120);
+      expect(view.zoomMotion.sample(64).velocity).toBeCloseTo(velocity,12); expect(frames.size).toBe(1);
+      for (let time = 64; time < 160; time += interval) tick(interval);
+      results.push(view.zoom);
+      tick(1000); expect(view.zoom).toBeCloseTo(Math.exp(.48),10); expect(frames.size).toBe(0);
+    }
+    for (const value of results) expect(value).toBeCloseTo(results[0],10);
+  });
+
+  test("smooth keyboard zoom accumulates repeats, resets to exactly 100% and respects limits", () => {
+    const {view, tick} = zoomHarness();
+    const key = code => view.onKeyDown({code,ctrlKey:true,preventDefault(){},stopPropagation(){}});
+    for (let i=0;i<3;i++) key("Equal");
+    expect(view.zoom).toBe(1); tick(1600); expect(view.zoom).toBeCloseTo(1.2**3,10);
+    for (let i=0;i<30;i++) key("Equal");
+    tick(1600); expect(view.zoom).toBe(4);
+    for (let i=0;i<40;i++) key("Minus");
+    tick(1600); expect(view.zoom).toBe(.25);
+    key("Numpad0"); tick(1600); expect(view.zoom).toBe(1); expect(view.zoomFrame).toBeNull();
+  });
+
+  test("zoom has a heavier tail while ordinary wheel scrolling keeps its response", () => {
+    const {view,event,tick}=zoomHarness("free-dots");view.scrollEl.scrollLeft=1200;view.scrollEl.scrollTop=800;
+    view.onWheel({...event(440,300),ctrlKey:true,deltaY:-120,stopPropagation(){}});
+    tick(160);const progress=Math.log(view.zoom)/.24;
+    expect(progress).toBeGreaterThan(.5);expect(progress).toBeLessThan(.6);
+    tick(640);expect(view.zoomMotion).not.toBeNull();tick(600);expect(view.zoomMotion).toBeNull();
+    view.onWheel({...event(440,300),deltaY:120,stopPropagation(){}});
+    expect(view.wheelScroll.y.decayMs).toBe(55);
+  });
+
+  test("smooth navigation cancels at the displayed position on input, blur, settings, reload and close", async () => {
+    for (const scroll of [false,true]) for (const reason of ["ink","drag","space","escape","blur","settings","reload","close","direct"]) {
+      const {view, event, tick, frames} = zoomHarness(); view.scrollEl.scrollTop = 800;
+      const saved = view.getViewData(); view.saveNow = async () => {};
+      view.onWheel({...event(440,300),ctrlKey:!scroll,deltaY:-120,deltaMode:0,stopPropagation(){}});
+      tick(32);
+      const zoom = view.zoom, point = view.getPoint(event(440,300));
+      if (reason === "ink") view.onPointerDown(event(440,300,"pointerdown"));
+      else if (reason === "drag") view.startPanning({...event(440,300,"pointerdown"),buttons:2,stopPropagation(){}});
+      else if (reason === "space") view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
+      else if (reason === "escape") view.onKeyDown({code:"Escape",preventDefault(){}});
+      else if (reason === "blur") view.onWindowBlur();
+      else if (reason === "settings") view.applyDebugSettings({smoothZoom:false,smoothScroll:false});
+      else if (reason === "reload") view.setViewData(saved+" ",false);
+      else if (reason === "close") await view.onClose();
+      else view.setZoom(2);
+      expect(view.zoomFrame,`${scroll}:${reason}`).toBeNull(); expect(view.wheelScrollFrame).toBeNull();
+      if (!["reload","direct"].includes(reason)) {
+        const stopped = view.getPoint(event(440,300));
+        expect(view.zoom).toBe(zoom); expect(stopped.x).toBeCloseTo(point.x,8); expect(stopped.y).toBeCloseTo(point.y,8);
+      }
+      const stoppedZoom = view.zoom, stoppedTop = view.scrollEl.scrollTop;
+      tick(1000); expect(view.zoom).toBe(stoppedZoom); expect(view.scrollEl.scrollTop).toBe(stoppedTop);
+      view.abortActiveStroke(); expect(frames.size).toBe(0);
+    }
+  });
+
+  test("wheel scrolling eases across fractional pixels, handles all delta units and supports horizontal motion", () => {
+    for (const mode of ["a4-grid","free-dots"]) for (const deltaMode of [0,1,2]) {
+      const {view,event,tick,frames} = zoomHarness(mode); view.setZoom(2);
+      const left = mode === "free-dots" ? 600 : 300;
+      view.scrollEl.scrollLeft = left; view.scrollEl.scrollTop = 800;
+      const unit = deltaMode === 1 ? 16 : deltaMode === 2 ? 600 : 1;
+      const xUnit = deltaMode === 2 ? 800 : unit;
+      const wheel = extra => view.onWheel({...event(440,300),deltaY:120.25/unit,deltaMode,stopPropagation(){},...extra});
+      const before = view.getPoint(event(440,300)), data = view.getViewData();
+      wheel({}); expect(view.scrollEl.scrollTop).toBe(800);
+      tick(16); const first = view.scrollEl.scrollTop - 800;
+      tick(16); expect(view.scrollEl.scrollTop - 800 - first).toBeGreaterThan(first);
+      tick(1000); expect(view.scrollEl.scrollTop).toBeCloseTo(920.25,8);
+      wheel({shiftKey:true}); tick(1000); expect(view.scrollEl.scrollLeft).toBeCloseTo(left+120.25,8);
+      wheel({deltaX:31.125/xUnit,deltaY:-.375/unit}); tick(1000);
+      expect(view.scrollEl.scrollLeft).toBeCloseTo(left+151.375,8); expect(view.scrollEl.scrollTop).toBeCloseTo(919.875,8);
+      const after = view.getPoint(event(440,300));
+      expect(after.x-before.x).toBeCloseTo(151.375/2,8); expect(after.y-before.y).toBeCloseTo(119.875/2,8);
+      expect(view.getViewData()).toBe(data); expect(view.zoom).toBe(2); expect(frames.size).toBe(0);
+    }
+  });
+
+  test("free-canvas scroll survives origin growth, and blocked paper momentum does not delay reversal", () => {
+    const {view,event,tick} = zoomHarness("free-dots");
+    view.scrollEl.scrollLeft = 300; view.scrollEl.scrollTop = 300;
+    const anchor = event(440,300), before = view.getPoint(anchor);
+    view.onWheel({...anchor,deltaY:-240,deltaX:-240,stopPropagation(){}});
+    for(let i=0;i<50;i++) tick(16);
+    const after = view.getPoint(anchor);
+    expect(after.x).toBeCloseTo(before.x-240,8); expect(after.y).toBeCloseTo(before.y-240,8);
+    expect(view.canvasOrigin.x).toBeLessThan(-1200); expect(view.canvasOrigin.y).toBeLessThan(-1200);
+    const paper = zoomHarness(); paper.view.scrollEl.scrollTop=1;
+    paper.view.onWheel({...paper.event(440,300),deltaY:-240,stopPropagation(){}}); paper.tick(32);
+    expect(paper.view.scrollEl.scrollTop).toBe(0);
+    paper.view.onWheel({...paper.event(440,300),deltaY:10,stopPropagation(){}}); paper.tick(16);
+    expect(paper.view.scrollEl.scrollTop).toBeGreaterThan(0);
+  });
+
+  test("rounded Windows scroll offsets retain subpixel wheel motion and the zoom anchor throughout the tail", () => {
+    const {view,event,tick,frames} = zoomHarness(); let top=800;
+    Object.defineProperty(view.scrollEl,"scrollTop",{get:()=>top,set:value=>{top=Math.max(0,Math.round(value));}});
+    const anchor=event(440,300),before=view.getPoint(anchor);
+    view.onWheel({...anchor,deltaY:.375,stopPropagation(){}});
+    let previous=before.y;
+    for(let i=0;i<60;i++) {
+      tick(8); const point=view.getPoint(anchor);
+      expect(point.y).toBeGreaterThanOrEqual(previous-1e-10); previous=point.y;
+    }
+    expect(view.getPoint(anchor).y).toBeCloseTo(before.y+.375,8); expect(frames.size).toBe(0);
+    const zoomAnchor=view.getPoint(anchor);
+    view.onWheel({...anchor,ctrlKey:true,deltaY:-120,stopPropagation(){}});
+    for(let i=0;i<160;i++) {
+      tick(8); const point=view.getPoint(anchor);
+      expect(point.x).toBeCloseTo(zoomAnchor.x,8); expect(point.y).toBeCloseTo(zoomAnchor.y,8);
+    }
+    expect(frames.size).toBe(0);
+  });
+
+  test("zoom direction changes and cursor movement preserve continuity and settle at the accumulated destination", () => {
+    const {view,event,tick,frames} = zoomHarness("free-dots");
+    view.scrollEl.scrollLeft=1200;view.scrollEl.scrollTop=800;
+    const wheel=(point,deltaY)=>view.onWheel({...point,ctrlKey:true,deltaY,stopPropagation(){}});
+    wheel(event(440,300),-120);tick(48);
+    const anchor=event(580,380),before=view.getPoint(anchor),zoom=view.zoom;
+    wheel(anchor,120); expect(view.zoom).toBe(zoom);
+    for(let i=0;i<160;i++) {
+      tick(8);const point=view.getPoint(anchor);
+      expect(point.x).toBeCloseTo(before.x,8);expect(point.y).toBeCloseTo(before.y,8);
+      expect(view.zoom).toBeGreaterThanOrEqual(1-1e-10);
+    }
+    expect(view.zoom).toBe(1);expect(frames.size).toBe(0);
+  });
+
+  test("disabled or reduced-motion navigation stays immediate and ordinary scrolling remains native", () => {
+    for (const reduced of [false,true]) {
+      const {view,event,frames} = zoomHarness(); let prevented=0;
+      if (reduced) view.svg.ownerDocument = {defaultView:{matchMedia:()=>({matches:true})}};
+      else { view.smoothZoom=false; view.smoothScroll=false; }
+      const wheel = {...event(440,300),deltaY:-120,deltaMode:0,preventDefault(){prevented++;},stopPropagation(){}};
+      view.onWheel({...wheel,ctrlKey:true}); expect(view.zoom).toBeCloseTo(Math.exp(.24),10);
+      view.onWheel(wheel); expect(prevented).toBe(1); expect(frames.size).toBe(0);
+    }
   });
 
   test("pen input is in document coordinates at every zoom, with raw subpixel samples, undo and reload", () => {
@@ -718,9 +3572,13 @@ describe("canvas zoom", () => {
     }
     expect(view.pathData([],true)).toBe("");
     expect(view.pathData([{x:3,y:7}],true)).toBe("M 3 7 L 3.01 7");
+    for(const smooth of [false,true]){
+      const data=view.pathData([{x:0,y:0},{x:10,y:0},{x:100,y:100,move:true},{x:110,y:100}],smooth);
+      expect(data).toContain(" M 100 100");expect(data).not.toContain(" L 100 100");
+    }
   });
 
-  test("new ink keeps a fixed screen width and rendering smooths only handwriting without mutating samples", () => {
+  test("ink thickness scales with the document and rendering smooths only handwriting without mutating samples", () => {
     const {view,event,tick}=zoomHarness();view.setZoom(2);
     view.scrollEl.scrollTop=0;
     const points=[{x:10,y:10},{x:11,y:10},{x:11,y:11},{x:12,y:11},{x:12,y:12}];
@@ -735,7 +3593,7 @@ describe("canvas zoom", () => {
     tick();
     expect(view.activePath.attributes.d).toBe(ink.attributes.d);
     const css=fs.readFileSync(path.resolve(__dirname,"../styles.css"),"utf8");
-    expect(css.match(/\.graphite-stroke\s*\{([^}]+)/)[1]).toMatch(/vector-effect:\s*non-scaling-stroke/);
+    expect(css.match(/\.graphite-stroke\s*\{([^}]+)/)[1]).toMatch(/vector-effect:\s*none/);
     view.abortActiveStroke();
   });
 });

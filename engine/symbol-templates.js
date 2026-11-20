@@ -27,7 +27,8 @@ function cleanSample(raw, source = "personal") {
 
 function normalizeSymbolSettings(raw = {}) {
   if (!raw || typeof raw !== "object") raw = {};
-  return { version: 1, enabled: raw.enabled !== false,
+  const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
+  return { version: 1, enabled: mode !== "off", mode,
     standaloneBullets: raw.standaloneBullets === true,
     gestureMode: ["off","veto","soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
     sensitivity: Number.isFinite(raw.sensitivity) ? Math.max(.5,Math.min(1,raw.sensitivity)) : .75,

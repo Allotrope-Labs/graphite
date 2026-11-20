@@ -3,6 +3,7 @@ const assert = require("assert/strict");
 const path = require("path");
 const { BackgroundEngine } = require("../engine/background");
 const { GraphiteEngine } = require("../engine");
+const { ellipseContainsStroke } = require("../engine/primitives");
 const { ALL_SYMBOLS, DEFAULT_TEMPLATES } = require("../engine/symbol-catalog");
 const { cleanSample } = require("../engine/symbol-templates");
 const { points, digits } = require("./ink-negative-fixtures");
@@ -13,7 +14,8 @@ async function main() {
   const checks = [];
   const run = async (engine, operation) => {
     const result = await background.run(operation, engine.options, {
-      wetStrokes: engine.getWetStrokes(), nodes: engine.getNodes(), canvas: engine.document.canvas
+      wetStrokes: engine.getWetStrokes(), nodes: engine.getNodes(), canvas: engine.document.canvas,
+      separations: engine.document.separations, strokeLinks:engine.document.strokeLinks
     });
     assert.ok(result);
     engine.applyBackgroundResult(result, operation === "compile" ? "compile" : "preview");
@@ -36,6 +38,15 @@ async function main() {
     await run(engine,"compile");
     assert.ok(engine.getContentStrokes().every(stroke=>!stroke.symbol));
     checks.push("3 stays ink despite exact brace-labelled calibration");
+
+    const linked=new GraphiteEngine({cellSize:16,smoothingCells:0,blockingMaxGapCells:0,symbols:{enabled:false}});
+    for(const [id,x]of [["source",100],["target",400]])linked.addStroke([{x,y:100},{x:x+20,y:110}],{id,preserveInk:true});
+    const link=linked.links.create(["source"],["target"]);
+    for(const operation of ["primitive-preview","preview","compile"])await run(linked,operation);
+    const reopened=new GraphiteEngine();reopened.load(linked.serialize());
+    assert.deepEqual(reopened.links.all,[link]);assert.deepEqual(reopened.links.targets(link).map(s=>s.id),["target"]);
+    assert.equal(reopened.links.remove(link.id),true);assert.equal(reopened.getContentStrokes().length,2);
+    checks.push("stroke links survive bundled-worker previews, compilation and reload; unlink preserves all ink");
 
     const deferred = new GraphiteEngine({cellSize:16,lineMinVoxels:4,deferPrimitives:true,symbols:{enabled:false}});
     for(const [i,vertices] of [[[0,100],[240,100]],[[240,100],[240,260]]].entries()){
@@ -68,6 +79,28 @@ async function main() {
     }
     checks.push("exactly 24 local voxels waits; a line longer than 24 converts on pen-up");
 
+    const writingOptions={cellSize:16,deferPrimitives:true,scratchErase:false,arrowGestures:false,symbols:{enabled:true}};
+    const held=new GraphiteEngine(writingOptions);
+    held.addStroke(points([[0,0],[30,0],[30,40]]),{id:"held-corner",createdAt:1000});
+    held.addStroke(points([[200,200],[400,200]]),{id:"ordinary-line",createdAt:3000});
+    assert.equal(held.getWetStrokes()[0].writingPending,true);
+    await run(held,"writing-preview");
+    assert.equal(held.getWetStrokes().find(s=>s.id==="held-corner").primitive,"angle");
+    assert.equal(held.getWetStrokes().find(s=>s.id==="ordinary-line").primitive,undefined);
+    const writing=new GraphiteEngine(writingOptions);
+    writing.addStroke(points([[0,0],[30,0],[30,40]]),{id:"writing-corner",startedAt:800,createdAt:1000});
+    const writingState=()=>({wetStrokes:writing.getWetStrokes(),nodes:writing.getNodes(),canvas:writing.document.canvas});
+    const discardedWriting=await background.run("writing-preview",writing.options,writingState());
+    assert.equal(discardedWriting.changedStrokes[0].primitive,"angle");
+    writing.addStroke(points([[42,0],[47,40],[55,0],[65,40]]),{id:"next-letter",startedAt:1200,createdAt:2400});
+    const writingOriginals=writing.getWetStrokes().map(s=>({id:s.id,points:s.points}));
+    for(const operation of ["writing-preview","primitive-preview","preview","compile"])await run(writing,operation);
+    assert.ok(writing.getContentStrokes().every(s=>s.writingText&&!s.primitive));
+    const reloadedWriting=new GraphiteEngine(writingOptions);reloadedWriting.load(writing.serialize());
+    await run(reloadedWriting,"compile");
+    assert.deepEqual(reloadedWriting.getContentStrokes().map(s=>({id:s.id,points:s.points})),writingOriginals);
+    checks.push("writing-preview settles only held geometry; resumed writing discards speculative geometry and preserves pen data through compile/reload");
+
     const integralSample=handwriting.find(s=>s.id==="integral");
     const doubleIntegral=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true}});
     for(const [i,p] of integralSample.strokes.concat(integralSample.strokes.map(p=>p.map(([x,y])=>[x+65,y+2]))).entries())
@@ -99,16 +132,57 @@ async function main() {
     const ellipse=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:false},smoothingCells:0,blockingMaxGapCells:0});
     ellipse.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
     const base={...ellipse.getWetStrokes()[0].ellipse};
-    ellipse.addStroke([{x:280,y:300},{x:408,y:300}],{preserveInk:true});await run(ellipse,"primitive-preview");
+    ellipse.addStroke([{x:280,y:300},{x:408,y:300}],{preserveInk:true});
+    assert.ok(ellipse.getWetStrokes().find(s=>s.ellipse).ellipse.rx>base.rx);
+    await run(ellipse,"primitive-preview");
     assert.ok(ellipse.getWetStrokes().find(s=>s.ellipse).ellipse.rx>base.rx);
     await run(ellipse,"compile");const node=ellipse.getNodes().find(n=>n.ellipse),before={...node.ellipse};
-    ellipse.addStroke([{x:280,y:310},{x:425,y:310}],{preserveInk:true});await run(ellipse,"primitive-preview");
+    const crossing=ellipse.addStroke([{x:395,y:310},{x:480,y:310}],{preserveInk:true});
+    assert.ok(node.ellipse.rx>before.rx);assert.equal(ellipse.lastStrokeChange.nodesChanged,true);
+    assert.ok(node.ellipse.rx>base.rx*1.6);assert.equal(crossing.ellipseId,node.strokes[0].id);
+    assert.ok(ellipseContainsStroke(node.ellipse,crossing));
+    await run(ellipse,"primitive-preview");
     assert.ok(node.ellipse.rx>before.rx);assert.deepEqual(node.strokes[0].ellipse,node.ellipse);
     assert.deepEqual(node.bbox,node.strokes[0].bbox);
     const loaded=new GraphiteEngine(ellipse.options);loaded.load(ellipse.serialize());
     assert.deepEqual(loaded.getNodes().find(n=>n.id===node.id).ellipse,node.ellipse);
+    assert.equal(loaded.getWetStrokes().find(s=>s.id===crossing.id).ellipseId,node.strokes[0].id);
     assert.equal(ellipse.undo(),"stroke");assert.deepEqual(ellipse.getNodes().find(n=>n.id===node.id).ellipse,before);
-    checks.push("ellipses grow around later ink before and after compile with node geometry, reload and undo parity");
+    checks.push("writing started inside existing ellipses fits past the original scale limit with worker, reload and undo parity");
+
+    const retryEllipse=new GraphiteEngine(ellipse.options);
+    retryEllipse.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
+    retryEllipse.compileWetStrokes();
+    const retryNode=retryEllipse.getNodes()[0];
+    retryEllipse.document.addWetStroke(retryEllipse.document.createStroke([{x:390,y:300},{x:420,y:300}]));
+    const retryState=()=>({wetStrokes:retryEllipse.getWetStrokes(),nodes:retryEllipse.getNodes(),canvas:retryEllipse.document.canvas});
+    const discarded=await background.run("primitive-preview",retryEllipse.options,retryState());
+    assert.equal(discarded.nodeGeometry.length,1);
+    const retried=await background.run("primitive-preview",retryEllipse.options,retryState());
+    assert.equal(retried.nodeGeometry.length,1);assert.ok(retried.changedIds.includes(retryNode.strokes[0].id));
+    retryEllipse.applyBackgroundResult(retried,"preview");
+    assert.ok(ellipseContainsStroke(retryNode.ellipse,retryEllipse.getWetStrokes()[0]));
+    checks.push("discarded bundled-worker ellipse previews retry with current geometry instead of stale cached changes");
+
+    const fields=new GraphiteEngine({cellSize:16,smoothingCells:0,blockingMaxGapCells:0,symbols:{enabled:false}});
+    const {bboxOfStrokes}=require("../engine/geometry");
+    for(const [id,x] of [["left",0],["right",300]]){
+      const stroke=fields.document.createStroke([{x,y:16},{x:x+12,y:31}],{id,createdAt:1000});
+      fields.document.addNode({id,kind:"text",strokes:[stroke],bbox:bboxOfStrokes([stroke]),createdAt:1000});
+    }
+    fields.tools.mergeFields(["left","right"]);
+    assert.equal(fields.getNodes().length,1);assert.equal(fields.getNodes()[0].topology.joins[0].kind,"tether");
+    fields.tools.separateFields([{x:150,y:-20},{x:150,y:100}]);
+    const savedSeparations=fields.document.separations;
+    assert.equal(fields.getNodes().length,2);assert.ok(savedSeparations.length);
+    // The separated node receives a new ID; transform by the right stroke owner.
+    const rightField=fields.getNodes().find(node=>node.strokes.some(stroke=>stroke.id==="right"));
+    fields.tools.transformFields([rightField.id],{dx:-300});
+    fields.addStroke([{x:2,y:20},{x:10,y:25}],{preserveInk:true});
+    await run(fields,"compile");
+    assert.equal(fields.getNodes().length,2);assert.deepEqual(fields.document.separations,savedSeparations);
+    assert.equal(fields.document.barrierCells.size,0);
+    checks.push("field topology, whole-stroke scissors, persistent exclusions and transformed overlap survive bundled-worker compilation");
 
     const capture = new GraphiteEngine({symbols:{enabled:true}});
     capture.load(JSON.stringify({format:"graphite",version:3,captureInk:true,wetStrokes:[],nodes:[]}));
@@ -181,13 +255,46 @@ async function main() {
       for(const operation of ["primitive-preview","preview","compile"])await run(recorded,operation);
       if(id==="left-brace"){
         assert.equal(recorded.getContentStrokes()[0].symbol?.value,"{");
-        assert.equal(recorded.getContentStrokes()[0].symbol?.source,"handwriting");
+        assert.equal(recorded.getContentStrokes()[0].symbol?.source,"brace");
         recorded.restoreSymbols();
         assert.deepEqual(recorded.getContentStrokes().map(s=>({id:s.id,points:s.points})),original);
       }else if(sample.negative)assert.ok(recorded.getContentStrokes().every(s=>!s.symbol),id);
       else assert.ok(recorded.getContentStrokes().every(s=>s.symbol?.value!=="◦"),id);
     }
     checks.push("bundled handwriting profiles recognise a brace, preserve 0/ж, reject checkbox-to-bullet and restore original metadata");
+    const personalFixtures=require("./fixtures/glyphs").variants;
+    for(const sample of personalFixtures){
+      const current=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,
+        symbols:{enabled:true,samples:personalFixtures.map(s=>cleanSample(s))}});
+      current.addStroke(sample.strokes[0].map(([x,y],i)=>({x:300+x,y:200+y,pressure:.6,t:i*13})),
+        {id:sample.id,startedAt:1000,createdAt:1800});
+      const original=current.getWetStrokes()[0].points;
+      for(const operation of ["primitive-preview","preview","compile"])await run(current,operation);
+      assert.deepEqual(current.getContentStrokes().map(s=>s.symbol?.value),[sample.symbol],sample.id);
+      const loaded=new GraphiteEngine(current.options);loaded.load(current.serialize());
+      assert.equal(loaded.restoreSymbols(),1);assert.deepEqual(loaded.getContentStrokes()[0].points,original);
+    }
+    checks.push("personal continuous asterisks, upright checks, narrow roots and infinity survive bundled preview/compile and exact ink restoration");
+    const tallBraces=require("./fixtures/glyphs").tallBraces;
+    for(const cellSize of [16,32]){
+      const current=new GraphiteEngine({cellSize,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,sensitivity:.75,
+        samples:require("./fixtures/glyphs").braces.samples.map(sample=>cleanSample(sample))}});
+      for(const [i,sample] of tallBraces.entries())current.addStroke(sample.points.map(([x,y],j)=>({
+        x:sample.origin[0]+x,y:sample.origin[1]+y,pressure:.6,t:j*13
+      })),{id:sample.id,startedAt:1000+i*2500,createdAt:1800+i*2500});
+      const originals=new Map(current.getWetStrokes().map(s=>[s.id,s.points]));
+      for(const operation of ["writing-preview","primitive-preview","preview","compile"])await run(current,operation);
+      assert.equal(current.getContentStrokes().length,7);
+      for(const sample of tallBraces){
+        const clean=current.getContentStrokes().find(s=>s.id===sample.id),ys=originals.get(sample.id).map(p=>p.y);
+        assert.equal(clean.symbol?.value,sample.symbol,sample.id);
+        assert.equal(clean.bbox.minY,Math.min(...ys));assert.equal(clean.bbox.maxY,Math.max(...ys));
+      }
+      const loaded=new GraphiteEngine(current.options);loaded.load(current.serialize());
+      assert.equal(loaded.restoreSymbols(),7);
+      for(const stroke of loaded.getContentStrokes())assert.deepEqual(stroke.points,originals.get(stroke.id));
+    }
+    checks.push("all seven 231–425 px braces survive bundled writing/geometry/symbol preview, compilation, exact-height rendering and original-ink restoration at cell sizes 16/32");
     console.log(JSON.stringify({runtime:"engine-worker.js",valid:true,checks}));
   } finally { background.close(); }
 }
