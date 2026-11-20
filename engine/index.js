@@ -17,6 +17,7 @@ const { FieldTools } = require("./tools");
 const { writingContext, markWriting, uncertainPrimitive } = require("./writing-flow");
 const { inheritWaveColor } = require("./alternative-targets");
 const { StrokeLinks, pruneStrokeLinks } = require("./stroke-links");
+const { StrokeTags } = require("./stroke-tags");
 const { originIds, canCombineSources } = require("./stroke-identity");
 
 const ENGINE_DEFAULTS = {
@@ -105,6 +106,7 @@ class GraphiteEngine {
     this.recentGestureStrokes = [];
     this.tools = new FieldTools(this);
     this.links = new StrokeLinks(this);
+    this.tags = new StrokeTags(this);
   }
 
   getMergeOptions() {
@@ -395,7 +397,7 @@ class GraphiteEngine {
       item.strokeIds.length === suggestion.strokeIds.length && item.strokeIds.every((id, i) => id === suggestion.strokeIds[i]))) return false;
     const before = this.document.captureHistoryState();
     const replacement = symbolReplacement(strokes, suggestion.match, suggestion.bbox, this.document.cellSize);
-    if (!canCombineSources(strokes, this.document.strokeLinks)) return false;
+    if (!canCombineSources(strokes, this.document.strokeLinks, this.document.strokeTags)) return false;
     this.document.removeStrokes(suggestion.strokeIds, null, { preserveLinks:true });
     this.document.addWetStroke(replacement);
     this.symbolSuggestions = [];
@@ -426,6 +428,7 @@ class GraphiteEngine {
     const before = operation === "compile" || result.symbolChanged ? this.document.captureHistoryState() : null;
     const document = this.document;
     if (result.state.strokeLinks) document.strokeLinks = result.state.strokeLinks;
+    if (result.state.strokeTags) document.strokeTags = result.state.strokeTags;
     const existing = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke]));
     for (const stroke of result.changedStrokes) existing.set(stroke.id, stroke);
     document.wetStrokes = result.state.wetStrokes.map((id) => existing.get(id));
@@ -566,7 +569,7 @@ class GraphiteEngine {
       writingPending=true;
       arrow={pending:true};
     }
-    if (arrow?.stroke && !canCombineSources([stroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))],this.document.strokeLinks)) arrow=null;
+    if (arrow?.stroke && !canCombineSources([stroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))],this.document.strokeLinks,this.document.strokeTags)) arrow=null;
     if (arrow && arrow.stroke) {
       this.lastStrokeChange.nodesChanged = true;
       stroke = arrow.stroke;
@@ -592,7 +595,7 @@ class GraphiteEngine {
         ? item => this.symbolMatcher.isPendingPath(item, "line", this.document.cellSize) : undefined
     });
     if (snapped?.targets.length && numericRetracing(rawStroke, this.recentGestureStrokes)) snapped = null;
-    if (snapped?.targets.length && !canCombineSources([rawStroke,...snapped.targets.map(item=>item.stroke)],this.document.strokeLinks)) snapped=null;
+    if (snapped?.targets.length && !canCombineSources([rawStroke,...snapped.targets.map(item=>item.stroke)],this.document.strokeLinks,this.document.strokeTags)) snapped=null;
     if(snapped&&deferLines&&!meta.resolveWriting&&uncertainPrimitive(snapped.stroke,this.options)){
       writingPending=true;
       // Retain every original side; no speculative merge consumes pen paths.
@@ -679,7 +682,7 @@ class GraphiteEngine {
         continue;
       }
       const originals=[stroke,...this.getContentStrokes().filter(item=>result.consumed.includes(item.id))];
-      if(!canCombineSources(originals,this.document.strokeLinks))continue;
+      if(!canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags))continue;
       result.stroke.originIds=originIds(originals);
       const selected = new Set([stroke.id, ...result.consumed]);
       const wasCompiled = this.document.nodes.some((node) => node.strokes.some((item) => selected.has(item.id)));

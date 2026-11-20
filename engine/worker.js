@@ -32,6 +32,7 @@ parentPort.on("message", ({ id, operation, options, packed }) => {
     document.nodes = state.nodes;
     document.separations = state.separations;
     document.strokeLinks = state.strokeLinks;
+    document.strokeTags = state.strokeTags;
     document.rebuildIndexesAndGrid();
     engine.setSymbolSuggestions(packed.symbolSuggestions || []);
     const previousPoints = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke.points]));
@@ -54,7 +55,7 @@ parentPort.on("message", ({ id, operation, options, packed }) => {
     parentPort.postMessage({ id, changed, symbolChanged: engine.lastSymbolChange || 0, changedIds: changedStrokes.map((stroke) => stroke.id), changedStrokes,
       symbolSuggestions: !primitiveOnly ? engine.getSymbolSuggestions().map(({ points, ...item }) => item) : undefined,
       durationMs: performance.now() - started,
-      state: { wetStrokes: document.wetStrokes.map((stroke) => stroke.id), separations: document.separations, strokeLinks:document.strokeLinks,
+      state: { wetStrokes: document.wetStrokes.map((stroke) => stroke.id), separations: document.separations, strokeLinks:document.strokeLinks, strokeTags:document.strokeTags,
         nodes: operation === "compile" ? document.nodes.map((node) => ({ ...node, strokes: node.strokes.map((stroke) => stroke.id) })) : undefined },
       nodeVdb: (operation === "preview" || primitiveOnly) && changed > 0 ? document.nodes.map((node) => [node.id, node.vdb]) : undefined,
       nodeGeometry: operation !== "compile" ? document.nodes.filter(node => node.ellipse !== previousEllipses.get(node.id))

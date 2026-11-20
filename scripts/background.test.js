@@ -10,6 +10,29 @@ const state = (engine) => ({ wetStrokes: engine.getWetStrokes(), nodes: engine.g
 const geometry = (engine) => engine.getNodes().map((node) => ({kind:node.kind,primitive:node.primitive,
   strokes:node.strokes, bbox:node.bbox, vdb:node.vdb, arrow:node.arrow}));
 
+test("source and bundled workers preserve tag-only edits, fixed membership, and history", async () => {
+  for (const filename of [workerPath, path.resolve(__dirname, "../engine-worker.js")]) {
+    const background = new BackgroundEngine(filename);
+    try {
+      const engine = new GraphiteEngine({ ...options, arrowGestures:false });
+      const a = engine.addStroke([{x:100,y:100},{x:140,y:120}], { preserveInk:true });
+      const b = engine.addStroke([{x:120,y:80},{x:120,y:140}], { preserveInk:true });
+      engine.tags.add([a.id], "#first");
+      const input = () => ({ ...engine.document.captureState(), canvas:engine.document.canvas });
+      await background.run("preview", engine.options, input());
+      engine.tags.add([a.id], "#second");
+      const expected = engine.document.captureState().strokeTags;
+      engine.applyBackgroundResult(await background.run("compile", engine.options, input()), "compile");
+      expect(engine.tags.all).toEqual(expected); expect(engine.tags.tags(b)).toEqual([]);
+      expect(engine.tags.resolve([a.id])).toHaveLength(1);
+      engine.undo(); expect(engine.tags.all).toEqual(expected); engine.redo(); expect(engine.tags.all).toEqual(expected);
+      engine.tags.remove([a.id]);
+      engine.applyBackgroundResult(await background.run("preview", engine.options, input()), "preview");
+      expect(engine.tags.all).toEqual([]);
+    } finally { background.close(); }
+  }
+});
+
 test("worker cache respects a color-only edit before primitive replacement and compilation", async () => {
   const background=new BackgroundEngine(workerPath);
   try {

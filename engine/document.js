@@ -4,6 +4,7 @@ const { ellipseContainsStroke } = require("./primitives");
 const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
 const { normalizeSymbol } = require("./symbol-data");
 const { normalizeStrokeLinks, pruneStrokeLinks } = require("./stroke-links");
+const { normalizeStrokeTags } = require("./stroke-tags");
 const { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require("./tools/field-topology");
 const {
   bboxGapX,
@@ -318,6 +319,7 @@ class GraphiteDocument {
     this.nodes = [];
     this.separations = [];
     this.strokeLinks = [];
+    this.strokeTags = [];
     this.wetIndex = new Map();
     this.nodeIndex = new Map();
     this.barrierCells = new Set();
@@ -456,7 +458,8 @@ class GraphiteDocument {
       wetStrokes: cloneValue(this.wetStrokes),
       nodes: cloneValue(this.nodes),
       separations: cloneValue(this.separations),
-      strokeLinks: cloneValue(this.strokeLinks)
+      strokeLinks: cloneValue(this.strokeLinks),
+      strokeTags: cloneValue(this.strokeTags)
     };
   }
 
@@ -487,7 +490,7 @@ class GraphiteDocument {
       return copy;
     };
     return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
-      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks) };
+      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), strokeTags: cloneValue(this.strokeTags) };
   }
 
   restoreState(state) {
@@ -498,6 +501,7 @@ class GraphiteDocument {
     this.nodes = cloneValue(state.nodes || []);
     this.separations = normalizeSeparations(state.separations);
     this.strokeLinks = normalizeStrokeLinks(state.strokeLinks);
+    this.strokeTags = normalizeStrokeTags(state.strokeTags);
     this.rebuildIndexesAndGrid();
     this.mergeContentNodesByFieldOverlap();
   }
@@ -1294,7 +1298,8 @@ class GraphiteDocument {
       wetStrokes: this.wetStrokes,
       nodes: this.nodes,
       ...(this.separations.length ? { separations: this.separations } : {}),
-      ...(this.strokeLinks.length ? { strokeLinks: this.strokeLinks } : {})
+      ...(this.strokeLinks.length ? { strokeLinks: this.strokeLinks } : {}),
+      ...(this.strokeTags.length ? { strokeTags: this.strokeTags } : {})
     });
   }
 
@@ -1328,6 +1333,7 @@ class GraphiteDocument {
     document.captureInk = data.captureInk === true;
     document.separations = normalizeSeparations(data.separations);
     document.strokeLinks = normalizeStrokeLinks(data.strokeLinks);
+    document.strokeTags = normalizeStrokeTags(data.strokeTags);
     document.canvas = normalizeCanvas(data.canvas, document.cellSize);
     if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
     if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {

@@ -25,7 +25,7 @@ function packState(state, versions = null) {
       geometryVersions.push([stroke.id, versions.points.get(stroke.points)]);
     }
   }
-  return { samples, strokes, geometryVersions, canvas: state.canvas, separations: state.separations || [], strokeLinks:state.strokeLinks || [],
+  return { samples, strokes, geometryVersions, canvas: state.canvas, separations: state.separations || [], strokeLinks:state.strokeLinks || [], strokeTags:state.strokeTags || [],
     symbolSuggestions: state.symbolSuggestions,
     wetStrokes: state.wetStrokes.map((stroke) => stroke.id),
     nodes: state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((stroke) => stroke.id) })) };
@@ -65,7 +65,7 @@ function unpackState(packed, previous = null) {
     previous.clear();
     for (const [id, stroke] of byId) previous.set(id, { version: versions.get(id), stroke, points: stroke.points });
   }
-  return { canvas: packed.canvas, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
+  return { canvas: packed.canvas, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], strokeTags:packed.strokeTags || [], wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
     nodes: packed.nodes.map((node) => ({ ...node, strokes: node.strokes.map((id) => byId.get(id)) })) };
 }
 

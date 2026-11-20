@@ -165,15 +165,15 @@
 .graphite-stroke.graphite-stroke-link,
 .graphite-stroke.graphite-link-gesture { stroke: var(--graphite-link-color); }
 .graphite-stroke.graphite-stroke-link.graphite-symbol-filled { fill: var(--graphite-link-color); }
-.graphite-link-highlight rect { fill: var(--color-blue, #5b8def); fill-opacity: .22; stroke: none; }
+.graphite-link-highlight rect { fill: #5b8def; fill-opacity: .22; stroke: none; }
 .graphite-link-preview {
   position: fixed;
   z-index: 1000;
   padding: 10px;
-  border: 1px solid var(--background-modifier-border);
+  border: 1px solid var(--graphite-pie-edge);
   border-radius: 9px;
-  background: var(--background-primary);
-  color: var(--text-normal);
+  background: var(--graphite-pie-tone-1);
+  color: var(--graphite-pie-ink);
   box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
   pointer-events: auto;
   user-select: none;
@@ -187,23 +187,15 @@
   height: 12px;
   left: calc(50% - 6px);
   bottom: -7px;
-  background: var(--background-primary);
-  border-right: 1px solid var(--background-modifier-border);
-  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--graphite-pie-tone-1);
+  border-right: 1px solid var(--graphite-pie-edge);
+  border-bottom: 1px solid var(--graphite-pie-edge);
   transform: rotate(45deg);
 }
 .graphite-link-preview.is-below::after { bottom: auto; top: -7px; transform: rotate(225deg); }
 .graphite-link-preview-content { overflow: auto; overscroll-behavior: contain; }
 .graphite-link-preview-content svg { display: block; max-width: none; }
-.graphite-alternative-menu.graphite-link-menu {
-  position: fixed;
-  z-index: 1001;
-  bottom: auto;
-  --graphite-pie-tone-1: color-mix(in srgb, var(--background-primary) 22%, #111216 78%);
-  --graphite-pie-tone-2: color-mix(in srgb, var(--background-primary) 14%, #0d0e12 86%);
-  --graphite-pie-ink: color-mix(in srgb, #f4efe4 82%, var(--text-normal) 18%);
-  --graphite-pie-edge: rgba(255, 255, 255, .12);
-}
+.graphite-alternative-menu.graphite-link-menu { position: fixed; z-index: 1001; bottom: auto; }
 @keyframes graphite-link-preview-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) { .graphite-link-preview { animation: none; } }
 
@@ -589,6 +581,88 @@
   margin-top: 16px;
 }
 .graphite-stroke.graphite-symbol-filled { fill: var(--graphite-stroke-color, var(--text-normal)); }
+.graphite-stroke.graphite-stroke-link.graphite-symbol-filled { fill: var(--graphite-link-color); }
+.graphite-stroke.graphite-stroke-tag { stroke: var(--tag-color, var(--text-accent)); }
+.graphite-stroke.graphite-stroke-tag.graphite-symbol-filled { fill: var(--tag-color, var(--text-accent)); }
+.graphite-tag-backdrops { isolation: isolate; }
+.graphite-tag-backdrops path {
+  fill: #5b8def;
+  fill-opacity: .12;
+  stroke: none;
+}
+.graphite-tag-tap { opacity: .5; }
+.graphite-preview-tags { display: flex; flex-wrap: wrap; gap: 4px; color: var(--graphite-pie-ink); padding-bottom: 5px; max-width: 400px; overflow-wrap: anywhere; }
+.graphite-preview-tags .graphite-tag-chip { white-space: normal; height: auto; min-height: 23px; }
+.graphite-tag-picker {
+  position: fixed;
+  z-index: 1002;
+  transform: translateY(-100%);
+  box-sizing: border-box;
+  width: 264px;
+  padding: 7px;
+  border: 1px solid var(--graphite-pie-edge);
+  border-radius: 7px;
+  background: var(--graphite-pie-tone-1);
+  color: var(--graphite-pie-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%), 0 4px 18px rgb(0 0 0 / 28%);
+  user-select: none;
+  touch-action: none;
+  font-size: var(--font-ui-small);
+  cursor: default;
+  color-scheme: dark;
+}
+.graphite-tag-assigned-viewport { position: relative; overflow: hidden; overflow-anchor: none; height: 0; }
+.graphite-tag-input-block { height: 72px; box-sizing: border-box; padding: 0 0 7px; }
+.graphite-tag-picker .graphite-tag-input-block input {
+  box-sizing: border-box; width: 100%; height: 32px; padding: 0 9px;
+  user-select: text; touch-action: auto; cursor: text;
+  background: var(--graphite-pie-tone-2); color: var(--graphite-pie-ink);
+  border: 1px solid var(--graphite-pie-edge); border-radius: 4px;
+  box-shadow: none; font-size: 12px; caret-color: var(--interactive-accent);
+}
+.graphite-tag-picker .graphite-tag-input-block input::placeholder { color: rgb(244 239 228 / 42%); }
+.graphite-tag-picker .graphite-tag-input-block input:focus { border-color: var(--interactive-accent); box-shadow: none; outline: none; }
+.graphite-tag-hint { color: rgb(244 239 228 / 48%); font-size: 10px; line-height: 14px; padding: 5px 2px 0; }
+.graphite-tag-hint.is-error { color: #ee9a91; }
+.graphite-tag-assigned { position: relative; display: flex; flex-wrap: wrap; gap: 4px; box-sizing: border-box; max-height: 64px; overflow: auto; overflow-anchor: none; padding: 0 0 7px; }
+.graphite-tag-assigned[hidden] { display: none; }
+.graphite-tag-chip, .graphite-tag-picker .graphite-tag-chip { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; background: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1)); color: var(--graphite-pie-ink); border: 1px solid color-mix(in srgb, var(--interactive-accent) 45%, var(--graphite-pie-edge)); border-radius: 4px; max-width: 100%; padding: 2px 6px; min-height: 23px; font-size: 11px; line-height: 17px; box-shadow: none; }
+.graphite-tag-picker .graphite-tag-chip { cursor: pointer; height: 23px; }
+.graphite-tag-picker .graphite-tag-chip.is-leaving { position: absolute; margin: 0; pointer-events: none; transform-origin: center; }
+.graphite-tag-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graphite-tag-chip-cross { flex: none; color: color-mix(in srgb, var(--graphite-pie-ink) 55%, transparent); }
+.graphite-tag-picker .graphite-tag-chip:hover, .graphite-tag-picker .graphite-tag-chip:focus-visible { background: color-mix(in srgb, var(--interactive-accent) 22%, var(--graphite-pie-tone-1)); color: var(--graphite-pie-ink); outline: 1px solid var(--interactive-accent); }
+.graphite-tag-list { height: 216px; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: none; cursor: grab; }
+.graphite-tag-list:active { cursor: grabbing; }
+.graphite-tag-list::-webkit-scrollbar, .graphite-tag-assigned::-webkit-scrollbar { display: none; }
+.graphite-tag-assigned { scrollbar-width: none; }
+.graphite-tag-scroll-track { position: absolute; right: 8px; bottom: 8px; width: 3px; pointer-events: none; }
+.graphite-tag-scroll-track[hidden] { display: none; }
+.graphite-tag-scroll-thumb { width: 3px; border-radius: 3px; background: rgb(244 239 228 / 22%); }
+.graphite-tag-rows { position: relative; min-height: 32px; }
+.graphite-tag-picker .graphite-tag-row {
+  position: absolute; left: 0; width: 100%; height: 30px; margin: 0;
+  border: 1px solid var(--graphite-pie-edge); border-radius: 4px; box-shadow: none; padding: 0 27px 0 8px;
+  text-align: left; overflow: hidden; text-overflow: ellipsis;
+  color: var(--graphite-pie-ink); background: var(--graphite-pie-tone-2);
+  font-size: 12px; cursor: inherit;
+  transition: background-color 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out;
+}
+.graphite-tag-row::after { content: ""; position: absolute; right: 12px; top: 8px; width: 6px; height: 10px; border: solid var(--interactive-accent); border-width: 0 1.5px 1.5px 0; opacity: 0; transform: translateY(2px) rotate(45deg) scale(.75); transition: opacity 100ms ease-out, transform 100ms ease-out; }
+.graphite-tag-row::before { content: ""; position: absolute; right: 10px; top: 14px; width: 9px; height: 2px; background: var(--interactive-accent); border-radius: 1px; opacity: 0; transition: opacity 100ms ease-out; }
+.graphite-tag-row[data-state="full"]::after { opacity: 1; transform: rotate(45deg) scale(1); }
+.graphite-tag-row[data-state="partial"]::before { opacity: 1; }
+.graphite-tag-picker .graphite-tag-row:hover, .graphite-tag-picker .graphite-tag-row:active, .graphite-tag-picker .graphite-tag-row:focus-visible { background: color-mix(in srgb, var(--interactive-accent) 6%, var(--graphite-pie-tone-1)); border-color: var(--interactive-accent); outline: none; }
+.graphite-tag-picker .graphite-tag-row[aria-selected="true"] { background: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1)); border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--graphite-pie-edge)); }
+.graphite-tag-empty { padding: 8px; color: rgb(244 239 228 / 48%); font-size: 12px; }
+.graphite-tag-compact-bundle { position: fixed; z-index: 1002; display: flex; align-items: flex-end; gap: 4px; transform: translateY(-100%); }
+.graphite-tag-picker.is-compact { position: static; transform: none; width: 57% !important; min-width: 0; flex: 1 1 57%; }
+.graphite-alternative-menu.graphite-tag-compact-parent { position: static; min-width: 0; width: 43%; flex: 1 1 43%; }
+.graphite-tag-compact-parent .graphite-alternative-slot { white-space: normal; height: auto; min-height: 30px; padding: 4px; }
+@media (prefers-reduced-motion: reduce) {
+  .graphite-tag-tap { opacity: .75; }
+  .graphite-tag-picker .graphite-tag-row, .graphite-tag-row::before, .graphite-tag-row::after { transition: none; }
+}
 .graphite-recorder-modal { width: min(720px, 95vw); }
 .graphite-recorder-modal progress { width: 100%; accent-color: var(--interactive-accent); }
 .graphite-recorder-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
@@ -601,10 +675,13 @@
 .graphite-recorder-pad .graphite-stroke { stroke: var(--text-normal); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .graphite-recorder-pad .graphite-symbol-filled { fill: var(--text-normal); }
 
-/* Shared palette for pressure pie and alternative action menus. */
+/* One palette for every Graphite context menu and preview. */
 .graphite-pie-layer,
 .graphite-alternative-anchor,
-.graphite-symbol-suggestion {
+.graphite-symbol-suggestion,
+.graphite-link-menu,
+.graphite-tag-picker,
+.graphite-link-preview {
   font-family: var(--font-interface);
   --graphite-pie-tone-1: color-mix(in srgb, var(--background-primary) 22%, #111216 78%);
   --graphite-pie-tone-2: color-mix(in srgb, var(--background-primary) 14%, #0d0e12 86%);

@@ -7,7 +7,7 @@ const { ENGINE_DEFAULTS } = require("../engine");
 
 class Element {
   constructor() {
-    this.children = []; this.attributes = {}; this.style = {}; this.classes = new Set();
+    this.children = []; this.attributes = {}; this.style = {}; this.classes = new Set(); this.dataset = {};
     this.style.setProperty = (key,value) => { this.style[key]=value; };
     this.classList = {
       add: (...names) => names.forEach((name) => this.classes.add(name)),
@@ -20,6 +20,8 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = value; }
   removeAttribute(name) { delete this.attributes[name]; }
   appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); this.children.push(child); child.parentNode = this; return child; }
+  append(...children) { for (const child of children) this.appendChild(child); }
+  replaceChildren(...children) { this.empty(); this.append(...children); }
   insertBefore(child, sibling) { if (child === sibling) return child; if (child.parentNode) child.parentNode.removeChild(child);
     this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length,0,child);child.parentNode=this;return child; }
   removeChild(child) { this.children.splice(this.children.indexOf(child),1); child.parentNode = null; }
@@ -28,6 +30,8 @@ class Element {
   get firstChild() { return this.children[0]; }
   contains(target) { return target === this || this.children.some(child => child.contains(target)); }
   getBoundingClientRect() { return { left:0, top:0, right:800, bottom:1000 }; }
+  querySelectorAll(selector) { return this.children.flatMap(child => [...(selector === "button" && child.tagName === "BUTTON" ? [child] : []), ...child.querySelectorAll(selector)]); }
+  closest(selector) { return selector === "button" && this.tagName === "BUTTON" ? this : this.parentNode?.closest(selector); }
   setPointerCapture(id) { this.pointerId = id; }
   hasPointerCapture(id) { return this.pointerId === id; }
   releasePointerCapture() { this.pointerId = null; }
@@ -40,6 +44,22 @@ class Element {
   createSpan(options) { return this.createEl("span", options); }
   addEventListener(name, handler) { this.events[name]=handler; }
   empty() { while (this.firstChild) this.removeChild(this.firstChild); }
+}
+
+function recordAnimations(document, ...factories) {
+  const animations = [];
+  for (const name of factories) {
+    const create = document[name];
+    document[name] = (...args) => {
+      const element = create(...args);
+      element.animate = (keyframes, options) => {
+        const animation = { element, keyframes, options, cancel() { this.cancelled = true; } };
+        animations.push(animation); return animation;
+      };
+      return element;
+    };
+  }
+  return animations;
 }
 
 function harness(mode = "free-dots") {
@@ -122,8 +142,369 @@ function harness(mode = "free-dots") {
     });
     return view.strokeLinks;
   };
-  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, document:context.document };
+  const attachPicker = () => {
+    if (!view.strokeLinks) attachLinks();
+    const doc=context.document;
+    doc.createElement=tag=>{const element=new Element();element.ownerDocument=doc;element.tagName=tag.toUpperCase();element.value="";
+      element.getBoundingClientRect=()=>({left:0,top:0,right:264,bottom:330,width:264,height:330});return element;};
+    view.scrollEl.getBoundingClientRect=()=>({left:0,top:0,right:800,bottom:1000,width:800,height:1000});
+    doc.addEventListener=()=>{}; doc.removeEventListener=()=>{};
+    view.plugin.tagIndex={catalog:()=>["#one","#two"]};
+    view.saveNow=()=>{};
+    view.tagPicker=new (require("../src/stroke-tags/picker").StrokeTagPicker)(view);
+    return view.tagPicker;
+  };
+  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, document:context.document };
 }
+
+describe("stroke tag picker and semantic ink",()=>{
+  function setup() {
+    const h=harness(),{view}=h,picker=h.attachPicker();
+    view.engine.configure({symbols:{enabled:false},arrowGestures:false});
+    const a=view.engine.addStroke([{x:100,y:100},{x:120,y:110}],{preserveInk:true});
+    const b=view.engine.addStroke([{x:400,y:100},{x:420,y:110}],{preserveInk:true});
+    view.renderAll();picker.open([a.id]);
+    const pointer=(target,type="pointerdown",x=200,y=200)=>({...h.event(x,y,type),target,pointerType:"pen",stopImmediatePropagation(){},stopPropagation(){}});
+    const key=(code,target=picker.input)=>({code,target,preventDefault(){},stopPropagation(){}});
+    return {...h,picker,a,b,pointer,key};
+  }
+  test("catalog rows toggle tags while Enter remains add-only and the picker preserves ink",()=>{
+    const {view,picker,a,key,pointer,document}=setup();
+    expect(document.activeElement).toBe(picker.element);expect(document.activeElement).not.toBe(picker.input);
+    picker.input.value="#new";picker.keyDown(key("Enter"));
+    expect(picker.session).not.toBeNull();expect(view.engine.tags.tags(a)).toEqual(["#new"]);
+    const row=picker.rows.children.find(el=>el.dataset.tag==="#two");
+    picker.handlePointer(pointer(row));picker.handlePointer(pointer(row,"pointerup"));
+    expect(view.engine.tags.tags(a)).toEqual(["#new","#two"]);expect(picker.input.value).toBe("");
+    const undo=view.engine.history.undoCount;picker.apply("#TWO");expect(view.engine.history.undoCount).toBe(undo);
+    const tap=()=>{const row=picker.rows.children.find(el=>el.dataset.tag==="#two");picker.handlePointer(pointer(row));picker.handlePointer(pointer(row,"pointerup"));};
+    tap();expect(view.engine.tags.tags(a)).toEqual(["#new"]);expect(view.engine.history.undoCount).toBe(undo+1);
+    tap();expect(view.engine.tags.tags(a)).toEqual(["#new","#two"]);expect(view.engine.history.undoCount).toBe(undo+2);
+    picker.input.value="#TWO";picker.keyDown(key("Enter"));expect(view.engine.history.undoCount).toBe(undo+2);
+    expect(picker.session).not.toBeNull();expect(view.engine.getContentStrokes()).toHaveLength(2);
+    expect(view.strokePaths.get(a.id).classList.contains("graphite-stroke-tag")).toBe(true);
+  });
+  test("partial catalog tags fill the selection before toggling off, without changing other strokes",()=>{
+    const {view,picker,a,b,pointer}=setup();picker.close();view.engine.tags.add([a.id],"#one");picker.open([a.id,b.id]);
+    const row=()=>picker.rows.children.find(el=>el.dataset.tag==="#one");
+    expect(row().dataset.state).toBe("partial");
+    picker.handlePointer(pointer(row()));picker.handlePointer(pointer(row(),"pointerup"));
+    expect(row().dataset.state).toBe("full");expect(view.engine.tags.tags(a)).toEqual(["#one"]);expect(view.engine.tags.tags(b)).toEqual(["#one"]);
+    picker.keyDown({code:"Enter",target:row(),preventDefault(){},stopPropagation(){}});
+    expect(row().dataset.state).toBe("none");expect(view.engine.tags.tags(a)).toEqual([]);expect(view.engine.tags.tags(b)).toEqual([]);
+  });
+  test("the whole assigned chip, its label and its decorative cross all remove one tag",()=>{
+    for(const part of ["chip","name","cross"]) {
+      const {view,picker,a,pointer}=setup();picker.apply("#one");picker.apply("#two");
+      const chip=picker.assigned.children[0],target=part==="chip"?chip:chip.children[part==="name"?0:1],undo=view.engine.history.undoCount;
+      expect(chip.tagName).toBe("BUTTON");expect(chip.querySelectorAll("button")).toHaveLength(0);
+      picker.handlePointer(pointer(target));picker.handlePointer(pointer(target,"pointerup"));
+      expect(view.engine.tags.tags(a)).toEqual(["#two"]);expect(view.engine.history.undoCount).toBe(undo+1);
+      expect(picker.session).not.toBeNull();expect(picker.input.value).toBe("");
+      view.engine.undo();expect(view.engine.tags.tags(a)).toEqual(["#one","#two"]);
+    }
+  });
+  test("tag animations keep catalog rows stable, retire chips in 100ms, and clean up rapid toggles and close",()=>{
+    const {view,picker,a,document,advance,timers}=setup(),animations=recordAnimations(document,"createElement");
+    const row=picker.rows.children.find(row=>row.dataset.tag==="#one");row.focus();picker.apply("#one");
+    const first=picker.assigned.firstChild,appear=animations.find(animation=>animation.element===first);
+    expect(appear.options.duration).toBe(100);expect(appear.keyframes[0].opacity).toBe(0);expect(appear.keyframes.at(-1).opacity).toBe(1);
+    expect(picker.rows.children.find(item=>item.dataset.tag==="#one")).toBe(row);expect(document.activeElement).toBe(row);
+    picker.apply("#two");expect(picker.assigned.firstChild).toBe(first);
+    const before=view.engine.serialize(),undo=view.engine.history.undoCount,count=animations.length;
+    picker.refresh();picker.apply("#ONE");expect(view.engine.serialize()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);
+    expect(animations).toHaveLength(count);
+    picker.removeTag("#one");const exit=animations.at(-1);
+    expect(exit.element).toBe(first);expect(exit.options.duration).toBe(100);expect(exit.keyframes.at(-1).opacity).toBe(0);
+    expect(first.parentNode).toBe(picker.assignedViewport);expect(first.disabled).toBe(true);expect(first.dataset.removeTag).toBeUndefined();
+    expect(first.attributes["aria-hidden"]).toBe("true");expect(picker.assigned.children.map(chip=>chip.dataset.removeTag)).toEqual(["#two"]);
+    picker.apply("#one");expect(exit.cancelled).toBe(true);expect(first.parentNode).toBeNull();expect(picker.leavingChips.size).toBe(0);
+    expect(picker.assigned.children.map(chip=>chip.dataset.removeTag)).toEqual(["#two","#one"]);
+    picker.removeTag("#one");advance(100);expect(picker.leavingChips.size).toBe(0);expect(picker.animations.size).toBe(0);
+    picker.removeTag("#two");picker.close();expect(picker.animations.size).toBe(0);expect(picker.leavingChips.size).toBe(0);
+    expect(animations.every(animation=>animation.cancelled||animation.onfinish===null)).toBe(true);
+    expect(timers.size).toBe(0);
+  });
+  test("reduced-motion tag edits commit immediately without animations or leaving chips",()=>{
+    const {view,picker,a,document}=setup(),animations=recordAnimations(document,"createElement");view.motionQuery={matches:true};
+    picker.apply("#one");const chip=picker.assigned.firstChild;picker.removeTag("#one");
+    expect(view.engine.tags.tags(a)).toEqual([]);expect(animations).toHaveLength(0);
+    expect(chip.parentNode).toBeNull();expect(picker.leavingChips.size).toBe(0);expect(picker.assigned.hidden).toBe(true);
+  });
+  function sizePicker(picker) {
+    const rect=(top,height)=>({left:0,right:264,width:264,top,bottom:top+height,height});
+    const chipHeight=()=>picker.assigned.hidden?0:Math.min(64,picker.chips.size*30);
+    const height=()=>{const a=picker.animations.get(picker.assignedViewport);
+      if(!a)return parseFloat(picker.assignedViewport.style.height)||0;
+      const from=parseFloat(a.keyframes[0].height),to=parseFloat(a.keyframes[1].height);
+      return from+(to-from)*Math.min(1,(a.currentTime||0)/a.options.duration);};
+    const header=()=>parseFloat(picker.header.style.height),list=()=>parseFloat(picker.list.style.height);
+    picker.element.getBoundingClientRect=()=>{const h=16+header()+height()+list();return rect(parseFloat(picker.element.style.top)-h,h);};
+    picker.assignedViewport.getBoundingClientRect=()=>rect(picker.element.getBoundingClientRect().top+8+header(),height());
+    picker.assigned.getBoundingClientRect=()=>rect(picker.assignedViewport.getBoundingClientRect().top,chipHeight());
+    picker.list.getBoundingClientRect=()=>rect(parseFloat(picker.element.style.top)-8-list(),list());
+    picker.assignedViewport.style.height=`${chipHeight()}px`;
+  }
+  test("one animated chip viewport keeps the catalog, border and parent aligned throughout entry and delayed exit",()=>{
+    const {picker,a,document,advance,timers}=setup();picker.close();recordAnimations(document,"createElement");picker.open([a.id]);sizePicker(picker);
+    const bottom=picker.element.getBoundingClientRect().bottom,list=picker.list.getBoundingClientRect(),top=picker.element.style.top;
+    picker.apply("#one");const grow=picker.animations.get(picker.assignedViewport);
+    expect(grow.options).toEqual({duration:250,easing:"cubic-bezier(.4,0,.2,1)"});expect(grow.keyframes).toEqual([{height:"0px"},{height:"30px"}]);
+    expect(picker.animations.has(picker.element)).toBe(false);expect(picker.resizeTimer).toBeNull();
+    expect(picker.animations.get(picker.assigned.firstChild).options.duration).toBe(100);
+    for(const time of [0,1,50,125,249,250]) {
+      grow.currentTime=time;picker.position();const box=picker.element.getBoundingClientRect();
+      expect(box.bottom).toBe(bottom);expect(picker.list.getBoundingClientRect()).toEqual(list);
+      expect(box.bottom-list.bottom).toBe(8);expect(picker.element.style.top).toBe(top);expect(picker.element.style.height).toBeUndefined();
+    }
+    advance(250);expect(picker.animations.size).toBe(0);expect(picker.assignedViewport.style.height).toBe("30px");
+    picker.removeTag("#one");expect(picker.resizeHold).not.toBeNull();expect(picker.assignedViewport.style.height).toBe("30px");
+    advance(99);expect(picker.animations.has(picker.assignedViewport)).toBe(false);advance(1);
+    const shrink=picker.animations.get(picker.assignedViewport);expect(shrink.keyframes).toEqual([{height:"30px"},{height:"0px"}]);
+    for(const time of [0,125,250]){shrink.currentTime=time;expect(picker.list.getBoundingClientRect()).toEqual(list);expect(picker.element.getBoundingClientRect().bottom).toBe(bottom);}
+    advance(250);expect(picker.assignedViewport.style.height).toBe("0px");expect(timers.size).toBe(0);
+  });
+  test("rapid removals wait for the last chip, close cancels both stages, and reduced motion skips the delay",()=>{
+    for(const finish of ["resize","close-wait","close-resize","reduced"]) {
+      const {view,picker,a,document,advance,timers}=setup();picker.close();
+      view.engine.tags.add([a.id],"#one");view.engine.tags.add([a.id],"#two");
+      const animations=recordAnimations(document,"createElement");picker.open([a.id]);
+      sizePicker(picker);
+      picker.removeTag("#one");advance(50);picker.removeTag("#two");advance(50);
+      expect(animations.some(a=>a.element===picker.assignedViewport)).toBe(false);
+      if(finish==="close-wait")picker.close();
+      else if(finish==="reduced") {view.motionQuery={matches:true};picker.apply("#one");expect(picker.resizeHold).toBeNull();expect(picker.resizeTimer).toBeNull();}
+      else {advance(50);expect(animations.filter(a=>a.element===picker.assignedViewport)).toHaveLength(1);if(finish==="close-resize")picker.close();}
+      advance(250);expect(picker.animations.size).toBe(0);expect(picker.resizeTimer).toBeNull();expect(timers.size).toBe(0);
+      if(picker.session)expect(picker.element.style.height).toBeUndefined();
+    }
+  });
+  test("adding during shrink retargets from the visible size and cancels a pending shrink when height recovers",()=>{
+    const {view,picker,a,document,advance,timers}=setup();picker.close();
+    view.engine.tags.add([a.id],"#one");view.engine.tags.add([a.id],"#two");recordAnimations(document,"createElement");picker.open([a.id]);
+    sizePicker(picker);
+    picker.removeTag("#two");advance(100);const shrink=picker.animations.get(picker.assignedViewport);advance(50);
+    shrink.currentTime=125;picker.apply("#two");const grow=picker.animations.get(picker.assignedViewport);
+    expect(shrink.cancelled).toBe(true);expect(grow.keyframes.map(frame=>frame.height)).toEqual(["45px","60px"]);
+    expect(picker.resizeTimer).toBeNull();advance(100);expect(picker.animations.get(picker.assignedViewport)).toBe(grow);
+    advance(150);expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);
+    picker.removeTag("#two");expect(picker.resizeTimer).not.toBeNull();advance(50);picker.apply("#three");
+    expect(picker.resizeTimer).toBeNull();expect(picker.resizeHold).toBeNull();expect(picker.animations.has(picker.assignedViewport)).toBe(false);
+    advance(100);expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);
+  });
+  test("chips keep their visible position when deleting a row clamps the assigned area's scroll offset",()=>{
+    const {picker,a,document,advance}=setup();picker.close();recordAnimations(document,"createElement");picker.open([a.id]);sizePicker(picker);
+    picker.apply("#one");picker.apply("#two");advance(250);const second=picker.assigned.children[1];
+    for(const chip of picker.assigned.children){
+      Object.defineProperty(chip,"offsetTop",{get:()=>picker.assigned.children.indexOf(chip)*27});chip.offsetLeft=0;
+      chip.getBoundingClientRect=()=>{const r=picker.assigned.getBoundingClientRect(),top=r.top+chip.offsetTop-picker.assigned.scrollTop;
+        return {...r,top,bottom:top+23,height:23};};
+    }
+    picker.assigned.scrollTop=27;const remove=picker.assigned.removeChild.bind(picker.assigned);
+    picker.assigned.removeChild=child=>{remove(child);picker.assigned.scrollTop=0;};
+    picker.removeTag("#one");expect(picker.assigned.scrollTop).toBe(0);expect(second.offsetTop).toBe(0);
+    expect(picker.animations.has(second)).toBe(false);advance(100);advance(250);
+  });
+  test("compact and viewport-edge placement reserve chip space once without animating the parent or recentering",()=>{
+    for(const width of [340,800]) {
+      const {view,picker,a,document,advance}=setup();picker.close();recordAnimations(document,"createElement");
+      const parent=document.createElement("div");document.body.appendChild(parent);
+      parent.getBoundingClientRect=()=>({left:10,right:226,top:150,bottom:250,width:216,height:100});
+      view.scrollEl.getBoundingClientRect=()=>({left:0,right:width,top:0,bottom:600,width,height:600});
+      picker.open([a.id],{parent});sizePicker(picker);
+      const anchor=picker.bundle||picker.element,top=anchor.style.top,translate=parent.style.translate,listHeight=picker.list.style.height;
+      expect(!!picker.bundle).toBe(width===340);
+      for(const tag of ["#one","#two","#three"]){picker.apply(tag);advance(250);expect(anchor.style.top).toBe(top);expect(parent.style.translate).toBe(translate);expect(picker.list.style.height).toBe(listHeight);}
+      picker.removeTag("#one");advance(100);advance(250);
+      expect(anchor.style.top).toBe(top);expect(parent.style.translate).toBe(translate);expect(picker.animations.has(parent)).toBe(false);expect(picker.animations.has(anchor)).toBe(false);
+    }
+  });
+  test("a visible animation is not forced to its endpoint before the last frame, while hidden cleanup remains bounded",()=>{
+    for(const hidden of [false,true]) {
+      const {picker,a,document,advance,timers}=setup();picker.close();recordAnimations(document,"createElement");picker.open([a.id]);sizePicker(picker);
+      document.visibilityState=hidden?"hidden":"visible";picker.apply("#one");const animation=picker.animations.get(picker.assignedViewport);
+      animation.playState="running";animation.currentTime=230;advance(250);
+      expect(picker.animations.has(picker.assignedViewport)).toBe(!hidden);
+      if(!hidden){animation.currentTime=250;animation.onfinish();}
+      expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);
+    }
+  });
+  test("shrinking waits for the actual exit endpoint if the last chip frame arrives after its timeout",()=>{
+    const {picker,a,document,advance,timers}=setup();picker.close();recordAnimations(document,"createElement");picker.open([a.id]);sizePicker(picker);
+    picker.apply("#one");advance(250);document.visibilityState="visible";
+    const chip=picker.assigned.firstChild;picker.removeTag("#one");const exit=picker.animations.get(chip);
+    exit.playState="running";exit.currentTime=90;advance(100);
+    expect(picker.resizeHold).not.toBeNull();expect(picker.animations.has(picker.assignedViewport)).toBe(false);
+    exit.currentTime=100;exit.onfinish();advance(16);
+    expect(picker.animations.get(picker.assignedViewport).keyframes).toEqual([{height:"30px"},{height:"0px"}]);
+    advance(250);expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);
+  });
+  test("new catalog tags sort once and existing scrolled rows move smoothly without a second refresh snap",()=>{
+    const {view,picker,a,document,advance}=setup();picker.close();recordAnimations(document,"createElement");
+    let catalog=Array.from({length:40},(_,i)=>`#tag-${String(i).padStart(2,"0")}`);view.plugin.tagIndex.catalog=()=>[...catalog];
+    picker.open([a.id]);picker.list.scrollTop=320;picker.renderRows();
+    const row=picker.rows.children.find(row=>row.dataset.tag==="#tag-12");row.focus();
+    for(const child of picker.rows.children)child.getBoundingClientRect=()=>({top:parseFloat(child.style.top)-picker.list.scrollTop});
+    picker.rows.getBoundingClientRect=()=>({top:-picker.list.scrollTop});
+    picker.apply("#aaa");const slide=picker.animations.get(row);
+    expect(slide.keyframes).toEqual([{transform:"translateY(-32px)"},{transform:"none"}]);
+    expect(picker.filtered[0]).toBe("#aaa");expect(picker.list.scrollTop).toBe(320);expect(document.activeElement).toBe(row);
+    catalog=[...catalog,"#aaa"].sort();picker.refresh();
+    expect(picker.animations.get(row)).toBe(slide);expect(slide.cancelled).toBeUndefined();
+    expect(picker.rows.children.find(item=>item.dataset.tag==="#tag-12")).toBe(row);expect(picker.list.scrollTop).toBe(320);
+    advance(100);expect(picker.animations.size).toBe(0);
+  });
+  test("tag edits fade only a successfully consumed ellipse and Undo restores it atomically",async()=>{
+    for(const action of ["add","chip","ellipse","parent"]) {
+      const {view,picker,a,document,attachAlternative}=setup(),{createStroke}=require("../engine/geometry");
+      const animations=recordAnimations(document,"createElementNS");picker.close();attachAlternative();
+      const shape=createStroke([{x:80,y:80},{x:140,y:80},{x:140,y:130},{x:80,y:130},{x:80,y:80}],{id:"service-ellipse"});
+      shape.primitive="ellipse";shape.ellipse=shape.ellipseBase={cx:110,cy:105,rx:45,ry:35,rotation:0};view.engine.document.addWetStroke(shape);
+      if(action!=="add")view.engine.tags.add([a.id],"#one");view.renderAll();picker.open([a.id],{ellipseId:shape.id});
+      const undo=view.engine.history.undoCount;
+      if(action==="add") {
+        expect(picker.apply("bad tag")).toBe(false);expect(animations).toHaveLength(0);
+        picker.apply("#one");
+      } else if(action==="chip") {
+        picker.apply("#one");expect(animations).toHaveLength(0);expect(picker.session.ellipseId).toBe(shape.id);
+        picker.removeTag("#one");
+      } else if(action==="ellipse") {picker.close();picker.fromEllipse(shape);}
+      else require("../src/alternative-tools").ALTERNATIVE_TOOL_DEFINITIONS.find(tool=>tool.id==="stroke-tags").run({view,stroke:shape});
+      const fade=animations.find(animation=>animation.keyframes[0].opacity===1);
+      expect(fade.options.duration).toBe(180/1.75);expect(fade.keyframes.at(-1).opacity).toBe(0);
+      expect(fade.element.parentNode).toBe(view.colorFeedback.layer);expect(view.engine.getContentStrokes().some(s=>s.id===shape.id)).toBe(false);
+      expect(view.engine.serialize()).not.toContain(shape.id);expect(view.engine.history.undoCount).toBe(undo+1);
+      await view.undo();expect(fade.cancelled).toBe(true);expect(view.colorFeedback.layer).toBeNull();
+      expect(view.engine.getContentStrokes().some(s=>s.id===shape.id)).toBe(true);
+    }
+  });
+  test("outside confirmation waits for a completed short tap, rejects invalid drafts and respects IME",()=>{
+    const {view,picker,a,pointer,key,advance}=setup();picker.input.value="#outside";
+    picker.handlePointer(pointer(view.svg));picker.handlePointer(pointer(view.svg,"pointercancel"));
+    expect(view.engine.tags.all).toHaveLength(0);expect(picker.session).not.toBeNull();
+    picker.handlePointer(pointer(view.svg));picker.handlePointer(pointer(view.svg,"pointermove",220));picker.handlePointer(pointer(view.svg,"pointerup",200));
+    expect(view.engine.tags.all).toHaveLength(0);
+    picker.input.value="bad tag";picker.handlePointer(pointer(view.svg));picker.handlePointer(pointer(view.svg,"pointerup"));
+    expect(picker.session).not.toBeNull();expect(picker.hint.classList.contains("is-error")).toBe(true);
+    picker.input.value="#outside";picker.composing=true;picker.keyDown(key("Enter"));expect(view.engine.tags.all).toHaveLength(0);picker.composing=false;
+    picker.handlePointer(pointer(view.svg));advance(251);picker.handlePointer(pointer(view.svg,"pointerup"));expect(view.engine.tags.all).toHaveLength(0);
+    picker.handlePointer(pointer(view.svg));picker.handlePointer(pointer(view.svg,"pointerup"));
+    expect(picker.session).toBeNull();expect(view.engine.tags.tags(a)).toEqual(["#outside"]);expect(view.engine.getContentStrokes()).toHaveLength(2);
+  });
+  test("list drags never select a row, cancellation and Escape preserve committed tags",()=>{
+    const {view,picker,a,pointer,key,advance}=setup();const row=picker.rows.children[0];
+    picker.handlePointer(pointer(row));advance(20);picker.handlePointer(pointer(row,"pointermove",200,160));advance(10);picker.handlePointer(pointer(row,"pointerup",200,160));
+    expect(view.engine.tags.all).toHaveLength(0);picker.apply("#one");picker.input.value="#discard";picker.keyDown(key("Escape"));
+    expect(view.engine.tags.tags(a)).toEqual(["#one"]);expect(picker.frame).toBeNull();expect(picker.pointer).toBeNull();
+  });
+  test("a short tap outside both menus confirms the draft even on a non-SVG target",()=>{
+    const {view,picker,a,pointer,document}=setup();picker.input.focus();picker.input.value="#outside-ui";
+    expect(document.activeElement).toBe(picker.input);
+    picker.handlePointer(pointer(view.scrollEl));expect(document.activeElement).toBe(picker.element);
+    picker.handlePointer(pointer(view.scrollEl,"pointerup"));
+    expect(picker.session).toBeNull();expect(view.engine.tags.tags(a)).toEqual(["#outside-ui"]);
+    expect(view.engine.getContentStrokes()).toHaveLength(2);
+  });
+  test("outside focus transfer finishes native composition before confirming the completed contact",()=>{
+    const {view,picker,a,pointer}=setup();picker.input.focus();picker.composing=true;picker.input.value="#composed";
+    const focus=picker.element.focus.bind(picker.element);picker.element.focus=()=>{focus();picker.input.events.compositionend();};
+    picker.handlePointer(pointer(view.svg));picker.handlePointer(pointer(view.svg,"pointerup"));
+    expect(picker.session).toBeNull();expect(view.engine.tags.tags(a)).toEqual(["#composed"]);
+  });
+  test("compact picker restores its parent when the picker was its next sibling",()=>{
+    const {view,picker,a,document}=setup();picker.close();
+    const parent=document.createElement("div");document.body.appendChild(parent);
+    Object.defineProperty(parent,"nextSibling",{get:()=>document.body.children[document.body.children.indexOf(parent)+1]||null});
+    const insert=document.body.insertBefore.bind(document.body);
+    document.body.insertBefore=(child,next)=>{if(next&&next.parentNode!==document.body)throw Error("Detached insertion anchor");return insert(child,next);};
+    view.scrollEl.getBoundingClientRect=()=>({left:0,top:0,right:340,bottom:1000,width:340,height:1000});
+    picker.open([a.id],{parent});expect(picker.bundle).not.toBeNull();expect(parent.parentNode).toBe(picker.bundle);
+    expect(picker.bundle.children).toEqual([parent,picker.element]);
+    expect(()=>picker.close()).not.toThrow();expect(parent.parentNode).toBe(document.body);
+    expect(picker.bundle).toBeNull();expect(picker.session).toBeNull();
+  });
+  test("picker sits to the right with aligned bottoms and shifts the whole pair away from the viewport edge",()=>{
+    for(const left of [10,650]) {
+      const {view,picker,a,document}=setup();picker.close();const parent=document.createElement("div");document.body.appendChild(parent);
+      parent.getBoundingClientRect=()=>{const [dx=0,dy=0]=(parent.style.translate||"").split(" ").map(value=>parseFloat(value)||0);return {left:left+dx,right:left+216+dx,top:400+dy,bottom:500+dy,width:216,height:100};};
+      picker.open([a.id],{parent});const box=parent.getBoundingClientRect();
+      expect(parseFloat(picker.element.style.left)-box.right).toBe(6);
+      expect(parseFloat(picker.element.style.top)).toBe(box.bottom);
+      expect(parseFloat(picker.element.style.left)+264).toBeLessThanOrEqual(792);expect(box.left).toBeGreaterThanOrEqual(8);
+    }
+  });
+  test("list inertia advances independently, stops on a new contact and respects reduced motion",()=>{
+    const {view,picker,a,pointer,advance,tick}=setup();
+    const before=view.engine.serialize(),camera=[view.scrollEl.scrollLeft,view.scrollEl.scrollTop];
+    picker.handlePointer(pointer(picker.list,"pointerdown",200,300));advance(20);
+    picker.handlePointer(pointer(picker.list,"pointermove",200,280));advance(20);
+    picker.handlePointer(pointer(picker.list,"pointermove",200,250));
+    picker.handlePointer(pointer(picker.list,"pointerup",200,250));
+    const released=picker.list.scrollTop;expect(picker.frame).not.toBeNull();tick(16);
+    expect(picker.list.scrollTop).toBeGreaterThan(released);expect(view.engine.serialize()).toBe(before);
+    expect([view.scrollEl.scrollLeft,view.scrollEl.scrollTop]).toEqual(camera);expect(view.engine.tags.tags(a)).toEqual([]);
+    picker.handlePointer(pointer(picker.list));expect(picker.frame).toBeNull();picker.handlePointer(pointer(picker.list,"pointercancel"));
+    view.motionQuery={matches:true};picker.inertia([{time:0,position:0},{time:20,position:20}]);expect(picker.frame).toBeNull();
+  });
+  test("tag-only taps share the link contact owner without navigating or drawing; double tap opens editing",()=>{
+    const {view,picker,a,event,advance}=setup();picker.apply("#one");picker.close();let navigated=0;view.strokeLinks.navigation.navigate=()=>navigated++;
+    const tap=()=>{const rect=view.svg.getBoundingClientRect(),x=rect.left+(110-view.canvasOrigin.x)*view.zoom,y=rect.top+(105-view.canvasOrigin.y)*view.zoom;
+      const e=type=>({...event(x,y,type),target:view.svg,pointerType:"pen",buttons:type==="pointerdown"?1:0,stopPropagation(){}});
+      view.onPointerDown(e("pointerdown"));view.onPointerEnd(e("pointerup"));};
+    const undo=view.engine.history.undoCount;tap();advance(350);expect(navigated).toBe(0);expect(view.engine.history.undoCount).toBe(undo);
+    tap();advance(100);tap();expect(view.strokeLinks.menu.buttons.map(item=>item.action)).toEqual(["tags","remove-tags"]);
+    expect(view.engine.getContentStrokes()).toHaveLength(2);expect(view.engine.tags.tags(a)).toEqual(["#one"]);
+  });
+  test("lower-button navigation from the tag picker discards drafts without activating a chip or leaving a contact",()=>{
+    for(const source of ["space","native"]) {
+      const {view,picker,a,document,event}=setup();picker.apply("#one");const before=view.engine.serialize();picker.input.value="#discard";
+      view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};
+      const chip=picker.assigned.querySelectorAll("button")[0];document.activeElement=chip;
+      const pen=(type,extra={})=>({...event(250,250,type),target:chip,pointerType:"pen",stopPropagation(){},stopImmediatePropagation(){},...extra});
+      if(source==="space") {
+        const space={code:"Space",key:" ",target:chip,preventDefault(){},stopPropagation(){}};
+        view.onKeyDown(space);view.onPointerMove(pen("pointermove",{buttons:0}));view.onKeyUp(space);
+      }else {
+        picker.handlePointer(pen("pointerdown",{button:2,buttons:2}));view.onPointerEnd(pen("pointerup",{button:2,buttons:0}));
+      }
+      expect(picker.session).toBeNull();expect(view.strokeLinks.menu).toBeNull();expect(picker.pointer).toBeNull();
+      expect(view.alternativeButton.press).toBeNull();expect(view.panState).toBeNull();expect(view.engine.serialize()).toBe(before);
+      expect(view.engine.tags.tags(a)).toEqual(["#one"]);
+    }
+  });
+  test("tag and link styles refresh cached paths and preserve hand ink in text nodes and previews",()=>{
+    const {view,picker,a,b}=setup();picker.close();view.engine.links.create([a.id],[b.id]);view.renderAll();
+    const original=view.strokePaths.get(a.id);view.engine.tags.add([a.id],"#theme");view.renderAll();
+    expect(view.strokePaths.get(a.id)).toBe(original);expect(original.classList.contains("graphite-stroke-tag")).toBe(true);
+    expect(original.classList.contains("graphite-stroke-link")).toBe(true);
+    view.engine.compileWetStrokes();const node=view.engine.getNodes().find(node=>node.strokes.some(stroke=>stroke.id===a.id));
+    node.renderMode="text";node.recognizedText="text";view.renderAll();
+    expect(view.nodeHasLinkedInk(node)).toBe(true);
+    expect(view.createStrokePath(a,true).classList.contains("graphite-stroke-tag")).toBe(true);
+    view.engine.tags.remove([a.id]);view.renderAll();expect(view.strokePaths.get(a.id).classList.contains("graphite-stroke-tag")).toBe(false);
+    expect(view.strokePaths.get(a.id).classList.contains("graphite-stroke-link")).toBe(true);
+  });
+  test("tag hover shows separate noninteractive chips with no text separator",()=>{
+    const {view,picker,a}=setup();picker.apply("#one");picker.apply("#two");picker.close();
+    const link=view.strokeLinks.owners.get(a.id);view.strokeLinks.preview.open(link,{left:100,right:120,top:100,bottom:110});
+    const header=view.strokeLinks.preview.element.children[0];
+    expect(header.className).toBe("graphite-preview-tags");expect(header.children.map(chip=>chip.textContent)).toEqual(["#one","#two"]);
+    expect(header.children.every(chip=>chip.className==="graphite-tag-chip"&&chip.tagName==="SPAN")).toBe(true);
+    expect(header.querySelectorAll("button")).toHaveLength(0);
+  });
+  test("one binding backdrop spans compiled and wet ink and stays separate from equal-tag bindings",()=>{
+    const {view,picker,a,b}=setup();picker.close();
+    view.engine.tags.add([a.id,b.id],"#one");view.engine.compileWetStrokes();
+    const c=view.engine.addStroke([{x:600,y:100},{x:620,y:110}],{preserveInk:true});
+    view.engine.tags.add([a.id,b.id,c.id],"#two");view.renderAll();
+    expect(view.tagBackdrops.parentNode).toBe(view.svg);expect(view.tagBackdrops.children[0].attributes.d.match(/M/g)).toHaveLength(2);
+    expect(view.tagBackdrops.children[0].attributes.d).toContain("H620");
+    expect(view.svg.children.indexOf(view.tagBackdrops)).toBeLessThan(view.svg.children.indexOf(view.nodeGroup));
+    expect(view.nodeGroup.children.every(layer=>!layer.children.some(child=>child.attributes.class==="graphite-tag-backdrops"))).toBe(true);
+    const before=view.engine.serialize();view.syncTagBackdrops({movingIds:new Set([b.id]),transform:{dx:100,dy:50}});
+    expect(view.tagBackdrops.children[0].attributes.d).toContain("H520");expect(view.engine.serialize()).toBe(before);
+  });
+});
 
 describe("stroke link interactions",()=>{
   function setup(mode="a4-grid",zoom=1) {
@@ -174,8 +555,8 @@ describe("stroke link interactions",()=>{
       else expect(view.engine.getContentStrokes()).toHaveLength(4);
     }
   });
-  test("creation through the ellipse action is transactional; misses and cancellation retain original ink",()=>{
-    const {view,a,b,ink,draw}=setup(),shape=ink("ellipse",[[200,200],[280,300]]);
+  test("creation through the ellipse action is transactional; misses and cancellation retain original ink",async()=>{
+    const {view,a,b,ink,draw,document}=setup(),animations=recordAnimations(document,"createElementNS"),shape=ink("ellipse",[[200,200],[280,300]]);
     const center=view.getPoint({clientX:240,clientY:250});shape.primitive="ellipse";
     shape.ellipse=shape.ellipseBase={cx:center.x,cy:center.y,rx:50,ry:35,rotation:0};view.renderAll();
     const before=view.getViewData(),history=view.engine.history.undoCount;
@@ -183,11 +564,17 @@ describe("stroke link interactions",()=>{
     expect(require("../src/alternative-tools").runAlternativeTool(tool,{view,engine:view.engine,stroke:shape})).toBe(true);
     expect(view.toolHost.mode).toBe("stroke-link");expect(view.strokePaths.get(a.id).classList.contains("graphite-stroke-link")).toBe(true);
     draw([[650,600],[700,600]]);expect(view.toolHost.mode).toBe("stroke-link");expect(view.engine.history.undoCount).toBe(history);
+    expect(view.colorFeedback.animations.size).toBe(0);
     view.toolHost.deactivate();expect(view.getViewData()).toBe(before);expect(view.strokePaths.get(a.id).classList.contains("graphite-stroke-link")).toBe(false);
     view.activateTool("stroke-link",{sourceIds:[a.id],ellipseId:shape.id});draw([[390,410],[440,410]]);
     expect(view.toolHost.mode).toBeNull();expect(view.engine.links.all).toHaveLength(1);
     expect(view.engine.links.all[0].targetStrokeIds).toEqual([b.id]);expect(view.engine.getContentStrokes().some(s=>s.id===shape.id)).toBe(false);
     expect(view.engine.history.undoCount).toBe(history+1);expect(view.toolGroup.children).toHaveLength(0);
+    const fade=animations.find(animation=>animation.keyframes[0].opacity===1);
+    expect(fade.options.duration).toBe(180/1.75);expect(fade.element.parentNode).toBe(view.colorFeedback.layer);
+    expect(view.engine.serialize()).not.toContain('"id":"ellipse"');
+    await view.undo();expect(fade.cancelled).toBe(true);expect(view.colorFeedback.layer).toBeNull();
+    expect(view.engine.getContentStrokes().some(stroke=>stroke.id===shape.id)).toBe(true);expect(view.engine.links.all).toHaveLength(0);
   });
   test("append keeps the source fixed and the session active with one undo per new selection",()=>{
     const {view,links,a,b,c,create,draw}=setup(),link=create(),history=view.engine.history.undoCount;
@@ -236,6 +623,81 @@ describe("stroke link interactions",()=>{
     expect(preview.element).toBeTruthy();view.onPointerMove(pen(box.left+10,box.top+10,"pointermove",{target:preview.element}));advance(200);
     expect(preview.element).toBeTruthy();view.onPointerMove(pen(800,650));advance(139);expect(preview.element).toBeTruthy();
     advance(1);expect(preview.element).toBeNull();
+  });
+  test("link and tag hover and taps cover the entire source bounding box",()=>{
+    for(const type of ["link","tag"])for(const zoom of [.5,1,2]) {
+      const {view,links,ink,b,pen,advance}=setup("a4-grid",zoom);
+      const source=ink("outline",[[260,280],[340,280],[340,360],[260,360],[260,280]]);
+      const id=type==="link"?view.engine.links.create([source.id],[b.id]).id:(view.engine.tags.add([source.id],"#hover"),`tag:${view.engine.tags.all[0].id}`);
+      view.renderAll();const center=pen(300,320);expect(links.hit(center)?.id).toBe(id);expect(links.hoverHit(center)?.id).toBe(id);
+      view.onPointerMove(center);advance(450);expect(links.preview.linkId).toBe(id);
+      view.onPointerMove(pen(320,340));advance(200);expect(links.preview.linkId).toBe(id);
+      view.onPointerMove(pen(700,600));advance(140);expect(links.preview.element).toBeNull();
+    }
+  });
+  test("single and double taps in the empty space between source strokes work for links, tags and both at every zoom",()=>{
+    for(const type of ["link","tag","both"])for(const compiled of [false,true])for(const zoom of [.5,1,2]) {
+      const {view,links,ink,b,pen,tap,advance}=setup("a4-grid",zoom);
+      const left=ink("left",[[260,280],[260,360]]),right=ink("right",[[340,280],[340,360]]),sources=[left.id,right.id];
+      const link=type!=="tag"?view.engine.links.create(sources,[b.id]):null;
+      if(type!=="link")view.engine.tags.add(sources,"#box-tap");
+      const id=link?.id||`tag:${view.engine.tags.all[0].id}`;
+      if(compiled)view.engine.compileWetStrokes();view.renderAll();
+      const before=view.getViewData(),undo=view.engine.history.undoCount;let navigated=0,saves=0;
+      links.navigation.navigate=target=>{expect(target).toBe(id);navigated++;};view.saveNow=()=>{saves++;};
+      expect(links.hit(pen(300,320))?.id).toBe(id);expect(links.hit(pen(347,320))).toBeNull();
+      tap(300,320);advance(349);expect(navigated).toBe(0);expect(links.pending?.id).toBe(id);
+      advance(1);expect(navigated).toBe(type==="tag"?0:1);
+      if(type==="tag")expect(view.strokePaths.get(left.id).classList.contains("graphite-tag-tap")).toBe(true);
+      tap(290,310);advance(80);tap(310,330);advance(400);
+      expect(links.menu?.linkId).toBe(id);expect(navigated).toBe(type==="tag"?0:1);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);expect(saves).toBe(0);
+      expect(view.activeGroup.children).toHaveLength(0);
+    }
+  });
+  test("overlapping link and tag boxes choose the nearest source ink without requiring an ink hit",()=>{
+    const {view,links,ink,b,pen}=setup();
+    const a=ink("link-outline",[[260,280],[340,280],[340,360],[260,360],[260,280]]);
+    const c=ink("tag-outline",[[280,300],[360,300],[360,380],[280,380],[280,300]]);
+    const link=view.engine.links.create([a.id],[b.id]);view.engine.tags.add([c.id],"#overlap");view.renderAll();
+    const tagId=`tag:${view.engine.tags.all[0].id}`;
+    for(const [x,y,id]of [[305,310,tagId],[330,350,link.id]]) {
+      expect(links.hit(pen(x,y))?.id).toBe(id);expect(links.hoverHit(pen(x,y))?.id).toBe(id);
+    }
+  });
+  test("a drag starting inside an empty source box remains handwriting, and releasing outside the box cancels a tap",()=>{
+    for(const type of ["link","tag"]) {
+      const {view,links,ink,b,pen,draw,advance}=setup(),source=ink("outline",[[260,280],[340,280],[340,360],[260,360],[260,280]]);
+      if(type==="link")view.engine.links.create([source.id],[b.id]);else view.engine.tags.add([source.id],"#box-drag");
+      view.renderAll();let navigated=0;links.navigation.navigate=()=>navigated++;
+      const before=view.engine.getContentStrokes().length;
+      draw([[300,320],[310,325],[325,335]]);advance(500);
+      expect(navigated).toBe(0);expect(links.menu).toBeNull();expect(view.engine.getContentStrokes()).toHaveLength(before+1);
+      view.onPointerDown(pen(344,320,"pointerdown",{buttons:1,pressure:.5}));
+      view.onPointerEnd(pen(348,320,"pointerup"));advance(500);
+      expect(navigated).toBe(0);expect(links.pending).toBeNull();expect(links.menu).toBeNull();
+    }
+  });
+  test("Space-mapped and native lower buttons dismiss semantic editing and pan without activating a focused action",()=>{
+    for(const type of ["link","tag"])for(const source of ["space","native","mouse"]) {
+      const {view,links,a,create,tap,pen,advance}=setup();
+      const id=type==="link"?create().id:(view.engine.tags.add([a.id],"#pan"),view.renderAll(),`tag:${view.engine.tags.all[0].id}`);
+      tap();advance(80);tap();expect(links.menu?.linkId).toBe(id);
+      const button=links.menu.buttons[0].element,before=view.getViewData();
+      const space={code:"Space",key:" ",target:button,preventDefault(){},stopPropagation(){}};
+      if(source==="space") {
+        view.onKeyDown(space);expect(links.menu).toBeNull();
+        view.onPointerMove(pen(270,250,"pointermove",{buttons:0}));advance(20);view.onPointerMove(pen(300,250));view.onKeyUp(space);
+      } else {
+        const input=(x,type,extra={})=>pen(x,250,type,{pointerType:source==="mouse"?"mouse":"pen",button:2,buttons:2,target:button,...extra});
+        view.onPointerDown(input(240,"pointerdown"));expect(links.menu).toBeNull();
+        advance(20);view.onPointerMove(input(280,"pointermove"));
+        view.onPointerEnd(input(280,"pointerup",{button:2,buttons:0}));
+      }
+      advance(600);expect(links.menu).toBeNull();expect(view.tagPicker?.session).toBeFalsy();
+      expect(view.toolHost.mode).toBeNull();expect(links.contact).toBeNull();expect(links.pending).toBeNull();
+      expect(view.panState).toBeNull();expect(view.alternativeButton.press).toBeNull();expect(view.getViewData()).toBe(before);
+    }
   });
   test("previews use current target geometry/colors and scroll large selections; broken links remain editable",()=>{
     const {view,links,create,ink}=setup(),link=create();
@@ -992,6 +1454,14 @@ describe("alternative action menu", () => {
 });
 
 describe("short color feedback", () => {
+  test("gesture fade removes its temporary path on time even when animation finish events are suspended", () => {
+    const {view,document,attachLinks,advance,timers}=harness();attachLinks();
+    recordAnimations(document,"createElementNS");
+    const stroke=require("../engine/geometry").createStroke([{x:0,y:10},{x:20,y:10}],{id:"ellipse"});
+    view.engine.document.addWetStroke(stroke);const path=view.captureStrokeFade(stroke.id);view.playStrokeFade(path);
+    expect(view.colorFeedback.animations.size).toBe(1);expect(path.parentNode).toBe(view.colorFeedback.layer);
+    advance(103);expect(view.colorFeedback.animations.size).toBe(0);expect(path.parentNode).toBeNull();expect(timers.size).toBe(0);
+  });
   test("filled ink and recognized text interpolate and the faded gesture is removed on completion", () => {
     const {ColorFeedback}=require("../src/alternative-tools/color-feedback"),animations=[];
     const doc={defaultView:{getComputedStyle:element=>({stroke:element.stroke,fill:element.fill})}};
@@ -1019,6 +1489,8 @@ describe("short color feedback", () => {
     view.motionQuery={matches:true};
     const wave=createStroke([{x:0,y:10},{x:20,y:10}],{id:"wave"});wave.primitive="wave";
     const feedback=view.captureColorFeedback(wave,[]);view.playColorFeedback(feedback);
+    expect(view.colorFeedback.layer).toBeNull();expect(view.colorFeedback.animations.size).toBe(0);
+    view.engine.document.addWetStroke(wave);expect(view.captureStrokeFade(wave.id)).toBeNull();view.playStrokeFade(null);
     expect(view.colorFeedback.layer).toBeNull();expect(view.colorFeedback.animations.size).toBe(0);
   });
 });
@@ -1169,6 +1641,22 @@ describe("field tool view integration", () => {
       expect(view.getViewData()).toBe(before);expect(view.renderedNodes.get("field")).toBe(rendered);
       expect(rendered.nodeLayer.attributes.transform).toBeUndefined();expect(rendered.debugLayer.attributes.transform).toBeUndefined();
       expect(view.engine.history.undoCount).toBe(0);expect(view.toolHost.selectedIds).toEqual(["field"]);
+    }
+  });
+
+  test("a binding spanning moving and stationary fields keeps one live backdrop through preview, cancel and commit", () => {
+    for(const finish of ["cancel","commit"]) {
+      const {view,event,tick}=harness();addField(view,"field",40);addField(view,"stationary",300);
+      view.engine.tags.add(["field-ink","stationary-ink"],"#spanning");view.renderAll();view.saveNow=()=>{};
+      const path=()=>view.tagBackdrops.children[0].attributes.d,initial=path(),before=view.getViewData();
+      expect(path().match(/M/g)).toHaveLength(1);
+      view.activateTool("transform");view.onPointerDown(event(70,60,"pointerdown"));view.onPointerMove(event(170,90));tick();
+      expect(path()).not.toBe(initial);expect(path()).toStartWith("M140 46");expect(path().match(/M/g)).toHaveLength(1);
+      expect(view.getViewData()).toBe(before);
+      view.onPointerEnd(event(170,90,finish==="cancel"?"pointercancel":"pointerup"));
+      expect(path()).toStartWith(finish==="cancel"?"M40 46":"M140 46");
+      expect(view.engine.history.undoCount).toBe(finish==="cancel"?1:2);
+      expect(view.engine.tags.all).toHaveLength(1);
     }
   });
 

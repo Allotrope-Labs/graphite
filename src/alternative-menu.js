@@ -2,9 +2,10 @@ const INDICATOR_SIZE = 24;
 const INDICATOR_PADDING = 8;
 
 class AlternativeActionMenu {
-  constructor(surface, { registry, onSelect = () => {} }) {
+  constructor(surface, { registry, onSelect = () => {}, labelFor = tool => tool?.label, onClose = () => {} }) {
     this.registry = registry;
     this.onSelect = onSelect;
+    this.labelFor = labelFor; this.onClose = onClose;
     this.doc = surface.ownerDocument;
     this.element = this.doc.createElement("div");
     this.element.className = "graphite-alternative-anchor";
@@ -51,6 +52,7 @@ class AlternativeActionMenu {
   // Track completed input IDs, not object identities or render counts. This
   // also handles rectangles assembled from several strokes and compilation.
   sync(strokes, context = {}) {
+    if (this.pinned) return;
     let next = null;
     for (const stroke of strokes) {
       const sequence = Math.max(this.recentStrokes.get(stroke.id) || 0,
@@ -89,7 +91,7 @@ class AlternativeActionMenu {
       button.setAttribute("type", "button");
       button.setAttribute("role", "menuitem");
       button.setAttribute("aria-disabled", String(!tool));
-      button.textContent = slot.label || tool?.label || "[None]";
+      button.textContent = slot.label || this.labelFor(tool, this.target.stroke) || "[None]";
       this.menuEl.appendChild(button);
       return { element: button, slot };
     });
@@ -103,6 +105,7 @@ class AlternativeActionMenu {
     this.isOpen = false;
     this.menuEl.hidden = true;
     this.element.classList.remove("is-open");
+    this.onClose();
   }
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
@@ -128,7 +131,7 @@ class AlternativeActionMenu {
         this.releasePointer();
         if (selected && target) {
           const tool = this.registry.toolFor(press.button.slot);
-          this.close();
+          if (!tool?.keepMenuOpen) this.close();
           if (tool) this.onSelect(tool, { stroke: target.stroke, slot: press.button.slot, menuId: target.menuId });
         }
       }

@@ -16,13 +16,14 @@ function resolvesStroke(stroke, ids) {
   return strokeIdentityIds(stroke).some(id => ids.has(id));
 }
 
-function canCombineSources(strokes, links = []) {
-  if (!links.length || strokes.length < 2) return true;
+function canCombineSources(strokes, links = [], tags = []) {
+  if ((!links.length && !tags.length) || strokes.length < 2) return true;
   // Both roles are fixed selections. Combining selected ink with new/unselected
   // ink would silently enlarge a link's visible source or target after recognition.
   const memberships=links.flatMap(link=>[
     {key:`source:${link.id}`,ids:new Set(link.sourceStrokeIds)},
-    {key:`target:${link.id}`,ids:new Set(link.targetStrokeIds)}]);
+    {key:`target:${link.id}`,ids:new Set(link.targetStrokeIds)}])
+    .concat(tags.map(group => ({key:`tags:${group.id}`,ids:new Set(group.strokeIds)})));
   const signature = stroke => memberships.filter(item=>resolvesStroke(stroke,item.ids)).map(item=>item.key).sort().join("\n");
   const first = signature(strokes[0]);
   return strokes.every(stroke => signature(stroke) === first);

@@ -1,5 +1,6 @@
 const { createId } = require("./geometry");
 const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
+const { pruneStrokeTags } = require("./stroke-tags");
 
 const stringIds = value => [...new Set((Array.isArray(value)?value:[]).filter(id=>typeof id==="string"&&id))];
 function normalizeStrokeLinks(raw) {
@@ -25,7 +26,8 @@ class StrokeLinks {
   targets(link) { return this.resolve(link?.targetStrokeIds||[]); }
   sourceLink(stroke) { return this.all.find(link=>resolvesStroke(stroke,new Set(link.sourceStrokeIds)))||null; }
   visibleStrokes() {
-    const referenced=new Set(this.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds)));
+    const referenced=new Set(this.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds))
+      .concat((this.engine.document.strokeTags || []).flatMap(group => group.strokeIds)));
     return this.engine.getWetStrokes().concat(this.engine.getNodes().flatMap(node=>
       node.renderMode!=="text"||node.strokes.some(stroke=>resolvesStroke(stroke,referenced))?node.strokes:[]));
   }
@@ -69,6 +71,7 @@ class StrokeLinks {
 
 // Run only at completed semantic edits, never at temporary wet->node transfers.
 function pruneStrokeLinks(document) {
+  pruneStrokeTags(document);
   if(!document.strokeLinks.length)return;
   const available=new Set(document.getContentStrokes().flatMap(strokeIdentityIds)),claimed=new Set();
   document.strokeLinks=normalizeStrokeLinks(document.strokeLinks).flatMap(link=>{

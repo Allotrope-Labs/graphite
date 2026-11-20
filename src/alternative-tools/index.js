@@ -1,5 +1,6 @@
 const { waveTargets } = require("../alternative-targets");
 const { StrokeLinkTool } = require("../tools/stroke-link");
+const { ellipseSelection } = require("../stroke-tags/picker");
 
 const ALTERNATIVE_TOOL_GROUP = "alternative-menu";
 const TEST_TEXT_COLOR = "#e05252";
@@ -7,7 +8,21 @@ const TEST_TEXT_COLOR = "#e05252";
 // Alternative tools are one-shot actions on resolved strokes. Keep their
 // definitions separate from the persistent modes exposed by Pie-menu.
 const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
-  Object.freeze({id:"stroke-link",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на штрихи",icon:"link",session:true,
+  Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, label: "Привязать к #tag", icon: "tag", session: true, keepMenuOpen: true,
+    labelFor({view, stroke}) {
+      const selected = view.tagPicker?.session?.sourceIds || ellipseSelection(view, stroke);
+      return view.engine.tags.selection(selected).length ? "Удалить #tag" : "Привязать к #tag";
+    },
+    run({view, stroke}) {
+      if (view.tagPicker?.session) {
+        const session = view.tagPicker.session;
+        const fade = view.captureStrokeFade(session.ellipseId);
+        const changed = view.engine.tags.remove(session.sourceIds, null, { consumeStrokeId: session.ellipseId });
+        view.tagPicker.close(); if (changed) { view.renderAll(); view.playStrokeFade(fade); view.markDirty(); view.saveNow(); } return changed;
+      }
+      return view.tagPicker?.fromEllipse(stroke) || false;
+    }}),
+  Object.freeze({id:"stroke-link",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на штрихи",icon:"link",session:true,keepMenuOpen:true,
     run({view,stroke}) {
       const context=StrokeLinkTool.context(view,stroke);
       return context?view.activateTool("stroke-link",context):false;
@@ -33,6 +48,12 @@ function registerAlternativeTools(registry) {
 
 function runAlternativeTool(tool, context) {
   const { engine, view } = context;
+  if (tool.id === "stroke-tags" && view?.tagPicker?.session) return tool.run(context);
+  if (tool.id === "stroke-link" && view?.tagPicker?.session) {
+    const {sourceIds,ellipseId} = view.tagPicker.session;
+    view.tagPicker.close();
+    return view.activateTool("stroke-link", {sourceIds,ellipseId});
+  }
   // Recognition and compilation may have replaced the menu's stroke object.
   const strokes = engine.getContentStrokes();
   const stroke = strokes.find(item => item.id === context.stroke?.id);

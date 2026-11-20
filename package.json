@@ -1,9 +1,9 @@
 {
   "name": "graphite-files",
-  "version": "0.14.1",
+  "version": "0.14.5",
   "private": true,
   "scripts": {
     "build": "bun build engine/worker.js --target=node --format=cjs --minify-whitespace --minify-syntax --outfile=engine-worker.js && bun build src/main.js --target=node --format=cjs --minify-whitespace --minify-syntax --external obsidian --outfile=main.js",
-    "test": "bun test ./scripts/primitives.test.js ./scripts/snapping.test.js ./scripts/gestures.test.js ./scripts/view-gestures.test.js ./scripts/performance.test.js ./scripts/background.test.js ./scripts/paper.test.js ./scripts/vdb.test.js ./scripts/plugin.test.js ./scripts/symbols.test.js ./scripts/symbol-recorder.test.js ./scripts/handwriting.test.js ./scripts/braces.test.js ./scripts/gesture.test.js ./scripts/field-tools.test.js ./scripts/writing-flow.test.js ./scripts/alternative-tools.test.js ./scripts/stroke-links.test.js"
+    "test": "bun test ./scripts/primitives.test.js ./scripts/snapping.test.js ./scripts/gestures.test.js ./scripts/view-gestures.test.js ./scripts/performance.test.js ./scripts/background.test.js ./scripts/paper.test.js ./scripts/vdb.test.js ./scripts/plugin.test.js ./scripts/symbols.test.js ./scripts/symbol-recorder.test.js ./scripts/handwriting.test.js ./scripts/braces.test.js ./scripts/gesture.test.js ./scripts/field-tools.test.js ./scripts/writing-flow.test.js ./scripts/alternative-tools.test.js ./scripts/stroke-links.test.js ./scripts/stroke-tags.test.js ./scripts/obsidian-tags.test.js"
   }
 }

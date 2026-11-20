@@ -51,11 +51,12 @@ class StrokeLinkTool {
     if(!result.strokes.length){this.host.status("Штрихи не найдены · повторите выделение");this.host.resumeTimer();return true;}
     this.view.cancelPreviewWork();
     const targets=result.strokes.map(stroke=>stroke.id);
+    const fade=this.linkId?null:this.view.captureStrokeFade(this.ellipseId);
     const changed=this.linkId?engine.links.append(this.linkId,targets):engine.links.create(this.sourceIds,targets,{consumeStrokeId:this.ellipseId});
     if(!changed){this.host.status("Эти штрихи уже добавлены · выберите другие");this.host.resumeTimer();return true;}
     if(!this.linkId)this.host.deactivate();
     else this.host.status(`Добавлено штрихов: ${result.strokes.length} · можно выделить ещё · выход вручную`);
-    this.view.renderAll();this.view.markDirty();this.view.saveNow();this.host.resumeTimer();return true;
+    this.view.renderAll();this.view.playStrokeFade(fade);this.view.markDirty();this.view.saveNow();this.host.resumeTimer();return true;
   }
   cancelGesture({releasePointer=true}={}) {
     if(this.host.frame!==null)this.host.cancelFrame(this.host.frame);

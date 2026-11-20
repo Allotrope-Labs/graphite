@@ -18,6 +18,10 @@ const { captureInputDiagnostics } = require("./input-diagnostics");
 const { ToolHost, TOOL_DEFINITIONS } = require("./tools");
 const { renderJoins } = require("./tools/overlay");
 const { StrokeLinkController } = require("./stroke-links/controller");
+const { VaultTagIndex } = require("./obsidian-tags/vault-index");
+const { NativeTagBridge } = require("./obsidian-tags/native-bridge");
+const { StrokeTagPicker } = require("./stroke-tags/picker");
+const { renderBackdrops } = require("./stroke-tags/backdrops");
 const { resolvesStroke } = require("../engine/stroke-identity");
 const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { DEFAULT_DEBUG_SETTINGS, GraphiteDebugSettingsTab } = require("../src/legacy-settings.js");
@@ -309,6 +313,8 @@ class GraphiteView extends TextFileView {
     });
     this.alternativeMenu = new AlternativeActionMenu(this.surfaceEl, {
       registry: this.plugin.alternativeActions,
+      labelFor: (tool, stroke) => tool?.labelFor ? tool.labelFor({ view: this, stroke }) : tool?.label,
+      onClose: () => { if (this.tagPicker?.session && this.tagPicker.session.parent === this.alternativeMenu?.menuEl) this.tagPicker.close(false); },
       onSelect: (tool, context) => runAlternativeTool(tool, { ...context, view: this, engine: this.engine })
     });
     this.symbolSuggestion = new SymbolSuggestionIndicator(this.surfaceEl);
@@ -317,6 +323,7 @@ class GraphiteView extends TextFileView {
       requestFrame: callback => requestAnimationFrame(callback), cancelFrame: id => cancelAnimationFrame(id) });
     this.toolStatusEl = this.contentEl.createEl("button", { cls: "graphite-tool-status" });
     this.strokeLinks = new StrokeLinkController(this,createSvgElement);
+    this.tagPicker = new StrokeTagPicker(this);
     this.toolStatusEl.hidden = true;
     this.toolStatusEl.setAttribute("aria-live", "polite");
     this.registerDomEvent(this.toolStatusEl, "click", () => this.toolHost.deactivate());
@@ -329,7 +336,10 @@ class GraphiteView extends TextFileView {
     this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover(); });
     this.registerDomEvent(this.scrollEl, "wheel", (event) => this.onWheel(event), { passive: false, capture: true });
     this.registerDomEvent(this.svg.ownerDocument, "pointerdown", event => this.alternativeMenu?.handlePointer(event), { capture: true });
-    this.registerDomEvent(this.svg.ownerDocument,"pointerdown",event=>this.strokeLinks?.menuPointer(event),{capture:true});
+    this.registerDomEvent(this.svg.ownerDocument,"pointerdown",event=>{
+      if(this.strokeLinks?.menu&&this.isPanPointer(event))this.handleAlternativePointer(event);
+      else this.strokeLinks?.menuPointer(event);
+    },{capture:true});
     this.registerDomEvent(this.scrollEl, "pointerdown", (event) => {
       const zooming = Boolean(this.zoomPreview);
       this.stopSmoothNavigation();
@@ -369,6 +379,9 @@ class GraphiteView extends TextFileView {
       this.canvasResizeObserver.observe(this.scrollEl, { box:"border-box" });
     }
     this.registerEvent(this.app.workspace.on("active-leaf-change", leaf => { if (leaf !== this.leaf) this.onWindowBlur(); }));
+    this.registerEvent(this.app.workspace.on("css-change", () => {
+      this.renderedNodes.clear(); this.renderAll();
+    }));
     this.registerDomEvent(window, "keydown", (event) => this.onKeyDown(event), { capture: true });
     this.registerDomEvent(window, "keyup", (event) => this.onKeyUp(event), { capture: true });
 
@@ -377,6 +390,7 @@ class GraphiteView extends TextFileView {
   }
 
   async onClose() {
+    this.tagPicker?.destroy();
     this.strokeLinks?.destroy();
     this.colorFeedback.clear();
     this.canvasResizeObserver?.disconnect();
@@ -518,6 +532,7 @@ class GraphiteView extends TextFileView {
     const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     if (this.viewportSize?.width === width && this.viewportSize?.height === height) return;
+    this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.viewportSize = { width, height };
     this.stopSmoothNavigation();
@@ -534,6 +549,7 @@ class GraphiteView extends TextFileView {
   }
 
   applyZoom(value, anchor = null) {
+    this.tagPicker?.close();
     this.strokeLinks?.reset();
     if (!this.ready || !this.surfaceWidth || !Number.isFinite(value)) return;
     const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -912,6 +928,7 @@ class GraphiteView extends TextFileView {
     const cached = this.pathCache.get(stroke.id);
     if (!detached && cached?.points === stroke.points && cached.arrow === stroke.arrow && cached.symbol === stroke.symbol && cached.primitive === stroke.primitive && cached.color === stroke.color) {
       cached.path.classList.toggle("graphite-stroke-link",Boolean(this.linkVisualIds?.has(stroke.id)));
+      this.styleTagPath(cached.path, stroke);
       this.strokePaths.set(stroke.id, cached.path);
       return cached.path;
     }
@@ -923,6 +940,7 @@ class GraphiteView extends TextFileView {
     if (stroke.symbol) path.setAttribute("aria-label", stroke.symbol.value);
     if (stroke.color) path.style.setProperty("--graphite-stroke-color", stroke.color);
     path.classList.toggle("graphite-stroke-link",Boolean(this.linkVisualIds?.has(stroke.id)));
+    this.styleTagPath(path, stroke, detached);
     if (!detached) {
       this.strokePaths.set(stroke.id, path);
       this.pathCache.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, symbol:stroke.symbol, primitive:stroke.primitive, color:stroke.color, path });
@@ -936,19 +954,50 @@ class GraphiteView extends TextFileView {
     const content=this.engine.getContentStrokes();
     this.linkVisualIds=new Set(content.filter(stroke=>resolvesStroke(stroke,sources)).map(stroke=>stroke.id));
     this.linkReferencedIds=new Set(content.filter(stroke=>resolvesStroke(stroke,referenced)).map(stroke=>stroke.id));
+    const tagged = new Set((this.engine.tags?.all || []).flatMap(group => group.strokeIds));
+    this.tagVisualIds = new Set(content.filter(stroke => resolvesStroke(stroke, tagged)).map(stroke => stroke.id));
+    this.tagSelectionIds = new Set(this.engine.tags?.resolve(this.tagPicker?.session?.sourceIds || []).map(stroke => stroke.id) || []);
     const draft=this.toolHost?.adapter;
     if(draft)for(const stroke of this.engine.links.resolve(draft.sourceIds))this.linkVisualIds.add(stroke.id);
-    for(const [id,path] of this.strokePaths)path.classList.toggle("graphite-stroke-link",this.linkVisualIds.has(id));
+    for(const [id,path] of this.strokePaths) {
+      path.classList.toggle("graphite-stroke-link",this.linkVisualIds.has(id));
+      path.classList.toggle("graphite-stroke-tag",this.tagVisualIds.has(id));
+      path.classList.toggle("graphite-tag-selected",this.tagSelectionIds.has(id));
+    }
     this.strokeLinks?.sync();
   }
 
   nodeHasLinkedInk(node) {
-    return node.strokes.some(stroke=>this.linkReferencedIds?.has(stroke.id));
+    return node.strokes.some(stroke=>this.linkReferencedIds?.has(stroke.id) || this.tagVisualIds?.has(stroke.id));
+  }
+
+  styleTagPath(path, stroke, detached = false) {
+    path.classList.toggle("graphite-stroke-tag", detached ? !!this.engine.tags?.tags(stroke).length : !!this.tagVisualIds?.has(stroke.id));
+    path.classList.toggle("graphite-tag-selected", !detached && !!this.tagSelectionIds?.has(stroke.id));
+  }
+
+  renderTagBackdrops(parent, strokes, preview) {
+    if (!this.engine.tags?.all.length) return;
+    return renderBackdrops(parent, strokes, createSvgElement, this.engine.tags?.all || [], preview);
+  }
+
+  syncTagBackdrops(preview) {
+    this.tagBackdrops?.remove();
+    this.tagBackdrops = this.renderTagBackdrops(this.svg, this.engine.getContentStrokes(), preview);
+    if (this.tagBackdrops) this.svg.insertBefore(this.tagBackdrops, this.nodeGroup);
   }
 
   captureColorFeedback(stroke, targets) { return this.colorFeedback.capture(stroke, targets); }
 
   playColorFeedback(feedback) { this.colorFeedback.play(feedback); }
+
+  captureStrokeFade(id) {
+    if (!id || this.motionQuery?.matches) return null;
+    const stroke = this.engine.getContentStrokes().find(stroke => stroke.id === id);
+    return stroke ? this.createStrokePath(stroke, true) : null;
+  }
+
+  playStrokeFade(path) { this.colorFeedback.fade(path); }
 
   clearErasePreview() {
     if (this.erasePreviewFrame !== null) cancelAnimationFrame(this.erasePreviewFrame);
@@ -990,12 +1039,14 @@ class GraphiteView extends TextFileView {
 
   syncWetPaths() {
     this.refreshLinkStyles();
+    this.syncTagBackdrops();
     const ids = new Set();
     for (const stroke of this.engine.getWetStrokes()) {
       ids.add(stroke.id);
       const previous = this.wetRendered.get(stroke.id);
       if (previous?.points === stroke.points && previous.arrow === stroke.arrow && previous.symbol === stroke.symbol && previous.primitive === stroke.primitive && previous.color === stroke.color) {
         previous.path.classList.toggle("graphite-stroke-link",this.linkVisualIds.has(stroke.id));
+        this.styleTagPath(previous.path, stroke);
         this.strokePaths.set(stroke.id, previous.path);
         continue;
       }
@@ -1130,7 +1181,7 @@ class GraphiteView extends TextFileView {
 
   renderNode(node, nodeMap, detached = false) {
     const showText=node.renderMode==="text"&&typeof node.recognizedText==="string"&&!this.nodeHasLinkedInk(node);
-    const references = [node, showText, ...Object.keys(node).filter(key => key !== "strokes").flatMap(key => [key, node[key]]),
+    const references = [node, showText, this.engine.document.strokeTags, ...Object.keys(node).filter(key => key !== "strokes").flatMap(key => [key, node[key]]),
       ...node.strokes.flatMap(stroke => [stroke, ...Object.keys(stroke).flatMap(key => [key, stroke[key]])]),
       ...[node.targetNodeId, node.fromNodeId, node.toNodeId, ...(node.groupedNodeIds || []), ...(node.enclosedNodeIds || [])]
         .flatMap(id => [id, nodeMap.get(id)?.bbox])];
@@ -1415,9 +1466,9 @@ class GraphiteView extends TextFileView {
       target: event.target, preventDefault() {}, stopPropagation() {} };
   }
 
-  beginAlternativePress(source, sample) {
+  beginAlternativePress(source, sample, { panOnly = false } = {}) {
     const mode = this.toolHost?.mode;
-    if (!(mode || this.alternativeMenu?.isAvailable || this.symbolSuggestion?.isAvailable) || this.engine.document.captureInk ||
+    if (!(panOnly || mode || this.alternativeMenu?.isAvailable || this.symbolSuggestion?.isAvailable) || this.engine.document.captureInk ||
         this.panState || this.pieMenu?.isOpen || this.alternativeButton.press ||
          sample?.button === 5 || (sample?.buttons & 32) !== 0) return false;
     this.strokeLinks?.clearPending();this.strokeLinks?.hideHover();
@@ -1433,7 +1484,8 @@ class GraphiteView extends TextFileView {
     this.toolHost?.cancelGesture();
     this.alternativeResumeTimer = resume;
     this.alternativeButton.begin(source, sample);
-    Object.assign(this.alternativeButton.press, { toolMode: mode, startedAt: now, secondTap: Boolean(secondTap) });
+    Object.assign(this.alternativeButton.press, { toolMode: mode, startedAt: now, secondTap: Boolean(secondTap), panOnly });
+    if (panOnly && sample) this.alternativeButton.startPan(sample);
     if (mode && !secondTap && sample) this.startToolButtonPan(sample);
     return true;
   }
@@ -1448,6 +1500,7 @@ class GraphiteView extends TextFileView {
 
   releaseAlternativePress(source, sample = null) {
     const press = this.alternativeButton.press;
+    if (press?.source === source && press.panOnly) { this.alternativeButton.cancel(); return { kind: "pan" }; }
     const result = this.alternativeButton.release(source, sample);
     if (!result || !press.toolMode) return result;
     const valid = !press.toolTapInvalid && this.toolHost?.mode === press.toolMode;
@@ -1483,6 +1536,11 @@ class GraphiteView extends TextFileView {
   }
 
   handleAlternativePointer(event) {
+    if ((this.strokeLinks?.menu || this.tagPicker?.session) && this.isPanPointer(event)) {
+      this.strokeLinks?.dismissForPan();
+      if(event.pointerType==="pen")this.beginAlternativePress(this.spaceHeld ? "space" : "button", this.alternativePointerSample(event), { panOnly: true });
+      else { this.startPanning(event); return true; }
+    }
     if(this.strokeLinks?.menuPointer(event))return true;
     if (this.alternativeMenu?.handlePointer(event)) return true;
     const toolPress = this.alternativeButton.press;
@@ -1522,6 +1580,7 @@ class GraphiteView extends TextFileView {
       press = this.alternativeButton.press;
     }
     if (!press) return false;
+    if (press.panOnly && !press.anchor) this.alternativeButton.startPan(sample);
     if (press.anchor && press.anchor.pointerId !== event.pointerId) {
       if (press.source !== "space") return false;
       // Windows may assign a new ID after the pen leaves digitizer range.
@@ -2147,6 +2206,11 @@ class GraphiteView extends TextFileView {
       this.resetSpaceTaps();
       return;
     }
+    const textInput=event.target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName||"");
+    const semanticPan=event.code==='Space'&&!textInput&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&
+      Boolean(this.strokeLinks?.menu||this.tagPicker?.session);
+    if(semanticPan){this.strokeLinks?.dismissForPan();this.scrollEl.focus?.({preventScroll:true});}
+    if(this.tagPicker?.keyDown(event))return;
     if(this.strokeLinks?.keyDown(event))return;
     if(event.code==='Escape'&&(this.strokeLinks?.navigation.motion||this.strokeLinks?.pending)) {
       event.preventDefault();this.strokeLinks.clearPending();this.strokeLinks.navigation.clear();return;
@@ -2172,7 +2236,7 @@ class GraphiteView extends TextFileView {
     }
     if (!this.panState && this.toolHost?.keyDown(event)) return;
     if (event.code === "Space" || event.key === " ") {
-      const target = event.target;
+      const target = semanticPan ? this.scrollEl : event.target;
       if (!this.ready || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || target?.isContentEditable ||
           /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target?.tagName || "") ||
           target?.closest?.(".modal-container, .menu, [role='button'], [contenteditable='true']")) {
@@ -2196,7 +2260,7 @@ class GraphiteView extends TextFileView {
       }
       const pen = this.lastPenSample;
       const alternativeSample = pen && performance.now() - pen.at < 120 ? pen.sample : null;
-      if (!event.repeat && this.beginAlternativePress("space", alternativeSample)) return;
+      if (!event.repeat && this.beginAlternativePress("space", alternativeSample, { panOnly: semanticPan })) return;
       const sample = this.activePointerSample;
       if (!this.panState && this.drawing && sample && (sample.pointerType === "pen" || sample.pointerType === "mouse")) {
         this.startPanning({ ...sample, preventDefault() {}, stopPropagation() {} }, "space");
@@ -2270,6 +2334,7 @@ class GraphiteView extends TextFileView {
   }
 
   onWindowBlur() {
+    this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.stopSmoothNavigation();
     if (this.drawing) this.abortActiveStroke();
@@ -2287,6 +2352,7 @@ class GraphiteView extends TextFileView {
   }
 
   async undo() {
+    this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.colorFeedback.clear();
     this.alternativeMenu?.reset();
@@ -2306,6 +2372,7 @@ class GraphiteView extends TextFileView {
   }
 
   async redo() {
+    this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.colorFeedback.clear();
     this.alternativeMenu?.reset();
@@ -2558,7 +2625,7 @@ class GraphiteView extends TextFileView {
     this.backgroundJob = job;
     return this.backgroundEngine.run(operation, this.engine.options, { wetStrokes: wet, nodes, canvas: this.engine.document.canvas,
       symbolSuggestions: this.engine.getSymbolSuggestions().map(({ points, ...item }) => item),
-      separations: this.engine.document.separations, strokeLinks:this.engine.document.strokeLinks }).then((result) => {
+      separations: this.engine.document.separations, strokeLinks:this.engine.document.strokeLinks, strokeTags:this.engine.document.strokeTags }).then((result) => {
       if (this.backgroundJob !== job || this.drawing || this.toolHost?.busy || !this.ready || job.version !== this.changeVersion || job.document !== this.engine.document) return null;
       this.backgroundJob = null;
       return result;
@@ -2703,6 +2770,7 @@ class GraphiteView extends TextFileView {
         const version = this.changeVersion;
         try {
           await this.save(false);
+          if (this.plugin.tagIndex && this.file) await this.plugin.tagIndex.read(this.file);
         } catch (error) {
           console.error("Graphite Files: failed to save drawing", error);
           new Notice("Не удалось сохранить файл Graphite");
@@ -2786,6 +2854,7 @@ class GraphiteView extends TextFileView {
       if (this.serializedVersion === this.changeVersion) this.dirty = false;
       return;
     }
+    this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.colorFeedback.clear();
     this.toolHost?.deactivate();
@@ -2821,6 +2890,7 @@ class GraphiteView extends TextFileView {
   }
 
   clear() {
+    this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.colorFeedback.clear();
     this.alternativeMenu?.reset();
@@ -2955,6 +3025,12 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     this.recognitionEnabled = RECOGNITION_ENABLED;
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
     this.registerExtensions(EXTENSIONS, VIEW_TYPE);
+    if (this.app.vault.getFiles && this.app.metadataCache) {
+      this.tagIndex = new VaultTagIndex(this.app, (file, entry) => this.tagBridge?.changed(file, entry));
+      this.tagBridge = new NativeTagBridge(this.app, this.tagIndex);
+      this.tagBridge.start();
+      await this.tagIndex.start();
+    }
     this.addSettingTab(new GraphiteDebugSettingsTab(this.app, this));
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
       menu.addItem((item) => item.setTitle("Создать файл Graphite").setIcon("pencil")
@@ -3176,6 +3252,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   onunload() {
+    this.tagIndex?.close();
+    this.tagBridge?.close();
     this.symbolRecorder?.close();
     this.pieSettingsModal?.close();
     if (this.debugApplyTimer) {

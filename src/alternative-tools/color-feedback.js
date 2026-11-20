@@ -32,12 +32,16 @@ class ColorFeedback {
     if (!element?.animate) { cleanup(); return; }
     const animation = element.animate(keyframes, { duration, easing: "ease-out" });
     this.animations.add(animation);
+    const win = element.ownerDocument?.defaultView;
+    let timer;
     const finish = () => {
-      this.animations.delete(animation);
+      if (!this.animations.delete(animation)) return;
+      win?.clearTimeout?.(timer);
       animation.onfinish = animation.oncancel = null;
       cleanup();
     };
     animation.onfinish = animation.oncancel = finish;
+    timer = win?.setTimeout?.(() => { animation.cancel(); finish(); }, duration);
   }
 
   play({ wave, paths, text }) {
@@ -56,6 +60,11 @@ class ColorFeedback {
         if (from && to && from !== to) this.animate(element, [{ fill: from }, { fill: to }], TEXT_COLOR_MS);
       });
     }
+    this.fade(wave);
+  }
+
+  fade(wave) {
+    if (!wave || this.view.motionQuery?.matches) return;
     if (!this.layer) {
       this.layer = this.svg("g", { class: "graphite-color-feedback", "aria-hidden": "true", "pointer-events": "none" });
       this.view.svg.appendChild(this.layer);

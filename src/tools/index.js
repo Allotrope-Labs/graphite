@@ -20,6 +20,7 @@ class ToolHost {
 
   activate(id, context) {
     if (id === "stroke-link" ? !context?.sourceIds?.length : !TOOL_DEFINITIONS.some(tool => tool.id === id)) return false;
+    this.view.tagPicker?.close();
     this.view.resetSpaceTaps();
     this.cancelGesture(); this.view.abortActiveStroke(); this.view.cancelTimer();
     this.adapter?.destroy();this.adapter=null;
@@ -180,6 +181,9 @@ class ToolHost {
     const { scale = 1, dx = 0, dy = 0, origin = { x:0, y:0 } } = session.transform || {};
     const matrix = `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`;
     for (const layer of preview.layers) layer.setAttribute("transform",matrix);
+    if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops({
+      movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {}
+    });
     return matrix;
   }
 
@@ -190,6 +194,7 @@ class ToolHost {
     for (const layer of preview.temporary) layer.parentNode?.removeChild(layer);
     for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
     this.transformPreview = null;
+    if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops();
   }
 
   pointerUp(event) {
