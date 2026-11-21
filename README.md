@@ -135,4 +135,4 @@ have their own notices. See [THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md
 
 ---
 
-**Graphite** · Developed by Timarembo · [DM-13-Prod/graphite](https://github.com/DM-13-Prod/graphite)
+**Graphite** · Developed by Allotrope · [DM-13-Prod/graphite](https://github.com/DM-13-Prod/graphite)
