@@ -139,4 +139,4 @@ Feather имеют собственные условия. См. [THIRD_PARTY_NOT
 
 ---
 
-**Graphite** · Разработчик: Timarembo · [DM-13-Prod/graphite](https://github.com/DM-13-Prod/graphite)
+**Graphite** · Разработано Allotrope · [DM-13-Prod/graphite](https://github.com/DM-13-Prod/graphite)
