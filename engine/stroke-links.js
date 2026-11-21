@@ -1,6 +1,7 @@
 const { createId } = require("./geometry");
 const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
 const { pruneStrokeTags } = require("./stroke-tags");
+const { pruneFlashcards } = require("./flashcards");
 
 const stringIds = value => [...new Set((Array.isArray(value)?value:[]).filter(id=>typeof id==="string"&&id))];
 function normalizeStrokeLinks(raw) {
@@ -72,6 +73,7 @@ class StrokeLinks {
 // Run only at completed semantic edits, never at temporary wet->node transfers.
 function pruneStrokeLinks(document) {
   pruneStrokeTags(document);
+  pruneFlashcards(document);
   if(!document.strokeLinks.length)return;
   const available=new Set(document.getContentStrokes().flatMap(strokeIdentityIds)),claimed=new Set();
   document.strokeLinks=normalizeStrokeLinks(document.strokeLinks).flatMap(link=>{

@@ -68,7 +68,7 @@ class StrokeLinkNavigation {
       x:box.minX-pad,y:box.minY-pad,width:Math.max(.1,box.maxX-box.minX)+2*pad,height:Math.max(.1,box.maxY-box.minY)+2*pad,
       rx:3/v.zoom}));
     // This layer must precede both compiled and wet ink, never cover the paths.
-    v.svg.insertBefore(layer,v.nodeGroup);this.highlight=layer;
+    v.nodeGroup.parentNode.insertBefore(layer,v.nodeGroup);this.highlight=layer;
     if(layer.animate&&!v.motionQuery?.matches) {
       const animation=layer.animate([{opacity:0,offset:0},{opacity:1,offset:.13},{opacity:0,offset:1}],{duration:940,easing:"linear"});
       this.animations.add(animation);

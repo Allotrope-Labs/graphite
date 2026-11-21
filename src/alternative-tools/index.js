@@ -8,6 +8,10 @@ const TEST_TEXT_COLOR = "#e05252";
 // Alternative tools are one-shot actions on resolved strokes. Keep their
 // definitions separate from the persistent modes exposed by Pie-menu.
 const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
+  Object.freeze({ id: "flashcard", group: ALTERNATIVE_TOOL_GROUP, label: "Создать флеш-карточку", icon: "layers",
+    labelFor({ view, stroke }) { return view.engine.flashcards.forStroke(stroke) ? "Меню флеш-карточки" : "Создать флеш-карточку"; },
+    run({ engine, stroke }) { return engine.flashcards.create(stroke.id); }
+  }),
   Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, label: "Привязать к #tag", icon: "tag", session: true, keepMenuOpen: true,
     labelFor({view, stroke}) {
       const selected = view.tagPicker?.session?.sourceIds || ellipseSelection(view, stroke);
@@ -58,15 +62,20 @@ function runAlternativeTool(tool, context) {
   const strokes = engine.getContentStrokes();
   const stroke = strokes.find(item => item.id === context.stroke?.id);
   if (!stroke) return false;
+  if (tool.id === "flashcard") {
+    const card = engine.flashcards.forStroke(stroke);
+    if (card) { view?.flashcards?.openMenu(card.id); return false; }
+  }
   if(tool.session) {view?.cancelPreviewWork();return view?tool.run({...context,stroke}):false;}
   const targets = tool.resolveTargets ? tool.resolveTargets(stroke, {
-    strokes, cellSize: engine.document.cellSize
+    strokes: view?.flashcards ? view.flashcards.selectable(strokes) : strokes, cellSize: engine.document.cellSize
   }) : [stroke];
   if (!targets.length) return false;
   view?.cancelPreviewWork();
   const feedback = tool.feedback === "text-color" ? view?.captureColorFeedback(stroke, targets) : null;
   const changed = tool.run({ ...context, stroke, targets });
   if (changed && view) {
+    if (tool.id === "flashcard") view.flashcards?.appear(changed.id);
     view.renderAll();
     if (feedback) view.playColorFeedback(feedback);
     view.markDirty(); view.saveNow();

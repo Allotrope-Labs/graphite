@@ -13,6 +13,22 @@ function field(engine, id, strokes, metadata = {}) {
 }
 const geometry = engine => engine.getContentStrokes().map(stroke => ({ id: stroke.id, points: stroke.points })).sort((a,b)=>a.id.localeCompare(b.id));
 
+test("flashcard owner survives deferred transform cancel, commit, history and reload without storing copied geometry", () => {
+  const engine=makeEngine(),box=createStroke([{x:0,y:0},{x:100,y:0},{x:100,y:100},{x:0,y:100},{x:0,y:0}],{id:"frame"});
+  box.primitive="rectangle";box.barrier=true;
+  field(engine,"frame-node",[box],{kind:"shape",primitive:"rectangle",barrier:true,closed:true});
+  field(engine,"answer",[ink("answer-ink",20,20)]);
+  const card=engine.flashcards.create(box.id),before=engine.serialize(),grid=engine.document.grid.cells;
+  const cancelled=engine.tools.beginTransform(["frame-node"],{deferred:true});cancelled.update({dx:130,scale:2});
+  expect(engine.serialize()).toBe(before);expect(engine.document.grid.cells).toBe(grid);cancelled.cancel();
+  const session=engine.tools.beginTransform(["frame-node"],{deferred:true});session.update({dx:130,scale:2});expect(session.commit()).toBe(true);
+  expect(engine.flashcards.owner(card).bbox.maxX).toBe(330);expect(engine.flashcards.get(card.id)).toEqual(card);
+  expect(Object.keys(card).sort()).toEqual(["createdAt","id","ownerStrokeIds"]);
+  engine.undo();expect(engine.flashcards.owner(card).bbox.maxX).toBe(100);
+  engine.redo();expect(engine.flashcards.owner(card).bbox.maxX).toBe(330);
+  const loaded=makeEngine();loaded.load(engine.serialize());expect(loaded.flashcards.owner(card).bbox.maxX).toBe(330);
+});
+
 test("transform keeps overlapping fields distinct across compile, reload, configure and undo/redo", () => {
   const engine = makeEngine();
   field(engine, "a", [ink("a-ink", 0)]); field(engine, "b", [ink("b-ink", 120)]);

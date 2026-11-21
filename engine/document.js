@@ -5,6 +5,7 @@ const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./pa
 const { normalizeSymbol } = require("./symbol-data");
 const { normalizeStrokeLinks, pruneStrokeLinks } = require("./stroke-links");
 const { normalizeStrokeTags } = require("./stroke-tags");
+const { normalizeFlashcards } = require("./flashcards");
 const { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require("./tools/field-topology");
 const {
   bboxGapX,
@@ -320,6 +321,7 @@ class GraphiteDocument {
     this.separations = [];
     this.strokeLinks = [];
     this.strokeTags = [];
+    this.flashcards = [];
     this.wetIndex = new Map();
     this.nodeIndex = new Map();
     this.barrierCells = new Set();
@@ -459,7 +461,8 @@ class GraphiteDocument {
       nodes: cloneValue(this.nodes),
       separations: cloneValue(this.separations),
       strokeLinks: cloneValue(this.strokeLinks),
-      strokeTags: cloneValue(this.strokeTags)
+      strokeTags: cloneValue(this.strokeTags),
+      flashcards: cloneValue(this.flashcards)
     };
   }
 
@@ -490,7 +493,7 @@ class GraphiteDocument {
       return copy;
     };
     return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
-      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), strokeTags: cloneValue(this.strokeTags) };
+      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), strokeTags: cloneValue(this.strokeTags), flashcards: cloneValue(this.flashcards) };
   }
 
   restoreState(state) {
@@ -502,6 +505,7 @@ class GraphiteDocument {
     this.separations = normalizeSeparations(state.separations);
     this.strokeLinks = normalizeStrokeLinks(state.strokeLinks);
     this.strokeTags = normalizeStrokeTags(state.strokeTags);
+    this.flashcards = normalizeFlashcards(state.flashcards);
     this.rebuildIndexesAndGrid();
     this.mergeContentNodesByFieldOverlap();
   }
@@ -1299,7 +1303,8 @@ class GraphiteDocument {
       nodes: this.nodes,
       ...(this.separations.length ? { separations: this.separations } : {}),
       ...(this.strokeLinks.length ? { strokeLinks: this.strokeLinks } : {}),
-      ...(this.strokeTags.length ? { strokeTags: this.strokeTags } : {})
+      ...(this.strokeTags.length ? { strokeTags: this.strokeTags } : {}),
+      ...(this.flashcards.length ? { flashcards: this.flashcards } : {})
     });
   }
 
@@ -1334,6 +1339,7 @@ class GraphiteDocument {
     document.separations = normalizeSeparations(data.separations);
     document.strokeLinks = normalizeStrokeLinks(data.strokeLinks);
     document.strokeTags = normalizeStrokeTags(data.strokeTags);
+    document.flashcards = normalizeFlashcards(data.flashcards);
     document.canvas = normalizeCanvas(data.canvas, document.cellSize);
     if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
     if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {

@@ -675,13 +675,33 @@
 .graphite-recorder-pad .graphite-stroke { stroke: var(--text-normal); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .graphite-recorder-pad .graphite-symbol-filled { fill: var(--text-normal); }
 
+.graphite-stroke.graphite-flashcard-owner { visibility: hidden; }
+.graphite-flashcard-layer { pointer-events: none; }
+.graphite-flashcard-sentinel { position: absolute; pointer-events: none; opacity: 0; contain: strict; }
+.graphite-flashcard-controls { position: fixed; inset: 0; pointer-events: none; z-index: 8; }
+.graphite-flashcard-control { position: fixed; display: flex; gap: 4px; pointer-events: none; }
+.graphite-flashcard-control[hidden], .graphite-flashcard-control button[hidden] { display: none; }
+.graphite-flashcard-control button {
+  display: grid; place-items: center; box-sizing: border-box; width: 24px; height: 24px; padding: 0;
+  border: 1px solid var(--graphite-pie-edge); border-radius: 4px; box-shadow: 0 2px 6px rgb(0 0 0 / 20%);
+  background: var(--graphite-pie-tone-1); color: var(--graphite-pie-ink); font-size: 18px; line-height: 1;
+  pointer-events: auto; touch-action: none;
+}
+.graphite-flashcard-control button:hover, .graphite-flashcard-control button:focus-visible {
+  opacity: 1; outline: none; border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1));
+}
+.graphite-flashcard-menu { position: fixed; bottom: auto; pointer-events: auto; }
+@media (pointer: coarse) { .graphite-flashcard-control button::before { content: ""; position: absolute; inset: -6px; } }
+
 /* One palette for every Graphite context menu and preview. */
 .graphite-pie-layer,
 .graphite-alternative-anchor,
 .graphite-symbol-suggestion,
 .graphite-link-menu,
 .graphite-tag-picker,
-.graphite-link-preview {
+.graphite-link-preview,
+.graphite-flashcard-controls {
   font-family: var(--font-interface);
   --graphite-pie-tone-1: color-mix(in srgb, var(--background-primary) 22%, #111216 78%);
   --graphite-pie-tone-2: color-mix(in srgb, var(--background-primary) 14%, #0d0e12 86%);

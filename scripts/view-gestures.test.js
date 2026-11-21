@@ -18,11 +18,13 @@ class Element {
     this.scrollTop = 0; this.scrollLeft = 0; this.clientHeight = 800; this.clientWidth = 800; this.events = {};
   }
   setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] === undefined ? null : String(this.attributes[name]); }
+  hasAttribute(name) { return this.attributes[name] !== undefined; }
   removeAttribute(name) { delete this.attributes[name]; }
   appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); this.children.push(child); child.parentNode = this; return child; }
   append(...children) { for (const child of children) this.appendChild(child); }
   replaceChildren(...children) { this.empty(); this.append(...children); }
-  insertBefore(child, sibling) { if (child === sibling) return child; if (child.parentNode) child.parentNode.removeChild(child);
+  insertBefore(child, sibling) { if (sibling && sibling.parentNode !== this) throw new Error("insertBefore reference must be a child"); if (child === sibling) return child; if (child.parentNode) child.parentNode.removeChild(child);
     this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length,0,child);child.parentNode=this;return child; }
   removeChild(child) { this.children.splice(this.children.indexOf(child),1); child.parentNode = null; }
   remove() { this.parentNode?.removeChild(this); }
@@ -142,6 +144,21 @@ function harness(mode = "free-dots") {
     });
     return view.strokeLinks;
   };
+  const attachFlashcards = () => {
+    if (!view.strokeLinks) attachLinks();
+    const doc = context.document; doc.createElementNS = (_,tag) => { const element=new Element();element.ownerDocument=doc;element.tagName=tag.toUpperCase();return element; };
+    doc.addEventListener=()=>{};doc.removeEventListener=()=>{};
+    doc.defaultView.requestAnimationFrame=fn=>context.requestAnimationFrame(()=>fn(now));
+    doc.defaultView.cancelAnimationFrame=context.cancelAnimationFrame;
+    view.contentEl=new Element();view.contentEl.ownerDocument=doc;
+    view.scrollEl.ownerDocument=doc;
+    view.surfaceEl.ownerDocument=doc;
+    view.flashcards=new (require("../src/flashcards/controller").FlashcardController)(view,(tag,attrs)=>{
+      const el=doc.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attrs||{}))el.setAttribute(key,value);return el;
+    });
+    view.engine.eraseTargetFilter=stroke=>!view.flashcards.protects(stroke);
+    return view.flashcards;
+  };
   const attachPicker = () => {
     if (!view.strokeLinks) attachLinks();
     const doc=context.document;
@@ -154,8 +171,633 @@ function harness(mode = "free-dots") {
     view.tagPicker=new (require("../src/stroke-tags/picker").StrokeTagPicker)(view);
     return view.tagPicker;
   };
-  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, document:context.document };
+  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, document:context.document };
 }
+
+describe("flashcards on the canvas",()=>{
+  function canvasContexts(document) {
+    const contexts=[];
+    for(const name of ["createElement","createElementNS"]) {
+      const create=document[name];document[name]=(...args)=>{
+        const el=create(...args);
+        if(args.at(-1)==="canvas") {
+          const calls=[],ctx=new Proxy({calls,globalAlpha:1,createRadialGradient:()=>({addColorStop(){}}),
+            getImageData:()=>({data:[180,180,170,255]}),createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)})},
+          {get:(target,key)=>key in target?target[key]:(...values)=>calls.push([key,...values])});
+          el.getContext=()=>ctx;contexts.push(ctx);
+        }
+        return el;
+      };
+    }
+    return contexts;
+  }
+  function setup(mode="free-dots") {
+    const h=harness(mode),{view}=h,cards=h.attachFlashcards(),{createStroke}=require("../engine/geometry");
+    view.engine.configure({symbols:{enabled:false},arrowGestures:false}); view.saveNow=()=>{};
+    const shape=createStroke([{x:100,y:100},{x:400,y:100},{x:400,y:300},{x:100,y:300},{x:100,y:100}],{id:"frame"});shape.primitive="rectangle";shape.barrier=true;
+    view.engine.document.addWetStroke(shape);
+    const answer=createStroke([{x:150,y:150},{x:350,y:250}],{id:"answer",preserveInk:true});view.engine.document.addWetStroke(answer);
+    const card=view.engine.flashcards.create(shape.id);view.renderAll();
+    const pen=(x,y,type="pointermove",extra={})=>({...h.event(x,y,type),pointerType:"pen",buttons:type==="pointerup"?0:1,stopPropagation(){},...extra});
+    const tap=(x=200,y=200)=>{view.onPointerDown(pen(x,y,"pointerdown"));h.advance(30);view.onPointerEnd(pen(x,y,"pointerup"));};
+    return {...h,cards,shape,answer,card,pen,tap};
+  }
+  test("tap reveals immediately without ink, history, save or compilation; revealed dots are ordinary handwriting",()=>{
+    const {view,cards,card,tap,advance}=setup(),before=view.getViewData(),undo=view.engine.history.undoCount;let saves=0;view.saveNow=()=>saves++;
+    tap();expect(cards.isOpen(card.id)).toBe(true);expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);expect(saves).toBe(0);
+    expect(view.activeGroup.children).toHaveLength(0);expect(view.drawing).toBe(false);
+    tap();expect(cards.isOpen(card.id)).toBe(true);expect(view.engine.getContentStrokes()).toHaveLength(3);
+    cards.hide(card.id,false);expect(cards.isOpen(card.id)).toBe(false);expect(cards.controls.get(card.id).close.hidden).toBe(true);
+    expect(saves).toBe(0);
+  });
+  test("concealed drags, coalesced excursions, cancelled and long contacts cannot reveal or create hidden ink",()=>{
+    for(const kind of ["drag","raw","cancel","lost","long"]) {
+      const {view,cards,card,pen,advance}=setup(),before=view.getViewData();
+      view.onPointerDown(pen(200,200,"pointerdown"));
+      if(kind==="drag"){view.onPointerMove(pen(250,200));view.onPointerMove(pen(200,200));}
+      if(kind==="raw")view.onPointerRawUpdate(pen(200,200,"pointerrawupdate",{getCoalescedEvents:()=>[pen(250,200)]}));
+      if(kind==="long")advance(300);
+      view.onPointerEnd(pen(200,200,kind==="cancel"?"pointercancel":kind==="lost"?"lostpointercapture":"pointerup"));
+      expect(cards.isOpen(card.id)).toBe(false);expect(view.getViewData()).toBe(before);expect(view.drawing).toBe(false);
+    }
+  });
+  test("pointerout caused by capture from a child ink path does not cancel a flashcard tap",()=>{
+    const {view,cards,card,pen,advance}=setup();
+    view.onPointerDown(pen(200,200,"pointerdown"));
+    view.onPointerEnd(pen(200,200,"pointerout",{relatedTarget:view.svg}));
+    expect(cards.contact).not.toBeNull();expect(view.pressMode).toBe("flashcard");
+    advance(30);view.onPointerEnd(pen(200,200,"pointerup"));
+    expect(cards.isOpen(card.id)).toBe(true);expect(view.engine.getContentStrokes()).toHaveLength(2);
+  });
+  test("hidden cards outrank link/tag boxes and remove concealed ink from semantic selection",()=>{
+    const {view,cards,card,answer,tap,pen}=setup();
+    view.engine.tags.add([answer.id],"#answer");view.renderAll();
+    expect(view.strokeLinks.hit(pen(200,200))).toBeNull();expect(cards.selectable([answer])).toEqual([]);expect(cards.protects(answer)).toBe(true);
+    tap();expect(view.strokeLinks.hit(pen(200,200))?.tagOnly).toBe(true);expect(cards.selectable([answer])).toHaveLength(1);expect(cards.protects(answer)).toBe(false);
+    cards.hide(card.id,false);expect(view.strokeLinks.sourceBoxes).toEqual([]);
+  });
+  test("partial exit preserves reveal, full exit closes it, and same-data save echoes preserve it",()=>{
+    const {view,cards,card,tap}=setup();tap();const before=view.getViewData();view.setViewData(before);expect(cards.isOpen(card.id)).toBe(true);
+    const bounds=view.svg.getBoundingClientRect;view.svg.getBoundingClientRect=()=>({left:-200,top:0,right:600,bottom:1000});cards.updateViewport();expect(cards.isOpen(card.id)).toBe(true);
+    view.svg.getBoundingClientRect=()=>({left:-500,top:0,right:300,bottom:1000});cards.updateViewport();expect(cards.isOpen(card.id)).toBe(false);
+    view.svg.getBoundingClientRect=bounds;cards.updateViewport();expect(cards.isOpen(card.id)).toBe(false);
+  });
+  test("many offscreen cards share one layout snapshot while retaining every compositor guard",()=>{
+    const {view,cards,card}=setup(),{createStroke}=require("../engine/geometry");
+    for(let i=0;i<120;i++) {
+      const y=2000+i*100,stroke=createStroke([{x:100,y},{x:400,y},{x:400,y:y+80},{x:100,y:y+80},{x:100,y}],{id:`far-${i}`});
+      stroke.primitive="rectangle";view.engine.document.addWetStroke(stroke);
+      view.engine.document.flashcards.push({id:`card-${i}`,ownerStrokeIds:[stroke.id],createdAt:i});
+    }
+    view.renderAll();let reads=0;
+    for(const element of [view.svg,view.scrollEl]) {
+      const rect=element.getBoundingClientRect.bind(element);element.getBoundingClientRect=()=>{reads++;return rect();};
+    }
+    cards.updateViewport();
+    expect(reads).toBe(2);expect(cards.renderer.guards.size).toBe(121);expect(cards.controls.size).toBe(121);
+    expect([...cards.renderer.items.keys()]).toEqual([card.id]);
+    for(const [id,guard]of cards.renderer.guards)if(id!==card.id)expect(guard.polygon.style.display).toBe("");
+    view.svg.getBoundingClientRect=()=>({left:0,top:-2000,right:800,bottom:-1000});cards.updateViewport();
+    expect(cards.renderer.items.has("card-0")).toBe(true);expect(cards.renderer.items.has(card.id)).toBe(false);
+  });
+  test("zoom preserves idle and dispersing card-local dust through preview, commit and pan",()=>{
+    for(const mode of ["free-dots","a4-grid"])for(const reduced of [false,true])for(const revealing of reduced?[false]:[false,true]) {
+      const h=zoomHarness(mode),{view}=h,cards=h.attachFlashcards(),{createStroke}=require("../engine/geometry");
+      view.motionQuery={matches:reduced};view.saveNow=()=>{};
+      const frame=createStroke([{x:200,y:150},{x:320,y:150},{x:320,y:240},{x:200,y:240},{x:200,y:150}],{id:"dust-frame"});
+      frame.primitive="rectangle";view.engine.document.addWetStroke(frame);
+      view.engine.document.flashcards=[{id:"dust-card",ownerStrokeIds:[frame.id],createdAt:0}];view.renderAll();
+      view.setSurfaceHeight(20000);
+      view.setCameraScroll(-view.canvasOrigin.x,-view.canvasOrigin.y);
+      cards.updateViewport();
+      const renderer=cards.renderer,before=view.getViewData(),history=view.engine.history.undoCount;
+      if(revealing) {
+        const item=renderer.items.get("dust-card");item.ctx=new Proxy({}, {get:()=>()=>{}});item.texture.mask={canvas:{},factor:1};
+        h.advance(50000);cards.reveal("dust-card",{x:260,y:195});h.advance(88);
+      }
+      const sample=()=>{
+        if(cards.viewportPending)cards.updateViewport();
+        const dots=[],viewport=cards.viewport(),scroll=view.scrollEl.getBoundingClientRect();
+        const ctx=new Proxy({globalAlpha:1,arc(x,y,radius){
+          dots.push({x,y,radius,color:this.fillStyle,opacity:this.globalAlpha,
+            screenX:scroll.left+(x-viewport.minX)*view.zoom,screenY:scroll.top+(y-viewport.minY)*view.zoom,screenRadius:radius*view.zoom});
+        }},{get:(target,key)=>key in target?target[key]:()=>{}});
+        const item=renderer.items.get("dust-card");expect(item.crop).toEqual(item.card.box);
+        if(revealing) {expect(cards.isOpen("dust-card")).toBe(true);expect(cards.transitions.has("dust-card")).toBe(true);}
+        item.ctx=ctx;renderer.paint(revealing?50088:50000);return dots.slice();
+      };
+      const compare=(a,b)=>{
+        expect(a.length).toBeGreaterThan(revealing?3:8);expect(b).toHaveLength(a.length);
+        expect(b.map(({x,y,radius,color,opacity})=>({x,y,radius,color,opacity})))
+          .toEqual(a.map(({x,y,radius,color,opacity})=>({x,y,radius,color,opacity})));
+        const viewport=cards.viewport(),scroll=view.scrollEl.getBoundingClientRect();
+        for(const dot of b) {
+          expect((dot.screenX-scroll.left)/view.zoom+viewport.minX).toBeCloseTo(dot.x,8);
+          expect((dot.screenY-scroll.top)/view.zoom+viewport.minY).toBeCloseTo(dot.y,8);
+          expect(dot.screenRadius).toBeCloseTo(dot.radius*view.zoom,8);
+        }
+      };
+      const initial=sample();
+      const anchor=()=>{const viewport=cards.viewport(),scroll=view.scrollEl.getBoundingClientRect();return {
+        x:scroll.left+(260-viewport.minX)*view.zoom,y:scroll.top+(195-viewport.minY)*view.zoom};};
+      for(const zoom of revealing?[]:[2,.25,4,1]) {
+        view.setZoom(zoom,anchor());
+        // Narrow A4 paper clamps the cursor anchor near its top at 25%; move
+        // the camera so the entire card remains in view for the count check.
+        const center=anchor();view.setCameraScroll(view.scrollEl.scrollLeft-view.cameraOffset.x+center.x-440,
+          view.scrollEl.scrollTop-view.cameraOffset.y+center.y-360);
+        compare(initial,sample());
+      }
+      view.beginZoomPreview(anchor());
+      for(const zoom of [1.2,.25,4,1]) {view.previewZoom(zoom);compare(initial,sample());}
+      view.commitZoomPreview();compare(initial,sample());
+      cards.updateViewport();compare(initial,sample());
+      const viewport=cards.viewport(),panned=sample();
+      view.setCameraScroll(view.scrollEl.scrollLeft-view.cameraOffset.x,view.scrollEl.scrollTop-view.cameraOffset.y+36);
+      const after=cards.viewport(),moved=sample();compare(panned,moved);
+      expect(moved[0].screenY-panned[0].screenY).toBeCloseTo((viewport.minY-after.minY)*view.zoom,8);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(history);
+    }
+  });
+  test("nested cards reveal parent first and closing a parent resets descendants",()=>{
+    const {view,cards,card,tap}=setup(),{createStroke}=require("../engine/geometry");
+    const child=createStroke([{x:150,y:150},{x:250,y:150},{x:250,y:250},{x:150,y:250},{x:150,y:150}],{id:"child"});child.primitive="rectangle";
+    view.engine.document.addWetStroke(child);const record=view.engine.flashcards.create(child.id);view.renderAll();
+    tap();expect(cards.isOpen(card.id)).toBe(true);expect(cards.isOpen(record.id)).toBe(false);
+    tap();expect(cards.isOpen(record.id)).toBe(true);cards.hide(card.id,false);expect(cards.isOpen(record.id)).toBe(false);
+  });
+  test("camera packets coalesce into one layout and static coverage is not repainted for idle dust",()=>{
+    const {cards,card,view,tick}=setup(),renderer=cards.renderer,item=renderer.items.get(card.id);
+    const context=()=>new Proxy({globalAlpha:1,globalCompositeOperation:"source-over"},{get:(target,key)=>key in target?target[key]:()=>{}});
+    item.ctx=context();item.coverCtx=context();renderer.invalidate();tick();
+    const coverage=renderer.metrics.coveragePaints,dust=renderer.metrics.dustPaints;let layouts=0;
+    const layout=cards.layout.bind(cards);cards.layout=()=>{layouts++;return layout();};
+    for(let i=0;i<100;i++) {cards.requestViewport();view.setCameraScroll(0,0);}
+    expect(layouts).toBe(0);expect(renderer.metrics.dustPaints).toBe(dust);
+    tick(17);expect(layouts).toBe(1);expect(renderer.metrics.dustPaints).toBe(dust);
+    tick(17);expect(renderer.metrics.dustPaints).toBe(dust+1);expect(renderer.metrics.coveragePaints).toBe(coverage);
+    for(let i=0;i<60;i++)tick(1000/60);
+    expect(renderer.metrics.dustPaints-dust).toBeLessThanOrEqual(31);
+    expect(renderer.metrics.coveragePaints).toBe(coverage);
+    view.motionQuery={matches:true};cards.onMotion();tick(34);expect(renderer.frame).toBeNull();
+  });
+  test("a transition does not promote unrelated cards from 30fps to display-rate dust",()=>{
+    const {cards,view,tick}=setup(),{createStroke}=require("../engine/geometry");
+    const frame=createStroke([{x:450,y:100},{x:750,y:100},{x:750,y:300},{x:450,y:300},{x:450,y:100}],{id:"second-frame"});frame.primitive="rectangle";
+    view.engine.document.addWetStroke(frame);const second=view.engine.flashcards.create(frame.id);view.renderAll();
+    for(const item of cards.renderer.items.values()) {item.ctx=new Proxy({}, {get:()=>()=>{}});item.coverCtx=new Proxy({}, {get:()=>()=>{}});item.texture.mask={canvas:{},factor:1};}
+    cards.renderer.invalidate();tick();cards.reveal(second.id);const baseline=cards.renderer.metrics.dustPaints;
+    tick(16);tick(16);expect(cards.renderer.metrics.dustPaints-baseline).toBe(2);
+    tick(16);expect(cards.renderer.metrics.dustPaints-baseline).toBe(4);
+  });
+  test("viewport edge motion reuses surfaces and overscan instead of resetting Canvas dimensions",()=>{
+    const {cards,card,view,tick}=setup(),renderer=cards.renderer,item=renderer.items.get(card.id);
+    item.ctx=new Proxy({}, {get:()=>()=>{}});item.coverCtx=new Proxy({}, {get:()=>()=>{}});tick();
+    const resizes=renderer.metrics.resizes,allocations=renderer.metrics.allocations,canvas=item.canvas;
+    const rect=view.svg.getBoundingClientRect;
+    for(let i=0;i<20;i++) {view.svg.getBoundingClientRect=()=>({left:-110-i,top:0,right:690-i,bottom:1000});cards.updateViewport();}
+    expect(renderer.metrics.resizes).toBe(resizes);expect(item.canvas).toBe(canvas);
+    view.svg.getBoundingClientRect=()=>({left:-500,top:0,right:300,bottom:1000});cards.updateViewport();
+    expect(renderer.items.has(card.id)).toBe(false);expect(renderer.pool.length).toBe(1);
+    view.svg.getBoundingClientRect=rect;cards.updateViewport();
+    expect(renderer.items.get(card.id).canvas).toBe(canvas);expect(renderer.metrics.allocations).toBe(allocations);
+    expect(renderer.items.get(card.id).foreign.style.visibility).toBe("");
+    expect(item.surfaceReady).toBe(true);expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);
+    tick();expect(renderer.items.get(card.id).foreign.style.visibility).toBe("");
+  });
+  test("active texture retention avoids the 24-entry eviction cliff and unrelated ink does not rebuild palettes",()=>{
+    const {cards,view,document,tick}=setup(),{createStroke}=require("../engine/geometry");
+    cards.renderer.items.clear();cards.renderer.pool.length=0;canvasContexts(document);
+    for(let i=0;i<30;i++) {
+      const x=420+i%6*55,y=100+Math.floor(i/6)*55;
+      const frame=createStroke([{x,y},{x:x+40,y},{x:x+40,y:y+40},{x,y:y+40},{x,y}],{id:`cache-frame-${i}`});frame.primitive="rectangle";
+      view.engine.document.addWetStroke(frame);view.engine.document.flashcards.push({id:`cache-card-${i}`,ownerStrokeIds:[frame.id],createdAt:0});
+    }
+    view.renderAll();const renderer=cards.renderer;
+    const flush=()=>{for(let i=0;i<20&&[...renderer.items.values()].some(item=>item.textureTask);i++)tick(17);};flush();
+    const builds=renderer.metrics.textureBuilds;expect([...renderer.items.values()].some(item=>item.textureTask)).toBe(false);
+    const textures=[...renderer.items.values()].map(item=>item.texture);
+    cards.sync();cards.sync();flush();expect(renderer.metrics.textureBuilds).toBe(builds);
+    expect([...renderer.items.values()].map(item=>item.texture)).toEqual(textures);
+    const distant=createStroke([{x:5000,y:5000},{x:5010,y:5020}],{id:"unrelated"});view.engine.document.addWetStroke(distant);view.syncWetPaths();flush();
+    expect(renderer.metrics.textureBuilds).toBe(builds);expect(renderer.cache.size).toBeLessThanOrEqual(24);
+  });
+  test("cold answer textures yield across frames, retain opaque coverage and cancel obsolete preparation",()=>{
+    const {cards,view,card,answer,tick,document}=setup(),renderer=cards.renderer;
+    renderer.items.clear();renderer.pool.length=0;canvasContexts(document);
+    answer.points=Array.from({length:30000},(_,i)=>({x:150+i%200,y:150+i%80}));
+    answer.color="#e05252";renderer.color=value=>value==="#e05252"?[224,82,82]:[100,100,100];
+    view.renderAll();const item=renderer.items.get(card.id),built=renderer.metrics.textureBuilds;
+    expect(item.texture.placeholder).toBe(true);expect(item.textureTask).toBeDefined();
+    expect(item.foreign.style.visibility).toBe("hidden");expect(item.fallback.getAttribute("d")).toBe(item.outline);
+    tick();expect(renderer.metrics.textureBuilds).toBe(built+1);expect(item.texture.placeholder).toBe(true);
+    expect(item.foreign.style.visibility).toBe("");expect(item.coverCtx.calls.some(call=>call[0]==="fillRect")).toBe(true);
+    let frames=1;while(item.textureTask&&frames<40){tick(17);frames++;}
+    expect(frames).toBeGreaterThan(2);expect(item.textureTask).toBeNull();expect(item.texture.palette.dominant[0]).toBe("rgb(224,82,82)");
+    const cover=renderer.metrics.coveragePaints;tick(34);tick(34);expect(renderer.metrics.coveragePaints).toBe(cover);
+    cards.sync();expect(item.textureTask).toBeDefined();
+    view.svg.getBoundingClientRect=()=>({left:-1000,top:0,right:-200,bottom:1000});cards.updateViewport();
+    expect(item.textureTask).toBeNull();expect(renderer.items.size).toBe(0);
+  });
+  test("Canvas resolution is stable when a neighbor enters and both layers share a strict pixel budget",()=>{
+    const {cards,view,card}=setup(),renderer=cards.renderer,{createStroke}=require("../engine/geometry");
+    const initial=renderer.items.get(card.id),size=[initial.canvas.width,initial.canvas.height];
+    for(let i=0;i<45;i++) {
+      const x=410+i%6*60,y=110+Math.floor(i/6)*70;
+      const frame=createStroke([{x,y},{x:x+45,y},{x:x+45,y:y+45},{x,y:y+45},{x,y}],{id:`budget-frame-${i}`});frame.primitive="rectangle";
+      view.engine.document.addWetStroke(frame);view.engine.document.flashcards.push({id:`budget-${i}`,ownerStrokeIds:[frame.id],createdAt:0});
+    }
+    view.renderAll();expect([initial.canvas.width,initial.canvas.height]).toEqual(size);
+    // Many crossing cards stress the budget without opaque-parent culling.
+    for(let i=0;i<16;i++) {
+      const x=i*3,y=40-i*2;
+      const frame=createStroke([{x,y},{x:x+700,y},{x:x+700,y:y+650},{x,y:y+650},{x,y}],{id:`pressure-${i}`});frame.primitive="rectangle";
+      view.engine.document.addWetStroke(frame);view.engine.document.flashcards.push({id:`pressure-card-${i}`,ownerStrokeIds:[frame.id],createdAt:0});
+    }
+    view.renderAll();const pixels=()=>[...renderer.items.values()].reduce((sum,item)=>sum+item.canvas.width*item.canvas.height+item.coverCanvas.width*item.coverCanvas.height,0);
+    expect(pixels()).toBeLessThanOrEqual(4*1024*1024);
+    const resizes=renderer.metrics.resizes;cards.updateViewport();cards.updateViewport();expect(renderer.metrics.resizes).toBe(resizes);
+    for(const item of renderer.items.values())expect([item.coverCanvas.width,item.coverCanvas.height]).toEqual([item.canvas.width,item.canvas.height]);
+    renderer.destroy();expect(initial.canvas.width).toBe(1);expect(renderer.pool.length).toBe(0);
+  });
+  test("streamed texture clipping preserves color weights for pen lifts, crossings and isolated dots",()=>{
+    const {cards,card,view,answer}=setup(),renderer=cards.renderer,{createStroke}=require("../engine/geometry");
+    const {fragments}=require("../engine/flashcard-geometry");
+    answer.points=[{x:30,y:150},{x:600,y:250},{x:180,y:180,move:true},{x:200,y:200},
+      {x:250,y:240,move:true},{x:250,y:240},{x:300,y:270,move:true}];answer.color="#ff0000";
+    const other=createStroke([{x:200,y:160},{x:205,y:165}],{id:"palette-other"});other.color="#0000ff";
+    view.engine.document.addWetStroke(other);renderer.color=value=>value==="#ff0000"?[255,0,0]:value==="#0000ff"?[0,0,255]:[30,30,30];
+    view.renderAll();const texture=renderer.items.get(card.id).texture;
+    expect(texture.palette.dominant[0]).toBe("rgb(255,0,0)");
+    const weight=stroke=>{
+      const points=fragments(stroke.points,[cards.cards[0].basePolygon]);let result=0;
+      for(let i=0;i<points.length;i++) {
+        const a=points[i],b=points[i+1]&&!points[i+1].move?points[i+1]:a;
+        result+=Math.max(stroke.width||2,Math.hypot(b.x-a.x,b.y-a.y))*(stroke.width||2);
+      }
+      return result;
+    };
+    expect(texture.palette.accents).toHaveLength(1);expect(texture.palette.accents[0].weight).toBeCloseTo(weight(other),8);
+    const red=texture.palette.dominant[0];answer.color="#0000ff";other.color="#ff0000";view.renderAll();
+    const swapped=renderer.items.get(card.id).texture;
+    expect(swapped.palette.accents[0].color).toBe(red);expect(swapped.palette.accents[0].weight).toBeCloseTo(weight(other),8);
+  });
+  test("idle reveal-mask preparation is chunked and suspension cancels the pending callback",()=>{
+    const {cards,card,view,document,tick}=setup(),renderer=cards.renderer,idles=new Map();let next=0;
+    canvasContexts(document);renderer.items.clear();renderer.pool.length=0;
+    document.defaultView.requestIdleCallback=fn=>{idles.set(++next,fn);return next;};
+    document.defaultView.cancelIdleCallback=id=>idles.delete(id);
+    view.renderAll();tick();const item=renderer.items.get(card.id);expect(idles.size).toBe(1);
+    const run=()=>{const [id,fn]=idles.entries().next().value;idles.delete(id);fn({timeRemaining:()=>0});};
+    run();expect(item.texture.mask).toBeFalsy();expect(item.texture.maskJob).toBeDefined();expect(idles.size).toBe(1);
+    renderer.suspend();expect(idles.size).toBe(0);
+    renderer.prepareIdle();for(let i=0;i<260&&idles.size;i++)run();
+    expect(item.texture.mask).toBeTruthy();expect(item.texture.maskJob).toBeNull();expect(idles.size).toBe(0);
+    const uploads=item.texture.mask.canvas.getContext().calls.filter(call=>call[0]==="putImageData");expect(uploads).toHaveLength(1);
+  });
+  test("staggered transition frames reserve dust retained by skipped cards within the shared budget",()=>{
+    const {cards,view,card,tick}=setup(),{createStroke}=require("../engine/geometry"),renderer=cards.renderer;
+    for(let i=0;i<3;i++) {
+      const x=110+i*5,y=90-i*5,frame=createStroke([{x,y},{x:x+600,y},{x:x+600,y:y+650},{x,y:y+650},{x,y}],{id:`dust-budget-${i}`});frame.primitive="rectangle";
+      view.engine.document.addWetStroke(frame);view.engine.document.flashcards.push({id:`dust-budget-card-${i}`,ownerStrokeIds:[frame.id],createdAt:0});
+    }
+    view.renderAll();for(const item of renderer.items.values()) {item.ctx=new Proxy({}, {get:()=>()=>{}});item.coverCtx=new Proxy({}, {get:()=>()=>{}});item.texture.mask={canvas:{},factor:1};}
+    renderer.invalidate();tick();cards.reveal(card.id);
+    for(let i=0;i<20;i++) {
+      tick(16);expect([...renderer.items.values()].filter(item=>!item.cleared).reduce((sum,item)=>sum+(item.particleCount||0),0)).toBeLessThanOrEqual(2400);
+    }
+  });
+  test("completing a reveal before its first paint removes the fallback and releases both surfaces",()=>{
+    const {cards,card,view,document,tick}=setup(),renderer=cards.renderer;
+    renderer.items.clear();renderer.pool.length=0;canvasContexts(document);view.renderAll();
+    const item=renderer.items.get(card.id);cards.reveal(card.id);cards.completeReveals();tick(16);
+    expect(item.fallback.style.display).toBe("none");expect(item.foreign.style.visibility).toBe("hidden");
+    expect(item.canvas.width).toBe(1);expect(item.coverCanvas.width).toBe(1);expect(cards.isOpen(card.id)).toBe(true);
+    cards.hide(card.id,false);expect(item.fallback.style.display).toBe("");expect(item.foreign.style.visibility).toBe("");
+    expect(item.coverClosed).toBe(true);
+    tick(16);expect(item.foreign.style.visibility).toBe("");expect(item.coverCanvas.width).toBeGreaterThan(1);
+  });
+  test("window blur retains the colored closed cover and closes a revealed card before suspending",()=>{
+    const {cards,card,view,document,tick}=setup(),renderer=cards.renderer;
+    renderer.items.clear();renderer.pool.length=0;canvasContexts(document);view.renderAll();tick(34);
+    const item=renderer.items.get(card.id),texture=item.texture;
+    const covered=()=>{
+      expect(item.foreign.style.visibility).toBe("");expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);
+      expect(item.coverCtx.calls.filter(call=>call[0]==="drawImage").at(-1)?.[1]).toBe(texture.canvas);
+    };
+    covered();view.onWindowBlur();expect(cards.suspended).toBe(true);expect(renderer.frame).toBeNull();covered();
+    cards.resume();tick(34);cards.reveal(card.id);tick(400);tick(16);
+    expect(item.foreign.style.visibility).toBe("hidden");
+    view.onWindowBlur();expect(cards.isOpen(card.id)).toBe(false);expect(renderer.frame).toBeNull();covered();
+    cards.resume();tick(34);covered();expect(renderer.frame).not.toBeNull();
+  });
+  test("refresh and Undo/Redo keep painted coverage visible while save is pending",async()=>{
+    const {cards,card,view,answer,document,tick}=setup("a4-grid"),renderer=cards.renderer;
+    view.applyCanvasLayout();renderer.items.clear();renderer.pool.length=0;canvasContexts(document);view.renderAll();tick(34);
+    const item=renderer.items.get(card.id),size=[item.canvas.width,item.canvas.height];
+    view.engine.setStrokeColor([answer.id],"#e05252");view.renderAll();tick(34);
+    const visible=()=>{expect(item.foreign.style.visibility).toBe("");expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);};
+    visible();renderer.invalidate();cards.updateViewport();visible();tick(34);
+    for(let i=0;i<4;i++) {view.renderAll();visible();tick(34);}
+    for(const action of ["undo","redo"]) {
+      let saved;view.saveNow=()=>new Promise(resolve=>{saved=resolve;});
+      const pending=view[action]();visible();expect([item.canvas.width,item.canvas.height]).toEqual(size);
+      expect(cards.suspended).toBe(false);expect(renderer.frame).not.toBeNull();
+      tick(34);visible();saved();await pending;tick(34);visible();
+    }
+  });
+  test("visibility suspension closes partial masks and preserves colored coverage through geometry refresh",()=>{
+    for(const reduced of [false,true]) {
+      const {cards,card,view,shape,document,tick}=setup(),renderer=cards.renderer;
+      renderer.items.clear();renderer.pool.length=0;canvasContexts(document);view.motionQuery={matches:reduced};view.renderAll();tick(34);
+      const item=renderer.items.get(card.id);item.texture.mask={canvas:{},factor:1};
+      cards.reveal(card.id);tick(80);document.hidden=true;cards.onVisibility();
+      expect(cards.isOpen(card.id)).toBe(false);expect(cards.suspended).toBe(true);expect(renderer.frame).toBeNull();
+      expect(item.surfaceReady).toBe(true);expect(item.coverClosed).toBe(true);expect(item.foreign.style.visibility).toBe("");
+      expect(item.coverCtx.calls.filter(call=>call[0]==="drawImage").at(-1)[1]).toBe(item.texture.canvas);
+      const resizes=renderer.metrics.resizes;shape.points=shape.points.map(p=>({...p}));view.renderAll();
+      expect(renderer.metrics.resizes).toBe(resizes);expect(item.foreign.style.visibility).toBe("");
+      shape.points=shape.points.map(p=>({...p,x:p.x+25}));view.renderAll();
+      expect(item.foreign.style.visibility).toBe("");expect(item.surfaceReady).toBe(true);expect(renderer.frame).toBeNull();
+      document.hidden=false;cards.onVisibility();tick(34);
+      expect(cards.suspended).toBe(false);expect(item.foreign.style.visibility).toBe("");
+      if(reduced)expect(renderer.frame).toBeNull();else expect(renderer.frame).not.toBeNull();
+    }
+  });
+  test("opaque parents suppress child allocation but revealing parents prepare the child before exposing it",()=>{
+    const {cards,card,view}=setup(),{createStroke}=require("../engine/geometry");
+    const child=createStroke([{x:150,y:150},{x:250,y:150},{x:250,y:250},{x:150,y:250},{x:150,y:150}],{id:"culled-child"});child.primitive="rectangle";
+    view.engine.document.addWetStroke(child);const nested=view.engine.flashcards.create(child.id);view.renderAll();
+    expect(cards.renderer.items.has(nested.id)).toBe(false);expect(cards.renderer.guards.has(nested.id)).toBe(true);
+    const parent=cards.renderer.items.get(card.id);parent.ctx=new Proxy({}, {get:()=>()=>{}});parent.texture.mask={canvas:{},factor:1};
+    cards.reveal(card.id);expect(cards.renderer.items.has(nested.id)).toBe(true);
+    cards.hide(card.id,false);expect(cards.renderer.items.has(nested.id)).toBe(false);
+    expect(cards.isOpen(nested.id)).toBe(false);
+  });
+  test("persistent controls remove only metadata and survive smooth-zoom reparenting",()=>{
+    const {view,cards,shape,card}=setup();
+    const root=new Element();view.svg.appendChild(root);for(const group of [view.debugGroup,view.nodeGroup,view.wetGroup,view.activeGroup,cards.renderer.layer,view.toolGroup])root.appendChild(group);
+    view.renderAll();expect(cards.renderer.layer.parentNode).toBe(root);
+    cards.action("remove",card.id);expect(view.engine.flashcards.all).toEqual([]);expect(view.engine.getContentStrokes().some(s=>s.id===shape.id)).toBe(true);
+    expect(cards.controls.size).toBe(0);expect(cards.renderer.items.size).toBe(0);expect(view.strokePaths.get(shape.id).classList.contains("graphite-flashcard-owner")).toBe(false);
+  });
+  test("double taps use a screen-sized frame hitbox at every zoom, without revealing, saving or making ink",()=>{
+    for(const zoom of [.25,1,4]) for(const open of [false,true]) {
+      const {view,cards,card,tap,advance}=setup();view.zoom=zoom;cards.sync();
+      if(open)cards.reveal(card.id);
+      const before=view.getViewData(),history=view.engine.history.undoCount;
+      let saves=0;view.saveNow=()=>saves++;
+      // Eight CSS pixels outside the line is still an easy target.
+      tap(250*zoom,100*zoom-8);expect(cards.menu).toBeNull();expect(cards.isOpen(card.id)).toBe(open);
+      advance(100);tap(250*zoom+2,100*zoom-7);
+      expect(cards.menu?.id).toBe(card.id);expect(cards.isOpen(card.id)).toBe(open);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(history);expect(saves).toBe(0);
+      const control=cards.controls.get(card.id);expect(control.group.children).toHaveLength(1);expect(control.menu).toBeUndefined();
+      cards.action("toggle",card.id);expect(cards.isOpen(card.id)).toBe(!open);
+    }
+  });
+  test("frame double taps reject long, drifting, cancelled, distant and interrupted pairs",()=>{
+    for(const kind of ["long","drag","raw","cancel","lost","late","distant","interior","pan"]) {
+      const {view,cards,card,tap,pen,advance}=setup();tap(250,100);
+      if(kind==="late")advance(360);
+      if(kind==="interior"){tap();expect(cards.isOpen(card.id)).toBe(true);}
+      if(kind==="pan"){view.startPanning(pen(250,100,"pointerdown",{button:2,buttons:2}));view.stopPanning();}
+      const x=kind==="distant"?320:250;
+      view.onPointerDown(pen(x,100,"pointerdown"));
+      if(kind==="long")advance(300);
+      if(kind==="drag"){view.onPointerMove(pen(280,100));view.onPointerMove(pen(x,100));}
+      if(kind==="raw")view.onPointerRawUpdate(pen(x,100,"pointerrawupdate",{getCoalescedEvents:()=>[pen(280,100)]}));
+      view.onPointerEnd(pen(x,100,kind==="cancel"?"pointercancel":kind==="lost"?"lostpointercapture":"pointerup"));
+      expect(cards.menu).toBeNull();
+    }
+  });
+  test("frame taps outrank linked frames, but frame drags on open cards remain ordinary strokes",()=>{
+    const {view,cards,card,shape,answer,tap,pen}=setup();
+    view.engine.links.create([shape.id],[answer.id]);view.renderAll();
+    tap(250,100);expect(view.strokeLinks.pending).toBeNull();tap(250,100);expect(cards.menu?.id).toBe(card.id);
+    cards.closeMenu();cards.reveal(card.id);
+    const before=view.engine.getContentStrokes().length;
+    view.onPointerDown(pen(250,100,"pointerdown"));view.onPointerMove(pen(280,130));view.onPointerEnd(pen(300,150,"pointerup"));
+    expect(cards.menu).toBeNull();expect(view.engine.getContentStrokes()).toHaveLength(before+1);
+  });
+  test("a closed parent blocks the frame menu of its nested child",()=>{
+    const {view,cards,card,tap}=setup(),{createStroke}=require("../engine/geometry");
+    const child=createStroke([{x:150,y:150},{x:250,y:150},{x:250,y:250},{x:150,y:250},{x:150,y:150}],{id:"nested-frame"});child.primitive="rectangle";
+    view.engine.document.addWetStroke(child);const record=view.engine.flashcards.create(child.id);view.renderAll();
+    tap(200,150);expect(cards.isOpen(card.id)).toBe(true);expect(cards.menu).toBeNull();
+    tap(200,150);expect(cards.menu).toBeNull();tap(200,150);expect(cards.menu?.id).toBe(record.id);
+  });
+  test("pan, tool and Pie contacts take precedence; raw pen pressure can open Pie without revealing",()=>{
+    for(const [x,y] of [[200,200],[250,100]]) for(const mode of ["space","button","tool","pressure","hold"]) {
+      const {view,cards,card,pen,advance,attachPie,tick}=setup(),before=view.getViewData();
+      if(mode==="space")view.spaceHeld=true;
+      if(mode==="tool")view.toolHost.activate("scissors");
+      if(mode==="pressure"||mode==="hold")attachPie();
+      view.onPointerDown(pen(x,y,"pointerdown",mode==="button"?{button:2,buttons:2}:mode==="hold"?{pressure:1}:{}));
+      if(mode==="pressure") {view.onPointerRawUpdate(pen(x,y,"pointerrawupdate",{pressure:1}));advance(1);tick(1);tick(100);advance(100);}
+      if(mode==="hold") {advance(360);tick(1);tick(100);advance(100);}
+      if(mode==="pressure"||mode==="hold") {expect(view.pressMode).toBe("pie");expect(cards.contact).toBeNull();}
+      view.onPointerEnd(pen(x,y,"pointerup"));
+      expect(cards.isOpen(card.id)).toBe(false);expect(view.getViewData()).toBe(before);
+    }
+  });
+  test("frame hit testing follows rotated edges rather than the bounding box",()=>{
+    const {cards,shape,view,pen}=setup();
+    shape.points=[{x:250,y:50},{x:400,y:200},{x:250,y:350},{x:100,y:200},{x:250,y:50}];
+    view.renderAll();expect(cards.frameHit(pen(100,50))).toBeNull();
+    expect(cards.frameHit(pen(325,120))?.owner.id).toBe(shape.id);
+    expect(cards.frameHit(pen(325,100))).toBeNull();
+  });
+  test("menu Space transfers focus to canvas pan; UI cancellation does not activate controls",()=>{
+    const {view,cards,card,pen,document}=setup();
+    cards.openMenu(card.id);view.app={workspace:{activeLeaf:view.leaf}};
+    const target=cards.menu.buttons[0].button;target.tagName="BUTTON";
+    view.onKeyDown({code:"Space",key:" ",target,preventDefault(){},stopPropagation(){}});
+    expect(cards.menu).toBeNull();expect(view.spaceHeld).toBe(true);expect(document.activeElement).toBe(view.scrollEl);
+    view.spaceHeld=false;
+    cards.reveal(card.id);const close=cards.controls.get(card.id).close,e=type=>pen(400,100,type,{target:close,stopImmediatePropagation(){}});
+    cards.handleUI(e("pointerdown"));cards.handleUI(e("pointercancel"));expect(cards.isOpen(card.id)).toBe(true);
+    cards.handleUI(e("pointerdown"));cards.handleUI(e("pointerup"));expect(cards.isOpen(card.id)).toBe(false);
+  });
+  test("closing fades Canvas and scroll fallback together, keeps the frame opaque, and preserves a partial reveal",()=>{
+    const {cards,card,tick,view}=setup(),item=cards.renderer.items.get(card.id),operations=[];
+    item.ctx=new Proxy({globalAlpha:1,globalCompositeOperation:"source-over"},{get(target,key) {
+      return key in target?target[key]:(...args)=>operations.push({key,args,alpha:target.globalAlpha,composite:target.globalCompositeOperation});
+    }});
+    item.texture.mask={canvas:{},factor:1};
+    cards.reveal(card.id);tick(400);expect(cards.transitions.size).toBe(0);
+    const before=view.getViewData(),history=view.engine.history.undoCount;
+    cards.hide(card.id);expect(item.group.style.opacity).toBe("0");expect(item.fallback.style.display).toBe("");
+    expect(item.frame.style.opacity).toBeUndefined();expect(item.frame.parentNode).not.toBe(item.group);
+    expect(cards.transitions.get(card.id).duration).toBe(260);
+    tick(130);expect(Number(item.group.style.opacity)).toBeCloseTo(.5,5);
+    tick(130);expect(item.group.style.opacity).toBe("1");expect(cards.transitions.size).toBe(0);
+    expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(history);
+    cards.reveal(card.id,{x:180,y:170});tick(80);
+    const radius=operations.filter(op=>op.key==="drawImage"&&op.composite==="destination-out").at(-1).args[3];
+    cards.hide(card.id);cards.renderer.paint(cards.win.performance.now());expect(item.group.style.opacity).toBe("1");
+    const aperture=operations.filter(op=>op.key==="drawImage"&&op.composite==="destination-out").at(-1);
+    expect(aperture.args[3]).toBe(radius);expect(aperture.alpha).toBe(1);
+    tick(130);expect(operations.filter(op=>op.key==="drawImage"&&op.composite==="destination-out").at(-1).alpha).toBeCloseTo(.5,5);
+    tick(130);expect(cards.transitions.size).toBe(0);
+  });
+  test("dust uses the delayed coverage mask during a 400ms reveal and interrupted closing preserves positions and opacity",()=>{
+    const {cards,card,tick,advance,view,document}=setup(),item=cards.renderer.items.get(card.id),operations=[];
+    const {hash,particlesInRect}=require("../src/flashcards/dust"),point={x:180,y:170};
+    const {revealContour,maskOpacity,dustMaskRadius}=require("../src/flashcards/reveal");
+    item.ctx=new Proxy({globalAlpha:1,globalCompositeOperation:"source-over"},{get(target,key) {
+      return key in target?target[key]:(...args)=>operations.push({key,args,alpha:target.globalAlpha,composite:target.globalCompositeOperation});
+    }});
+    item.texture.mask={canvas:{},factor:1};
+    const sample=()=>{
+      operations.length=0;cards.renderer.paint(document.defaultView.performance.now());
+      return operations.filter(op=>op.key==="arc").map(op=>({x:op.args[0],y:op.args[1],radius:op.args[2],opacity:op.alpha}));
+    };
+    const before=view.getViewData(),history=view.engine.history.undoCount,closed=sample();
+    cards.reveal(card.id,point);const transition=cards.transitions.get(card.id);
+    expect(transition.duration).toBe(400);expect(sample()).toEqual(closed);
+    advance(88);const moved=sample(),box=item.card.box,rect={minX:0,minY:0,maxX:box.maxX-box.minX,maxY:box.maxY-box.minY};
+    const idle=new Map([...particlesInRect(hash(card.id),rect,.088)].map(p=>[p.radius,p]));
+    const contour=revealContour(card.id),radius=dustMaskRadius(transition,88);
+    expect(moved.length).toBeGreaterThan(20);
+    let partial=0,delayed=0;
+    for(const p of moved) {
+      const source=idle.get(p.radius);if(!source)continue;
+      const x=source.x+box.minX,y=source.y+box.minY;
+      expect(Math.hypot(p.x-point.x,p.y-point.y)).toBeGreaterThan(Math.hypot(x-point.x,y-point.y));
+      const alpha=1-maskOpacity(contour,(p.x-point.x)/radius,(p.y-point.y)/radius);
+      expect(p.opacity).toBeCloseTo(source.opacity*alpha,12);
+      const coverageRadius=dustMaskRadius(transition,133);
+      const coverageAlpha=1-maskOpacity(contour,(p.x-point.x)/coverageRadius,(p.y-point.y)/coverageRadius);
+      expect(alpha).toBeGreaterThanOrEqual(coverageAlpha);
+      if(alpha>0&&alpha<1)partial++;
+      if(alpha>coverageAlpha)delayed++;
+    }
+    expect(partial).toBeGreaterThan(0);expect(delayed).toBeGreaterThan(0);
+    const aperture=operations.findIndex(op=>op.key==="drawImage"&&op.composite==="destination-out");
+    expect(aperture).toBeGreaterThan(0);expect(operations.findIndex(op=>op.key==="arc")).toBeGreaterThan(aperture);
+    expect(operations.filter(op=>op.key==="arc").every(op=>op.composite==="source-over")).toBe(true);
+    cards.hide(card.id);expect(sample()).toEqual(moved);
+    tick(260);const returned=sample(),rest=[...particlesInRect(hash(card.id),rect,.348)]
+      .map(p=>({x:p.x+box.minX,y:p.y+box.minY,radius:p.radius,opacity:p.opacity}));
+    expect(returned).toEqual(rest);expect(cards.transitions.size).toBe(0);
+    cards.reveal(card.id,point);tick(399);expect(cards.transitions.has(card.id)).toBe(true);
+    expect(sample().every(p=>p.opacity===0)).toBe(true);
+    tick(1);expect(cards.transitions.size).toBe(0);expect(sample()).toEqual([]);
+    expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(history);
+  });
+  test("new cards fade in from the first render without an opaque flash or a second history entry",()=>{
+    for(const reduced of [false,true]) {
+      const h=setup(),{cards,card,shape,view,document,tick}=h;
+      view.motionQuery={matches:reduced};view.engine.flashcards.remove(card.id);view.renderAll();
+      const create=document.createElementNS;
+      cards.renderer.pool.length=0;
+      document.createElementNS=(ns,tag)=>{const element=create(ns,tag);if(tag==="canvas")element.getContext=()=>new Proxy({}, {get:()=>()=>{}});return element;};
+      const {createAlternativeActionRegistry}=require("../src/alternative-actions"),{runAlternativeTool}=require("../src/alternative-tools");
+      const registry=createAlternativeActionRegistry(),tool=registry.tools.get("flashcard"),history=view.engine.history.undoCount;
+      const record=runAlternativeTool(tool,{view,engine:view.engine,stroke:shape});
+      const item=cards.renderer.items.get(record.id);
+      expect(cards.isOpen(record.id)).toBe(false);expect(item.group.style.opacity).toBe(reduced?"1":"0");
+      expect(item.frame.parentNode).not.toBe(item.group);expect(view.engine.history.undoCount).toBe(history+1);
+      tick(180);expect(Number(item.group.style.opacity)).toBeCloseTo(reduced?1:.5,5);
+      tick(180);expect(item.group.style.opacity).toBe("1");expect(cards.transitions.size).toBe(0);
+      expect(view.engine.history.undoCount).toBe(history+1);
+    }
+  });
+  test("Undo and Redo keep current reveal state for ordinary edits, empty history and temporarily removed cards",async()=>{
+    const {view,cards,card,tap,tick}=setup("a4-grid");view.applyCanvasLayout();tap();tick(400);
+    // An empty undo or redo must not behave like a document reload.
+    view.engine.history.clear();await view.undo();await view.redo();expect(cards.isOpen(card.id)).toBe(true);
+    tap();expect(view.engine.getContentStrokes()).toHaveLength(3);
+    await view.undo();expect(cards.isOpen(card.id)).toBe(true);expect(view.engine.getContentStrokes()).toHaveLength(2);
+    await view.redo();expect(cards.isOpen(card.id)).toBe(true);expect(view.engine.getContentStrokes()).toHaveLength(3);
+    cards.hide(card.id,false);await view.undo();await view.redo();expect(cards.isOpen(card.id)).toBe(false);
+    cards.reveal(card.id);cards.action("remove",card.id);expect(cards.cards).toHaveLength(0);
+    await view.undo();expect(cards.isOpen(card.id)).toBe(true);
+    await view.redo();expect(cards.cards).toHaveLength(0);
+    await view.undo();expect(cards.isOpen(card.id)).toBe(true);
+    // Removing the frame itself also retains the per-view state when restored.
+    view.engine.setStrokeColor([cards.cards[0].owner.id],"#e05252");
+    const before=view.engine.document.captureHistoryState();view.engine.document.removeStrokes([cards.cards[0].owner.id]);
+    view.engine.history.record({label:"erase",before,after:view.engine.document.captureHistoryState()});view.renderAll();
+    await view.undo();expect(cards.isOpen(card.id)).toBe(true);
+    cards.reset();expect(cards.historyRevealed.size).toBe(0);expect(cards.isOpen(card.id)).toBe(false);
+  });
+  test("Undo does not restart an in-progress reveal or returning veil",async()=>{
+    const {view,cards,card,tick}=setup("a4-grid"),item=cards.renderer.items.get(card.id);view.applyCanvasLayout();
+    item.ctx=new Proxy({}, {get:()=>()=>{}});item.texture.mask={canvas:{},factor:1};
+    view.engine.setStrokeColor([card.ownerStrokeIds[0]],"#e05252");
+    cards.reveal(card.id);tick(80);const transition=cards.transitions.get(card.id);
+    await view.undo();expect(cards.isOpen(card.id)).toBe(true);expect(cards.transitions.get(card.id)).toBe(transition);
+    tick(320);cards.hide(card.id);tick(80);const close=cards.transitions.get(card.id);
+    await view.redo();expect(cards.isOpen(card.id)).toBe(false);expect(cards.transitions.get(card.id)).toBe(close);
+  });
+  test("compiled answer palettes survive staged full renders, Undo/Redo and wet-to-compiled replacement",async()=>{
+    const {view,cards,card,answer}=setup("a4-grid");view.applyCanvasLayout();
+    cards.renderer.color=value=>/^#[0-9a-f]{6}$/i.test(value)?value.slice(1).match(/../g).map(n=>parseInt(n,16)):[220,220,220];
+    view.engine.setStrokeColor([answer.id],"#e05252");view.engine.compileWetStrokes();view.renderAll();
+    const palette=()=>cards.renderer.items.get(card.id).texture.palette.dominant[0];
+    expect(palette()).toBe("rgb(224,82,82)");
+    const originalSync=cards.sync.bind(cards);let partial=0;
+    cards.sync=(...args)=>{if(!view.strokePaths.has(answer.id))partial++;return originalSync(...args);};
+    view.renderAll();expect(partial).toBe(0);expect(palette()).toBe("rgb(224,82,82)");
+    view.engine.setStrokeColor([answer.id],"#527de0");view.renderAll();expect(palette()).toBe("rgb(82,125,224)");
+    await view.undo();expect(palette()).toBe("rgb(224,82,82)");
+    await view.redo();expect(palette()).toBe("rgb(82,125,224)");expect(partial).toBe(0);
+  });
+  test("scratch erase protects crossing hidden strokes as whole objects, but permits exposed strokes and frame deletion",()=>{
+    const {view,cards,card}=setup(),{createStroke}=require("../engine/geometry");
+    const target=createStroke([{x:50,y:200},{x:140,y:200}],{id:"crossing",preserveInk:true});view.engine.document.addWetStroke(target);view.renderAll();
+    const scratch=Array.from({length:129},(_,i)=>{const u=i/16,side=Math.min(7,Math.floor(u)),t=u-side;
+      return {x:40+side*12+12*t,y:180+(side%2?40*(1-t):40*t),t:i*5};});
+    expect(view.engine.previewErase(scratch).some(s=>s.id===target.id)).toBe(false);
+    cards.reveal(card.id);expect(view.engine.previewErase(scratch).some(s=>s.id===target.id)).toBe(true);
+    cards.hide(card.id,false);expect(cards.protects(view.engine.flashcards.owner(card))).toBe(false);
+    view.engine.document.removeStrokes([target.id]);expect(view.engine.flashcards.get(card.id)).not.toBeNull();
+  });
+  test("detached previews conceal answers, closing cancels delayed links, and frame moves invalidate semantic hit boxes",()=>{
+    const {view,cards,card,answer,tap,pen,advance}=setup(),{createStroke}=require("../engine/geometry");
+    const source=createStroke([{x:500,y:180},{x:530,y:200}],{id:"source"});view.engine.document.addWetStroke(source);
+    const link=view.engine.links.create([source.id],[answer.id]);view.renderAll();
+    view.strokeLinks.preview.open(link,{left:500,right:530,top:180,bottom:200});
+    const svg=view.strokeLinks.preview.element.children.at(-1).firstChild;
+    expect(svg.children.at(-1).children[0].attributes.fill).toBeDefined();
+    tap();view.strokeLinks.begin(pen(510,190,"pointerdown"));view.strokeLinks.finishContact(pen(510,190,"pointerup"));
+    expect(view.strokeLinks.pending).not.toBeNull();cards.hide(card.id,false);expect(view.strokeLinks.pending).toBeNull();
+    let navigated=0;view.strokeLinks.navigation.navigate=()=>navigated++;advance(400);expect(navigated).toBe(0);
+    view.engine.tags.add([answer.id],"#hidden");view.renderAll();expect(view.strokeLinks.sourceBoxes.some(b=>b.link.tagOnly)).toBe(false);
+    const owner=view.engine.flashcards.owner(card);owner.points=owner.points.map(p=>({...p,x:p.x+500}));
+    owner.bbox={...owner.bbox,minX:owner.bbox.minX+500,maxX:owner.bbox.maxX+500};cards.sync();
+    expect(view.strokeLinks.sourceBoxes.some(b=>b.link.tagOnly)).toBe(true);
+  });
+  test("transform preview follows owner geometry without document, history or VDB work; cancel restores coverage",()=>{
+    const {view,cards,card,shape}=setup(),before=view.getViewData(),history=view.engine.history.undoCount,grid=view.engine.document.grid.cells;
+    cards.sync({movingIds:new Set([shape.id]),transform:{dx:80,dy:40,scale:2}});
+    expect(cards.cards[0].box).toEqual({minX:280,minY:240,maxX:880,maxY:640});
+    expect(cards.hiddenAt({x:500,y:400})?.id).toBe(card.id);expect(cards.hiddenAt({x:150,y:150})).toBeNull();
+    expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(history);expect(view.engine.document.grid.cells).toBe(grid);
+    cards.sync();expect(cards.hiddenAt({x:150,y:150})?.id).toBe(card.id);
+  });
+  test("reduced motion and suspension stop scheduling; repeated reveal, close, removal and destruction release controls",()=>{
+    const {view,cards,card,frames,tick}=setup();view.motionQuery={matches:true};
+    for(let i=0;i<30;i++){cards.reveal(card.id);expect(cards.transitions.size).toBe(0);cards.hide(card.id);}
+    expect(cards.controls.size).toBe(1);expect(cards.renderer.items.size).toBe(1);
+    cards.reset();expect(cards.renderer.frame).toBeNull();expect(cards.revealed.size).toBe(0);
+    cards.resume();tick();expect(cards.renderer.frame).toBeNull();
+    const controls=cards.controlsLayer;cards.destroy();expect(controls.parentNode).toBeNull();expect(cards.renderer.items.size).toBe(0);expect(cards.renderer.cache.size).toBe(0);
+  });
+  test("offscreen closing transitions are retired instead of keeping an invisible animation loop alive",()=>{
+    const {view,cards,card}=setup();cards.reveal(card.id);cards.hide(card.id);
+    // The fake DOM has no Canvas context; stage the transition a browser retains.
+    cards.transitions.set(card.id,{kind:"hide",started:0,duration:260});
+    expect(cards.transitions.size).toBe(1);
+    view.svg.getBoundingClientRect=()=>({left:-900,top:0,right:-100,bottom:1000});cards.updateViewport();
+    expect(cards.transitions.size).toBe(0);expect(cards.renderer.items.size).toBe(0);
+    const guard=cards.renderer.guards.get(card.id);
+    expect(guard.polygon.style.display).toBe("");expect(guard.polygon.attributes.fill).toBeDefined();
+    expect(guard.group.parentNode).toBe(cards.renderer.layer);expect(guard.frame).toBeDefined();
+  });
+});
 
 describe("stroke tag picker and semantic ink",()=>{
   function setup() {
@@ -897,7 +1539,7 @@ describe("alternative action menu", () => {
     const before=view.getViewData(),top=view.scrollEl.scrollTop;
     view.onKeyDown(space);expect(view.panState).toBeNull();expect(menu.isOpen).toBe(false);
     advance(80);view.onKeyUp(space);
-    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["[None]","[None]","[None]"]);
+    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","[None]","[None]"]);
     expect(view.scrollEl.scrollTop).toBe(top);expect(view.getViewData()).toBe(before);
     view.onKeyDown(space);advance(80);view.onKeyUp(space);expect(menu.isOpen).toBe(false);
   });
@@ -1191,9 +1833,9 @@ describe("alternative action menu", () => {
     view.onKeyUp(space);expect(menu.isOpen).toBe(false);view.stopPanInertia();
   });
 
-  test("empty shapes stay hidden, and the first enclosed input enables the fading click-through indicator", () => {
+  test("empty rectangles offer flashcards and retain the fading click-through indicator", () => {
     const {view,menu,rectangle,draw}=setup("a4-grid",false);rectangle();
-    expect(menu.isAvailable).toBe(false);expect(menu.element.classList.contains("is-visible")).toBe(false);
+    expect(menu.isAvailable).toBe(true);expect(menu.element.classList.contains("is-visible")).toBe(true);
     draw([[230,250],[238,255]]);
     expect(menu.isAvailable).toBe(true);expect(menu.element.classList.contains("is-visible")).toBe(true);
     expect(menu.element.attributes["aria-hidden"]).toBe("false");menu.open();
@@ -1213,7 +1855,8 @@ describe("alternative action menu", () => {
     const rect=stroke([[0,0],[100,0],[100,100],[0,100],[0,0]],"rectangle");rect.primitive="rectangle";
     const ellipse=stroke(Array.from({length:73},(_,i)=>[50+50*Math.cos(i*Math.PI/36),50+30*Math.sin(i*Math.PI/36)]),"ellipse");
     ellipse.primitive="ellipse";ellipse.ellipse={cx:50,cy:50,rx:50,ry:30,rotation:0};
-    const enabled=(shape,ink)=>Boolean(registry.resolve(shape,{strokes:[shape,...ink],cellSize:16}));
+    expect(registry.resolve(rect,{strokes:[rect]}).slots[0].toolId).toBe("flashcard");
+    const enabled=(shape,ink)=>shape.primitive==="rectangle" ? require("../engine/alternative-targets").rectangleHasTargets(shape,{strokes:[shape,...ink]}) : Boolean(registry.resolve(shape,{strokes:[shape,...ink],cellSize:16}));
     for(const shape of [rect,ellipse]){
       expect(enabled(shape,[])).toBe(false);
       expect(enabled(shape,[stroke([[45,45],[55,55]],"inside")])).toBe(true);
@@ -1348,7 +1991,7 @@ describe("alternative action menu", () => {
   test("outside dismissal consumes the entire contact, and empty slots close without ink", () => {
     for(const where of ["outside","slot"]){
       const {view,menu,rectangle,pen}=setup();rectangle();menu.open();const before=view.getViewData();
-      const target=where==="slot"?menu.buttons[0].element:view.svg;
+      const target=where==="slot"?menu.buttons[1].element:view.svg;
       view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
       view.onPointerMove(pen(400,300,"pointermove",{buttons:1,target}));
       view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
@@ -3247,6 +3890,33 @@ describe("canvas navigation", () => {
     expect(writes).toBe(1);expect(animation().cancelled).toBe(true);
     const stopped=view.scrollEl.scrollTop;tick(1000);expect(view.scrollEl.scrollTop).toBe(stopped);
     expect(view.getViewData()).toBe(data);
+  });
+
+  test("flashcard close controls share compositor inertia and stay anchored through viewport callbacks and interruption",()=>{
+    for(const interrupt of [false,true]) {
+      const h=webAnimationHarness(),{view,event,advance,tick,document}=h;view.scrollEl.scrollTop=800;
+      const cards=h.attachFlashcards();recordAnimations(document,"createElement");
+      const frame=view.engine.document.createStroke([{x:100,y:900},{x:400,y:900},{x:400,y:1100},{x:100,y:1100},{x:100,y:900}],{id:"coast-card"});
+      frame.primitive="rectangle";view.engine.document.addWetStroke(frame);const card=view.engine.flashcards.create(frame.id);view.renderAll();cards.reveal(card.id);
+      const surfaceAnimate=view.surfaceEl.animate;view.surfaceEl.animate=(...args)=>{const animation=surfaceAnimate(...args);animation.startTime=100;return animation;};
+      const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"pen",button:2,buttons:2,stopPropagation(){}});
+      view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));advance(16);view.onPointerMove(mouse(320));view.onPointerEnd({...mouse(320,"pointerup"),buttons:0});
+      const control=cards.controls.get(card.id),motion=control.motion,left=control.group.style.left,top=control.group.style.top;
+      expect(motion).toBeDefined();expect(motion.startTime).toBe(h.animation().startTime);
+      expect(motion.options.duration).toBe(h.animation().options.duration);
+      const translated=()=>{
+        const progress=h.animation().currentTime/motion.options.duration,keys=motion.keyframes;
+        let i=1;while(i<keys.length-1&&keys[i].offset<progress)i++;
+        const a=keys[i-1],b=keys[i],t=(progress-a.offset)/(b.offset-a.offset);
+        return parseFloat(top)+parseFloat(a.translate.split(" ")[1])*(1-t)+parseFloat(b.translate.split(" ")[1])*t;
+      };
+      tick(100);expect(translated()).toBeCloseTo(view.svg.getBoundingClientRect().top+900,6);
+      cards.updateViewport();expect(control.group.style.left).toBe(left);expect(control.group.style.top).toBe(top);
+      if(interrupt)view.stopPanInertia();else tick(1500);
+      expect(motion.cancelled).toBe(true);expect(control.motion).toBeNull();
+      expect(parseFloat(control.group.style.top)).toBeCloseTo(view.svg.getBoundingClientRect().top+900,6);
+      expect(cards.isOpen(card.id)).toBe(true);
+    }
   });
 
   test("interrupting inertia preserves the displayed position for ink, zoom, drag, Escape and blur", () => {

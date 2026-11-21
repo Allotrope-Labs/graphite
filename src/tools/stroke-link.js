@@ -12,7 +12,7 @@ class StrokeLinkTool {
   static context(view,shape) {
     const candidates=view.engine.links.visibleStrokes().filter(stroke=>stroke.id!==shape.id &&
       !(shape.primitiveSources||[]).some(source=>source.id===stroke.id));
-    const sources=ellipseTargets(shape.ellipseBase||shape.ellipse,candidates);
+    const sources=ellipseTargets(shape.ellipseBase||shape.ellipse,view.flashcards?view.flashcards.selectable(candidates):candidates);
     if(!sources.length)return null;
     const existing=sources.map(stroke=>view.engine.links.sourceLink(stroke)).find(Boolean);
     if(existing) {view.strokeLinks?.openMenu(existing.id);return null;}
@@ -47,7 +47,7 @@ class StrokeLinkTool {
     this.cancelGesture();
     const engine=this.view.engine,sourceIds=new Set(engine.links.resolve(this.sourceIds).map(stroke=>stroke.id));
     const candidates=engine.links.visibleStrokes().filter(stroke=>stroke.id!==this.ellipseId&&!sourceIds.has(stroke.id));
-    const result=selectGestureTargets(points,candidates,{cellSize:engine.document.cellSize});
+    const result=selectGestureTargets(points,this.view.flashcards?this.view.flashcards.selectable(candidates):candidates,{cellSize:engine.document.cellSize});
     if(!result.strokes.length){this.host.status("Штрихи не найдены · повторите выделение");this.host.resumeTimer();return true;}
     this.view.cancelPreviewWork();
     const targets=result.strokes.map(stroke=>stroke.id);

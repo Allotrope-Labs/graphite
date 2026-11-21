@@ -7,6 +7,16 @@ const handwriting = (offset = 0) => Array.from({ length:61 }, (_, index) => ({
   x: offset + index / 4, y: 10 * Math.sin(index / 10), t: index * 4
 }));
 
+test("flashcard dust work is bounded by viewport and budget rather than document extent", () => {
+  const {particlesInRect,hash}=require("../src/flashcards/dust"),seed=hash("large");
+  const near={minX:0,minY:0,maxX:1024,maxY:768},far={minX:1e9,minY:1e9,maxX:1e9+1024,maxY:1e9+768};
+  const local=[...particlesInRect(seed,near,100)],remote=[...particlesInRect(seed,far,100)];
+  expect(local.length).toBeGreaterThan(1230);expect(remote.length).toBeGreaterThan(1230);
+  expect(local.length).toBeLessThan(1450);expect(remote.length).toBeLessThan(1450);
+  const bounded=[...particlesInRect(seed,{minX:0,minY:0,maxX:4096,maxY:4096},100)];
+  expect(bounded.length).toBeLessThanOrEqual(2400);expect(bounded.length).toBeGreaterThan(2150);
+});
+
 describe("long writing regressions", () => {
   test("undo snapshots share unchanged geometry and stay isolated from preview, restore and later edits", () => {
     const engine = makeEngine();

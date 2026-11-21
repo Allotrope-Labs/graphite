@@ -14,6 +14,17 @@ function wave() {
 }
 
 describe("alternative tool group", () => {
+  test("empty rectangle action creates one card, cancels stale work and routes existing cards to their persistent menu", () => {
+    const engine=new GraphiteEngine({symbols:{enabled:false}}),shape=ink("frame",[[0,0],[200,0],[200,100],[0,100],[0,0]]);
+    shape.primitive="rectangle";engine.document.addWetStroke(shape);
+    const registry=createAlternativeActionRegistry(),menu=registry.resolve(shape,{strokes:[shape]}),slot=menu.slots[0],tool=registry.toolFor(slot);
+    const calls=[],view={engine,cancelPreviewWork:()=>calls.push("cancel"),renderAll:()=>calls.push("render"),markDirty:()=>calls.push("dirty"),saveNow:()=>calls.push("save"),flashcards:{appear:()=>calls.push("appear"),openMenu:id=>calls.push(id)}};
+    const card=runAlternativeTool(tool,{engine,view,stroke:shape,slot});
+    expect(card.ownerStrokeIds).toEqual([shape.id]);expect(calls).toEqual(["cancel","appear","render","dirty","save"]);
+    expect(engine.history.undoCount).toBe(1);expect(engine.getContentStrokes()).toEqual([shape]);
+    calls.length=0;expect(tool.labelFor({view,stroke:shape})).toBe("Меню флеш-карточки");
+    expect(runAlternativeTool(tool,{engine,view,stroke:shape,slot})).toBe(false);expect(calls).toEqual([card.id]);expect(engine.history.undoCount).toBe(1);
+  });
   test("only the wave binds the initial color tool and preserves spare slots", () => {
     const registry=createAlternativeActionRegistry(),shape=wave(),stroke=ink("text",[[40,70],[40,80]]);
     const menu=registry.resolve(shape,{strokes:[shape,stroke],cellSize:16});

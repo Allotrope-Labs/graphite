@@ -29,6 +29,7 @@ class StrokeLinkPreview {
       svg.setAttribute("width",String(Math.max(16,width*scale)));svg.setAttribute("height",String(Math.max(16,height*scale)));
       view.renderTagBackdrops?.(svg,targets);
       for(const stroke of targets)svg.appendChild(view.createStrokePath(stroke,true));
+      view.flashcards?.renderer.renderDetached(svg,box);
       content.appendChild(svg);
     } else if(!link.tagOnly) {content.textContent="Цель удалена · двойной тап: дополнить или удалить ссылку";element.classList.add("is-broken");}
     else content.hidden=true;

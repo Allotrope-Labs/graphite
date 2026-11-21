@@ -184,6 +184,7 @@ class ToolHost {
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops({
       movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {}
     });
+    this.view.flashcards?.sync({ movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {} });
     return matrix;
   }
 
@@ -195,6 +196,7 @@ class ToolHost {
     for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
     this.transformPreview = null;
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops();
+    this.view.flashcards?.sync();
   }
 
   pointerUp(event) {

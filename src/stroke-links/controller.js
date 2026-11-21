@@ -20,12 +20,13 @@ class StrokeLinkController {
     for(const group of tags?.all||[])for(const stroke of tags.strokes(group))
       if(!source.some(item=>item.stroke.id===stroke.id))source.push({stroke,link:{id:`tag:${group.id}`,sourceStrokeIds:group.strokeIds,tagOnly:true}});
     const targets=links.all.flatMap(link=>links.targets(link));
-    const references=[this.view.engine.document,...links.all,...(tags?.all||[]),...source.map(item=>item.stroke).concat(targets)
+    const references=[this.view.engine.document,this.view.engine.document.flashcards,this.view.flashcards?.revision,...links.all,...(tags?.all||[]),...source.map(item=>item.stroke).concat(targets)
       .flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color])];
     if(references.length===this.sourceReferences.length&&references.every((value,i)=>value===this.sourceReferences[i]))return;
     this.sourceReferences=references;this.owners=new Map(source.map(item=>[item.stroke.id,item.link]));
     const groups=new Map();
-    for(const {stroke,link}of source){if(!groups.has(link.id))groups.set(link.id,{link,strokes:[]});groups.get(link.id).strokes.push(stroke);}
+    for(const {stroke,link}of source){const visible=this.view.flashcards?this.view.flashcards.exposed(stroke):stroke;if(!visible)continue;
+      if(!groups.has(link.id))groups.set(link.id,{link,strokes:[]});groups.get(link.id).strokes.push(visible);}
     this.sourceBoxes=[...groups.values()].map(group=>({...group,box:bboxOfStrokes(group.strokes.map(visualInk))}));
     if(this.preview.linkId)this.hideHover();
     if(this.menu&&!this.semantic(this.menu.linkId)&&!this.view.tagPicker?.session)this.closeMenu();
@@ -46,6 +47,7 @@ class StrokeLinkController {
   hoverHit(event,extra=0) {return this.boxHit(event,3+extra);}
   boxHit(event,padding) {
     const point=this.view.getPoint(event),pad=padding/this.view.zoom;
+    if (this.view.flashcards?.occludes(point)) return null;
     let best=null,distance=Infinity;
     for(const {link,strokes,box}of this.sourceBoxes) {
       if(point.x<box.minX-pad||point.x>box.maxX+pad||point.y<box.minY-pad||point.y>box.maxY+pad)continue;
@@ -83,7 +85,7 @@ class StrokeLinkController {
     const pending=this.pending={id:contact.id,at:this.win.performance.now(),timer:null};
     pending.timer=this.win.setTimeout(()=>{
       if(this.pending!==pending)return;this.pending=null;
-      if(this.view.ready&&!this.view.drawing&&!this.view.toolHost?.mode) {
+      if(this.view.ready&&!this.view.drawing&&!this.view.toolHost?.mode&&this.sourceBoxes.some(group=>group.link.id===pending.id)) {
         if(!this.semantic(pending.id)?.tagOnly)this.navigation.navigate(pending.id);
         else for(const stroke of this.view.engine.links.resolve(this.semantic(pending.id)?.sourceStrokeIds||[])) {
           const path=this.view.strokePaths.get(stroke.id);path?.classList.add("graphite-tag-tap");
@@ -116,7 +118,7 @@ class StrokeLinkController {
     this.hoverTimer=this.win.setTimeout(()=>{
       this.hoverTimer=null;
       const current=this.semantic(link.id),box=this.sourceBox(link.id);
-      if(current&&box&&!this.view.drawing&&!this.view.toolHost?.mode)this.preview.open(current,box);
+      if(current&&box&&!this.view.drawing&&!this.view.toolHost?.mode&&this.hoverHit(event)?.id===link.id)this.preview.open(current,box);
     },HOVER_MS);
   }
   cancelClose() {if(this.closeTimer!==null)this.win.clearTimeout(this.closeTimer);this.closeTimer=null;}

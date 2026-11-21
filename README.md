@@ -33,6 +33,7 @@ and document metadata, rather than flattened images.
 | **Structured ink fields** | Sparse VDB occupancy grids group strokes into editable fields; transform, scale, separate and merge them. |
 | **Connections between strokes** | Create stroke-to-stroke links with target previews and navigation. |
 | **Tags on handwritten ink** | Assign multiple tags, edit local bindings, and find drawings with native `tag:` search (verified on Obsidian 1.15.1 desktop). |
+| **Spatial flashcards** | Turn a recognized rectangle into a concealed answer; tap to reveal it, then write normally. Nested cards, link previews and viewport reset are supported. |
 | **Room to think** | Notebook-style grid paper or a free dotted canvas, with smooth zoom, scrolling and panning. |
 | **Editable documents** | Undo/redo, background processing on desktop and vector data stored inside the drawing file. |
 
@@ -81,11 +82,15 @@ can use these checked-in assets without rebuilding.
   press can open available contextual actions; see the detailed interaction guide.
 - Use `Ctrl` + mouse wheel to zoom. `Esc` cancels a gesture/menu; another `Esc`
   returns from a tool to writing.
+- Draw a rectangle and choose **Создать флеш-карточку** (“Create flashcard”) in its
+  contextual menu. Tap inside to reveal; use the external **×** to hide the answer.
+  Double-tap the frame to open its menu, including removal while preserving the frame and ink.
+  The frame has a wider, zoom-independent hitbox for easy tapping.
 - Open **Калибровка символов** to record personal symbols and **Настройки pie-menu**
   to tune the pressure menu.
 
 See [field tools](docs/FIELD_TOOLS.md), [contextual actions and stroke links](docs/ALTERNATIVE_ACTIONS.md)
-and [symbol recognition](docs/SYMBOLS.md) for the detailed behavior and developer notes.
+and [flashcards](docs/FLASHCARDS.md), plus [symbol recognition](docs/SYMBOLS.md), for detailed behavior and developer notes.
 These guides are currently in Russian.
 
 ## Development

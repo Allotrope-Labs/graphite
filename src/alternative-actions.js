@@ -65,7 +65,10 @@ function createAlternativeActionRegistry() {
     { id: "third", toolId: null }
   ] });
   registry.bindPrimitive("wave", "wave", { hasTargets: waveHasTargets });
-  registry.bindPrimitive("rectangle", "primitive", { hasTargets: rectangleHasTargets });
+  registry.registerMenu({ id: "rectangle", slots: [
+    { id: "first", toolId: "flashcard" }, { id: "second", toolId: null }, { id: "third", toolId: null }
+  ] });
+  registry.bindPrimitive("rectangle", "rectangle");
   return registry;
 }
 

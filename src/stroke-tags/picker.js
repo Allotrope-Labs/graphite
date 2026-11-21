@@ -6,7 +6,8 @@ const CHIP_MOTION = { duration: 100, easing: "cubic-bezier(.2,.7,.2,1)" };
 const RESIZE_MOTION = { duration: 250, easing: "cubic-bezier(.4,0,.2,1)" };
 
 function ellipseSelection(view, shape) {
-  return ellipseTargets(shape.ellipseBase || shape.ellipse, view.engine.links.visibleStrokes().filter(stroke =>
+  const visible = view.engine.links.visibleStrokes(), candidates = view.flashcards ? view.flashcards.selectable(visible) : visible;
+  return ellipseTargets(shape.ellipseBase || shape.ellipse, candidates.filter(stroke =>
     stroke.id !== shape.id && !(shape.primitiveSources || []).some(source => source.id === stroke.id))).flatMap(strokeIdentityIds);
 }
 
