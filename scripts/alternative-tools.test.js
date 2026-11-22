@@ -28,7 +28,7 @@ describe("alternative tool group", () => {
   test("only the wave binds the initial color tool and preserves spare slots", () => {
     const registry=createAlternativeActionRegistry(),shape=wave(),stroke=ink("text",[[40,70],[40,80]]);
     const menu=registry.resolve(shape,{strokes:[shape,stroke],cellSize:16});
-    expect(menu.id).toBe("wave");expect(menu.slots.map(slot=>slot.toolId)).toEqual(["text-color",null,null]);
+    expect(menu.id).toBe("wave");expect(menu.slots.map(slot=>slot.toolId)).toEqual(["text-color","stroke-width",null]);
     expect(registry.toolFor(menu.slots[0]).group).toBe(ALTERNATIVE_TOOL_GROUP);
     expect(registry.menus.get("primitive").slots.every(slot=>slot.toolId===null)).toBe(true);
     expect(require("../src/pie-menu").PIE_SECTORS.some(sector=>sector.toolId==="text-color")).toBe(false);

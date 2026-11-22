@@ -104,7 +104,7 @@ class FlashcardRenderer {
       if (!this.snapshot().visible.has(stroke) || !overlaps(visualInk(stroke).bbox, box) || resolvesStroke(stroke, owners)) continue;
       const style = this.inkStyle(stroke);
       const color = this.color(style?.stroke || stroke.color || rgb(fallback));
-      const thickness = Math.max(.1, parseFloat(style?.strokeWidth) || stroke.width || 2);
+      const thickness = Math.max(.1, parseFloat(style?.strokeWidth) || this.view.strokeWidth(stroke));
       const points = visualInk(stroke).points;
       const segment = (a, b) => {
         const length = Math.hypot(b.x - a.x, b.y - a.y), steps = Math.max(1, Math.ceil(length / cell));
@@ -222,10 +222,12 @@ class FlashcardRenderer {
       attribute(guard.polygon, "fill", this.base);
       style(guard.polygon, "display", keep.has(card.id) || this.controller.isOpen(card.id) ? "none" : "");
       const framePath = this.view.strokePaths.get(card.owner.id);
-      if (!guard.frame || guard.owner !== card.owner || guard.points !== card.owner.points || guard.path !== framePath || guard.color !== card.owner.color) {
+      const ownerWidth = this.view.strokeWidth(card.owner);
+      if (!guard.frame || guard.owner !== card.owner || guard.points !== card.owner.points || guard.path !== framePath || guard.color !== card.owner.color || guard.width !== ownerWidth) {
         guard.frame?.remove(); guard.frame = this.view.createStrokePath(card.owner, true);
         guard.frame.classList.remove("graphite-flashcard-owner"); guard.owner = card.owner; guard.group.appendChild(guard.frame);
         guard.points = card.owner.points; guard.path = framePath; guard.color = card.owner.color;
+        guard.width = ownerWidth;
       }
       const linked = !!this.view.linkVisualIds?.has(card.owner.id), tagged = !!this.view.tagVisualIds?.has(card.owner.id);
       if (guard.linked !== linked || guard.tagged !== tagged) {
@@ -234,8 +236,9 @@ class FlashcardRenderer {
       }
       if (card.transform) {
         const { scale = 1, dx = 0, dy = 0, origin = { x: 0, y: 0 } } = card.transform;
+        guard.frame.style.setProperty("--graphite-stroke-width", String(ownerWidth / scale));
         attribute(guard.frame, "transform", `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`);
-      } else if (guard.frame.hasAttribute("transform")) guard.frame.removeAttribute("transform");
+      } else if (guard.frame.hasAttribute("transform")) { guard.frame.removeAttribute("transform"); guard.frame.style.setProperty("--graphite-stroke-width", String(ownerWidth)); }
     }
     const plans = [];
     for (const card of visible) {

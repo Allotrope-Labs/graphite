@@ -2,8 +2,9 @@ const INDICATOR_SIZE = 24;
 const INDICATOR_PADDING = 8;
 
 class AlternativeActionMenu {
-  constructor(surface, { registry, onSelect = () => {}, labelFor = tool => tool?.label, onClose = () => {} }) {
+  constructor(surface, { registry, view, onSelect = () => {}, labelFor = tool => tool?.label, onClose = () => {} }) {
     this.registry = registry;
+    this.view = view; this.controls = [];
     this.onSelect = onSelect;
     this.labelFor = labelFor; this.onClose = onClose;
     this.doc = surface.ownerDocument;
@@ -30,6 +31,7 @@ class AlternativeActionMenu {
 
   reset() {
     this.close();
+    this.pinned = false;
     this.releasePointer();
     this.sequence = 0;
     this.lastTargetSequence = 0;
@@ -45,14 +47,17 @@ class AlternativeActionMenu {
     for (const [id, sequence] of this.recentStrokes) {
       if (this.sequence - sequence >= 2) this.recentStrokes.delete(id);
     }
-    if (this.target && this.sequence - this.target.sequence >= 2) this.hide();
+    if (!this.pinned && this.target && this.sequence - this.target.sequence >= 2) this.hide();
   }
 
   // Recognition can finish at pen-up, in a delayed preview, or in a worker.
   // Track completed input IDs, not object identities or render counts. This
   // also handles rectangles assembled from several strokes and compilation.
   sync(strokes, context = {}) {
-    if (this.pinned) return;
+    if (this.pinned) {
+      if (this.controls.some(control => control.session && !control.session.valid)) this.close();
+      else return;
+    }
     let next = null;
     for (const stroke of strokes) {
       const sequence = Math.max(this.recentStrokes.get(stroke.id) || 0,
@@ -77,15 +82,21 @@ class AlternativeActionMenu {
     const box = this.target.stroke.bbox;
     this.element.style.left = `${(box.maxX - origin.x) * zoom - INDICATOR_SIZE}px`;
     this.element.style.top = `${(box.maxY - origin.y) * zoom + INDICATOR_PADDING}px`;
+    if (this.isOpen) this.positionMenu();
   }
 
   open() {
     if (!this.target) return false;
     const menu = this.registry.menus.get(this.target.menuId);
     if (!menu?.slots.length) return false;
+    if (this.isOpen) return true;
     while (this.menuEl.firstChild) this.menuEl.removeChild(this.menuEl.firstChild);
     this.buttons = menu.slots.map(slot => {
       const tool = this.registry.toolFor(slot);
+      if (tool?.createControl && this.view) {
+        const control = tool.createControl({ view: this.view, stroke: this.target.stroke, slot });
+        if (control) { this.controls.push(control); this.menuEl.appendChild(control.element); this.pinned = true; return { element: control.element, slot, control }; }
+      }
       const button = this.doc.createElement("button");
       button.className = "graphite-alternative-slot";
       button.setAttribute("type", "button");
@@ -98,14 +109,35 @@ class AlternativeActionMenu {
     this.isOpen = true;
     this.menuEl.hidden = false;
     this.element.classList.add("is-open");
+    this.menuEl.classList.toggle("has-inline-control", this.controls.length > 0);
+    this.menuEl.setAttribute("role", this.controls.length ? "dialog" : "menu");
+    this.positionMenu();
     return true;
   }
 
+  positionMenu() {
+    if (!this.view?.scrollEl || !this.isOpen) return;
+    const viewport = this.view.scrollEl.getBoundingClientRect(), anchor = this.element.getBoundingClientRect();
+    this.menuEl.style.left = "30px"; this.menuEl.style.bottom = "0px";
+    this.menuEl.style.top = "auto";
+    this.menuEl.style.maxWidth = `${Math.max(0, viewport.right - viewport.left - 16)}px`;
+    const rect = this.menuEl.getBoundingClientRect(), width = rect.width || (this.controls.length ? 256 : 216);
+    const height = (rect.height || 130) - this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0);
+    const reserve = this.controls.length ? 26 : 0;
+    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, anchor.right + 6));
+    const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
+    this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.bottom = "auto"; this.menuEl.style.top = `${top - anchor.top}px`;
+  }
+
   close() {
+    const controls = this.controls, consumed = controls.some(control => control.session && !control.session.waveId);
+    this.controls = []; this.pinned = false;
     this.isOpen = false;
     this.menuEl.hidden = true;
     this.element.classList.remove("is-open");
+    for (const control of controls) { control.destroy(); control.session?.close(); }
     this.onClose();
+    if (consumed) { this.target = null; this.element.classList.remove("is-visible"); this.element.setAttribute("aria-hidden", "true"); }
   }
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
@@ -120,6 +152,8 @@ class AlternativeActionMenu {
   consume(event) { event.preventDefault(); event.stopPropagation?.(); }
 
   handlePointer(event) {
+    if (this.view?.tagPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
+    for (const control of this.controls) if (control.handlePointer(event)) return true;
     if (this.pointer) {
       if (event.pointerId !== this.pointer.id) return false;
       this.consume(event);
@@ -128,18 +162,20 @@ class AlternativeActionMenu {
         const selected = event.type === "pointerup" && press.button?.element.contains(event.target) &&
           Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 8;
         const target = this.target;
+        const session = this.controls[0]?.session;
+        const editContext = session && { document: session.document, sourceIds: [...session.sourceIds], waveId: session.waveId };
         this.releasePointer();
         if (selected && target) {
           const tool = this.registry.toolFor(press.button.slot);
           if (!tool?.keepMenuOpen) this.close();
-          if (tool) this.onSelect(tool, { stroke: target.stroke, slot: press.button.slot, menuId: target.menuId });
+          if (tool) this.onSelect(tool, { stroke: target.stroke, slot: press.button.slot, menuId: target.menuId, editContext });
         }
       }
       return true;
     }
     if (!this.isOpen || event.type !== "pointerdown" || event.button !== 0 || event.isPrimary === false) return false;
     this.consume(event);
-    const button = this.buttons.find(item => item.element.contains(event.target));
+    const button = this.buttons.find(item => !item.control && item.element.contains(event.target));
     this.pointer = { id: event.pointerId, button, x: event.clientX, y: event.clientY };
     if (!this.menuEl.contains(event.target)) this.close();
     // Swallow the entire outside contact, even if it moves or leaves the view.
@@ -156,6 +192,21 @@ class AlternativeActionMenu {
     this.pointer = null;
     if (press?.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
   }
+
+  keyDown(event) {
+    if (!this.isOpen) return false;
+    for (const control of this.controls) if (control.keyDown(event)) return true;
+    if (event.code === "Enter") {
+      const item = this.buttons.find(item => !item.control && item.element === this.doc.activeElement), target = this.target;
+      if (!item || !target) return false;
+      this.consume(event); const tool = this.registry.toolFor(item.slot); if (!tool) return true;
+      const session = this.controls[0]?.session, editContext = session && { document: session.document, sourceIds: [...session.sourceIds], waveId: session.waveId };
+      if (!tool.keepMenuOpen) this.close();
+      this.onSelect(tool, { stroke: target.stroke, slot: item.slot, menuId: target.menuId, editContext }); return true;
+    }
+    return false;
+  }
+  keyUp(event) { return this.controls.some(control => control.keyUp(event)); }
 
   destroy() { this.reset(); this.element.remove(); }
 }

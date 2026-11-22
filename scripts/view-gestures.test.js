@@ -9,6 +9,7 @@ class Element {
   constructor() {
     this.children = []; this.attributes = {}; this.style = {}; this.classes = new Set(); this.dataset = {};
     this.style.setProperty = (key,value) => { this.style[key]=value; };
+    this.style.getPropertyValue = key => this.style[key] || "";
     this.classList = {
       add: (...names) => names.forEach((name) => this.classes.add(name)),
       remove: (...names) => names.forEach((name) => this.classes.delete(name)),
@@ -33,7 +34,7 @@ class Element {
   contains(target) { return target === this || this.children.some(child => child.contains(target)); }
   getBoundingClientRect() { return { left:0, top:0, right:800, bottom:1000 }; }
   querySelectorAll(selector) { return this.children.flatMap(child => [...(selector === "button" && child.tagName === "BUTTON" ? [child] : []), ...child.querySelectorAll(selector)]); }
-  closest(selector) { return selector === "button" && this.tagName === "BUTTON" ? this : this.parentNode?.closest(selector); }
+  closest(selector) { return selector === "[data-graphite-ui]" && this.hasAttribute("data-graphite-ui") || selector === "button" && this.tagName === "BUTTON" ? this : this.parentNode?.closest(selector); }
   setPointerCapture(id) { this.pointerId = id; }
   hasPointerCapture(id) { return this.pointerId === id; }
   releasePointerCapture() { this.pointerId = null; }
@@ -45,6 +46,7 @@ class Element {
   createDiv(options) { return this.createEl("div", options); }
   createSpan(options) { return this.createEl("span", options); }
   addEventListener(name, handler) { this.events[name]=handler; }
+  removeEventListener(name, handler) { if (this.events[name] === handler) delete this.events[name]; }
   empty() { while (this.firstChild) this.removeChild(this.firstChild); }
 }
 
@@ -117,12 +119,16 @@ function harness(mode = "free-dots") {
     return view.pieMenu;
   };
   const attachAlternative = () => {
-    const doc = { createElement: () => new Element() };
+    const doc = context.document;
+    doc.createElement = tag => { const el = new Element(); el.ownerDocument = doc; el.tagName = tag.toUpperCase(); el.value = ""; return el; };
+    doc.defaultView = { ...doc.defaultView, performance: context.performance, setTimeout: context.setTimeout, clearTimeout: context.clearTimeout,
+      requestAnimationFrame: fn => context.requestAnimationFrame(() => fn(now)), cancelAnimationFrame: context.cancelAnimationFrame };
+    view.svg.ownerDocument = doc;
     view.surfaceEl.ownerDocument = doc;
     const { createAlternativeActionRegistry } = require("../src/alternative-actions");
     const { AlternativeActionMenu } = require("../src/alternative-menu");
     const registry = createAlternativeActionRegistry();
-    view.alternativeMenu = new AlternativeActionMenu(view.surfaceEl, { registry,
+    view.alternativeMenu = new AlternativeActionMenu(view.surfaceEl, { registry, view,
       onSelect: (tool, context) => require("../src/alternative-tools").runAlternativeTool(tool, { ...context, view, engine: view.engine }) });
     return view.alternativeMenu;
   };
@@ -173,6 +179,219 @@ function harness(mode = "free-dots") {
   };
   return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, document:context.document };
 }
+
+describe("stroke width control and contextual editing", () => {
+  function setup({ compiled = false, mixed = false } = {}) {
+    const h = harness(), { view } = h; h.attachLinks(); const menu = h.attachAlternative();
+    view.engine.configure({ symbols: { enabled: false }, arrowGestures: false });
+    const { createStroke, bboxOfStrokes } = require("../engine/geometry");
+    const a = createStroke([{ x: 20, y: 65 }, { x: 20, y: 80 }], { id: "width-a", preserveInk: true });
+    const b = createStroke([{ x: 60, y: 65 }, { x: 60, y: 80 }], { id: "width-b", preserveInk: true });
+    if (compiled) view.engine.document.addNode({ id: "width-node", kind: "text", strokes: [a, b], bbox: bboxOfStrokes([a, b]) });
+    else for (const stroke of [a, b]) view.engine.document.addWetStroke(stroke);
+    if (mixed) view.engine.widths.set([a.id], 50);
+    const wave = createStroke(Array.from({ length: 81 }, (_, i) => ({ x: i, y: 100 + 5 * Math.sin(i * Math.PI / 10) })), { id: "width-wave" });
+    wave.primitive = "wave"; view.engine.document.addWetStroke(wave); menu.strokeCompleted(wave); view.renderAll();
+    let saves = 0; view.saveNow = () => { saves++; }; view.app = { workspace: { activeLeaf: view.leaf } };
+    const pen = (x, y, type = "pointermove", target = view.svg, extra = {}) => ({ ...h.event(x, y, type), pointerType: "pen", buttons: type === "pointerup" ? 0 : 1, target, stopPropagation() {}, ...extra });
+    const open = () => {
+      menu.open(); const control = menu.controls[0];
+      control.rail.getBoundingClientRect = () => ({ left: 100, top: 20, right: 300, bottom: 22, width: 200, height: 2 }); return control;
+    };
+    return { ...h, menu, a, b, wave, pen, open, saves: () => saves };
+  }
+  test("inline control has eleven marks and opening/pressing current thumb is inert", () => {
+    const { view, open, menu, pen, saves } = setup(), before = view.getViewData(), count = view.engine.history.undoCount, control = open();
+    expect(menu.buttons[1].control).toBe(control); expect(control.element.tagName).toBe("DIV");
+    expect(control.rail.children.filter(child => child.className?.includes("graphite-width-tick"))).toHaveLength(11);
+    expect(control.slider.getAttribute("role")).toBe("slider"); expect(control.readout.textContent).toBe("+0%");
+    expect(control.slider.getAttribute("aria-valuemax")).toBe("150"); expect(control.header.getAttribute("aria-hidden")).toBe("true");
+    expect(control.ends.children.map(child => child.textContent)).toEqual(["+0%", "+150%"]);
+    view.onPointerDown(pen(100, 20, "pointerdown", control.thumb)); view.onPointerEnd(pen(100, 20, "pointerup", control.slider));
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    menu.close(); expect(view.widthSession).toBeNull();
+  });
+  test("wet and compiled ink preview without serialization, commit once at final up, and reset reversibly", () => {
+    for (const compiled of [false, true]) {
+      const { view, open, pen, a, wave, saves, menu } = setup({ compiled }), before = view.getViewData(), count = view.engine.history.undoCount, control = open();
+      const path = view.strokePaths.get(a.id), points = a.points;
+      view.onPointerDown(pen(200, 20, "pointerdown", control.slider));
+      expect(path.style["--graphite-stroke-width"]).toBe("3.5"); expect(view.getViewData()).toBe(before); expect(saves()).toBe(0);
+      view.onPointerMove(pen(260, 20, "pointermove", view.svg));
+      view.onPointerEnd(pen(300, 20, "pointerup", view.svg));
+      expect(view.engine.widths.increase(a)).toBe(150); expect(view.strokePaths.get(a.id)).toBe(path); expect(path.style["--graphite-stroke-width"]).toBe("5");
+      expect(view.engine.getContentStrokes().some(stroke => stroke.id === wave.id)).toBe(false);
+      expect(view.engine.history.undoCount).toBe(count + 1); expect(saves()).toBe(1); expect(a.points).toBe(points); expect(menu.isOpen).toBe(true);
+      view.onPointerDown(pen(100, 20, "pointerdown", control.slider)); view.onPointerEnd(pen(100, 20, "pointerup", control.slider));
+      expect(view.engine.widths.all).toEqual([]); expect(menu.isOpen).toBe(true); expect(view.widthSession.valid).toBe(true); expect(path.style["--graphite-stroke-width"]).toBe("2");
+      view.onPointerDown(pen(140, 20, "pointerdown", control.slider)); view.onPointerEnd(pen(140, 20, "pointerup", control.slider));
+      expect(view.engine.widths.increase(a)).toBe(30); expect(saves()).toBe(3);
+    }
+  });
+  test("cancel, lost capture, Escape and return to start cannot consume wave or save", () => {
+    for (const kind of ["pointercancel", "lostpointercapture", "Escape", "roundtrip", "blur", "close"]) {
+      const { view, open, pen, menu, saves } = setup(), before = view.getViewData(), control = open();
+      view.onPointerDown(pen(200, 20, "pointerdown", control.slider));
+      if (kind === "Escape") view.onKeyDown({ code: "Escape", target: control.slider, preventDefault() {}, stopPropagation() {} });
+      else if (kind === "blur") view.onWindowBlur();
+      else if (kind === "close") menu.close();
+      else view.onPointerEnd(pen(kind === "roundtrip" ? 100 : 200, 20, kind === "roundtrip" ? "pointerup" : kind, control.slider));
+      expect(view.getViewData()).toBe(before); expect(saves()).toBe(0); expect(view.strokePaths.get("width-a").style["--graphite-stroke-width"]).toBe("2");
+    }
+  });
+  test("mixed selection stays mixed until an explicit choice; keyboard repeats are one operation", () => {
+    const { view, open, saves } = setup({ mixed: true }), before = view.getViewData(), control = open(); expect(control.readout.textContent).toBe("Разные"); expect(view.getViewData()).toBe(before);
+    control.slider.focus(); const key = code => ({ code, target: control.slider, preventDefault() {}, stopPropagation() {} });
+    view.onKeyDown(key("ArrowRight")); view.onKeyDown({ ...key("ArrowRight"), repeat: true }); expect(saves()).toBe(0);
+    view.onKeyUp(key("ArrowRight")); expect(saves()).toBe(1); expect(view.engine.widths.selection(["width-a", "width-b"]).mixed).toBe(false);
+    expect(view.engine.widths.selection(["width-a", "width-b"]).increase).toBe(75);
+  });
+  test("color uses the frozen scope after width consumed the wave", () => {
+    const { view, open, pen, menu, a, saves } = setup(), control = open();
+    view.onPointerDown(pen(200, 20, "pointerdown", control.slider)); view.onPointerEnd(pen(200, 20, "pointerup", control.slider));
+    const target = menu.buttons[0].element; view.onPointerDown(pen(10, 10, "pointerdown", target)); view.onPointerEnd(pen(10, 10, "pointerup", target));
+    expect(a.color).toBe("#e05252"); expect(view.engine.widths.increase(a)).toBe(75); expect(saves()).toBe(2); expect(menu.isOpen).toBe(false);
+  });
+  test("width-only double taps require expanded ink contact; empty space remains writable", () => {
+    const { view, open, menu, pen, advance, a, saves } = setup(); open().session.commit(40); menu.close();
+    const tap = (x, y) => { view.onPointerDown(pen(x, y, "pointerdown")); advance(30); view.onPointerEnd(pen(x, y, "pointerup")); };
+    const count = view.engine.getContentStrokes().length; tap(40, 72); expect(view.engine.getContentStrokes()).toHaveLength(count + 1);
+    tap(25, 72); advance(80); tap(25, 72); expect(view.strokeLinks.menu?.control).toBeDefined();
+    expect(view.strokeLinks.menu.sourceIds).toContain(a.id); expect(view.strokeLinks.menu.control.readout.textContent).toBe("+40%"); expect(saves()).toBe(1);
+    const control = view.strokeLinks.menu.control; control.session.commit(0); expect(view.strokeLinks.menu).not.toBeNull(); expect(control.session.valid).toBe(true);
+    control.session.commit(80); expect(view.engine.widths.increase(a)).toBe(80);
+  });
+  test("rapid retargets keep fixed thumb size; reduced motion and teardown leave no animation frame", () => {
+    const { open, tick, frames, view, menu } = setup(), control = open();
+    control.choose(10); tick(30); const first = control.motion.sample(30).value; expect(first).toBeGreaterThan(0); expect(first).toBeLessThan(10);
+    control.choose(0); tick(150); expect(control.thumbPosition.style.transform).toBe("translateX(0%)");
+    view.motionQuery = { matches: true }; control.choose(10); expect(control.thumbPosition.style.transform).toBe("translateX(100%)");
+    expect(control.thumb.style.transform).toBeUndefined(); menu.close(); expect(control.frame).toBeNull(); expect(control.destroyed).toBe(true);
+  });
+  test("labels expand only during adjustment, reverse smoothly, and collapse on every end path", () => {
+    for (const kind of ["pointerup", "pointercancel", "lostpointercapture", "Escape", "blur", "close"]) {
+      const { view, open, pen, tick, menu } = setup(), control = open();
+      expect(control.expanded).toBe(false); expect(control.extraHeight).toBe(0);
+      view.onPointerDown(pen(200, 20, "pointerdown", control.slider)); tick(90);
+      expect(control.expanded).toBe(true); expect(control.extraHeight).toBeCloseTo(41.71875);
+      expect(control.header.getAttribute("aria-hidden")).toBe("false");
+      expect(control.element.classList.contains("has-revealed-labels")).toBe(true);
+      if (kind === "Escape") view.onKeyDown({ code: "Escape", target: control.slider, preventDefault() {}, stopPropagation() {} });
+      else if (kind === "blur") view.onWindowBlur();
+      else if (kind === "close") menu.close();
+      else view.onPointerEnd(pen(200, 20, kind, control.slider));
+      expect(control.expanded).toBe(false);
+      if (!control.destroyed) { expect(control.extraHeight).toBeCloseTo(41.71875); tick(90); expect(control.extraHeight).toBeCloseTo(8.25); }
+      tick(180);
+      expect(control.extraHeight).toBe(0); expect(control.expansionFrame).toBeNull();
+      expect(control.header.getAttribute("aria-hidden")).toBe("true");
+      expect(control.element.classList.contains("has-revealed-labels")).toBe(false);
+      expect(menu.menuEl.style["--graphite-width-menu-offset"]).toBe("0px");
+      menu.close();
+    }
+  });
+  test("legacy off-grid values survive opening and thumb taps; arrows choose adjacent new stops", () => {
+    const { view, open, menu, pen, a, b, saves } = setup();
+    view.engine.widths.set([a.id, b.id], 50); const control = open(), count = view.engine.history.undoCount;
+    expect(control.readout.textContent).toBe("+50%"); expect(control.slider.getAttribute("aria-valuenow")).toBe("50");
+    view.onPointerDown(pen(100 + 200 / 3, 20, "pointerdown", control.thumb));
+    view.onPointerEnd(pen(100 + 200 / 3, 20, "pointerup", control.slider));
+    expect(view.engine.widths.increase(a)).toBe(50); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    view.motionQuery = { matches: true };
+    const key = code => ({ code, target: control.slider, preventDefault() {}, stopPropagation() {} });
+    view.onKeyDown(key("ArrowLeft")); expect(control.extraHeight).toBe(52); expect(control.expansionFrame).toBeNull();
+    view.onKeyUp(key("ArrowLeft")); expect(control.extraHeight).toBe(0); expect(view.engine.widths.increase(a)).toBe(45);
+    view.onKeyDown(key("ArrowRight")); view.onKeyUp(key("ArrowRight")); expect(view.engine.widths.increase(a)).toBe(60);
+    menu.close(); expect(control.expansionFrame).toBeNull();
+  });
+  test("Space and native barrel cancel preview and enter navigation without applying width", () => {
+    for (const kind of ["space", "barrel"]) {
+      const { view, open, pen, saves, menu } = setup(), before = view.getViewData(), control = open();
+      view.onPointerDown(pen(200, 20, "pointerdown", control.slider));
+      if (kind === "space") view.onKeyDown({ code: "Space", target: control.slider, preventDefault() {}, stopPropagation() {} });
+      else view.onPointerMove(pen(200, 20, "pointermove", control.slider, { buttons: 3, button: 2 }));
+      expect(menu.isOpen).toBe(false); expect(view.widthSession).toBeNull(); expect(view.getViewData()).toBe(before); expect(saves()).toBe(0);
+    }
+  });
+  test("secondary pointers cannot steal preview or start ink", () => {
+    const { view, open, pen, saves } = setup(), control = open();
+    view.onPointerDown(pen(200, 20, "pointerdown", control.slider));
+    view.onPointerDown(pen(300, 20, "pointerdown", view.svg, { pointerId: 2, isPrimary: false }));
+    view.onPointerEnd(pen(300, 20, "pointerup", view.svg, { pointerId: 2, isPrimary: false }));
+    expect(control.pointer.id).toBe(1); expect(view.drawing).toBe(false); expect(saves()).toBe(0);
+    view.onPointerEnd(pen(200, 20, "pointerup", view.svg)); expect(saves()).toBe(1);
+  });
+  test("double tap composes identical tags, links and width while preserving link navigation", () => {
+    const { view, open, menu, pen, advance, a, b } = setup(); open().session.commit(40); menu.close();
+    const target = view.engine.addStroke([{ x: 400, y: 400 }, { x: 420, y: 430 }], { preserveInk: true });
+    const link = view.engine.links.create([a.id, b.id], [target.id]); view.engine.tags.add([a.id, b.id], "#width"); view.renderAll();
+    let navigated = 0; view.strokeLinks.navigation.navigate = id => { expect(id).toBe(link.id); navigated++; };
+    const tap = () => { view.onPointerDown(pen(24, 72, "pointerdown")); advance(30); view.onPointerEnd(pen(24, 72, "pointerup")); };
+    tap(); advance(400); expect(navigated).toBe(1); tap(); advance(40); tap();
+    expect(view.strokeLinks.menu.scopes).toHaveLength(1); expect(view.strokeLinks.menu.control.readout.textContent).toBe("+40%");
+    expect(view.strokeLinks.menu.buttons.map(item => item.action)).toEqual(["tags", "remove-tags", "append", "remove"]);
+  });
+  test("overlapping semantic scopes offer an explicit choice without unioning memberships", () => {
+    const { view, open, menu, pen, a, b } = setup(); open().session.commit(40); menu.close();
+    view.engine.tags.add([a.id], "#partial"); view.renderAll(); const controller = view.strokeLinks;
+    controller.openMenu(null, controller.editCandidates(pen(20, 72)));
+    expect(controller.menu.chooser).toBeDefined(); expect(controller.menu.control).toBeUndefined();
+    const width = controller.menu.scopes.find(scope => scope.facets.some(facet => facet.kind === "width"));
+    controller.menu.chooser.value = width.key; controller.menu.chooser.events.change();
+    expect(controller.menu.sourceIds.sort()).toEqual([a.id, b.id].sort());
+    const tags = controller.menu.scopes.find(scope => scope.facets.some(facet => facet.kind === "tags"));
+    controller.menu.chooser.value = tags.key; controller.menu.chooser.events.change(); expect(controller.menu.sourceIds).toEqual([a.id]);
+  });
+  test("clear, reload, Undo and changed target geometry cancel an uncommitted edit", async () => {
+    for (const kind of ["clear", "reload", "undo", "geometry"]) {
+      const { view, open, pen, a, saves } = setup(), before = view.getViewData(), control = open();
+      view.onPointerDown(pen(200, 20, "pointerdown", control.slider));
+      if (kind === "clear") view.clear();
+      else if (kind === "reload") { view.lastSerializedData = null; view.setViewData(before); }
+      else if (kind === "undo") await view.undo();
+      else { a.points = a.points.map(point => ({ ...point, x: point.x + 10 })); view.onPointerEnd(pen(200, 20, "pointerup", control.slider)); }
+      expect(view.engine.widths.all).toEqual([]); expect(saves()).toBe(0); expect(control.session.preview).toBeNull();
+    }
+  });
+  test("reset keeps legacy handwriting visible until the editor closes, then restores rendered text", () => {
+    const { view, open, menu, a, b } = setup({ compiled: true });
+    const node = view.engine.getNodes()[0]; node.renderMode = "text"; node.recognizedText = "word";
+    view.engine.widths.set([a.id, b.id], 40); view.renderAll();
+    const control = open(); control.session.commit(0);
+    expect(view.strokePaths.has(a.id)).toBe(true); expect(view.nodeHasLinkedInk(node)).toBe(true);
+    menu.close();
+    expect(view.widthSession).toBeNull(); expect(view.engine.editingInkIds).toEqual([]);
+    expect(view.strokePaths.has(a.id)).toBe(false);
+    expect(view.renderedNodes.get(node.id).nodeLayer.firstChild.textContent).toBe("word");
+  });
+  test("external geometry changes close both editor types without retaining a background-work lock", () => {
+    for (const contextual of [false, true]) {
+      const { view, open, menu, a, pen } = setup();
+      if (contextual) {
+        open().session.commit(40); menu.close();
+        view.strokeLinks.openMenu(null, view.strokeLinks.editCandidates(pen(20, 72)));
+      } else open();
+      const control = contextual ? view.strokeLinks.menu.control : menu.controls[0]; control.choose(8);
+      a.points = a.points.map(point => ({ ...point, x: point.x + 10 })); view.renderAll();
+      expect(control.destroyed).toBe(true); expect(control.session.preview).toBeNull(); expect(view.widthSession).toBeNull();
+      expect(view.engine.widths.increase(a)).toBe(contextual ? 40 : 0);
+    }
+  });
+  test("a tag picker shares its parent editor without swallowing slider keys or outside draft confirmation", () => {
+    const { view, open, menu, a, b, pen, attachPicker } = setup(); open().session.commit(40); menu.close();
+    view.engine.tags.add([a.id, b.id], "#width"); view.renderAll(); const picker = attachPicker();
+    view.strokeLinks.openMenu(null, view.strokeLinks.editCandidates(pen(20, 72)));
+    const controller = view.strokeLinks; controller.selectAction("tags", controller.menu.linkId);
+    const control = controller.menu.control; control.slider.focus();
+    const key = { code: "End", target: control.slider, preventDefault() {}, stopPropagation() {} };
+    view.onKeyDown(key); view.onKeyUp(key); expect(view.engine.widths.increase(a)).toBe(150); expect(picker.session).not.toBeNull();
+    picker.input.focus(); picker.input.value = "#outside-width";
+    const down = pen(500, 500, "pointerdown", view.scrollEl), up = pen(500, 500, "pointerup", view.scrollEl);
+    down.stopImmediatePropagation = up.stopImmediatePropagation = () => {};
+    expect(controller.menuPointer(down)).toBe(false); picker.handlePointer(down); picker.handlePointer(up);
+    expect(view.engine.tags.tags(a)).toContain("#outside-width"); expect(picker.session).toBeNull(); expect(controller.menu).toBeNull();
+  });
+});
 
 describe("flashcards on the canvas",()=>{
   function canvasContexts(document) {
@@ -231,8 +450,9 @@ describe("flashcards on the canvas",()=>{
   });
   test("hidden cards outrank link/tag boxes and remove concealed ink from semantic selection",()=>{
     const {view,cards,card,answer,tap,pen}=setup();
-    view.engine.tags.add([answer.id],"#answer");view.renderAll();
+    view.engine.tags.add([answer.id],"#answer");view.engine.widths.set([answer.id],50);view.renderAll();
     expect(view.strokeLinks.hit(pen(200,200))).toBeNull();expect(cards.selectable([answer])).toEqual([]);expect(cards.protects(answer)).toBe(true);
+    expect(view.strokeLinks.editCandidates(pen(200,200))).toEqual([]);
     tap();expect(view.strokeLinks.hit(pen(200,200))?.tagOnly).toBe(true);expect(cards.selectable([answer])).toHaveLength(1);expect(cards.protects(answer)).toBe(false);
     cards.hide(card.id,false);expect(view.strokeLinks.sourceBoxes).toEqual([]);
   });
@@ -771,12 +991,15 @@ describe("flashcards on the canvas",()=>{
     expect(view.strokeLinks.sourceBoxes.some(b=>b.link.tagOnly)).toBe(true);
   });
   test("transform preview follows owner geometry without document, history or VDB work; cancel restores coverage",()=>{
-    const {view,cards,card,shape}=setup(),before=view.getViewData(),history=view.engine.history.undoCount,grid=view.engine.document.grid.cells;
+    const {view,cards,card,shape}=setup();view.engine.widths.set([shape.id],100);view.renderAll();
+    const before=view.getViewData(),history=view.engine.history.undoCount,grid=view.engine.document.grid.cells;
     cards.sync({movingIds:new Set([shape.id]),transform:{dx:80,dy:40,scale:2}});
+    expect(cards.renderer.guards.get(card.id).frame.style["--graphite-stroke-width"]).toBe("2");
     expect(cards.cards[0].box).toEqual({minX:280,minY:240,maxX:880,maxY:640});
     expect(cards.hiddenAt({x:500,y:400})?.id).toBe(card.id);expect(cards.hiddenAt({x:150,y:150})).toBeNull();
     expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(history);expect(view.engine.document.grid.cells).toBe(grid);
     cards.sync();expect(cards.hiddenAt({x:150,y:150})?.id).toBe(card.id);
+    expect(cards.renderer.guards.get(card.id).frame.style["--graphite-stroke-width"]).toBe("4");
   });
   test("reduced motion and suspension stop scheduling; repeated reveal, close, removal and destruction release controls",()=>{
     const {view,cards,card,frames,tick}=setup();view.motionQuery={matches:true};
@@ -2056,7 +2279,7 @@ describe("alternative action menu", () => {
     wave.primitive="wave";view.engine.document.addWetStroke(wave);menu.strokeCompleted(wave);view.renderAll();
     const previous=view.strokePaths.get(first.id),otherPath=view.strokePaths.get(untouched.id);
     let saves=0;view.saveNow=async()=>{saves++;};
-    menu.open();expect(menu.buttons.map(button=>button.element.textContent)).toEqual(["Изменить цвет текста","[None]","[None]"]);
+    menu.open();expect(menu.buttons[0].element.textContent).toBe("Изменить цвет текста");expect(menu.buttons[1].control).toBeDefined();expect(menu.buttons[2].element.textContent).toBe("[None]");
     const target=menu.buttons[0].element;
     view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
     view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
@@ -2183,6 +2406,19 @@ describe("field tool view integration", () => {
     view.onPointerEnd(event(160,90,"pointerup"));
     expect(view.engine.document.getNode("field").bbox).toEqual({minX:40,minY:50,maxX:160,maxY:90});
     expect(view.engine.history.undoCount).toBe(1);
+  });
+
+  test("scaled preview and release preserve visual width and modifier identity", () => {
+    for (const finish of ["pointerup", "pointercancel"]) {
+      const { view, event, tick } = harness(); const node = addField(view, "field", 40), stroke = node.strokes[0];
+      view.engine.widths.set([stroke.id], 60); const group = view.engine.widths.all[0].id; view.renderAll(); view.saveNow = () => {};
+      view.activateTool("transform"); view.onPointerDown(event(70, 60, "pointerdown")); view.onPointerEnd(event(70, 60, "pointerup"));
+      view.onPointerDown(event(100, 70, "pointerdown")); view.onPointerMove(event(160, 90)); tick();
+      expect(view.strokePaths.get(stroke.id).style["--graphite-stroke-width"]).toBe("1.6");
+      view.onPointerEnd(event(160, 90, finish));
+      expect(view.strokePaths.get(stroke.id).style["--graphite-stroke-width"]).toBe("3.2");
+      expect(view.engine.widths.all[0].id).toBe(group); expect(view.engine.widths.all[0].increase).toBe(60);
+    }
   });
 
   test("overlap taps cycle layers without geometry/history changes, while a drag moves the chosen layer", () => {
@@ -2340,6 +2576,21 @@ describe("field tool view integration", () => {
         expect(view.toolHost.selectedIds).toEqual(["box"]);
       }
     }
+  });
+
+  test("partial tagged handwriting compensates width on detached paths while its container scales", () => {
+    const { view, event, tick } = harness(), { createStroke, bboxOfStrokes } = require("../engine/geometry");
+    const strokes = [createStroke([{ x: 20, y: 20 }, { x: 40, y: 35 }], { id: "inside" }), createStroke([{ x: 150, y: 20 }, { x: 170, y: 35 }], { id: "outside" })];
+    view.engine.document.addNode({ id: "word", kind: "text", strokes, bbox: bboxOfStrokes(strokes) });
+    const box = createStroke([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }, { x: 0, y: 0 }], { id: "box-ink" }); box.primitive = "rectangle"; box.barrier = true;
+    view.engine.document.addNode({ id: "box", kind: "shape", primitive: "rectangle", barrier: true, strokes: [box], bbox: box.bbox });
+    view.engine.widths.set(["inside"], 100); view.engine.tags.add(["inside"], "#scaled"); view.engine.document.rebuildIndexesAndGrid(); view.renderAll(); view.saveNow = () => {};
+    view.activateTool("transform"); view.onPointerDown(event(50, 0, "pointerdown")); view.onPointerEnd(event(50, 0, "pointerup"));
+    view.onPointerDown(event(100, 100, "pointerdown")); view.onPointerMove(event(200, 200)); tick();
+    const path = view.toolHost.transformPreview.widthPaths.find(item => item.width === 4).path;
+    expect(path.classList.contains("graphite-stroke-tag")).toBe(true); expect(path.style["--graphite-stroke-width"]).toBe("2");
+    view.onPointerEnd(event(200, 200, "pointerup")); expect(view.strokePaths.get("inside").style["--graphite-stroke-width"]).toBe("4");
+    expect(view.engine.widths.resolve(["inside"])[0].bbox.minX).toBe(40); expect(view.engine.widths.resolve(["outside"])[0].bbox.minX).toBe(150);
   });
 
   test("local edits retain stationary SVG layers and wet paths, invalidate bindings/text and preserve node order", () => {

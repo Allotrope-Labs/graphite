@@ -147,7 +147,7 @@
 .graphite-stroke {
   fill: none;
   stroke: var(--graphite-stroke-color, var(--text-normal));
-  stroke-width: 2;
+  stroke-width: var(--graphite-stroke-width, 2);
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: none;
@@ -295,6 +295,50 @@
   border-color: var(--interactive-accent);
 }
 
+.graphite-alternative-menu.has-inline-control {
+  min-width: 0; width: 256px; box-sizing: border-box;
+  transform: translateY(var(--graphite-width-menu-offset, 0px));
+}
+.graphite-width-control {
+  position: relative; box-sizing: border-box; height: calc(30px + var(--graphite-width-extra, 0px));
+  flex: none; padding: 0 10px; min-width: 0;
+  border: 1px solid var(--graphite-pie-edge); border-radius: 4px;
+  background: var(--graphite-pie-tone-2); color: var(--graphite-pie-ink);
+  font-family: var(--font-interface); user-select: none; touch-action: none;
+}
+.graphite-width-header, .graphite-width-ends {
+  position: absolute; left: 10px; right: 10px; display: flex; align-items: center;
+  justify-content: space-between; gap: 6px; opacity: var(--graphite-width-label-opacity, 0);
+  visibility: hidden; pointer-events: none;
+}
+.graphite-width-control.has-revealed-labels .graphite-width-header,
+.graphite-width-control.has-revealed-labels .graphite-width-ends { visibility: visible; }
+.graphite-width-header { top: 8px; font-size: 12px; line-height: 16px; }
+.graphite-width-value { min-width: 42px; text-align: right; font-variant-numeric: tabular-nums; color: var(--interactive-accent); }
+.graphite-width-slider { position: absolute; left: 10px; right: 10px; top: 50%; height: 30px; transform: translateY(-50%); padding: 0 13px; outline: none; cursor: ew-resize; }
+.graphite-width-rail { position: absolute; left: 13px; right: 13px; top: 14px; height: 2px; background: color-mix(in srgb, var(--graphite-pie-ink) 22%, transparent); }
+.graphite-width-fill { position: absolute; top: 0; left: 0; width: 100%; height: 2px; transform-origin: left center; background: var(--interactive-accent); pointer-events: none; }
+.graphite-width-tick { position: absolute; top: -2px; width: 1px; height: 6px; background: color-mix(in srgb, var(--graphite-pie-ink) 35%, transparent); pointer-events: none; }
+.graphite-width-tick.is-major { top: -3px; height: 8px; }
+.graphite-width-thumb-position { position: absolute; left: 0; top: -12px; width: 100%; height: 26px; pointer-events: none; }
+.graphite-width-thumb {
+  position: absolute; left: 0; top: 0; width: 26px; height: 26px; box-sizing: border-box;
+  transform: translateX(-50%); border: 1px solid color-mix(in srgb, var(--interactive-accent) 65%, var(--graphite-pie-edge));
+  border-radius: 3px; background: var(--graphite-pie-tone-1); color: var(--graphite-pie-ink);
+  display: grid; place-items: center; box-shadow: 0 1px 4px rgb(0 0 0 / 22%); pointer-events: auto;
+}
+.graphite-width-thumb svg { display: block; width: 20px; height: 20px; flex: none; pointer-events: none; }
+.graphite-width-slider:focus-visible .graphite-width-thumb { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.graphite-width-slider[aria-disabled="true"] { opacity: .45; cursor: default; }
+.graphite-width-ends { bottom: 6px; font-size: 10px; line-height: 12px; color: color-mix(in srgb, var(--graphite-pie-ink) 52%, transparent); }
+.graphite-width-control.is-mixed .graphite-width-thumb { border-style: dashed; }
+.graphite-width-control.is-mixed .graphite-width-fill { opacity: .35; }
+.graphite-scope-chooser { width: 100%; min-height: 30px; background: var(--graphite-pie-tone-2); color: var(--graphite-pie-ink); border: 1px solid var(--graphite-pie-edge); font-size: 12px; }
+.graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui],
+.graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui] * { cursor: default !important; }
+.graphite-scroll.has-graphite-canvas-cursor .graphite-width-slider,
+.graphite-scroll.has-graphite-canvas-cursor .graphite-width-slider * { cursor: ew-resize !important; }
+
 .graphite-tool-layer, .graphite-field-join { pointer-events: none; }
 .graphite-field-join {
   stroke: var(--interactive-accent);
@@ -350,7 +394,7 @@
 }
 
 .graphite-erase-target {
-  stroke-width: 2.6;
+  stroke-width: calc(var(--graphite-stroke-width, 2) * 1.3);
 }
 
 .graphite-zoom {

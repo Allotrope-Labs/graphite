@@ -64,6 +64,7 @@ class CanvasCursor {
 
   move(event) {
     if (event.isPrimary === false) return;
+    if (event.target?.closest?.("[data-graphite-ui]")) { this.hide(); return; }
     if (event.pointerType !== "pen" && event.pointerType !== "mouse") {
       this.hide();
       return;

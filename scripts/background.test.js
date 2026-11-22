@@ -10,6 +10,25 @@ const state = (engine) => ({ wetStrokes: engine.getWetStrokes(), nodes: engine.g
 const geometry = (engine) => engine.getNodes().map((node) => ({kind:node.kind,primitive:node.primitive,
   strokes:node.strokes, bbox:node.bbox, vdb:node.vdb, arrow:node.arrow}));
 
+test("source and bundled workers preserve width-only edits, fixed groups and resets", async () => {
+  for (const filename of [workerPath, path.resolve(__dirname, "../engine-worker.js")]) {
+    const background = new BackgroundEngine(filename);
+    try {
+      const engine = new GraphiteEngine({ ...options, arrowGestures: false });
+      const a = engine.addStroke([{ x: 100, y: 100 }, { x: 140, y: 120 }], { preserveInk: true });
+      const b = engine.addStroke([{ x: 120, y: 80 }, { x: 120, y: 140 }], { preserveInk: true });
+      engine.widths.set([a.id], 30); const input = () => ({ ...engine.document.captureState(), canvas: engine.document.canvas });
+      await background.run("preview", engine.options, input()); engine.widths.set([a.id], 80);
+      const expected = engine.document.captureState().strokeWidthModifiers;
+      engine.applyBackgroundResult(await background.run("compile", engine.options, input()), "compile");
+      expect(engine.widths.all).toEqual(expected); expect(engine.widths.increase(b)).toBe(0);
+      engine.undo(); expect(engine.widths.all).toEqual(expected); engine.redo(); expect(engine.widths.all).toEqual(expected);
+      engine.widths.set([a.id], 0); engine.applyBackgroundResult(await background.run("preview", engine.options, input()), "preview");
+      expect(engine.widths.all).toEqual([]);
+    } finally { background.close(); }
+  }
+});
+
 test("source and bundled workers preserve tag-only edits, fixed membership, and history", async () => {
   for (const filename of [workerPath, path.resolve(__dirname, "../engine-worker.js")]) {
     const background = new BackgroundEngine(filename);

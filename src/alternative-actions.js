@@ -61,7 +61,7 @@ function createAlternativeActionRegistry() {
       !(shape.primitiveSources||[]).some(source=>source.id===stroke.id))).length>0 });
   registry.registerMenu({ id: "wave", slots: [
     { id: "first", toolId: "text-color" },
-    { id: "second", toolId: null },
+    { id: "second", toolId: "stroke-width" },
     { id: "third", toolId: null }
   ] });
   registry.bindPrimitive("wave", "wave", { hasTargets: waveHasTargets });

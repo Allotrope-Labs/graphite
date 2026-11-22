@@ -152,12 +152,16 @@ class ToolHost {
     if (!preview) {
       const document = this.view.engine.document, nodeMap = new Map(document.nodes.map(node => [node.id,node]));
       const sourceByStroke = new Map(document.nodes.flatMap(node => node.strokes.map(stroke => [stroke.id,node])));
-      preview = this.transformPreview = { nodes:[], layers:[], temporary:[], hidden:[] };
+      preview = this.transformPreview = { nodes:[], layers:[], temporary:[], hidden:[], widthPaths:[] };
       for (const original of session.originals) {
         const source = sourceByStroke.get(original.strokes[0].id), rendered = this.view.renderedNodes.get(source.id);
         if (source.strokes.length === original.strokes.length) {
           preview.nodes.push(original);
           preview.layers.push(rendered.nodeLayer, rendered.debugLayer);
+          for (const stroke of original.strokes) {
+            const path = this.view.strokePaths.get(stroke.id);
+            if (path) preview.widthPaths.push({ path, width: this.view.strokeWidth(stroke) });
+          }
         } else {
           // A container may own only some strokes of a text node. Stage its
           // moving/stationary fragments without splitting the real document.
@@ -173,7 +177,11 @@ class ToolHost {
             this.view.nodeGroup.insertBefore(fragment.nodeLayer,rendered.nodeLayer);
             this.view.debugGroup.insertBefore(fragment.debugLayer,rendered.debugLayer);
             preview.temporary.push(fragment.nodeLayer,fragment.debugLayer);
-            if (moving) { preview.nodes.push(visual); preview.layers.push(fragment.nodeLayer,fragment.debugLayer); }
+            if (moving) {
+              preview.nodes.push(visual); preview.layers.push(fragment.nodeLayer,fragment.debugLayer);
+              const paths = [...fragment.nodeLayer.children].filter(path => (path.getAttribute("class") || "").split(/\s+/).includes("graphite-stroke"));
+              for (let i = 0; i < visual.strokes.length; i++) preview.widthPaths.push({ path: paths[i], width: this.view.strokeWidth(visual.strokes[i]) });
+            }
           }
         }
       }
@@ -181,6 +189,8 @@ class ToolHost {
     const { scale = 1, dx = 0, dy = 0, origin = { x:0, y:0 } } = session.transform || {};
     const matrix = `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`;
     for (const layer of preview.layers) layer.setAttribute("transform",matrix);
+    // Geometry scales, visual pen width does not. Match the committed transform.
+    for (const { path, width } of preview.widthPaths) path.style.setProperty("--graphite-stroke-width", String(width / scale));
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops({
       movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {}
     });
@@ -192,6 +202,7 @@ class ToolHost {
     const preview = this.transformPreview;
     if (!preview) return;
     for (const layer of preview.layers) layer.removeAttribute("transform");
+    for (const { path, width } of preview.widthPaths) path.style.setProperty("--graphite-stroke-width", String(width));
     for (const layer of preview.temporary) layer.parentNode?.removeChild(layer);
     for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
     this.transformPreview = null;

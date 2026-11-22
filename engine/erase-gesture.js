@@ -86,7 +86,7 @@ function gestureCoverage(stroke, gesture) {
   return length > 0 ? covered / length : Number(insideHull(stroke.points[0], gesture.hull));
 }
 
-function findEraseTargets(points, strokes, state = null) {
+function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
   if (!Array.isArray(points) || points.length < 2) return [];
   const bboxOfGesture = computeBBox(points);
   // Live input appends samples in place; geometry caches require an immutable
@@ -94,9 +94,10 @@ function findEraseTargets(points, strokes, state = null) {
   const gestureStroke = { points: points.slice() };
   const touching = strokes.filter((stroke) => {
     const bbox = stroke.bbox || computeBBox(stroke.points);
-    if (bbox.maxX < bboxOfGesture.minX - 3 || bbox.minX > bboxOfGesture.maxX + 3 ||
-      bbox.maxY < bboxOfGesture.minY - 3 || bbox.minY > bboxOfGesture.maxY + 3) return false;
-    return strokeSeparation(gestureStroke, stroke).distance <= 3;
+    const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
+    if (bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance ||
+      bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance) return false;
+    return strokeSeparation(gestureStroke, stroke).distance <= tolerance;
   });
   if (!touching.length) return [];
   if (!state?.active) {

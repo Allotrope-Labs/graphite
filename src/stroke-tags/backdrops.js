@@ -3,7 +3,7 @@ const { strokeIdentityIds } = require("../../engine/stroke-identity");
 
 // One complete visual bounding box per binding, even across wet/compiled nodes.
 // Equal tag names never join independent bindings into a document-wide rectangle.
-function tagBoxes(strokes, groups = null, { movingIds, transform = {} } = {}) {
+function tagBoxes(strokes, groups = null, { movingIds, transform = {}, widthFor } = {}) {
   const owners = new Map(), boxes = new Map();
   if (groups) for (const group of groups) for (const id of group.strokeIds) {
     if (!owners.has(id)) owners.set(id, []);
@@ -13,6 +13,8 @@ function tagBoxes(strokes, groups = null, { movingIds, transform = {} } = {}) {
     const bindings = groups ? new Set(strokeIdentityIds(stroke).flatMap(id => owners.get(id) || [])) : new Set(["all"]);
     if (!bindings.size && groups) continue;
     let box = visualInk(stroke).bbox;
+    const radius = widthFor ? Math.max(0, widthFor(stroke) - 2) / 2 : 0;
+    if (radius) box = { minX: box.minX - radius, minY: box.minY - radius, maxX: box.maxX + radius, maxY: box.maxY + radius };
     if (movingIds?.has(stroke.id)) {
       const { scale = 1, dx = 0, dy = 0, origin = { x: 0, y: 0 } } = transform;
       box = { minX: origin.x + (box.minX - origin.x) * scale + dx, minY: origin.y + (box.minY - origin.y) * scale + dy,

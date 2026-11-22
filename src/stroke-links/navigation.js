@@ -64,9 +64,9 @@ class StrokeLinkNavigation {
     this.clearHighlight();
     const v=this.view,layer=this.svg("g",{class:"graphite-link-highlight","aria-hidden":"true","pointer-events":"none"});
     const pad=4/v.zoom;
-    for(const {bbox:box} of intersectionGroups(strokes))layer.appendChild(this.svg("rect",{
+    for(const group of intersectionGroups(strokes)){const box=v.engine.widths.bounds(group.strokes);layer.appendChild(this.svg("rect",{
       x:box.minX-pad,y:box.minY-pad,width:Math.max(.1,box.maxX-box.minX)+2*pad,height:Math.max(.1,box.maxY-box.minY)+2*pad,
-      rx:3/v.zoom}));
+      rx:3/v.zoom}));}
     // This layer must precede both compiled and wet ink, never cover the paths.
     v.nodeGroup.parentNode.insertBefore(layer,v.nodeGroup);this.highlight=layer;
     if(layer.animate&&!v.motionQuery?.matches) {

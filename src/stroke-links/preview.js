@@ -20,7 +20,7 @@ class StrokeLinkPreview {
     const viewport=view.scrollEl.getBoundingClientRect();
     const maxWidth=Math.max(80,Math.min(480,viewport.right-viewport.left-40)),maxHeight=Math.max(60,Math.min(320,(viewport.bottom-viewport.top)*.55));
     if(targets.length) {
-      const box=bboxOfStrokes(targets.map(visualInk)),pad=6/view.zoom;
+      const box=view.engine.widths.bounds(targets),pad=6/view.zoom;
       const width=Math.max(1,box.maxX-box.minX+pad*2),height=Math.max(1,box.maxY-box.minY+pad*2);
       // Shrink uniformly, then scroll very large targets instead of making ink illegible.
       const scale=Math.max(view.zoom*.35,Math.min(view.zoom,maxWidth/width,maxHeight/height));

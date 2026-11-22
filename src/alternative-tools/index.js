@@ -1,6 +1,8 @@
 const { waveTargets } = require("../alternative-targets");
 const { StrokeLinkTool } = require("../tools/stroke-link");
 const { ellipseSelection } = require("../stroke-tags/picker");
+const { WaveEditSession } = require("./wave-edit-session");
+const { StrokeWidthControl } = require("./stroke-width-control");
 
 const ALTERNATIVE_TOOL_GROUP = "alternative-menu";
 const TEST_TEXT_COLOR = "#e05252";
@@ -8,6 +10,14 @@ const TEST_TEXT_COLOR = "#e05252";
 // Alternative tools are one-shot actions on resolved strokes. Keep their
 // definitions separate from the persistent modes exposed by Pie-menu.
 const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
+  Object.freeze({ id: "stroke-width", group: ALTERNATIVE_TOOL_GROUP, label: "Толщина штрихов", session: true, keepMenuOpen: true,
+    run() { return false; },
+    createControl({ view, stroke }) {
+      if (!view) return null;
+      const session = WaveEditSession.fromWave(view, stroke);
+      return session ? new StrokeWidthControl(view, session) : null;
+    }
+  }),
   Object.freeze({ id: "flashcard", group: ALTERNATIVE_TOOL_GROUP, label: "Создать флеш-карточку", icon: "layers",
     labelFor({ view, stroke }) { return view.engine.flashcards.forStroke(stroke) ? "Меню флеш-карточки" : "Создать флеш-карточку"; },
     run({ engine, stroke }) { return engine.flashcards.create(stroke.id); }
@@ -52,6 +62,18 @@ function registerAlternativeTools(registry) {
 
 function runAlternativeTool(tool, context) {
   const { engine, view } = context;
+  // Only this scoped wave session may survive consumption of its source. Keep
+  // the normal stale-source guard for all other dispatches.
+  const edit = context.editContext;
+  if (tool.id === "text-color" && edit?.document === engine.document) {
+    const targets = engine.widths.resolve(edit.sourceIds), wave = engine.getContentStrokes().find(stroke => stroke.id === edit.waveId);
+    if (!targets.length) return false;
+    view?.cancelPreviewWork();
+    const feedback = wave ? view?.captureColorFeedback(wave, targets) : null;
+    const changed = engine.setStrokeColor(targets.map(stroke => stroke.id), context.slot?.color || TEST_TEXT_COLOR, { consumeStrokeId: wave?.id });
+    if (changed && view) { view.renderAll(); if (feedback) view.playColorFeedback(feedback); view.markDirty(); view.saveNow(); }
+    return changed;
+  }
   if (tool.id === "stroke-tags" && view?.tagPicker?.session) return tool.run(context);
   if (tool.id === "stroke-link" && view?.tagPicker?.session) {
     const {sourceIds,ellipseId} = view.tagPicker.session;
