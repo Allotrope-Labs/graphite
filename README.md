@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.14.5 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.14.6 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -34,13 +34,14 @@ and document metadata, rather than flattened images.
 | **Connections between strokes** | Create stroke-to-stroke links with target previews and navigation. |
 | **Tags on handwritten ink** | Assign multiple tags, edit local bindings, and find drawings with native `tag:` search (verified on Obsidian 1.15.1 desktop). |
 | **Spatial flashcards** | Turn a recognized rectangle into a concealed answer; tap to reveal it, then write normally. Nested cards, link previews and viewport reset are supported. |
+| **Reversible stroke thickness** | Adjust selected ink from +0% to +150% with live preview, compact controls, and double-tap re-editing. |
 | **Room to think** | Notebook-style grid paper or a free dotted canvas, with smooth zoom, scrolling and panning. |
 | **Editable documents** | Undo/redo, background processing on desktop and vector data stored inside the drawing file. |
 
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.14.5**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.14.6**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.

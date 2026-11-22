@@ -1,8 +1,9 @@
 # Changelog
 
-## [0.14.5] - 2026-11-22
+## [0.14.6] - 2026-11-22
 
 Changes since the published 0.14.1 release.
+The existing 0.14.5 development tag is retained at its original commit.
 
 ### Added
 
@@ -45,5 +46,5 @@ Changes since the published 0.14.1 release.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
-[0.14.5]: https://github.com/DM-13-Prod/graphite/compare/0.14.1...0.14.5
+[0.14.6]: https://github.com/DM-13-Prod/graphite/compare/0.14.1...0.14.6
 [0.14.1]: https://github.com/DM-13-Prod/graphite/releases/tag/0.14.1
