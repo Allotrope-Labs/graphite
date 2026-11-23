@@ -53,7 +53,7 @@ function createAlternativeActionRegistry() {
     { id: "third", toolId: null }
   ] });
   registry.registerMenu({id:"ellipse",slots:[
-     {id:"first",toolId:"stroke-link"},{id:"second",toolId:"stroke-tags"},{id:"third",toolId:null}
+     {id:"first",toolId:"stroke-link"},{id:"second",toolId:"stroke-files"},{id:"third",toolId:"stroke-tags"}
   ]});
   registry.bindPrimitive("ellipse", "ellipse", { hasTargets: (shape,{strokes=[]}={}) =>
     ellipseTargets(shape.ellipseBase||shape.ellipse||{cx:(shape.bbox.minX+shape.bbox.maxX)/2,cy:(shape.bbox.minY+shape.bbox.maxY)/2,

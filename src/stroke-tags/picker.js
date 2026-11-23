@@ -41,10 +41,11 @@ class StrokeTagPicker {
     return this.open(sourceIds, { ellipseId: shape.id, parent: this.view.alternativeMenu.menuEl });
   }
   open(sourceIds, { ellipseId, parent } = {}) {
+    if (this.view.filePicker !== this) this.view.filePicker?.close(false);
     this.close(false); this.view.cancelPreviewWork(); this.view.cancelTimer();
     this.view.strokeLinks.clearPending(); this.view.strokeLinks.hideHover();
     this.session = { sourceIds: [...sourceIds], ellipseId, parent };
-    if (ellipseId) this.view.alternativeMenu.pinned = true;
+    if (ellipseId || parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     const el = this.element = this.doc.createElement("div"); el.className = "graphite-tag-picker";
     el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Теги выбранных штрихов");
     el.tabIndex = -1;
@@ -350,6 +351,7 @@ class StrokeTagPicker {
   stopInertia() { if (this.frame !== null) this.win.cancelAnimationFrame(this.frame); this.frame = null; }
   keyDown(event) {
     if (!this.session) return false;
+    if (this.session.parent?.contains(event.target)) return false;
     if (event.code === "Escape") { event.preventDefault(); event.stopPropagation(); this.close(); return true; }
     if (event.isComposing || this.composing) return true;
     if ((event.ctrlKey || event.metaKey) && ["KeyZ", "KeyY"].includes(event.code) && event.target !== this.input) { this.close(); return false; }

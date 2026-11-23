@@ -1,14 +1,55 @@
-const { bboxOfStrokes } = require("../../engine/geometry");
-const { visualInk } = require("../../engine/stroke-selection");
+const { staticPreview } = require("../obsidian-files/static-preview");
+
+function markdownSnippet(raw, linkText, cache) {
+  const subpath = linkText.slice(linkText.indexOf("#") + 1);
+  let position;
+  if (linkText.includes("#") && subpath.startsWith("^")) position = cache?.blocks?.[subpath.slice(1)]?.position;
+  else if (linkText.includes("#")) {
+    const normalize = value => value.trim().replace(/\s+/g, " ").toLowerCase();
+    position = cache?.headings?.find(item => normalize(item.heading) === normalize(subpath))?.position;
+  }
+  const start = position?.start?.offset || 0, end = position?.end?.offset;
+  // Keep complete Markdown blocks where practical; the viewport limits height.
+  const limit = start + 2400, boundary = raw.indexOf("\n\n", limit);
+  return raw.slice(start, subpath.startsWith("^") && end ? Math.min(end, limit) : boundary >= 0 && boundary < limit + 600 ? boundary : limit);
+}
 
 class StrokeLinkPreview {
   constructor(controller) {this.controller=controller;this.view=controller.view;this.element=null;}
   open(link,sourceBox) {
     this.close();
-    const view=this.view,doc=view.svg.ownerDocument,win=doc.defaultView,targets=link.tagOnly?[]:view.engine.links.targets(link);
+    const view=this.view,doc=view.svg.ownerDocument,targets=link.tagOnly||link.fileOnly?[]:view.engine.links.targets(link);
     const element=doc.createElement("div");element.className="graphite-link-preview";
-    element.setAttribute("role","tooltip");element.setAttribute("aria-label","Предпросмотр ссылки на штрихи");
+    element.setAttribute("role","tooltip");element.setAttribute("aria-label","Предпросмотр ссылки");
     const tags=view.engine.tags?.selection(link.sourceStrokeIds)||[];
+    const files=view.engine.files?.selection(link.sourceStrokeIds)||[];
+    if(files.length) {
+      const list=doc.createElement("div");list.className="graphite-preview-files";
+      for(const target of files) {
+        const row=doc.createElement("a");row.href="#";row.textContent=target.alias?`${target.alias} · ${target.linkText}`:target.linkText;
+        const exists=view.app.metadataCache.getFirstLinkpathDest(target.linkText.split("#")[0],view.file?.path||"");
+        row.title=exists?target.linkText:"Файл не найден";
+        row.addEventListener("click",event=>{event.preventDefault();void view.app.workspace.openLinkText(target.linkText,view.file?.path||"",event.ctrlKey||event.metaKey);});list.appendChild(row);
+        const slot=doc.createElement("div");slot.className="graphite-preview-destination";list.appendChild(slot);
+        if(exists&&/^(gph|graphite)$/i.test(exists.extension)) {
+          void view.app.vault.cachedRead(exists).then(raw=>{if(this.element===element){slot.appendChild(staticPreview(doc,raw));this.position();}}).catch(()=>{});
+        } else if(exists?.extension==='md') {
+          void view.app.vault.cachedRead(exists).then(async raw=>{
+            if(this.element!==element)return;
+            const snippet=doc.createElement("div");snippet.className="graphite-file-snippet markdown-rendered";slot.appendChild(snippet);
+            const text=markdownSnippet(raw,target.linkText,view.app.metadataCache.getFileCache(exists));
+            const renderer=view.createMarkdownPreview?.();
+            if(renderer) {
+              const renderers=this.renderers;renderers.add(renderer);
+              try { await renderer.render(text,snippet,exists.path); }
+              finally { if(this.element!==element&&renderers.delete(renderer))renderer.close(); }
+            } else snippet.textContent=text;
+            if(this.element===element)this.position();
+          }).catch(()=>{});
+        }
+      }
+      element.appendChild(list);
+    }
     if(tags.length) {
       const header=doc.createElement("div");header.className="graphite-preview-tags";
       for(const {tag} of tags) {
@@ -31,10 +72,17 @@ class StrokeLinkPreview {
       for(const stroke of targets)svg.appendChild(view.createStrokePath(stroke,true));
       view.flashcards?.renderer.renderDetached(svg,box);
       content.appendChild(svg);
-    } else if(!link.tagOnly) {content.textContent="Цель удалена · двойной тап: дополнить или удалить ссылку";element.classList.add("is-broken");}
+    } else if(!link.tagOnly&&!link.fileOnly) {content.textContent="Цель удалена · двойной тап: дополнить или удалить ссылку";element.classList.add("is-broken");}
     else content.hidden=true;
     doc.body.appendChild(element);this.element=element;
     element.style.maxWidth=`${maxWidth+20}px`;content.style.maxWidth=`${maxWidth}px`;content.style.maxHeight=`${maxHeight}px`;
+    listBounds(element,maxHeight);
+    this.sourceBox=sourceBox;this.viewport=viewport;this.position();
+    element.classList.add("is-visible");
+    this.linkId=link.id;
+  }
+  position() {
+    const element=this.element,sourceBox=this.sourceBox,viewport=this.viewport;if(!element||!sourceBox||!viewport)return;
     const rect=element.getBoundingClientRect(),width=rect.width||160,height=rect.height||60;
     const center=(sourceBox.left+sourceBox.right)/2;
     const left=Math.max(viewport.left+8,Math.min(viewport.right-width-8,center-width/2));
@@ -42,9 +90,7 @@ class StrokeLinkPreview {
     let top=below?sourceBox.bottom+16:sourceBox.top-height-16;
     top=Math.max(viewport.top+8,Math.min(viewport.bottom-height-8,top));
     element.style.left=`${left}px`;element.style.top=`${top}px`;element.classList.toggle("is-below",below);
-    element.classList.add("is-visible");
-    this.bounds={left,top,right:left+width,bottom:top+height};this.sourceBox=sourceBox;
-    this.linkId=link.id;
+    this.bounds={left,top,right:left+width,bottom:top+height};
   }
   contains(point) {
     if(!this.element)return false;
@@ -55,7 +101,17 @@ class StrokeLinkPreview {
     const top=Math.min(source.bottom,box.bottom),bottom=Math.max(source.top,box.top);
     return point.x>=left-8&&point.x<=right+8&&point.y>=top&&point.y<=bottom;
   }
-  close() {this.element?.remove();this.element=null;this.linkId=null;}
+  close() {
+    this.element?.remove();this.element=null;this.linkId=null;
+    for(const renderer of this.renderers||[])renderer.close();
+    this.renderers?.clear();
+    this.renderers=new Set();
+  }
 }
 
-module.exports={StrokeLinkPreview};
+function listBounds(element,maxHeight) {
+  const list=element.querySelector?.(".graphite-preview-files");if(!list)return;
+  list.style.maxHeight=`${maxHeight}px`;list.style.overflow="auto";
+}
+
+module.exports={StrokeLinkPreview,markdownSnippet};

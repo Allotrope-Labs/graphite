@@ -24,19 +24,19 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
   }),
   Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, label: "Привязать к #tag", icon: "tag", session: true, keepMenuOpen: true,
     labelFor({view, stroke}) {
-      const selected = view.tagPicker?.session?.sourceIds || ellipseSelection(view, stroke);
+      if (view.tagPicker?.session || view.alternativeMenu?.pickerContext) return "Привязать к #tag";
+      const selected = ellipseSelection(view, stroke);
       return view.engine.tags.selection(selected).length ? "Удалить #tag" : "Привязать к #tag";
     },
     run({view, stroke}) {
       if (view.tagPicker?.session) {
-        const session = view.tagPicker.session;
-        const fade = view.captureStrokeFade(session.ellipseId);
-        const changed = view.engine.tags.remove(session.sourceIds, null, { consumeStrokeId: session.ellipseId });
-        view.tagPicker.close(); if (changed) { view.renderAll(); view.playStrokeFade(fade); view.markDirty(); view.saveNow(); } return changed;
+        closePicker(view, view.tagPicker); return true;
       }
       return view.tagPicker?.fromEllipse(stroke) || false;
     }}),
-  Object.freeze({id:"stroke-link",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на штрихи",icon:"link",session:true,keepMenuOpen:true,
+  Object.freeze({id:"stroke-files",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на заметку/файл",icon:"file-symlink",session:true,keepMenuOpen:true,
+    run({view,stroke}) { return view.filePicker?.fromEllipse(stroke) || false; }}),
+  Object.freeze({id:"stroke-link",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на штрих",icon:"link",session:true,keepMenuOpen:true,
     run({view,stroke}) {
       const context=StrokeLinkTool.context(view,stroke);
       return context?view.activateTool("stroke-link",context):false;
@@ -60,8 +60,29 @@ function registerAlternativeTools(registry) {
   return registry;
 }
 
+function closePicker(view, picker) {
+  const session = picker.session, menu = view.alternativeMenu;
+  picker.close(false);
+  // The first assignment may already have consumed the ellipse. Keep its
+  // frozen source selection for a subsequent press on the same launcher.
+  if (menu && session?.parent === menu.menuEl) {
+    menu.pickerContext = { ...session, sourceIds: [...session.sourceIds] }; menu.pinned = true;
+  }
+}
+
 function runAlternativeTool(tool, context) {
   const { engine, view } = context;
+  if (["stroke-link", "stroke-files", "stroke-tags"].includes(tool.id) && view?.filePicker?.session) {
+    const { sourceIds, ellipseId, parent } = view.filePicker.session;
+    if (tool.id === "stroke-files") { closePicker(view, view.filePicker); return true; }
+    view.filePicker.close(false);
+    if (tool.id === "stroke-link") { view.alternativeMenu?.close(); return view.activateTool("stroke-link", { sourceIds, ellipseId }); }
+    return view.tagPicker.open(sourceIds, { ellipseId, parent });
+  }
+  if (tool.id === "stroke-files" && view?.tagPicker?.session) {
+    const { sourceIds, ellipseId, parent } = view.tagPicker.session;
+    view.tagPicker.close(false); return view.filePicker.open(sourceIds, { ellipseId, parent });
+  }
   // Only this scoped wave session may survive consumption of its source. Keep
   // the normal stale-source guard for all other dispatches.
   const edit = context.editContext;
@@ -79,6 +100,15 @@ function runAlternativeTool(tool, context) {
     const {sourceIds,ellipseId} = view.tagPicker.session;
     view.tagPicker.close();
     return view.activateTool("stroke-link", {sourceIds,ellipseId});
+  }
+  const pickerContext = view?.alternativeMenu?.pickerContext;
+  if (pickerContext && tool.id === "stroke-link") {
+    const { sourceIds, ellipseId } = pickerContext;
+    view.alternativeMenu.close(); return view.activateTool("stroke-link", { sourceIds, ellipseId });
+  }
+  if (pickerContext && ["stroke-files", "stroke-tags"].includes(tool.id)) {
+    const picker = tool.id === "stroke-files" ? view.filePicker : view.tagPicker;
+    return picker.open(pickerContext.sourceIds, { ellipseId: pickerContext.ellipseId, parent: pickerContext.parent });
   }
   // Recognition and compilation may have replaced the menu's stroke object.
   const strokes = engine.getContentStrokes();

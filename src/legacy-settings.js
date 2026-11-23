@@ -39,6 +39,8 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
     containerEl.createEl("p", {
       text: "Настройки применяются ко всем открытым листам Graphite."
     });
+    new Setting(containerEl).setName("Нативный Graph и файловые ссылки")
+      .setDesc(`${this.plugin.graphAdapter?.status || "Graph ещё не открыт"}. ${this.plugin.referenceUpdater?.status || "Индекс ссылок недоступен"}. Иконка ноды использует цвет фона темы.`);
 
     containerEl.createEl("h3", { text: "Навигация по холсту" });
     new Setting(containerEl).setName("Плавный зум")

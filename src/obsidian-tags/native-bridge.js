@@ -14,7 +14,7 @@ class NativeTagBridge {
   }
   start() {
     const bridge = this, cache = this.app.metadataCache;
-    if (!cache || !["getCache", "getFileCache", "iterateFileCache", "isUserIgnored", "trigger"].every(name => typeof cache[name] === "function")) return false;
+    if (!cache || !["getCache", "getFileCache", "isUserIgnored", "trigger"].every(name => typeof cache[name] === "function")) return false;
     this.wrap(cache, "getCache", original => function(path) { return (!bridge.closed && bridge.index.get(path)?.cache) || original.call(this, path); });
     this.wrap(cache, "getFileCache", original => function(file) { return (!bridge.closed && bridge.index.get(file?.path)?.cache) || original.call(this, file); });
     this.wrap(cache, "iterateFileCache", original => function(callback) {
@@ -22,6 +22,14 @@ class NativeTagBridge {
       const seen = new Set();
       original.call(this, (path, metadata) => { seen.add(path); callback(path, bridge.index.get(path)?.cache ?? metadata); });
       for (const [path, entry] of bridge.index.entries) if (!seen.has(path) && !cache.isUserIgnored(path)) callback(path, entry.cache);
+    });
+    if (!cache.iterateFileCache) this.wrap(cache, "getTags", original => function(...args) {
+      const result = original.apply(this, args);
+      for (const entry of bridge.index.entries.values()) if (!cache.isUserIgnored(entry.path)) for (const { tag } of entry.cache.tags || []) {
+        const parts = tag.split("/");
+        while (parts.length) { const name = parts.join("/"); result[name] = (result[name] || 0) + 1; parts.pop(); }
+      }
+      return result;
     });
     this.wrap(this.app.viewRegistry?.viewByType, "search", original => function(...args) {
       const view = original.apply(this, args); if (!bridge.closed) bridge.attach(view); return view;

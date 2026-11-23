@@ -55,7 +55,7 @@ class StrokeWidthControl {
     const ends = this.ends = this.doc.createElement("div"); ends.className = "graphite-width-ends"; ends.setAttribute("aria-hidden", "true");
     for (const value of ["+0%", `+${STROKE_WIDTH_MAX}%`]) { const span = this.doc.createElement("span"); span.textContent = value; ends.appendChild(span); }
     el.append(header, this.slider, ends);
-    this.onBlur = () => { if (this.keyboard) this.finish(); };
+    this.onBlur = () => { this.slider.classList.remove("is-pointer-input"); if (this.keyboard) this.finish(); };
     this.slider.addEventListener("blur", this.onBlur);
     this.motionChange = () => { if (view.motionQuery?.matches) { this.position(this.index, true); this.setExpanded(this.expanded, true); } };
     view.motionQuery?.addEventListener?.("change", this.motionChange);
@@ -106,9 +106,9 @@ class StrokeWidthControl {
     if (menu) menu.style.setProperty("--graphite-width-menu-offset", `${-extra / 2}px`);
   }
   paint(value) {
-    // A 2D translation lets Chromium paint the SVG directly at its destination,
-    // rather than filtering a tiny composited texture at fractional positions.
-    this.thumbPosition.style.transform = `translateX(${clamp(value) * 10}%)`;
+    // A zero-width anchor positions the SVG without a full-width translated box
+    // extending the menu's scrollable area beyond the end of the rail.
+    this.thumbPosition.style.left = `${clamp(value) * 10}%`;
     this.fill.style.transform = `scaleX(${clamp(value) / 10})`;
   }
   position(index, immediate = false) {
@@ -165,6 +165,7 @@ class StrokeWidthControl {
     if (event.button !== 0 || event.isPrimary === false || !this.session.valid) return true;
     if (!this.slider.contains(event.target)) return true;
     if (this.keyboard) this.finish();
+    this.slider.classList.add("is-pointer-input");
     this.slider.focus?.({ preventScroll: true });
     const onThumb = this.thumb.contains(event.target);
     this.pointer = { id: event.pointerId, onThumb, startX: event.clientX, startIndex: this.index, capture: this.slider };
@@ -176,6 +177,7 @@ class StrokeWidthControl {
   keyDown(event) {
     if (this.doc.activeElement !== this.slider && !this.element.contains(event.target)) return false;
     if (event.ctrlKey || event.metaKey || event.altKey) return false;
+    this.slider.classList.remove("is-pointer-input");
     if (event.code === "Escape" && (this.keyboard || this.pointer)) { this.consume(event); this.cancel(); return true; }
     if (event.code === "Enter") { this.consume(event); this.finish(); return true; }
     if (event.code === "Tab") { if (this.keyboard) this.finish(); return false; }

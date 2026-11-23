@@ -1,5 +1,6 @@
 const { normalizeTag, tagKey } = require("../../engine/tag-names");
 const { normalizeStrokeTags } = require("../../engine/stroke-tags");
+const { normalizeFileLinks } = require("../../engine/file-links");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const EXTENSIONS = new Set(["gph", "graphite"]);
 
@@ -7,7 +8,8 @@ function isGraphite(file) { return !!file && EXTENSIONS.has(file.extension?.toLo
 
 function tagProjection(raw) {
   let data;
-  try { data = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return { text: "", cache: {}, groups: [] }; }
+  try { data = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return { text: "", cache: {}, groups: [], fileLinks: [], valid: false }; }
+  if (!data || typeof data !== "object" || (data.version != null && data.version > 3)) return { text: "", cache: {}, groups: [], fileLinks: [], valid: false };
   const strokes = [...(Array.isArray(data?.wetStrokes) ? data.wetStrokes : []),
     ...(Array.isArray(data?.nodes) ? data.nodes.flatMap(node => Array.isArray(node?.strokes) ? node.strokes : []) : [])];
   const available = new Set(strokes.filter(stroke => stroke && typeof stroke.id === "string").flatMap(strokeIdentityIds));
@@ -30,7 +32,16 @@ function tagProjection(raw) {
     entries.push({ tag, position: { start: { line, col: 0, offset }, end: { line, col: tag.length, offset: offset + tag.length } } });
     lines.push(tag); offset += tag.length + 1;
   }
-  return { text: lines.join("\n"), cache: entries.length ? { tags: entries } : {}, groups };
+  const fileLinks = normalizeFileLinks(data.fileLinks).filter(group => group.sourceStrokeIds.some(id => available.has(id)));
+  const links = [];
+  for (const group of fileLinks) for (const target of group.targets) {
+    const original = `[[${target.linkText}${target.alias ? `|${target.alias}` : ""}]]`, line = lines.length;
+    links.push({ link: target.linkText, original, displayText: target.alias || target.linkText,
+      graphite: { groupId: group.id, targetId: target.id, sourceStrokeIds: group.sourceStrokeIds },
+      position: { start: { line, col: 0, offset }, end: { line, col: original.length, offset: offset + original.length } } });
+    lines.push(original); offset += original.length + 1;
+  }
+  return { text: lines.join("\n"), cache: { ...(entries.length ? { tags: entries } : {}), ...(links.length ? { links } : {}) }, groups, fileLinks, valid: true };
 }
 
 class VaultTagIndex {
@@ -76,7 +87,9 @@ class VaultTagIndex {
       const entry = { ...tagProjection(raw), file, path, revision };
       const previous = this.entries.get(path);
       this.entries.set(path, entry);
-      if (!previous || previous.text !== entry.text) { this.cachedCatalog = null; this.onChange(file, entry); }
+      if (!previous || previous.text !== entry.text || JSON.stringify(previous.fileLinks) !== JSON.stringify(entry.fileLinks)) {
+        this.cachedCatalog = null; this.onChange(file, entry);
+      }
     } catch (error) { if (!this.closed && this.revisions.get(path) === revision) console.error(`Graphite: tag index could not read ${path}`, error); }
   }
   remove(path, file) {
@@ -88,13 +101,16 @@ class VaultTagIndex {
   catalog() {
     if (this.cachedCatalog) return this.cachedCatalog.slice();
     const tags = new Map();
-    this.app.metadataCache?.iterateFileCache?.((_path, cache) => {
+    const add = (_path, cache) => {
+      if (!cache) return;
       for (const item of cache.tags || []) if (normalizeTag(item.tag)) tags.set(tagKey(item.tag), item.tag);
       const frontmatter = cache.frontmatter?.tags;
       for (const value of Array.isArray(frontmatter) ? frontmatter : typeof frontmatter === "string" ? frontmatter.split(/[,\s]+/) : []) {
         const tag = normalizeTag(value); if (tag) tags.set(tagKey(tag), tag);
       }
-    });
+    };
+    if (this.app.metadataCache?.iterateFileCache) this.app.metadataCache.iterateFileCache(add);
+    else for (const path of this.app.metadataCache?.getCachedFiles?.() || []) add(path, this.app.metadataCache.getCache(path));
     for (const entry of this.entries.values()) for (const item of entry.cache.tags || []) if (!tags.has(tagKey(item.tag))) tags.set(tagKey(item.tag), item.tag);
     this.cachedCatalog = [...tags.values()].sort((a, b) => a.localeCompare(b));
     return this.cachedCatalog.slice();

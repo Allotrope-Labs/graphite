@@ -32,6 +32,7 @@ and document metadata, rather than flattened images.
 | **Personal symbols** | Calibrated symbol recognition with automatic, suggestion-only and off modes; original ink can be restored. |
 | **Structured ink fields** | Sparse VDB occupancy grids group strokes into editable fields; transform, scale, separate and merge them. |
 | **Connections between strokes** | Create stroke-to-stroke links with target previews and navigation. |
+| **File links and Graph** | Multiple file destinations per ink group, native drawing nodes, backlinks and rename-safe undo/redo. |
 | **Tags on handwritten ink** | Assign multiple tags, edit local bindings, and find drawings with native `tag:` search (verified on Obsidian 1.15.1 desktop). |
 | **Spatial flashcards** | Turn a recognized rectangle into a concealed answer; tap to reveal it, then write normally. Nested cards, link previews and viewport reset are supported. |
 | **Reversible stroke thickness** | Adjust selected ink from +0% to +150% with live preview, compact controls, and double-tap re-editing. |
@@ -90,7 +91,7 @@ can use these checked-in assets without rebuilding.
 - Open **Калибровка символов** to record personal symbols and **Настройки pie-menu**
   to tune the pressure menu.
 
-See [field tools](docs/FIELD_TOOLS.md), [contextual actions and stroke links](docs/ALTERNATIVE_ACTIONS.md)
+See [file links and Graph](docs/FILE_LINKS.md), [field tools](docs/FIELD_TOOLS.md), [contextual actions and stroke links](docs/ALTERNATIVE_ACTIONS.md)
 and [flashcards](docs/FLASHCARDS.md), plus [symbol recognition](docs/SYMBOLS.md), for detailed behavior and developer notes.
 These guides are currently in Russian.
 

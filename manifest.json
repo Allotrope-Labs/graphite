@@ -4,6 +4,6 @@
   "version": "0.14.6",
   "minAppVersion": "1.5.0",
   "description": "Vector canvas for .gph and .graphite files with wet-ink/baked-node states, anisotropic line clustering, persistent sparse VDB grid, 10-second compilation, and undo/redo. All data is stored inside the file as JSON without images.",
-  "author": "Timarembo",
+  "author": "Allotrope",
   "isDesktopOnly": false
 }

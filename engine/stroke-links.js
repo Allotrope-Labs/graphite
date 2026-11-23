@@ -3,6 +3,7 @@ const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
 const { pruneStrokeTags } = require("./stroke-tags");
 const { pruneStrokeWidthModifiers } = require("./stroke-width-modifiers");
 const { pruneFlashcards } = require("./flashcards");
+const { pruneFileLinks } = require("./file-links");
 
 const stringIds = value => [...new Set((Array.isArray(value)?value:[]).filter(id=>typeof id==="string"&&id))];
 function normalizeStrokeLinks(raw) {
@@ -29,6 +30,7 @@ class StrokeLinks {
   sourceLink(stroke) { return this.all.find(link=>resolvesStroke(stroke,new Set(link.sourceStrokeIds)))||null; }
   visibleStrokes() {
     const referenced=new Set(this.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds))
+      .concat((this.engine.document.fileLinks || []).flatMap(group => group.sourceStrokeIds))
       .concat((this.engine.document.strokeTags || []).flatMap(group => group.strokeIds))
       .concat((this.engine.document.strokeWidthModifiers || []).flatMap(group => group.strokeIds), this.engine.editingInkIds || []));
     return this.engine.getWetStrokes().concat(this.engine.getNodes().flatMap(node=>
@@ -74,6 +76,7 @@ class StrokeLinks {
 
 // Run only at completed semantic edits, never at temporary wet->node transfers.
 function pruneStrokeLinks(document) {
+  pruneFileLinks(document);
   pruneStrokeTags(document);
   pruneStrokeWidthModifiers(document);
   pruneFlashcards(document);

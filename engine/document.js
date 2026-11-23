@@ -4,6 +4,7 @@ const { ellipseContainsStroke } = require("./primitives");
 const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
 const { normalizeSymbol } = require("./symbol-data");
 const { normalizeStrokeLinks, pruneStrokeLinks } = require("./stroke-links");
+const { normalizeFileLinks } = require("./file-links");
 const { normalizeStrokeTags } = require("./stroke-tags");
 const { normalizeStrokeWidthModifiers } = require("./stroke-width-modifiers");
 const { normalizeFlashcards } = require("./flashcards");
@@ -321,6 +322,8 @@ class GraphiteDocument {
     this.nodes = [];
     this.separations = [];
     this.strokeLinks = [];
+    this.fileLinks = [];
+    this.extraData = {};
     this.strokeTags = [];
     this.strokeWidthModifiers = [];
     this.flashcards = [];
@@ -463,6 +466,7 @@ class GraphiteDocument {
       nodes: cloneValue(this.nodes),
       separations: cloneValue(this.separations),
       strokeLinks: cloneValue(this.strokeLinks),
+      fileLinks: cloneValue(this.fileLinks),
       strokeTags: cloneValue(this.strokeTags),
       strokeWidthModifiers: cloneValue(this.strokeWidthModifiers),
       flashcards: cloneValue(this.flashcards)
@@ -496,7 +500,7 @@ class GraphiteDocument {
       return copy;
     };
     return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
-      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), flashcards: cloneValue(this.flashcards) };
+      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), flashcards: cloneValue(this.flashcards) };
   }
 
   restoreState(state) {
@@ -507,6 +511,7 @@ class GraphiteDocument {
     this.nodes = cloneValue(state.nodes || []);
     this.separations = normalizeSeparations(state.separations);
     this.strokeLinks = normalizeStrokeLinks(state.strokeLinks);
+    this.fileLinks = normalizeFileLinks(state.fileLinks);
     this.strokeTags = normalizeStrokeTags(state.strokeTags);
     this.strokeWidthModifiers = normalizeStrokeWidthModifiers(state.strokeWidthModifiers);
     this.flashcards = normalizeFlashcards(state.flashcards);
@@ -1299,6 +1304,7 @@ class GraphiteDocument {
 
   serialize() {
     return JSON.stringify({
+      ...this.extraData,
       format: DOCUMENT_FORMAT,
       version: DOCUMENT_VERSION,
       ...(this.captureInk ? { captureInk: true } : {}),
@@ -1307,6 +1313,7 @@ class GraphiteDocument {
       nodes: this.nodes,
       ...(this.separations.length ? { separations: this.separations } : {}),
       ...(this.strokeLinks.length ? { strokeLinks: this.strokeLinks } : {}),
+      ...(this.fileLinks.length ? { fileLinks: this.fileLinks } : {}),
       ...(this.strokeTags.length ? { strokeTags: this.strokeTags } : {}),
       ...(this.strokeWidthModifiers.length ? { strokeWidthModifiers: this.strokeWidthModifiers } : {}),
       ...(this.flashcards.length ? { flashcards: this.flashcards } : {})
@@ -1323,7 +1330,7 @@ class GraphiteDocument {
     try {
       data = JSON.parse(raw);
     } catch (error) {
-      return document;
+      throw new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause: error });
     }
 
     if (Array.isArray(data)) {
@@ -1337,12 +1344,17 @@ class GraphiteDocument {
     }
 
     if (!data || typeof data !== "object") {
-      return document;
+      throw new Error("Некорректный документ Graphite");
     }
+    if ((data.format && data.format !== DOCUMENT_FORMAT) || (data.version != null && data.version > DOCUMENT_VERSION))
+      throw new Error("Эта версия документа Graphite пока не поддерживается");
 
+    const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "flashcards"]);
+    document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
     document.captureInk = data.captureInk === true;
     document.separations = normalizeSeparations(data.separations);
     document.strokeLinks = normalizeStrokeLinks(data.strokeLinks);
+    document.fileLinks = normalizeFileLinks(data.fileLinks);
     document.strokeTags = normalizeStrokeTags(data.strokeTags);
     document.strokeWidthModifiers = normalizeStrokeWidthModifiers(data.strokeWidthModifiers);
     document.flashcards = normalizeFlashcards(data.flashcards);

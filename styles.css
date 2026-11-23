@@ -165,7 +165,7 @@
 .graphite-stroke.graphite-stroke-link,
 .graphite-stroke.graphite-link-gesture { stroke: var(--graphite-link-color); }
 .graphite-stroke.graphite-stroke-link.graphite-symbol-filled { fill: var(--graphite-link-color); }
-.graphite-link-highlight rect { fill: #5b8def; fill-opacity: .22; stroke: none; }
+.graphite-link-highlight rect { fill: var(--graphite-selection, var(--interactive-accent)); fill-opacity: .22; stroke: none; }
 .graphite-link-preview {
   position: fixed;
   z-index: 1000;
@@ -320,15 +320,16 @@
 .graphite-width-fill { position: absolute; top: 0; left: 0; width: 100%; height: 2px; transform-origin: left center; background: var(--interactive-accent); pointer-events: none; }
 .graphite-width-tick { position: absolute; top: -2px; width: 1px; height: 6px; background: color-mix(in srgb, var(--graphite-pie-ink) 35%, transparent); pointer-events: none; }
 .graphite-width-tick.is-major { top: -3px; height: 8px; }
-.graphite-width-thumb-position { position: absolute; left: 0; top: -12px; width: 100%; height: 26px; pointer-events: none; }
+.graphite-width-thumb-position { position: absolute; left: 0; top: -12px; width: 0; height: 26px; pointer-events: none; }
 .graphite-width-thumb {
   position: absolute; left: 0; top: 0; width: 26px; height: 26px; box-sizing: border-box;
-  transform: translateX(-50%); border: 1px solid color-mix(in srgb, var(--interactive-accent) 65%, var(--graphite-pie-edge));
+  transform: translateX(-50%); border: 1px solid var(--graphite-pie-edge);
   border-radius: 3px; background: var(--graphite-pie-tone-1); color: var(--graphite-pie-ink);
   display: grid; place-items: center; box-shadow: 0 1px 4px rgb(0 0 0 / 22%); pointer-events: auto;
 }
 .graphite-width-thumb svg { display: block; width: 20px; height: 20px; flex: none; pointer-events: none; }
-.graphite-width-slider:focus-visible .graphite-width-thumb { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.graphite-width-control.is-adjusting .graphite-width-thumb { border-color: var(--interactive-accent); }
+.graphite-width-slider:focus-visible:not(.is-pointer-input) .graphite-width-thumb { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .graphite-width-slider[aria-disabled="true"] { opacity: .45; cursor: default; }
 .graphite-width-ends { bottom: 6px; font-size: 10px; line-height: 12px; color: color-mix(in srgb, var(--graphite-pie-ink) 52%, transparent); }
 .graphite-width-control.is-mixed .graphite-width-thumb { border-style: dashed; }
@@ -696,6 +697,66 @@
 .graphite-tag-row::before { content: ""; position: absolute; right: 10px; top: 14px; width: 9px; height: 2px; background: var(--interactive-accent); border-radius: 1px; opacity: 0; transition: opacity 100ms ease-out; }
 .graphite-tag-row[data-state="full"]::after { opacity: 1; transform: rotate(45deg) scale(1); }
 .graphite-tag-row[data-state="partial"]::before { opacity: 1; }
+.graphite-file-picker.is-closing { pointer-events: none; overflow: hidden; }
+.graphite-file-row-exits { position: absolute; inset-inline: 7px; bottom: 7px; overflow: hidden; pointer-events: none; }
+.graphite-file-row-exits .graphite-file-row { pointer-events: none; }
+.graphite-tag-picker.graphite-file-picker .graphite-file-row { height: 46px; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding-inline-start: 8px; white-space: normal; }
+.graphite-file-icon { width: 18px; height: 18px; flex: none; }
+.graphite-file-icon svg { width: 18px; height: 18px; }
+.graphite-file-row > span:last-child { min-width: 0; display: flex; flex-direction: column; margin-inline-start: var(--graphite-file-indent, 0px); }
+.graphite-file-row { --graphite-file-guide-color: color-mix(in srgb, var(--graphite-pie-ink) 38%, transparent); }
+.graphite-file-row > span:last-child::before {
+  content: ""; position: absolute; inset-block: 4px; inset-inline-start: 34px;
+  width: max(0px, calc(var(--graphite-file-indent, 0px) - 14px)); pointer-events: none;
+  background: repeating-linear-gradient(to right, transparent 0 6px, var(--graphite-file-guide-color) 6px 7px, transparent 7px 14px);
+}
+.graphite-file-row:not([aria-level="1"]) > span:last-child::after {
+  /* Title center is 6px above the row center (half the 12px path line).
+     Center the connector's 1px bottom border on that same axis. */
+  content: ""; position: absolute; inset-block-start: calc(50% - 19.5px);
+  inset-inline-start: calc(26px + var(--graphite-file-indent, 0px));
+  width: 6px; height: 14px; box-sizing: border-box; pointer-events: none;
+  border-inline-start: 1px solid; border-block-end: 1px solid;
+  border-end-start-radius: 4px;
+  border-color: var(--graphite-file-guide-color);
+}
+.graphite-file-row:is(:hover, :focus-visible) { --graphite-file-guide-color: color-mix(in srgb, var(--interactive-accent) 55%, transparent); }
+.graphite-file-row small, .graphite-file-target small { display: block; color: var(--graphite-text-muted, var(--text-muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.graphite-file-row > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graphite-file-row .graphite-file-name { position: relative; line-height: 16px; }
+.graphite-file-row small { line-height: 12px; }
+.graphite-file-row.is-folder .graphite-file-name { padding-inline-start: 12px; }
+.graphite-file-row.is-folder .graphite-file-name::before {
+  content: ""; position: absolute; inset-inline-start: 0; inset-block-start: 50%;
+  width: 8px; height: 8px; background: currentColor;
+  clip-path: polygon(12.5% 0, 87.5% 50%, 12.5% 100%);
+  transform: translateY(-50%);
+  transition: transform 180ms cubic-bezier(.2,.7,.2,1);
+}
+.graphite-file-row.is-folder[aria-expanded="true"] .graphite-file-name::before { transform: translateY(-50%) rotate(90deg); }
+.graphite-file-row.is-folder > span:last-child > span { font-weight: 600; }
+.graphite-file-targets:empty { display: none; }
+.graphite-file-target { padding: 6px 8px; border-top: 1px solid var(--graphite-pie-edge); }
+.graphite-file-target strong { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.graphite-link-menu .graphite-file-target-action { margin: 5px 6px 0 0; padding: 2px 6px; height: 24px; font-size: 11px; color: var(--graphite-pie-ink); background: var(--graphite-pie-tone-2); border: 1px solid var(--graphite-pie-edge); border-radius: 4px; box-shadow: none; }
+.graphite-link-menu .graphite-file-target-action:hover, .graphite-link-menu .graphite-file-target-action:focus-visible { background: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1)); border-color: var(--interactive-accent); }
+.graphite-file-target-action:last-child:hover, .graphite-file-target-action:last-child:focus-visible { color: var(--graphite-danger); }
+.graphite-file-back { float: right; height: 22px; font-size: 10px; margin-bottom: 2px; }
+.graphite-link-menu { max-height: calc(100vh - 32px); overflow-y: auto; }
+.graphite-link-menu .graphite-alternative-slot { white-space: normal; overflow-wrap: anywhere; min-height: 30px; height: auto; padding-block: 6px; }
+.graphite-preview-files { display: flex; flex-direction: column; gap: 4px; margin-block: 6px; }
+.graphite-preview-files a { color: var(--graphite-link, var(--text-accent)); font-size: 12px; overflow-wrap: anywhere; }
+.graphite-static-preview { display: block; max-width: 100%; max-height: 100px; color: var(--text-normal); }
+.graphite-static-preview.is-file-preview { max-height: 180px; }
+.graphite-preview-destination { min-width: 0; }
+.graphite-file-snippet { max-height: 180px; overflow: auto; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; color: var(--text-normal); user-select: text; }
+.graphite-file-snippet > :first-child { margin-top: 0; }
+.graphite-file-snippet > :last-child { margin-bottom: 0; }
+.graphite-file-snippet :is(h1,h2,h3,h4,h5,h6) { font-size: 1.1em; margin-block: .6em .3em; }
+.graphite-backlinks { padding: 0 12px 12px; }
+.graphite-backlink-source { display: block; width: 100%; height: auto; text-align: left; white-space: normal; padding: 8px; margin-block: 6px; }
+.graphite-backlink-source strong, .graphite-backlink-source small { display: block; overflow-wrap: anywhere; }
+.graphite-backlink-source small { color: var(--text-muted); }
 .graphite-tag-picker .graphite-tag-row:hover, .graphite-tag-picker .graphite-tag-row:active, .graphite-tag-picker .graphite-tag-row:focus-visible { background: color-mix(in srgb, var(--interactive-accent) 6%, var(--graphite-pie-tone-1)); border-color: var(--interactive-accent); outline: none; }
 .graphite-tag-picker .graphite-tag-row[aria-selected="true"] { background: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1)); border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--graphite-pie-edge)); }
 .graphite-tag-empty { padding: 8px; color: rgb(244 239 228 / 48%); font-size: 12px; }
@@ -706,6 +767,8 @@
 @media (prefers-reduced-motion: reduce) {
   .graphite-tag-tap { opacity: .75; }
   .graphite-tag-picker .graphite-tag-row, .graphite-tag-row::before, .graphite-tag-row::after { transition: none; }
+  .graphite-file-row > span:last-child::before, .graphite-file-row > span:last-child::after { transition: none; }
+  .graphite-file-row.is-folder .graphite-file-name::before { transition: none; }
 }
 .graphite-recorder-modal { width: min(720px, 95vw); }
 .graphite-recorder-modal progress { width: 100%; accent-color: var(--interactive-accent); }
@@ -752,6 +815,17 @@
   --graphite-pie-tone-3: color-mix(in srgb, var(--background-primary) 6%, #090a0d 94%);
   --graphite-pie-ink: color-mix(in srgb, #f4efe4 82%, var(--text-normal) 18%);
   --graphite-pie-edge: rgba(255, 255, 255, 0.12);
+  --graphite-surface: var(--graphite-pie-tone-1);
+  --graphite-surface-raised: var(--graphite-pie-tone-2);
+  --graphite-border: var(--graphite-pie-edge);
+  --graphite-text: var(--graphite-pie-ink);
+  --graphite-text-muted: color-mix(in srgb, var(--graphite-pie-ink) 55%, transparent);
+  --graphite-accent: var(--interactive-accent);
+  --graphite-focus: var(--interactive-accent);
+  --graphite-link: var(--text-accent);
+  --graphite-selection: var(--interactive-accent);
+  --graphite-danger: var(--text-error);
+  --graphite-warning: var(--text-warning);
 }
 
 /* Pressure pie menu */

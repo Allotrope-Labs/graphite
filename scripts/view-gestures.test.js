@@ -24,6 +24,7 @@ class Element {
   removeAttribute(name) { delete this.attributes[name]; }
   appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); this.children.push(child); child.parentNode = this; return child; }
   append(...children) { for (const child of children) this.appendChild(child); }
+  prepend(...children) { for (const child of children.reverse()) this.insertBefore(child,this.firstChild); }
   replaceChildren(...children) { this.empty(); this.append(...children); }
   insertBefore(child, sibling) { if (sibling && sibling.parentNode !== this) throw new Error("insertBefore reference must be a child"); if (child === sibling) return child; if (child.parentNode) child.parentNode.removeChild(child);
     this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length,0,child);child.parentNode=this;return child; }
@@ -246,6 +247,17 @@ describe("stroke width control and contextual editing", () => {
     view.onKeyUp(key("ArrowRight")); expect(saves()).toBe(1); expect(view.engine.widths.selection(["width-a", "width-b"]).mixed).toBe(false);
     expect(view.engine.widths.selection(["width-a", "width-b"]).increase).toBe(75);
   });
+  test("pointer adjustment keeps its focus without keyboard decoration until the next keyboard input", () => {
+    const {view,open,pen,document}=setup(),control=open();
+    view.onPointerDown(pen(200,20,"pointerdown",control.slider));
+    expect(control.slider.classList.contains("is-pointer-input")).toBe(true);expect(control.expanded).toBe(true);
+    view.onPointerEnd(pen(200,20,"pointerup",control.slider));
+    expect(document.activeElement).toBe(control.slider);expect(control.expanded).toBe(false);
+    expect(control.slider.classList.contains("is-pointer-input")).toBe(true);
+    const key={code:"ArrowRight",target:control.slider,preventDefault(){},stopPropagation(){}};
+    view.onKeyDown(key);expect(control.slider.classList.contains("is-pointer-input")).toBe(false);
+    view.onKeyUp(key);expect(document.activeElement).toBe(control.slider);
+  });
   test("color uses the frozen scope after width consumed the wave", () => {
     const { view, open, pen, menu, a, saves } = setup(), control = open();
     view.onPointerDown(pen(200, 20, "pointerdown", control.slider)); view.onPointerEnd(pen(200, 20, "pointerup", control.slider));
@@ -264,8 +276,8 @@ describe("stroke width control and contextual editing", () => {
   test("rapid retargets keep fixed thumb size; reduced motion and teardown leave no animation frame", () => {
     const { open, tick, frames, view, menu } = setup(), control = open();
     control.choose(10); tick(30); const first = control.motion.sample(30).value; expect(first).toBeGreaterThan(0); expect(first).toBeLessThan(10);
-    control.choose(0); tick(150); expect(control.thumbPosition.style.transform).toBe("translateX(0%)");
-    view.motionQuery = { matches: true }; control.choose(10); expect(control.thumbPosition.style.transform).toBe("translateX(100%)");
+    control.choose(0); tick(150); expect(control.thumbPosition.style.left).toBe("0%");
+    view.motionQuery = { matches: true }; control.choose(10); expect(control.thumbPosition.style.left).toBe("100%");
     expect(control.thumb.style.transform).toBeUndefined(); menu.close(); expect(control.frame).toBeNull(); expect(control.destroyed).toBe(true);
   });
   test("labels expand only during adjustment, reverse smoothly, and collapse on every end path", () => {
@@ -329,7 +341,7 @@ describe("stroke width control and contextual editing", () => {
     const tap = () => { view.onPointerDown(pen(24, 72, "pointerdown")); advance(30); view.onPointerEnd(pen(24, 72, "pointerup")); };
     tap(); advance(400); expect(navigated).toBe(1); tap(); advance(40); tap();
     expect(view.strokeLinks.menu.scopes).toHaveLength(1); expect(view.strokeLinks.menu.control.readout.textContent).toBe("+40%");
-    expect(view.strokeLinks.menu.buttons.map(item => item.action)).toEqual(["tags", "remove-tags", "append", "remove"]);
+    expect(view.strokeLinks.menu.buttons.map(item => item.action)).toEqual(["tags", "remove-tags", "append", "remove", "add-file"]);
   });
   test("overlapping semantic scopes offer an explicit choice without unioning memberships", () => {
     const { view, open, menu, pen, a, b } = setup(); open().session.commit(40); menu.close();
@@ -1022,6 +1034,443 @@ describe("flashcards on the canvas",()=>{
   });
 });
 
+describe("file picker and combined navigation",()=>{
+  function setup() {
+    const h=harness(),{view}=h;h.attachPicker();h.attachAlternative();
+    view.engine.configure({symbols:{enabled:false},arrowGestures:false});
+    const a=view.engine.addStroke([{x:100,y:100},{x:120,y:110}],{preserveInk:true});
+    const b=view.engine.addStroke([{x:400,y:100},{x:420,y:110}],{preserveInk:true});
+    const files=[{path:"Notes/Target.md",basename:"Target",extension:"md"},{path:"Other.gph",basename:"Other",extension:"gph"}],opened=[];
+    view.file={path:"Drawing.gph"};view.app={vault:{getFiles:()=>files},metadataCache:{fileToLinktext:file=>file.path,getFirstLinkpathDest:()=>null},workspace:{activeLeaf:view.leaf,openLinkText:(...args)=>opened.push(args)}};
+    const picker=view.filePicker=new (require("../src/stroke-files/picker").StrokeFilePicker)(view);
+    view.renderAll();
+    const pointer=(target,type="pointerdown",y=200)=>({...h.event(200,y,type),target,pointerType:"pen",stopImmediatePropagation(){},stopPropagation(){}});
+    return {...h,picker,a,b,pointer,opened};
+  }
+  test("pen scroll never assigns a file; multi-target creation and cancellation preserve confirmed changes",()=>{
+    const {view,picker,a,pointer,document}=setup();picker.open([a.id]);
+    expect(document.activeElement).toBe(picker.element);
+    let row=picker.rows.firstChild;picker.handlePointer(pointer(row));picker.handlePointer(pointer(row,"pointermove",240));picker.handlePointer(pointer(row,"pointerup",240));
+    expect(view.engine.files.all).toHaveLength(0);
+    picker.composing=true;picker.input.value="[[Notes/Target#Heading|Alias]]";picker.keyDown({code:"Enter",target:picker.input,preventDefault(){},stopPropagation(){}});
+    expect(view.engine.files.all).toHaveLength(0);picker.composing=false;
+    picker.apply("[[Notes/Target#Heading|Alias]]");picker.apply("Other.gph");picker.apply("Other.gph");
+    expect(view.engine.files.selection([a.id])).toHaveLength(2);expect(picker.session).not.toBeNull();
+    picker.close();expect(view.engine.files.selection([a.id])).toHaveLength(2);
+  });
+  test("one destination navigates directly; combined internal and file destinations require a choice",()=>{
+    const {view,a,b,opened}=setup();view.engine.files.add([a.id],"Other.gph");view.renderAll();
+    const id=`file:${view.engine.files.all[0].id}`;expect(view.strokeLinks.navigate(id)).toBe(true);expect(opened[0][0]).toBe("Other.gph");
+    const link=view.engine.links.create([a.id],[b.id]);view.renderAll();view.strokeLinks.navigate(link.id);
+    expect(view.strokeLinks.menu.choices.map(item=>item.label)).toEqual(["На этом холсте","Other.gph"]);expect(opened).toHaveLength(1);
+  });
+  test("file catalog toggles full assignments and fills partial ones while typed Enter remains add-only",()=>{
+    const {view,picker,a,b,pointer}=setup();view.engine.files.add([a.id],"Other.gph");picker.open([a.id,b.id]);
+    const row=()=>picker.rows.children.find(row=>row.dataset.tag==="Other.gph");
+    expect(row().dataset.state).toBe("partial");const original=row();
+    const tap=()=>{picker.handlePointer(pointer(row()));picker.handlePointer(pointer(row(),"pointerup"));};
+    tap();expect(row()).toBe(original);expect(row().dataset.state).toBe("full");
+    expect(view.engine.files.selection([a.id,b.id])[0]).toMatchObject({count:2,total:2});
+    const undo=view.engine.history.undoCount;picker.apply("Other.gph");expect(view.engine.history.undoCount).toBe(undo);
+    tap();expect(row().dataset.state).toBe("none");expect(view.engine.files.selection([a.id,b.id])).toEqual([]);
+    expect(picker.session).not.toBeNull();view.engine.undo();picker.refresh();expect(row().dataset.state).toBe("full");
+    picker.keyDown({code:"Enter",target:row(),preventDefault(){},stopPropagation(){}});
+    expect(view.engine.files.selection([a.id,b.id])).toEqual([]);
+  });
+  test("editor launcher buttons toggle file and tag catalogs without edits or replacing their parent session",()=>{
+    const {view,picker,a,pointer}=setup(),links=view.strokeLinks;
+    view.engine.files.add([a.id],"Other.gph");view.engine.tags.add([a.id],"#one");view.renderAll();
+    const id=`file:${view.engine.files.all[0].id}`;links.openMenu(id);
+    const menu=links.menu,width=menu.session,control=menu.control;
+    for(const action of ["add-file","tags"]) {
+      const target=action==="tags"?view.tagPicker:picker,button=menu.buttons.find(item=>item.action===action).element;
+      const tap=()=>{links.menuPointer(pointer(button));links.menuPointer(pointer(button,"pointerup"));};
+      tap();expect(target.session?.parent).toBe(menu.element);target.input.value="discard";
+      const before=view.engine.serialize(),undo=view.engine.history.undoCount;
+      tap();expect(target.session).toBeNull();expect(links.menu).toBe(menu);expect(menu.session).toBe(width);expect(menu.control).toBe(control);
+      expect(view.engine.serialize()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);
+      const enter=()=>{button.focus();view.onKeyDown({code:"Enter",target:button,preventDefault(){},stopPropagation(){}});};
+      enter();expect(target.session?.parent).toBe(menu.element);expect(target.input.value).toBe("");enter();expect(target.session).toBeNull();
+    }
+  });
+  test("replacement launcher toggles only its own destination and switching between file and tag catalogs remains possible",()=>{
+    const {view,picker,a}=setup(),links=view.strokeLinks;
+    view.engine.files.add([a.id],"First");view.engine.files.add([a.id],"Second");view.engine.tags.add([a.id],"#one");view.renderAll();
+    const id=`file:${view.engine.files.all[0].id}`;links.openMenu(id);
+    const [first,second]=view.engine.files.selection([a.id]);
+    links.selectAction("replace-file",id,first);const session=picker.session;
+    links.selectAction("replace-file",id,second);expect(picker.session).not.toBe(session);expect(picker.replacing.id).toBe(second.id);
+    const undo=view.engine.history.undoCount;links.selectAction("replace-file",id,{...second});expect(picker.session).toBeNull();
+    links.selectAction("add-file",id);links.selectAction("tags",id);expect(picker.session).toBeNull();expect(view.tagPicker.session).not.toBeNull();
+    links.selectAction("add-file",id);expect(view.tagPicker.session).toBeNull();expect(picker.session).not.toBeNull();
+    links.selectAction("add-file",id);expect(picker.session).toBeNull();expect(view.engine.history.undoCount).toBe(undo);
+    expect(view.engine.files.selection([a.id]).map(target=>target.linkText)).toEqual(["First","Second"]);
+  });
+  test("ellipse launcher taps close and reopen both catalogs with frozen sources after the ellipse has been consumed",()=>{
+    for(const type of ["stroke-files","stroke-tags"])for(const committed of [false,true]) {
+      const {view,picker,a,pointer}=setup(),menu=view.alternativeMenu,{createStroke}=require("../engine/geometry");
+      const shape=createStroke([{x:80,y:80},{x:150,y:80},{x:150,y:140},{x:80,y:140},{x:80,y:80}],{id:"toggle-ellipse"});
+      shape.primitive="ellipse";shape.ellipse=shape.ellipseBase={cx:115,cy:110,rx:45,ry:40,rotation:0};view.engine.document.addWetStroke(shape);view.renderAll();
+      menu.target={stroke:shape,menuId:"ellipse"};menu.open();const button=menu.buttons.find(item=>item.slot.toolId===type).element;
+      const tap=()=>{menu.handlePointer(pointer(button));menu.handlePointer(pointer(button,"pointerup"));};
+      const target=type==="stroke-files"?picker:view.tagPicker;tap();expect(target.session.sourceIds).toEqual([a.id]);
+      if(committed)target.apply(type==="stroke-files"?"Other.gph":"#one");
+      const before=view.engine.serialize(),undo=view.engine.history.undoCount;target.input.value="discard";tap();
+      view.renderAll();
+      expect(target.session).toBeNull();expect(menu.isOpen).toBe(true);expect(menu.pinned).toBe(true);
+      expect(view.engine.serialize()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);
+      const enter=()=>{button.focus();view.onKeyDown({code:"Enter",target:button,preventDefault(){},stopPropagation(){}});};
+      enter();expect(target.session.sourceIds).toEqual([a.id]);expect(target.input.value).toBe("");expect(menu.pinned).toBe(true);
+      expect(target.session.ellipseId).toBe(committed?null:shape.id);expect(view.engine.serialize()).toBe(before);
+      enter();expect(target.session).toBeNull();view.renderAll();expect(menu.isOpen).toBe(true);
+      const other=menu.buttons.find(item=>item.slot.toolId===(type==="stroke-files"?"stroke-tags":"stroke-files")).element;
+      menu.handlePointer(pointer(other));menu.handlePointer(pointer(other,"pointerup"));
+      expect((type==="stroke-files"?view.tagPicker:picker).session.sourceIds).toEqual([a.id]);
+      expect(view.engine.serialize()).toBe(before);menu.close();expect(menu.pickerContext).toBeNull();expect(menu.pinned).toBe(false);
+    }
+  });
+  test("file filtering reuses the catalog and rows and invalidates them on vault changes",()=>{
+    const {view,picker,a}=setup(),events=new Map(),removed=[];let reads=0,resolves=0;
+    const files=view.app.vault.getFiles();
+    view.app.vault.getFiles=()=>{reads++;return files;};
+    view.app.vault.on=(name,fn)=>{events.set(name,fn);return name;};view.app.vault.offref=name=>removed.push(name);
+    view.app.metadataCache.fileToLinktext=file=>{resolves++;return file.path;};
+    picker.open([a.id]);const row=picker.rows.firstChild;
+    for(let i=0;i<10;i++)picker.refresh();
+    expect(reads).toBe(1);expect(resolves).toBe(2);expect(picker.rows.firstChild).toBe(row);
+    files.push({path:"New.md",basename:"New",extension:"md"});events.get("create")();
+    expect(picker.filtered).toContain("New.md");expect(reads).toBe(2);
+    picker.close(false);expect(removed.sort()).toEqual(["create","delete","rename"]);
+    picker.open([a.id]);expect(reads).toBe(3);
+  });
+  function placementSetup({left=200,top=200,width=900,height=700,animated=false}={}) {
+    const h=setup(),{picker,view,document}=h,animations=animated?recordAnimations(document,"createElement"):[],create=document.createElement;
+    const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
+    view.scrollEl.getBoundingClientRect=()=>rect(100,80,width,height);
+    const assignedHeight=()=>{
+      const animation=picker.animations.get(picker.assignedViewport);
+      if(!animation)return parseFloat(picker.assignedViewport?.style.height)||0;
+      const from=parseFloat(animation.keyframes[0].height),to=parseFloat(animation.keyframes[1].height);
+      return from+(to-from)*Math.min(1,(animation.currentTime||0)/animation.options.duration);
+    };
+    document.createElement=(...args)=>{
+      const element=create(...args),measure=element.getBoundingClientRect;
+      element.getBoundingClientRect=()=>{
+        if(element===picker.assigned)return rect(0,0,304,picker.assigned.hidden?0:Math.min(64,picker.chips.size*24));
+        if(element===picker.assignedViewport)return rect(0,0,304,assignedHeight());
+        if(element===picker.list){const box=picker.element.getBoundingClientRect(),height=parseFloat(element.style.height)||240;return rect(box.left+8,box.bottom-8-height,box.width-16,height);}
+        if(element!==picker.element)return measure();
+        const height=16+(parseFloat(picker.header.style.height)||72)+assignedHeight()+(parseFloat(picker.list.style.height)||240);
+        return rect(parseFloat(element.style.left)||0,(parseFloat(element.style.top)||0)-(element.style.transform==="none"?0:height),parseFloat(element.style.width)||264,height);
+      };
+      return element;
+    };
+    const parent=document.createElement("div");document.body.appendChild(parent);
+    parent.getBoundingClientRect=()=>{
+      const [dx=0,dy=0]=(parent.style.translate||"").split(" ").map(value=>parseFloat(value)||0);
+      return rect(left+dx,top+dy,216,120);
+    };
+    picker.open([h.a.id],{parent});return {...h,parent,animations};
+  }
+  test("file catalog opens beside its parent without empty chip space and grows upward without moving the list",()=>{
+    for(const top of [180,220,350]) {
+      const {picker,parent}=placementSetup({top}),before=picker.element.getBoundingClientRect(),menu=parent.getBoundingClientRect();
+      expect(before.left).toBe(menu.right+6);expect(before.top).toBe(top);expect(before.top).toBe(menu.top);
+      expect(picker.assignedViewport.style.height).toBe("0px");
+      for(const target of ["Other.gph","Notes/Target.md","Third","Fourth"])picker.apply(target);
+      const grown=picker.element.getBoundingClientRect();expect(grown.height).toBe(before.height+64);
+      expect(grown.top).toBe(before.top-64);expect(grown.bottom).toBe(before.bottom);
+      for(const target of ["Other.gph","Notes/Target.md","Third","Fourth"])picker.removeTag(target);
+      expect(picker.assignedViewport.style.height).toBe("0px");expect(picker.element.getBoundingClientRect()).toEqual(before);
+    }
+  });
+  test("taller file catalog shifts upward alone at the bottom edge and preserves its parent height",()=>{
+    const {view,picker,parent,a,b}=placementSetup({left:700,top:650});
+    const check=()=>{
+      const menu=parent.getBoundingClientRect(),box=picker.element.getBoundingClientRect();
+      expect(box.left).toBe(menu.right+6);expect(box.top).toBeLessThan(menu.top);expect(menu.top).toBe(650);
+      expect(menu.height).toBe(120);expect(parent.style.maxHeight).toBeUndefined();expect(picker.list.style.height).toBe("288px");
+      expect(menu.left).toBeGreaterThanOrEqual(108);expect(box.right).toBeLessThanOrEqual(992);
+      expect(box.top).toBeGreaterThanOrEqual(88);expect(box.bottom).toBeLessThanOrEqual(772);
+      return box;
+    };
+    const first=check();expect(first.top).toBeLessThan(650);expect(parent.style.translate).not.toBe("0px 0px");
+    picker.alignToParent();expect(check()).toEqual(first);
+    const link=view.engine.links.create([a.id],[b.id]);view.renderAll();picker.close(false);
+    expect(parent.style.translate).toBe("");expect(parent.getBoundingClientRect().left).toBe(700);
+    view.strokeLinks.openMenu(link.id);const actual=view.strokeLinks.menu.element;
+    actual.getBoundingClientRect=parent.getBoundingClientRect;picker.open([a.id],{parent:actual});
+    let aligned=0;const align=picker.alignToParent.bind(picker);picker.alignToParent=()=>{aligned++;align();};
+    const fixedTop=picker.element.getBoundingClientRect().top;
+    view.strokeLinks.refreshFileTargets();expect(aligned).toBe(1);expect(picker.element.getBoundingClientRect().top).toBe(fixedTop);
+    picker.close(false);
+  });
+  test("file catalog clamping leaves the ellipse action menu and its anchor at their original vertical positions",()=>{
+    const {view,picker,parent,a}=placementSetup({top:100});picker.close(false);
+    const menu=view.alternativeMenu;menu.isOpen=true;menu.target={stroke:{}};
+    menu.element.getBoundingClientRect=()=>({left:180,right:204,top:620,bottom:644,width:24,height:24});
+    menu.menuEl.getBoundingClientRect=()=>{
+      const [dx=0,dy=0]=(menu.menuEl.style.translate||"").split(" ").map(value=>parseFloat(value)||0);
+      const left=180+(parseFloat(menu.menuEl.style.left)||0)+dx,top=620+(parseFloat(menu.menuEl.style.top)||0)+dy;
+      return {left,right:left+216,top,bottom:top+120,width:216,height:120};
+    };
+    menu.positionMenu();const before=menu.menuEl.getBoundingClientRect(),anchor=menu.element.getBoundingClientRect();
+    picker.open([a.id],{parent:menu.menuEl});
+    expect(picker.element.getBoundingClientRect().top).toBeLessThan(before.top);
+    expect(menu.menuEl.getBoundingClientRect().top).toBe(before.top);
+    menu.positionMenu();expect(menu.menuEl.getBoundingClientRect().top).toBe(before.top);expect(menu.element.getBoundingClientRect()).toEqual(anchor);
+    expect(menu.menuEl.style.maxHeight).toBeUndefined();picker.close(false);expect(parent.style.translate).toBe("");
+  });
+  test("narrow file catalog replaces the parent at its location with Back and restores visibility",()=>{
+    const {picker,parent}=placementSetup({left:150,top:200,width:340}),box=picker.element.getBoundingClientRect();
+    expect(box.top).toBe(200);expect(box.left).toBe(112);expect(parent.style.visibility).toBe("hidden");
+    expect(picker.header.children.some(child=>child.dataset.removeTag==="__back")).toBe(true);
+    picker.removeTag("__back");expect(picker.session).toBeNull();expect(parent.style.visibility).toBe("");
+  });
+  test("file chips animate the real window height like tags while the catalog stays fixed through growth and delayed shrink",()=>{
+    for(const width of [340,900]) {
+      const {picker,parent,advance,timers}=placementSetup({width,animated:true});advance(160);
+      const before=picker.element.getBoundingClientRect(),list=picker.list.getBoundingClientRect(),translate=parent.style.translate;
+      expect(picker.assignedViewport.getBoundingClientRect().height).toBe(0);
+      picker.apply("Other.gph");const grow=picker.animations.get(picker.assignedViewport);
+      expect(grow.keyframes).toEqual([{height:"0px"},{height:"24px"}]);
+      for(const time of [0,50,125,249,250]) {
+        grow.currentTime=time;picker.alignToParent();const box=picker.element.getBoundingClientRect();
+        expect(box.height).toBeCloseTo(before.height+24*time/250);expect(box.bottom).toBe(before.bottom);
+        expect(picker.list.getBoundingClientRect()).toEqual(list);expect(parent.style.translate).toBe(translate);
+      }
+      advance(250);picker.removeTag("Other.gph");advance(99);
+      expect(picker.assignedViewport.style.height).toBe("24px");advance(1);
+      const shrink=picker.animations.get(picker.assignedViewport);
+      expect(shrink.keyframes).toEqual([{height:"24px"},{height:"0px"}]);
+      for(const time of [0,125,250]) {
+        shrink.currentTime=time;expect(picker.list.getBoundingClientRect()).toEqual(list);
+        expect(picker.element.getBoundingClientRect().bottom).toBe(before.bottom);
+      }
+      advance(250);expect(picker.element.getBoundingClientRect()).toEqual(before);
+      expect(picker.assignedViewport.style.height).toBe("0px");expect(timers.size).toBe(0);
+    }
+  });
+  test("file chip resize retargets from the visible height and reduced motion clears all space on last removal",()=>{
+    const {view,picker,advance,timers}=placementSetup({animated:true});advance(160);
+    const list=picker.list.getBoundingClientRect();picker.apply("Other.gph");picker.apply("Second");advance(250);
+    picker.removeTag("Second");advance(100);const shrink=picker.animations.get(picker.assignedViewport);shrink.currentTime=125;
+    picker.apply("Second");const grow=picker.animations.get(picker.assignedViewport);
+    expect(shrink.cancelled).toBe(true);expect(grow.keyframes).toEqual([{height:"36px"},{height:"48px"}]);
+    expect(picker.list.getBoundingClientRect()).toEqual(list);advance(250);
+    view.motionQuery={matches:true};picker.removeTag("Second");picker.removeTag("Other.gph");
+    expect(picker.assignedViewport.style.height).toBe("0px");expect(picker.assigned.hidden).toBe(true);
+    expect(picker.animations.size).toBe(0);expect(picker.resizeTimer).toBeNull();expect(timers.size).toBe(0);
+    expect(picker.list.getBoundingClientRect()).toEqual(list);
+  });
+  function motionSetup() {
+    const h=setup(),{view,picker,document}=h;
+    const animations=recordAnimations(document,"createElement"),create=document.createElement;
+    document.createElement=(...args)=>{
+      const element=create(...args),rect=element.getBoundingClientRect;
+      element.getBoundingClientRect=()=>{
+        if(!element.dataset.tag)return rect();
+        const animation=picker.animations.get(element),offset=animation?.keyframes[0].transform?.match(/translateY\(([-.\d]+)px\)/);
+        const dy=offset?Number(offset[1])*(1-Math.min(1,(animation.currentTime||0)/animation.options.duration)):0;
+        const scroll=element.parentNode===picker.rows?picker.list.scrollTop:0,top=(parseFloat(element.style.top)||0)-scroll+dy;
+        return {left:0,right:304,width:304,top,bottom:top+46,height:46};
+      };
+      return element;
+    };
+    picker.open([h.a.id]);picker.list.clientHeight=240;
+    return {...h,animations};
+  }
+  test("file menu closes without holding pointer capture and removes its inert exit on reopen or destroy",()=>{
+    const {picker,a,pointer,animations,advance,timers,document}=motionSetup(),element=picker.element;
+    const entry=picker.animations.get(element);
+    expect(entry.options.duration).toBe(160);expect(entry.keyframes[0].translate).toBe("0 7px");
+    picker.handlePointer(pointer(picker.rows.firstChild));expect(element.pointerId).toBe(1);
+    picker.close(false);
+    expect(picker.session).toBeNull();expect(picker.pointer).toBeNull();expect(element.pointerId).toBeNull();
+    expect(element.parentNode).toBe(document.body);expect(element.inert).toBe(true);expect(element.getAttribute("role")).toBeNull();
+    const exit=picker.animations.get(element);expect(exit.options.duration).toBe(120);
+    picker.open([a.id]);expect(exit.cancelled).toBe(true);expect(element.parentNode).toBeNull();
+    expect(picker.animations.has(picker.element)).toBe(true);
+    picker.close(false);const shell=animations.at(-1).element;advance(120);
+    expect(shell.parentNode).toBeNull();expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);
+    picker.open([a.id]);picker.destroy();
+    expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);expect(document.body.children).toHaveLength(0);
+  });
+  test("folder motion retargets live row positions, reuses retiring children, and never restarts on scroll",()=>{
+    const {view,picker,animations,advance,timers}=motionSetup();advance(160);
+    const folder=picker.rows.firstChild,other=picker.rows.children.find(row=>row.dataset.tag==="Other.gph");folder.focus();
+    picker.toggleFolder("folder:Notes",true);
+    const child=picker.rows.children.find(row=>row.dataset.tag==="Notes/Target.md"),move=picker.animations.get(other);
+    expect(move.keyframes[0].transform).toBe("translateY(-48px)");
+    expect(view.svg.ownerDocument.activeElement).toBe(folder);expect(folder.getAttribute("aria-expanded")).toBe("true");
+    move.currentTime=90;picker.toggleFolder("folder:Notes",false);
+    const reverse=picker.animations.get(other);
+    expect(move.cancelled).toBe(true);expect(reverse.keyframes[0].transform).toBe("translateY(24px)");
+    expect(child.parentNode).toBe(picker.rowExitLayer);expect(child.disabled).toBe(true);expect(child.getAttribute("aria-hidden")).toBe("true");
+    picker.toggleFolder("folder:Notes",true);
+    expect(picker.rows.children.find(row=>row.dataset.tag==="Notes/Target.md")).toBe(child);
+    expect(child.disabled).toBe(false);expect(child.getAttribute("aria-hidden")).toBeNull();expect(picker.leavingRows.size).toBe(0);
+    const count=animations.length;picker.renderRows();picker.refresh();expect(animations).toHaveLength(count);
+    picker.toggleFolder("folder:Notes",false);expect(picker.leavingRows.size).toBe(1);
+    picker.list.events.scroll();expect(picker.leavingRows.size).toBe(0);expect(picker.rowExitLayer).toBeNull();
+    advance(180);expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);
+  });
+  test("file selection feedback commits immediately and duplicate typed input does not restart it",()=>{
+    const {view,picker,a,animations}=motionSetup(),row=picker.rows.children.find(row=>row.dataset.tag==="Other.gph");
+    picker.toggle("Other.gph");const feedback=picker.animations.get(row.firstChild);
+    expect(feedback).toBeDefined();expect(row.dataset.state).toBe("full");
+    expect(view.engine.files.selection([a.id]).map(item=>item.linkText)).toEqual(["Other.gph"]);
+    const count=animations.length;picker.apply("Other.gph");expect(animations).toHaveLength(count);
+    picker.toggle("Other.gph");expect(feedback.cancelled).toBe(true);expect(row.dataset.state).toBe("none");
+    expect(view.engine.files.selection([a.id])).toEqual([]);picker.close(false);picker.close(false);
+    expect(picker.animations.size).toBe(0);
+  });
+  test("animated expansion of ten thousand files keeps motion and DOM bounded to the virtual viewport",()=>{
+    const {view,picker,animations,advance}=motionSetup();advance(160);
+    view.app.vault.getFiles=()=>Array.from({length:10000},(_,i)=>({path:`Big/File${i}.md`,basename:`File${i}`,extension:"md"}));
+    picker.files=null;picker.refresh();const count=animations.length;
+    picker.toggleFolder("folder:Big",true);
+    expect(picker.filtered).toHaveLength(10001);expect(picker.rows.children.length).toBeLessThanOrEqual(12);
+    expect(animations.length-count).toBeLessThanOrEqual(12);
+    const entered=animations.length;picker.list.scrollTop=48000;picker.renderRows();
+    expect(animations).toHaveLength(entered);expect(picker.rows.children.length).toBeLessThanOrEqual(12);
+    picker.toggleFolder("folder:Big",false);
+    expect(picker.rows.children).toHaveLength(1);expect(picker.leavingRows.size).toBeLessThanOrEqual(6);
+    advance(180);expect(picker.leavingRows.size).toBe(0);expect(picker.animations.size).toBe(0);
+  });
+  test("switching to reduced motion settles tree exits and menu shells and unregisters its listener",()=>{
+    const h=setup(),{view,picker,a,document,timers}=h,listeners=new Map();picker.destroy();
+    view.motionQuery={matches:false,addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name);}};
+    const reduced=view.filePicker=new (require("../src/stroke-files/picker").StrokeFilePicker)(view),animations=recordAnimations(document,"createElement");
+    reduced.open([a.id]);reduced.toggleFolder("folder:Notes",true);reduced.toggleFolder("folder:Notes",false);
+    expect(reduced.animations.size).toBeGreaterThan(0);
+    view.motionQuery.matches=true;listeners.get("change")();
+    expect(reduced.animations.size).toBe(0);expect(reduced.leavingRows.size).toBe(0);expect(timers.size).toBe(0);
+    const count=animations.length;reduced.toggleFolder("folder:Notes",true);reduced.toggle("Other.gph");reduced.close(false);
+    expect(animations).toHaveLength(count);expect(document.body.children).toHaveLength(0);
+    view.motionQuery.matches=false;reduced.open([a.id]);reduced.close(false);view.motionQuery.matches=true;listeners.get("change")();
+    expect(document.body.children).toHaveLength(0);expect(timers.size).toBe(0);reduced.destroy();expect(listeners.size).toBe(0);
+  });
+  test("Markdown previews render from the destination path and release pending renderers exactly once",async()=>{
+    const {view,a}=setup(),preview=view.strokeLinks.preview,rendered=[];
+    const destination={path:"Notes/Target.md",extension:"md"};
+    view.app.metadataCache.getFirstLinkpathDest=()=>destination;view.app.metadataCache.getFileCache=()=>({});
+    view.app.vault.cachedRead=async()=>"# Heading\n**Bold** and [[Relative]]";
+    view.createMarkdownPreview=()=>{
+      const renderer={closed:0,close(){this.closed++;},render(text,element,path){this.text=text;this.path=path;return new Promise(resolve=>{this.finish=resolve;});}};
+      rendered.push(renderer);return renderer;
+    };
+    view.engine.files.add([a.id],"Notes/Target");const link={id:"file:test",fileOnly:true,sourceStrokeIds:[a.id]},box={left:100,right:120,top:100,bottom:120};
+    preview.open(link,box);await Promise.resolve();
+    expect(rendered).toHaveLength(1);expect(rendered[0].text).toContain("**Bold**");expect(rendered[0].path).toBe(destination.path);
+    preview.close();expect(rendered[0].closed).toBe(1);
+    preview.open(link,box);await Promise.resolve();rendered[0].finish();await Promise.resolve();
+    expect(rendered[0].closed).toBe(1);expect(preview.renderers.size).toBe(1);
+    rendered[1].finish();await Promise.resolve();preview.close();expect(rendered[1].closed).toBe(1);
+  });
+  test("pen raw hover opens both file types after a transient failed hit and a source refresh",async()=>{
+    for(const extension of ["md","gph"]) {
+      const {view,a,advance,event}=setup(),links=view.strokeLinks;
+      const destination={path:`Target.${extension}`,extension};
+      view.app.metadataCache.getFirstLinkpathDest=()=>destination;view.app.metadataCache.getFileCache=()=>({});
+      view.app.vault.cachedRead=async()=>extension==="md"?"# Target\n**Body**":view.engine.serialize();
+      view.engine.files.add([a.id],destination.path);view.renderAll();
+      const id=`file:${view.engine.files.all[0].id}`,raw=()=>({...event(110,105,"pointerrawupdate"),pointerType:"pen",buttons:0});
+      view.onPointerRawUpdate(raw());const hit=links.hoverHit;
+      links.hoverHit=()=>null;advance(450);expect(links.preview.element).toBeNull();links.hoverHit=hit;
+      view.onPointerRawUpdate(raw());advance(200);
+      view.engine.document.flashcards=[];view.renderAll();advance(450);await Promise.resolve();
+      expect(links.preview.linkId).toBe(id);
+      const slot=links.preview.element.firstChild.children[1];expect(slot.children).toHaveLength(1);
+      if(extension==="md") {
+        expect(slot.firstChild.className).toBe("graphite-file-snippet markdown-rendered");
+        expect(slot.firstChild.textContent).toBe("# Target\n**Body**");
+      } else {
+        expect(slot.firstChild.classList.contains("graphite-static-preview")).toBe(true);
+        expect(slot.firstChild.getAttribute("viewBox")).toBeTruthy();
+      }
+    }
+  });
+  test("combined editor replaces or removes one target and cancellation leaves the old address intact",()=>{
+    const {view,picker,a}=setup();view.engine.files.add([a.id],"First");view.engine.files.add([a.id],"Second");view.renderAll();
+    const id=`file:${view.engine.files.all[0].id}`;view.strokeLinks.openMenu(id);
+    let target=view.engine.files.selection([a.id])[0];picker.open([a.id],{parent:view.strokeLinks.menu.element,target});picker.close(false);
+    expect(view.engine.files.selection([a.id]).map(t=>t.linkText)).toEqual(["First","Second"]);
+    picker.open([a.id],{parent:view.strokeLinks.menu.element,target});picker.apply("Replacement");
+    expect(view.engine.files.selection([a.id]).map(t=>t.linkText)).toEqual(["Replacement","Second"]);
+    expect(view.strokeLinks.menu.fileTargets.children.map(row=>row.children[1].textContent)).toEqual(["Replacement","Second"]);
+    target=view.engine.files.selection([a.id])[0];view.strokeLinks.selectAction("remove-file",id,target);
+    expect(view.engine.files.selection([a.id]).map(t=>t.linkText)).toEqual(["Second"]);
+    expect(view.strokeLinks.menu.fileTargets.children.map(row=>row.children[1].textContent)).toEqual(["Second"]);
+  });
+  test("file assignments update the top of the open editor without closing or rebuilding its picker or width session",()=>{
+    const {view,picker,a,b,pointer}=setup(),links=view.strokeLinks;
+    const link=view.engine.links.create([a.id],[b.id]);view.engine.tags.add([a.id],"#one");view.renderAll();links.openMenu(link.id);
+    const menu=links.menu,control=menu.control,widthSession=menu.session;
+    links.selectAction("add-file",link.id);const session=picker.session,element=picker.element;
+    const rows=()=>menu.fileTargets.children.map(row=>row.children[1].textContent);
+    const tap=()=>{const row=picker.rows.children.find(row=>row.dataset.tag==="Other.gph");picker.handlePointer(pointer(row));picker.handlePointer(pointer(row,"pointerup"));};
+    tap();expect(rows()).toEqual(["Other.gph"]);
+    expect(menu.element.children.indexOf(menu.fileTargets)).toBeLessThan(menu.element.children.indexOf(menu.buttons.find(item=>item.action==="append").element));
+    expect(menu.buttons.find(item=>item.action==="append").element.textContent).toBe("Дополнить штрихи");
+    tap();expect(rows()).toEqual([]);
+    picker.apply("Notes/Target");expect(rows()).toEqual(["Notes/Target"]);
+    const remove=menu.buttons.find(item=>item.action==="remove-file");links.selectAction(remove.action,link.id,remove.target);
+    expect(rows()).toEqual([]);expect(picker.selection).toEqual([]);
+    expect(links.menu).toBe(menu);expect(menu.control).toBe(control);expect(menu.session).toBe(widthSession);
+    expect(picker.session).toBe(session);expect(picker.element).toBe(element);
+  });
+  test("the current file is excluded and self-links cannot be added or used as replacement, including subpaths and aliases",()=>{
+    const {view,picker,a}=setup(),source={path:"Folder/Drawing.gph",basename:"Drawing",extension:"gph"};
+    view.file=source;view.app.vault.getFiles().push(source);
+    view.app.metadataCache.getFirstLinkpathDest=path=>["Drawing","./Drawing.gph","../Folder/Drawing.gph","Folder/Drawing.gph"].includes(path)?source:null;
+    picker.open([a.id]);expect(picker.files.some(item=>item.file===source)).toBe(false);
+    const undo=view.engine.history.undoCount;
+    for(const value of ["Drawing","[[Drawing#Heading|Self]]","[Self](./Drawing.gph)","../Folder/Drawing.gph#^block","[[#Heading]]","Folder/Drawing.gph"]) {
+      expect(picker.apply(value)).toBe(false);expect(picker.hint.classList.contains("is-error")).toBe(true);
+    }
+    expect(view.engine.files.all).toEqual([]);expect(view.engine.history.undoCount).toBe(undo);
+    expect(picker.apply("Other.gph")).toBe(true);const target=view.engine.files.selection([a.id])[0];
+    picker.open([a.id],{target});expect(picker.apply("Drawing")).toBe(false);
+    expect(view.engine.files.selection([a.id]).map(item=>item.linkText)).toEqual(["Other.gph"]);expect(picker.session).not.toBeNull();
+  });
+  test("folder tree supports pen and keyboard navigation, searches collapsed branches and preserves its cached rows",()=>{
+    const {view,picker,a,pointer,document}=setup();let reads=0;
+    const paths=["z10/Deep/Target.md","z2/Other.md","A.md"],files=paths.map(path=>({path,basename:path.split("/").pop().replace(/\.[^.]+$/,""),extension:"md"}));
+    view.app.vault.getFiles=()=>{reads++;return files;};
+    view.app.vault.getRoot=()=>({children:[{path:"Empty",children:[]}]});
+    picker.open([a.id]);const root=[...picker.filtered];
+    expect(root).toEqual(["folder:Empty","folder:z2","folder:z10","A.md"]);expect(picker.list.getAttribute("role")).toBe("tree");
+    const folder=picker.rows.children.find(row=>row.dataset.tag==="folder:z10");
+    picker.handlePointer(pointer(folder));picker.handlePointer(pointer(folder,"pointerup"));
+    expect(folder.getAttribute("aria-expanded")).toBe("true");expect(view.engine.files.all).toEqual([]);
+    const deep=picker.rows.children.find(row=>row.dataset.tag==="folder:z10/Deep");deep.focus();
+    const key=code=>({code,target:document.activeElement,preventDefault(){},stopPropagation(){}});
+    picker.keyDown(key("ArrowRight"));picker.keyDown(key("ArrowRight"));
+    expect(document.activeElement.dataset.tag).toBe("z10/Deep/Target.md");
+    expect(document.activeElement.getAttribute("aria-level")).toBe("3");
+    picker.keyDown(key("ArrowLeft"));expect(document.activeElement).toBe(deep);
+    picker.keyDown(key("ArrowLeft"));expect(deep.getAttribute("aria-expanded")).toBe("false");
+    picker.toggle("folder:z10");expect(picker.filtered).toEqual(root);
+    picker.input.value="target";picker.refresh();expect(picker.filtered).toEqual(["folder:z10","folder:z10/Deep","z10/Deep/Target.md"]);
+    picker.toggle("folder:z10");expect(picker.filtered).toEqual(["folder:z10"]);
+    picker.toggle("folder:z10");expect(picker.filtered).toContain("z10/Deep/Target.md");
+    picker.input.value="";picker.refresh();expect(picker.filtered).toEqual(root);expect(picker.rows.children.find(row=>row.dataset.tag==="folder:z10")).toBe(folder);
+    expect(reads).toBe(1);picker.close(false);picker.open([a.id]);expect(picker.filtered).toEqual(root);
+  });
+  test("large nested catalogs render only visible rows and rebuild only after vault changes",()=>{
+    const {view,picker,a}=setup(),events=new Map();let reads=0;
+    const files=Array.from({length:10000},(_,i)=>({path:`Notes/Group${Math.floor(i/100)}/File${i}.md`,basename:`File${i}`,extension:"md"}));
+    view.app.vault.getFiles=()=>{reads++;return files;};view.app.vault.on=(name,fn)=>{events.set(name,fn);return name;};view.app.vault.offref=()=>{};
+    picker.open([a.id]);expect(picker.filtered).toEqual(["folder:Notes"]);
+    picker.toggle("folder:Notes");expect(picker.filtered).toHaveLength(101);expect(picker.rows.children.length).toBeLessThan(30);
+    const tree=picker.tree;for(let i=0;i<10;i++)picker.refresh();expect(picker.tree).toBe(tree);expect(reads).toBe(1);
+    files.push({path:"New/Created.md",basename:"Created",extension:"md"});events.get("create")();
+    expect(reads).toBe(2);expect(picker.filtered).toContain("folder:New");
+    picker.input.value="Created";picker.refresh();expect(picker.filtered).toEqual(["folder:New","New/Created.md"]);
+  });
+});
+
 describe("stroke tag picker and semantic ink",()=>{
   function setup() {
     const h=harness(),{view}=h,picker=h.attachPicker();
@@ -1220,7 +1669,7 @@ describe("stroke tag picker and semantic ink",()=>{
     advance(100);expect(picker.animations.size).toBe(0);
   });
   test("tag edits fade only a successfully consumed ellipse and Undo restores it atomically",async()=>{
-    for(const action of ["add","chip","ellipse","parent"]) {
+    for(const action of ["add","chip","ellipse"]) {
       const {view,picker,a,document,attachAlternative}=setup(),{createStroke}=require("../engine/geometry");
       const animations=recordAnimations(document,"createElementNS");picker.close();attachAlternative();
       const shape=createStroke([{x:80,y:80},{x:140,y:80},{x:140,y:130},{x:80,y:130},{x:80,y:80}],{id:"service-ellipse"});
@@ -1234,7 +1683,6 @@ describe("stroke tag picker and semantic ink",()=>{
         picker.apply("#one");expect(animations).toHaveLength(0);expect(picker.session.ellipseId).toBe(shape.id);
         picker.removeTag("#one");
       } else if(action==="ellipse") {picker.close();picker.fromEllipse(shape);}
-      else require("../src/alternative-tools").ALTERNATIVE_TOOL_DEFINITIONS.find(tool=>tool.id==="stroke-tags").run({view,stroke:shape});
       const fade=animations.find(animation=>animation.keyframes[0].opacity===1);
       expect(fade.options.duration).toBe(180/1.75);expect(fade.keyframes.at(-1).opacity).toBe(0);
       expect(fade.element.parentNode).toBe(view.colorFeedback.layer);expect(view.engine.getContentStrokes().some(s=>s.id===shape.id)).toBe(false);
@@ -1317,7 +1765,7 @@ describe("stroke tag picker and semantic ink",()=>{
       const e=type=>({...event(x,y,type),target:view.svg,pointerType:"pen",buttons:type==="pointerdown"?1:0,stopPropagation(){}});
       view.onPointerDown(e("pointerdown"));view.onPointerEnd(e("pointerup"));};
     const undo=view.engine.history.undoCount;tap();advance(350);expect(navigated).toBe(0);expect(view.engine.history.undoCount).toBe(undo);
-    tap();advance(100);tap();expect(view.strokeLinks.menu.buttons.map(item=>item.action)).toEqual(["tags","remove-tags"]);
+    tap();advance(100);tap();expect(view.strokeLinks.menu.buttons.map(item=>item.action)).toEqual(["tags","remove-tags","add-file"]);
     expect(view.engine.getContentStrokes()).toHaveLength(2);expect(view.engine.tags.tags(a)).toEqual(["#one"]);
   });
   test("lower-button navigation from the tag picker discards drafts without activating a chip or leaving a contact",()=>{
@@ -1573,7 +2021,7 @@ describe("stroke link interactions",()=>{
     expect(parseFloat(svg.attributes.width)).toBeGreaterThan(parseFloat(content.style.maxWidth));
     view.engine.document.removeStrokes(["b","huge"]);view.renderAll();
     links.preview.open(view.engine.links.get(link.id),links.sourceBox(link.id));expect(links.preview.element.firstChild.textContent).toContain("Цель удалена");
-    links.openMenu(link.id);expect(links.menu.buttons).toHaveLength(2);
+    links.openMenu(link.id);expect(links.menu.buttons).toHaveLength(3);
   });
   test("semantic source styling updates cached wet and compiled paths and unlink restores the original color",()=>{
     for(const compiled of [false,true]){

@@ -127,11 +127,12 @@ class AlternativeActionMenu {
     const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, anchor.right + 6));
     const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
     this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.bottom = "auto"; this.menuEl.style.top = `${top - anchor.top}px`;
+    if (this.view.filePicker?.session?.parent === this.menuEl) this.view.filePicker.alignToParent();
   }
 
   close() {
     const controls = this.controls, consumed = controls.some(control => control.session && !control.session.waveId);
-    this.controls = []; this.pinned = false;
+    this.controls = []; this.pinned = false; this.pickerContext = null;
     this.isOpen = false;
     this.menuEl.hidden = true;
     this.element.classList.remove("is-open");
@@ -153,6 +154,7 @@ class AlternativeActionMenu {
 
   handlePointer(event) {
     if (this.view?.tagPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
+    if (this.view?.filePicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     for (const control of this.controls) if (control.handlePointer(event)) return true;
     if (this.pointer) {
       if (event.pointerId !== this.pointer.id) return false;
