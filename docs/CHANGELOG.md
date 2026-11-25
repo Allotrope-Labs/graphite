@@ -2,8 +2,17 @@
 
 ## Unreleased
 
+## [0.15.0] - 2026-11-25
+
+Theme-aware ink, CallOuts, and file links with native Graph and backlinks.
+Changes since the published 0.14.6 release.
+
 ### Added
 
+- Multiple file destinations on handwritten ink, with a searchable folder tree,
+  destination previews, single-tap navigation and double-tap editing.
+- Native Graph nodes for `.gph` and `.graphite`, drawing backlinks with thumbnails,
+  and rename-safe destinations across open documents and Undo/Redo history.
 - Shared theme/HEX editor for ink and CallOuts, with 12 live theme roles, an HSV
   hue ring and fixed triangle, numeric fields, previews and explicit HEX fixing.
 - Persistent color groups with double-tap re-editing and a shared selection scope
@@ -15,6 +24,8 @@
 
 ### Changed
 
+- File catalogs use virtual rows, cached paths and smooth folder/menu motion;
+  destination updates preserve the current editor and frozen ink selection.
 - The wave color action opens an editor; its first committed assignment removes
   the wave in the same Undo operation and keeps the frozen selection available.
 - Explicit ink colors take priority over semantic tag/link colors. Clearing an
@@ -90,5 +101,6 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.15.0]: https://github.com/DM-13-Prod/graphite/compare/0.14.6...0.15.0
 [0.14.6]: https://github.com/DM-13-Prod/graphite/compare/0.14.1...0.14.6
 [0.14.1]: https://github.com/DM-13-Prod/graphite/releases/tag/0.14.1
