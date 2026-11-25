@@ -36,6 +36,7 @@ and document metadata, rather than flattened images.
 | **Tags on handwritten ink** | Assign multiple tags, edit local bindings, and find drawings with native `tag:` search (verified on Obsidian 1.15.1 desktop). |
 | **Spatial flashcards** | Turn a recognized rectangle into a concealed answer; tap to reveal it, then write normally. Nested cards, link previews and viewport reset are supported. |
 | **Reversible stroke thickness** | Adjust selected ink from +0% to +150% with live preview, compact controls, and double-tap re-editing. |
+| **Theme-aware ink and CallOuts** | Assign 12 live theme roles or exact HEX colors; re-edit fixed ink groups and add 12%-opacity rectangle backdrops. |
 | **Room to think** | Notebook-style grid paper or a free dotted canvas, with smooth zoom, scrolling and panning. |
 | **Editable documents** | Undo/redo, background processing on desktop and vector data stored inside the drawing file. |
 
@@ -90,9 +91,13 @@ can use these checked-in assets without rebuilding.
   The frame has a wider, zoom-independent hitbox for easy tapping.
 - Open **Калибровка символов** to record personal symbols and **Настройки pie-menu**
   to tune the pressure menu.
+- Draw a wave under ink and choose **Изменить цвет** to open the theme/HEX panel.
+  Choose **Создать CallOut** on a rectangle for a 12% backdrop. Double-tap an ink
+  group's bounding box or a rectangle's frame to edit it again.
 
 See [file links and Graph](docs/FILE_LINKS.md), [field tools](docs/FIELD_TOOLS.md), [contextual actions and stroke links](docs/ALTERNATIVE_ACTIONS.md)
-and [flashcards](docs/FLASHCARDS.md), plus [symbol recognition](docs/SYMBOLS.md), for detailed behavior and developer notes.
+and [flashcards](docs/FLASHCARDS.md), plus [colors and CallOuts](docs/COLORS.md) and
+[symbol recognition](docs/SYMBOLS.md), for detailed behavior and developer notes.
 These guides are currently in Russian.
 
 ## Development

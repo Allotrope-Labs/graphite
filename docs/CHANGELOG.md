@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Shared theme/HEX editor for ink and CallOuts, with 12 live theme roles, an HSV
+  hue ring and fixed triangle, numeric fields, previews and explicit HEX fixing.
+- Persistent color groups with double-tap re-editing and a shared selection scope
+  for color, thickness, tags, stroke links and file destinations.
+- Per-rectangle CallOut backdrops at 12% opacity, independent from frame ink and
+  flashcards, with stable non-darkening overlap, transformations and previews.
+- A common frame menu for every recognized rectangle, including saved ordinary
+  frames and explicit owner selection for coincident frames.
+
+### Changed
+
+- The wave color action opens an editor; its first committed assignment removes
+  the wave in the same Undo operation and keeps the frozen selection available.
+- Explicit ink colors take priority over semantic tag/link colors. Clearing an
+  assignment restores semantic styling; existing HEX colors remain exact.
+- Theme changes refresh semantic colors without editing or saving documents.
+- The color panel expands upward as one surface with a neutral mode switch and
+  inertial list scrolling consistent with the tag and file catalogs.
+- Double-tap editing offers the file-link launcher only for ink with stroke or
+  file destinations and updates it immediately when destinations are removed.
+- The fixed HSV triangle places black at the top, white at bottom-left and the
+  pure hue at bottom-right. Theme colors use descriptive names without hover tips.
+- Alt-menu and double-tap actions omit ellipses; the CallOut color heading omits
+  the opacity percentage. The color mode switch fades its hover highlight in and out.
+- The color action is the last action in shared double-tap menus, immediately
+  before the stroke thickness modifier, including after file destination updates.
+  Rectangle menus also keep the CallOut color action last.
+- A short outside tap closes the color editor together with its parent menu.
+  Both fade out and move down over 120 ms, matching the file-link catalog, while
+  Back and the color launcher preserve the parent editing session.
+
+### Fixed
+
+- Pen compatibility clicks no longer toggle the color mode twice; duplicate raw
+  pointer samples no longer discard list inertia.
+- Closing inactive tag/file catalogs no longer unpins the color/width menu after
+  its wave gesture has been consumed.
+- Document Undo/Redo shortcuts are consumed once, preventing propagation to
+  additional handlers while preserving native Undo inside color fields.
+
 ## [0.14.6] - 2026-11-22
 
 Changes since the published 0.14.1 release.

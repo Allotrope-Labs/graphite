@@ -79,6 +79,9 @@ node.topology = {
 document.separations = [{ id, leftPartIds, rightPartIds }];
 document.strokeLinks = [{ id, sourceStrokeIds, targetStrokeIds, primaryTargetStrokeId, createdAt }];
 document.strokeTags = [{ id, strokeIds, tags: ["#work", "#project/graphite"] }];
+document.strokeColorGroups = [{ id, strokeIds: ["logical-id"] }];
+stroke.color = { kind: "theme", role: "red" }; // либо точный "#rrggbb"
+rectangle.callout = { color: "#e05252", opacity: 0.12 };
 ```
 
 Тип соединения — `bridge` или `tether`. Устойчивые идентификаторы частей сохраняют запреты при переименовании, объединении и повторном разделении узлов. Метаданные проходят загрузку, историю, пересборку VDB и протокол фонового worker. Дополнительных сохраняемых линий ножниц нет.
@@ -92,6 +95,11 @@ document.strokeTags = [{ id, strokeIds, tags: ["#work", "#project/graphite"] }];
 старую привязку. Подложки движутся вместе с отложенным SVG-предпросмотром, включая
 частичное перемещение контейнера. Выбор тегов — контекстное окно альтернативного
 меню без отдельного режима `ToolHost`; подробности — в `ALTERNATIVE_ACTIONS.md`.
+
+Цветовые группы также фиксируют логический состав и сохраняются при ножницах,
+скрепке и трансформации. CallOut принадлежит конкретной рамке, не VDB-узлу;
+подложка следует её настоящему контуру в deferred preview и после commit/cancel.
+Перемещение одного содержимого не двигает фон. См. [COLORS.md](COLORS.md).
 
 Проверки движка находятся в `scripts/field-tools.test.js`, проверки маршрутизации ввода, предпросмотра и жизненного цикла — в `scripts/view-gestures.test.js`, регистрации команд — в `scripts/plugin.test.js`.
 
