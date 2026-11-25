@@ -90,8 +90,9 @@ class AlternativeActionMenu {
     const menu = this.registry.menus.get(this.target.menuId);
     if (!menu?.slots.length) return false;
     if (this.isOpen) return true;
+    this.view?.colorPicker?.clearExits();
     while (this.menuEl.firstChild) this.menuEl.removeChild(this.menuEl.firstChild);
-    this.buttons = menu.slots.map(slot => {
+    this.buttons = menu.slots.filter(slot => menu.id !== "rectangle" || slot.toolId).map(slot => {
       const tool = this.registry.toolFor(slot);
       if (tool?.createControl && this.view) {
         const control = tool.createControl({ view: this.view, stroke: this.target.stroke, slot });
@@ -103,8 +104,13 @@ class AlternativeActionMenu {
       button.setAttribute("role", "menuitem");
       button.setAttribute("aria-disabled", String(!tool));
       button.textContent = slot.label || this.labelFor(tool, this.target.stroke) || "[None]";
+      let icon;
+      if (tool?.icon && this.view?.setMenuIcon) {
+        icon = this.doc.createElement("span"); icon.className = "graphite-alternative-icon"; icon.setAttribute("aria-hidden", "true");
+        this.view.setMenuIcon(icon, tool.icon); button.prepend(icon);
+      }
       this.menuEl.appendChild(button);
-      return { element: button, slot };
+      return { element: button, slot, icon };
     });
     this.isOpen = true;
     this.menuEl.hidden = false;
@@ -113,6 +119,15 @@ class AlternativeActionMenu {
     this.menuEl.setAttribute("role", this.controls.length ? "dialog" : "menu");
     this.positionMenu();
     return true;
+  }
+
+  refreshLabels() {
+    if (!this.isOpen || !this.target) return;
+    const stroke = this.view?.engine.getContentStrokes().find(stroke => stroke.id === this.target.stroke.id) || this.target.stroke;
+    for (const item of this.buttons) if (!item.control) {
+      item.element.textContent = item.slot.label || this.labelFor(this.registry.toolFor(item.slot), stroke) || "[None]";
+      if (item.icon) item.element.prepend(item.icon);
+    }
   }
 
   positionMenu() {
@@ -128,6 +143,7 @@ class AlternativeActionMenu {
     const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
     this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.bottom = "auto"; this.menuEl.style.top = `${top - anchor.top}px`;
     if (this.view.filePicker?.session?.parent === this.menuEl) this.view.filePicker.alignToParent();
+    if (this.view.colorPicker?.session?.parent === this.menuEl) this.view.colorPicker.alignToParent();
   }
 
   close() {
@@ -153,6 +169,7 @@ class AlternativeActionMenu {
   consume(event) { event.preventDefault(); event.stopPropagation?.(); }
 
   handlePointer(event) {
+    if (this.view?.colorPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.tagPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.filePicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     for (const control of this.controls) if (control.handlePointer(event)) return true;

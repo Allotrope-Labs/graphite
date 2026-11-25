@@ -5,6 +5,8 @@ const { visualInk } = require("../../engine/stroke-selection");
 const { rectanglePolygon, fragments, bounds } = require("../../engine/flashcard-geometry");
 const { resolveOwner, normalizeFlashcards } = require("../../engine/flashcards");
 const { strokePathData } = require("../stroke-path");
+const { themeCSS } = require("../colors/theme-palette");
+const { renderCallouts } = require("../callouts/renderer");
 
 function staticPreview(doc, raw, sourceIds) {
   // A thumbnail needs normalized ink, not an editable document's VDB raster,
@@ -38,9 +40,11 @@ function staticPreview(doc, raw, sourceIds) {
   svg.setAttribute("width", String(viewWidth * scale));svg.setAttribute("height", String(viewHeight * scale));
   if (svg.style) svg.style.overflow = "hidden";
   if (crop) svg.classList.add("is-file-preview");
+  const create = (tag, attributes = {}) => { const element = doc.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value)); return element; };
+  renderCallouts(svg, selected, create, { concealed: polygons, box });
   for (const { stroke, points } of paths) {
     const path = doc.createElementNS("http://www.w3.org/2000/svg", "path");path.setAttribute("d", strokePathData(points));
-    path.setAttribute("stroke", stroke.color || "currentColor");path.setAttribute("fill", "none");path.setAttribute("stroke-width", "2");
+    path.setAttribute("stroke", themeCSS(doc.body, stroke.color) || "currentColor");path.setAttribute("fill", "none");path.setAttribute("stroke-width", "2");
     path.setAttribute("stroke-linecap", "round");path.setAttribute("stroke-linejoin", "round");svg.appendChild(path);
   }
   return svg;

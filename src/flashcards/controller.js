@@ -80,9 +80,9 @@ class FlashcardController {
       for (const id of this.historyRevealed) if (!retained.has(id)) this.historyRevealed.delete(id);
     }
     for (const id of this.transitions.keys()) if (!ids.has(id)) this.transitions.delete(id);
-    if (this.contact && !ids.has(this.contact.id)) this.cancelContact();
+    if (this.contact && !ids.has(this.contact.id) && !this.rectangle(this.contact.id)) this.cancelContact();
     if (changed) this.frameTap = null;
-    if (this.menu && !ids.has(this.menu.id)) this.closeMenu();
+    if (this.menu && !ids.has(this.menu.id) && !this.rectangle(this.menu.id)) this.closeMenu();
     if (!preview) {
       const paths = new Set(this.cards.map(card => this.view.strokePaths.get(card.owner.id)).filter(Boolean));
       for (const path of this.ownerPaths || []) if (!paths.has(path)) path.classList.remove("graphite-flashcard-owner");
@@ -96,15 +96,27 @@ class FlashcardController {
     return [...this.cards].reverse().find(card => !this.isOpen(card.id) && contains(point, card.polygon, 1e-6)) || null;
   }
   frameHit(event) {
-    const point = this.view.getPoint(event), padding = FRAME_HIT_PX / this.view.zoom;
-    let best = null, distance = Infinity;
-    for (const card of [...this.cards].reverse()) {
-      if (point.x < card.box.minX - padding || point.x > card.box.maxX + padding ||
-        point.y < card.box.minY - padding || point.y > card.box.maxY + padding || this.covered(card)) continue;
-      const d = distanceToInk(point, { points: [...card.polygon, card.polygon[0]] });
-      if (d <= padding && d < distance) { distance = d; best = card; }
+    return this.frameCandidates(event)[0]?.card || null;
+  }
+  rectangle(id) {
+    const card = this.cards.find(card => card.id === id);
+    if (card) return card;
+    const owner = this.view.engine.getContentStrokes().find(stroke => `rectangle:${stroke.id}` === id);
+    const polygon = rectanglePolygon(owner);
+    return polygon ? { id, owner, polygon, box: bounds(polygon), rectangleOnly: true } : null;
+  }
+  frameCandidates(event) {
+    const point = this.view.getPoint(event), result = [];
+    for (const owner of this.view.engine.getContentStrokes()) {
+      const polygon = rectanglePolygon(owner); if (!polygon) continue;
+      const card = this.cards.find(card => card.owner.id === owner.id) || { id: `rectangle:${owner.id}`, owner, polygon, box: bounds(polygon), rectangleOnly: true };
+      const padding = FRAME_HIT_PX / this.view.zoom + (this.view.strokeWidth?.(owner) || 2) / 2;
+      if (point.x < card.box.minX - padding || point.x > card.box.maxX + padding || point.y < card.box.minY - padding || point.y > card.box.maxY + padding || this.covered(card)) continue;
+      const visible = this.exposed(owner); if (!visible) continue;
+      const distance = distanceToInk(point, visible);
+      if (distance <= padding) result.push({ card, distance: distance * this.view.zoom });
     }
-    return best;
+    return result.sort((a, b) => a.distance - b.distance || a.card.id.localeCompare(b.card.id));
   }
   covered(card) {
     return (this.topology?.get(card.id) || []).some(parent => !this.isOpen(parent.id));
@@ -216,7 +228,10 @@ class FlashcardController {
     this.view.pieMenu?.cancel(); this.view.resetPressState();
     if (valid) {
       if (!contact.frame) this.reveal(contact.id, this.view.getPoint(event));
-      else if (contact.second) this.openMenu(contact.id);
+      else if (contact.second) {
+        const candidates = this.frameCandidates(event), tied = candidates.filter(item => Math.abs(item.distance - candidates[0].distance) < .5);
+        this.openMenu(contact.id, tied.length > 1 ? tied : null);
+      }
       else this.frameTap = { id: contact.id, at: this.win.performance.now(), x: event.clientX, y: event.clientY };
     }
     if (this.view.engine.getWetStrokes().length) this.view.startTimer();
@@ -291,20 +306,25 @@ class FlashcardController {
         if (child.id !== card.id && encloses(card.polygon, child.polygon)) { this.revealed.delete(child.id); this.transitions.delete(child.id); }
       this.view.strokeLinks?.sync();
     }
-    if (this.menu && !visible.has(this.menu.id)) this.closeMenu();
+    if (this.menu && !visible.has(this.menu.id) && !this.rectangle(this.menu.id)?.rectangleOnly) this.closeMenu();
+    if (this.menu?.id && this.rectangle(this.menu.id)?.rectangleOnly && !this.isVisible(this.rectangle(this.menu.id), layout.box)) this.closeMenu();
     this.syncControls(layout, visible); this.renderer.sync(refresh, layout.box, visible);
   }
   requestViewport() {
     this.viewportPending = true; this.renderer.schedule();
   }
-  openMenu(id) {
+  openMenu(id, choices = null) {
+    this.view.colorPicker?.clearExits();
     this.frameTap = null;
     this.view.app?.workspace?.setActiveLeaf?.(this.view.leaf, { focus: false });
     this.closeMenu(); this.view.alternativeMenu?.close(); this.view.strokeLinks?.reset(); this.view.tagPicker?.close();
-    const control = this.controls.get(id); if (!control) return;
+    const card = this.rectangle(id); if (!card) return;
+    const control = this.controls.get(id);
     const element = this.doc.createElement("div"); element.className = "graphite-alternative-menu graphite-flashcard-menu";
-    element.setAttribute("role", "menu"); element.setAttribute("aria-label", "Флеш-карточка");
-    const actions = [["toggle", this.isOpen(id) ? "Скрыть ответ" : "Показать ответ"], ["remove", "Убрать флеш-карточку"]];
+    element.setAttribute("role", "menu"); element.setAttribute("aria-label", "Действия прямоугольника"); element.setAttribute("data-graphite-ui", "true");
+    let actions = [...(card.rectangleOnly ? [["create", "Создать флеш-карточку"]] : [["toggle", this.isOpen(id) ? "Скрыть ответ" : "Показать ответ"], ["remove", "Убрать флеш-карточку"]]),
+      ...(card.owner.callout ? [["remove-callout", "Убрать заливку"]] : []), ["callout", card.owner.callout ? "Изменить цвет CallOut" : "Создать CallOut"]];
+    if (choices) actions = choices.map((item, i) => [`choose:${item.card.id}`, `Прямоугольник ${i + 1}${item.card.owner.callout ? " · CallOut" : ""}${!item.card.rectangleOnly ? " · карточка" : ""}`]);
     const buttons = actions.map(([action, label]) => {
       const button = this.doc.createElement("button"); button.className = "graphite-alternative-slot"; button.textContent = label;
       button.type = "button"; button.setAttribute("role", "menuitem"); element.appendChild(button); return { button, action };
@@ -312,22 +332,51 @@ class FlashcardController {
     this.controlsLayer.appendChild(element); this.menu = { id, element, buttons };
     // The close button is hidden on concealed cards, so anchor from its saved
     // screen position instead of a hidden element's zero-sized DOM rectangle.
-    const rect = { left: parseFloat(control.group.style.left), bottom: parseFloat(control.group.style.top) + 24 }, viewport = this.view.scrollEl.getBoundingClientRect();
+    const canvas = this.view.svg.getBoundingClientRect();
+    const rect = control ? { left: parseFloat(control.group.style.left), bottom: parseFloat(control.group.style.top) + 24 } : {
+      left: canvas.left + (card.box.maxX - this.view.canvasOrigin.x) * this.view.zoom,
+      bottom: canvas.top + (card.box.minY - this.view.canvasOrigin.y) * this.view.zoom };
+    const viewport = this.view.scrollEl.getBoundingClientRect();
     element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - 234, rect.left))}px`;
-    element.style.top = `${Math.max(viewport.top + 8, Math.min(viewport.bottom - 88, rect.bottom + 6))}px`;
+    element.style.top = `${Math.max(viewport.top + 8, Math.min(viewport.bottom - actions.length * 34 - 16, rect.bottom + 6))}px`;
     buttons[0].button.focus?.({ preventScroll: true }); this.syncControls();
+    if (choices) this.view.strokeLinks?.navigation.showHighlight(choices.map(item => item.card.owner));
   }
-  closeMenu() { this.menu?.element.remove(); this.menu = null; }
+  closeMenu() {
+    if (this.menu && this.view.colorPicker?.session?.parent === this.menu.element) this.view.colorPicker.close(false);
+    this.menu?.element.remove(); this.menu = null;
+  }
+  refreshMenuActions() {
+    const menu = this.menu, owner = menu && this.rectangle(menu.id)?.owner;
+    if (!owner || menu.buttons.some(item => item.action.startsWith("choose:"))) return;
+    const callout = menu.buttons.find(item => item.action === "callout");
+    if (callout) callout.button.textContent = owner.callout ? "Изменить цвет CallOut" : "Создать CallOut";
+    const removal = menu.buttons.find(item => item.action === "remove-callout");
+    if (owner.callout && !removal) {
+      const button = this.doc.createElement("button"); button.type = "button"; button.className = "graphite-alternative-slot"; button.textContent = "Убрать заливку"; button.setAttribute("role", "menuitem");
+      const index = menu.buttons.indexOf(callout);
+      menu.element.insertBefore(button, callout?.button || null); menu.buttons.splice(index < 0 ? menu.buttons.length : index, 0, { button, action: "remove-callout" });
+    } else if (!owner.callout && removal) { removal.button.remove(); menu.buttons = menu.buttons.filter(item => item !== removal); }
+  }
   action(action, id) {
+    if (action.startsWith("choose:")) { const selected = action.slice(7); this.openMenu(selected); const owner = this.rectangle(selected)?.owner; if (owner) this.view.strokeLinks?.navigation.showHighlight([owner]); return; }
+    const card = this.rectangle(id);
+    if (action === "callout") { if (card) this.view.colorPicker?.openCallout(card.owner.id, this.menu.element); return; }
     this.closeMenu();
     if (action === "toggle") this.isOpen(id) ? this.hide(id) : this.reveal(id);
     if (action === "remove") {
       this.view.cancelPreviewWork();
       if (this.view.engine.flashcards.remove(id)) { this.view.renderAll(); this.view.markDirty(); this.view.saveNow(); }
     }
+    if (action === "create" || action === "remove-callout") {
+      this.view.cancelPreviewWork();
+      const changed = card && (action === "create" ? this.view.engine.flashcards.create(card.owner.id) : this.view.engine.setCallout(card.owner.id, null));
+      if (changed) { if (action === "create") this.appear(changed.id); this.view.renderAll(); this.view.markDirty(); this.view.saveNow(); }
+    }
     this.view.scrollEl.focus?.({ preventScroll: true });
   }
   handleUI(event) {
+    if (this.menu && this.view.colorPicker?.session?.parent === this.menu.element && !this.menu.element.contains(event.target)) return false;
     if (this.uiPress) {
       const press = this.uiPress; if (event.pointerId !== press.pointerId) return false;
       event.preventDefault(); event.stopImmediatePropagation?.();

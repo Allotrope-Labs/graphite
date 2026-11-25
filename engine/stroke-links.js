@@ -4,6 +4,7 @@ const { pruneStrokeTags } = require("./stroke-tags");
 const { pruneStrokeWidthModifiers } = require("./stroke-width-modifiers");
 const { pruneFlashcards } = require("./flashcards");
 const { pruneFileLinks } = require("./file-links");
+const { pruneStrokeColorGroups } = require("./stroke-color-groups");
 
 const stringIds = value => [...new Set((Array.isArray(value)?value:[]).filter(id=>typeof id==="string"&&id))];
 function normalizeStrokeLinks(raw) {
@@ -32,7 +33,8 @@ class StrokeLinks {
     const referenced=new Set(this.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds))
       .concat((this.engine.document.fileLinks || []).flatMap(group => group.sourceStrokeIds))
       .concat((this.engine.document.strokeTags || []).flatMap(group => group.strokeIds))
-      .concat((this.engine.document.strokeWidthModifiers || []).flatMap(group => group.strokeIds), this.engine.editingInkIds || []));
+      .concat((this.engine.document.strokeWidthModifiers || []).flatMap(group => group.strokeIds),
+        (this.engine.document.strokeColorGroups || []).flatMap(group => group.strokeIds), this.engine.editingInkIds || []));
     return this.engine.getWetStrokes().concat(this.engine.getNodes().flatMap(node=>
       node.renderMode!=="text"||node.strokes.some(stroke=>resolvesStroke(stroke,referenced))?node.strokes:[]));
   }
@@ -80,6 +82,7 @@ function pruneStrokeLinks(document) {
   pruneStrokeTags(document);
   pruneStrokeWidthModifiers(document);
   pruneFlashcards(document);
+  pruneStrokeColorGroups(document);
   if(!document.strokeLinks.length)return;
   const available=new Set(document.getContentStrokes().flatMap(strokeIdentityIds)),claimed=new Set();
   document.strokeLinks=normalizeStrokeLinks(document.strokeLinks).flatMap(link=>{

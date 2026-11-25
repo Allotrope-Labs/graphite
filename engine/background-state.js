@@ -1,3 +1,4 @@
+const { sameColor } = require("./color-values");
 // Transfer pen samples as one numeric buffer. Structured-cloning hundreds of
 // thousands of tiny point objects would itself block the UI before work starts.
 function packState(state, versions = null) {
@@ -25,7 +26,7 @@ function packState(state, versions = null) {
       geometryVersions.push([stroke.id, versions.points.get(stroke.points)]);
     }
   }
-   return { samples, strokes, geometryVersions, canvas: state.canvas, separations: state.separations || [], strokeLinks:state.strokeLinks || [], fileLinks:state.fileLinks || [], strokeTags:state.strokeTags || [], strokeWidthModifiers:state.strokeWidthModifiers || [], flashcards:state.flashcards || [],
+   return { samples, strokes, geometryVersions, canvas: state.canvas, separations: state.separations || [], strokeLinks:state.strokeLinks || [], fileLinks:state.fileLinks || [], strokeTags:state.strokeTags || [], strokeWidthModifiers:state.strokeWidthModifiers || [], strokeColorGroups:state.strokeColorGroups || [], flashcards:state.flashcards || [],
     symbolSuggestions: state.symbolSuggestions,
     wetStrokes: state.wetStrokes.map((stroke) => stroke.id),
     nodes: state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((stroke) => stroke.id) })) };
@@ -44,7 +45,8 @@ function unpackState(packed, previous = null) {
       cached.stroke.primitiveDraft === stroke.primitiveDraft &&
       cached.stroke.pendingPrimitive === stroke.pendingPrimitive &&
       cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending &&
-       cached.stroke.preserveInk === stroke.preserveInk && cached.stroke.color === stroke.color &&
+       cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) &&
+       Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) &&
        JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) &&
       cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform &&
       Boolean(cached.stroke.primitiveSources) === Boolean(stroke.primitiveSources)) {
@@ -65,7 +67,7 @@ function unpackState(packed, previous = null) {
     previous.clear();
     for (const [id, stroke] of byId) previous.set(id, { version: versions.get(id), stroke, points: stroke.points });
   }
-  return { canvas: packed.canvas, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], fileLinks:packed.fileLinks || [], strokeTags:packed.strokeTags || [], strokeWidthModifiers:packed.strokeWidthModifiers || [], flashcards:packed.flashcards || [], wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
+  return { canvas: packed.canvas, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], fileLinks:packed.fileLinks || [], strokeTags:packed.strokeTags || [], strokeWidthModifiers:packed.strokeWidthModifiers || [], strokeColorGroups:packed.strokeColorGroups || [], flashcards:packed.flashcards || [], wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
     nodes: packed.nodes.map((node) => ({ ...node, strokes: node.strokes.map((id) => byId.get(id)) })) };
 }
 

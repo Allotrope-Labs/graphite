@@ -26,6 +26,14 @@ class Element {
   append(...children) { for (const child of children) this.appendChild(child); }
   prepend(...children) { for (const child of children.reverse()) this.insertBefore(child,this.firstChild); }
   replaceChildren(...children) { this.empty(); this.append(...children); }
+  cloneNode(deep = false) {
+    const clone = this.ownerDocument?.createElement(this.tagName || "div") || new Element();
+    clone.className = this.className; clone.classes = new Set(this.classes); clone.attributes = { ...this.attributes }; clone.dataset = { ...this.dataset };
+    for (const [key, value] of Object.entries(this.style)) if (typeof value !== "function") clone.style[key] = value;
+    for (const key of ["textContent", "value", "hidden", "tabIndex"]) clone[key] = this[key];
+    if (deep) for (const child of this.children) clone.appendChild(child.cloneNode(true));
+    return clone;
+  }
   insertBefore(child, sibling) { if (sibling && sibling.parentNode !== this) throw new Error("insertBefore reference must be a child"); if (child === sibling) return child; if (child.parentNode) child.parentNode.removeChild(child);
     this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length,0,child);child.parentNode=this;return child; }
   removeChild(child) { this.children.splice(this.children.indexOf(child),1); child.parentNode = null; }
@@ -35,7 +43,7 @@ class Element {
   contains(target) { return target === this || this.children.some(child => child.contains(target)); }
   getBoundingClientRect() { return { left:0, top:0, right:800, bottom:1000 }; }
   querySelectorAll(selector) { return this.children.flatMap(child => [...(selector === "button" && child.tagName === "BUTTON" ? [child] : []), ...child.querySelectorAll(selector)]); }
-  closest(selector) { return selector === "[data-graphite-ui]" && this.hasAttribute("data-graphite-ui") || selector === "button" && this.tagName === "BUTTON" ? this : this.parentNode?.closest(selector); }
+  closest(selector) { return selector === "[data-graphite-ui]" && this.hasAttribute("data-graphite-ui") || selector === "[data-color-action]" && this.dataset.colorAction || selector.startsWith(".") && this.className?.split(" ").includes(selector.slice(1)) || selector === "button" && this.tagName === "BUTTON" ? this : this.parentNode?.closest(selector); }
   setPointerCapture(id) { this.pointerId = id; }
   hasPointerCapture(id) { return this.pointerId === id; }
   releasePointerCapture() { this.pointerId = null; }
@@ -79,7 +87,7 @@ function harness(mode = "free-dots") {
     requestAnimationFrame: (fn) => { frames.set(++frameId,fn); return frameId; },
     cancelAnimationFrame: (id) => frames.delete(id),
     document: { createElementNS: () => { const element=new Element();element.ownerDocument=context.document;return element; },
-      defaultView:{getComputedStyle:element=>({stroke:element.style["--graphite-stroke-color"]||"#222222",
+      defaultView:{getComputedStyle:element=>({getPropertyValue:()=>"#222222",stroke:element.style["--graphite-stroke-color"]||"#222222",
         fill:element.classList.contains("graphite-symbol-filled")?element.style["--graphite-stroke-color"]||"#222222":element.attributes.fill||"none"})} },
     require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, TextFileView:class {}, Notice:class {} }
       : name === "../src/legacy-settings.js" ? { DEFAULT_DEBUG_SETTINGS:ENGINE_DEFAULTS, GraphiteDebugSettingsTab:class {} }
@@ -178,7 +186,18 @@ function harness(mode = "free-dots") {
     view.tagPicker=new (require("../src/stroke-tags/picker").StrokeTagPicker)(view);
     return view.tagPicker;
   };
-  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, document:context.document };
+  const attachColors = () => {
+    if (!view.strokeLinks) attachLinks();
+    const doc = context.document;
+    doc.createElement = tag => { const element = new Element(); element.ownerDocument = doc; element.tagName = tag.toUpperCase(); element.value = ""; if (tag === "canvas") element.getContext = () => null; return element; };
+    doc.body ||= new Element(); doc.addEventListener ||= () => {}; doc.removeEventListener ||= () => {};
+    doc.defaultView.addEventListener ||= () => {}; doc.defaultView.removeEventListener ||= () => {}; doc.defaultView.queueMicrotask = fn => fn();
+    const computed = doc.defaultView.getComputedStyle;
+    doc.defaultView.getComputedStyle = element => ({ ...computed(element), color: element.style.color?.startsWith("#") ? element.style.color : "rgb(224, 82, 82)", getPropertyValue: () => "#e05252" });
+    view.contentEl ||= new Element(); view.contentEl.ownerDocument = doc; view.scrollEl.ownerDocument = doc; view.saveNow = () => {};
+    view.colorPicker = new (require("../src/colors/picker").ColorPicker)(view); return view.colorPicker;
+  };
+  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, document:context.document };
 }
 
 describe("stroke width control and contextual editing", () => {
@@ -262,7 +281,7 @@ describe("stroke width control and contextual editing", () => {
     const { view, open, pen, menu, a, saves } = setup(), control = open();
     view.onPointerDown(pen(200, 20, "pointerdown", control.slider)); view.onPointerEnd(pen(200, 20, "pointerup", control.slider));
     const target = menu.buttons[0].element; view.onPointerDown(pen(10, 10, "pointerdown", target)); view.onPointerEnd(pen(10, 10, "pointerup", target));
-    expect(a.color).toBe("#e05252"); expect(view.engine.widths.increase(a)).toBe(75); expect(saves()).toBe(2); expect(menu.isOpen).toBe(false);
+    expect(a.color).toBe("#e05252"); expect(view.engine.widths.increase(a)).toBe(75); expect(saves()).toBe(2); expect(menu.isOpen).toBe(true);
   });
   test("width-only double taps require expanded ink contact; empty space remains writable", () => {
     const { view, open, menu, pen, advance, a, saves } = setup(); open().session.commit(40); menu.close();
@@ -341,7 +360,7 @@ describe("stroke width control and contextual editing", () => {
     const tap = () => { view.onPointerDown(pen(24, 72, "pointerdown")); advance(30); view.onPointerEnd(pen(24, 72, "pointerup")); };
     tap(); advance(400); expect(navigated).toBe(1); tap(); advance(40); tap();
     expect(view.strokeLinks.menu.scopes).toHaveLength(1); expect(view.strokeLinks.menu.control.readout.textContent).toBe("+40%");
-    expect(view.strokeLinks.menu.buttons.map(item => item.action)).toEqual(["tags", "remove-tags", "append", "remove", "add-file"]);
+    expect(view.strokeLinks.menu.buttons.map(item => item.action)).toEqual(["tags", "remove-tags", "append", "remove", "add-file", "color"]);
   });
   test("overlapping semantic scopes offer an explicit choice without unioning memberships", () => {
     const { view, open, menu, pen, a, b } = setup(); open().session.commit(40); menu.close();
@@ -353,6 +372,28 @@ describe("stroke width control and contextual editing", () => {
     expect(controller.menu.sourceIds.sort()).toEqual([a.id, b.id].sort());
     const tags = controller.menu.scopes.find(scope => scope.facets.some(facet => facet.kind === "tags"));
     controller.menu.chooser.value = tags.key; controller.menu.chooser.events.change(); expect(controller.menu.sourceIds).toEqual([a.id]);
+  });
+  test("double-tap editing offers file links only on sources with stroke or file destinations", () => {
+    for (const kind of ["width", "tags", "color", "combined", "link", "files"]) {
+      const { view, menu, pen, advance, a, b } = setup(); menu.close();
+      if (["width", "combined"].includes(kind)) view.engine.widths.set([a.id, b.id], 40);
+      if (["tags", "combined"].includes(kind)) view.engine.tags.add([a.id, b.id], "#editable");
+      if (["color", "combined"].includes(kind)) view.engine.setStrokeColor([a.id, b.id], "#13579b");
+      if (kind === "files") view.engine.files.add([a.id, b.id], "Target");
+      if (kind === "link") {
+        const target = view.engine.addStroke([{ x: 400, y: 400 }, { x: 420, y: 430 }], { preserveInk: true });
+        view.engine.links.create([a.id, b.id], [target.id]);
+      }
+      view.renderAll(); const before = view.getViewData(), count = view.engine.history.undoCount;
+      const tap = () => { view.onPointerDown(pen(24, 72, "pointerdown")); advance(30); view.onPointerEnd(pen(24, 72, "pointerup")); };
+      tap(); advance(40); tap();
+      expect(view.strokeLinks.menu).not.toBeNull();
+      expect(view.strokeLinks.menu.buttons.some(item => item.action === "add-file")).toBe(["link", "files"].includes(kind));
+      expect(view.strokeLinks.menu.buttons.at(-1).action).toBe("color");
+      expect(view.strokeLinks.menu.element.children.at(-2)).toBe(view.strokeLinks.menu.buttons.at(-1).element);
+      expect(view.strokeLinks.menu.element.children.at(-1)).toBe(view.strokeLinks.menu.control.element);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
+    }
   });
   test("clear, reload, Undo and changed target geometry cancel an uncommitted edit", async () => {
     for (const kind of ["clear", "reload", "undo", "geometry"]) {
@@ -405,6 +446,262 @@ describe("stroke width control and contextual editing", () => {
   });
 });
 
+describe("shared color picker", () => {
+  function setup({ compiled = false, catalogs = false, motion = false } = {}) {
+    const h = harness(), { view } = h; h.attachLinks();
+    const menu = h.attachAlternative();
+    if (catalogs) h.attachPicker();
+    const picker = h.attachColors();
+    const animations = motion ? recordAnimations(h.document, "createElement", "createElementNS") : [];
+    const { createStroke } = require("../engine/geometry");
+    const a = createStroke([{ x: 20, y: 65 }, { x: 20, y: 80 }], { id: "color-a" }), b = createStroke([{ x: 60, y: 65 }, { x: 60, y: 80 }], { id: "color-b" });
+    const wave = createStroke(Array.from({ length: 81 }, (_, i) => ({ x: i, y: 100 + 5 * Math.sin(i * Math.PI / 10) })), { id: "color-wave" }); wave.primitive = "wave";
+    if (compiled) view.engine.document.addNode({ id: "color-node", kind: "text", strokes: [a, b], bbox: require("../engine/geometry").bboxOfStrokes([a, b]) });
+    else for (const stroke of [a, b]) view.engine.document.addWetStroke(stroke);
+    view.engine.document.addWetStroke(wave);
+    menu.strokeCompleted(wave); view.renderAll(); menu.open();
+    let saves = 0; view.saveNow = () => { saves++; }; view.app = { workspace: { activeLeaf: view.leaf } };
+    if (catalogs) view.filePicker = new (require("../src/stroke-files/picker").StrokeFilePicker)(view);
+    picker.fromWave(wave, view.widthSession);
+    const event = (type, target = picker.element, x = 10, y = 10, extra = {}) => ({ ...h.event(x, y, type), target, pointerType: "pen", buttons: type === "pointerup" ? 0 : 1, stopPropagation() {}, stopImmediatePropagation() {}, ...extra });
+    return { ...h, picker, menu, a, b, wave, event, animations, saves: () => saves };
+  }
+  test("opening/mode switches are UI-only; role commit consumes wave once and leaves frozen scope", () => {
+    const { view, picker, menu, wave, a, saves } = setup(), before = view.getViewData(), count = view.engine.history.undoCount;
+    expect(picker.roles.children.slice(0, 9).map(button => button.textContent)).toEqual(["Акцент темы", "Красный темы", "Оранжевый темы", "Жёлтый темы", "Зелёный темы", "Бирюзовый темы", "Синий темы", "Фиолетовый темы", "Розовый темы"]);
+    expect(picker.roles.children.every(button => !button.title && !button.getAttribute("title"))).toBe(true);
+    expect(picker.mode).toBe("theme"); picker.setMode("hex"); picker.setMode("theme");
+    expect(view.getViewData()).toBe(before); expect(saves()).toBe(0); expect(view.engine.history.undoCount).toBe(count);
+    picker.action("role:red"); expect(a.color).toEqual({ kind: "theme", role: "red" }); expect(view.engine.getContentStrokes().some(s => s.id === wave.id)).toBe(false);
+    expect(menu.isOpen).toBe(true); expect(picker.session.edit.valid).toBe(true); expect(saves()).toBe(1);
+    picker.action("role:red"); expect(saves()).toBe(1); picker.action("role:blue"); expect(saves()).toBe(2);
+    picker.setMode("hex"); picker.close(); picker.openInk(view.widthSession, menu.menuEl); expect(picker.mode).toBe("hex");
+  });
+  test("inactive tag and file catalogs cannot unpin the shared color/width parent", () => {
+    const { picker, menu, view, a, saves } = setup({ catalogs: true });
+    expect(menu.pinned).toBe(true);
+    view.tagPicker.close(false); view.filePicker.close(false);
+    picker.action("role:red");
+    expect(menu.isOpen).toBe(true); expect(menu.pinned).toBe(true); expect(picker.session.edit.valid).toBe(true);
+    picker.action("role:blue"); expect(a.color).toEqual({ kind: "theme", role: "blue" }); expect(saves()).toBe(2);
+    picker.close(); view.tagPicker.close(false); view.filePicker.close(false);
+    expect(menu.pinned).toBe(true); expect(view.widthSession.valid).toBe(true);
+  });
+  test("pen pointerup plus a detail-zero compatibility click toggles once without confirming a field", () => {
+    const { picker, event, a, saves } = setup();
+    const tap = () => { picker.pointer(event("pointerdown", picker.switch)); picker.pointer(event("pointerup", picker.switch));
+      picker.switch.events.click({ detail: 0, preventDefault() {}, stopImmediatePropagation() {} }); };
+    tap(); expect(picker.mode).toBe("hex");
+    picker.inputs.hex.value = "#123456"; picker.input("hex");
+    tap(); expect(picker.mode).toBe("theme"); expect(picker.draft).toBe("#123456"); expect(a.color).toBeUndefined(); expect(saves()).toBe(0);
+  });
+  test("scrolling roles and wheel scrolling never assigns a color or moves the canvas", () => {
+    const { picker, view, event, advance, tick, saves } = setup(), camera = [view.scrollEl.scrollLeft, view.scrollEl.scrollTop];
+    picker.roles.clientHeight = 224;
+    const row = picker.roles.children[0];
+    picker.pointer(event("pointerdown", row, 30, 200)); advance(20);
+    picker.pointer(event("pointerrawupdate", row, 30, 180)); picker.pointer(event("pointermove", row, 30, 180)); advance(20);
+    picker.pointer(event("pointerrawupdate", row, 30, 140));
+    picker.pointer(event("pointermove", row, 30, 140)); picker.pointer(event("pointerup", row, 30, 140));
+    const released = picker.roles.scrollTop; tick(16);
+    expect(picker.roles.scrollTop).toBeGreaterThan(released); expect(saves()).toBe(0);
+    picker.onWheel({ target: row, deltaY: 1, deltaMode: 1, preventDefault() {}, stopImmediatePropagation() {} });
+    expect(picker.scrollFrame).toBeNull(); expect(picker.scrollTrack.hidden).toBe(false);
+    expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual(camera); expect(view.engine.history.undoCount).toBe(0);
+  });
+  test("repeated recolors and pending previews undo to the previous HEX or theme on wet and compiled ink", async () => {
+    for (const compiled of [false, true]) {
+      const { picker, view, a, b, wave } = setup({ compiled, catalogs: true });
+      picker.commit("#13579b"); picker.action("role:green"); picker.commit("#2468ac");
+      picker.setMode("hex"); picker.inputs.hex.value = "#ffffff"; picker.input("hex");
+      const check = expected => { for (const id of [a.id, b.id]) {
+        expect(view.engine.getContentStrokes().find(stroke => stroke.id === id).color).toEqual(expected);
+        expect(view.strokePaths.get(id).style["--graphite-stroke-color"]).toBe(typeof expected === "string" ? expected : "var(--color-green, var(--text-normal))");
+      } };
+      await view.undo(); check({ kind: "theme", role: "green" }); expect(picker.session).toBeNull();
+      await view.undo(); check("#13579b"); await view.redo(); check({ kind: "theme", role: "green" });
+      await view.redo(); check("#2468ac"); expect(view.engine.getContentStrokes().some(stroke => stroke.id === wave.id)).toBe(false);
+    }
+  });
+  test("document Undo and Redo consume their shortcut once while field Undo remains native", () => {
+    const { picker, view, a } = setup(); picker.commit("#13579b"); picker.action("role:green"); picker.commit("#2468ac");
+    const key = (code, shiftKey = false) => {
+      const event = { code, shiftKey, ctrlKey: true, target: view.scrollEl, preventDefault() {}, stopImmediatePropagation() { this.stopped = true; }, stopPropagation() {} };
+      view.onKeyDown(event); expect(event.stopped).toBe(true);
+    };
+    key("KeyZ"); expect(view.engine.colors.selection([a.id]).color).toEqual({ kind: "theme", role: "green" });
+    key("KeyZ"); expect(view.engine.colors.selection([a.id]).color).toBe("#13579b");
+    key("KeyZ", true); expect(view.engine.colors.selection([a.id]).color).toEqual({ kind: "theme", role: "green" });
+    key("KeyY"); expect(view.engine.colors.selection([a.id]).color).toBe("#2468ac");
+  });
+  test("theme-to-HEX requires explicit assignment; refresh theme never dirties", () => {
+    const { view, picker, a, saves } = setup(); picker.action("role:red"); const count = view.engine.history.undoCount;
+    picker.setMode("hex"); expect(a.color).toEqual({ kind: "theme", role: "red" }); picker.refreshTheme(); expect(saves()).toBe(1); expect(view.engine.history.undoCount).toBe(count);
+    picker.action("fix"); expect(a.color).toBe("#e05252"); expect(view.engine.history.undoCount).toBe(count + 1);
+    picker.setMode("theme"); expect(a.color).toBe("#e05252");
+  });
+  test("valid fields preview only, Escape cancels, Enter commits once, invalid alpha cannot commit", () => {
+    const { view, picker, a, saves, tick } = setup(); picker.setMode("hex"); const before = view.getViewData();
+    picker.inputs.hex.value = "#1a2"; picker.input("hex"); tick(); expect(view.getViewData()).toBe(before); expect(a.color).toBeUndefined();
+    picker.keyDown({ code: "Escape", target: picker.inputs.hex, preventDefault() {}, stopPropagation() {} }); expect(picker.draft).toBeUndefined(); expect(saves()).toBe(0);
+    picker.inputs.hex.value = "#12345678"; picker.input("hex"); picker.commitField(); expect(saves()).toBe(0);
+    picker.inputs.hex.value = "#1a2"; picker.input("hex"); picker.keyDown({ code: "Enter", target: picker.inputs.hex, preventDefault() {}, stopPropagation() {} });
+    expect(a.color).toBe("#11aa22"); expect(saves()).toBe(1); picker.commitField(); expect(saves()).toBe(1);
+    expect(picker.inputs.hex.value).toBe("#11AA22");
+  });
+  test("drag commits final pointerup, cancellation restores and outside contact is swallowed", () => {
+    const { view, picker, a, event, saves } = setup(); picker.setMode("hex"); picker.wheel.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 216, height: 216 });
+    const before = view.getViewData(); picker.pointer(event("pointerdown", picker.wheel.canvas, 108, 10)); picker.pointer(event("pointermove", view.svg, 206, 108));
+    expect(view.getViewData()).toBe(before); picker.pointer(event("pointercancel", view.svg, 206, 108)); expect(saves()).toBe(0);
+    picker.pointer(event("pointerdown", picker.wheel.canvas, 108, 10)); picker.pointer(event("pointerup", view.svg, 108, 206));
+    expect(saves()).toBe(1); expect(a.color).toBeDefined(); expect(Math.round(picker.hsv.h)).toBe(180);
+    picker.inputs.hex.value = "#abc"; picker.input("hex"); picker.pointer(event("pointerdown", view.svg, 700, 700)); picker.pointer(event("pointerup", view.svg, 700, 700));
+    expect(a.color).toBe("#aabbcc"); expect(picker.session).toBeNull(); expect(saves()).toBe(2); expect(view.engine.getContentStrokes()).toHaveLength(2);
+  });
+  test("outside short taps close the wave parent and its frozen session without changing the document", () => {
+    for (const pointerType of ["mouse", "pen", "touch"]) {
+      const { view, picker, menu, event, saves } = setup(), before = view.getViewData(), count = view.engine.history.undoCount;
+      const edit = view.widthSession, control = menu.controls[0], element = picker.element;
+      picker.pointer(event("pointerdown", view.svg, 700, 700, { pointerType }));
+      expect(element.pointerId).toBe(1); expect(menu.isOpen).toBe(true);
+      picker.pointer(event("pointerup", element, 700, 700, { pointerType }));
+      expect(picker.press).toBeNull(); expect(element.pointerId).toBeNull(); expect(picker.session).toBeNull();
+      expect(menu.isOpen).toBe(false); expect(menu.menuEl.hidden).toBe(true); expect(menu.pinned).toBe(false);
+      expect(control.destroyed).toBe(true); expect(edit.closed).toBe(true); expect(view.widthSession).toBeNull(); expect(view.engine.editingInkIds).toEqual([]);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0); expect(view.drawing).toBe(false);
+    }
+  });
+  test("outside dismissal commits a field once then animates inert palette and parent shells at their screen positions", () => {
+    const { view, picker, menu, event, a, saves, animations, advance, timers, document } = setup({ motion: true });
+    const element = picker.element, edit = view.widthSession, count = view.engine.history.undoCount;
+    element.getBoundingClientRect = () => ({ left: 310, top: 80, right: 590, bottom: 660, width: 280, height: 580 });
+    menu.menuEl.getBoundingClientRect = () => ({ left: 48, top: 220, right: 304, bottom: 400, width: 256, height: 180 });
+    picker.setMode("hex"); picker.inputs.hex.value = "#abc"; picker.input("hex");
+    picker.pointer(event("pointerdown", view.svg, 700, 700)); picker.pointer(event("pointerup", element, 700, 700));
+    expect(a.color).toBe("#aabbcc"); expect(saves()).toBe(1); expect(view.engine.history.undoCount).toBe(count + 1);
+    expect(edit.closed).toBe(true); expect(picker.session).toBeNull(); expect(menu.isOpen).toBe(false); expect(picker.exits.size).toBe(2);
+    const shells = [...picker.exits.keys()], parent = shells.find(shell => shell !== element);
+    expect(element.parentNode).toBe(document.body); expect(element.style.left).toBe("310px"); expect(element.style.top).toBe("80px");
+    expect(element.style.transform).toBe("none"); expect(element.style.height).toBe("580px");
+    expect(parent).not.toBe(menu.menuEl); expect(parent.style.left).toBe("48px"); expect(parent.style.top).toBe("220px"); expect(parent.style.width).toBe("256px");
+    expect(parent.children.some(child => child.className === "graphite-width-control")).toBe(true);
+    expect(menu.menuEl.children.some(child => child.className === "graphite-width-control")).toBe(false);
+    for (const shell of shells) {
+      expect(shell.inert).toBe(true); expect(shell.getAttribute("aria-hidden")).toBe("true"); expect(shell.getAttribute("role")).toBeNull();
+    }
+    const exits = animations.filter(animation => shells.includes(animation.element));
+    expect(exits).toHaveLength(2);
+    for (const exit of exits) {
+      expect(exit.options.duration).toBe(120); expect(exit.options.easing).toBe("cubic-bezier(.2,.7,.2,1)");
+      expect(exit.keyframes).toEqual([{ opacity: "1", translate: "0 0" }, { opacity: 0, translate: "0 5px" }]);
+    }
+    expect(document.activeElement).toBe(view.scrollEl); advance(120);
+    expect(picker.exits.size).toBe(0); expect(shells.every(shell => shell.parentNode === null)).toBe(true); expect(timers.size).toBe(0);
+    expect(picker.pointer(event("pointerup", view.svg, 700, 700))).toBe(false); expect(saves()).toBe(1);
+  });
+  test("outside taps close a semantic editing parent without confirming an invalid field", () => {
+    const { view, picker, menu, event, a, saves } = setup();
+    picker.close(false); menu.close(); view.engine.tags.add([a.id], "#color-edit"); view.renderAll();
+    const scope = view.strokeLinks.editScopes.find(scope => scope.ids.includes(a.id)); view.strokeLinks.openMenu(scope.key);
+    const parent = view.strokeLinks.menu, edit = parent.session; view.strokeLinks.selectAction("color", parent.linkId);
+    picker.setMode("hex"); picker.inputs.hex.value = "#12345678"; picker.input("hex");
+    const before = view.getViewData(), count = view.engine.history.undoCount;
+    picker.pointer(event("pointerdown", view.svg, 700, 700)); picker.pointer(event("pointerup", view.svg, 700, 700));
+    expect(view.strokeLinks.menu).toBeNull(); expect(parent.element.parentNode).toBeNull(); expect(parent.control.destroyed).toBe(true);
+    expect(edit.closed).toBe(true); expect(view.widthSession).toBeNull(); expect(picker.session).toBeNull(); expect(a.color).toBeUndefined();
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+  });
+  test("outside dismissal retires compact parents without flashing them, while back preserves the parent session", () => {
+    const { view, picker, menu, event, document, advance } = setup(); recordAnimations(document, "createElement");
+    picker.close(false); picker.openInk(view.widthSession, menu.menuEl);
+    const computed = document.defaultView.getComputedStyle;
+    document.defaultView.getComputedStyle = element => ({ ...computed(element), visibility: element.style.visibility || "visible" });
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500 }); picker.alignToParent();
+    picker.action("back"); expect(menu.isOpen).toBe(true); expect(view.widthSession.valid).toBe(true); expect(menu.menuEl.style.visibility).toBe("");
+    picker.openInk(view.widthSession, menu.menuEl); expect(picker.exits.size).toBe(0); expect(menu.menuEl.style.visibility).toBe("hidden");
+    picker.pointer(event("pointerdown", view.svg, 320, 490)); picker.pointer(event("pointerup", view.svg, 320, 490));
+    expect(menu.isOpen).toBe(false); expect(menu.menuEl.style.visibility).toBe(""); expect(picker.exits.size).toBe(1); advance(120); expect(picker.exits.size).toBe(0);
+  });
+  test("reopening a parent retires the previous chain's visual shells immediately", () => {
+    const { view, picker, menu, event, document, timers } = setup({ motion: true });
+    picker.pointer(event("pointerdown", view.svg, 700, 700)); picker.pointer(event("pointerup", view.svg, 700, 700));
+    const shells = [...picker.exits.keys()]; expect(shells).toHaveLength(2);
+    menu.open(); expect(picker.exits.size).toBe(0); expect(shells.every(shell => shell.parentNode === null)).toBe(true); expect(timers.size).toBe(0);
+    expect(menu.isOpen).toBe(true); expect(view.widthSession.valid).toBe(true); expect(document.body.children).toHaveLength(0);
+  });
+  test("color exit shells settle on timeline finish, reopen, reduced motion, and destroy", () => {
+    const { view, picker, menu, document, advance, timers } = setup(); picker.destroy();
+    const listeners = new Set(); view.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+    const animated = view.colorPicker = new (require("../src/colors/picker").ColorPicker)(view), animations = recordAnimations(document, "createElement");
+    animated.openInk(view.widthSession, menu.menuEl); animated.close(); let exit = animations.at(-1);
+    exit.playState = "running"; exit.currentTime = 30; advance(120); expect(animated.exits.size).toBe(1);
+    exit.onfinish(); expect(animated.exits.size).toBe(0); expect(timers.size).toBe(0); expect(exit.cancelled).toBe(true);
+    animated.openInk(view.widthSession, menu.menuEl); animated.close(); exit = animations.at(-1);
+    animated.openInk(view.widthSession, menu.menuEl); expect(exit.cancelled).toBe(true); expect(exit.element.parentNode).toBeNull(); expect(animated.exits.size).toBe(0);
+    animated.close(); view.motionQuery.matches = true; for (const listener of listeners) listener();
+    expect(animated.exits.size).toBe(0); expect(timers.size).toBe(0);
+    animated.openInk(view.widthSession, menu.menuEl); const count = animations.length; animated.close(); expect(animations).toHaveLength(count); expect(animated.exits.size).toBe(0);
+    view.motionQuery.matches = false; animated.openInk(view.widthSession, menu.menuEl); animated.close(); exit = animations.at(-1); animated.destroy();
+    expect(exit.cancelled).toBe(true); expect(animated.exits.size).toBe(0); expect(timers.size).toBe(0); expect(listeners.size).toBe(0);
+  });
+  test("the parent color launcher toggles only its child and width retains the same frozen scope", () => {
+    const { view, picker, menu, event } = setup(), edit = view.widthSession, parent = menu.menuEl;
+    const launcher = menu.buttons.find(item => menu.registry.toolFor(item.slot)?.id === "text-color");
+    const down = event("pointerdown", launcher.element, 100, 100), up = event("pointerup", launcher.element, 100, 100);
+    expect(picker.pointer(down)).toBe(false); menu.handlePointer(down); menu.handlePointer(up);
+    expect(picker.session).toBeNull(); expect(menu.isOpen).toBe(true); expect(view.widthSession).toBe(edit); expect(edit.valid).toBe(true);
+    menu.handlePointer(down); menu.handlePointer(up); expect(picker.session.parent).toBe(parent); expect(picker.session.edit).toBe(edit);
+    expect(picker.pointer(event("pointerdown", menu.controls[0].thumb))).toBe(false);
+    expect(picker.session).toBeNull(); expect(menu.isOpen).toBe(true); expect(view.widthSession).toBe(edit);
+  });
+  test("mixed opening remains mixed and color groups are hittable throughout bounding box", () => {
+    const { view, picker, a, b, event } = setup(); picker.close(); view.engine.setStrokeColor([a.id], "#ff0000");
+    picker.openInk(view.widthSession, view.alternativeMenu.menuEl); expect(picker.mixed).toBe(true); picker.setMode("hex"); expect(b.color).toBeUndefined();
+    picker.action("role:cyan"); picker.close(); view.alternativeMenu.close(); view.renderAll();
+    const point = event("pointerdown", view.svg, 40, 72), candidates = view.strokeLinks.editCandidates(point);
+    expect(candidates.some(item => item.scope.facets.some(f => f.kind === "color"))).toBe(true);
+    const data = view.getViewData(); view.onPointerDown(point); view.onPointerEnd(event("pointerup", view.svg, 40, 72));
+    view.onPointerDown(point); view.onPointerEnd(event("pointerup", view.svg, 40, 72)); expect(view.strokeLinks.menu).not.toBeNull(); expect(view.getViewData()).toBe(data);
+  });
+  test("outside holds and raw excursions never confirm fields, and another pointer cannot steal the contact", () => {
+    for (const reason of ["hold", "raw", "cancel", "lost"]) {
+      const { view, picker, menu, a, event, saves, advance } = setup(); picker.setMode("hex");
+      picker.inputs.hex.value = "#abc"; picker.input("hex");
+      picker.pointer(event("pointerdown", view.svg, 700, 700));
+      let swallowed = 0;
+      expect(picker.pointer(event("pointerdown", view.svg, 50, 50, { pointerId: 2, stopImmediatePropagation() { swallowed++; } }))).toBe(true);
+      expect(swallowed).toBe(1); expect(picker.press.id).toBe(1);
+      if (reason === "hold") advance(251);
+      if (reason === "raw") picker.pointer(event("pointerrawupdate", view.svg, 700, 700, { getCoalescedEvents: () => [{ clientX: 720, clientY: 700 }] }));
+      picker.pointer(event(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", view.svg, 700, 700));
+      expect(a.color).toBeUndefined(); expect(saves()).toBe(0); expect(menu.isOpen).toBe(true); expect(view.widthSession.valid).toBe(true);
+      if (picker.session) expect(picker.draft).toBeUndefined();
+    }
+  });
+  test("mode focus transfer preserves a draft; compact back restores parent and frozen scope", () => {
+    const { view, picker, menu, a, saves } = setup(); picker.setMode("hex");
+    picker.inputs.hex.focus(); picker.inputs.hex.value = "#abc"; picker.input("hex");
+    picker.setMode("theme");
+    expect(picker.doc.activeElement).toBe(picker.switch); expect(picker.draft).toBe("#aabbcc"); expect(saves()).toBe(0);
+    picker.setMode("hex"); expect(picker.inputs.hex.value).toBe("#abc"); expect(a.color).toBeUndefined();
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500 }); picker.alignToParent();
+    expect(menu.menuEl.style.visibility).toBe("hidden"); expect(picker.back.hidden).toBe(false);
+    picker.cancel(); picker.action("back"); expect(menu.menuEl.style.visibility).toBe(""); expect(menu.isOpen).toBe(true);
+    expect(view.widthSession.valid).toBe(true); expect(saves()).toBe(0);
+  });
+  test("theme notifications coalesce, ignore unchanged colors and never save; native field Undo stays local", () => {
+    const { view, picker, tick, saves } = setup();
+    const before = view.getViewData(), count = view.engine.history.undoCount; let renders = 0;
+    const render = view.renderAll.bind(view); view.renderAll = () => { renders++; render(); };
+    view.requestThemeRefresh(); view.requestThemeRefresh(); tick(); expect(renders).toBe(1);
+    view.requestThemeRefresh(); tick(); expect(renders).toBe(1);
+    expect(view.getViewData()).toBe(before); expect(saves()).toBe(0); expect(view.engine.history.undoCount).toBe(count);
+    const key = { code: "KeyZ", ctrlKey: true, preventDefault() { throw new Error("native field Undo was prevented"); }, stopPropagation() {} };
+    expect(picker.keyDown({ ...key, target: picker.inputs.hex })).toBe(true); expect(picker.session).not.toBeNull();
+    expect(picker.keyDown({ ...key, target: picker.switch })).toBe(false); expect(picker.session).toBeNull();
+  });
+});
+
 describe("flashcards on the canvas",()=>{
   function canvasContexts(document) {
     const contexts=[];
@@ -440,6 +737,52 @@ describe("flashcards on the canvas",()=>{
     tap();expect(cards.isOpen(card.id)).toBe(true);expect(view.engine.getContentStrokes()).toHaveLength(3);
     cards.hide(card.id,false);expect(cards.isOpen(card.id)).toBe(false);expect(cards.controls.get(card.id).close.hidden).toBe(true);
     expect(saves).toBe(0);
+  });
+  test("ordinary saved rectangles share the frame menu and keep their interior writable", () => {
+    const { view, cards, card, shape, tap, advance } = setup();
+    view.engine.flashcards.remove(card.id); view.engine.setCallout(shape.id, { color: { kind: "theme", role: "orange" } }); view.renderAll();
+    const before = view.engine.getContentStrokes().length; tap(240, 190); expect(view.engine.getContentStrokes()).toHaveLength(before + 1);
+    const count = view.engine.history.undoCount; tap(200, 100); advance(40); tap(200, 100);
+    expect(cards.menu?.id).toBe(`rectangle:${shape.id}`); expect(cards.menu.buttons.map(item => item.action)).toEqual(["create", "remove-callout", "callout"]);
+    expect(view.engine.history.undoCount).toBe(count);
+    cards.action("remove-callout", `rectangle:${shape.id}`); expect(shape.callout).toBeUndefined(); expect(view.engine.flashcards.all).toHaveLength(0);
+    view.engine.undo(); view.renderAll(); expect(view.engine.getContentStrokes().find(s => s.id === shape.id).callout).toBeDefined();
+    const raw = view.getViewData(); view.engine.load(raw); view.renderAll(); cards.resume();
+    tap(200, 100); advance(40); tap(200, 100); expect(cards.menu?.id).toBe(`rectangle:${shape.id}`);
+  });
+  test("CallOut picker is inert until assignment and does not alter flashcard reveal", () => {
+    const h = setup(), { view, cards, card, shape, tap } = h;
+    const picker = h.attachColors(); tap(); expect(cards.isOpen(card.id)).toBe(true);
+    cards.openMenu(card.id); cards.action("callout", card.id);
+    const data = view.getViewData(), count = view.engine.history.undoCount;
+    expect(picker.session.strokeId).toBe(shape.id); expect(view.getViewData()).toBe(data);
+    expect(picker.element.getAttribute("aria-label")).toBe("Цвет CallOut");
+    picker.action("role:green"); expect(shape.callout.color).toEqual({ kind: "theme", role: "green" });
+    expect(cards.menu.buttons.at(-1).action).toBe("callout"); expect(cards.menu.element.children.at(-1)).toBe(cards.menu.buttons.at(-1).button);
+    expect(cards.isOpen(card.id)).toBe(true); expect(cards.menu).not.toBeNull(); expect(view.engine.history.undoCount).toBe(count + 1);
+    picker.close(); cards.action("remove", card.id); expect(shape.callout).toBeDefined();
+  });
+  test("outside CallOut taps close the frame menu with matching motion and preserve the revealed answer", () => {
+    const h = setup(), { view, cards, card, shape, tap, document, advance, timers } = h, picker = h.attachColors();
+    const animations = recordAnimations(document, "createElement"); tap(); cards.openMenu(card.id); cards.action("callout", card.id);
+    const parent = cards.menu.element, before = view.getViewData(), count = view.engine.history.undoCount;
+    let saves = 0; view.saveNow = () => saves++;
+    const pointer = type => ({ ...h.event(700, 700, type), target: view.svg, pointerType: "touch", stopImmediatePropagation() {} });
+    picker.pointer(pointer("pointerdown")); picker.pointer(pointer("pointerup"));
+    expect(picker.session).toBeNull(); expect(cards.menu).toBeNull(); expect(parent.parentNode).toBeNull(); expect(cards.isOpen(card.id)).toBe(true);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves).toBe(0); expect(shape.callout).toBeUndefined();
+    const exits = animations.filter(animation => picker.exits.has(animation.element)); expect(exits).toHaveLength(2);
+    for (const exit of exits) { expect(exit.options.duration).toBe(120); expect(exit.keyframes.at(-1)).toEqual({ opacity: 0, translate: "0 5px" }); }
+    advance(120); expect(picker.exits.size).toBe(0); expect(timers.size).toBe(0);
+  });
+  test("coincident rectangle frames require an explicit owner choice", () => {
+    const { view, cards, card, shape, tap, advance } = setup();
+    view.engine.flashcards.remove(card.id);
+    view.engine.document.addWetStroke({ ...shape, id: "other-frame", points: shape.points.map(p => ({ ...p })) }); view.renderAll();
+    tap(200, 100); advance(40); tap(200, 100);
+    expect(cards.menu.buttons).toHaveLength(2); expect(cards.menu.buttons.every(item => item.action.startsWith("choose:"))).toBe(true);
+    cards.action("choose:rectangle:other-frame", cards.menu.id); expect(cards.menu.id).toBe("rectangle:other-frame");
+    expect(cards.menu.buttons.map(item => item.action)).toEqual(["create", "callout"]);
   });
   test("concealed drags, coalesced excursions, cancelled and long contacts cannot reveal or create hidden ink",()=>{
     for(const kind of ["drag","raw","cancel","lost","long"]) {
@@ -1106,6 +1449,17 @@ describe("file picker and combined navigation",()=>{
     links.selectAction("add-file",id);expect(picker.session).toBeNull();expect(view.engine.history.undoCount).toBe(undo);
     expect(view.engine.files.selection([a.id]).map(target=>target.linkText)).toEqual(["First","Second"]);
   });
+  test("removing the last file hides its launcher unless a stroke destination remains",()=>{
+    for(const internal of [false,true]) {
+      const {view,a,b}=setup(),links=view.strokeLinks;
+      view.engine.files.add([a.id],"Other.gph");if(internal)view.engine.links.create([a.id],[b.id]);view.renderAll();
+      links.openMenu(`file:${view.engine.files.all[0].id}`);const session=links.menu.session;
+      const item=links.menu.buttons.find(item=>item.action==="remove-file");links.selectAction(item.action,links.menu.linkId,item.target);
+      expect(links.menu.buttons.some(item=>item.action==="add-file")).toBe(internal);
+      expect(links.menu.session).toBe(session);expect(session.valid).toBe(true);
+      expect(links.menu.buttons.at(-1).action).toBe("color");expect(links.menu.element.children.at(-2)).toBe(links.menu.buttons.at(-1).element);
+    }
+  });
   test("ellipse launcher taps close and reopen both catalogs with frozen sources after the ellipse has been consumed",()=>{
     for(const type of ["stroke-files","stroke-tags"])for(const committed of [false,true]) {
       const {view,picker,a,pointer}=setup(),menu=view.alternativeMenu,{createStroke}=require("../engine/geometry");
@@ -1765,7 +2119,7 @@ describe("stroke tag picker and semantic ink",()=>{
       const e=type=>({...event(x,y,type),target:view.svg,pointerType:"pen",buttons:type==="pointerdown"?1:0,stopPropagation(){}});
       view.onPointerDown(e("pointerdown"));view.onPointerEnd(e("pointerup"));};
     const undo=view.engine.history.undoCount;tap();advance(350);expect(navigated).toBe(0);expect(view.engine.history.undoCount).toBe(undo);
-    tap();advance(100);tap();expect(view.strokeLinks.menu.buttons.map(item=>item.action)).toEqual(["tags","remove-tags","add-file"]);
+    tap();advance(100);tap();expect(view.strokeLinks.menu.buttons.map(item=>item.action)).toEqual(["tags","remove-tags","color"]);
     expect(view.engine.getContentStrokes()).toHaveLength(2);expect(view.engine.tags.tags(a)).toEqual(["#one"]);
   });
   test("lower-button navigation from the tag picker discards drafts without activating a chip or leaving a contact",()=>{
@@ -1921,10 +2275,10 @@ describe("stroke link interactions",()=>{
   test("edit menu consumes the complete outside contact; delete removes only the link and keyboard append works",()=>{
     const {view,links,create,pen,draw,document}=setup(),link=create(),before=view.getViewData();links.openMenu(link.id);
     draw([[700,550],[730,580]]);expect(links.menu).toBeNull();expect(links.pointer).toBeNull();expect(view.getViewData()).toBe(before);
-    links.openMenu(link.id);const remove=links.menu.buttons[1].element;
+    links.openMenu(link.id);const remove=links.menu.buttons.find(item=>item.action==="remove").element;
     view.onPointerDown(pen(240,260,"pointerdown",{target:remove,buttons:1}));view.onPointerEnd(pen(240,260,"pointerup",{target:remove}));
     expect(view.engine.links.all).toHaveLength(0);expect(view.engine.getContentStrokes()).toHaveLength(3);
-    view.engine.undo();view.renderAll();links.openMenu(link.id);document.activeElement=links.menu.buttons[0].element;
+    view.engine.undo();view.renderAll();links.openMenu(link.id);document.activeElement=links.menu.buttons.find(item=>item.action==="append").element;
     view.onKeyDown({code:"Enter",preventDefault(){}});expect(view.toolHost.mode).toBe("stroke-link");
   });
   test("hover uses a fixed anchor, survives its corridor and preview, then closes after 140ms",()=>{
@@ -2021,7 +2375,7 @@ describe("stroke link interactions",()=>{
     expect(parseFloat(svg.attributes.width)).toBeGreaterThan(parseFloat(content.style.maxWidth));
     view.engine.document.removeStrokes(["b","huge"]);view.renderAll();
     links.preview.open(view.engine.links.get(link.id),links.sourceBox(link.id));expect(links.preview.element.firstChild.textContent).toContain("Цель удалена");
-    links.openMenu(link.id);expect(links.menu.buttons).toHaveLength(3);
+    links.openMenu(link.id);expect(links.menu.buttons).toHaveLength(4);
   });
   test("semantic source styling updates cached wet and compiled paths and unlink restores the original color",()=>{
     for(const compiled of [false,true]){
@@ -2210,7 +2564,7 @@ describe("alternative action menu", () => {
     const before=view.getViewData(),top=view.scrollEl.scrollTop;
     view.onKeyDown(space);expect(view.panState).toBeNull();expect(menu.isOpen).toBe(false);
     advance(80);view.onKeyUp(space);
-    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","[None]","[None]"]);
+    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","Создать CallOut"]);
     expect(view.scrollEl.scrollTop).toBe(top);expect(view.getViewData()).toBe(before);
     view.onKeyDown(space);advance(80);view.onKeyUp(space);expect(menu.isOpen).toBe(false);
   });
@@ -2659,14 +3013,14 @@ describe("alternative action menu", () => {
     advance(300);view.onKeyUp(space);expect(menu.isOpen).toBe(false);expect(view.panState).toBeNull();
   });
 
-  test("outside dismissal consumes the entire contact, and empty slots close without ink", () => {
+  test("outside dismissal consumes the entire contact, and rectangle CallOut launch is inert", () => {
     for(const where of ["outside","slot"]){
       const {view,menu,rectangle,pen}=setup();rectangle();menu.open();const before=view.getViewData();
       const target=where==="slot"?menu.buttons[1].element:view.svg;
       view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
       view.onPointerMove(pen(400,300,"pointermove",{buttons:1,target}));
       view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
-      expect(menu.isOpen).toBe(false);expect(view.drawing).toBe(false);expect(view.getViewData()).toBe(before);
+      expect(menu.isOpen).toBe(where==="slot");expect(view.drawing).toBe(false);expect(view.getViewData()).toBe(before);
       expect(menu.pointer).toBeNull();
     }
   });
@@ -2727,18 +3081,18 @@ describe("alternative action menu", () => {
     wave.primitive="wave";view.engine.document.addWetStroke(wave);menu.strokeCompleted(wave);view.renderAll();
     const previous=view.strokePaths.get(first.id),otherPath=view.strokePaths.get(untouched.id);
     let saves=0;view.saveNow=async()=>{saves++;};
-    menu.open();expect(menu.buttons[0].element.textContent).toBe("Изменить цвет текста");expect(menu.buttons[1].control).toBeDefined();expect(menu.buttons[2].element.textContent).toBe("[None]");
+    menu.open();expect(menu.buttons[0].element.textContent).toBe("Изменить цвет");expect(menu.buttons[1].control).toBeDefined();expect(menu.buttons[2].element.textContent).toBe("[None]");
     const target=menu.buttons[0].element;
     view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
     view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
-    expect(menu.isOpen).toBe(false);expect(view.drawing).toBe(false);expect(view.toolHost.mode).toBeNull();
+    expect(menu.isOpen).toBe(true);expect(view.drawing).toBe(false);expect(view.toolHost.mode).toBeNull();
     expect(first.color).toBe(TEST_TEXT_COLOR);expect(crossing.color).toBe(TEST_TEXT_COLOR);
     expect(untouched.color).toBeUndefined();expect(view.engine.getContentStrokes().some(stroke=>stroke.id===wave.id)).toBe(false);
     expect(view.strokePaths.get(first.id)).not.toBe(previous);
     for(const id of [first.id,crossing.id])expect(view.strokePaths.get(id).style["--graphite-stroke-color"]).toBe(TEST_TEXT_COLOR);
     expect(view.strokePaths.get(untouched.id)).toBe(otherPath);
     expect(view.engine.history.undoCount).toBe(1);expect(saves).toBe(1);
-    expect(menu.isAvailable).toBe(false);
+    expect(menu.isAvailable).toBe(true);
     const fade=animations.find(animation=>animation.keyframes[0].opacity===1);
     expect(fade.options.duration).toBe(180 / 1.75);expect(fade.keyframes.at(-1).opacity).toBe(0);
     expect(fade.element.parentNode).toBe(view.colorFeedback.layer);

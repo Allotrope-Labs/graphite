@@ -25,7 +25,7 @@ class StrokeLinkController {
     for(const group of tags?.all||[])for(const stroke of tags.strokes(group))
       if(!source.some(item=>item.stroke.id===stroke.id))source.push({stroke,link:{id:`tag:${group.id}`,sourceStrokeIds:group.strokeIds,tagOnly:true}});
     const targets=links.all.flatMap(link=>links.targets(link));
-    const references=[this.view.engine.document,this.view.engine.document.flashcards,this.view.engine.document.strokeWidthModifiers,this.view.flashcards?.revision,...links.all,...(files?.all||[]),...(tags?.all||[]),...this.view.engine.getContentStrokes().flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow]),...source.map(item=>item.stroke).concat(targets)
+    const references=[this.view.engine.document,this.view.engine.document.flashcards,this.view.engine.document.strokeWidthModifiers,this.view.engine.document.strokeColorGroups,this.view.flashcards?.revision,...links.all,...(files?.all||[]),...(tags?.all||[]),...this.view.engine.getContentStrokes().flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color]),...source.map(item=>item.stroke).concat(targets)
       .flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color])];
     if(references.length===this.sourceReferences.length&&references.every((value,i)=>value===this.sourceReferences[i]))return;
     this.sourceReferences=references;this.owners=new Map(source.map(item=>[item.stroke.id,item.link]));
@@ -47,7 +47,9 @@ class StrokeLinkController {
     const engine=this.view.engine, records=[...engine.links.all.map(record=>({key:record.id,kind:"link",record,ids:record.sourceStrokeIds})),
       ...(engine.files?.all||[]).map(record=>({key:`file:${record.id}`,kind:"files",record,ids:record.sourceStrokeIds})),
       ...engine.tags.all.map(record=>({key:`tag:${record.id}`,kind:"tags",record,ids:record.strokeIds})),
-      ...engine.widths.all.map(record=>({key:`width:${record.id}`,kind:"width",record,ids:record.strokeIds}))], byMembers=new Map();
+      ...engine.widths.all.map(record=>({key:`width:${record.id}`,kind:"width",record,ids:record.strokeIds})),
+      ...(engine.colors?.all||[]).map(record=>({key:`color:${record.id}`,kind:"color",record,ids:record.strokeIds})),
+      ...engine.getContentStrokes().filter(stroke=>stroke.color&&!engine.colors?.group(stroke)&&stroke.primitive!=="wave").map(stroke=>({key:`ink:${stroke.id}`,kind:"color",record:stroke,ids:[stroke.id]}))], byMembers=new Map();
     for(const facet of records) {
       const all=engine.links.resolve(facet.ids),signature=all.map(stroke=>stroke.id).sort().join("\n");if(!signature)continue;
       const exposed=all.map(stroke=>this.view.flashcards?this.view.flashcards.exposed(stroke):stroke).filter(Boolean);if(!exposed.length)continue;
@@ -123,9 +125,9 @@ class StrokeLinkController {
     const pending=this.pending={id:contact.id,scopes:contact.scopes,at:this.win.performance.now(),timer:null};
     pending.timer=this.win.setTimeout(()=>{
       if(this.pending!==pending)return;this.pending=null;
-      if(this.view.ready&&!this.view.drawing&&!this.view.toolHost?.mode&&this.sourceBoxes.some(group=>group.link.id===pending.id)) {
+      if(this.view.ready&&!this.view.drawing&&!this.view.toolHost?.mode&&(pending.scopes?.length||this.sourceBoxes.some(group=>group.link.id===pending.id))) {
         if(pending.id&&this.navigate(pending.id))return;
-        else for(const stroke of this.view.engine.links.resolve(this.semantic(pending.id)?.sourceStrokeIds||[])) {
+        else for(const stroke of this.view.engine.links.resolve(this.semantic(pending.id)?.sourceStrokeIds||this.editScopes.find(scope=>pending.scopes?.includes(scope.key))?.ids||[])) {
           const path=this.view.strokePaths.get(stroke.id);path?.classList.add("graphite-tag-tap");
           const timer=this.win.setTimeout(()=>{path?.classList.remove("graphite-tag-tap");this.feedbackTimers.delete(timer);},200);
           this.feedbackTimers.add(timer);
@@ -172,6 +174,7 @@ class StrokeLinkController {
     this.cancelClose();this.hover=null;this.preview.close();
   }
   openMenu(id,candidates=null) {
+    this.view.colorPicker?.clearExits();
     this.view.filePicker?.close();
     this.view.tagPicker?.close();
     this.clearPending();this.hideHover();this.closeMenu();
@@ -188,9 +191,9 @@ class StrokeLinkController {
     if(available.length>1) {
       const chooser=this.doc.createElement("select");chooser.className="graphite-scope-chooser";chooser.setAttribute("aria-label","Группа штрихов");
       const tied=!id&&candidates?.length>1&&Math.abs(candidates[0].distance-candidates[1].distance)<.5;
-      if(tied){const option=this.doc.createElement("option");option.value="";option.textContent="Выберите группу…";chooser.appendChild(option);}
+      if(tied){const option=this.doc.createElement("option");option.value="";option.textContent="Выберите группу";chooser.appendChild(option);}
       for(const item of available){const option=this.doc.createElement("option");option.value=item.key;
-        option.textContent=`${item.facets.map(facet=>facet.kind==='width'?`Толщина +${facet.record.increase}%`:facet.kind==='link'?'Ссылка':facet.kind==='files'?'Файлы':'Теги').join(' · ')} · ${this.view.engine.links.resolve(item.ids).length} штр.`;chooser.appendChild(option);}
+         option.textContent=`${item.facets.map(facet=>facet.kind==='width'?`Толщина +${facet.record.increase}%`:facet.kind==='color'?'Цвет':facet.kind==='link'?'Ссылка':facet.kind==='files'?'Файлы':'Теги').join(' · ')} · ${this.view.engine.links.resolve(item.ids).length} штр.`;chooser.appendChild(option);}
       chooser.value=tied?"":scope.key;this.menu.chooser=chooser;element.appendChild(chooser);
       chooser.addEventListener("change",()=>{const selected=available.find(item=>item.key===chooser.value);if(selected){this.mountScope(selected);this.navigation.showHighlight(this.view.engine.links.resolve(selected.ids));}});
       if(tied){this.positionMenu();chooser.focus?.({preventScroll:true});return;}
@@ -202,37 +205,46 @@ class StrokeLinkController {
   mountScope(scope) {
     const menu=this.menu;if(!menu)return;
     const previous=menu.session;menu.session=null;
+    if(this.view.colorPicker?.session?.parent===menu.element)this.view.colorPicker.close(false);
     if(this.view.tagPicker?.session?.parent===menu.element)this.view.tagPicker.close(false);
     if(this.view.filePicker?.session?.parent===menu.element)this.view.filePicker.close(false);
     menu.control?.destroy();previous?.close(false);
     for(const item of menu.buttons)item.element.remove();
     menu.fileTargets?.remove();
     menu.sourceIds=[...scope.ids];menu.linkId=scope.facets.find(facet=>facet.kind==='link')?.record.id||scope.facets.find(facet=>facet.kind==='tags')?.key||scope.key;
-    const link=this.view.engine.links.all.find(link=>link.sourceStrokeIds.some(id=>menu.sourceIds.includes(id))),tagged=this.view.engine.tags?.selection(menu.sourceIds).length;
+    const link=this.selectionLink(menu.sourceIds),tagged=this.view.engine.tags?.selection(menu.sourceIds).length;
     if(link)menu.linkId=link.id;
     menu.buttons=[];
     menu.fileTargets=this.doc.createElement("div");menu.fileTargets.className="graphite-file-targets";
     menu.element.appendChild(menu.fileTargets);
-    const actions=[...(tagged?[["tags","Изменить теги…"],["remove-tags","Удалить все теги"]]:[]),
-      ...(link&&!link.tagOnly?[["append","Дополнить штрихи"],["remove","Удалить связь на холсте"]]:[])];
+    const actions=[...(tagged?[["tags","Изменить теги"],["remove-tags","Удалить все теги"]]:[]),
+      ...(link&&!link.tagOnly?[["append","Дополнить штрихи"],["remove","Удалить связь на холсте"]]:[]),["color","Изменить цвет"]];
     menu.buttons.push(...actions.map(([action,label])=>{
       const button=this.doc.createElement("button");button.className="graphite-alternative-slot";
       button.setAttribute("type","button");button.textContent=label;
       menu.element.appendChild(button);return {element:button,action};
     }));
-    const add=this.doc.createElement("button");add.type="button";add.className="graphite-alternative-slot";add.textContent="Ссылки на заметки/файлы…";
-    menu.element.appendChild(add);menu.buttons.push({element:add,action:"add-file"});
     menu.session=new WaveEditSession(this.view,menu.sourceIds);menu.control=new StrokeWidthControl(this.view,menu.session);
     menu.element.appendChild(menu.control.element);menu.element.classList.add("has-inline-control");
     this.refreshFileTargets();
+  }
+  selectionLink(ids) {
+    const selected=new Set(this.view.engine.links.resolve(ids));
+    return this.view.engine.links.all.find(link=>this.view.engine.links.sources(link).some(stroke=>selected.has(stroke)));
   }
   refreshFileTargets() {
     const menu=this.menu;if(!menu?.fileTargets)return;
     // Refresh only this section: rebuilding the scope closes its open picker
     // and replaces the frozen width-editing session.
-    const buttons=menu.buttons.filter(item=>!item.fileTarget),fileButtons=[];
+    const targets=this.view.engine.files?.selection(menu.sourceIds)||[],buttons=menu.buttons.filter(item=>!item.fileTarget),fileButtons=[];
+    const launcher=buttons.find(item=>item.action==="add-file"),linked=!!this.selectionLink(menu.sourceIds)||targets.length>0;
+    if(linked&&!launcher) {
+      const add=this.doc.createElement("button");add.type="button";add.className="graphite-alternative-slot";add.textContent="Ссылки на заметки/файлы";
+      const color=buttons.findIndex(item=>item.action==="color");
+      menu.element.insertBefore(add,buttons[color]?.element||menu.control?.element||null);buttons.splice(color<0?buttons.length:color,0,{element:add,action:"add-file"});
+    } else if(!linked&&launcher) {launcher.element.remove();buttons.splice(buttons.indexOf(launcher),1);}
     menu.fileTargets.replaceChildren();
-    for(const target of this.view.engine.files?.selection(menu.sourceIds)||[]) {
+    for(const target of targets) {
       const row=this.doc.createElement("div");row.className="graphite-file-target";
       const name=this.doc.createElement("strong"),path=this.doc.createElement("small");name.textContent=target.alias||target.linkText.split("/").pop();path.textContent=target.linkText;
       row.append(name,path);menu.fileTargets.appendChild(row);
@@ -257,14 +269,17 @@ class StrokeLinkController {
     element.style.left=`${Math.max(viewport.left+8,Math.min(viewport.right-(rect.width||256)-8,box.right+6))}px`;
     element.style.top=`${Math.max(viewport.top+8+reserve,Math.min(viewport.bottom-height-8-reserve,box.bottom))}px`;
     if(this.view.filePicker?.session?.parent===element)this.view.filePicker.alignToParent();
+    if(this.view.colorPicker?.session?.parent===element)this.view.colorPicker.alignToParent();
   }
   closeMenu() {
     const menu=this.menu;this.menu=null;
+    if(menu&&this.view.colorPicker?.session?.parent===menu.element)this.view.colorPicker.close(false);
     if(menu&&this.view.tagPicker?.session?.parent===menu.element)this.view.tagPicker.close(false);
     if(menu&&this.view.filePicker?.session?.parent===menu.element)this.view.filePicker.close(false);
     menu?.control?.destroy();menu?.session?.close();menu?.element.remove();
   }
   menuPointer(event) {
+    if(this.menu&&this.view.colorPicker?.session?.parent===this.menu.element&&!this.menu.element.contains(event.target))return false;
     if(this.menu&&this.view.tagPicker?.session?.parent===this.menu.element&&!this.menu.element.contains(event.target))return false;
     if(this.menu&&this.view.filePicker?.session?.parent===this.menu.element&&!this.menu.element.contains(event.target))return false;
     if(this.menu?.control?.handlePointer(event))return true;
@@ -291,6 +306,8 @@ class StrokeLinkController {
   }
   selectAction(action,id,target) {
     const link=this.menu?{...(this.semantic(id)||{id,tagOnly:true}),sourceStrokeIds:this.menu.sourceIds}:this.semantic(id);if(!link)return;
+    if(action==='color') { this.view.colorPicker?.openInk(this.menu.session,this.menu.element); return; }
+    this.view.colorPicker?.close(false);
     if(action==='tags'){
       if(this.view.tagPicker.session?.parent===this.menu.element)this.view.tagPicker.close(false);
       else this.view.tagPicker.open(link.sourceStrokeIds,{parent:this.menu.element});

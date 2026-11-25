@@ -808,6 +808,8 @@
 .graphite-link-menu,
 .graphite-tag-picker,
 .graphite-link-preview,
+.graphite-color-picker,
+.graphite-menu-exit,
 .graphite-flashcard-controls {
   font-family: var(--font-interface);
   --graphite-pie-tone-1: color-mix(in srgb, var(--background-primary) 22%, #111216 78%);
@@ -827,6 +829,62 @@
   --graphite-danger: var(--text-error);
   --graphite-warning: var(--text-warning);
 }
+
+.graphite-stroke.graphite-own-color { stroke: var(--graphite-stroke-color); }
+.graphite-stroke.graphite-own-color.graphite-symbol-filled { fill: var(--graphite-stroke-color); }
+.graphite-color-picker { position: fixed; z-index: 1010; width: 280px; transform: translateY(-100%); color: var(--graphite-text); font-size: 12px; font-family: var(--font-interface); color-scheme: dark; user-select: none; touch-action: none; cursor: default; }
+.graphite-menu-exit, .graphite-menu-exit * { pointer-events: none !important; animation: none !important; transition: none !important; }
+.graphite-color-picker, .graphite-color-picker * { box-sizing: border-box; }
+.graphite-color-surface { padding: 7px; overflow: hidden; background: var(--graphite-pie-tone-1); border: 1px solid var(--graphite-pie-edge); border-radius: 7px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%), 0 4px 18px rgb(0 0 0 / 28%); }
+.graphite-color-lower { position: relative; overflow: auto; scrollbar-width: none; }
+.graphite-color-upper { height: 0; opacity: 0; overflow: hidden; pointer-events: none; transition: height 250ms cubic-bezier(.4,0,.2,1), opacity 100ms; }
+.graphite-color-picker.is-hex .graphite-color-upper { height: var(--graphite-color-wheel-height, 224px); opacity: 1; pointer-events: auto; }
+.graphite-color-heading, .graphite-color-modes, .graphite-color-field-row, .graphite-color-samples { display: flex; align-items: center; gap: 6px; }
+.graphite-color-heading { min-height: 30px; justify-content: space-between; }
+.graphite-color-heading strong { flex: 1; font-size: 12px; }
+.graphite-color-picker button { min-height: 30px; margin: 0; padding: 0 8px; border: 1px solid var(--graphite-pie-edge); border-radius: 4px; box-shadow: none; color: var(--graphite-pie-ink); background: var(--graphite-pie-tone-2); font-size: 12px; cursor: pointer; }
+.graphite-color-picker button:hover, .graphite-color-picker button:focus-visible { background: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1)); border-color: var(--interactive-accent); }
+.graphite-color-picker :focus-visible { outline: 1px solid var(--interactive-accent); outline-offset: -1px; }
+.graphite-color-picker:focus { outline: none; }
+.graphite-color-heading > button { padding: 0 6px; background: transparent; border-color: transparent; }
+.graphite-color-modes { height: 38px; }
+.graphite-color-mode-label { min-width: 0; }
+.graphite-color-picker .graphite-color-switch { position: relative; flex: 0 0 64px; margin-left: auto; width: 64px; height: 32px; min-height: 32px; border-radius: 4px; padding: 2px; background: var(--graphite-surface-raised); border: 1px solid var(--graphite-border); transition: background-color 140ms ease-out, border-color 140ms ease-out; }
+.graphite-color-switch-thumb { position: absolute; inset: 2px auto 2px 2px; width: 28px; background: color-mix(in srgb, var(--graphite-pie-ink) 10%, var(--graphite-pie-tone-1)); border: 1px solid var(--graphite-pie-edge); border-radius: 3px; transform: translateX(0); transition: transform 130ms ease; }
+.is-hex .graphite-color-switch-thumb { transform: translateX(30px); }
+.graphite-color-mode-icon { position: absolute; top: 1px; bottom: 1px; width: 30px; display: grid; place-items: center; color: var(--graphite-text-muted); }
+.graphite-color-mode-icon.is-theme { left: 1px; }
+.graphite-color-mode-icon.is-hex { right: 1px; }
+.graphite-color-picker:not(.is-hex) .graphite-color-mode-icon.is-theme, .graphite-color-picker.is-hex .graphite-color-mode-icon.is-hex { color: var(--graphite-pie-ink); }
+.graphite-color-mode-icon, .graphite-color-switch-thumb, .graphite-color-role > span { pointer-events: none; }
+.graphite-color-work { position: relative; height: 224px; margin: 4px 0; }
+.graphite-color-roles { height: 224px; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: none; touch-action: none; cursor: grab; }
+.graphite-color-roles:active { cursor: grabbing; }
+.graphite-color-roles::-webkit-scrollbar, .graphite-color-lower::-webkit-scrollbar { display: none; }
+.graphite-color-work > .graphite-tag-scroll-track { top: 0; bottom: auto; right: 2px; }
+.graphite-color-picker .graphite-color-role { display: flex; width: 100%; align-items: center; gap: 7px; height: 30px; margin-bottom: 2px; text-align: left; border-radius: 4px; padding: 0 10px 0 8px; cursor: inherit; transition: background-color 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out; }
+.graphite-color-picker .graphite-color-role[aria-pressed="true"] { background: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1)); border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--graphite-pie-edge)); }
+.graphite-color-check { margin-left: auto; width: 14px; }
+.graphite-color-chip { width: 16px; height: 16px; flex: 0 0 16px; border: 1px solid #ffffff40; border-radius: 0; }
+.graphite-color-paper-chip { width: 16px; height: 16px; background: var(--background-primary); position: relative; }
+.graphite-color-paper-chip::after { content: ''; position: absolute; inset: 0; background: var(--sample-color); opacity: .12; }
+.graphite-color-wheel { display: block; width: 216px; height: 216px; max-width: 100%; margin: 0 auto; touch-action: none; }
+.graphite-color-fields { display: flex; flex-direction: column; gap: 5px; animation: graphite-color-content 100ms ease-out; }
+.graphite-color-roles { animation: graphite-color-content 100ms ease-out; }
+.graphite-color-field-row { min-height: 31px; }
+.graphite-color-field-row > span { width: 27px; flex: 0 0 27px; color: var(--graphite-text-muted); }
+.graphite-color-field-row input { height: 31px; min-width: 0; width: 100%; padding: 0 7px; border-radius: 4px; box-shadow: none; color: var(--graphite-text); background: var(--graphite-surface-raised); border: 1px solid var(--graphite-border); font-size: 12px; font-variant-numeric: tabular-nums; user-select: text; touch-action: auto; cursor: text; }
+.graphite-color-field-row input[aria-invalid=true] { border-color: var(--text-error); }
+.graphite-color-sample { flex: 1; height: 27px; padding: 4px 7px; color: white; text-shadow: 0 1px 2px black, 0 0 2px black; border: 1px solid var(--graphite-border); }
+.graphite-color-error { font-size: 10px; color: var(--text-error); min-height: 14px; }
+.graphite-color-readout { min-height: 26px; padding: 5px 2px; color: var(--graphite-text-muted); }
+.graphite-color-picker [hidden] { display: none !important; }
+.graphite-color-picker .graphite-alternative-slot { width: 100%; text-align: left; }
+.graphite-color-heading .graphite-alternative-slot { width: auto; }
+.graphite-alternative-icon { display: inline-flex; width: 18px; height: 18px; margin-right: 7px; vertical-align: middle; }
+.graphite-alternative-icon svg { width: 18px; height: 18px; }
+@keyframes graphite-color-content { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .graphite-color-picker, .graphite-color-upper, .graphite-color-switch, .graphite-color-switch-thumb, .graphite-color-fields, .graphite-color-roles, .graphite-color-role { animation: none !important; transition: none !important; } }
 
 /* Pressure pie menu */
 .graphite-pie-layer {

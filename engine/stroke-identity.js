@@ -16,8 +16,11 @@ function resolvesStroke(stroke, ids) {
   return strokeIdentityIds(stroke).some(id => ids.has(id));
 }
 
-function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = []) {
-  if ((!links.length && !tags.length && !flashcards.length && !widths.length && !files.length) || strokes.length < 2) return true;
+function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = [], colors = []) {
+  if (strokes.length < 2) return true;
+  const { sameColor } = require("./color-values");
+  if (strokes.some(stroke => !sameColor(stroke.color, strokes[0].color) || stroke.callout)) return false;
+  if (!links.length && !tags.length && !flashcards.length && !widths.length && !files.length && !colors.length) return true;
   // Both roles are fixed selections. Combining selected ink with new/unselected
   // ink would silently enlarge a link's visible source or target after recognition.
   const memberships=links.flatMap(link=>[
@@ -26,7 +29,8 @@ function canCombineSources(strokes, links = [], tags = [], flashcards = [], widt
     .concat(tags.map(group => ({key:`tags:${group.id}`,ids:new Set(group.strokeIds)})))
     .concat(flashcards.map(card => ({key:`flashcard:${card.id}`,ids:new Set(card.ownerStrokeIds)})))
     .concat(widths.map(group => ({key:`width:${group.id}`,ids:new Set(group.strokeIds)})))
-    .concat(files.map(group => ({key:`file:${group.id}`,ids:new Set(group.sourceStrokeIds)})));
+    .concat(files.map(group => ({key:`file:${group.id}`,ids:new Set(group.sourceStrokeIds)})))
+    .concat(colors.map(group => ({key:`color:${group.id}`,ids:new Set(group.strokeIds)})));
   const signature = stroke => memberships.filter(item=>resolvesStroke(stroke,item.ids)).map(item=>item.key).sort().join("\n");
   const first = signature(strokes[0]);
   return strokes.every(stroke => signature(stroke) === first);

@@ -8,6 +8,7 @@ const { normalizeFileLinks } = require("./file-links");
 const { normalizeStrokeTags } = require("./stroke-tags");
 const { normalizeStrokeWidthModifiers } = require("./stroke-width-modifiers");
 const { normalizeFlashcards } = require("./flashcards");
+const { normalizeStrokeColorGroups } = require("./stroke-color-groups");
 const { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require("./tools/field-topology");
 const {
   bboxGapX,
@@ -327,6 +328,7 @@ class GraphiteDocument {
     this.strokeTags = [];
     this.strokeWidthModifiers = [];
     this.flashcards = [];
+    this.strokeColorGroups = [];
     this.wetIndex = new Map();
     this.nodeIndex = new Map();
     this.barrierCells = new Set();
@@ -469,6 +471,7 @@ class GraphiteDocument {
       fileLinks: cloneValue(this.fileLinks),
       strokeTags: cloneValue(this.strokeTags),
       strokeWidthModifiers: cloneValue(this.strokeWidthModifiers),
+      strokeColorGroups: cloneValue(this.strokeColorGroups),
       flashcards: cloneValue(this.flashcards)
     };
   }
@@ -500,7 +503,7 @@ class GraphiteDocument {
       return copy;
     };
     return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
-      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), flashcards: cloneValue(this.flashcards) };
+      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), strokeColorGroups: cloneValue(this.strokeColorGroups), flashcards: cloneValue(this.flashcards) };
   }
 
   restoreState(state) {
@@ -515,6 +518,7 @@ class GraphiteDocument {
     this.strokeTags = normalizeStrokeTags(state.strokeTags);
     this.strokeWidthModifiers = normalizeStrokeWidthModifiers(state.strokeWidthModifiers);
     this.flashcards = normalizeFlashcards(state.flashcards);
+    this.strokeColorGroups = normalizeStrokeColorGroups(state.strokeColorGroups);
     this.rebuildIndexesAndGrid();
     this.mergeContentNodesByFieldOverlap();
   }
@@ -1316,6 +1320,7 @@ class GraphiteDocument {
       ...(this.fileLinks.length ? { fileLinks: this.fileLinks } : {}),
       ...(this.strokeTags.length ? { strokeTags: this.strokeTags } : {}),
       ...(this.strokeWidthModifiers.length ? { strokeWidthModifiers: this.strokeWidthModifiers } : {}),
+      ...(this.strokeColorGroups.length ? { strokeColorGroups: this.strokeColorGroups } : {}),
       ...(this.flashcards.length ? { flashcards: this.flashcards } : {})
     });
   }
@@ -1349,7 +1354,7 @@ class GraphiteDocument {
     if ((data.format && data.format !== DOCUMENT_FORMAT) || (data.version != null && data.version > DOCUMENT_VERSION))
       throw new Error("Эта версия документа Graphite пока не поддерживается");
 
-    const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "flashcards"]);
+    const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards"]);
     document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
     document.captureInk = data.captureInk === true;
     document.separations = normalizeSeparations(data.separations);
@@ -1358,6 +1363,7 @@ class GraphiteDocument {
     document.strokeTags = normalizeStrokeTags(data.strokeTags);
     document.strokeWidthModifiers = normalizeStrokeWidthModifiers(data.strokeWidthModifiers);
     document.flashcards = normalizeFlashcards(data.flashcards);
+    document.strokeColorGroups = normalizeStrokeColorGroups(data.strokeColorGroups);
     document.canvas = normalizeCanvas(data.canvas, document.cellSize);
     if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
     if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {

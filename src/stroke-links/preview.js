@@ -68,6 +68,7 @@ class StrokeLinkPreview {
       const svg=doc.createElementNS("http://www.w3.org/2000/svg","svg");
       svg.setAttribute("viewBox",`${box.minX-pad} ${box.minY-pad} ${width} ${height}`);
       svg.setAttribute("width",String(Math.max(16,width*scale)));svg.setAttribute("height",String(Math.max(16,height*scale)));
+      view.renderCallouts?.(svg,targets);
       view.renderTagBackdrops?.(svg,targets);
       for(const stroke of targets)svg.appendChild(view.createStrokePath(stroke,true));
       view.flashcards?.renderer.renderDetached(svg,box);

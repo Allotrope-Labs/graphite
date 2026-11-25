@@ -22,6 +22,10 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
     labelFor({ view, stroke }) { return view.engine.flashcards.forStroke(stroke) ? "Меню флеш-карточки" : "Создать флеш-карточку"; },
     run({ engine, stroke }) { return engine.flashcards.create(stroke.id); }
   }),
+  Object.freeze({ id: "callout", group: ALTERNATIVE_TOOL_GROUP, label: "Создать CallOut", icon: "paint-bucket", session: true, keepMenuOpen: true,
+    labelFor({ stroke }) { return stroke.callout ? "Изменить цвет CallOut" : "Создать CallOut"; },
+    run({ view, stroke }) { return view.colorPicker?.openCallout(stroke.id, view.alternativeMenu?.menuEl) || false; }
+  }),
   Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, label: "Привязать к #tag", icon: "tag", session: true, keepMenuOpen: true,
     labelFor({view, stroke}) {
       if (view.tagPicker?.session || view.alternativeMenu?.pickerContext) return "Привязать к #tag";
@@ -44,7 +48,8 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     id: "text-color",
     group: ALTERNATIVE_TOOL_GROUP,
-    label: "Изменить цвет текста",
+    label: "Изменить цвет",
+    session: true, keepMenuOpen: true,
     icon: "palette",
     color: TEST_TEXT_COLOR,
     feedback: "text-color",
@@ -72,6 +77,9 @@ function closePicker(view, picker) {
 
 function runAlternativeTool(tool, context) {
   const { engine, view } = context;
+  if (tool.id === "text-color" && view?.colorPicker) return view.colorPicker.fromWave(context.stroke, view.widthSession);
+  if (tool.id === "callout" && view?.colorPicker?.session?.strokeId === context.stroke?.id) { view.colorPicker.close(); return true; }
+  if (view?.colorPicker?.session) view.colorPicker.close(false);
   if (["stroke-link", "stroke-files", "stroke-tags"].includes(tool.id) && view?.filePicker?.session) {
     const { sourceIds, ellipseId, parent } = view.filePicker.session;
     if (tool.id === "stroke-files") { closePicker(view, view.filePicker); return true; }
@@ -118,7 +126,7 @@ function runAlternativeTool(tool, context) {
     const card = engine.flashcards.forStroke(stroke);
     if (card) { view?.flashcards?.openMenu(card.id); return false; }
   }
-  if(tool.session) {view?.cancelPreviewWork();return view?tool.run({...context,stroke}):false;}
+  if(tool.session && (view || tool.id !== "text-color")) {view?.cancelPreviewWork();return view?tool.run({...context,stroke}):false;}
   const targets = tool.resolveTargets ? tool.resolveTargets(stroke, {
     strokes: view?.flashcards ? view.flashcards.selectable(strokes) : strokes, cellSize: engine.document.cellSize
   }) : [stroke];

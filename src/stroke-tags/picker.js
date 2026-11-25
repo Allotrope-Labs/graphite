@@ -41,6 +41,7 @@ class StrokeTagPicker {
     return this.open(sourceIds, { ellipseId: shape.id, parent: this.view.alternativeMenu.menuEl });
   }
   open(sourceIds, { ellipseId, parent } = {}) {
+    this.view.colorPicker?.close(false);
     if (this.view.filePicker !== this) this.view.filePicker?.close(false);
     this.close(false); this.view.cancelPreviewWork(); this.view.cancelTimer();
     this.view.strokeLinks.clearPending(); this.view.strokeLinks.hideHover();
@@ -394,7 +395,9 @@ class StrokeTagPicker {
     }
     this.element?.remove(); this.element = null;
     if (session?.parent) session.parent.style.translate = "";
-    if (this.view.alternativeMenu) this.view.alternativeMenu.pinned = false;
+    const menu = this.view.alternativeMenu;
+    if (session?.parent && session.parent === menu?.menuEl && !menu.controls?.some(control => control.session?.valid) &&
+        this.view.colorPicker?.session?.parent !== menu.menuEl) menu.pinned = false;
     if (closeParent && session) { this.view.alternativeMenu?.close(); this.view.strokeLinks?.closeMenu(); this.view.scrollEl.focus({ preventScroll: true }); }
     if (session) { this.view.refreshLinkStyles(); if (this.view.ready && this.view.engine.getWetStrokes().length) this.view.startTimer(); }
   }

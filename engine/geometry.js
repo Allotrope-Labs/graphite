@@ -1,4 +1,6 @@
 const { normalizeSymbol } = require("./symbol-data");
+const { normalizeColor } = require("./color-values");
+const { normalizeCallout } = require("./callouts");
 let idCounter = 0;
 
 function createId(prefix = "id") {
@@ -89,7 +91,7 @@ function createStroke(rawPoints, options = {}) {
     bbox,
     createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
     ...(Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter(id => typeof id === "string" && id))] } : {}),
-    ...(typeof options.color === "string" && /^#[0-9a-f]{6}$/i.test(options.color) ? { color: options.color.toLowerCase() } : {})
+    ...(normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {})
   };
 }
 
@@ -110,6 +112,8 @@ function normalizeStroke(raw) {
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
   }
+  const callout = normalizeCallout(raw.callout, stroke);
+  if (callout) stroke.callout = callout;
   if (raw.primitiveDraft === true && ["line", "angle", "open-rectangle"].includes(stroke.primitive)) stroke.primitiveDraft = true;
   if (Array.isArray(raw.primitiveSources)) {
     const sources = raw.primitiveSources.slice(0, 12).map(source => {

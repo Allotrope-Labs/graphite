@@ -183,7 +183,7 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
       }
     }
     if (!best) continue;
-    if (!canCombineSources(best.strokes, document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks)) continue;
+    if (!canCombineSources(best.strokes, document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups)) continue;
     if (best.match.nearThreshold || matcher.settings.mode === "suggest" || options.proposeOnly) {
       options.suggestions?.push({ strokeIds: best.strokes.map(stroke => stroke.id), bbox: { ...best.box },
         match: best.match });

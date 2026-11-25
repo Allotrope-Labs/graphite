@@ -230,6 +230,7 @@ class FlashcardRenderer {
         guard.width = ownerWidth;
       }
       const linked = !!this.view.linkVisualIds?.has(card.owner.id), tagged = !!this.view.tagVisualIds?.has(card.owner.id);
+      this.view.styleStrokeColor?.(guard.frame, card.owner);
       if (guard.linked !== linked || guard.tagged !== tagged) {
         guard.frame.classList.toggle("graphite-stroke-link", linked); guard.frame.classList.toggle("graphite-stroke-tag", tagged);
         guard.linked = linked; guard.tagged = tagged;
