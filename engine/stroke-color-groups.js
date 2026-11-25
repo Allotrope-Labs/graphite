@@ -32,14 +32,14 @@ class StrokeColorGroups {
     const strokes = this.resolve(ids), color = strokes[0]?.color || null;
     return { count: strokes.length, color, mixed: strokes.some(stroke => !sameColor(stroke.color, color)) };
   }
-  set(ids, value, { consumeStrokeId } = {}) {
+  set(ids, value, { consumeStrokeId, recordHistory = true } = {}) {
     const color = value == null ? null : normalizeColor(value);
     if (!Array.isArray(ids) || value != null && !color) return false;
     const strokes = this.resolve(ids).filter(stroke => stroke.id !== consumeStrokeId);
     if (!strokes.length) return false;
     const document = this.engine.document, wave = document.getContentStrokes().find(stroke => stroke.id === consumeStrokeId && stroke.primitive === "wave");
     if (!wave && strokes.every(stroke => sameColor(stroke.color, color))) return false;
-    const before = document.captureHistoryState(), selected = new Set(strokes.flatMap(strokeIdentityIds)), next = [];
+    const before = recordHistory ? document.captureHistoryState() : null, selected = new Set(strokes.flatMap(strokeIdentityIds)), next = [];
     let retainedId = null;
     for (const group of this.all) {
       if (!group.strokeIds.some(id => selected.has(id))) { next.push(group); continue; }
@@ -52,7 +52,7 @@ class StrokeColorGroups {
     for (const stroke of strokes) { paint(stroke, color); this.engine.primitiveCache.delete(stroke); }
     if (wave) document.removeStrokes([wave.id]);
     this.engine.recentGestureStrokes = [];
-    this.engine.history.record({ label: "text-color", before, after: document.captureHistoryState() });
+    if (recordHistory) this.engine.history.record({ label: "text-color", before, after: document.captureHistoryState() });
     return true;
   }
 }

@@ -222,7 +222,7 @@ describe("stroke width control and contextual editing", () => {
   }
   test("inline control has eleven marks and opening/pressing current thumb is inert", () => {
     const { view, open, menu, pen, saves } = setup(), before = view.getViewData(), count = view.engine.history.undoCount, control = open();
-    expect(menu.buttons[1].control).toBe(control); expect(control.element.tagName).toBe("DIV");
+    expect(menu.buttons[2].control).toBe(control); expect(control.element.tagName).toBe("DIV");
     expect(control.rail.children.filter(child => child.className?.includes("graphite-width-tick"))).toHaveLength(11);
     expect(control.slider.getAttribute("role")).toBe("slider"); expect(control.readout.textContent).toBe("+0%");
     expect(control.slider.getAttribute("aria-valuemax")).toBe("150"); expect(control.header.getAttribute("aria-hidden")).toBe("true");
@@ -280,8 +280,37 @@ describe("stroke width control and contextual editing", () => {
   test("color uses the frozen scope after width consumed the wave", () => {
     const { view, open, pen, menu, a, saves } = setup(), control = open();
     view.onPointerDown(pen(200, 20, "pointerdown", control.slider)); view.onPointerEnd(pen(200, 20, "pointerup", control.slider));
-    const target = menu.buttons[0].element; view.onPointerDown(pen(10, 10, "pointerdown", target)); view.onPointerEnd(pen(10, 10, "pointerup", target));
+    const target = menu.buttons[1].element; view.onPointerDown(pen(10, 10, "pointerdown", target)); view.onPointerEnd(pen(10, 10, "pointerup", target));
     expect(a.color).toBe("#e05252"); expect(view.engine.widths.increase(a)).toBe(75); expect(saves()).toBe(2); expect(menu.isOpen).toBe(true);
+  });
+  test("quick highlight works by pointer or Enter, including after wave consumption, and undoes in one step", async () => {
+    for (const mode of ["pointer", "keyboard", "consumed"]) {
+      const { view, open, pen, menu, a, b, wave, saves, document } = setup({ compiled: true }), control = open();
+      if (mode === "consumed") control.session.commit(30);
+      const { createStroke } = require("../engine/geometry"), later = createStroke([{ x: 40, y: 65 }, { x: 40, y: 80 }], { id: "later", preserveInk: true });
+      view.engine.document.addWetStroke(later); view.renderAll();
+      const before = view.getViewData(), count = view.engine.history.undoCount, saved = saves(), target = menu.buttons[0].element;
+      if (mode === "keyboard") {
+        target.focus(); view.onKeyDown({ code: "Enter", target, preventDefault() {}, stopPropagation() {} });
+      } else {
+        view.onPointerDown(pen(10, 10, "pointerdown", target)); view.onPointerEnd(pen(10, 10, "pointerup", target));
+      }
+      for (const stroke of [a, b]) {
+        expect(stroke.color).toEqual({ kind: "theme", role: "red" }); expect(view.engine.widths.width(stroke)).toBe(3.5);
+        expect(view.strokePaths.get(stroke.id).style["--graphite-stroke-color"]).toBe("var(--color-red, var(--text-normal))");
+        expect(view.strokePaths.get(stroke.id).style["--graphite-stroke-width"]).toBe("3.5");
+      }
+      expect(later.color).toBeUndefined(); expect(view.engine.widths.increase(later)).toBe(0);
+      expect(view.engine.getContentStrokes().some(stroke => stroke.id === wave.id)).toBe(false);
+      expect(view.engine.history.undoCount).toBe(count + 1); expect(saves()).toBe(saved + 1);
+      expect(menu.isOpen).toBe(false); expect(view.widthSession).toBeNull(); expect(document.activeElement).not.toBe(control.slider);
+      expect(view.drawing).toBe(false);
+      await view.undo(); expect(JSON.parse(view.getViewData())).toEqual(JSON.parse(before));
+      await view.redo();
+      for (const stroke of view.engine.widths.resolve([a.id, b.id])) {
+        expect(stroke.color).toEqual({ kind: "theme", role: "red" }); expect(view.engine.widths.increase(stroke)).toBe(75);
+      }
+    }
   });
   test("width-only double taps require expanded ink contact; empty space remains writable", () => {
     const { view, open, menu, pen, advance, a, saves } = setup(); open().session.commit(40); menu.close();
@@ -3081,8 +3110,8 @@ describe("alternative action menu", () => {
     wave.primitive="wave";view.engine.document.addWetStroke(wave);menu.strokeCompleted(wave);view.renderAll();
     const previous=view.strokePaths.get(first.id),otherPath=view.strokePaths.get(untouched.id);
     let saves=0;view.saveNow=async()=>{saves++;};
-    menu.open();expect(menu.buttons[0].element.textContent).toBe("Изменить цвет");expect(menu.buttons[1].control).toBeDefined();expect(menu.buttons[2].element.textContent).toBe("[None]");
-    const target=menu.buttons[0].element;
+    menu.open();expect(menu.buttons[0].element.textContent).toBe("Быстро выделить");expect(menu.buttons[1].element.textContent).toBe("Изменить цвет");expect(menu.buttons[2].control).toBeDefined();
+    const target=menu.buttons[1].element;
     view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,target}));
     view.onPointerEnd(pen(400,300,"pointerup",{button:0,target}));
     expect(menu.isOpen).toBe(true);expect(view.drawing).toBe(false);expect(view.toolHost.mode).toBeNull();

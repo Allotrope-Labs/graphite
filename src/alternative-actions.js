@@ -60,9 +60,9 @@ function createAlternativeActionRegistry() {
       rx:(shape.bbox.maxX-shape.bbox.minX)/2,ry:(shape.bbox.maxY-shape.bbox.minY)/2,rotation:0},strokes.filter(stroke=>stroke.id!==shape.id&&
       !(shape.primitiveSources||[]).some(source=>source.id===stroke.id))).length>0 });
   registry.registerMenu({ id: "wave", slots: [
-    { id: "first", toolId: "text-color" },
-    { id: "second", toolId: "stroke-width" },
-    { id: "third", toolId: null }
+    { id: "first", toolId: "quick-highlight" },
+    { id: "second", toolId: "text-color" },
+    { id: "third", toolId: "stroke-width" }
   ] });
   registry.bindPrimitive("wave", "wave", { hasTargets: waveHasTargets });
   registry.registerMenu({ id: "rectangle", slots: [

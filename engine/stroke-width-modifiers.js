@@ -60,11 +60,11 @@ class StrokeWidthModifiers {
     const strokes = this.resolve(ids), values = strokes.map(stroke => this.increase(stroke)).sort((a, b) => a - b);
     return { count: strokes.length, mixed: values.some(value => value !== values[0]), increase: values[Math.floor(values.length / 2)] || 0 };
   }
-  set(ids, increase, { consumeStrokeId } = {}) {
+  set(ids, increase, { consumeStrokeId, recordHistory = true } = {}) {
     if (!Array.isArray(ids) || !Number.isInteger(increase) || increase < 0 || increase > STROKE_WIDTH_MAX) return false;
     const strokes = this.resolve(ids).filter(stroke => stroke.id !== consumeStrokeId);
     if (!strokes.length || strokes.every(stroke => this.increase(stroke) === increase)) return false;
-    const document = this.engine.document, before = document.captureHistoryState();
+    const document = this.engine.document, before = recordHistory ? document.captureHistoryState() : null;
     const selected = new Set(strokes.flatMap(strokeIdentityIds)), next = [];
     let retainedId = null;
     for (const group of this.all) {
@@ -78,7 +78,7 @@ class StrokeWidthModifiers {
     const wave = document.getContentStrokes().find(stroke => stroke.id === consumeStrokeId && stroke.primitive === "wave");
     if (wave) document.removeStrokes([wave.id]);
     this.engine.recentGestureStrokes = [];
-    this.engine.history.record({ label: "stroke-width", before, after: document.captureHistoryState() });
+    if (recordHistory) this.engine.history.record({ label: "stroke-width", before, after: document.captureHistoryState() });
     return true;
   }
 }

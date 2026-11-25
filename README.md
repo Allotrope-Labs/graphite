@@ -91,7 +91,8 @@ can use these checked-in assets without rebuilding.
   The frame has a wider, zoom-independent hitbox for easy tapping.
 - Open **Калибровка символов** to record personal symbols and **Настройки pie-menu**
   to tune the pressure menu.
-- Draw a wave under ink and choose **Изменить цвет** to open the theme/HEX panel.
+- Draw a wave under ink and choose **Быстро выделить** for +75% stroke width and
+  the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
   Choose **Создать CallOut** on a rectangle for a 12% backdrop. Double-tap an ink
   group's bounding box or a rectangle's frame to edit it again.
 

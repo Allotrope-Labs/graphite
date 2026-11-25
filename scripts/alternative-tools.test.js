@@ -25,13 +25,59 @@ describe("alternative tool group", () => {
     calls.length=0;expect(tool.labelFor({view,stroke:shape})).toBe("Меню флеш-карточки");
     expect(runAlternativeTool(tool,{engine,view,stroke:shape,slot})).toBe(false);expect(calls).toEqual([card.id]);expect(engine.history.undoCount).toBe(1);
   });
-  test("only the wave binds the initial color tool and preserves spare slots", () => {
+  test("the wave orders quick highlight, color and width in its three slots", () => {
     const registry=createAlternativeActionRegistry(),shape=wave(),stroke=ink("text",[[40,70],[40,80]]);
     const menu=registry.resolve(shape,{strokes:[shape,stroke],cellSize:16});
-    expect(menu.id).toBe("wave");expect(menu.slots.map(slot=>slot.toolId)).toEqual(["text-color","stroke-width",null]);
+    expect(menu.id).toBe("wave");expect(menu.slots.map(slot=>slot.toolId)).toEqual(["quick-highlight","text-color","stroke-width"]);
     expect(registry.toolFor(menu.slots[0]).group).toBe(ALTERNATIVE_TOOL_GROUP);
     expect(registry.menus.get("primitive").slots.every(slot=>slot.toolId===null)).toBe(true);
-    expect(require("../src/pie-menu").PIE_SECTORS.some(sector=>sector.toolId==="text-color")).toBe(false);
+    expect(require("../src/pie-menu").PIE_SECTORS.some(sector=>["quick-highlight","text-color"].includes(sector.toolId))).toBe(false);
+  });
+
+  test("quick highlight changes connected wet and compiled ink atomically and preserves unselected group members", () => {
+    const engine=new GraphiteEngine({cellSize:16,smoothingCells:0,blockingMaxGapCells:0,symbols:{enabled:false}});
+    const first=ink("first",[[40,80],[40,20]]),crossing=ink("crossing",[[35,25],[160,25]]),outside=ink("outside",[[200,25],[220,30]]);
+    for(const stroke of [first,crossing,outside])stroke.preserveInk=true;
+    engine.document.addWetStroke(first);
+    engine.document.addNode({id:"compiled",kind:"text",strokes:[crossing,outside],bbox:bboxOfStrokes([crossing,outside])});
+    const ids=[first.id,crossing.id,outside.id];
+    engine.setStrokeColor(ids,"#123456");engine.widths.set(ids,30);
+    const colorGroup=engine.colors.all[0].id,widthGroup=engine.widths.all[0].id,points=first.points;
+    const shape=wave();engine.document.addWetStroke(shape);
+    const count=engine.history.undoCount,registry=createAlternativeActionRegistry(),slot=registry.menus.get("wave").slots[0];
+    expect(runAlternativeTool(registry.toolFor(slot),{engine,stroke:shape,slot})).toBe(true);
+    for(const stroke of [first,crossing]) {
+      expect(stroke.color).toEqual({kind:"theme",role:"red"});expect(engine.widths.width(stroke)).toBe(3.5);
+    }
+    expect(first.points).toBe(points);expect(outside.color).toBe("#123456");expect(engine.widths.increase(outside)).toBe(30);
+    expect(engine.colors.all.find(group=>group.id===colorGroup).strokeIds).toEqual([outside.id]);
+    expect(engine.widths.get(widthGroup).strokeIds).toEqual([outside.id]);
+    expect(engine.getContentStrokes().some(stroke=>stroke.id===shape.id)).toBe(false);expect(engine.history.undoCount).toBe(count+1);
+    expect(engine.undo()).toBe("quick-highlight");expect(engine.getContentStrokes().some(stroke=>stroke.id===shape.id)).toBe(true);
+    for(const stroke of engine.widths.resolve(ids)) {expect(stroke.color).toBe("#123456");expect(engine.widths.increase(stroke)).toBe(30);}
+    expect(engine.redo()).toBe("quick-highlight");engine.compileWetStrokes();
+    const loaded=new GraphiteEngine();loaded.load(engine.serialize());
+    for(const stroke of loaded.widths.resolve([first.id,crossing.id])) {
+      expect(stroke.color).toEqual({kind:"theme",role:"red"});expect(loaded.widths.increase(stroke)).toBe(75);
+    }
+    expect(loaded.getContentStrokes().some(stroke=>stroke.id===shape.id)).toBe(false);
+  });
+
+  test("quick highlight sets absolute 75%, consumes an already highlighted wave and rejects stale sources", () => {
+    for(const [color,increase] of [[{kind:"theme",role:"red"},150],["#123456",75],[{kind:"theme",role:"red"},75]]) {
+      const engine=new GraphiteEngine({cellSize:16}),shape=wave(),text=ink("text",[[40,70],[40,80]]);
+      text.color=color;text.preserveInk=true;engine.document.addWetStroke(text);engine.widths.set([text.id],increase);engine.document.addWetStroke(shape);
+      const count=engine.history.undoCount,registry=createAlternativeActionRegistry(),slot=registry.menus.get("wave").slots[0],tool=registry.toolFor(slot);
+      expect(runAlternativeTool(tool,{engine,stroke:shape,slot})).toBe(true);
+      expect(text.color).toEqual({kind:"theme",role:"red"});expect(engine.widths.increase(text)).toBe(75);
+      expect(engine.getContentStrokes()).toEqual([text]);expect(engine.history.undoCount).toBe(count+1);
+      expect(runAlternativeTool(tool,{engine,stroke:shape,slot})).toBe(false);
+      expect(engine.quickHighlightStrokes([text.id])).toBe(false);expect(engine.quickHighlightStrokes(["missing"])).toBe(false);
+      expect(engine.history.undoCount).toBe(count+1);
+      expect(engine.undo()).toBe("quick-highlight");expect(engine.widths.resolve([text.id])[0].color).toEqual(color);
+      expect(engine.widths.increase(engine.widths.resolve([text.id])[0])).toBe(increase);
+      expect(engine.getContentStrokes().some(stroke=>stroke.id===shape.id)).toBe(true);
+    }
   });
 
   test("selection follows intersections transitively without bbox-only hits or pen-up bridges", () => {
@@ -108,7 +154,7 @@ describe("alternative tool group", () => {
     const engine=new GraphiteEngine({cellSize:16,smoothingCells:0,blockingMaxGapCells:0});
     const shape=wave(),stroke=ink("text",[[40,70],[40,80]]);stroke.preserveInk=true;
     engine.document.addWetStroke(shape);engine.document.addWetStroke(stroke);
-    const registry=createAlternativeActionRegistry(),slot=registry.menus.get("wave").slots[0],tool=registry.toolFor(slot);
+    const registry=createAlternativeActionRegistry(),slot=registry.menus.get("wave").slots[1],tool=registry.toolFor(slot);
     engine.compileWetStrokes();const count=engine.history.undoCount;
     expect(runAlternativeTool(tool,{engine,stroke:shape,slot})).toBe(true);
     expect(engine.getContentStrokes().find(item=>item.id===stroke.id).color).toBe(TEST_TEXT_COLOR);
@@ -133,7 +179,7 @@ describe("alternative tool group", () => {
       expect(shape.primitive).toBe("wave");
       const registry=createAlternativeActionRegistry(),menu=registry.resolve(shape,{strokes:engine.getContentStrokes(),cellSize:16});
       expect(menu.id).toBe("wave");
-      expect(runAlternativeTool(registry.toolFor(menu.slots[0]),{engine,stroke:shape,slot:menu.slots[0]})).toBe(true);
+      expect(runAlternativeTool(registry.toolFor(menu.slots[1]),{engine,stroke:shape,slot:menu.slots[1]})).toBe(true);
       const result=await background.run("compile",engine.options,{wetStrokes:engine.getWetStrokes(),nodes:engine.getNodes(),canvas:engine.document.canvas});
       engine.applyBackgroundResult(result,"compile");
       const loaded=new GraphiteEngine();loaded.load(engine.serialize());
@@ -146,7 +192,7 @@ describe("alternative tool group", () => {
     const engine=new GraphiteEngine({cellSize:16}),shape=wave(),text=ink("text",[[40,70],[40,80]]);
     text.color=TEST_TEXT_COLOR;text.preserveInk=true;
     engine.document.addWetStroke(text);engine.document.addWetStroke(shape);
-    const registry=createAlternativeActionRegistry(),slot=registry.menus.get("wave").slots[0];
+    const registry=createAlternativeActionRegistry(),slot=registry.menus.get("wave").slots[1];
     expect(runAlternativeTool(registry.toolFor(slot),{engine,stroke:shape,slot})).toBe(true);
     expect(engine.getContentStrokes().map(stroke=>stroke.id)).toEqual(["text"]);
     expect(engine.history.undoCount).toBe(1);engine.undo();

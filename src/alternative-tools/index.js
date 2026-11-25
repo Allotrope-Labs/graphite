@@ -10,6 +10,12 @@ const TEST_TEXT_COLOR = "#e05252";
 // Alternative tools are one-shot actions on resolved strokes. Keep their
 // definitions separate from the persistent modes exposed by Pie-menu.
 const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
+  Object.freeze({ id: "quick-highlight", group: ALTERNATIVE_TOOL_GROUP, label: "Быстро выделить", icon: "highlighter",
+    feedback: "text-color", resolveTargets: waveTargets,
+    run({ engine, stroke, targets }) {
+      return engine.quickHighlightStrokes(targets.map(stroke => stroke.id), { consumeStrokeId: stroke.id });
+    }
+  }),
   Object.freeze({ id: "stroke-width", group: ALTERNATIVE_TOOL_GROUP, label: "Толщина штрихов", session: true, keepMenuOpen: true,
     run() { return false; },
     createControl({ view, stroke }) {
@@ -94,12 +100,12 @@ function runAlternativeTool(tool, context) {
   // Only this scoped wave session may survive consumption of its source. Keep
   // the normal stale-source guard for all other dispatches.
   const edit = context.editContext;
-  if (tool.id === "text-color" && edit?.document === engine.document) {
+  if (["text-color", "quick-highlight"].includes(tool.id) && edit?.document === engine.document) {
     const targets = engine.widths.resolve(edit.sourceIds), wave = engine.getContentStrokes().find(stroke => stroke.id === edit.waveId);
     if (!targets.length) return false;
     view?.cancelPreviewWork();
     const feedback = wave ? view?.captureColorFeedback(wave, targets) : null;
-    const changed = engine.setStrokeColor(targets.map(stroke => stroke.id), context.slot?.color || TEST_TEXT_COLOR, { consumeStrokeId: wave?.id });
+    const changed = tool.run({ ...context, stroke: wave || context.stroke, targets });
     if (changed && view) { view.renderAll(); if (feedback) view.playColorFeedback(feedback); view.markDirty(); view.saveNow(); }
     return changed;
   }

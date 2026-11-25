@@ -740,6 +740,15 @@ class GraphiteEngine {
     return this.colors.set(strokeIds, color, { consumeStrokeId });
   }
 
+  quickHighlightStrokes(strokeIds, { consumeStrokeId } = {}) {
+    const before = this.document.captureHistoryState();
+    const colorChanged = this.colors.set(strokeIds, { kind: "theme", role: "red" }, { consumeStrokeId, recordHistory: false });
+    const widthChanged = this.widths.set(strokeIds, 75, { consumeStrokeId, recordHistory: false });
+    if (!colorChanged && !widthChanged) return false;
+    this.history.record({ label: "quick-highlight", before, after: this.document.captureHistoryState() });
+    return true;
+  }
+
   setCallout(strokeId, style) { return setRectangleCallout(this, strokeId, style); }
 
   setNodeText(nodeId, text, meta = {}) {
