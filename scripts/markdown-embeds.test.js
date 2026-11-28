@@ -267,6 +267,15 @@ describe("Markdown source resolver", () => {
     expect(result.renderText).toContain("Folder/image.png"); expect(result.renderText).toContain("`![[Source]]`"); expect(result.renderText).not.toContain("![](Drawing.gph)");
     expect(result.renderText).toContain("`![literal](image.png)`"); expect(result.renderText).toContain("    ![[Source]]"); expect(result.renderText).toContain("```md\n![[Source]]");
   });
+  test("nested missing resources normalize parent and current segments without desktop path APIs", async () => {
+    const { resolver } = vault({ "Source.md": "![[Folder/Sub/Nested.md]]",
+      "Folder/Sub/Nested.md": "![up](../missing.png) ![same](./missing.png) ![top](../../missing.png) [note](../Missing.md#section)" });
+    const result = await resolver.resolve("Source", "Drawing.gph");
+    expect(result.renderText).toContain("![up](Folder/missing.png)");
+    expect(result.renderText).toContain("![same](Folder/Sub/missing.png)");
+    expect(result.renderText).toContain("![top](missing.png)");
+    expect(result.renderText).toContain("[note](Folder/Missing.md#section)");
+  });
   test("rename during asynchronous reading and render budgets produce explicit errors", async () => {
     const { resolver, app, files } = vault({ "Source.md": "body" }); app.vault.cachedRead = async () => { files["Source.md"].path = "Renamed.md"; return "body"; };
     await expect(resolver.resolve("Source", "Drawing.gph")).rejects.toThrow("Источник изменился");

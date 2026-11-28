@@ -1,8 +1,19 @@
 const { parseFileLink } = require("../../engine/file-links");
 const { normalizeTarget } = require("../../engine/markdown-embeds");
-const path = require("path").posix;
 const MAX_SOURCE = 300000, MAX_RENDER = 120000, MAX_EMBEDS = 32, MAX_DEPTH = 3;
 const key = value => value.trim().replace(/\s+/g, " ").toLowerCase();
+
+// Vault resources use slash-separated paths on every platform. Keep resolving
+// nested note resources independent of Node's desktop-only path module.
+function sourceRelativePath(sourcePath, resource) {
+  const directory = sourcePath.slice(0, sourcePath.lastIndexOf("/") + 1), parts = [];
+  for (const part of (directory + resource).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
+    else parts.push(part);
+  }
+  return parts.join("/") || ".";
+}
 
 function outline(text, cache = {}) {
   const parsed = sourceHeadings(text), cached = cache.headings;
@@ -130,7 +141,7 @@ class MarkdownResolver {
           const hash = value.indexOf("#"), resource = hash < 0 ? value : value.slice(0, hash), suffix = hash < 0 ? "" : value.slice(hash);
           let decoded = resource; try { decoded = decodeURI(resource); } catch {}
           const resolved = resource ? this.app.metadataCache.getFirstLinkpathDest(decoded, file.path) : file;
-          const absolutePath = resolved?.path || path.normalize(path.join(path.dirname(file.path), decoded));
+          const absolutePath = resolved?.path || sourceRelativePath(file.path, decoded);
           return `${open}${left}${encodeURI(absolutePath).replace(/#/g, "%23")}${suffix}${right}${close}`;
         }) + text.slice(end), guarded);
         result += `\n> ${link}\n\n${absolute}\n`;
