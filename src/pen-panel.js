@@ -1,8 +1,13 @@
+const { playMenuEntrance, finishMenuEntrance, finishMenuMotion } = require("./menu-motion");
+
 // Single-contact, pen-first dialog shell. It owns an entire outside contact and
 // never turns a scroll, cancelled contact or a second pointer into a selection.
 class PenPanel {
   constructor(view) {
     this.view = view; this.doc = view.svg.ownerDocument; this.win = this.doc.defaultView; this.events = []; this.pointer = null; this.frame = null;
+    this.exits = new Map(); this.motionPreference = view.motionQuery;
+    this.onMotion = () => { if (this.view.motionQuery?.matches) { this.stopInertia(); this.clearExits(); } };
+    this.motionPreference?.addEventListener?.("change", this.onMotion);
     for (const type of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) {
       const handler = event => this.handlePointer(event); this.doc.addEventListener(type, handler, true); this.events.push([type, handler]);
     }
@@ -14,12 +19,17 @@ class PenPanel {
     this.doc.addEventListener("wheel", this.wheel, { capture: true, passive: false });
   }
   create(parent, label) {
-    this.close(); this.view.cancelTimer(); this.view.cancelPreviewWork(); this.view.markdownEmbeds?.exitReading();
-    this.session = { parent, document: this.view.engine.document }; this.composing = false;
+    finishMenuMotion(parent);
+    this.close(); this.clearExits(); this.view.cancelTimer(); this.view.cancelPreviewWork(); this.view.markdownEmbeds?.exitReading();
+    this.session = { parent, document: this.view.engine.document }; this.composing = false; this.positioned = false;
     this.element = this.doc.createElement("div"); this.element.className = "graphite-pen-panel";
     this.element.setAttribute("role", "dialog"); this.element.setAttribute("aria-label", label); this.element.setAttribute("data-graphite-ui", "true"); this.element.tabIndex = -1;
     this.doc.body.appendChild(this.element);
-    this.element.addEventListener("click", event => { if (event.detail === 0) { const button = event.target.closest?.("button"); if (button && !button.disabled) this.action(button.dataset.action); } });
+    this.navigation = this.node("div", "graphite-picker-heading");
+    this.backButton = this.button("←", "back", this.navigation); this.backButton.setAttribute("aria-label", "Назад"); this.backButton.hidden = !parent;
+    this.node("strong", "", label, this.navigation);
+    this.button("×", "close", this.navigation).setAttribute("aria-label", "Закрыть панель");
+    this.element.addEventListener("click", event => { event.preventDefault(); event.stopImmediatePropagation?.(); if (!event.detail && !event.pointerType && this.win.performance.now() - (this.lastPointerAt ?? -Infinity) >= 750) { const button = event.target.closest?.("button"); if (button && !button.disabled) this.action(button.dataset.action); } });
     if (parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     return this.session;
   }
@@ -31,18 +41,22 @@ class PenPanel {
   }
   position() {
     if (!this.session) return;
+    if (this.hiddenParent) this.hiddenParent.style.visibility = this.parentVisibility || "";
+    this.hiddenParent = null;
+    if (this.session.parent) this.session.parent.style.translate = "";
     const viewport = this.view.scrollEl.getBoundingClientRect(), parent = this.session.parent, rect = parent?.getBoundingClientRect();
-    const width = Math.min(320, Math.max(120, (viewport.width || viewport.right - viewport.left) - 16)), height = Math.max(120, Math.min(640, (viewport.height || viewport.bottom - viewport.top) - 16));
+    const width = Math.min(320, Math.max(0, (viewport.width || viewport.right - viewport.left) - 16)), height = Math.max(0, Math.min(640, (viewport.height || viewport.bottom - viewport.top) - 16));
+    this.element.classList.toggle("is-short", height < 360);
     this.element.style.width = `${width}px`; this.element.style.height = `${height}px`;
     const compact = rect && width + (rect.width || rect.right - rect.left) + 22 > (viewport.width || viewport.right - viewport.left);
     if (compact && !this.hiddenParent) { this.hiddenParent = parent; this.parentVisibility = parent.style.visibility; parent.style.visibility = "hidden"; }
-    if (compact && !this.backButton) this.backButton = this.button("← Назад", "back", this.element, "graphite-pen-back");
     const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, rect ? compact ? rect.left : rect.right + 6 : viewport.left + 8));
     if (rect && !compact) parent.style.translate = `${left - rect.right - 6}px 0`;
     this.element.style.left = `${left}px`; this.element.style.top = `${Math.max(viewport.top + 8, Math.min(viewport.bottom - height - 8, rect?.top ?? viewport.top + 8))}px`;
-    if (!this.view.motionQuery?.matches) this.element.animate?.([{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }], { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" });
+    if (!this.positioned) playMenuEntrance(this.view, this.element);
+    this.positioned = true;
   }
-  scroller(target) { return target?.closest?.("[data-pen-scroll]") || (this.list?.contains(target) ? this.list : null); }
+  scroller(target) { return this.element?.classList.contains("is-short") ? this.element : target?.closest?.("[data-pen-scroll]") || (this.list?.contains(target) ? this.list : null); }
   handlePointer(event) {
     if (!this.session && !this.pointer) return false;
     if (this.session && event.type === "pointerdown" && this.view.isPanPointer(event)) { this.close(); this.view.onPointerDown(event); event.preventDefault(); event.stopImmediatePropagation?.(); return true; }
@@ -74,7 +88,7 @@ class PenPanel {
     if (this.session.parent?.contains(event.target) && !this.hiddenParent) return false;
     event.preventDefault(); event.stopImmediatePropagation?.(); this.stopInertia();
     this.element.focus?.({ preventScroll: true });
-    const button = inside ? event.target.closest?.("button") : null, scroll = inside ? this.scroller(event.target) : null, time = this.win.performance.now();
+    const button = inside ? event.target.closest?.("button") : null, scroll = inside ? this.scroller(event.target) : null, time = this.lastPointerAt = this.win.performance.now();
     this.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, maxDrift: 0, time,
       action: button?.dataset.action, button, disabled: button?.disabled, session: this.session, sequence: this.sequence,
       invalid: event.button !== 0 || event.isPrimary === false, outside: !inside, scroll,
@@ -93,7 +107,8 @@ class PenPanel {
   stopInertia() { if (this.frame != null) this.win.cancelAnimationFrame(this.frame); this.frame = null; }
   keyDown(event) {
     if (!this.session) return false;
-    if (event.code === "Escape" && !event.isComposing && !this.composing) { event.preventDefault(); event.stopPropagation?.(); this.close(); return true; }
+    if (event.code === "Space" && !event.isComposing && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) { this.close(false); return false; }
+    if (event.code === "Escape" && !event.isComposing && !this.composing) { event.preventDefault(); event.stopPropagation?.(); this.close(false); return true; }
     if (event.isComposing || this.composing || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return true;
     if (event.code === "Enter" || event.code === "Space") { const button = event.target?.closest?.("button");
       if (button?.dataset.action && !button.disabled) { event.preventDefault(); this.action(button.dataset.action); } return true; }
@@ -104,24 +119,44 @@ class PenPanel {
     }
     return true;
   }
-  close() {
+  close(closeParent = false) {
+    const rect = this.element?.getBoundingClientRect(), opacity = this.element && this.win.getComputedStyle(this.element).opacity || "1";
+    finishMenuEntrance(this.element);
     const session = this.session; this.session = null; this.stopInertia(); this.composing = false;
     const pointer = this.pointer; this.pointer = null;
     if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
     const element = this.element; this.element = null; this.backButton = null;
-    if (session && element?.animate && !this.view.motionQuery?.matches) {
-      element.inert = true; element.setAttribute("aria-hidden", "true"); element.classList.add("graphite-menu-exit");
-      this.exits ||= new Set(); this.exits.add(element);
-      const remove = () => { element.remove(); this.exits.delete(element); };
-      const animation = element.animate([{ opacity: 1, translate: "0 0" }, { opacity: 0, translate: "0 7px" }], { duration: 120, easing: "ease-in", fill: "forwards" });
-      animation.onfinish = remove; animation.oncancel = remove; this.win.setTimeout(remove, 160);
+    if (session && element?.animate && !this.destroying && !this.view.motionQuery?.matches) {
+      element.inert = true; element.setAttribute("aria-hidden", "true"); element.removeAttribute("role"); element.classList.add("graphite-menu-exit");
+      Object.assign(element.style, { left: `${rect.left}px`, top: `${rect.top}px`, transform: "none", translate: "0 0" });
+      const animation = element.animate([{ opacity, translate: "0 0" }, { opacity: 0, translate: "0 5px" }], { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
+      let timer;
+      const finish = () => {
+        if (this.exits.get(element) !== finish) return;
+        this.exits.delete(element); this.win.clearTimeout(timer);
+        animation.onfinish = animation.oncancel = null; element.remove(); animation.cancel();
+      };
+      this.exits.set(element, finish); animation.onfinish = animation.oncancel = finish;
+      const settle = () => {
+        if (this.exits.get(element) !== finish) return;
+        if (this.doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished") finish();
+        else timer = this.win.setTimeout(settle, Math.max(16, 120 - (animation.currentTime || 0)));
+      };
+      timer = this.win.setTimeout(settle, 120);
     } else element?.remove();
     if (this.hiddenParent) this.hiddenParent.style.visibility = this.parentVisibility || "";
     this.hiddenParent = null;
     if (session?.parent) session.parent.style.translate = "";
     if (session?.parent && session.parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = false;
-    if (session) this.view.scrollEl.focus?.({ preventScroll: true });
+    if (closeParent && session?.parent?.graphiteMenu) session.parent.graphiteMenu.onClose?.();
+    else if (session?.parent?.graphiteMenu) session.parent.graphiteMenu.restoreLauncher();
+    else if (session) this.view.scrollEl.focus?.({ preventScroll: true });
   }
-  destroy() { this.close(); for (const element of this.exits || []) element.remove(); this.exits?.clear(); for (const [type, handler] of this.events) this.doc.removeEventListener(type, handler, true); this.doc.removeEventListener("wheel", this.wheel, true); }
+  clearExits() { for (const finish of [...this.exits.values()]) finish(); }
+  destroy() {
+    this.destroying = true; this.close(); this.clearExits(); this.motionPreference?.removeEventListener?.("change", this.onMotion);
+    for (const [type, handler] of this.events) this.doc.removeEventListener(type, handler, true);
+    this.doc.removeEventListener("wheel", this.wheel, true);
+  }
 }
 module.exports = { PenPanel };

@@ -5,6 +5,7 @@ const { WaveEditSession } = require("../alternative-tools/wave-edit-session");
 const { themePalette, resolveColor, themeCSS } = require("./theme-palette");
 const { ColorWheel, parseHex, hsvToRGB, rgbToHex, hexToHSV } = require("./wheel");
 const { colorIcon } = require("./icons");
+const { playMenuEntrance, finishMenuEntrance, finishMenuMotion } = require("../menu-motion");
 const CALLOUT_PERCENT = `${Math.round(CALLOUT_OPACITY * 100)}%`;
 const EXIT_MOTION = { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)" };
 
@@ -21,7 +22,7 @@ class ColorPicker {
     this.onWheel = event => {
       if (!this.session || !this.element.contains(event.target)) return;
       event.preventDefault(); event.stopImmediatePropagation(); this.stopInertia();
-      const list = this.mode === "theme" ? this.roles : this.lower;
+      const list = this.scroller(event.target);
       list.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? list.clientHeight : 1);
       this.updateScrollIndicator();
     };
@@ -54,6 +55,7 @@ class ColorPicker {
     return this.open({ strokeId, parent, points: owner.points });
   }
   open(context) {
+    finishMenuMotion(context.parent);
     this.close(false); this.view.tagPicker?.close(false); this.view.filePicker?.close(false); this.view.embedPicker?.close(false);
     this.view.cancelPreviewWork(); this.view.cancelTimer(); this.view.strokeLinks?.hideHover();
     this.session = { ...context, document: this.view.engine.document };
@@ -63,7 +65,7 @@ class ColorPicker {
     this.draft = undefined; this.fieldDirty = false; this.hsv = hexToHSV(resolveColor(this.view.contentEl, state.color), this.hsv?.h || 0);
     const element = this.element = this.el("div", "graphite-color-picker");
     element.tabIndex = -1;
-    element.setAttribute("role", "dialog"); element.setAttribute("aria-label", context.strokeId ? "Цвет CallOut" : "Цвет штрихов"); element.setAttribute("data-graphite-ui", "true");
+    element.setAttribute("role", "dialog"); element.setAttribute("aria-label", context.strokeId ? "Заливка" : "Цвет штрихов"); element.setAttribute("data-graphite-ui", "true");
     const surface = this.el("div", "graphite-color-surface", null, element);
     const upper = this.upper = this.el("div", "graphite-color-upper", null, surface);
     this.wheel = new ColorWheel(this.doc); upper.appendChild(this.wheel.canvas);
@@ -71,8 +73,8 @@ class ColorPicker {
     this.wheel.canvas.addEventListener("blur", commitOnBlur);
     const lower = this.lower = this.el("div", "graphite-color-lower", null, surface);
     const heading = this.el("div", "graphite-color-heading", null, lower);
-    this.back = this.button("← Назад", "back", heading); this.back.hidden = true;
-    this.el("strong", "", context.strokeId ? "Цвет CallOut" : "Цвет штрихов", heading);
+    this.back = this.button("←", "back", heading); this.back.setAttribute("aria-label", "Назад"); this.back.hidden = !context.parent;
+    this.el("strong", "", context.strokeId ? "Заливка" : "Цвет штрихов", heading);
     this.button("×", "close", heading).setAttribute("aria-label", "Закрыть редактор цвета");
     const modes = this.el("div", "graphite-color-modes", null, lower);
     this.modeLabel = this.el("span", "graphite-color-mode-label", null, modes);
@@ -104,8 +106,9 @@ class ColorPicker {
     this.fix = this.button("Зафиксировать HEX", "fix", this.fields);
     this.error = this.el("small", "graphite-color-error", null, this.fields); this.error.setAttribute("aria-live", "polite");
     this.readout = this.el("div", "graphite-color-readout", null, lower); this.readout.setAttribute("aria-live", "polite");
-    this.button(context.strokeId ? "Убрать заливку" : "Снять собственный цвет", "reset", lower);
+    this.resetButton = this.button(context.strokeId ? "Убрать заливку" : "Вернуть обычный цвет", "reset", lower);
     this.doc.body.appendChild(element); this.renderRoles(); this.updateFields(); this.setMode(this.view.plugin.colorEditorMode || "theme"); this.alignToParent();
+    playMenuEntrance(this.view, element);
     this.switch.focus?.({ preventScroll: true });
     element.addEventListener("click", event => event.stopPropagation());
     return true;
@@ -145,6 +148,7 @@ class ColorPicker {
       this.newSample.style.backgroundImage = `linear-gradient(color-mix(in srgb, ${hex} ${CALLOUT_PERCENT}, transparent), color-mix(in srgb, ${hex} ${CALLOUT_PERCENT}, transparent))`;
     }
     this.fix.hidden = this.value?.kind !== "theme"; this.switch.setAttribute("aria-checked", String(this.mode === "hex"));
+    this.resetButton.hidden = !this.value && !this.mixed;
   }
   setMode(mode) {
     const focused = this.doc.activeElement;
@@ -163,7 +167,7 @@ class ColorPicker {
     const viewport = this.view.scrollEl.getBoundingClientRect(), parent = this.session.parent, rect = parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
     const compact = viewport.right - viewport.left < (rect.width || 216) + 302;
     if (parent) parent.style.visibility = compact ? "hidden" : "";
-    this.back.hidden = !compact;
+    this.back.hidden = !parent;
     const width = Math.min(280, viewport.right - viewport.left - 16), height = 364;
     const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, compact ? rect.left || viewport.left + 8 : rect.right + 6));
     // Reserve the upper block once. Its growth never moves the lower controls.
@@ -172,10 +176,12 @@ class ColorPicker {
     this.element.style.width = `${width}px`; this.element.style.left = `${left}px`;
     const disk = Math.max(0, Math.min(216, width - 16, top - viewport.top - 24));
     this.wheel.canvas.style.width = this.wheel.canvas.style.height = `${disk}px`;
-    this.upper.style.setProperty("--graphite-color-wheel-height", `${disk + 8}px`);
-    this.lower.style.maxHeight = `${Math.max(90, viewport.bottom - top - 16)}px`;
+    this.upper.style.setProperty("--graphite-color-wheel-height", `${disk ? disk + 8 : 0}px`);
+    const lowerHeight = Math.max(0, viewport.bottom - top - 24);
+    this.element.classList.toggle("is-short", lowerHeight < 356); this.lower.style.maxHeight = `${lowerHeight}px`;
     // One bottom-anchored surface grows upwards. Lower controls keep their Y.
-    this.element.style.top = `${Math.min(viewport.bottom - 8, top + this.lower.getBoundingClientRect().height + 8)}px`;
+    const lower = this.lower.getBoundingClientRect();
+    this.element.style.top = `${Math.min(viewport.bottom - 8, top + (lower.height ?? lower.bottom - lower.top) + 16)}px`;
     this.updateScrollIndicator();
   }
   updateFields(skip) {
@@ -234,7 +240,7 @@ class ColorPicker {
     if (focusedRole?.startsWith("role:")) [...this.roles.children].find(button => button.dataset.colorAction === focusedRole)?.focus?.({ preventScroll: true });
     this.view.alternativeMenu?.controls.forEach(control => control.refresh?.());
     this.view.alternativeMenu?.refreshLabels();
-    this.view.flashcards?.refreshMenuActions(); return changed;
+    this.view.flashcards?.refreshMenuActions(); this.view.strokeLinks?.refreshMenu(); return changed;
   }
   cancel() {
     this.draft = undefined; this.fieldDirty = false; this.error.textContent = "";
@@ -254,15 +260,15 @@ class ColorPicker {
   pointer(event) {
     if (this.press) {
       const press = this.press;
-      if (press.id !== event.pointerId) { event.preventDefault(); event.stopImmediatePropagation(); return true; }
+      if (press.id !== event.pointerId) { press.invalid = true; event.preventDefault(); event.stopImmediatePropagation(); return true; }
       event.preventDefault(); event.stopImmediatePropagation();
       const samples = [...(event.getCoalescedEvents?.() || []), event], now = this.win.performance.now();
       for (const sample of samples) if (Math.hypot(sample.clientX - press.x, sample.clientY - press.y) > 5) press.moved = true;
       if (this.view.isPanPointer(event)) { this.release(); this.close(false); this.view.onPointerDown(event); return true; }
       if (press.scroll && press.moved && ["pointermove", "pointerrawupdate"].includes(event.type) && event.clientY !== press.lastY) {
-        const old = this.roles.scrollTop; this.roles.scrollTop -= event.clientY - press.lastY;
-        press.samples.push({ time: now, position: this.roles.scrollTop }); press.samples = press.samples.filter(sample => now - sample.time <= 80);
-        if (old === this.roles.scrollTop) press.samples = [{ time: now, position: old }];
+        const old = press.scroll.scrollTop; press.scroll.scrollTop -= event.clientY - press.lastY;
+        press.samples.push({ time: now, position: press.scroll.scrollTop }); press.samples = press.samples.filter(sample => now - sample.time <= 80);
+        if (old === press.scroll.scrollTop) press.samples = [{ time: now, position: old }];
         this.updateScrollIndicator();
       }
       press.lastY = event.clientY;
@@ -272,14 +278,14 @@ class ColorPicker {
       if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
         this.press = null;
         if (press.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
-        if (event.type !== "pointerup") { if (this.session) this.cancel(); }
+        if (event.type !== "pointerup" || press.invalid) { if (this.session) this.cancel(); }
         else if (press.kind && this.session) this.commit(this.draft);
         else if (press.outside) {
           const tap = !press.moved && now - press.time <= 250;
           if (tap) this.commitField();
           this.close(true, { parents: tap });
         }
-        else if (press.scroll && press.moved) this.inertia(press.samples.filter(sample => now - sample.time <= 80));
+        else if (press.scroll && press.moved) this.inertia(press.samples.filter(sample => now - sample.time <= 80), press.scroll);
         else if (!press.moved && now - press.time <= 250 && press.action) this.action(press.action);
       }
       return true;
@@ -298,19 +304,20 @@ class ColorPicker {
     const action = inside ? event.target.closest?.("[data-color-action]")?.dataset.colorAction : null;
     this.suppressBlur = !!action; this.win.queueMicrotask(() => { this.suppressBlur = false; });
     const kind = event.target === this.wheel.canvas ? this.wheel.hit(event) : null;
-    const scroll = inside && this.roles.contains(event.target);
+    const scroll = inside && !kind ? this.scroller(event.target) : null;
     if (inside && !action && !kind && !scroll) { event.stopImmediatePropagation(); return true; }
     event.preventDefault(); event.stopImmediatePropagation();
     const now = this.win.performance.now(), button = inside ? event.target.closest?.("button") : null;
     this.clickGuard = { button, at: now };
     if (inside) { this.suppressBlur = true; (button || this.element).focus?.({ preventScroll: true }); this.suppressBlur = false; }
     this.press = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, time: now, action, kind, outside: !inside,
-      scroll, samples: [{ time: now, position: this.roles.scrollTop }] };
+      scroll, samples: [{ time: now, position: scroll?.scrollTop || 0 }] };
     // A stable surface owns capture, even when a role row or SVG is replaced.
     try { this.element.setPointerCapture(event.pointerId); this.press.capture = this.element; } catch {}
     if (kind) { this.hsv = this.wheel.update(event, this.hsv, kind); this.preview(rgbToHex(hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v))); this.updateFields(); }
     return true;
   }
+  scroller(target) { return this.lower.scrollHeight > this.lower.clientHeight ? this.lower : this.mode === "theme" && this.roles.contains(target) ? this.roles : this.lower; }
   updateScrollIndicator() {
     if (!this.scrollTrack) return;
     const height = this.roles.clientHeight || 224, total = Math.max(height, this.roles.children.length * 32);
@@ -319,25 +326,25 @@ class ColorPicker {
     this.scrollTrack.style.height = `${height}px`; this.scrollThumb.style.height = `${thumb}px`;
     this.scrollThumb.style.transform = `translateY(${Math.min(height - thumb, Math.max(0, this.roles.scrollTop) / (total - height || 1) * (height - thumb))}px)`;
   }
-  inertia(samples) {
+  inertia(samples, scroll = this.roles) {
     if (this.view.motionQuery?.matches || samples.length < 2) return;
     const first = samples[0], last = samples.at(-1); let velocity = (last.position - first.position) / Math.max(1, last.time - first.time), previous = this.win.performance.now();
     const step = time => {
       this.scrollFrame = null; if (!this.session) return;
       const dt = Math.min(32, time - previous); previous = time;
-      const before = this.roles.scrollTop; this.roles.scrollTop += velocity * dt; velocity *= Math.exp(-dt / 140); this.updateScrollIndicator();
-      if (before !== this.roles.scrollTop && Math.abs(velocity) > .015) this.scrollFrame = this.win.requestAnimationFrame(step);
+      const before = scroll.scrollTop; scroll.scrollTop += velocity * dt; velocity *= Math.exp(-dt / 140); this.updateScrollIndicator();
+      if (before !== scroll.scrollTop && Math.abs(velocity) > .015) this.scrollFrame = this.win.requestAnimationFrame(step);
     };
     this.scrollFrame = this.win.requestAnimationFrame(step);
   }
   stopInertia() { if (this.scrollFrame != null) this.win.cancelAnimationFrame(this.scrollFrame); this.scrollFrame = null; }
   keyDown(event) {
     if (!this.session) return false;
+    if (event.isComposing) return true;
     if ((event.ctrlKey || event.metaKey) && ["KeyZ", "KeyY"].includes(event.code) && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName || "")) { this.close(false); return false; }
     if (event.code === "Escape") { event.preventDefault(); event.stopPropagation(); if (this.press || this.draft !== undefined || this.fieldDirty) { this.release(); this.cancel(); } else this.close(); return true; }
     if (event.code === "Space" && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName || "")) { this.close(false); return false; }
     if (this.element.contains(event.target)) {
-      if (event.isComposing) return true;
       if (event.target === this.wheel.canvas && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.code)) {
         event.preventDefault(); const step = ["ArrowLeft", "ArrowDown"].includes(event.code) ? -1 : 1;
         if (event.shiftKey) this.hsv.s = Math.max(0, Math.min(1, this.hsv.s + step / 100));
@@ -406,6 +413,7 @@ class ColorPicker {
     const links = parent && parent === view.strokeLinks?.menu?.element;
     const frame = parent && parent === view.flashcards?.menu?.element;
     const exits = resume ? [this.captureExit(this.element), parents && (alternative || links || frame) && this.captureExit(parent, true)].filter(Boolean) : [];
+    finishMenuEntrance(this.element);
     this.session = null; this.draft = undefined; this.fieldDirty = false;
     this.stopInertia();
     this.release(); if (parent) parent.style.visibility = "";
@@ -414,11 +422,14 @@ class ColorPicker {
     this.element?.remove(); this.element = null; this.view.refreshColors();
     if (parents) {
       // Clear child ownership before invoking parents' onClose callbacks.
-      if (alternative) { view.alternativeMenu.releasePointer(); view.alternativeMenu.close(); }
-      if (links) view.strokeLinks.closeMenu();
-      if (frame) view.flashcards.closeMenu();
+      // This picker already captured the parent before restoring compact-mode
+      // visibility. Retire it without creating a second (or hidden) exit shell.
+      if (alternative) { view.alternativeMenu.releasePointer(); view.alternativeMenu.close({ animate: false }); }
+      if (links) view.strokeLinks.closeMenu(false, { animate: false });
+      if (frame) view.flashcards.closeMenu(false, { animate: false });
       view.scrollEl.focus?.({ preventScroll: true });
-    } else parent?.querySelector?.("button")?.focus?.({ preventScroll: true });
+    } else if (parent?.graphiteMenu) parent.graphiteMenu.restoreLauncher();
+    else parent?.querySelector?.("button")?.focus?.({ preventScroll: true });
     for (const exit of exits) this.playExit(exit);
     if (resume && !view.widthSession && !edit?.closed && view.ready && view.engine.getWetStrokes().length) view.startTimer();
   }

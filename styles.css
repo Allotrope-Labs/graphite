@@ -264,9 +264,11 @@
   bottom: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  min-width: 216px;
-  padding: 5px;
+  gap: 4px;
+  width: 240px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 7px;
   border: 1px solid var(--graphite-pie-edge);
   border-radius: 7px;
   background: var(--graphite-pie-tone-1);
@@ -277,15 +279,15 @@
 
 .graphite-alternative-menu .graphite-alternative-slot {
   width: 100%;
-  height: 30px;
+  height: 34px;
   margin: 0;
-  padding: 0 12px;
+  padding: 0 14px;
   border: 1px solid var(--graphite-pie-edge);
   border-radius: 4px;
   background: var(--graphite-pie-tone-2);
   box-shadow: none;
   color: var(--graphite-pie-ink);
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
 }
 
@@ -296,7 +298,7 @@
 }
 
 .graphite-alternative-menu.has-inline-control {
-  min-width: 0; width: 256px; box-sizing: border-box;
+  min-width: 0; width: 272px; box-sizing: border-box;
   transform: translateY(var(--graphite-width-menu-offset, 0px));
 }
 .graphite-width-control {
@@ -326,14 +328,17 @@
   transform: translateX(-50%); border: 1px solid var(--graphite-pie-edge);
   border-radius: 3px; background: var(--graphite-pie-tone-1); color: var(--graphite-pie-ink);
   display: grid; place-items: center; box-shadow: 0 1px 4px rgb(0 0 0 / 22%); pointer-events: auto;
+  outline: 2px solid transparent; outline-offset: 2px;
+  transition: border-color 120ms ease, outline-color 120ms ease;
 }
 .graphite-width-thumb svg { display: block; width: 20px; height: 20px; flex: none; pointer-events: none; }
 .graphite-width-control.is-adjusting .graphite-width-thumb { border-color: var(--interactive-accent); }
-.graphite-width-slider:focus-visible:not(.is-pointer-input) .graphite-width-thumb { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.graphite-width-slider:focus-visible:not(.is-pointer-input) .graphite-width-thumb { outline-color: var(--interactive-accent); }
 .graphite-width-slider[aria-disabled="true"] { opacity: .45; cursor: default; }
 .graphite-width-ends { bottom: 6px; font-size: 10px; line-height: 12px; color: color-mix(in srgb, var(--graphite-pie-ink) 52%, transparent); }
 .graphite-width-control.is-mixed .graphite-width-thumb { border-style: dashed; }
 .graphite-width-control.is-mixed .graphite-width-fill { opacity: .35; }
+@media (prefers-reduced-motion: reduce) { .graphite-width-thumb { transition: none; } }
 .graphite-scope-chooser { width: 100%; min-height: 30px; background: var(--graphite-pie-tone-2); color: var(--graphite-pie-ink); border: 1px solid var(--graphite-pie-edge); font-size: 12px; }
 .graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui],
 .graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui] * { cursor: default !important; }
@@ -643,7 +648,7 @@
   z-index: 1002;
   transform: translateY(-100%);
   box-sizing: border-box;
-  width: 264px;
+  width: 320px;
   padding: 7px;
   border: 1px solid var(--graphite-pie-edge);
   border-radius: 7px;
@@ -677,14 +682,14 @@
 .graphite-tag-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .graphite-tag-chip-cross { flex: none; color: color-mix(in srgb, var(--graphite-pie-ink) 55%, transparent); }
 .graphite-tag-picker .graphite-tag-chip:hover, .graphite-tag-picker .graphite-tag-chip:focus-visible { background: color-mix(in srgb, var(--interactive-accent) 22%, var(--graphite-pie-tone-1)); color: var(--graphite-pie-ink); outline: 1px solid var(--interactive-accent); }
-.graphite-tag-list { height: 216px; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: none; cursor: grab; }
+.graphite-tag-list { height: 288px; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: none; cursor: grab; }
 .graphite-tag-list:active { cursor: grabbing; }
 .graphite-tag-list::-webkit-scrollbar, .graphite-tag-assigned::-webkit-scrollbar { display: none; }
 .graphite-tag-assigned { scrollbar-width: none; }
 .graphite-tag-scroll-track { position: absolute; right: 8px; bottom: 8px; width: 3px; pointer-events: none; }
 .graphite-tag-scroll-track[hidden] { display: none; }
 .graphite-tag-scroll-thumb { width: 3px; border-radius: 3px; background: rgb(244 239 228 / 22%); }
-.graphite-tag-rows { position: relative; min-height: 32px; }
+.graphite-tag-rows { position: relative; min-height: 48px; }
 .graphite-tag-picker .graphite-tag-row {
   position: absolute; left: 0; width: 100%; height: 30px; margin: 0;
   border: 1px solid var(--graphite-pie-edge); border-radius: 4px; box-shadow: none; padding: 0 27px 0 8px;
@@ -697,13 +702,16 @@
 .graphite-tag-row::before { content: ""; position: absolute; right: 10px; top: 14px; width: 9px; height: 2px; background: var(--interactive-accent); border-radius: 1px; opacity: 0; transition: opacity 100ms ease-out; }
 .graphite-tag-row[data-state="full"]::after { opacity: 1; transform: rotate(45deg) scale(1); }
 .graphite-tag-row[data-state="partial"]::before { opacity: 1; }
-.graphite-file-picker.is-closing { pointer-events: none; overflow: hidden; }
+.graphite-tag-picker.is-closing, .graphite-tag-picker.is-closing * { pointer-events: none; }
+.graphite-tag-picker.is-closing { overflow: hidden; }
 .graphite-file-row-exits { position: absolute; inset-inline: 7px; bottom: 7px; overflow: hidden; pointer-events: none; }
 .graphite-file-row-exits .graphite-file-row { pointer-events: none; }
-.graphite-tag-picker.graphite-file-picker .graphite-file-row { height: 46px; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding-inline-start: 8px; white-space: normal; }
-.graphite-file-icon { width: 18px; height: 18px; flex: none; }
-.graphite-file-icon svg { width: 18px; height: 18px; }
-.graphite-file-row > span:last-child { min-width: 0; display: flex; flex-direction: column; margin-inline-start: var(--graphite-file-indent, 0px); }
+.graphite-tag-picker .graphite-catalog-row { height: 46px; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding-inline-start: 8px; white-space: normal; }
+.graphite-catalog-row::after { top: 16px; }
+.graphite-catalog-row::before { top: 22px; }
+.graphite-file-icon, .graphite-catalog-icon { width: 18px; height: 18px; flex: none; }
+.graphite-file-icon svg, .graphite-catalog-icon svg { width: 18px; height: 18px; }
+.graphite-catalog-row > span:last-child { min-width: 0; display: flex; flex-direction: column; margin-inline-start: var(--graphite-file-indent, 0px); }
 .graphite-file-row { --graphite-file-guide-color: color-mix(in srgb, var(--graphite-pie-ink) 38%, transparent); }
 .graphite-file-row > span:last-child::before {
   content: ""; position: absolute; inset-block: 4px; inset-inline-start: 34px;
@@ -721,10 +729,10 @@
   border-color: var(--graphite-file-guide-color);
 }
 .graphite-file-row:is(:hover, :focus-visible) { --graphite-file-guide-color: color-mix(in srgb, var(--interactive-accent) 55%, transparent); }
-.graphite-file-row small, .graphite-file-target small { display: block; color: var(--graphite-text-muted, var(--text-muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-.graphite-file-row > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.graphite-file-row .graphite-file-name { position: relative; line-height: 16px; }
-.graphite-file-row small { line-height: 12px; }
+.graphite-catalog-row small, .graphite-file-target small { display: block; color: var(--graphite-text-muted, var(--text-muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.graphite-catalog-row > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graphite-catalog-row .graphite-file-name, .graphite-catalog-name { position: relative; line-height: 16px; }
+.graphite-catalog-row small { line-height: 12px; }
 .graphite-file-row.is-folder .graphite-file-name { padding-inline-start: 12px; }
 .graphite-file-row.is-folder .graphite-file-name::before {
   content: ""; position: absolute; inset-inline-start: 0; inset-block-start: 50%;
@@ -803,6 +811,9 @@
 
 /* One palette for every Graphite context menu and preview. */
 .graphite-pie-layer,
+.graphite-context-menu,
+.graphite-picker-heading,
+.graphite-tag-compact-bundle,
 .graphite-alternative-anchor,
 .graphite-symbol-suggestion,
 .graphite-link-menu,
@@ -832,22 +843,70 @@
   --graphite-warning: var(--text-warning);
 }
 
+/* Saved-object editors share one quiet, pen-friendly navigation surface. */
+.graphite-context-menu { position: fixed; z-index: 1003; display: flex; flex-direction: column; box-sizing: border-box; padding: 7px; border: 1px solid var(--graphite-border); border-radius: 8px; background: var(--graphite-surface); color: var(--graphite-text); box-shadow: inset 0 1px 0 #ffffff0a, 0 6px 24px #0006; font-size: 13px; color-scheme: dark; user-select: none; touch-action: none; overflow: hidden; transform: translateY(var(--graphite-width-menu-offset, 0px)); }
+.graphite-context-menu *, .graphite-picker-heading * { box-sizing: border-box; }
+.graphite-context-viewport { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; width: 100%; overflow: hidden; }
+.graphite-context-surface { position: relative; z-index: 1; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; width: 100%; background: var(--graphite-surface); }
+.graphite-menu-snapshot, .graphite-menu-snapshot * { pointer-events: none !important; animation: none !important; transition: none !important; }
+.graphite-context-header, .graphite-picker-heading { display: flex; flex: 0 0 auto; align-items: flex-start; gap: 5px; padding: 2px 0 7px; border-bottom: 1px solid var(--graphite-border); }
+.graphite-context-heading { flex: 1; min-width: 0; padding: 6px 5px; }
+.graphite-context-title { display: block; font-size: 13px; line-height: 18px; font-weight: 600; }
+.graphite-context-subtitle { display: block; margin-top: 3px; color: var(--graphite-text-muted); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.graphite-context-menu .graphite-context-back, .graphite-context-menu .graphite-context-close, .graphite-picker-heading button { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; min-height: 32px; padding: 0; margin: 0; box-shadow: none; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--graphite-text); font-size: 20px; }
+.graphite-context-accessory:empty { display: none; }
+.graphite-context-accessory { flex: 0 0 auto; padding: 7px 2px 0; }
+.graphite-context-body { min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: thin; scrollbar-color: var(--graphite-text-muted) transparent; padding-top: 4px; }
+.graphite-context-page { display: flex; flex-direction: column; }
+.graphite-context-section { padding-block: 3px; flex: none; }
+.graphite-context-section.is-separated { border-top: 1px solid var(--graphite-border); margin-top: 5px; padding-top: 7px; }
+.graphite-context-section-title { padding: 6px 10px 4px; font-size: 10px; font-weight: 600; line-height: 14px; letter-spacing: .055em; text-transform: uppercase; color: var(--graphite-text-muted); overflow-wrap: anywhere; }
+.graphite-context-menu .graphite-context-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; height: auto; margin: 0; padding: 7px 9px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--graphite-text); box-shadow: none; font: 12px/18px var(--font-interface); text-align: left; white-space: normal; cursor: default; }
+.graphite-context-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.graphite-context-row-label { overflow-wrap: anywhere; }
+.graphite-context-row-description { color: var(--graphite-text-muted); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.graphite-context-icon, .graphite-context-icon svg { width: 18px; height: 18px; flex: 0 0 18px; pointer-events: none; }
+.graphite-context-icon { color: var(--graphite-text-muted); }
+.graphite-context-next { font-size: 20px; color: var(--graphite-text-muted); }
+.graphite-context-swatch { width: 15px; height: 15px; border: 1px solid #ffffff40; border-radius: 2px; flex: none; }
+.graphite-context-menu button:hover:not(:disabled), .graphite-picker-heading button:hover { border-color: var(--graphite-border); background: color-mix(in srgb, var(--graphite-accent) 12%, var(--graphite-surface-raised)); }
+.graphite-context-menu :focus-visible:not(.graphite-width-slider), .graphite-picker-heading button:focus-visible { outline: 2px solid var(--graphite-focus); outline-offset: -2px; }
+.graphite-context-menu:focus { outline: none; }
+.graphite-context-menu button:disabled { opacity: .45; cursor: default; }
+.graphite-context-menu [hidden], .graphite-picker-heading [hidden] { display: none !important; }
+.graphite-context-row.is-detach .graphite-context-icon { opacity: .75; }
+.graphite-context-menu .graphite-width-control { margin-top: 2px; border-inline: 0; border-color: transparent; background: transparent; }
+.graphite-context-menu .graphite-width-control:hover, .graphite-context-menu .graphite-width-control.is-adjusting { background: var(--graphite-surface-raised); }
+.graphite-picker-heading { align-items: center; margin-bottom: 7px; }
+.graphite-picker-heading strong { flex: 1; min-width: 0; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.graphite-tag-picker .graphite-picker-clear { width: 100%; min-height: 36px; margin-top: 7px; border: 1px solid var(--graphite-border); border-radius: 4px; box-shadow: none; color: var(--graphite-text); background: transparent; font-size: 12px; }
+.graphite-tag-picker .graphite-picker-clear[hidden], .graphite-picker-heading button[hidden] { display: none !important; }
+.graphite-picker-footer { display: flex; flex-direction: column; height: 43px; }
+.graphite-picker-footer[hidden] { display: none !important; }
+.graphite-tag-picker { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+@media (any-pointer: coarse) { .graphite-context-menu .graphite-context-row { min-height: 44px; } .graphite-context-menu .graphite-context-back, .graphite-context-menu .graphite-context-close, .graphite-picker-heading button { width: 44px; height: 44px; flex-basis: 44px; } }
+
 .graphite-pen-panel { position: fixed; z-index: 1030; display: flex; flex-direction: column; gap: 8px; padding: 10px; box-sizing: border-box; color: var(--graphite-text); background: var(--graphite-surface); border: 1px solid var(--graphite-border); border-radius: 8px; box-shadow: 0 6px 24px #0006; font-size: 13px; color-scheme: dark; user-select: none; touch-action: none; overflow: hidden; }
 .graphite-pen-panel * { box-sizing: border-box; }
 .graphite-pen-header { display: flex; flex: 0 0 auto; flex-direction: column; gap: 8px; min-width: 0; padding: 4px 2px; overflow-wrap: anywhere; }
 .graphite-pen-panel .graphite-pen-search { height: 44px; width: 100%; background: var(--graphite-surface-raised); color: var(--graphite-text); border: 1px solid var(--graphite-border); border-radius: 5px; padding: 8px; user-select: text; touch-action: auto; }
-.graphite-pen-list { flex: 1 1 0; min-height: 48px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; overflow-anchor: none; position: relative; }
+.graphite-pen-list { flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; overflow-anchor: none; position: relative; }
 .graphite-pen-panel .graphite-pen-action { display: flex; flex-direction: column; justify-content: center; width: 100%; min-height: 44px; height: auto; padding: 8px 12px; margin: 0 0 4px; text-align: left; white-space: normal; box-shadow: none; border: 1px solid var(--graphite-border); border-radius: 4px; color: var(--graphite-text); background: var(--graphite-surface-raised); font-size: 13px; overflow-wrap: anywhere; }
 .graphite-pen-panel .graphite-pen-action:hover { background: color-mix(in srgb, var(--graphite-accent) 14%, var(--graphite-surface-raised)); }
 .graphite-pen-panel :focus-visible, .graphite-markdown-exit:focus-visible { outline: 2px solid var(--graphite-focus); outline-offset: -2px; }
 .graphite-pen-panel:focus { outline: none; }
 .graphite-pen-panel .graphite-pen-action[aria-checked="true"] { border-color: var(--graphite-accent); background: color-mix(in srgb, var(--graphite-accent) 22%, var(--graphite-surface-raised)); }
+.graphite-pen-panel .graphite-pen-action[aria-pressed="true"] { border-color: var(--graphite-accent); background: color-mix(in srgb, var(--graphite-accent) 22%, var(--graphite-surface-raised)); }
+.graphite-pen-panel .graphite-picker-heading .graphite-pen-action { min-height: 36px; min-width: 36px; width: 36px; flex-basis: 36px; margin: 0; padding: 0; align-items: center; }
 .graphite-pen-panel .mod-cta { background: var(--interactive-accent); color: var(--text-on-accent); text-align: center; align-items: center; }
 .graphite-pen-panel .mod-warning { color: var(--graphite-danger); }
 .graphite-pen-panel button:disabled { opacity: .45; cursor: default; }
 .graphite-pen-panel [hidden] { display: none !important; }
 .graphite-pen-hint, .graphite-pen-panel small { color: var(--graphite-text-muted); font-size: 11px; line-height: 1.4; }
 .graphite-pen-footer { flex: 0 0 auto; min-height: 82px; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--graphite-border); padding-top: 8px; }
+.graphite-pen-panel.is-short { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.graphite-pen-panel.is-short > * { flex: 0 0 auto; }
+.graphite-pen-panel.is-short .graphite-pen-list { overflow: visible; }
 .graphite-pen-back { order: -1; flex-shrink: 0; }
 .graphite-embed-picker .graphite-tag-input-block { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 32px 28px; gap: 5px 6px; }
 .graphite-embed-picker .graphite-tag-input-block input { grid-area: 1 / 1 / 2 / -1; min-width: 0; }
@@ -958,6 +1017,7 @@
 .graphite-color-mode-icon, .graphite-color-switch-thumb, .graphite-color-role > span { pointer-events: none; }
 .graphite-color-work { position: relative; height: 224px; margin: 4px 0; }
 .graphite-color-roles { height: 224px; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: none; touch-action: none; cursor: grab; }
+.graphite-color-picker.is-short:not(.is-hex) .graphite-color-work, .graphite-color-picker.is-short .graphite-color-roles { height: auto; }
 .graphite-color-roles:active { cursor: grabbing; }
 .graphite-color-roles::-webkit-scrollbar, .graphite-color-lower::-webkit-scrollbar { display: none; }
 .graphite-color-work > .graphite-tag-scroll-track { top: 0; bottom: auto; right: 2px; }

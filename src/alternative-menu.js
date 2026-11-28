@@ -1,3 +1,4 @@
+const { playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits } = require("./menu-motion");
 const INDICATOR_SIZE = 24;
 const INDICATOR_PADDING = 8;
 
@@ -30,7 +31,7 @@ class AlternativeActionMenu {
   get isAvailable() { return Boolean(this.target); }
 
   reset() {
-    this.close();
+    this.close({ animate: false }); finishMenuExits(this.view || this, this);
     this.pinned = false;
     this.releasePointer();
     this.sequence = 0;
@@ -90,6 +91,7 @@ class AlternativeActionMenu {
     const menu = this.registry.menus.get(this.target.menuId);
     if (!menu?.slots.length) return false;
     if (this.isOpen) return true;
+    finishMenuExits(this.view || this);
     this.view?.colorPicker?.clearExits();
     while (this.menuEl.firstChild) this.menuEl.removeChild(this.menuEl.firstChild);
     this.buttons = menu.slots.filter(slot => menu.id !== "rectangle" || slot.toolId).map(slot => {
@@ -118,6 +120,7 @@ class AlternativeActionMenu {
     this.menuEl.classList.toggle("has-inline-control", this.controls.length > 0);
     this.menuEl.setAttribute("role", this.controls.length ? "dialog" : "menu");
     this.positionMenu();
+    playMenuEntrance(this.view, this.menuEl);
     return true;
   }
 
@@ -136,18 +139,21 @@ class AlternativeActionMenu {
     this.menuEl.style.left = "30px"; this.menuEl.style.bottom = "0px";
     this.menuEl.style.top = "auto";
     this.menuEl.style.maxWidth = `${Math.max(0, viewport.right - viewport.left - 16)}px`;
-    const rect = this.menuEl.getBoundingClientRect(), width = rect.width || (this.controls.length ? 256 : 216);
-    const height = (rect.height || 130) - this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0);
+    const rect = this.menuEl.getBoundingClientRect(), width = rect.width || (this.controls.length ? 272 : 240);
+    const height = (rect.height || 144) - this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0);
     const reserve = this.controls.length ? 26 : 0;
     const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, anchor.right + 6));
     const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
     this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.bottom = "auto"; this.menuEl.style.top = `${top - anchor.top}px`;
     if (this.view.filePicker?.session?.parent === this.menuEl) this.view.filePicker.alignToParent();
+    if (this.view.tagPicker?.session?.parent === this.menuEl) this.view.tagPicker.alignToParent();
     if (this.view.embedPicker?.session?.parent === this.menuEl) this.view.embedPicker.alignToParent();
     if (this.view.colorPicker?.session?.parent === this.menuEl) this.view.colorPicker.alignToParent();
   }
 
-  close() {
+  close({ animate = true } = {}) {
+    if (animate && this.isOpen) playMenuExit(this.view || this, this.menuEl, { owner: this });
+    finishMenuEntrance(this.menuEl);
     const controls = this.controls, consumed = controls.some(control => control.session && !control.session.waveId);
     this.controls = []; this.pinned = false; this.pickerContext = null;
     this.isOpen = false;

@@ -215,4 +215,4 @@ class CanvasCursor {
   }
 }
 
-module.exports = { CanvasCursor };
+module.exports = { CanvasCursor, CURSOR_HOTSPOT_PX };

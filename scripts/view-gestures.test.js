@@ -20,7 +20,7 @@ class Element {
   }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name] === undefined ? null : String(this.attributes[name]); }
-  hasAttribute(name) { return this.attributes[name] !== undefined; }
+  hasAttribute(name) { return this.attributes[name] !== undefined || name.startsWith("data-") && this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] !== undefined; }
   removeAttribute(name) { delete this.attributes[name]; }
   appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); this.children.push(child); child.parentNode = this; return child; }
   append(...children) { for (const child of children) this.appendChild(child); }
@@ -66,8 +66,9 @@ function recordAnimations(document, ...factories) {
     const create = document[name];
     document[name] = (...args) => {
       const element = create(...args);
+      element.getAnimations = () => animations.filter(animation => animation.element === element && !animation.cancelled);
       element.animate = (keyframes, options) => {
-        const animation = { element, keyframes, options, cancel() { this.cancelled = true; } };
+        const animation = { element, keyframes, options, effect: { target: element, getKeyframes: () => keyframes }, cancel() { this.cancelled = true; } };
         animations.push(animation); return animation;
       };
       return element;
@@ -202,6 +203,366 @@ function harness(mode = "free-dots") {
   return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, document:context.document };
 }
 
+describe("shared menu entrance lifecycle", () => {
+  const { playMenuEntrance, finishMenuEntrance } = require("../src/menu-motion");
+  test("retargeting retires only the previous entrance and preserves positioning transforms", () => {
+    const { view, document, advance, timers, attachColors } = harness(); attachColors();
+    const animations = recordAnimations(document, "createElement"), element = document.createElement("div");
+    element.style.transform = "translateY(-100%)"; element.style.setProperty("--graphite-width-menu-offset", "-26px");
+    playMenuEntrance(view, element); const first = animations[0];
+    playMenuEntrance(view, element, { unfold: true }); const second = animations[1];
+    expect(first.cancelled).toBe(true); expect(first.onfinish).toBeNull(); expect(timers.size).toBe(1);
+    expect(second.keyframes[0].clipPath).toBe("inset(-48px -48px 100% -48px)"); expect(second.keyframes[0].transform).toBeUndefined();
+    expect(second.keyframes[1].clipPath).toBe("inset(-48px -48px -48px -48px)");
+    expect(element.style.transform).toBe("translateY(-100%)"); expect(element.style["--graphite-width-menu-offset"]).toBe("-26px");
+    advance(160); expect(second.cancelled).toBe(true); expect(timers.size).toBe(0);
+    finishMenuEntrance(element); expect(timers.size).toBe(0);
+  });
+  test("visible entrances retain their final frame and hidden windows have bounded cleanup", () => {
+    for (const hidden of [false, true]) {
+      const { view, document, advance, timers, attachColors } = harness(); attachColors();
+      const animations = recordAnimations(document, "createElement"), element = document.createElement("div");
+      document.visibilityState = hidden ? "hidden" : "visible"; playMenuEntrance(view, element);
+      const animation = animations[0]; animation.playState = "running"; animation.currentTime = 150; advance(160);
+      expect(!!animation.cancelled).toBe(hidden);
+      if (!hidden) { expect(timers.size).toBe(1); animation.currentTime = 160; animation.onfinish(); }
+      expect(animation.cancelled).toBe(true); expect(animation.onfinish).toBeNull(); expect(timers.size).toBe(0);
+    }
+  });
+  test("reduced motion settles every active surface and close unregisters temporary listeners", () => {
+    const { view, document, timers, attachColors } = harness(); attachColors();
+    const listeners = new Set(); view.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+    const animations = recordAnimations(document, "createElement"), a = document.createElement("div"), b = document.createElement("div");
+    playMenuEntrance(view, a); playMenuEntrance(view, b, { unfold: true }); expect(listeners.size).toBe(2);
+    view.motionQuery.matches = true; for (const listener of [...listeners]) listener();
+    expect(animations.every(animation => animation.cancelled)).toBe(true); expect(timers.size).toBe(0); expect(listeners.size).toBe(0);
+    playMenuEntrance(view, a); expect(animations).toHaveLength(2);
+    view.motionQuery.matches = false; playMenuEntrance(view, a); finishMenuEntrance(a);
+    expect(listeners.size).toBe(0); expect(timers.size).toBe(0); expect(animations.at(-1).cancelled).toBe(true);
+  });
+});
+
+describe("shared root menu exit lifecycle", () => {
+  const { playMenuEntrance, playMenuExit, finishMenuExits } = require("../src/menu-motion");
+  test("a 100 ms opacity-only snapshot freezes screen geometry, scroll and a partly revealed entrance", () => {
+    const { view, document, attachColors, advance, timers } = harness(); attachColors();
+    const animations = recordAnimations(document, "createElement"), element = document.createElement("div"), list = document.createElement("div"), input = document.createElement("input");
+    element.append(list, input); document.body.appendChild(element); element.setAttribute("role", "dialog"); input.setAttribute("id", "live-field");
+    list.scrollTop = 73; list.scrollLeft = 12; input.value = "current draft"; input.checked = true;
+    element.style.transform = "translateY(-26px)"; element.setPointerCapture(7);
+    element.getBoundingClientRect = () => ({ left: 420, top: 118, right: 716, bottom: 350, width: 296, height: 232 });
+    const computed = document.defaultView.getComputedStyle;
+    document.defaultView.getComputedStyle = target => ({ ...computed(target), opacity: ".46", clipPath: "inset(0px 0px 40% 0px)" });
+    playMenuEntrance(view, element, { unfold: true }); const entrance = animations[0], shell = playMenuExit(view, element), exit = animations.at(-1);
+    expect(entrance.cancelled).toBe(true); expect(shell).not.toBe(element); expect(shell.parentNode).toBe(document.body);
+    expect(shell.inert).toBe(true); expect(shell.getAttribute("aria-hidden")).toBe("true"); expect(shell.getAttribute("role")).toBeNull();
+    expect(shell.getAttribute("data-graphite-ui")).toBe("true"); expect(shell.pointerId).toBeUndefined(); expect(shell.events).toEqual({});
+    expect(shell.style.left).toBe("420px"); expect(shell.style.top).toBe("118px"); expect(shell.style.height).toBe("232px");
+    expect(shell.style.transform).toBe("none"); expect(shell.style.translate).toBe("0 0"); expect(shell.style.clipPath).toBe("inset(0px 0px 40% 0px)");
+    expect(shell.style.pointerEvents).toBe("none"); expect(shell.children[0].scrollTop).toBe(73); expect(shell.children[0].scrollLeft).toBe(12);
+    expect(shell.children[1].value).toBe("current draft"); expect(shell.children[1].checked).toBe(true); expect(shell.children[1].getAttribute("id")).toBeNull();
+    expect(exit.options).toEqual({ duration: 100, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
+    expect(exit.keyframes).toEqual([{ opacity: ".46" }, { opacity: 0 }]); expect(element.style.transform).toBe("translateY(-26px)");
+    advance(99); expect(shell.parentNode).toBe(document.body); advance(1);
+    expect(shell.parentNode).toBeNull(); expect(exit.cancelled).toBe(true); expect(timers.size).toBe(0);
+  });
+  test("retargeting, explicit cleanup and reduced motion retire exits and their temporary listeners", () => {
+    const { view, document, attachColors, timers } = harness(); attachColors();
+    const listeners = new Set(); view.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+    const animations = recordAnimations(document, "createElement"), first = document.createElement("div"), second = document.createElement("div");
+    const a = playMenuExit(view, first), b = playMenuExit(view, second);
+    expect(a.parentNode).toBeNull(); expect(animations[0].cancelled).toBe(true); expect(listeners.size).toBe(1); expect(timers.size).toBe(1);
+    view.motionQuery.matches = true; for (const listener of [...listeners]) listener();
+    expect(b.parentNode).toBeNull(); expect(animations[1].cancelled).toBe(true); expect(listeners.size).toBe(0); expect(timers.size).toBe(0);
+    expect(playMenuExit(view, first)).toBeUndefined(); expect(animations).toHaveLength(2);
+    view.motionQuery.matches = false; playMenuExit(view, first); finishMenuExits(view); finishMenuExits(view);
+    expect(listeners.size).toBe(0); expect(timers.size).toBe(0); expect(document.body.children).toHaveLength(0);
+    first.hidden = true; expect(playMenuExit(view, first)).toBeUndefined();
+    first.hidden = false; document.defaultView.getComputedStyle = () => ({ visibility: "hidden" });
+    expect(playMenuExit(view, first)).toBeUndefined(); expect(animations).toHaveLength(3);
+  });
+  test("visible exits keep the last frame and hidden windows still clean up promptly", () => {
+    for (const hidden of [false, true]) {
+      const { view, document, attachColors, advance, timers } = harness(); attachColors();
+      const animations = recordAnimations(document, "createElement"), element = document.createElement("div");
+      document.visibilityState = hidden ? "hidden" : "visible"; const shell = playMenuExit(view, element), exit = animations[0];
+      exit.playState = "running"; exit.currentTime = 90; advance(100); expect(!!exit.cancelled).toBe(hidden);
+      if (!hidden) { expect(shell.parentNode).toBe(document.body); expect(timers.size).toBe(1); exit.onfinish(); }
+      expect(exit.cancelled).toBe(true); expect(exit.onfinish).toBeNull(); expect(exit.oncancel).toBeNull(); expect(shell.parentNode).toBeNull(); expect(timers.size).toBe(0);
+    }
+  });
+});
+
+describe("sectioned context menu shell", () => {
+  function setup() {
+    const h = harness(); h.attachColors(); const actions = [];
+    const shell = new (require("../src/context-menu").ContextMenu)(h.view, {
+      label: "Редактор", onAction: action => actions.push(action), onClose: () => shell.destroy({ preserveContact: true })
+    });
+    shell.setPage("root", { title: "Штрихи", groups: [{ items: [{ action: "files", label: "Файлы", next: true }, { action: "color", label: "Цвет" }] }] });
+    shell.setPage("files", { title: "Файлы", groups: [{ items: [{ action: "add", label: "Добавить ссылку" }] }] });
+    shell.showPage("root");
+    const pointer = (target, type = "pointerdown", extra = {}) => ({ ...h.event(100, 200, type), target, pointerType: "pen", buttons: type === "pointerup" ? 0 : 1, stopPropagation() {}, stopImmediatePropagation() {}, ...extra });
+    const key = (code, extra = {}) => ({ code, target: h.document.activeElement, preventDefault() {}, stopPropagation() {}, ...extra });
+    return { ...h, shell, actions, pointer, key };
+  }
+  test("pages restore scroll and launcher focus; refreshing rows preserves the active control DOM", () => {
+    const { shell, document } = setup(), launcher = shell.entries[0].element;
+    shell.body.scrollTop = 73; shell.showPage("files", { launcher: "files" }); shell.body.scrollTop = 26;
+    shell.back(); expect(shell.body.scrollTop).toBe(73); expect(document.activeElement === launcher).toBe(true);
+    shell.showPage("files", { launcher: "files" }); expect(shell.body.scrollTop).toBe(26);
+    const button = shell.entries[0].element; button.focus();
+    shell.setPage("files", { title: "Файлы", groups: [{ items: [{ action: "add", label: "Добавить ещё" }] }] });
+    expect(shell.entries[0].element === button).toBe(true); expect(document.activeElement === button).toBe(true); expect(shell.body.scrollTop).toBe(26);
+    shell.back(); const control = document.createElement("div"), slider = document.createElement("div"); control.appendChild(slider);
+    shell.setPage("root", { title: "Штрихи", groups: [{ items: [{ action: "files", label: "Файлы" }, { control }] }] }); slider.focus();
+    shell.setPage("root", { title: "Штрихи", groups: [{ items: [{ action: "files", label: "Ссылки" }, { control }] }] });
+    expect(document.activeElement === slider).toBe(true); expect(shell.element.contains(slider)).toBe(true);
+  });
+  test("wheel and pen scroll move the list without activating rows or moving the canvas", () => {
+    const { shell, actions, pointer, advance, view } = setup(), row = shell.entries[0].element, before = view.getViewData();
+    shell.onWheel({ target: row, deltaY: 2, deltaMode: 1, preventDefault() {}, stopImmediatePropagation() {} }); expect(shell.body.scrollTop).toBe(64);
+    shell.handlePointer(pointer(row)); advance(20); shell.handlePointer(pointer(row, "pointerrawupdate", { clientY: 160 })); advance(20);
+    shell.handlePointer(pointer(row, "pointerup", { clientY: 160 })); expect(shell.body.scrollTop).toBe(104); expect(actions).toEqual([]);
+    expect(view.getViewData()).toBe(before); expect(view.scrollEl.scrollTop).toBe(0); shell.destroy(); expect(shell.frame).toBeNull();
+  });
+  test("cancel, lost capture, raw excursions, a second pointer and long presses cannot activate rows", () => {
+    for (const kind of ["pointercancel", "lostpointercapture", "raw", "second", "long"]) for (const pointerType of ["pen", "touch", "mouse"]) {
+      const { shell, pointer, advance, actions } = setup(), row = shell.entries[0].element;
+      shell.handlePointer(pointer(row, "pointerdown", { pointerType }));
+      if (kind === "raw") shell.handlePointer(pointer(row, "pointerrawupdate", { getCoalescedEvents: () => [{ clientX: 150, clientY: 200 }] }));
+      if (kind === "second") { shell.handlePointer(pointer(row, "pointerdown", { pointerId: 2, isPrimary: false })); shell.handlePointer(pointer(row, "pointerup", { pointerId: 2 })); expect(shell.pointer.id).toBe(1); }
+      if (kind === "long") advance(351);
+      shell.handlePointer(pointer(row, kind.startsWith("pointer") || kind === "lostpointercapture" ? kind : "pointerup"));
+      expect(actions).toEqual([]); expect(shell.pointer).toBeNull(); shell.destroy();
+    }
+  });
+  test("closing outside owns the full contact until release and never invokes a row", () => {
+    const { shell, view, pointer, actions } = setup();
+    expect(shell.handlePointer(pointer(view.svg))).toBe(true); expect(shell.destroyed).toBe(true); expect(shell.pointer.id).toBe(1);
+    expect(shell.handlePointer(pointer(view.svg, "pointermove", { clientY: 300 }))).toBe(true);
+    expect(shell.handlePointer(pointer(view.svg, "pointerup"))).toBe(true); expect(shell.pointer).toBeNull(); expect(actions).toEqual([]);
+  });
+  test("fading outside dismissal retires input immediately, retains only its closing contact and removes the snapshot on reopen", () => {
+    for (const pointerType of ["pen", "touch", "mouse"]) {
+      const { shell, view, document, pointer, actions, timers } = setup();
+      const animations = recordAnimations(document, "createElement"); shell.element.animate = () => ({});
+      shell.handlePointer(pointer(view.svg, "pointerdown", { pointerType }));
+      const exit = animations[0]; expect(exit.options.duration).toBe(100); expect(shell.destroyed).toBe(true); expect(shell.element.parentNode).toBeNull();
+      expect(exit.element.inert).toBe(true); expect(shell.pointer.id).toBe(1);
+      shell.handlePointer(pointer(view.svg, "pointerup", { pointerType })); expect(shell.pointer).toBeNull(); expect(shell.element.pointerId).toBeNull();
+      expect(shell.handlePointer(pointer(view.svg, "pointerdown", { pointerType }))).toBe(false); expect(actions).toEqual([]);
+      const next = new (require("../src/context-menu").ContextMenu)(view, { label: "Другой объект" });
+      expect(exit.cancelled).toBe(true); expect(exit.element.parentNode).toBeNull(); next.destroy(); expect(timers.size).toBe(0);
+    }
+  });
+  test("short contacts activate once, compatibility clicks are ignored, AT and keyboard retain access", () => {
+    const { shell, pointer, actions, advance, key, document } = setup(), row = shell.entries[0].element;
+    const down = pointer(row); shell.handlePointer(down); shell.handlePointer(down); shell.handlePointer(pointer(row, "pointerup")); expect(actions).toEqual(["files"]);
+    const click = () => shell.element.events.click({ target: row, detail: 0, preventDefault() {}, stopPropagation() {} });
+    click(); expect(actions).toHaveLength(1); advance(751); click(); expect(actions).toHaveLength(2);
+    shell.keyDown(key("ArrowDown")); expect(document.activeElement === shell.entries[1].element).toBe(true);
+    shell.keyDown(key("Enter")); expect(actions.at(-1)).toBe("color"); shell.showPage("files", { launcher: "files" });
+    shell.keyDown(key("Escape", { isComposing: true })); expect(shell.page).toBe("files");
+    shell.keyDown(key("Escape")); expect(shell.page).toBe("root"); expect(document.activeElement === row).toBe(true);
+    shell.keyDown(key("Escape")); expect(shell.destroyed).toBe(true);
+  });
+  test("measured placement remains inside a narrow low pane and follows pane movement", () => {
+    const { shell, view } = setup(); let left = 140;
+    view.scrollEl.getBoundingClientRect = () => ({ left, right: left + 220, top: 70, bottom: 250, width: 220, height: 180 });
+    shell.element.getBoundingClientRect = () => ({ width: 296, height: 500 }); shell.anchor = { right: 1000, bottom: 1000 }; shell.position();
+    expect(shell.element.style.width).toBe("204px"); expect(shell.element.style.maxHeight).toBe("164px");
+    expect(parseFloat(shell.element.style.left)).toBe(148); expect(parseFloat(shell.element.style.top)).toBe(78);
+    left = 300; shell.resize(); expect(parseFloat(shell.element.style.left)).toBe(308);
+  });
+  test("unfolding aligns the measured header divider above the cursor, clamps pane edges and never replays on updates", () => {
+    const { view, document, timers, attachColors } = harness(); attachColors();
+    const animations = recordAnimations(document, "createElement"), shell = new (require("../src/context-menu").ContextMenu)(view, { label: "Штрихи", unfold: true });
+    const control = { expansionHeight: 52, extraHeight: 0 };
+    view.scrollEl.getBoundingClientRect = () => ({ left: 100, right: 1000, top: 40, bottom: 740, width: 900, height: 700 });
+    shell.element.getBoundingClientRect = () => ({ top: (parseFloat(shell.element.style.top) || 0) - control.extraHeight / 2, width: 296, height: 180 + control.extraHeight });
+    let headerHeight = 50;
+    shell.header.getBoundingClientRect = () => ({ bottom: shell.element.getBoundingClientRect().top + headerHeight });
+    shell.anchor = { right: 350, bottom: 280 };
+    shell.setPage("root", { title: "Штрихи", controls: [control], groups: [{ items: [{ action: "files", label: "Файлы" }] }] });
+    shell.setPage("files", { title: "Файлы", groups: [{ items: [{ action: "add", label: "Добавить" }] }] }); shell.showPage("root");
+    const entrance = animations[0]; expect(shell.element.style.top).toBe("215px"); expect(entrance.options.duration).toBe(160);
+    expect(shell.header.getBoundingClientRect().bottom).toBe(280 - 12 + 1 - 4);
+    expect(entrance.keyframes[0].clipPath).toBe("inset(-48px -48px 100% -48px)"); expect(entrance.keyframes[0].translate).toBeUndefined();
+    shell.body.scrollTop = 37; headerHeight = 78; shell.showPage("files"); expect(shell.element.style.top).toBe("187px");
+    headerHeight = 50; shell.back(); shell.resize();
+    expect(shell.body.scrollTop).toBe(37);
+    expect(animations.filter(animation => animation.keyframes[0].clipPath)).toEqual([entrance]);
+    expect(animations.filter(animation => animation.options.duration === 220)).toHaveLength(6);
+    control.extraHeight = 52; shell.updateControlExpansion(); shell.resize();
+    expect(shell.element.style.top).toBe("215px"); expect(shell.element.style["--graphite-width-menu-offset"]).toBe("-26px");
+    expect(shell.header.getBoundingClientRect().bottom).toBeLessThan(280 - 12 + 1 - 4);
+    control.extraHeight = 0; shell.updateControlExpansion(); document.defaultView.devicePixelRatio = 2;
+    shell.anchor.bottom = 280.3; shell.position(); expect(shell.element.style.top).toBe("215.5px");
+    expect(shell.header.getBoundingClientRect().bottom).toBe(265.5);
+    control.extraHeight = 0; shell.anchor.bottom = -100; shell.position(); expect(shell.element.style.top).toBe("74px");
+    shell.anchor.bottom = 2000; shell.position(); expect(shell.element.style.top).toBe("526px");
+    shell.destroy({ animate: false }); expect(entrance.cancelled).toBe(true); expect(timers.size).toBe(0);
+  });
+});
+
+describe("context menu page motion", () => {
+  function setup({ reduced = false, short = false } = {}) {
+    const h = harness(); h.attachColors(); const { view, document } = h, listeners = new Set(), actions = [];
+    view.motionQuery = { matches: reduced, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+    const animations = recordAnimations(document, "createElement"), shell = new (require("../src/context-menu").ContextMenu)(view, {
+      label: "Штрихи", unfold: true, onAction: action => actions.push(action), onClose: () => shell.destroy({ preserveContact: true })
+    });
+    let paneHeight = short ? 240 : 700, presented = null, saves = 0;
+    view.saveNow = () => { saves++; };
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: paneHeight, width: 900, height: paneHeight });
+    const control = { expansionHeight: 52, extraHeight: 0, handlePointer: () => false, keyDown: () => false }, heights = { root: 344, files: 188 }, headers = { root: 70, files: 48 };
+    shell.element.getBoundingClientRect = () => {
+      const live = !!shell.pageTransition, left = parseFloat(shell.element.style.left) || 0, top = ((live ? presented?.top : null) ?? (parseFloat(shell.element.style.top) || 0)) - (shell.controls.includes(control) ? control.extraHeight / 2 : 0),
+        width = parseFloat(shell.element.style.width) || 296, height = (live ? presented?.height : null) ?? Math.min(heights[shell.page], parseFloat(shell.element.style.maxHeight) || Infinity);
+      return { left, top, right: left + width, bottom: top + height, width, height };
+    };
+    shell.surface.getBoundingClientRect = () => ({ width: 280, height: shell.element.getBoundingClientRect().height - 16 });
+    shell.header.getBoundingClientRect = () => ({ bottom: shell.element.getBoundingClientRect().top + headers[shell.page] });
+    const computed = document.defaultView.getComputedStyle, painted = new Map();
+    document.defaultView.getComputedStyle = element => ({ ...computed(element), borderLeftWidth: "1px", borderTopWidth: "1px", borderBottomWidth: "1px", paddingLeft: "7px", paddingTop: "7px", paddingBottom: "7px", ...painted.get(element) });
+    shell.element.style.transform = "translateY(var(--graphite-width-menu-offset, 0px))";
+    shell.anchor = { right: 100, bottom: 300 };
+    shell.setPage("root", { title: "Штрихи", controls: [control], groups: [{ items: [{ action: "files", label: "Файлы", next: true }, { action: "color", label: "Цвет" }] }] });
+    shell.setPage("files", { title: "Файлы", groups: [{ items: [{ action: "add", label: "Добавить" }] }] });
+    shell.showPage("root"); h.advance(160);
+    return { ...h, shell, animations, listeners, actions, control, heights, painted, saves: () => saves,
+      present: value => { presented = value; }, resize: height => { paneHeight = height; shell.resize(); } };
+  }
+  const pageEffects = h => h.animations.filter(animation => animation.options.duration === 220 && !animation.cancelled);
+  const finish = h => { for (const animation of pageEffects(h)) animation.onfinish?.(); };
+  test("forward and Back overlap in opposite directions while measured height and top share one duration", () => {
+    const h = setup(), { shell, document, view, animations, timers, saves } = h, launcher = shell.entries[0].element,
+      before = view.getViewData(), undo = view.engine.history.undoCount, rootPage = shell.pages.get("root").element;
+    shell.body.scrollTop = 73; shell.showPage("files", { launcher: "files" });
+    const [geometry, incoming, outgoing] = pageEffects(h);
+    expect(geometry.keyframes).toEqual([{ height: "344px", maxHeight: "344px", top: "215px" }, { height: "188px", maxHeight: "344px", top: "237px" }]);
+    expect(incoming.element).toBe(shell.surface); expect(incoming.keyframes).toEqual([{ translate: "100% 0" }, { translate: "0% 0" }]);
+    expect(outgoing.keyframes).toEqual([{ translate: "0% 0", opacity: 1 }, { translate: "-24% 0", opacity: .65 }]);
+    expect([geometry, incoming, outgoing].every(animation => animation.options.duration === 220 && animation.options.fill === "both")).toBe(true);
+    expect(outgoing.element.inert).toBe(true); expect(outgoing.element.getAttribute("aria-hidden")).toBe("true"); expect(outgoing.element.getAttribute("role")).toBeNull();
+    expect(outgoing.element.style.left).toBe("-8px"); expect(outgoing.element.style.top).toBe("-8px"); expect(outgoing.element.parentNode).toBe(shell.viewport);
+    expect(outgoing.element.querySelectorAll(".graphite-context-body")[0].scrollTop).toBe(73);
+    expect(rootPage.parentNode).toBe(shell.body); expect(rootPage.hidden).toBe(true); expect(document.activeElement).toBe(shell.entries[0].element);
+    expect(shell.surface.style.height).toBe("172px"); expect(shell.element.style.transform).toBe("translateY(var(--graphite-width-menu-offset, 0px))");
+    shell.position(); expect(pageEffects(h)).toHaveLength(3); finish(h);
+    expect(shell.pageTransition).toBeNull(); expect(outgoing.element.parentNode).toBeNull(); expect(shell.surface.style.height).toBe(""); expect(shell.element.style.height).toBeUndefined();
+    expect(timers.size).toBe(0); expect(h.listeners.size).toBe(0);
+    shell.body.scrollTop = 26; shell.back(); const reverse = pageEffects(h);
+    expect(reverse[0].keyframes[0].height).toBe("188px"); expect(reverse[0].keyframes[1].height).toBe("344px");
+    expect(reverse[1].keyframes[0].translate).toBe("-100% 0"); expect(reverse[2].keyframes[1].translate).toBe("24% 0");
+    expect(shell.body.scrollTop).toBe(73); expect(document.activeElement).toBe(launcher); finish(h);
+    expect(animations.filter(animation => animation.options.duration === 160)).toHaveLength(1);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(0);
+    shell.destroy({ animate: false }); expect(timers.size).toBe(0);
+  });
+  test("rapid reversals start from the painted geometry and keep a bounded set of visual pages", () => {
+    const h = setup(), { shell, painted, present, timers } = h;
+    shell.showPage("files", { launcher: "files" }); const first = pageEffects(h), staleFinish = first[0].onfinish;
+    present({ top: 226, height: 266 }); painted.set(shell.surface, { translate: "43% 0" });
+    shell.back(); present(null); const reverse = pageEffects(h), frozen = reverse[2].element;
+    expect(first.every(animation => animation.cancelled && animation.onfinish === null)).toBe(true);
+    expect(reverse[0].keyframes[0].height).toBe("266px"); expect(reverse[0].keyframes[0].top).toBe("226px");
+    expect(frozen.querySelectorAll(".graphite-context-surface").at(-1).style.translate).toBe("43% 0");
+    staleFinish(); expect(pageEffects(h)).toHaveLength(3); painted.clear();
+    for (let i = 0; i < 16; i++) { shell.showPage(i % 2 ? "root" : "files"); expect(pageEffects(h)).toHaveLength(3); expect(timers.size).toBe(1); }
+    expect(shell.element.querySelectorAll(".graphite-menu-snapshot").length).toBeLessThanOrEqual(2);
+    finish(h); expect(shell.element.querySelectorAll(".graphite-menu-snapshot")).toHaveLength(0); expect(timers.size).toBe(0); shell.destroy({ animate: false });
+  });
+  test("refreshing the active page, resizing and reduced motion settle without replaying entrances or losing rows", () => {
+    const h = setup(), { shell, view, document, animations, timers, listeners } = h;
+    shell.showPage("files", { launcher: "files" }); const row = shell.entries[0].element; shell.body.scrollTop = 26;
+    const count = animations.length; shell.setPage("files", { title: "Файлы", groups: [{ items: [{ action: "add", label: "Добавить ещё" }] }] });
+    expect(shell.pageTransition).toBeNull(); expect(animations).toHaveLength(count); expect(shell.entries[0].element).toBe(row); expect(document.activeElement).toBe(row); expect(shell.body.scrollTop).toBe(26);
+    shell.back(); h.resize(240); expect(shell.pageTransition).toBeNull(); expect(shell.element.style.maxHeight).toBe("172px"); expect(shell.element.style.top).toBe("34px");
+    shell.showPage("files"); expect(pageEffects(h)).toHaveLength(3);
+    view.motionQuery.matches = true; for (const listener of [...listeners]) listener();
+    expect(shell.pageTransition).toBeNull(); expect(listeners.size).toBe(0); expect(timers.size).toBe(0);
+    const reducedCount = animations.length; shell.back(); shell.showPage("files"); expect(animations).toHaveLength(reducedCount); expect(shell.page).toBe("files"); shell.destroy({ animate: false });
+  });
+  test("low panes animate between clamped heights and restore the destination max-height after Back", () => {
+    const h = setup({ short: true }), { shell } = h; shell.showPage("files"); const forward = pageEffects(h)[0];
+    expect(forward.keyframes[0].height).toBe("172px"); expect(forward.keyframes[1].height).toBe("188px"); expect(forward.keyframes[1].top).toBe("44px"); finish(h);
+    shell.back(); const reverse = pageEffects(h)[0];
+    expect(reverse.keyframes[0].height).toBe("188px"); expect(reverse.keyframes[1].height).toBe("172px"); expect(reverse.keyframes[0].maxHeight).toBe("188px");
+    finish(h); expect(shell.element.style.maxHeight).toBe("172px"); expect(shell.element.style.top).toBe("34px"); shell.destroy({ animate: false });
+  });
+  test("inactive width labels cannot cancel a page slide; active expansion keeps its positioning transform", () => {
+    const h = setup(), { shell, control } = h;
+    control.extraHeight = 26; shell.updateControlExpansion(control); expect(shell.element.style["--graphite-width-menu-offset"]).toBe("-13px");
+    shell.showPage("files"); const effects = pageEffects(h); control.extraHeight = 0; shell.updateControlExpansion(control);
+    expect(pageEffects(h)).toEqual(effects); expect(shell.element.style["--graphite-width-menu-offset"]).toBe("0px"); finish(h);
+    shell.back(); control.extraHeight = 26; shell.updateControlExpansion(control);
+    expect(shell.pageTransition).toBeNull(); expect(shell.element.style["--graphite-width-menu-offset"]).toBe("-13px");
+    expect(shell.element.style.transform).toBe("translateY(var(--graphite-width-menu-offset, 0px))"); shell.destroy({ animate: false });
+  });
+  test("IME, unrelated keys and a held contact do not turn an interrupted page into an action", () => {
+    const h = setup(), { shell, event, actions, document } = h, root = shell.entries[0].element;
+    shell.handlePointer({ ...event(100, 200, "pointerdown"), target: root, pointerType: "pen" }); shell.showPage("files");
+    shell.handlePointer({ ...event(100, 200, "pointerup"), target: root, pointerType: "pen" }); expect(actions).toEqual([]); expect(shell.pointer).toBeNull();
+    expect(shell.keyDown({ code: "Escape", isComposing: true, target: document.activeElement })).toBe(false); expect(pageEffects(h)).toHaveLength(3);
+    expect(shell.keyDown({ code: "KeyA", target: document.activeElement })).toBe(false); expect(pageEffects(h)).toHaveLength(3);
+    shell.keyDown({ code: "Escape", target: document.activeElement, preventDefault() {} }); expect(shell.page).toBe("root"); expect(pageEffects(h)[1].keyframes[0].translate).toBe("-100% 0");
+    shell.destroy({ animate: false }); expect(h.timers.size).toBe(0); expect(h.listeners.size).toBe(0);
+  });
+  test("visible timelines keep the last frame, hidden windows and cancellation clean up every effect", () => {
+    for (const kind of ["visible", "hidden", "cancel"]) {
+      const h = setup(), { shell, document, advance, timers, listeners } = h; shell.showPage("files"); const effects = pageEffects(h);
+      for (const animation of effects) { animation.playState = "running"; animation.currentTime = 210; }
+      document.visibilityState = kind === "hidden" ? "hidden" : "visible";
+      if (kind === "cancel") effects[1].oncancel(); else advance(220);
+      if (kind === "visible") { expect(effects.every(animation => !animation.cancelled)).toBe(true); expect(timers.size).toBe(1); finish(h); }
+      expect(effects.every(animation => animation.cancelled && animation.onfinish === null && animation.oncancel === null)).toBe(true);
+      expect(shell.pageTransition).toBeNull(); expect(shell.surface.style.flex).toBe(""); expect(timers.size).toBe(0); expect(listeners.size).toBe(0); shell.destroy({ animate: false });
+    }
+  });
+  test("wheel, pen scrolling and keyboard navigation settle motion without selecting a row or changing the document", () => {
+    for (const kind of ["wheel", "pen", "touch", "mouse", "keyboard"]) {
+      const h = setup(), { shell, view, document, event, actions, timers } = h, before = view.getViewData(); shell.showPage("files"); const row = shell.entries[0].element;
+      if (kind === "wheel") shell.onWheel({ target: row, deltaY: 10, preventDefault() {}, stopImmediatePropagation() {} });
+      else if (kind === "keyboard") shell.keyDown({ code: "Tab", target: document.activeElement, preventDefault() {} });
+      else {
+        const pointer = (type, y) => ({ ...event(100, y, type), target: row, pointerType: kind });
+        shell.handlePointer(pointer("pointerdown", 200)); shell.handlePointer(pointer("pointerrawupdate", 170)); shell.handlePointer(pointer("pointercancel", 170));
+      }
+      expect(shell.pageTransition).toBeNull(); expect(actions).toEqual([]); expect(view.getViewData()).toBe(before); expect(timers.size).toBe(0); shell.destroy({ animate: false });
+    }
+  });
+  test("closing mid-slide freezes the painted page and retires live motion before the inert exit fades", () => {
+    const h = setup(), { shell, document, painted, present, animations, timers, listeners, advance, view } = h;
+    shell.showPage("files"); const effects = pageEffects(h); present({ top: 226, height: 266 }); painted.set(shell.surface, { translate: "43% 0" }); shell.body.scrollTop = 19;
+    shell.destroy(); const exit = animations.at(-1), copy = exit.element;
+    expect(exit.options.duration).toBe(100); expect(copy.style.height).toBe("266px"); expect(copy.style.top).toBe("226px");
+    expect(copy.querySelectorAll(".graphite-context-surface").at(-1).style.translate).toBe("43% 0");
+    expect(copy.querySelectorAll(".graphite-context-body").at(-1).scrollTop).toBe(19);
+    expect(effects.every(animation => animation.cancelled)).toBe(true); expect(shell.element.parentNode).toBeNull(); expect(shell.pageTransition).toBeNull(); expect(copy.inert).toBe(true);
+    expect(listeners.size).toBe(1); expect(timers.size).toBe(1); advance(100); expect(copy.parentNode).toBeNull(); expect(listeners.size).toBe(0); expect(timers.size).toBe(0);
+    const next = new (require("../src/context-menu").ContextMenu)(view, { label: "Другой объект" }); next.destroy({ animate: false }); expect(document.body.children).toHaveLength(0);
+  });
+  test("child editors settle the parent before measuring it and retain its live DOM and page", () => {
+    for (const kind of ["color", "tags", "reserve"]) {
+      const h = setup(), { shell, view, document, timers } = h; shell.showPage("files"); const row = shell.entries[0].element, root = shell.pages.get("root").element;
+      if (kind === "color") {
+        const { createStroke } = require("../engine/geometry"), stroke = createStroke([{ x: 20, y: 65 }, { x: 20, y: 80 }], { id: "page-color-child" }); view.engine.document.addWetStroke(stroke);
+        const edit = new (require("../src/alternative-tools/wave-edit-session").WaveEditSession)(view, [stroke.id]);
+        view.colorPicker.openInk(edit, shell.element); expect(view.colorPicker.session.parent).toBe(shell.element); view.colorPicker.close(false); edit.close(false);
+      }
+      else if (kind === "tags") {
+        const { createStroke } = require("../engine/geometry"), stroke = createStroke([{ x: 20, y: 65 }, { x: 20, y: 80 }], { id: "page-child" }); view.engine.document.addWetStroke(stroke);
+        view.plugin.tagIndex = { catalog: () => [] }; const picker = new (require("../src/stroke-tags/picker").StrokeTagPicker)(view);
+        picker.open([stroke.id], { parent: shell.element }); expect(picker.session.parent).toBe(shell.element); picker.destroy();
+      } else { const panel = new (require("../src/pen-panel").PenPanel)(view); panel.create(shell.element, "Резервы"); panel.destroy(); }
+      expect(shell.pageTransition).toBeNull(); expect(shell.page).toBe("files"); expect(shell.entries[0].element).toBe(row); expect(root.parentNode).toBe(shell.body);
+      expect(shell.element.parentNode).toBe(document.body); shell.destroy({ animate: false }); expect(timers.size).toBe(0);
+    }
+  });
+});
+
 describe("stroke width control and contextual editing", () => {
   function setup({ compiled = false, mixed = false } = {}) {
     const h = harness(), { view } = h; h.attachLinks(); const menu = h.attachAlternative();
@@ -232,6 +593,55 @@ describe("stroke width control and contextual editing", () => {
     view.onPointerDown(pen(100, 20, "pointerdown", control.thumb)); view.onPointerEnd(pen(100, 20, "pointerup", control.slider));
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
     menu.close(); expect(view.widthSession).toBeNull();
+  });
+  test("the Alt surface enters like the file catalog once per open and settles before its child is measured", () => {
+    const { view, menu, open, document, timers, advance, attachColors } = setup();
+    const picker = attachColors();
+    const animations = recordAnimations(document, "createElement"); let entrance;
+    menu.menuEl.animate = (keyframes, options) => entrance = { keyframes, options, cancel() { this.cancelled = true; } };
+    const control = open(), before = view.getViewData(), undo = view.engine.history.undoCount;
+    expect(entrance.options).toEqual({ duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" });
+    expect(entrance.keyframes).toEqual([{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }]);
+    menu.open(); menu.refreshLabels(); menu.positionMenu(); expect(entrance.cancelled).toBeUndefined();
+    picker.openInk(control.session, menu.menuEl);
+    expect(entrance.cancelled).toBe(true); expect(animations.filter(animation => animation.element === picker.element)).toHaveLength(1);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo);
+    picker.destroy(); menu.close(); advance(100); expect(timers.size).toBe(0);
+    view.motionQuery = { matches: true }; open(); expect(entrance.cancelled).toBe(true); menu.close(); expect(timers.size).toBe(0);
+  });
+  test("the Alt-menu fades without delaying a new writing contact or retaining its width session", () => {
+    const { view, menu, open, document, advance, timers, pen, saves } = setup();
+    const animations = recordAnimations(document, "createElement"); menu.menuEl.animate = (keyframes, options) => ({ cancel() {} });
+    const control = open(), edit = control.session, before = view.getViewData(), undo = view.engine.history.undoCount;
+    menu.menuEl.getBoundingClientRect = () => ({ left: 100, top: 180, width: 256, height: 140 });
+    menu.close(); const exit = animations.at(-1);
+    expect(exit.options.duration).toBe(100); expect(exit.keyframes).toEqual([{ opacity: "1" }, { opacity: 0 }]);
+    expect(menu.isOpen).toBe(false); expect(menu.menuEl.hidden).toBe(true); expect(control.destroyed).toBe(true); expect(edit.closed).toBe(true); expect(view.widthSession).toBeNull();
+    expect(exit.element.children.some(child => child.className === "graphite-width-control")).toBe(true);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(0);
+    view.onPointerDown(pen(600, 600, "pointerdown")); expect(view.drawing).toBe(true); expect(view.pressMode).toBe("ink");
+    expect(exit.element.parentNode).toBe(document.body); view.onPointerEnd(pen(600, 600, "pointerup"));
+    advance(100); expect(exit.cancelled).toBe(true); expect(exit.element.parentNode).toBeNull(); expect(timers.size).toBe(0);
+    open(); menu.close(); const retired = animations.at(-1); open();
+    expect(retired.cancelled).toBe(true); expect(retired.element.parentNode).toBeNull();
+    menu.close(); const last = animations.at(-1); menu.destroy();
+    expect(last.cancelled).toBe(true); expect(last.element.parentNode).toBeNull(); expect(timers.size).toBe(0);
+  });
+  test("ink menu close snapshots an expanded slider before cancellation and never keeps the live control or input", () => {
+    const { view, open, menu, pen, document, tick, timers, saves } = setup(); open().session.commit(40); menu.close();
+    const animations = recordAnimations(document, "createElement");
+    view.strokeLinks.openMenu(null, view.strokeLinks.editCandidates(pen(20, 72)), { clientY: 300 });
+    const parent = view.strokeLinks.menu, control = parent.control, before = view.getViewData(), undo = view.engine.history.undoCount;
+    control.rail.getBoundingClientRect = () => ({ left: 100, top: 20, right: 300, bottom: 22, width: 200, height: 2 });
+    view.strokeLinks.menuPointer(pen(200, 20, "pointerdown", control.slider)); tick(90);
+    const extra = control.extraHeight; expect(extra).toBeGreaterThan(0); expect(control.slider.pointerId).toBe(1);
+    view.strokeLinks.closeMenu(); const exit = animations.at(-1), copied = exit.element.querySelectorAll(".graphite-width-control")[0];
+    expect(exit.options.duration).toBe(100); expect(copied.style["--graphite-width-extra"]).toBe(`${extra}px`);
+    expect(control.extraHeight).toBe(0); expect(parent.element.style["--graphite-width-menu-offset"]).toBe("0px");
+    expect(parent.element.parentNode).toBeNull(); expect(control.slider.pointerId).toBeNull(); expect(control.destroyed).toBe(true); expect(view.widthSession).toBeNull(); expect(view.strokeLinks.menu).toBeNull();
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(1);
+    view.onPointerDown(pen(600, 600, "pointerdown")); expect(view.drawing).toBe(true); view.onPointerEnd(pen(600, 600, "pointerup"));
+    view.strokeLinks.destroy(); expect(exit.cancelled).toBe(true); expect(exit.element.parentNode).toBeNull(); expect(timers.size).toBe(0);
   });
   test("wet and compiled ink preview without serialization, commit once at final up, and reset reversibly", () => {
     for (const compiled of [false, true]) {
@@ -323,6 +733,35 @@ describe("stroke width control and contextual editing", () => {
     const control = view.strokeLinks.menu.control; control.session.commit(0); expect(view.strokeLinks.menu).not.toBeNull(); expect(control.session.valid).toBe(true);
     control.session.commit(80); expect(view.engine.widths.increase(a)).toBe(80);
   });
+  test("ink double taps use the second release cursor height for pen, touch and mouse, with a geometry fallback for programmatic opens", () => {
+    for (const pointerType of ["pen", "touch", "mouse"]) {
+      const { view, open, menu, pen, advance, document, saves } = setup(); open().session.commit(40); menu.close();
+      const animations = recordAnimations(document, "createElement"), create = document.createElement;
+      document.createElement = (...args) => {
+        const element = create(...args), rect = element.getBoundingClientRect;
+        element.getBoundingClientRect = () => element.className?.includes("graphite-context-menu") ? { top: parseFloat(element.style.top) || 0, width: 296, height: 120 } :
+          element.className === "graphite-context-header" ? { bottom: (parseFloat(element.closest(".graphite-context-menu").style.top) || 0) + 32 } : rect.call(element);
+        return element;
+      };
+      view.svg.getBoundingClientRect = () => ({ left: 0, right: 800, top: 200, bottom: 1200, width: 800, height: 1000 });
+      const undo = view.engine.history.undoCount, before = view.getViewData();
+      const tap = y => { view.onPointerDown(pen(25, y, "pointerdown", view.svg, { pointerType })); advance(30); view.onPointerEnd(pen(25, y + 1, "pointerup", view.svg, { pointerType })); };
+      tap(272); advance(80); tap(273);
+      const root = view.strokeLinks.menu, entrance = animations.find(animation => animation.element === root.element);
+      expect(root.cursorY).toBe(274); expect(root.shell.anchor.bottom).toBe(274); expect(root.element.style.top).toBe("227px");
+      expect(root.shell.header.getBoundingClientRect().bottom).toBe(274 - 12 + 1 - 4);
+      expect(entrance.keyframes[0].clipPath).toBe("inset(-48px -48px 100% -48px)");
+      const session = root.session; view.strokeLinks.refreshMenu(); root.shell.resize();
+      expect(root.session).toBe(session); expect(root.element.style.top).toBe("227px"); expect(animations.filter(animation => animation.element === root.element)).toHaveLength(1);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(1);
+      view.strokeLinks.closeMenu(); expect(entrance.cancelled).toBe(true);
+      view.strokeLinks.openMenu(null, view.strokeLinks.editCandidates(pen(25, 272)));
+      expect(view.strokeLinks.menu.cursorY).toBeNull(); expect(view.strokeLinks.menu.shell.anchor.bottom).toBe(view.strokeLinks.menu.box.bottom);
+      const fallback = animations.find(animation => animation.element === view.strokeLinks.menu.element);
+      expect(fallback.keyframes[0].translate).toBe("0 7px"); expect(fallback.keyframes[0].clipPath).toBeUndefined();
+      view.strokeLinks.closeMenu();
+    }
+  });
   test("rapid retargets keep fixed thumb size; reduced motion and teardown leave no animation frame", () => {
     const { open, tick, frames, view, menu } = setup(), control = open();
     control.choose(10); tick(30); const first = control.motion.sample(30).value; expect(first).toBeGreaterThan(0); expect(first).toBeLessThan(10);
@@ -351,6 +790,47 @@ describe("stroke width control and contextual editing", () => {
       expect(menu.menuEl.style["--graphite-width-menu-offset"]).toBe("0px");
       menu.close();
     }
+  });
+  test("double-tap thickness uses the same expanding control, keeps its frozen session and cancels cleanly", () => {
+    for (const end of ["pointerup", "pointercancel", "lostpointercapture", "Escape", "close"]) {
+      const { view, open, menu, pen, tick, saves } = setup(); open().session.commit(40); menu.close();
+      const controller = view.strokeLinks; controller.openMenu(null, controller.editCandidates(pen(20, 72)));
+      const parent = controller.menu, control = parent.control, before = view.getViewData(), undo = view.engine.history.undoCount, saved = saves();
+      control.rail.getBoundingClientRect = () => ({ left: 100, right: 300, top: 20, bottom: 22, width: 200, height: 2 });
+      const maxHeight = parseFloat(parent.element.style.maxHeight), top = parent.element.style.top;
+      controller.menuPointer(pen(200, 20, "pointerdown", control.slider)); tick(90);
+      expect(control.extraHeight).toBeCloseTo(41.71875); expect(control.header.getAttribute("aria-hidden")).toBe("false");
+      expect(parent.element.style["--graphite-width-menu-offset"]).toBe("-20.859375px");
+      expect(parseFloat(parent.element.style.maxHeight)).toBeCloseTo(maxHeight + control.extraHeight); expect(parent.element.style.top).toBe(top);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(saved);
+      if (end === "Escape") controller.keyDown({ code: "Escape", target: control.slider, preventDefault() {}, stopPropagation() {} });
+      else if (end === "close") controller.closeMenu();
+      else controller.menuPointer(pen(200, 20, end, control.slider));
+      tick(180); expect(control.extraHeight).toBe(0); expect(control.expansionFrame).toBeNull();
+      expect(parent.element.style["--graphite-width-menu-offset"]).toBe("0px");
+      if (end !== "close") { expect(controller.menu).toBe(parent); expect(parent.session.valid).toBe(true); }
+      if (end === "pointerup") { expect(view.engine.widths.selection(parent.sourceIds).increase).toBe(75); expect(saves()).toBe(saved + 1); }
+      else { expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(saved); }
+      controller.closeMenu();
+    }
+  });
+  test("contextual keyboard expansion reserves pane edges and reduced motion settles both layout and animation", () => {
+    const { view, open, menu, pen, tick, saves } = setup(); open().session.commit(40); menu.close();
+    const controller = view.strokeLinks; controller.openMenu(null, controller.editCandidates(pen(20, 72)));
+    const parent = controller.menu, control = parent.control, { shell } = parent;
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 220, width: 340, height: 220 });
+    parent.element.getBoundingClientRect = () => ({ width: 296, height: 120 + control.extraHeight });
+    shell.anchor = { right: 1000, bottom: 1000 }; shell.position();
+    expect(parent.element.style.top).toBe("66px"); expect(parent.element.style.maxHeight).toBe("152px");
+    const key = code => ({ code, target: control.slider, preventDefault() {}, stopPropagation() {} }); control.slider.focus();
+    controller.keyDown(key("ArrowRight")); tick(90); const top = parent.element.style.top; shell.resize();
+    expect(parent.element.style.top).toBe(top); expect(control.extraHeight).toBeCloseTo(41.71875);
+    view.motionQuery = { matches: true }; control.motionChange();
+    expect(control.extraHeight).toBe(52); expect(control.expansionFrame).toBeNull(); expect(parent.element.style.maxHeight).toBe("204px");
+    expect(parent.element.style["--graphite-width-menu-offset"]).toBe("-26px");
+    view.onKeyUp(key("ArrowRight")); expect(control.extraHeight).toBe(0); expect(parent.element.style.maxHeight).toBe("152px");
+    expect(parent.element.style["--graphite-width-menu-offset"]).toBe("0px"); expect(saves()).toBe(2);
+    controller.closeMenu();
   });
   test("legacy off-grid values survive opening and thumb taps; arrows choose adjacent new stops", () => {
     const { view, open, menu, pen, a, b, saves } = setup();
@@ -391,7 +871,7 @@ describe("stroke width control and contextual editing", () => {
     const tap = () => { view.onPointerDown(pen(24, 72, "pointerdown")); advance(30); view.onPointerEnd(pen(24, 72, "pointerup")); };
     tap(); advance(400); expect(navigated).toBe(1); tap(); advance(40); tap();
     expect(view.strokeLinks.menu.scopes).toHaveLength(1); expect(view.strokeLinks.menu.control.readout.textContent).toBe("+40%");
-    expect(view.strokeLinks.menu.buttons.map(item => item.action)).toEqual(["tags", "remove-tags", "append", "remove", "add-file", "color"]);
+    expect(view.strokeLinks.menu.buttons.map(item => item.action)).toEqual(["link-menu", "files-menu", "tags", "color"]);
   });
   test("overlapping semantic scopes offer an explicit choice without unioning memberships", () => {
     const { view, open, menu, pen, a, b } = setup(); open().session.commit(40); menu.close();
@@ -403,6 +883,46 @@ describe("stroke width control and contextual editing", () => {
     expect(controller.menu.sourceIds.sort()).toEqual([a.id, b.id].sort());
     const tags = controller.menu.scopes.find(scope => scope.facets.some(facet => facet.kind === "tags"));
     controller.menu.chooser.value = tags.key; controller.menu.chooser.events.change(); expect(controller.menu.sourceIds).toEqual([a.id]);
+  });
+  test("overlap chooser stays in the Tab cycle while native selection keys and IME remain available", () => {
+    const { view, open, menu, pen, a, saves, document } = setup(); open().session.commit(40); menu.close();
+    view.engine.tags.add([a.id], "#partial"); view.renderAll(); const controller = view.strokeLinks;
+    controller.openMenu(null, controller.editCandidates(pen(20, 72))); const parent = controller.menu, { chooser, shell } = parent;
+    const before = view.getViewData(), undo = view.engine.history.undoCount, saved = saves();
+    const key = (code, extra = {}) => ({ code, target: document.activeElement, preventDefault() {}, stopPropagation() {}, ...extra });
+    expect(document.activeElement).toBe(chooser);
+    expect(controller.keyDown(key("ArrowDown", { preventDefault() { throw Error("native select key was prevented"); } }))).toBe(false);
+    expect(controller.keyDown(key("Tab"))).toBe(true); expect(document.activeElement).toBe(shell.closeButton);
+    controller.keyDown(key("Tab")); expect(document.activeElement).toBe(chooser);
+    chooser.value = parent.scopes.find(scope => scope.facets.some(facet => facet.kind === "width")).key; chooser.events.change();
+    controller.keyDown(key("Tab")); expect(document.activeElement).toBe(shell.entries[0].element);
+    controller.keyDown(key("Tab", { shiftKey: true })); expect(document.activeElement).toBe(chooser);
+    controller.keyDown(key("Escape", { isComposing: true })); expect(controller.menu).toBe(parent);
+    controller.keyDown(key("Escape")); expect(controller.menu).toBeNull();
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(saved);
+  });
+  test("a second primary device over thickness cannot steal a menu-row contact or start a width preview", () => {
+    const { view, open, menu, pen, saves } = setup(); open().session.commit(40); menu.close();
+    const controller = view.strokeLinks; controller.openMenu(null, controller.editCandidates(pen(20, 72)));
+    const parent = controller.menu, row = parent.buttons.find(item => item.action === "color").element, control = parent.control;
+    const before = view.getViewData(), undo = view.engine.history.undoCount, saved = saves();
+    controller.menuPointer(pen(200, 20, "pointerdown", row));
+    controller.menuPointer(pen(300, 20, "pointerdown", control.slider, { pointerId: 2, pointerType: "touch", isPrimary: true }));
+    expect(parent.shell.pointer.invalid).toBe(true); expect(control.pointer).toBeNull(); expect(parent.session.preview).toBeNull();
+    controller.menuPointer(pen(300, 20, "pointerup", control.slider, { pointerId: 2, pointerType: "touch" }));
+    controller.menuPointer(pen(200, 20, "pointerup", row));
+    expect(parent.shell.pointer).toBeNull(); expect(view.colorPicker?.session).toBeUndefined();
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(saved);
+  });
+  test("a partial overlap cannot acquire another group's link actions, even when semantic hit-testing found a link first", () => {
+    const { view, open, menu, pen, a, b } = setup(); open().session.commit(40); menu.close();
+    const target = view.engine.addStroke([{ x: 400, y: 400 }, { x: 420, y: 430 }], { preserveInk: true });
+    const link = view.engine.links.create([a.id], [target.id]); view.renderAll(); const controller = view.strokeLinks;
+    controller.openMenu(link.id, controller.editCandidates(pen(20, 72))); expect(controller.menu.control).toBeUndefined();
+    const scope = controller.menu.scopes.find(item => item.facets.some(facet => facet.kind === "width"));
+    controller.menu.chooser.value = scope.key; controller.menu.chooser.events.change();
+    expect(controller.menu.buttons.some(item => item.action === "link-menu")).toBe(false); expect(controller.selectionLink([a.id, b.id])).toBeUndefined();
+    controller.selectAction("remove", controller.menu.linkId); expect(view.engine.links.get(link.id)).not.toBeNull();
   });
   test("double-tap editing offers file links only on sources with stroke or file destinations", () => {
     for (const kind of ["width", "tags", "color", "combined", "link", "files"]) {
@@ -419,10 +939,12 @@ describe("stroke width control and contextual editing", () => {
       const tap = () => { view.onPointerDown(pen(24, 72, "pointerdown")); advance(30); view.onPointerEnd(pen(24, 72, "pointerup")); };
       tap(); advance(40); tap();
       expect(view.strokeLinks.menu).not.toBeNull();
-      expect(view.strokeLinks.menu.buttons.some(item => item.action === "add-file")).toBe(["link", "files"].includes(kind));
+      expect(view.strokeLinks.menu.buttons.some(item => item.action === "files-menu")).toBe(["link", "files"].includes(kind));
       expect(view.strokeLinks.menu.buttons.at(-1).action).toBe("color");
-      expect(view.strokeLinks.menu.element.children.at(-2)).toBe(view.strokeLinks.menu.buttons.at(-1).element);
-      expect(view.strokeLinks.menu.element.children.at(-1)).toBe(view.strokeLinks.menu.control.element);
+      const section = view.strokeLinks.menu.control.element.parentNode;
+      expect(section.children.at(-2)).toBe(view.strokeLinks.menu.buttons.at(-1).element);
+      expect(section.children.at(-1)).toBe(view.strokeLinks.menu.control.element);
+      expect(view.strokeLinks.menu.control.header.getAttribute("aria-hidden")).toBe("true");
       expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
     }
   });
@@ -474,6 +996,22 @@ describe("stroke width control and contextual editing", () => {
     down.stopImmediatePropagation = up.stopImmediatePropagation = () => {};
     expect(controller.menuPointer(down)).toBe(false); picker.handlePointer(down); picker.handlePointer(up);
     expect(view.engine.tags.tags(a)).toContain("#outside-width"); expect(picker.session).toBeNull(); expect(controller.menu).toBeNull();
+  });
+  test("pane resize keeps the selected stroke scope, child editor and frozen width session", () => {
+    for (const child of ["tags", "color"]) {
+      const h = setup(), { view, open, menu, a, b, pen, saves } = h; open().session.commit(40); menu.close();
+      h.attachColors(); h.attachPicker(); view.engine.tags.add([a.id, b.id], "#width"); view.renderAll();
+      const controller = view.strokeLinks; controller.openMenu(null, controller.editCandidates(pen(20, 72))); controller.selectAction(child, controller.menu.linkId);
+      const parent = controller.menu, session = parent.session, picker = child === "tags" ? view.tagPicker : view.colorPicker, editor = picker.session;
+      const before = view.getViewData(), saved = saves(), undo = view.engine.history.undoCount;
+      for (const [width, height] of [[340, 420], [240, 220], [900, 700]]) {
+        view.scrollEl.clientWidth = width; view.scrollEl.clientHeight = height;
+        view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height, width, height }); view.onViewportResize();
+        expect(controller.menu === parent).toBe(true); expect(parent.session === session).toBe(true); expect(session.valid).toBe(true); expect(picker.session === editor).toBe(true);
+        expect(parent.element.style.visibility).toBe(width < 600 ? "hidden" : ""); expect(parent.sourceIds).toEqual([a.id, b.id]);
+      }
+      expect(view.getViewData()).toBe(before); expect(saves()).toBe(saved); expect(view.engine.history.undoCount).toBe(undo);
+    }
   });
 });
 
@@ -539,6 +1077,19 @@ describe("shared color picker", () => {
     picker.onWheel({ target: row, deltaY: 1, deltaMode: 1, preventDefault() {}, stopImmediatePropagation() {} });
     expect(picker.scrollFrame).toBeNull(); expect(picker.scrollTrack.hidden).toBe(false);
     expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual(camera); expect(view.engine.history.undoCount).toBe(0);
+  });
+  test("a short color panel scrolls its controls without assigning a role, toggling the mode or cancelling IME", () => {
+    const { picker, event, advance, saves } = setup(); picker.lower.scrollHeight = 400; picker.lower.clientHeight = 160;
+    const row = picker.roles.children[0]; picker.pointer(event("pointerdown", row, 30, 160)); advance(20);
+    picker.pointer(event("pointerrawupdate", row, 30, 100)); picker.pointer(event("pointerup", row, 30, 100));
+    expect(picker.lower.scrollTop).toBe(60); expect(picker.roles.scrollTop).toBe(0); expect(saves()).toBe(0);
+    picker.setMode("hex"); picker.onWheel({ target: picker.readout, deltaY: 1, deltaMode: 1, preventDefault() {}, stopImmediatePropagation() {} });
+    expect(picker.lower.scrollTop).toBe(92);
+    picker.pointer(event("pointerdown", picker.switch, 30, 160)); picker.pointer(event("pointermove", picker.switch, 30, 100)); picker.pointer(event("pointerup", picker.switch, 30, 100));
+    expect(picker.mode).toBe("hex"); expect(picker.lower.scrollTop).toBe(152); expect(saves()).toBe(0);
+    picker.inputs.hex.value = "#123456"; picker.input("hex");
+    picker.keyDown({ code: "Escape", target: picker.inputs.hex, isComposing: true, preventDefault() { throw Error("IME was prevented"); } });
+    expect(picker.draft).toBe("#123456"); expect(picker.session).not.toBeNull();
   });
   test("repeated recolors and pending previews undo to the previous HEX or theme on wet and compiled ink", async () => {
     for (const compiled of [false, true]) {
@@ -620,7 +1171,7 @@ describe("shared color picker", () => {
     for (const shell of shells) {
       expect(shell.inert).toBe(true); expect(shell.getAttribute("aria-hidden")).toBe("true"); expect(shell.getAttribute("role")).toBeNull();
     }
-    const exits = animations.filter(animation => shells.includes(animation.element));
+    const exits = animations.filter(animation => shells.includes(animation.element) && animation.options.duration === 120);
     expect(exits).toHaveLength(2);
     for (const exit of exits) {
       expect(exit.options.duration).toBe(120); expect(exit.options.easing).toBe("cubic-bezier(.2,.7,.2,1)");
@@ -740,6 +1291,93 @@ describe("Markdown embeds on the canvas", () => {
     const parent = new Element(), closed = []; view.alternativeMenu = { menuEl: parent };
     view.embedPicker = { session: { parent }, close: () => closed.push("embed") };
     view.closeAlternativePanels(); expect(closed).toEqual(["embed"]);
+  });
+  test("complex frames keep six root rows and preserve their panel across toggle, replacement, detach and reserve navigation", async () => {
+    const { view, frame, idle, document, saves } = setup(), id = `rectangle:${frame.id}`;
+    const analysis = view.engine.reserves.analyze(frame.id), embed = view.engine.embeds.attach(frame.id, "Source#Section", { analysis });
+    view.engine.embeds.setFold(embed.id, { x: 100, y: 100, width: 180, height: 50 }, { x: 60, y: 60, width: 360, height: 240 });
+    const card = view.engine.flashcards.create(frame.id); view.engine.setCallout(frame.id, { color: { kind: "theme", role: "yellow" } }); view.renderAll(); await idle();
+    const cards = view.flashcards; cards.openMenu(card.id); const menu = cards.menu, shell = menu.shell, before = view.getViewData(), undo = view.engine.history.undoCount;
+    expect(menu.buttons.map(row => row.action)).toEqual(["read", "toggle", "embed-menu", "card-menu", "callout", "reserves"]);
+    expect(menu.buttons[0].element.disabled).toBe(true); expect(shell.subtitle.textContent).toBe("Source · Section");
+    view.app.workspace.activeLeaf = view.leaf;
+    view.onKeyDown({ code: "Space", target: menu.buttons[1].element, isComposing: true, preventDefault() { throw Error("IME was prevented"); } });
+    expect(cards.menu === menu).toBe(true); expect(view.spaceHeld).toBe(false);
+    cards.action("card-menu", card.id); cards.action("toggle", card.id);
+    expect(cards.menu === menu).toBe(true); expect(shell.page).toBe("card"); expect(menu.buttons[0].label).toBe("Скрыть ответ");
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(0);
+    shell.back(); expect(document.activeElement === menu.buttons.find(row => row.action === "card-menu").element).toBe(true);
+    shell.body.scrollTop = 31; cards.action("embed-menu", card.id);
+    expect(menu.buttons.map(row => row.action)).toEqual(["edit-source", "embed", "fold", "unfold", "remove-embed"]);
+    expect(menu.buttons.find(row => row.action === "remove-embed").description).toContain("размером с плашку");
+    cards.action("embed", card.id, true); await idle(); expect(view.embedPicker.session.parent === menu.element).toBe(true);
+    view.embedPicker.close(false); expect(shell.page).toBe("embed"); expect(document.activeElement === menu.buttons.find(row => row.action === "embed").element).toBe(true);
+    shell.back(); expect(shell.body.scrollTop).toBe(31); view.strokeLinks.navigation.reserve = () => {}; cards.action("reserves", card.id);
+    const panel = view.reservePanel; expect(panel.navigation.querySelectorAll("strong")[0].textContent).toBe("Резервы рамки");
+    panel.select(view.engine.reserves.all[0].id);
+    const modes = panel.list.querySelectorAll("button").filter(button => ["replace", "beside"].includes(button.dataset.action));
+    expect(modes.map(button => button.textContent)).toEqual(["Вместо встраивания", "Рядом с рамкой"]);
+    expect(modes.map(button => button.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+    expect(panel.footer.querySelectorAll("button").map(button => button.dataset.action)).toEqual(["restore", "delete"]);
+    panel.action("delete"); expect(panel.footer.querySelectorAll("button").map(button => button.dataset.action)).toEqual(["confirm-delete", "replace"]);
+    panel.action("replace"); panel.action("back"); expect(cards.menu === menu).toBe(true); expect(document.activeElement === menu.buttons.find(row => row.action === "reserves").element).toBe(true);
+    cards.action("card-menu", card.id); cards.action("remove", card.id);
+    expect(cards.menu === menu).toBe(true); expect(menu.id).toBe(id); expect(shell.page).toBe("root"); expect(view.engine.getContentStrokes().find(stroke => stroke.id === frame.id).callout).toBeDefined(); expect(view.engine.embeds.get(embed.id)).not.toBeNull();
+  });
+  test("resizing a frame keeps its embed page and editor, and restores the parent after a compact reserve panel", async () => {
+    const { view, frame, idle, saves } = setup(); view.engine.embeds.attach(frame.id, "Source", { analysis: view.engine.reserves.analyze(frame.id) }); view.renderAll();
+    const cards = view.flashcards, id = `rectangle:${frame.id}`; cards.openMenu(id); cards.action("embed-menu", id); cards.action("embed", id); await idle();
+    const menu = cards.menu, session = view.embedPicker.session, before = view.getViewData(), undo = view.engine.history.undoCount;
+    menu.element.getBoundingClientRect = () => { const left = parseFloat(menu.element.style.left) || 0, top = parseFloat(menu.element.style.top) || 0, width = parseFloat(menu.element.style.width) || 296; return { left, top, right: left + width, bottom: top + 180, width, height: 180 }; };
+    const resize = (width, height) => { view.scrollEl.clientWidth = width; view.scrollEl.clientHeight = height; view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height, width, height }); view.onViewportResize(); };
+    resize(240, 220); expect(cards.menu === menu).toBe(true); expect(menu.shell.page).toBe("embed"); expect(view.embedPicker.session === session).toBe(true); expect(menu.element.style.visibility).toBe("hidden");
+    view.embedPicker.close(false); menu.shell.back(); cards.action("reserves", id);
+    const panel = view.reservePanel; expect(panel.element.classList.contains("is-short")).toBe(true); expect(panel.scroller(panel.footer)).toBe(panel.element);
+    resize(900, 700); expect(cards.menu === menu).toBe(true); expect(panel.element.classList.contains("is-short")).toBe(false); expect(menu.element.style.visibility).toBe("");
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(0);
+  });
+  test("embed and reserve surfaces share one entrance per open and retire animation state on back, reopen, reduced motion and destroy", async () => {
+    const { view, frame, document, idle, advance, timers, saves } = setup(), listeners = new Set();
+    view.reservePanel.destroy();
+    view.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+    const panel = view.reservePanel = new (require("../src/content-reserves/panel").ContentReservePanel)(view);
+    const animations = recordAnimations(document, "createElement"), picker = view.embedPicker, before = view.getViewData(), undo = view.engine.history.undoCount;
+    picker.open(frame.id); const embedElement = picker.element, embedEntry = animations.find(animation => animation.element === embedElement);
+    expect(animations.filter(animation => animation.element === embedElement)).toHaveLength(1);
+    expect(embedEntry.options.duration).toBe(160); expect(embedEntry.keyframes[0].translate).toBe("0 7px");
+    await picker.choose("Source"); await idle(); picker.catalog(); picker.alignToParent();
+    expect(animations.filter(animation => animation.element === embedElement)).toHaveLength(1);
+    picker.close(false); expect(embedEntry.cancelled).toBe(true); advance(250);
+    panel.open({ strokeId: frame.id }); const first = panel.element, entry = animations.at(-1);
+    expect(entry.keyframes).toEqual(embedEntry.keyframes); expect(entry.options).toEqual(embedEntry.options);
+    panel.position(); panel.renderList(); expect(animations.at(-1)).toBe(entry);
+    panel.close(false); const exit = animations.at(-1);
+    expect(entry.cancelled).toBe(true); expect(exit.options.duration).toBe(120); expect(first.inert).toBe(true); expect(first.getAttribute("role")).toBeNull();
+    panel.open({ strokeId: frame.id }); expect(exit.cancelled).toBe(true); expect(first.parentNode).toBeNull();
+    const secondEntry = animations.at(-1); view.motionQuery.matches = true; for (const listener of [...listeners]) listener();
+    expect(secondEntry.cancelled).toBe(true); expect(panel.exits.size).toBe(0); expect(timers.size).toBe(0);
+    panel.close(false); const count = animations.length; panel.open({ strokeId: frame.id }); expect(animations).toHaveLength(count);
+    panel.destroy(); expect(listeners.size).toBe(0); expect(timers.size).toBe(0);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(0);
+  });
+  test("a live frame-label refresh keeps its color editor aligned when the root grows near a pane edge", async () => {
+    const h = setup(), { view, frame, idle } = h, picker = h.attachColors();
+    view.engine.embeds.attach(frame.id, "Source", { analysis: view.engine.reserves.analyze(frame.id) });
+    const card = view.engine.flashcards.create(frame.id); view.renderAll(); await idle();
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: 700, width: 900, height: 700 });
+    const cards = view.flashcards; cards.openMenu(card.id); const menu = cards.menu;
+    menu.element.getBoundingClientRect = () => {
+      const left = parseFloat(menu.element.style.left) || 0, top = parseFloat(menu.element.style.top) || 0,
+        height = menu.buttons.find(row => row.action === "callout").description ? 432 : 400;
+      return { left, top, right: left + 296, bottom: top + height, width: 296, height };
+    };
+    menu.shell.anchor = { right: 100, bottom: 500 }; cards.positionMenu(); cards.action("callout", card.id);
+    picker.lower.getBoundingClientRect = () => ({ height: 340 }); picker.alignToParent();
+    const session = picker.session, parentTop = parseFloat(menu.element.style.top), childTop = parseFloat(picker.element.style.top);
+    picker.action("role:red");
+    expect(cards.menu).toBe(menu); expect(picker.session).toBe(session);
+    const shift = parseFloat(menu.element.style.top) - parentTop; expect(shift).toBe(-32);
+    expect(parseFloat(picker.element.style.top) - childTop).toBe(shift);
   });
   function setup({ IntersectionObserver } = {}) {
     const h = harness(), { view, document: doc } = h; h.attachFlashcards();
@@ -861,8 +1499,9 @@ describe("Markdown embeds on the canvas", () => {
     expect(item.textBox.width).toBe(160); expect(item.content.scrollTop).toBe(0); expect(motions).toHaveLength(2);
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
     view.flashcards.openMenu(`rectangle:${frame.id}`);
-    expect(view.flashcards.menu.buttons.find(b => b.action === "fold").button.textContent).toBe("Изменить масштабы встраивания");
-    expect(view.flashcards.menu.buttons.find(b => b.action === "unfold").button.textContent).toBe("Перевести обратно в обычное встраивание");
+    view.flashcards.action("embed-menu", `rectangle:${frame.id}`);
+    expect(view.flashcards.menu.buttons.find(b => b.action === "fold").label).toBe("Изменить размеры");
+    expect(view.flashcards.menu.buttons.find(b => b.action === "unfold").label).toBe("Сделать обычным");
     view.flashcards.action("unfold", `rectangle:${frame.id}`); expect(view.engine.embeds.get(embeds[0].id).fold).toBeUndefined();
     expect(view.engine.embeds.owner(view.engine.embeds.get(embeds[0].id)).bbox).toEqual(frame.bbox);
   });
@@ -1301,7 +1940,7 @@ describe("Markdown embeds on the canvas", () => {
     const { view, frame, pen, file, change } = setup(), picker = view.embedPicker, parent = picker.doc.createElement("div");
     parent.getBoundingClientRect = () => ({ left: 20, top: 100, right: 236, bottom: 220, width: 216, height: 120 });
     view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500, width: 340, height: 500 });
-    picker.open(frame.id, parent); expect(parent.style.visibility).toBe("hidden"); expect(picker.backButton.textContent).toBe("← Назад");
+    picker.open(frame.id, parent); expect(parent.style.visibility).toBe("hidden"); expect(picker.backButton.getAttribute("aria-label")).toBe("Назад");
     let swallowed = 0; const outside = type => pen(type, view.svg, 700, 700, { stopImmediatePropagation() { swallowed++; } });
     picker.handlePointer(outside("pointerdown")); picker.handlePointer(outside("pointerup")); expect(swallowed).toBe(2); expect(picker.session).toBeNull(); expect(parent.style.visibility).toBe(""); expect(view.drawing).toBe(false);
     change("# Section\nBlock ^block\n# Other\nEnd");
@@ -2290,12 +2929,37 @@ describe("flashcards on the canvas",()=>{
     view.engine.flashcards.remove(card.id); view.engine.setCallout(shape.id, { color: { kind: "theme", role: "orange" } }); view.renderAll();
     const before = view.engine.getContentStrokes().length; tap(240, 190); expect(view.engine.getContentStrokes()).toHaveLength(before + 1);
     const count = view.engine.history.undoCount; tap(200, 100); advance(40); tap(200, 100);
-    expect(cards.menu?.id).toBe(`rectangle:${shape.id}`); expect(cards.menu.buttons.map(item => item.action)).toEqual(["embed", "create", "remove-callout", "callout"]);
+    expect(cards.menu?.id).toBe(`rectangle:${shape.id}`); expect(cards.menu.buttons.map(item => item.action)).toEqual(["embed", "create", "callout"]);
     expect(view.engine.history.undoCount).toBe(count);
     cards.action("remove-callout", `rectangle:${shape.id}`); expect(shape.callout).toBeUndefined(); expect(view.engine.flashcards.all).toHaveLength(0);
     view.engine.undo(); view.renderAll(); expect(view.engine.getContentStrokes().find(s => s.id === shape.id).callout).toBeDefined();
     const raw = view.getViewData(); view.engine.load(raw); view.renderAll(); cards.resume();
     tap(200, 100); advance(40); tap(200, 100); expect(cards.menu?.id).toBe(`rectangle:${shape.id}`);
+  });
+  test("frame menus align their divider as descriptions change, fade once on close and retire the snapshot on reopen or teardown", () => {
+    const { view, cards, card, document, timers } = setup(), animations = recordAnimations(document, "createElement"), create = document.createElement;
+    let headerHeight = 50;
+    document.createElement = (...args) => {
+      const element = create(...args), rect = element.getBoundingClientRect;
+      element.getBoundingClientRect = () => element.className?.includes("graphite-context-menu") ? { top: parseFloat(element.style.top) || 0, width: 296, height: 220 } :
+        element.className === "graphite-context-header" ? { bottom: (parseFloat(element.closest(".graphite-context-menu").style.top) || 0) + headerHeight } : rect.call(element);
+      return element;
+    };
+    const before = view.getViewData(), undo = view.engine.history.undoCount; let saves = 0; view.saveNow = () => saves++;
+    cards.openMenu(card.id, null, { clientY: 300 }); const menu = cards.menu, entrance = animations.find(animation => animation.element === menu.element);
+    expect(menu.element.style.left).toBe("416px");
+    expect(menu.element.style.top).toBe("235px"); expect(menu.shell.header.getBoundingClientRect().bottom).toBe(285);
+    headerHeight = 78; cards.refreshMenuActions(); menu.shell.resize();
+    expect(menu.element.style.top).toBe("207px"); expect(menu.shell.header.getBoundingClientRect().bottom).toBe(285);
+    expect(animations.filter(animation => animation.element === menu.element)).toHaveLength(1);
+    cards.closeMenu(); const exit = animations.at(-1);
+    expect(entrance.cancelled).toBe(true); expect(exit.options.duration).toBe(100); expect(exit.keyframes.at(-1)).toEqual({ opacity: 0 });
+    expect(menu.element.parentNode).toBeNull(); expect(cards.menu).toBeNull(); expect(cards.handleUI({ type: "pointerdown", button: 0, target: view.svg })).toBe(false);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves).toBe(0);
+    cards.openMenu(card.id); expect(exit.cancelled).toBe(true); expect(exit.element.parentNode).toBeNull(); expect(cards.menu.cursorY).toBeNull();
+    const fallback = animations.find(animation => animation.element === cards.menu.element); expect(fallback.keyframes[0].translate).toBe("0 7px");
+    cards.closeMenu(); const last = animations.at(-1); cards.destroy();
+    expect(last.cancelled).toBe(true); expect(last.element.parentNode).toBeNull(); expect(timers.size).toBe(0);
   });
   test("CallOut picker is inert until assignment and does not alter flashcard reveal", () => {
     const h = setup(), { view, cards, card, shape, tap } = h;
@@ -2303,9 +2967,9 @@ describe("flashcards on the canvas",()=>{
     cards.openMenu(card.id); cards.action("callout", card.id);
     const data = view.getViewData(), count = view.engine.history.undoCount;
     expect(picker.session.strokeId).toBe(shape.id); expect(view.getViewData()).toBe(data);
-    expect(picker.element.getAttribute("aria-label")).toBe("Цвет CallOut");
+    expect(picker.element.getAttribute("aria-label")).toBe("Заливка");
     picker.action("role:green"); expect(shape.callout.color).toEqual({ kind: "theme", role: "green" });
-    expect(cards.menu.buttons.at(-1).action).toBe("callout"); expect(cards.menu.element.children.at(-1)).toBe(cards.menu.buttons.at(-1).button);
+    expect(cards.menu.buttons.at(-1).action).toBe("callout"); expect(cards.menu.buttons.at(-1).label).toBe("Заливка");
     expect(cards.isOpen(card.id)).toBe(true); expect(cards.menu).not.toBeNull(); expect(view.engine.history.undoCount).toBe(count + 1);
     picker.close(); cards.action("remove", card.id); expect(shape.callout).toBeDefined();
   });
@@ -2318,7 +2982,7 @@ describe("flashcards on the canvas",()=>{
     picker.pointer(pointer("pointerdown")); picker.pointer(pointer("pointerup"));
     expect(picker.session).toBeNull(); expect(cards.menu).toBeNull(); expect(parent.parentNode).toBeNull(); expect(cards.isOpen(card.id)).toBe(true);
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves).toBe(0); expect(shape.callout).toBeUndefined();
-    const exits = animations.filter(animation => picker.exits.has(animation.element)); expect(exits).toHaveLength(2);
+    const exits = animations.filter(animation => picker.exits.has(animation.element) && animation.options.duration === 120); expect(exits).toHaveLength(2);
     for (const exit of exits) { expect(exit.options.duration).toBe(120); expect(exit.keyframes.at(-1)).toEqual({ opacity: 0, translate: "0 5px" }); }
     advance(120); expect(picker.exits.size).toBe(0); expect(timers.size).toBe(0);
   });
@@ -2328,7 +2992,9 @@ describe("flashcards on the canvas",()=>{
     view.engine.document.addWetStroke({ ...shape, id: "other-frame", points: shape.points.map(p => ({ ...p })) }); view.renderAll();
     tap(200, 100); advance(40); tap(200, 100);
     expect(cards.menu.buttons).toHaveLength(2); expect(cards.menu.buttons.every(item => item.action.startsWith("choose:"))).toBe(true);
+    expect(cards.menu.cursorY).toBe(100);
     cards.action("choose:rectangle:other-frame", cards.menu.id); expect(cards.menu.id).toBe("rectangle:other-frame");
+    expect(cards.menu.cursorY).toBe(100); expect(cards.menu.shell.anchor.bottom).toBe(100);
     expect(cards.menu.buttons.map(item => item.action)).toEqual(["embed", "create", "callout"]);
   });
   test("concealed drags, coalesced excursions, cancelled and long contacts cannot reveal or create hidden ink",()=>{
@@ -2673,6 +3339,8 @@ describe("flashcards on the canvas",()=>{
       tap(250*zoom,100*zoom-8);expect(cards.menu).toBeNull();expect(cards.isOpen(card.id)).toBe(open);
       advance(100);tap(250*zoom+2,100*zoom-7);
       expect(cards.menu?.id).toBe(card.id);expect(cards.isOpen(card.id)).toBe(open);
+      expect(cards.menu.cursorY).toBe(100*zoom-7);expect(cards.menu.shell.anchor.bottom).toBe(100*zoom-7);
+      expect(cards.menu.shell.anchor.right + 6).toBe(400*zoom+16);
       expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(history);expect(saves).toBe(0);
       const control=cards.controls.get(card.id);expect(control.group.children).toHaveLength(1);expect(control.menu).toBeUndefined();
       cards.action("toggle",card.id);expect(cards.isOpen(card.id)).toBe(!open);
@@ -2973,6 +3641,7 @@ describe("file picker and combined navigation",()=>{
     const id=`file:${view.engine.files.all[0].id}`;links.openMenu(id);
     const menu=links.menu,width=menu.session,control=menu.control;
     for(const action of ["add-file","tags"]) {
+      if(action==="add-file")links.selectAction("files-menu",id);else menu.shell.back();
       const target=action==="tags"?view.tagPicker:picker,button=menu.buttons.find(item=>item.action===action).element;
       const tap=()=>{links.menuPointer(pointer(button));links.menuPointer(pointer(button,"pointerup"));};
       tap();expect(target.session?.parent).toBe(menu.element);target.input.value="discard";
@@ -2982,6 +3651,25 @@ describe("file picker and combined navigation",()=>{
       const enter=()=>{button.focus();view.onKeyDown({code:"Enter",target:button,preventDefault(){},stopPropagation(){}});};
       enter();expect(target.session?.parent).toBe(menu.element);expect(target.input.value).toBe("");enter();expect(target.session).toBeNull();
     }
+  });
+  test("tag and file catalogs share row geometry, responsive placement and stable sessions across pane resizes",()=>{
+    const { view, picker: files, a, document } = setup(), tags = view.tagPicker, parent = document.createElement("div");
+    document.body.appendChild(parent); let width = 900, height = 700;
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height, width, height });
+    parent.getBoundingClientRect = () => ({ left: 20, top: 150, right: 236, bottom: 250, width: 216, height: 100 });
+    const before = view.getViewData(), undo = view.engine.history.undoCount;
+    tags.open([a.id], { parent }); const layout = tags.pickerLayout(view.scrollEl.getBoundingClientRect()), listHeight = tags.list.style.height;
+    expect(tags.element.style.width).toBe("320px"); expect(tags.rows.children[1].style.top).toBe("48px");
+    expect(tags.rows.firstChild.className).toContain("graphite-catalog-row"); expect(tags.rows.firstChild.children[1].children[0].textContent).toBe("#one");
+    expect(tags.rows.firstChild.getAttribute("aria-description")).toBe("Добавить выбранным штрихам");
+    const placement = [tags.element.style.left, tags.element.style.top]; tags.close(false);
+    files.open([a.id], { parent }); expect(files.pickerLayout(view.scrollEl.getBoundingClientRect())).toEqual(layout);
+    expect(files.list.style.height).toBe(listHeight); expect([files.element.style.left, files.element.style.top]).toEqual(placement);
+    const session = files.session; files.input.value = "other"; files.refresh();
+    width = 240; height = 220; files.alignToParent(); expect(files.session).toBe(session); expect(parent.style.visibility).toBe("hidden");
+    expect(files.element.style.width).toBe("224px"); expect(files.element.style.maxHeight).toBe("204px"); expect(files.input.value).toBe("other");
+    width = 900; height = 700; files.alignToParent(); expect(files.session).toBe(session); expect(parent.style.visibility).toBe("");
+    files.close(false); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo);
   });
   test("replacement launcher toggles only its own destination and switching between file and tag catalogs remains possible",()=>{
     const {view,picker,a}=setup(),links=view.strokeLinks;
@@ -3000,11 +3688,12 @@ describe("file picker and combined navigation",()=>{
     for(const internal of [false,true]) {
       const {view,a,b}=setup(),links=view.strokeLinks;
       view.engine.files.add([a.id],"Other.gph");if(internal)view.engine.links.create([a.id],[b.id]);view.renderAll();
-      links.openMenu(`file:${view.engine.files.all[0].id}`);const session=links.menu.session;
+      links.openMenu(`file:${view.engine.files.all[0].id}`);const session=links.menu.session;links.selectAction("files-menu",links.menu.linkId);
       const item=links.menu.buttons.find(item=>item.action==="remove-file");links.selectAction(item.action,links.menu.linkId,item.target);
-      expect(links.menu.buttons.some(item=>item.action==="add-file")).toBe(internal);
+      if(internal)links.menu.shell.back();
+      expect(links.menu.buttons.some(item=>item.action==="files-menu")).toBe(internal);
       expect(links.menu.session).toBe(session);expect(session.valid).toBe(true);
-      expect(links.menu.buttons.at(-1).action).toBe("color");expect(links.menu.element.children.at(-2)).toBe(links.menu.buttons.at(-1).element);
+      expect(links.menu.buttons.at(-1).action).toBe("color");expect(links.menu.control.element.parentNode.children.at(-2)).toBe(links.menu.buttons.at(-1).element);
     }
   });
   test("ellipse launcher taps close and reopen both catalogs with frozen sources after the ellipse has been consumed",()=>{
@@ -3125,7 +3814,7 @@ describe("file picker and combined navigation",()=>{
   test("narrow file catalog replaces the parent at its location with Back and restores visibility",()=>{
     const {picker,parent}=placementSetup({left:150,top:200,width:340}),box=picker.element.getBoundingClientRect();
     expect(box.top).toBe(200);expect(box.left).toBe(112);expect(parent.style.visibility).toBe("hidden");
-    expect(picker.header.children.some(child=>child.dataset.removeTag==="__back")).toBe(true);
+    expect(picker.navigation.children.some(child=>child.dataset.removeTag==="__back")).toBe(true);
     picker.removeTag("__back");expect(picker.session).toBeNull();expect(parent.style.visibility).toBe("");
   });
   test("file chips animate the real window height like tags while the catalog stays fixed through growth and delayed shrink",()=>{
@@ -3183,15 +3872,16 @@ describe("file picker and combined navigation",()=>{
   }
   test("file menu closes without holding pointer capture and removes its inert exit on reopen or destroy",()=>{
     const {picker,a,pointer,animations,advance,timers,document}=motionSetup(),element=picker.element;
-    const entry=picker.animations.get(element);
+    const entry=animations.find(animation=>animation.element===element && animation.options.duration===160);
     expect(entry.options.duration).toBe(160);expect(entry.keyframes[0].translate).toBe("0 7px");
     picker.handlePointer(pointer(picker.rows.firstChild));expect(element.pointerId).toBe(1);
     picker.close(false);
+    expect(entry.cancelled).toBe(true);
     expect(picker.session).toBeNull();expect(picker.pointer).toBeNull();expect(element.pointerId).toBeNull();
     expect(element.parentNode).toBe(document.body);expect(element.inert).toBe(true);expect(element.getAttribute("role")).toBeNull();
     const exit=picker.animations.get(element);expect(exit.options.duration).toBe(120);
     picker.open([a.id]);expect(exit.cancelled).toBe(true);expect(element.parentNode).toBeNull();
-    expect(picker.animations.has(picker.element)).toBe(true);
+    expect(animations.at(-1).element).toBe(picker.element);expect(animations.at(-1).options.duration).toBe(160);
     picker.close(false);const shell=animations.at(-1).element;advance(120);
     expect(shell.parentNode).toBeNull();expect(picker.animations.size).toBe(0);expect(timers.size).toBe(0);
     picker.open([a.id]);picker.destroy();
@@ -3240,16 +3930,16 @@ describe("file picker and combined navigation",()=>{
     advance(180);expect(picker.leavingRows.size).toBe(0);expect(picker.animations.size).toBe(0);
   });
   test("switching to reduced motion settles tree exits and menu shells and unregisters its listener",()=>{
-    const h=setup(),{view,picker,a,document,timers}=h,listeners=new Map();picker.destroy();
-    view.motionQuery={matches:false,addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name);}};
+    const h=setup(),{view,picker,a,document,timers}=h,listeners=new Set();picker.destroy();
+    view.motionQuery={matches:false,addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn)};
     const reduced=view.filePicker=new (require("../src/stroke-files/picker").StrokeFilePicker)(view),animations=recordAnimations(document,"createElement");
     reduced.open([a.id]);reduced.toggleFolder("folder:Notes",true);reduced.toggleFolder("folder:Notes",false);
     expect(reduced.animations.size).toBeGreaterThan(0);
-    view.motionQuery.matches=true;listeners.get("change")();
+    view.motionQuery.matches=true;for(const listener of [...listeners])listener();
     expect(reduced.animations.size).toBe(0);expect(reduced.leavingRows.size).toBe(0);expect(timers.size).toBe(0);
     const count=animations.length;reduced.toggleFolder("folder:Notes",true);reduced.toggle("Other.gph");reduced.close(false);
     expect(animations).toHaveLength(count);expect(document.body.children).toHaveLength(0);
-    view.motionQuery.matches=false;reduced.open([a.id]);reduced.close(false);view.motionQuery.matches=true;listeners.get("change")();
+    view.motionQuery.matches=false;reduced.open([a.id]);reduced.close(false);view.motionQuery.matches=true;for(const listener of [...listeners])listener();
     expect(document.body.children).toHaveLength(0);expect(timers.size).toBe(0);reduced.destroy();expect(listeners.size).toBe(0);
   });
   test("Markdown previews render from the destination path and release pending renderers exactly once",async()=>{
@@ -3299,21 +3989,20 @@ describe("file picker and combined navigation",()=>{
     expect(view.engine.files.selection([a.id]).map(t=>t.linkText)).toEqual(["First","Second"]);
     picker.open([a.id],{parent:view.strokeLinks.menu.element,target});picker.apply("Replacement");
     expect(view.engine.files.selection([a.id]).map(t=>t.linkText)).toEqual(["Replacement","Second"]);
-    expect(view.strokeLinks.menu.fileTargets.children.map(row=>row.children[1].textContent)).toEqual(["Replacement","Second"]);
+    expect(view.strokeLinks.menu.shell.pages.get("files").entries.filter(row=>row.action==="replace-file").map(row=>row.target.linkText)).toEqual(["Replacement","Second"]);
     target=view.engine.files.selection([a.id])[0];view.strokeLinks.selectAction("remove-file",id,target);
     expect(view.engine.files.selection([a.id]).map(t=>t.linkText)).toEqual(["Second"]);
-    expect(view.strokeLinks.menu.fileTargets.children.map(row=>row.children[1].textContent)).toEqual(["Second"]);
+    expect(view.strokeLinks.menu.shell.pages.get("files").entries.filter(row=>row.action==="replace-file").map(row=>row.target.linkText)).toEqual(["Second"]);
   });
-  test("file assignments update the top of the open editor without closing or rebuilding its picker or width session",()=>{
+  test("file assignments update the current page without closing or rebuilding its picker or width session",()=>{
     const {view,picker,a,b,pointer}=setup(),links=view.strokeLinks;
     const link=view.engine.links.create([a.id],[b.id]);view.engine.tags.add([a.id],"#one");view.renderAll();links.openMenu(link.id);
     const menu=links.menu,control=menu.control,widthSession=menu.session;
-    links.selectAction("add-file",link.id);const session=picker.session,element=picker.element;
-    const rows=()=>menu.fileTargets.children.map(row=>row.children[1].textContent);
+    links.selectAction("files-menu",link.id);links.selectAction("add-file",link.id);const session=picker.session,element=picker.element;
+    const rows=()=>menu.shell.pages.get("files").entries.filter(row=>row.action==="replace-file").map(row=>row.target.linkText);
     const tap=()=>{const row=picker.rows.children.find(row=>row.dataset.tag==="Other.gph");picker.handlePointer(pointer(row));picker.handlePointer(pointer(row,"pointerup"));};
     tap();expect(rows()).toEqual(["Other.gph"]);
-    expect(menu.element.children.indexOf(menu.fileTargets)).toBeLessThan(menu.element.children.indexOf(menu.buttons.find(item=>item.action==="append").element));
-    expect(menu.buttons.find(item=>item.action==="append").element.textContent).toBe("Дополнить штрихи");
+    expect(menu.shell.page).toBe("files");expect(menu.shell.pages.get("link").entries.find(item=>item.action==="append").label).toBe("Добавить штрихи к связи");
     tap();expect(rows()).toEqual([]);
     picker.apply("Notes/Target");expect(rows()).toEqual(["Notes/Target"]);
     const remove=menu.buttons.find(item=>item.action==="remove-file");links.selectAction(remove.action,link.id,remove.target);
@@ -3407,6 +4096,34 @@ describe("stroke tag picker and semantic ink",()=>{
     expect(row().dataset.state).toBe("full");expect(view.engine.tags.tags(a)).toEqual(["#one"]);expect(view.engine.tags.tags(b)).toEqual(["#one"]);
     picker.keyDown({code:"Enter",target:row(),preventDefault(){},stopPropagation(){}});
     expect(row().dataset.state).toBe("none");expect(view.engine.tags.tags(a)).toEqual([]);expect(view.engine.tags.tags(b)).toEqual([]);
+  });
+  test("tag menu entrance and inert exits clean up on rapid reopen, reduced motion and destroy without replaying on refresh",()=>{
+    const { view, picker, a, document, timers } = setup(); picker.destroy(); const listeners = new Set();
+    view.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+    const tags = view.tagPicker = new (require("../src/stroke-tags/picker").StrokeTagPicker)(view), animations = recordAnimations(document, "createElement");
+    tags.open([a.id]); const first = tags.element, entry = animations.at(-1), before = view.getViewData(), undo = view.engine.history.undoCount;
+    expect(entry.keyframes[0].translate).toBe("0 7px"); expect(entry.options.duration).toBe(160);
+    tags.refresh(); tags.alignToParent(); expect(animations).toHaveLength(1);
+    tags.close(false); const exit = animations.at(-1); expect(entry.cancelled).toBe(true); expect(exit.options.duration).toBe(120);
+    expect(first.inert).toBe(true); expect(first.getAttribute("role")).toBeNull();
+    tags.open([a.id]); expect(exit.cancelled).toBe(true); expect(first.parentNode).toBeNull();
+    tags.apply("#one"); const row = tags.rows.children.find(row => row.dataset.tag === "#one");
+    expect(tags.animations.get(row.firstChild).options.duration).toBe(140);
+    view.motionQuery.matches = true; for (const listener of [...listeners]) listener();
+    expect(tags.animations.size).toBe(0); expect(timers.size).toBe(0); tags.removeTag("#one");
+    expect(view.engine.history.undoCount).toBe(undo + 2); tags.close(false); expect(document.body.children).toHaveLength(0);
+    const count = animations.length; tags.open([a.id]); expect(animations).toHaveLength(count); tags.destroy();
+    expect(listeners.size).toBe(0); expect(timers.size).toBe(0); expect(view.getViewData()).toBe(before);
+  });
+  test("48px tag rows keep keyboard focus visible and large catalogs bounded to the virtual viewport",()=>{
+    const { view, picker, a, key, document } = setup(); picker.close(false);
+    view.plugin.tagIndex.catalog = () => Array.from({ length: 10000 }, (_, i) => `#tag-${String(i).padStart(5, "0")}`);
+    picker.open([a.id]); picker.list.clientHeight = 240; picker.keyDown(key("ArrowDown"));
+    expect(document.activeElement.dataset.tag).toBe("#tag-00000"); picker.keyDown(key("End", picker.list));
+    expect(picker.list.scrollTop).toBe(10000 * 48 - 240); expect(document.activeElement.dataset.tag).toBe("#tag-09999");
+    expect(picker.rows.children.length).toBeLessThanOrEqual(15); picker.keyDown(key("Home", picker.list));
+    expect(picker.list.scrollTop).toBe(0); expect(document.activeElement.dataset.tag).toBe("#tag-00000");
+    expect(picker.rows.style.height).toBe("480000px"); expect(view.engine.tags.all).toHaveLength(0);
   });
   test("the whole assigned chip, its label and its decorative cross all remove one tag",()=>{
     for(const part of ["chip","name","cross"]) {
@@ -3527,11 +4244,41 @@ describe("stroke tag picker and semantic ink",()=>{
       parent.getBoundingClientRect=()=>({left:10,right:226,top:150,bottom:250,width:216,height:100});
       view.scrollEl.getBoundingClientRect=()=>({left:0,right:width,top:0,bottom:600,width,height:600});
       picker.open([a.id],{parent});sizePicker(picker);
-      const anchor=picker.bundle||picker.element,top=anchor.style.top,translate=parent.style.translate,listHeight=picker.list.style.height;
-      expect(!!picker.bundle).toBe(width===340);
+      const anchor=picker.element,top=anchor.style.top,translate=parent.style.translate,listHeight=picker.list.style.height;
+      expect(parent.style.visibility==="hidden").toBe(width===340);
       for(const tag of ["#one","#two","#three"]){picker.apply(tag);advance(250);expect(anchor.style.top).toBe(top);expect(parent.style.translate).toBe(translate);expect(picker.list.style.height).toBe(listHeight);}
       picker.removeTag("#one");advance(100);advance(250);
       expect(anchor.style.top).toBe(top);expect(parent.style.translate).toBe(translate);expect(picker.animations.has(parent)).toBe(false);expect(picker.animations.has(anchor)).toBe(false);
+    }
+  });
+  test("tag placement includes navigation, the first-tag clear action and chip growth within short panes",()=>{
+    for(const height of [220,420]) {
+      const {view,picker,a,document}=setup();picker.close();view.motionQuery={matches:true};
+      const parent=document.createElement("div");document.body.appendChild(parent);
+      parent.getBoundingClientRect=()=>({left:40,right:264,top:20,bottom:120,width:224,height:100});
+      view.scrollEl.getBoundingClientRect=()=>({left:32,right:372,top:32,bottom:32+height,width:340,height});
+      const create=document.createElement;
+      document.createElement=(...args)=>{
+        const element=create(...args),original=element.getBoundingClientRect;
+        element.getBoundingClientRect=()=>{
+          if(element===picker.assigned)return {height:Math.min(64,picker.chips.size*30)};
+          if(element!==picker.element)return original();
+          const content=16+49+parseFloat(picker.header.style.height)+(parseFloat(picker.assignedViewport.style.height)||0)+
+            parseFloat(picker.list.style.height)+43;
+          const h=Math.min(content,parseFloat(element.style.maxHeight)),bottom=parseFloat(element.style.top)||0;
+          return {left:40,right:304,width:264,top:bottom-h,bottom,height:h};
+        };
+        return element;
+      };
+      picker.open([a.id],{parent});const bottom=picker.element.getBoundingClientRect().bottom;
+      expect(picker.clearButton.hidden).toBe(true);
+      for(const tag of [null,"#one","#two","#three"]) {
+        if(tag)picker.apply(tag);
+        const box=picker.element.getBoundingClientRect();
+        expect(box.top).toBeGreaterThanOrEqual(40);expect(box.bottom).toBeLessThanOrEqual(32+height-8);
+        expect(box.bottom).toBe(bottom);
+      }
+      expect(picker.clearButton.hidden).toBe(false);
     }
   });
   test("a visible animation is not forced to its endpoint before the last frame, while hidden cleanup remains bounded",()=>{
@@ -3562,12 +4309,12 @@ describe("stroke tag picker and semantic ink",()=>{
     for(const child of picker.rows.children)child.getBoundingClientRect=()=>({top:parseFloat(child.style.top)-picker.list.scrollTop});
     picker.rows.getBoundingClientRect=()=>({top:-picker.list.scrollTop});
     picker.apply("#aaa");const slide=picker.animations.get(row);
-    expect(slide.keyframes).toEqual([{transform:"translateY(-32px)"},{transform:"none"}]);
+    expect(slide.keyframes).toEqual([{transform:"translateY(-48px)"},{transform:"none"}]);
     expect(picker.filtered[0]).toBe("#aaa");expect(picker.list.scrollTop).toBe(320);expect(document.activeElement).toBe(row);
     catalog=[...catalog,"#aaa"].sort();picker.refresh();
     expect(picker.animations.get(row)).toBe(slide);expect(slide.cancelled).toBeUndefined();
     expect(picker.rows.children.find(item=>item.dataset.tag==="#tag-12")).toBe(row);expect(picker.list.scrollTop).toBe(320);
-    advance(100);expect(picker.animations.size).toBe(0);
+    advance(160);expect(picker.animations.size).toBe(0);
   });
   test("tag edits fade only a successfully consumed ellipse and Undo restores it atomically",async()=>{
     for(const action of ["add","chip","ellipse"]) {
@@ -3632,19 +4379,20 @@ describe("stroke tag picker and semantic ink",()=>{
     const insert=document.body.insertBefore.bind(document.body);
     document.body.insertBefore=(child,next)=>{if(next&&next.parentNode!==document.body)throw Error("Detached insertion anchor");return insert(child,next);};
     view.scrollEl.getBoundingClientRect=()=>({left:0,top:0,right:340,bottom:1000,width:340,height:1000});
-    picker.open([a.id],{parent});expect(picker.bundle).not.toBeNull();expect(parent.parentNode).toBe(picker.bundle);
-    expect(picker.bundle.children).toEqual([parent,picker.element]);
+    picker.open([a.id],{parent});expect(parent.style.visibility).toBe("hidden");expect(parent.parentNode===document.body).toBe(true);
+    expect(document.body.children.includes(picker.element)).toBe(true);
     expect(()=>picker.close()).not.toThrow();expect(parent.parentNode).toBe(document.body);
-    expect(picker.bundle).toBeNull();expect(picker.session).toBeNull();
+    expect(parent.style.visibility).toBe("");expect(picker.session).toBeNull();
   });
-  test("picker sits to the right with aligned bottoms and shifts the whole pair away from the viewport edge",()=>{
+  test("tag picker shares file top anchoring and moves the pair horizontally without lifting its parent",()=>{
     for(const left of [10,650]) {
       const {view,picker,a,document}=setup();picker.close();const parent=document.createElement("div");document.body.appendChild(parent);
       parent.getBoundingClientRect=()=>{const [dx=0,dy=0]=(parent.style.translate||"").split(" ").map(value=>parseFloat(value)||0);return {left:left+dx,right:left+216+dx,top:400+dy,bottom:500+dy,width:216,height:100};};
       picker.open([a.id],{parent});const box=parent.getBoundingClientRect();
       expect(parseFloat(picker.element.style.left)-box.right).toBe(6);
-      expect(parseFloat(picker.element.style.top)).toBe(box.bottom);
-      expect(parseFloat(picker.element.style.left)+264).toBeLessThanOrEqual(792);expect(box.left).toBeGreaterThanOrEqual(8);
+      expect(parseFloat(picker.element.style.top)-picker.placementHeight).toBe(box.top);expect(box.top).toBe(400);
+      expect(picker.element.style.width).toBe("320px");
+      expect(parseFloat(picker.element.style.left)+320).toBeLessThanOrEqual(792);expect(box.left).toBeGreaterThanOrEqual(8);
     }
   });
   test("list inertia advances independently, stops on a new contact and respects reduced motion",()=>{
@@ -3666,7 +4414,7 @@ describe("stroke tag picker and semantic ink",()=>{
       const e=type=>({...event(x,y,type),target:view.svg,pointerType:"pen",buttons:type==="pointerdown"?1:0,stopPropagation(){}});
       view.onPointerDown(e("pointerdown"));view.onPointerEnd(e("pointerup"));};
     const undo=view.engine.history.undoCount;tap();advance(350);expect(navigated).toBe(0);expect(view.engine.history.undoCount).toBe(undo);
-    tap();advance(100);tap();expect(view.strokeLinks.menu.buttons.map(item=>item.action)).toEqual(["tags","remove-tags","color"]);
+    tap();advance(100);tap();expect(view.strokeLinks.menu.buttons.map(item=>item.action)).toEqual(["tags","color"]);
     expect(view.engine.getContentStrokes()).toHaveLength(2);expect(view.engine.tags.tags(a)).toEqual(["#one"]);
   });
   test("lower-button navigation from the tag picker discards drafts without activating a chip or leaving a contact",()=>{
@@ -3798,6 +4546,16 @@ describe("stroke link interactions",()=>{
     draw([[510,510],[560,510]]);expect(view.engine.history.undoCount).toBe(history+1);
     view.toolHost.deactivate();expect(view.engine.links.get(link.id).targetStrokeIds).toEqual([b.id,c.id]);
   });
+  test("choosing a link tool keeps the menu fade through synchronous mode cleanup", () => {
+    const { view, links, create, document, advance, timers } = setup(), link = create(), animations = recordAnimations(document, "createElement");
+    links.openMenu(link.id, null, { clientY: 250 }); links.menu.shell.showPage("link");
+    const before = view.getViewData(), undo = view.engine.history.undoCount;
+    links.selectAction("append", link.id); const exit = animations.at(-1);
+    expect(exit.options.duration).toBe(100); expect(exit.element.parentNode).toBe(document.body);
+    expect(links.menu).toBeNull(); expect(view.toolHost.mode).toBe("stroke-link"); expect(view.widthSession).toBeNull();
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo);
+    advance(100); expect(exit.cancelled).toBe(true); expect(exit.element.parentNode).toBeNull(); expect(timers.size).toBe(0);
+  });
   test("the contextual link mode reuses Space/native exit ownership, keeps draft context through pan and cancels Pie gestures",()=>{
     for(const source of ["space","native"]){
       const h=setup(),{view,a,pen,advance}=h,before=view.getViewData(),space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
@@ -3822,10 +4580,10 @@ describe("stroke link interactions",()=>{
   test("edit menu consumes the complete outside contact; delete removes only the link and keyboard append works",()=>{
     const {view,links,create,pen,draw,document}=setup(),link=create(),before=view.getViewData();links.openMenu(link.id);
     draw([[700,550],[730,580]]);expect(links.menu).toBeNull();expect(links.pointer).toBeNull();expect(view.getViewData()).toBe(before);
-    links.openMenu(link.id);const remove=links.menu.buttons.find(item=>item.action==="remove").element;
+    links.openMenu(link.id);links.selectAction("link-menu",link.id);const remove=links.menu.buttons.find(item=>item.action==="remove").element;
     view.onPointerDown(pen(240,260,"pointerdown",{target:remove,buttons:1}));view.onPointerEnd(pen(240,260,"pointerup",{target:remove}));
     expect(view.engine.links.all).toHaveLength(0);expect(view.engine.getContentStrokes()).toHaveLength(3);
-    view.engine.undo();view.renderAll();links.openMenu(link.id);document.activeElement=links.menu.buttons.find(item=>item.action==="append").element;
+    view.engine.undo();view.renderAll();links.openMenu(link.id);links.selectAction("link-menu",link.id);document.activeElement=links.menu.buttons.find(item=>item.action==="append").element;
     view.onKeyDown({code:"Enter",preventDefault(){}});expect(view.toolHost.mode).toBe("stroke-link");
   });
   test("hover uses a fixed anchor, survives its corridor and preview, then closes after 140ms",()=>{
@@ -3922,7 +4680,7 @@ describe("stroke link interactions",()=>{
     expect(parseFloat(svg.attributes.width)).toBeGreaterThan(parseFloat(content.style.maxWidth));
     view.engine.document.removeStrokes(["b","huge"]);view.renderAll();
     links.preview.open(view.engine.links.get(link.id),links.sourceBox(link.id));expect(links.preview.element.firstChild.textContent).toContain("Цель удалена");
-    links.openMenu(link.id);expect(links.menu.buttons).toHaveLength(4);
+    links.openMenu(link.id);expect(links.menu.buttons.map(item=>item.action)).toEqual(["link-menu","files-menu","color"]);
   });
   test("semantic source styling updates cached wet and compiled paths and unlink restores the original color",()=>{
     for(const compiled of [false,true]){
@@ -4111,7 +4869,7 @@ describe("alternative action menu", () => {
     const before=view.getViewData(),top=view.scrollEl.scrollTop;
     view.onKeyDown(space);expect(view.panState).toBeNull();expect(menu.isOpen).toBe(false);
     advance(80);view.onKeyUp(space);
-    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","Создать CallOut","Встроить заметку"]);
+    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","Добавить заливку","Встроить заметку"]);
     expect(view.scrollEl.scrollTop).toBe(top);expect(view.getViewData()).toBe(before);
     view.onKeyDown(space);advance(80);view.onKeyUp(space);expect(menu.isOpen).toBe(false);
   });

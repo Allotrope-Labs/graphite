@@ -4,6 +4,9 @@ const { StrokeLinkPreview } = require("./preview");
 const { StrokeLinkNavigation } = require("./navigation");
 const { WaveEditSession } = require("../alternative-tools/wave-edit-session");
 const { StrokeWidthControl } = require("../alternative-tools/stroke-width-control");
+const { ContextMenu } = require("../context-menu");
+const { playMenuExit, finishMenuExits } = require("../menu-motion");
+const { colorLabel, colorCSS } = require("../../engine/color-values");
 
 const TAP_MAX_MS=250,DOUBLE_TAP_MS=350,TAP_DRIFT_PX=5,HIT_PX=6,HOVER_MS=450,HOVER_NOISE_PX=12;
 
@@ -121,7 +124,7 @@ class StrokeLinkController {
     if(!contact||event.type!=="pointerup"||contact.pointerId!==event.pointerId||this.win.performance.now()-contact.started>TAP_MAX_MS)return false;
     const candidates=this.editCandidates(event).filter(item=>contact.scopes.includes(item.scope.key));
     if(contact.id?this.hit(event)?.id!==contact.id:!candidates.length)return false;
-    if(contact.second){this.openMenu(contact.id,candidates);return true;}
+    if(contact.second){this.openMenu(contact.id,candidates,event);return true;}
     const pending=this.pending={id:contact.id,scopes:contact.scopes,at:this.win.performance.now(),timer:null};
     pending.timer=this.win.setTimeout(()=>{
       if(this.pending!==pending)return;this.pending=null;
@@ -173,7 +176,7 @@ class StrokeLinkController {
     if(this.hoverTimer!==null)this.win.clearTimeout(this.hoverTimer);this.hoverTimer=null;
     this.cancelClose();this.hover=null;this.preview.close();
   }
-  openMenu(id,candidates=null) {
+  openMenu(id,candidates=null,point=null) {
     this.view.colorPicker?.clearExits();
     this.view.filePicker?.close();
     this.view.tagPicker?.close();
@@ -185,127 +188,109 @@ class StrokeLinkController {
     const sourceIds=scope?.ids||link?.sourceStrokeIds;if(!sourceIds?.length)return;
     const inkBox=scope?.box||this.view.engine.widths.bounds(this.view.engine.links.resolve(sourceIds)),v=this.view,r=v.svg.getBoundingClientRect();
     const box={right:r.left+(inkBox.maxX-v.canvasOrigin.x)*v.zoom,bottom:r.top+(inkBox.maxY-v.canvasOrigin.y)*v.zoom};
-    const element=this.doc.createElement("div");element.className="graphite-alternative-menu graphite-link-menu";
-    element.setAttribute("role","dialog");element.setAttribute("aria-label","Редактирование штрихов");element.setAttribute("data-graphite-ui","true");
-    this.doc.body.appendChild(element);this.menu={element,buttons:[],linkId:id,sourceIds:[...sourceIds],box,scopes:available};
+    const cursorY=Number.isFinite(point?.clientY)?point.clientY:null;
+    const shell=new ContextMenu(this.view,{label:"Редактирование штрихов",className:"graphite-stroke-editor",unfold:cursorY!==null,
+      onAction:(action,target,keyboard)=>this.selectAction(action,this.menu?.linkId,target,keyboard),onClose:()=>this.closeMenu(true),
+      onBack:()=>this.closeMenuChildren()});
+    const element=shell.element;
+    shell.anchor={...box,bottom:cursorY??box.bottom};shell.onPosition=()=>this.positionMenu();
+    this.menu={element,shell,linkId:id,sourceIds:[...sourceIds],box,scopes:available,cursorY};
+    Object.defineProperty(this.menu,"buttons",{get:()=>shell.entries});
     if(available.length>1) {
       const chooser=this.doc.createElement("select");chooser.className="graphite-scope-chooser";chooser.setAttribute("aria-label","Группа штрихов");
-      const tied=!id&&candidates?.length>1&&Math.abs(candidates[0].distance-candidates[1].distance)<.5;
+      const tied=candidates?.length>1;
       if(tied){const option=this.doc.createElement("option");option.value="";option.textContent="Выберите группу";chooser.appendChild(option);}
       for(const item of available){const option=this.doc.createElement("option");option.value=item.key;
          option.textContent=`${item.facets.map(facet=>facet.kind==='width'?`Толщина +${facet.record.increase}%`:facet.kind==='color'?'Цвет':facet.kind==='link'?'Ссылка':facet.kind==='files'?'Файлы':'Теги').join(' · ')} · ${this.view.engine.links.resolve(item.ids).length} штр.`;chooser.appendChild(option);}
-      chooser.value=tied?"":scope.key;this.menu.chooser=chooser;element.appendChild(chooser);
+       chooser.value=tied?"":scope.key;this.menu.chooser=chooser;shell.accessory.appendChild(chooser);
       chooser.addEventListener("change",()=>{const selected=available.find(item=>item.key===chooser.value);if(selected){this.mountScope(selected);this.navigation.showHighlight(this.view.engine.links.resolve(selected.ids));}});
-      if(tied){this.positionMenu();chooser.focus?.({preventScroll:true});return;}
+       if(tied){shell.setPage("root",{title:"Выберите группу",subtitle:"Выбранные штрихи подсветятся на холсте"});shell.showPage("root",{focus:false});this.positionMenu();chooser.focus?.({preventScroll:true});return;}
     }
     this.mountScope(scope||{ids:sourceIds,facets:[]});
     this.positionMenu();
-    (this.menu.buttons[0]?.element||this.menu.control.slider).focus?.({preventScroll:true});
+    shell.showPage("root");
   }
   mountScope(scope) {
     const menu=this.menu;if(!menu)return;
     const previous=menu.session;menu.session=null;
-    if(this.view.colorPicker?.session?.parent===menu.element)this.view.colorPicker.close(false);
-    if(this.view.tagPicker?.session?.parent===menu.element)this.view.tagPicker.close(false);
-    if(this.view.filePicker?.session?.parent===menu.element)this.view.filePicker.close(false);
+    this.closeMenuChildren();
     menu.control?.destroy();previous?.close(false);
-    for(const item of menu.buttons)item.element.remove();
-    menu.fileTargets?.remove();
     menu.sourceIds=[...scope.ids];menu.linkId=scope.facets.find(facet=>facet.kind==='link')?.record.id||scope.facets.find(facet=>facet.kind==='tags')?.key||scope.key;
-    const link=this.selectionLink(menu.sourceIds),tagged=this.view.engine.tags?.selection(menu.sourceIds).length;
+    const link=this.selectionLink(menu.sourceIds);
     if(link)menu.linkId=link.id;
-    menu.buttons=[];
-    menu.fileTargets=this.doc.createElement("div");menu.fileTargets.className="graphite-file-targets";
-    menu.element.appendChild(menu.fileTargets);
-    const actions=[...(tagged?[["tags","Изменить теги"],["remove-tags","Удалить все теги"]]:[]),
-      ...(link&&!link.tagOnly?[["append","Дополнить штрихи"],["remove","Удалить связь на холсте"]]:[]),["color","Изменить цвет"]];
-    menu.buttons.push(...actions.map(([action,label])=>{
-      const button=this.doc.createElement("button");button.className="graphite-alternative-slot";
-      button.setAttribute("type","button");button.textContent=label;
-      menu.element.appendChild(button);return {element:button,action};
-    }));
     menu.session=new WaveEditSession(this.view,menu.sourceIds);menu.control=new StrokeWidthControl(this.view,menu.session);
-    menu.element.appendChild(menu.control.element);menu.element.classList.add("has-inline-control");
-    this.refreshFileTargets();
+    const box=this.view.engine.widths.bounds(menu.session.targets),r=this.view.svg.getBoundingClientRect();
+    menu.box={right:r.left+(box.maxX-this.view.canvasOrigin.x)*this.view.zoom,bottom:r.top+(box.maxY-this.view.canvasOrigin.y)*this.view.zoom};
+    menu.shell.anchor={...menu.box,bottom:menu.cursorY??menu.box.bottom};
+    this.refreshMenu();menu.shell.showPage("root",{focus:false});
   }
   selectionLink(ids) {
-    const selected=new Set(this.view.engine.links.resolve(ids));
-    return this.view.engine.links.all.find(link=>this.view.engine.links.sources(link).some(stroke=>selected.has(stroke)));
+    const selected=this.view.engine.links.resolve(ids).map(stroke=>stroke.id).sort().join("\n");
+    return this.view.engine.links.all.find(link=>this.view.engine.links.sources(link).map(stroke=>stroke.id).sort().join("\n")===selected);
   }
   refreshFileTargets() {
-    const menu=this.menu;if(!menu?.fileTargets)return;
-    // Refresh only this section: rebuilding the scope closes its open picker
-    // and replaces the frozen width-editing session.
-    const targets=this.view.engine.files?.selection(menu.sourceIds)||[],buttons=menu.buttons.filter(item=>!item.fileTarget),fileButtons=[];
-    const launcher=buttons.find(item=>item.action==="add-file"),linked=!!this.selectionLink(menu.sourceIds)||targets.length>0;
-    if(linked&&!launcher) {
-      const add=this.doc.createElement("button");add.type="button";add.className="graphite-alternative-slot";add.textContent="Ссылки на заметки/файлы";
-      const color=buttons.findIndex(item=>item.action==="color");
-      menu.element.insertBefore(add,buttons[color]?.element||menu.control?.element||null);buttons.splice(color<0?buttons.length:color,0,{element:add,action:"add-file"});
-    } else if(!linked&&launcher) {launcher.element.remove();buttons.splice(buttons.indexOf(launcher),1);}
-    menu.fileTargets.replaceChildren();
-    for(const target of targets) {
-      const row=this.doc.createElement("div");row.className="graphite-file-target";
-      const name=this.doc.createElement("strong"),path=this.doc.createElement("small");name.textContent=target.alias||target.linkText.split("/").pop();path.textContent=target.linkText;
-      row.append(name,path);menu.fileTargets.appendChild(row);
-      for(const [action,label]of [["replace-file","Изменить"],["remove-file","Удалить"]]) {
-        const button=this.doc.createElement("button");button.type="button";button.textContent=label;button.className="graphite-file-target-action";
-        row.appendChild(button);fileButtons.push({element:button,action,target,fileTarget:true});
-      }
-    }
-    menu.buttons=[...fileButtons,...buttons];
-    this.positionMenu();
+    this.refreshMenu();
   }
   refreshMenu() {
-    if(!this.menu)return;
-    const ids=[...this.menu.sourceIds];this.syncEditScopes();
-    const scope=this.editScopes.find(scope=>this.view.engine.links.resolve(scope.ids).map(s=>s.id).sort().join()===this.view.engine.links.resolve(ids).map(s=>s.id).sort().join());
-    this.mountScope(scope||{ids,facets:[]});
+    const menu=this.menu;if(!menu?.session)return;
+    const {shell}=menu,engine=this.view.engine,ids=menu.sourceIds,link=this.selectionLink(ids),targets=engine.files?.selection(ids)||[],tags=engine.tags.selection(ids),color=engine.colors.selection(ids);
+    const linked=!!link||targets.length>0;
+    shell.setPage("root",{title:`Штрихи · ${engine.links.resolve(ids).length}`,controls:[menu.control],groups:[
+      {label:link||linked||tags.length?"Связи и теги":"",items:[
+        ...(link?[{action:"link-menu",label:"Связь на холсте",description:`Связано: ${engine.links.targets(link).length} штрихов`,icon:"link",next:true}]:[]),
+        ...(linked?[{action:"files-menu",label:"Ссылки на файлы",description:targets.length?`Ссылок: ${targets.length}`:"Добавить ссылку",icon:"file-symlink",next:true}]:[]),
+        ...(tags.length?[{action:"tags",label:"Теги",description:tags.map(item=>item.tag).join(", "),icon:"tag",next:true}]:[])
+      ]},
+      {label:"Оформление",items:[{action:"color",label:"Цвет",description:color.mixed?"Разные цвета":color.color?colorLabel(color.color):"Обычный",color:color.mixed?null:colorCSS(color.color),icon:"palette",next:true},{control:menu.control.element}]}
+    ]});
+    if(link)shell.setPage("link",{title:"Связь на холсте",subtitle:`Связано: ${engine.links.targets(link).length} штрихов`,groups:[
+      {items:[{action:"append",label:"Добавить штрихи к связи",description:"Выберите ещё штрихи, к которым ведёт связь",icon:"link"}]},
+      {separated:true,items:[{action:"remove",label:"Убрать связь",description:"Все штрихи останутся на холсте",icon:"unlink",variant:"detach"}]}
+    ]});
+    const groups=targets.map(target=>({label:target.alias||target.linkText.split("/").pop(),items:[
+      {key:`replace:${target.id}`,action:"replace-file",label:"Изменить",description:target.linkText,target,icon:"pencil",next:true},
+      {key:`remove:${target.id}`,action:"remove-file",label:"Убрать",target,icon:"unlink",variant:"detach"}
+    ]}));
+    shell.setPage("files",{title:"Ссылки на файлы",groups:[...groups,{separated:targets.length>0,items:[{action:"add-file",label:"Добавить ссылку",icon:"plus",next:true}]}]});
+    menu.fileTargets=shell.pages.get("files").element;
+    if(shell.page==="link"&&!link||shell.page==="files"&&!linked)shell.showPage("root",{focus:false});
+    menu.control.refresh();this.positionMenu();
   }
   positionMenu() {
-    if(!this.menu)return;const {element,box}=this.menu,viewport=this.view.scrollEl.getBoundingClientRect(),rect=element.getBoundingClientRect();
-    const height=(rect.height||98)-(this.menu.control?.extraHeight||0),reserve=this.menu.control?26:0;
-    element.style.maxWidth=`${Math.max(0,viewport.right-viewport.left-16)}px`;
-    element.style.left=`${Math.max(viewport.left+8,Math.min(viewport.right-(rect.width||256)-8,box.right+6))}px`;
-    element.style.top=`${Math.max(viewport.top+8+reserve,Math.min(viewport.bottom-height-8-reserve,box.bottom))}px`;
+    if(!this.menu)return;const {element}=this.menu;this.menu.shell?.position();
     if(this.view.filePicker?.session?.parent===element)this.view.filePicker.alignToParent();
+    if(this.view.tagPicker?.session?.parent===element)this.view.tagPicker.alignToParent();
     if(this.view.colorPicker?.session?.parent===element)this.view.colorPicker.alignToParent();
   }
-  closeMenu() {
-    const menu=this.menu;this.menu=null;
+  closeMenuChildren() {
+    const menu=this.menu;
     if(menu&&this.view.colorPicker?.session?.parent===menu.element)this.view.colorPicker.close(false);
     if(menu&&this.view.tagPicker?.session?.parent===menu.element)this.view.tagPicker.close(false);
     if(menu&&this.view.filePicker?.session?.parent===menu.element)this.view.filePicker.close(false);
-    menu?.control?.destroy();menu?.session?.close();menu?.element.remove();
+  }
+  closeMenu(preserveContact=false,{animate=true}={}) {
+    const menu=this.menu;if(animate&&menu?.shell?.opened)playMenuExit(this.view,menu.element,{owner:this});
+    this.closeMenuChildren();this.menu=null;
+    menu?.control?.destroy();menu?.session?.close();
+    menu?.shell?.destroy({preserveContact,animate:false});
+    if(menu?.shell?.pointer)this.menuContact=menu.shell;
+    if(!preserveContact){this.menuContact?.releasePointer();this.menuContact=null;}
+    menu?.element.remove();this.view.scrollEl.focus?.({preventScroll:true});
   }
   menuPointer(event) {
     if(this.menu&&this.view.colorPicker?.session?.parent===this.menu.element&&!this.menu.element.contains(event.target))return false;
     if(this.menu&&this.view.tagPicker?.session?.parent===this.menu.element&&!this.menu.element.contains(event.target))return false;
     if(this.menu&&this.view.filePicker?.session?.parent===this.menu.element&&!this.menu.element.contains(event.target))return false;
-    if(this.menu?.control?.handlePointer(event))return true;
-    if(this.menu?.chooser?.contains(event.target))return true;
-    if(this.pointer) {
-      if(event.pointerId!==this.pointer.id)return false;
-      event.preventDefault();event.stopPropagation?.();
-      if(['pointerup','pointercancel','lostpointercapture'].includes(event.type)) {
-        const press=this.pointer;this.pointer=null;
-        const action=event.type==="pointerup"&&press.button?.element.contains(event.target)&&
-          Math.hypot(event.clientX-press.x,event.clientY-press.y)<=8?press.button.action:null;
-        if(press.capture?.hasPointerCapture?.(press.id))press.capture.releasePointerCapture(press.id);
-         if(action)this.selectAction(action,press.linkId,press.button?.target);
-      }
-      return true;
-    }
-    if(!this.menu||event.type!=="pointerdown"||event.button!==0||event.isPrimary===false)return false;
-    event.preventDefault();event.stopPropagation?.();
-    const button=this.menu.buttons.find(item=>item.action&&item.element.contains(event.target));
-    this.pointer={id:event.pointerId,button,linkId:this.menu.linkId,x:event.clientX,y:event.clientY};
-    if(!this.menu.element.contains(event.target))this.closeMenu();
-    try {event.target?.setPointerCapture(event.pointerId);this.pointer.capture=event.target;}catch{}
-    return true;
+    const shell=this.menuContact||this.menu?.shell;if(!shell)return false;
+    const handled=shell.handlePointer(event);this.pointer=shell.pointer;
+    if(!shell.pointer&&this.menuContact===shell)this.menuContact=null;return handled;
   }
-  selectAction(action,id,target) {
+  selectAction(action,id,target,keyboard=false) {
     const link=this.menu?{...(this.semantic(id)||{id,tagOnly:true}),sourceStrokeIds:this.menu.sourceIds}:this.semantic(id);if(!link)return;
+    if(action==='link-menu'||action==='files-menu') {
+      this.closeMenuChildren();this.menu.shell.showPage(action==='link-menu'?'link':'files',{launcher:action});return;
+    }
+    this.menu?.shell?.rememberLauncher(action,target);
     if(action==='color') { this.view.colorPicker?.openInk(this.menu.session,this.menu.element); return; }
     this.view.colorPicker?.close(false);
     if(action==='tags'){
@@ -316,7 +301,7 @@ class StrokeLinkController {
     if(action==='add-file'||action==='replace-file'){
       const picker=this.view.filePicker,replacing=action==='replace-file'?target:null;
       if(picker.session?.parent===this.menu.element&&(picker.replacing?.id||null)===(replacing?.id||null))picker.close(false);
-      else picker.open(link.sourceStrokeIds,{parent:this.menu.element,target:replacing,keyboard:this.doc.activeElement?.tagName==='BUTTON'});
+       else picker.open(link.sourceStrokeIds,{parent:this.menu.element,target:replacing,keyboard});
       return;
     }
     if(action==='remove-file') {
@@ -327,30 +312,23 @@ class StrokeLinkController {
       }return;
     }
     if(action?.startsWith('navigate:')){const choice=this.menu.choices[Number(action.slice(9))];this.closeMenu();choice?.run();return;}
+    const selectedLink=this.menu?this.selectionLink(this.menu.sourceIds):this.view.engine.links.get(id);
     this.view.tagPicker?.close();this.closeMenu();
     this.view.cancelPreviewWork();
-    if(action==='append')this.view.activateTool("stroke-link",{sourceIds:link.sourceStrokeIds,linkId:id});
-    else if(action==='remove-tags'?this.view.engine.tags.remove(link.sourceStrokeIds):this.view.engine.links.remove(id)){this.view.renderAll();this.view.markDirty();this.view.saveNow();}
+    if(action==='append'&&selectedLink)this.view.activateTool("stroke-link",{sourceIds:selectedLink.sourceStrokeIds,linkId:selectedLink.id});
+    else if(action==='remove-tags'?this.view.engine.tags.remove(link.sourceStrokeIds):action==='remove'&&selectedLink&&this.view.engine.links.remove(selectedLink.id)){this.view.renderAll();this.view.markDirty();this.view.saveNow();}
     this.view.scrollEl.focus?.({preventScroll:true});
   }
   keyDown(event) {
     if(!this.menu)return false;
     if(this.view.tagPicker?.element?.contains(event.target)||this.view.filePicker?.element?.contains(event.target))return false;
-    if(this.menu.control?.keyDown(event))return true;
-    if(event.code==='Escape'){event.preventDefault();event.stopPropagation?.();this.closeMenu();this.view.scrollEl.focus?.({preventScroll:true});return true;}
-    if(this.doc.activeElement===this.menu.chooser)return false;
-    const items=this.menu.buttons.filter(item=>item.action),buttons=items.map(item=>item.element),index=buttons.indexOf(this.doc.activeElement);
-    if(event.code==='ArrowDown'||event.code==='ArrowUp') {
-      if(!buttons.length)return false;event.preventDefault();buttons[(index+(event.code==='ArrowDown'?1:buttons.length-1))%buttons.length].focus();return true;
-    }
-    if(event.code==='Enter'&&buttons.length){event.preventDefault();const item=items[Math.max(0,index)];this.selectAction(item.action,this.menu.linkId,item.target);return true;}
-    return false;
+    return this.menu.shell.keyDown(event);
   }
-  reset() {
+  reset({preserveMenuExit=false}={}) {
     this.view.filePicker?.close(false);
     for(const timer of this.feedbackTimers)this.win.clearTimeout(timer);this.feedbackTimers.clear();
     for(const path of this.view.strokePaths.values())path.classList.remove("graphite-tag-tap");
-    this.contact=null;this.clearPending();this.hideHover();this.closeMenu();this.navigation.clear();
+    this.contact=null;this.clearPending();this.hideHover();this.closeMenu(false,{animate:false});if(!preserveMenuExit)finishMenuExits(this.view,this);this.navigation.clear();
     const pointer=this.pointer;this.pointer=null;
     if(pointer?.capture?.hasPointerCapture?.(pointer.id))pointer.capture.releasePointerCapture(pointer.id);
   }
@@ -364,11 +342,10 @@ class StrokeLinkController {
       run:()=>void this.view.app.workspace.openLinkText(target.linkText,this.view.file?.path||"",false)});
     if(!choices.length)return false;
     if(choices.length===1){choices[0].run();return true;}
-    this.closeMenu();const element=this.doc.createElement("div"),box=this.sourceBox(id);element.className="graphite-alternative-menu graphite-link-menu";
-    element.setAttribute("role","dialog");element.setAttribute("aria-label","Куда перейти");this.doc.body.appendChild(element);
-    this.menu={element,buttons:[],choices,linkId:id,sourceIds:semantic.sourceStrokeIds,box:{right:box.right,bottom:box.bottom}};
-    for(const [i,choice]of choices.entries()){const button=this.doc.createElement("button");button.type="button";button.className="graphite-alternative-slot";button.textContent=choice.label;element.appendChild(button);this.menu.buttons.push({element:button,action:`navigate:${i}`});}
-    this.positionMenu();return true;
+    this.closeMenu();const box=this.sourceBox(id),shell=new ContextMenu(this.view,{label:"Куда перейти",onClose:()=>this.closeMenu(true),onAction:action=>this.selectAction(action,id)});
+    this.menu={element:shell.element,shell,choices,linkId:id,sourceIds:semantic.sourceStrokeIds,box:{right:box.right,bottom:box.bottom}};
+    Object.defineProperty(this.menu,"buttons",{get:()=>shell.entries});shell.anchor=this.menu.box;
+    shell.setPage("root",{title:"Куда перейти",groups:[{items:choices.map((choice,i)=>({action:`navigate:${i}`,label:choice.label}))}]});shell.showPage("root");return true;
   }
 }
 

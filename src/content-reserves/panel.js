@@ -8,14 +8,15 @@ let serial = 0;
 class ContentReservePanel extends PenPanel {
   open({ strokeId, reserveId, parent } = {}) {
     this.view.embedPicker?.close(false); this.view.filePicker?.close(false); this.view.tagPicker?.close(false); this.view.colorPicker?.close(false);
-    const session = this.create(parent, "Резервы рисунка"); session.strokeId = strokeId;
-    this.node("strong", "graphite-pen-header", "Резервы рисунка"); this.list = this.node("div", "graphite-pen-list"); this.list.setAttribute("data-pen-scroll", "true");
+    const session = this.create(parent, strokeId ? "Резервы рамки" : "Резервы рисунка"); session.strokeId = strokeId;
+    this.list = this.node("div", "graphite-pen-list"); this.list.setAttribute("data-pen-scroll", "true");
     this.footer = this.node("div", "graphite-pen-footer"); this.status = this.node("div", "graphite-pen-hint", "Резервы сохраняются внутри файла рисунка", this.footer); this.status.setAttribute("aria-live", "polite");
     this.renderList(); this.position(); this.element.focus({ preventScroll: true });
     if (reserveId) this.select(reserveId); return true;
   }
   renderList() {
     if (!this.session) return; this.clearPreview(); this.selected = null; this.list.replaceChildren();
+    this.footer.replaceChildren(); this.status = this.node("div", "graphite-pen-hint", "Резервы сохраняются внутри файла рисунка", this.footer); this.status.setAttribute("aria-live", "polite");
     const owner = this.view.engine.getContentStrokes().find(stroke => stroke.id === this.session.strokeId);
     const reserves = this.view.engine.reserves.all.filter(reserve => !owner || reserve.ownerStrokeIds.some(id => resolvesStroke(owner, new Set([id]))));
     for (const reserve of reserves) this.button(`${this.view.engine.reserves.count(reserve)} объектов · ${new Date(reserve.createdAt).toLocaleString()}`, `select:${reserve.id}`, this.list);
@@ -25,10 +26,12 @@ class ContentReservePanel extends PenPanel {
     const preview = this.view.engine.reserves.preview(id, { mode }); if (!preview || !this.session) return;
     this.clearPreview(); this.selected = { id, mode }; this.list.replaceChildren(); this.button("← К резервам", "list", this.list);
     this.node("strong", "graphite-pen-header", `${this.view.engine.reserves.count(preview.reserve)} объектов`, this.list);
-    this.button(`${mode === "replace" ? "● " : ""}Вернуть вместо встраивания`, "replace", this.list);
-    this.button(`${mode === "beside" ? "● " : ""}Разместить рядом`, "beside", this.list);
+    const modes = this.node("div", "graphite-reserve-modes", null, this.list); modes.setAttribute("role", "group"); modes.setAttribute("aria-label", "Куда вернуть");
+    this.node("strong", "graphite-pen-header", "Куда вернуть", modes);
+    for (const [value, label] of [["replace", "Вместо встраивания"], ["beside", "Рядом с рамкой"]]) this.button(label, value, modes).setAttribute("aria-pressed", String(mode === value));
     this.node("p", "graphite-pen-hint", `Пересечения с новыми объектами: ${preview.collisions.length}. Новые штрихи сохранятся.`, this.list);
-    this.button("Восстановить", "restore", this.list, "mod-cta"); this.button("Удалить резерв…", "delete", this.list, "mod-warning");
+    this.footer.replaceChildren(); this.status = this.node("div", "graphite-pen-hint", null, this.footer); this.status.setAttribute("aria-live", "polite");
+    this.button("Восстановить", "restore", this.footer, "mod-cta"); this.button("Удалить резерв…", "delete", this.footer, "mod-warning");
     this.status.textContent = "Предпросмотр на холсте · Esc — отмена";
     this.drawPreview(preview);
   }
@@ -52,19 +55,19 @@ class ContentReservePanel extends PenPanel {
   }
   clearPreview() { this.previewLayer?.remove(); this.previewLayer = null; }
   action(action) {
-    if (action === "back") { this.close(); return; }
+    if (action === "back" || action === "close") { this.close(action === "close"); return; }
     if (action === "list") { this.renderList(); return; }
     if (action?.startsWith("select:")) { this.select(action.slice(7)); return; }
     const selected = this.selected; if (!selected || this.session?.document !== this.view.engine.document) return;
     if (action === "replace" || action === "beside") { this.select(selected.id, action); return; }
-    if (action === "delete") { this.list.replaceChildren(); this.node("p", "graphite-pen-hint", "Удалить этот резерв из рисунка?", this.list); this.button("Удалить резерв", "confirm-delete", this.list, "mod-warning"); this.button("Отмена", selected.mode, this.list); return; }
+    if (action === "delete") { this.list.replaceChildren(); this.footer.replaceChildren(); this.node("p", "graphite-pen-hint", "Удалить этот резерв из рисунка?", this.list); this.button("Удалить резерв", "confirm-delete", this.footer, "mod-warning"); this.button("Отмена", selected.mode, this.footer); return; }
     if (action === "restore" || action === "confirm-delete") {
       this.view.cancelPreviewWork(); const changed = action === "restore" ? this.view.engine.reserves.restore(selected.id, {mode:selected.mode}) : this.view.engine.reserves.delete(selected.id);
       if (changed) { this.close(); this.view.renderAll(); this.view.markDirty(); void this.view.saveNow();
-        if (this.view.flashcards?.menu) this.view.flashcards.openMenu(this.view.flashcards.menu.id);
+        this.view.flashcards?.refreshMenuActions();
       } else this.status.textContent = "Резерв изменился или его идентификаторы уже заняты · обновите выбор";
     }
   }
-  close() { this.clearPreview(); this.selected = null; super.close(); }
+  close(closeParent = false) { this.clearPreview(); this.selected = null; super.close(closeParent); }
 }
 module.exports = { ContentReservePanel };

@@ -390,7 +390,7 @@ class GraphiteView extends TextFileView {
       else this.alternativeMenu?.handlePointer(event);
     }, { capture: true });
     this.registerDomEvent(this.svg.ownerDocument, "wheel", event => {
-      if ((this.alternativeMenu?.isOpen && this.alternativeMenu.menuEl.contains(event.target)) || this.strokeLinks?.menu?.element.contains(event.target)) {
+      if (this.alternativeMenu?.isOpen && this.alternativeMenu.menuEl.contains(event.target)) {
         event.preventDefault(); event.stopImmediatePropagation?.();
       }
     }, { capture: true, passive: false });
@@ -418,7 +418,7 @@ class GraphiteView extends TextFileView {
     }
     this.registerDomEvent(this.svg, "pointerdown", (event) => this.onPointerDown(event));
     this.registerDomEvent(this.svg.ownerDocument, "pointerrawupdate", (event) => {
-      if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerRawUpdate(event);
+      if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerRawUpdate(event);
     }, { capture:true });
     this.registerDomEvent(this.svg, "pointerup", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "pointercancel", (event) => this.onPointerEnd(event));
@@ -596,7 +596,6 @@ class GraphiteView extends TextFileView {
   }
 
   onViewportResize() {
-    this.colorPicker?.alignToParent();
     if (!this.ready || !this.scrollEl) return;
     // Observe pane dimensions, not scrollbar-driven client-size changes caused
     // by our own zoom commit, which must not interrupt the next zoom gesture.
@@ -604,14 +603,20 @@ class GraphiteView extends TextFileView {
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     if (this.viewportSize?.width === width && this.viewportSize?.height === height) return;
     this.alternativeMenu?.close();
-    this.tagPicker?.close();
-    this.strokeLinks?.reset();
+    if (this.strokeLinks?.menu || this.flashcards?.menu) {
+      this.strokeLinks?.clearPending(); this.strokeLinks?.hideHover(); this.strokeLinks?.navigation.clear();
+    } else {
+      this.tagPicker?.close(); this.strokeLinks?.reset();
+    }
     this.viewportSize = { width, height };
     this.stopSmoothNavigation();
     this.stopPanInertia();
     this.updateHorizontalBounds();
     this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x,
       this.scrollEl.scrollTop - this.cameraOffset.y);
+    this.strokeLinks?.menu?.shell.resize(); this.flashcards?.menu?.shell.resize();
+    this.colorPicker?.alignToParent();
+    if (this.reservePanel?.session && !this.reservePanel.session.parent) this.reservePanel.position();
   }
 
   setZoom(value, anchor = null) {
@@ -2384,6 +2389,7 @@ class GraphiteView extends TextFileView {
       this.resetSpaceTaps();
       return;
     }
+    if (event.isComposing) return;
     const textInput=event.target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName||"");
     if (this.embedPicker?.keyDown(event) || this.reservePanel?.keyDown(event) || this.markdownEmbeds?.keyDown(event)) return;
     if (this.colorPicker?.keyDown(event)) return;

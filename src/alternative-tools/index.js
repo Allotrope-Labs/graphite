@@ -28,8 +28,8 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
     labelFor({ view, stroke }) { return view.engine.flashcards.forStroke(stroke) ? "Меню флеш-карточки" : "Создать флеш-карточку"; },
     run({ engine, stroke }) { return engine.flashcards.create(stroke.id); }
   }),
-  Object.freeze({ id: "callout", group: ALTERNATIVE_TOOL_GROUP, label: "Создать CallOut", icon: "paint-bucket", session: true, keepMenuOpen: true,
-    labelFor({ stroke }) { return stroke.callout ? "Изменить цвет CallOut" : "Создать CallOut"; },
+  Object.freeze({ id: "callout", group: ALTERNATIVE_TOOL_GROUP, label: "Добавить заливку", icon: "paint-bucket", session: true, keepMenuOpen: true,
+    labelFor({ stroke }) { return stroke.callout ? "Изменить заливку" : "Добавить заливку"; },
     run({ view, stroke }) { return view.colorPicker?.openCallout(stroke.id, view.alternativeMenu?.menuEl) || false; }
   }),
   Object.freeze({ id: "markdown-embed", group: ALTERNATIVE_TOOL_GROUP, label: "Встроить заметку", icon: "file-text", session: true, keepMenuOpen: true,

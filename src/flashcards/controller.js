@@ -2,7 +2,10 @@ const { rectanglePolygon, bounds, contains, encloses, overlaps, fragments, trans
 const { visualInk, distanceToInk } = require("../../engine/stroke-selection");
 const { FlashcardRenderer } = require("./renderer");
 const { revealRadius, progress, dustMaskRadius } = require("./reveal");
-const FRAME_HIT_PX = 10, DOUBLE_TAP_MS = 350;
+const { ContextMenu } = require("../context-menu");
+const { finishMenuExits } = require("../menu-motion");
+const { colorLabel, colorCSS } = require("../../engine/color-values");
+const FRAME_HIT_PX = 10, DOUBLE_TAP_MS = 350, FRAME_MENU_GAP_PX = 16;
 function setStyle(element, key, value) { if (element.style[key] !== value) element.style[key] = value; }
 
 class FlashcardController {
@@ -19,9 +22,9 @@ class FlashcardController {
       if (event.type === "pointerdown" && this.view.isPanPointer(event) && (this.menu || this.controlsLayer.contains(event.target))) {
         this.closeMenu(); this.view.onPointerDown(event); return;
       }
-      if (this.menu || this.uiPress || this.controlsLayer.contains(event.target)) this.handleUI(event);
+      if (this.menu || this.menuContact?.pointer || this.uiPress || this.controlsLayer.contains(event.target)) this.handleUI(event);
     };
-    for (const name of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"])
+    for (const name of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"])
       this.doc.addEventListener(name, this.onDocumentPointer, true);
     this.onVisibility = () => { if (this.doc.hidden) this.reset({ preserveReveal: !!this.view.markdownEmbeds?.reading }); else this.resume(); };
     this.doc.addEventListener("visibilitychange", this.onVisibility);
@@ -31,7 +34,7 @@ class FlashcardController {
     // camera polling loop. Exact polygon visibility is checked in viewport().
     this.observer = this.win.IntersectionObserver ? new this.win.IntersectionObserver(() => this.requestViewport(), { root: view.scrollEl }) : null;
   }
-  get busy() { return !!this.contact || !!this.uiPress; }
+  get busy() { return !!this.contact || !!this.uiPress || !!this.menu?.shell.pointer || !!this.menuContact?.pointer; }
   isOpen(id) { return this.revealed.has(id); }
   layout() {
     const v = this.view, preview = v.zoomPreview, scroll = v.scrollEl.getBoundingClientRect();
@@ -230,7 +233,7 @@ class FlashcardController {
       if (!contact.frame) this.reveal(contact.id, this.view.getPoint(event));
       else if (contact.second) {
         const candidates = this.frameCandidates(event), tied = candidates.filter(item => Math.abs(item.distance - candidates[0].distance) < .5);
-        this.openMenu(contact.id, tied.length > 1 ? tied : null);
+        this.openMenu(contact.id, tied.length > 1 ? tied : null, event);
       }
       else this.frameTap = { id: contact.id, at: this.win.performance.now(), x: event.clientX, y: event.clientY };
     }
@@ -314,61 +317,96 @@ class FlashcardController {
   requestViewport() {
     this.viewportPending = true; this.renderer.schedule();
   }
-  openMenu(id, choices = null) {
+  openMenu(id, choices = null, point = null) {
     this.view.colorPicker?.clearExits();
     this.frameTap = null;
     this.view.app?.workspace?.setActiveLeaf?.(this.view.leaf, { focus: false });
     this.closeMenu(); this.view.alternativeMenu?.close(); this.view.strokeLinks?.reset(); this.view.tagPicker?.close();
     const card = this.rectangle(id); if (!card) return;
     const control = this.controls.get(id);
-    const element = this.doc.createElement("div"); element.className = "graphite-alternative-menu graphite-flashcard-menu";
-    element.setAttribute("role", "menu"); element.setAttribute("aria-label", "Действия прямоугольника"); element.setAttribute("data-graphite-ui", "true");
-    let actions = [...(card.rectangleOnly ? [["create", "Создать флеш-карточку"]] : [["toggle", this.isOpen(id) ? "Скрыть ответ" : "Показать ответ"], ["remove", "Убрать флеш-карточку"]]),
-      ...(card.owner.callout ? [["remove-callout", "Убрать заливку"]] : []), ["callout", card.owner.callout ? "Изменить цвет CallOut" : "Создать CallOut"]];
-    const embed = this.view.engine.embeds.forStroke(card.owner), reserves = this.view.engine.reserves.forStroke(card.owner);
-    actions = [...(embed ? [["read", `Читать · ${embed.target.linkText}`], ["edit-source", "Редактировать заметку"], ["embed", "Изменить заметку или раздел"], ["remove-embed", "Убрать встраивание"]] : [["embed", "Встроить заметку"]]),
-      ...(reserves.length ? [["reserves", `Резерв · ${reserves.reduce((n, reserve) => n + this.view.engine.reserves.count(reserve), 0)} объектов`]] : []), ...actions];
-    if (embed) actions.splice(3, 0, ...(embed.fold ? [["fold", "Изменить масштабы встраивания"], ["unfold", "Перевести обратно в обычное встраивание"]] : [["fold", "Сделать сворачиваемым"]]));
-    if (choices) actions = choices.map((item, i) => [`choose:${item.card.id}`, `Прямоугольник ${i + 1}${item.card.owner.callout ? " · CallOut" : ""}${!item.card.rectangleOnly ? " · карточка" : ""}${this.view.engine.embeds.forStroke(item.card.owner) ? ` · ${this.view.engine.embeds.forStroke(item.card.owner).target.linkText}` : ""}`]);
-    const buttons = actions.map(([action, label]) => {
-      const button = this.doc.createElement("button"); button.className = "graphite-alternative-slot"; button.textContent = label;
-      button.type = "button"; button.setAttribute("role", "menuitem"); element.appendChild(button); return { button, action };
-    });
-    this.controlsLayer.appendChild(element); this.menu = { id, element, buttons };
+    const cursorY = Number.isFinite(point?.clientY) ? point.clientY : null;
+    const shell = new ContextMenu(this.view, { label: "Действия рамки", className: "graphite-frame-editor", unfold: cursorY !== null,
+      onAction: (action, target, keyboard) => this.action(action, this.menu?.id, keyboard),
+      onClose: () => this.closeMenu(true), onBack: () => this.closeMenuChildren() });
+    const element = shell.element;
+    this.menu = { id, element, shell, choices, cursorY };
+    shell.onPosition = () => this.positionMenu();
+    Object.defineProperty(this.menu, "buttons", { get: () => shell.entries });
     // The close button is hidden on concealed cards, so anchor from its saved
     // screen position instead of a hidden element's zero-sized DOM rectangle.
-    const canvas = this.view.svg.getBoundingClientRect();
+    const canvas = this.view.svg.getBoundingClientRect(), frameRight = canvas.left + (card.box.maxX - this.view.canvasOrigin.x) * this.view.zoom;
     const rect = control ? { left: parseFloat(control.group.style.left), bottom: parseFloat(control.group.style.top) + 24 } : {
-      left: canvas.left + (card.box.maxX - this.view.canvasOrigin.x) * this.view.zoom,
+      left: frameRight,
       bottom: canvas.top + (card.box.minY - this.view.canvasOrigin.y) * this.view.zoom };
-    const viewport = this.view.scrollEl.getBoundingClientRect();
-    element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - 234, rect.left))}px`;
-    element.style.top = `${Math.max(viewport.top + 8, Math.min(viewport.bottom - actions.length * 34 - 16, rect.bottom + 6))}px`;
-    buttons[0].button.focus?.({ preventScroll: true }); this.syncControls();
+    // Keep a screen-sized gap from the frame, not its edge-clamped close button.
+    shell.anchor = { right: cursorY === null ? rect.left - 6 : frameRight + FRAME_MENU_GAP_PX - 6, bottom: cursorY ?? rect.bottom + 6 };
+    this.refreshMenuActions(); shell.showPage("root"); this.syncControls();
     if (choices) this.view.strokeLinks?.navigation.showHighlight(choices.map(item => item.card.owner));
   }
-  closeMenu() {
+  closeMenuChildren() {
     if (this.menu && this.view.embedPicker?.session?.parent === this.menu.element) this.view.embedPicker.close(false);
-    if (this.menu && this.view.reservePanel?.session?.parent === this.menu.element) this.view.reservePanel.close();
+    if (this.menu && this.view.reservePanel?.session?.parent === this.menu.element) this.view.reservePanel.close(false);
     if (this.menu && this.view.colorPicker?.session?.parent === this.menu.element) this.view.colorPicker.close(false);
-    this.menu?.element.remove(); this.menu = null;
+  }
+  closeMenu(preserveContact = false, { animate = true } = {}) {
+    const shell = this.menu?.shell;
+    shell?.destroy({ preserveContact, animate, exitOwner: this });
+    this.closeMenuChildren();
+    if (shell?.pointer) this.menuContact = shell;
+    if (!preserveContact) { this.menuContact?.releasePointer(); this.menuContact = null; }
+    this.menu = null;
+    this.view.scrollEl.focus?.({ preventScroll: true });
   }
   refreshMenuActions() {
-    const menu = this.menu, owner = menu && this.rectangle(menu.id)?.owner;
-    if (!owner || menu.buttons.some(item => item.action.startsWith("choose:"))) return;
-    const callout = menu.buttons.find(item => item.action === "callout");
-    if (callout) callout.button.textContent = owner.callout ? "Изменить цвет CallOut" : "Создать CallOut";
-    const removal = menu.buttons.find(item => item.action === "remove-callout");
-    if (owner.callout && !removal) {
-      const button = this.doc.createElement("button"); button.type = "button"; button.className = "graphite-alternative-slot"; button.textContent = "Убрать заливку"; button.setAttribute("role", "menuitem");
-      const index = menu.buttons.indexOf(callout);
-      menu.element.insertBefore(button, callout?.button || null); menu.buttons.splice(index < 0 ? menu.buttons.length : index, 0, { button, action: "remove-callout" });
-    } else if (!owner.callout && removal) { removal.button.remove(); menu.buttons = menu.buttons.filter(item => item !== removal); }
+    const menu = this.menu, card = menu && this.rectangle(menu.id); if (!card) return;
+    const { shell } = menu, owner = card.owner, embed = this.view.engine.embeds.forStroke(owner), reserves = this.view.engine.reserves.forStroke(owner);
+    const subtitle = embed?.target.linkText.replace(/#/g, " · ") || "", toggle = { action: "toggle", label: this.isOpen(menu.id) ? "Скрыть ответ" : "Показать ответ", icon: this.isOpen(menu.id) ? "eye-off" : "eye" };
+    if (menu.choices) {
+      shell.setPage("root", { title: "Выберите рамку", groups: [{ items: menu.choices.map((item, i) => ({
+        action: `choose:${item.card.id}`, label: `Рамка ${i + 1}`, icon: "square", next: true,
+        description: [this.view.engine.embeds.forStroke(item.card.owner)?.target.linkText, !item.card.rectangleOnly && "Флеш-карточка", item.card.owner.callout && "Заливка"].filter(Boolean).join(" · ")
+      })) }] });
+    } else {
+      const quick = [...(embed ? [{ action: "read", label: "Читать заметку", icon: "book-open", disabled: !card.rectangleOnly && !this.isOpen(menu.id),
+        description: !card.rectangleOnly && !this.isOpen(menu.id) ? "Сначала покажите ответ" : "" }] : []), ...(!card.rectangleOnly ? [toggle] : [])];
+      shell.setPage("root", { title: "Рамка", subtitle, groups: [
+        { items: quick },
+        { label: quick.length ? "Настройка" : "", items: [
+          embed ? { action: "embed-menu", label: "Встраивание", description: embed.fold ? "Сворачиваемое" : "Обычное", icon: "file-text", next: true } : { action: "embed", label: "Встроить заметку", icon: "file-text", next: true },
+          card.rectangleOnly ? { action: "create", label: "Создать флеш-карточку", icon: "layers" } : { action: "card-menu", label: "Флеш-карточка", description: this.isOpen(menu.id) ? "Ответ показан" : "Ответ скрыт", icon: "layers", next: true },
+          { action: "callout", label: owner.callout ? "Заливка" : "Добавить заливку", description: owner.callout ? colorLabel(owner.callout.color) : "", color: colorCSS(owner.callout?.color), icon: "paint-bucket", next: true }
+        ] },
+        { separated: true, items: reserves.length ? [{ action: "reserves", label: "Резервы", description: `${reserves.reduce((n, reserve) => n + this.view.engine.reserves.count(reserve), 0)} объектов`, icon: "archive", next: true }] : [] }
+      ] });
+      if (embed) shell.setPage("embed", { title: "Встраивание", subtitle, groups: [
+        { label: "Заметка", items: [{ action: "edit-source", label: "Открыть редактор", icon: "pencil" }, { action: "embed", label: "Заменить заметку или раздел", icon: "replace", next: true }] },
+        { label: "Вид", items: embed.fold ? [{ action: "fold", label: "Изменить размеры", description: "Плашка и раскрытая страница", icon: "maximize" },
+          { action: "unfold", label: "Сделать обычным", description: "Вернуть рамке прежний размер", icon: "square" }] : [{ action: "fold", label: "Сделать сворачиваемым", icon: "fold-vertical" }] },
+        { separated: true, items: [{ action: "remove-embed", label: "Убрать встраивание", description: embed.fold ? "Заметка и резервы останутся. Рамка — размером с плашку" : "Исходная заметка и резервы останутся", variant: "detach", icon: "unlink" }] }
+      ] });
+      if (!card.rectangleOnly) shell.setPage("card", { title: "Флеш-карточка", groups: [{ items: [toggle] }, { separated: true, items: [
+        { action: "remove", label: "Убрать карточку", description: "Рамка и содержимое останутся", variant: "detach", icon: "unlink" }
+      ] }] });
+      if (shell.page === "embed" && !embed || shell.page === "card" && card.rectangleOnly) shell.showPage("root", { focus: false });
+    }
+    this.positionMenu();
+  }
+  positionMenu() {
+    if (!this.menu) return;
+    const { element, shell } = this.menu; shell.position();
+    if (this.view.embedPicker?.session?.parent === element) this.view.embedPicker.alignToParent();
+    if (this.view.colorPicker?.session?.parent === element) this.view.colorPicker.alignToParent();
+    if (this.view.reservePanel?.session?.parent === element) this.view.reservePanel.position();
   }
   action(action, id, keyboard = false) {
-    if (action.startsWith("choose:")) { const selected = action.slice(7); this.openMenu(selected); const owner = this.rectangle(selected)?.owner; if (owner) this.view.strokeLinks?.navigation.showHighlight([owner]); return; }
+    if (action.startsWith("choose:")) { const selected = action.slice(7), clientY = this.menu?.cursorY; this.openMenu(selected, null, { clientY }); const owner = this.rectangle(selected)?.owner; if (owner) this.view.strokeLinks?.navigation.showHighlight([owner]); return; }
     const card = this.rectangle(id);
-    if (action === "callout") { if (card) this.view.colorPicker?.openCallout(card.owner.id, this.menu.element); return; }
+    if (!card) return;
+    if (action === "embed-menu" || action === "card-menu") {
+      this.closeMenuChildren(); this.menu.shell.showPage(action === "embed-menu" ? "embed" : "card", { launcher: action }); return;
+    }
+    this.menu?.shell.rememberLauncher(action);
+    if (action === "callout") { this.view.reservePanel?.close(false); if (card) this.view.colorPicker?.openCallout(card.owner.id, this.menu.element); return; }
     const embed = card && this.view.engine.embeds.forStroke(card.owner);
     if (action === "embed") {
       if (this.view.embedPicker?.session?.parent === this.menu.element) this.view.embedPicker.close(false);
@@ -387,16 +425,21 @@ class FlashcardController {
       this.closeMenu(); this.view.cancelPreviewWork();
       if (embed && this.view.engine.embeds.remove(embed.id)) { this.view.renderAll(); this.view.markDirty(); void this.view.saveNow(); } return;
     }
-    this.closeMenu();
-    if (action === "toggle") this.isOpen(id) ? this.hide(id) : this.reveal(id);
-    if (action === "remove") {
-      this.view.cancelPreviewWork();
-      if (this.view.engine.flashcards.remove(id)) { this.view.renderAll(); this.view.markDirty(); this.view.saveNow(); }
+    if (action === "create" || action === "remove") {
+      const menu = this.menu; this.closeMenuChildren(); this.view.cancelPreviewWork();
+      const changed = action === "create" ? this.view.engine.flashcards.create(card.owner.id) : this.view.engine.flashcards.remove(id);
+      if (changed) {
+        if (action === "create") { this.appear(changed.id); if (menu) menu.id = changed.id; }
+        else if (menu) menu.id = `rectangle:${card.owner.id}`;
+        this.view.renderAll(); this.view.markDirty(); void this.view.saveNow();
+      }
+      this.refreshMenuActions(); this.menu?.shell.showPage("root"); return;
     }
-    if (action === "create" || action === "remove-callout") {
+    if (action === "toggle") { this.closeMenuChildren(); this.isOpen(id) ? this.hide(id) : this.reveal(id); this.refreshMenuActions(); return; }
+    this.closeMenu();
+    if (action === "remove-callout") {
       this.view.cancelPreviewWork();
-      const changed = card && (action === "create" ? this.view.engine.flashcards.create(card.owner.id) : this.view.engine.setCallout(card.owner.id, null));
-      if (changed) { if (action === "create") this.appear(changed.id); this.view.renderAll(); this.view.markDirty(); this.view.saveNow(); }
+      if (this.view.engine.setCallout(card.owner.id, null)) { this.view.renderAll(); this.view.markDirty(); this.view.saveNow(); }
     }
     this.view.scrollEl.focus?.({ preventScroll: true });
   }
@@ -404,6 +447,12 @@ class FlashcardController {
     if (this.menu && this.view.embedPicker?.session?.parent === this.menu.element && !this.menu.element.contains(event.target)) return false;
     if (this.menu && this.view.reservePanel?.session?.parent === this.menu.element && !this.menu.element.contains(event.target)) return false;
     if (this.menu && this.view.colorPicker?.session?.parent === this.menu.element && !this.menu.element.contains(event.target)) return false;
+    const shell = this.menuContact || this.menu?.shell;
+    if (shell) {
+      const handled = shell.handlePointer(event);
+      if (!shell.pointer && this.menuContact === shell) this.menuContact = null;
+      if (handled) return true;
+    }
     if (this.uiPress) {
       const press = this.uiPress; if (event.pointerId !== press.pointerId) return false;
       event.preventDefault(); event.stopImmediatePropagation?.();
@@ -440,18 +489,10 @@ class FlashcardController {
   keyDown(event) {
     if (!this.menu) return false;
     if (event.code === "Space") { this.closeMenu(); this.view.scrollEl.focus?.({ preventScroll: true }); return false; }
-    if (event.code === "Escape") { event.preventDefault(); this.closeMenu(); this.view.scrollEl.focus?.({ preventScroll: true }); return true; }
-    const index = Math.max(0, this.menu.buttons.findIndex(item => item.button === this.doc.activeElement));
-    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.code)) {
-      event.preventDefault();
-      const next = event.code === "Home" ? 0 : event.code === "End" ? this.menu.buttons.length - 1 : (index + (event.code === "ArrowDown" ? 1 : this.menu.buttons.length - 1)) % this.menu.buttons.length;
-      this.menu.buttons[next].button.focus(); return true;
-    }
-    if (event.code === "Enter") { event.preventDefault(); this.action(this.menu.buttons[index].action, this.menu.id, true); return true; }
-    return false;
+    return this.menu.shell.keyDown(event);
   }
   reset({ preserveReveal = false } = {}) {
-    this.cancelContact(); this.closeMenu(); this.stopControlInertia(); this.revision++;
+    this.cancelContact(); this.closeMenu(false, { animate: false }); finishMenuExits(this.view, this); this.stopControlInertia(); this.revision++;
     if (!preserveReveal) { this.revealed.clear(); this.historyRevealed.clear(); this.transitions.clear(); }
     const press = this.uiPress; this.uiPress = null;
     if (press?.capture?.hasPointerCapture?.(press.pointerId)) press.capture.releasePointerCapture(press.pointerId);
@@ -465,7 +506,7 @@ class FlashcardController {
   }
   destroy() {
     this.reset(); this.observer?.disconnect();
-    for (const name of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) this.doc.removeEventListener(name, this.onDocumentPointer, true);
+    for (const name of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) this.doc.removeEventListener(name, this.onDocumentPointer, true);
     this.doc.removeEventListener("visibilitychange", this.onVisibility); this.view.motionQuery?.removeEventListener?.("change", this.onMotion);
     for (const control of this.controls.values()) control.sentinel.remove();
     this.controls.clear(); this.controlsLayer.remove(); this.renderer.destroy();

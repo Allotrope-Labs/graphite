@@ -3,6 +3,7 @@ const { MarkdownResolver } = require("./resolver");
 const { normalizeTarget } = require("../../engine/markdown-embeds");
 const { rectanglePolygon } = require("../../engine/flashcard-geometry");
 const { markdownLayout } = require("../../engine/markdown-geometry");
+const { playMenuEntrance } = require("../menu-motion");
 
 // A single-target file picker: catalog rows, tree animations, pen capture,
 // scrolling, keyboard navigation and placement are the same as file links.
@@ -13,24 +14,20 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
     const owner = this.view.engine.getContentStrokes().find(stroke => stroke.id === strokeId); if (!rectanglePolygon(owner)) return false;
     this.view.reservePanel?.close(); this.view.markdownEmbeds?.exitReading();
     this.mode = "catalog"; this.catalogQuery = "";
-    super.open([owner.id], { parent, keyboard });
+    super.open([owner.id], { parent, keyboard, entrance: false });
     const session = this.session; Object.assign(session, { strokeId, owner, current: this.view.engine.embeds.forStroke(owner), keyboard });
     this.element.classList.add("graphite-embed-picker"); this.element.setAttribute("data-graphite-ui", "true");
+    this.headingTitle.textContent = session.current ? "Заменить заметку" : "Встроить заметку";
     this.element.setAttribute("aria-label", "Встроить заметку"); this.list.removeAttribute("aria-multiselectable");
     this.assigned.replaceChildren();
     this.targetButton = this.button("", "__catalog", this.assigned, "graphite-tag-chip graphite-embed-target");
     this.actions = this.node("div", "graphite-embed-actions", null, this.assigned);
     this.previewButton = this.button("До / После", "__preview", this.actions);
     this.confirm = this.button("Встроить", "__commit", this.actions, "mod-cta"); this.confirm.disabled = true;
-    this.element.addEventListener("click", event => {
-      event.preventDefault(); event.stopImmediatePropagation();
-      if (event.detail || event.pointerType || this.win.performance.now() - (this.lastPointerAt ?? -Infinity) < 750) return;
-      const button = event.target.closest?.("button"); if (!button || button.disabled) return;
-      if (button.dataset.removeTag) this.removeTag(button.dataset.removeTag); else if (button.dataset.tag) this.toggle(button.dataset.tag);
-    });
     this.catalog();
     if (keyboard) this.input.focus({ preventScroll: true }); else this.element.focus({ preventScroll: true });
     if (session.current) void this.choose(session.current.target);
+    playMenuEntrance(this.view, this.element);
     return true;
   }
   node(tag, className, text, parent) {
@@ -164,7 +161,7 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
       const parent = session.parent; this.close(false);
       this.recent = [result.path, ...this.recent.filter(path => path !== result.path)].slice(0, 6);
       if (changed) { this.view.renderAll(); this.view.markDirty(); void this.view.saveNow(); }
-      if (parent && parent === this.view.flashcards?.menu?.element) this.view.flashcards.openMenu(this.view.flashcards.menu.id);
+      if (parent && parent === this.view.flashcards?.menu?.element) this.view.flashcards.refreshMenuActions();
       else this.view.alternativeMenu?.refreshLabels();
     } catch (error) { if (this.session === session) { this.status(error.message, true); this.confirm.disabled = false; } }
   }
@@ -176,6 +173,7 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
     void this.choose({ linkText: linkText + (heading ? `#${heading.heading}` : ""), locator: heading?.locator || { kind: "file" } });
   }
   removeTag(value) {
+    if (value === "__close") { this.close(); return; }
     if (value === "__commit") { void this.commit(); return; }
     if (value === "__preview") { this.previewOff = !this.previewOff; this.previewButton.textContent = this.previewOff ? "После" : "До / После"; this.clearPreview(); if (!this.previewOff) this.showPreview(); return; }
     if (value === "__catalog" || value === "__back" && this.mode === "review") { this.catalog(); return; }

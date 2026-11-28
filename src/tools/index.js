@@ -29,7 +29,7 @@ class ToolHost {
     this.adapter?.destroy();this.adapter=null;
     this.mode = id; this.selectedIds = []; this.bbox = null;
     if(id==="stroke-link")this.adapter=new StrokeLinkTool(this,context);
-    this.view.strokeLinks?.reset();
+    this.view.strokeLinks?.reset({ preserveMenuExit: true });
     this.view.refreshLinkStyles?.();
     this.view.scrollEl.classList.add("has-field-tool");
     this.status(); this.render(); this.resumeTimer();

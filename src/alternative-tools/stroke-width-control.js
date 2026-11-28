@@ -63,6 +63,7 @@ class StrokeWidthControl {
   }
   now() { return this.win.performance.now(); }
   get extraHeight() { return this.expansion * EXPANSION_PX; }
+  get expansionHeight() { return EXPANSION_PX; }
   refresh() {
     const state = this.session.state(); this.mixed = state.mixed; this.index = state.increase / STROKE_WIDTH_STEP;
     this.slider.setAttribute("aria-disabled", String(!state.count));
@@ -102,8 +103,9 @@ class StrokeWidthControl {
     this.element.style.setProperty("--graphite-width-extra", `${extra}px`);
     this.element.style.setProperty("--graphite-width-label-opacity", String(value));
     // Layout and menu translation share one frame. The track's screen Y is fixed.
-    const menu = this.element.parentNode;
-    if (menu) menu.style.setProperty("--graphite-width-menu-offset", `${-extra / 2}px`);
+    const contextual = this.element.closest?.(".graphite-context-menu")?.graphiteMenu;
+    if (contextual) contextual.updateControlExpansion(this);
+    else this.element.parentNode?.style.setProperty("--graphite-width-menu-offset", `${-extra / 2}px`);
   }
   paint(value) {
     // A zero-width anchor positions the SVG without a full-width translated box

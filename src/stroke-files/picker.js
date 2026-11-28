@@ -1,22 +1,13 @@
 const { StrokeTagPicker, ellipseSelection } = require("../stroke-tags/picker");
 const { parseFileLink } = require("../../engine/file-links");
 const { FileCatalog } = require("./catalog");
-
-const MENU_MOTION = { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" };
+const { MENU_MOTION, playMenuEntrance } = require("../menu-motion");
 const TREE_MOTION = { duration: 180, easing: "cubic-bezier(.2,.7,.2,1)" };
 
 // Share the proven pen-scroll, IME, keyboard and pointer-capture implementation.
 class StrokeFilePicker extends StrokeTagPicker {
   constructor(view, setIcon) {
     super(view); this.setIcon = setIcon; this.leavingRows = new Map();
-    this.motionPreference = view.motionQuery;
-    this.motionChanged = () => {
-      if (!this.view.motionQuery?.matches) return;
-      this.stopInertia();
-      for (const element of [...this.animations.keys()]) this.stopAnimation(element);
-      if (this.session) this.refresh();
-    };
-    this.motionPreference?.addEventListener?.("change", this.motionChanged);
   }
   fromEllipse(shape) {
     const sourceIds = ellipseSelection(this.view, shape);
@@ -25,12 +16,9 @@ class StrokeFilePicker extends StrokeTagPicker {
   open(sourceIds, options = {}) {
     this.view.tagPicker?.close(false);
     this.replacing = options.target || null;
-    // The base open calls close through dynamic dispatch. Reopening retires any
-    // old visual shell immediately instead of leaving two dialogs on screen.
-    this.opening = true;
-    let result;
-    try { result = super.open(sourceIds, options); } finally { this.opening = false; }
+    const result = super.open(sourceIds, { ...options, entrance: false });
     this.element.classList.add("graphite-file-picker");
+    this.headingTitle.textContent = this.replacing ? "Изменить ссылку" : "Ссылки на файлы"; this.clearButton.hidden = true;
     this.element.setAttribute("aria-label", this.replacing ? "Изменить адресата" : "Ссылки на заметки/файлы");
     this.input.placeholder = "Папка, файл или [[ссылка#раздел|подпись]]";
     this.input.setAttribute("aria-label", "Поиск файла или внутренняя ссылка");
@@ -41,9 +29,10 @@ class StrokeFilePicker extends StrokeTagPicker {
       this.files = null; this.refresh();
     })).filter(Boolean);
     if (options.keyboard) this.input.focus({ preventScroll: true });
-    this.animate(this.element, [{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }], undefined, MENU_MOTION);
+    if (options.entrance !== false) playMenuEntrance(this.view, this.element);
     return result;
   }
+  pickerClass() { return "graphite-tag-picker graphite-file-picker"; }
   catalogFiles(source) {
     const cache = this.view.app.metadataCache;
     return this.view.app.vault.getFiles().filter(file => file.path !== source).map(file => ({ file,
@@ -55,7 +44,6 @@ class StrokeFilePicker extends StrokeTagPicker {
   catalogHint() { return this.replacing ? "Выберите новую цель · Esc сохранит прежнюю" : "Папка — раскрыть · файл — добавить или снять"; }
   emptyText() { return "Нет совпадений · вставьте внутреннюю ссылку"; }
   iconFor(item) { return item.folder ? "folder" : /^(gph|graphite)$/i.test(item.file.extension) ? "pencil" : item.file.extension === "md" ? "file-text" : "file"; }
-  pickerLayout(viewport) { return { width: Math.min(320, Math.max(120, viewport.width - 16)), header: 72, list: Math.max(48, Math.min(288, viewport.height - 200)), growth: 64 }; }
   refresh(motion = null) {
     if (!this.session) return;
     if (this.view.motionQuery?.matches) for (const element of [...this.animations.keys()]) this.stopAnimation(element);
@@ -76,6 +64,7 @@ class StrokeFilePicker extends StrokeTagPicker {
       this.list.scrollTop = Math.min(this.list.scrollTop, Math.max(0, this.filtered.length * 48 - (this.list.clientHeight || 240)));
     }
     this.selection = this.catalogSelection();
+    this.clearButton.hidden = true; this.footer.hidden = true;
     this.hint.classList.remove("is-error");
     this.hint.textContent = this.catalogHint();
     this.renderAssigned(); this.renderRows(motion);
@@ -100,7 +89,7 @@ class StrokeFilePicker extends StrokeTagPicker {
     for (let i = start; i < end; i++) {
       const item = this.byLink.get(this.filtered[i]); if (!item) continue;
       const selected = selection.get(item.linkText), full = !!selected && selected.count === selected.total;
-      const row = previous.get(item.key) || this.doc.createElement("button"); row.type = "button"; row.className = `graphite-tag-row graphite-file-row${item.folder ? " is-folder" : ""}`;
+      const row = previous.get(item.key) || this.doc.createElement("button"); row.type = "button"; row.className = `graphite-tag-row graphite-catalog-row graphite-file-row${item.folder ? " is-folder" : ""}`;
       const oldState = row.dataset.state, before = motion?.get(item.key);
       if (motion || row.style.top !== `${i * 48}px`) this.stopRow(row);
       row.disabled = false; row.removeAttribute("aria-hidden");
@@ -156,42 +145,6 @@ class StrokeFilePicker extends StrokeTagPicker {
     this.scrollTrack.hidden = total <= height; this.scrollTrack.style.height = `${height}px`; this.scrollThumb.style.height = `${thumb}px`;
     this.scrollThumb.style.transform = `translateY(${Math.max(0, this.list.scrollTop) / (total - height || 1) * (height - thumb)}px)`;
   }
-  position() {
-    if (!this.session || this.positioned) return;
-    this.positioned = true;
-    const viewport = this.view.scrollEl.getBoundingClientRect(), parent = this.session.parent, rect = parent?.getBoundingClientRect();
-    const layout = this.pickerLayout(viewport), width = layout.width; this.element.style.width = `${width}px`;
-    this.header.style.height = `${layout.header}px`; this.list.style.height = `${layout.list}px`;
-    const compact = rect?.width && width + rect.width + 22 > viewport.width;
-    if (compact) {
-      this.hiddenParent = parent; this.parentVisibility = parent.style.visibility; parent.style.visibility = "hidden";
-      const back = this.doc.createElement("button"); back.className = "graphite-file-back"; back.textContent = "← Назад"; back.type = "button";
-      back.dataset.removeTag = "__back"; this.header.prepend(back);
-      this.backButton = back;
-    }
-    this.assignedViewport.style.height = `${this.assigned.hidden ? 0 : this.assigned.getBoundingClientRect().height}px`;
-    // Start beside the parent, then grow upward like the tag picker. The list
-    // and its hit targets stay fixed while the real chip area changes height.
-    this.placementHeight = this.element.getBoundingClientRect().height;
-    this.placementGrowth = Math.max(0, layout.growth - (parseFloat(this.assignedViewport.style.height) || 0));
-    this.alignToParent();
-    this.updateScrollIndicator();
-  }
-  alignToParent() {
-    if (!this.session || !this.positioned) return;
-    const viewport = this.view.scrollEl.getBoundingClientRect(), parent = this.session.parent;
-    if (parent) parent.style.translate = "";
-    const rect = parent?.getBoundingClientRect(), width = parseFloat(this.element.style.width);
-    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8,
-      rect ? this.hiddenParent ? rect.left : rect.right + 6 : viewport.left + 8));
-    const top = this.placementTop ?? Math.max(viewport.top + 8 + this.placementGrowth,
-      Math.min(viewport.bottom - this.placementHeight - 8, rect?.top ?? viewport.top + 8 + this.placementGrowth));
-    this.placementTop = top;
-    // Keep the horizontal gap at the right edge. Vertical overflow belongs to
-    // the picker alone; opening it must not lift or resize its parent menus.
-    if (rect && !this.hiddenParent) parent.style.translate = `${left - rect.right - 6}px 0px`;
-    this.element.style.left = `${left}px`; this.element.style.top = `${top + this.placementHeight}px`;
-  }
   apply(value) {
     if (!this.session || this.composing) return false;
     const parsed = parseFileLink(value);
@@ -245,6 +198,7 @@ class StrokeFilePicker extends StrokeTagPicker {
     this.renderRows();[...this.rows.children].find(row => row.dataset.tag === this.filtered[index])?.focus({ preventScroll: true });
   }
   removeTag(value) {
+    if (value === "__close") { this.close(); return; }
     if (value === "__back") { this.close(false); this.view.strokeLinks?.refreshFileTargets(); return; }
     const target = this.selection.find(item => item.linkText === value); if (!target) return;
     this.edit(options => this.view.engine.files.remove(this.session.sourceIds, target, options)); this.input.value = ""; this.refresh();
@@ -279,29 +233,10 @@ class StrokeFilePicker extends StrokeTagPicker {
     return super.keyDown(event);
   }
   close(closeParent = true) {
-    const element = this.session && !this.opening && !this.destroying && !this.view.motionQuery?.matches && this.element?.animate ? this.element : null;
-    const rect = element?.getBoundingClientRect(), style = element && this.win.getComputedStyle(element);
-    const opacity = style?.opacity || "1", translate = style?.translate && style.translate !== "none" ? style.translate : "0 0";
     for (const event of this.catalogEvents || []) this.view.app.vault.offref(event);
     this.catalogEvents = []; this.files = null; this.byLink = null;this.tree = null;this.visibleFilter = null;
-    this.placementTop = null; this.placementHeight = null; this.placementGrowth = null; this.backButton = null;
-    if (this.hiddenParent) { this.hiddenParent.style.visibility = this.parentVisibility || ""; this.hiddenParent = null; }
     super.close(closeParent);
     this.leavingRows.clear(); this.rowExitLayer?.remove(); this.rowExitLayer = null;
-    if (element) {
-      // Only the inert visual shell survives. State, capture, listeners and
-      // parent restoration are already cleaned up synchronously by the base.
-      element.inert = true; element.setAttribute("aria-hidden", "true"); element.removeAttribute("role");
-      element.classList.add("is-closing"); element.style.width = `${rect.width}px`; element.style.height = `${rect.height}px`;
-      this.doc.body.appendChild(element);
-      this.animate(element, [{ opacity, translate }, { opacity: 0, translate: "0 5px" }], () => element.remove(), { ...MENU_MOTION, duration: 120 });
-    }
-    if (!closeParent) this.view.strokeLinks?.positionMenu();
-  }
-  destroy() {
-    this.destroying = true;
-    this.motionPreference?.removeEventListener?.("change", this.motionChanged);
-    super.destroy();
   }
 }
 module.exports = { StrokeFilePicker };
