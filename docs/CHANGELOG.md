@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+## [0.15.5] - 2026-11-28
+
+Compact saved-object editors, smoother menu navigation and consistent tag/file catalogs.
+Changes since the published 0.15.2 release.
+
+### Changed
+
+- Double-tap frame menus now show frequent actions first and group embed,
+  flashcard, fill and reserve settings into compact sections with clear state labels.
+- Ink editors group canvas links, file destinations and tags, while keeping color
+  and the animated, expanding Alt-menu thickness slider directly accessible.
+- Child editors share Back/Close navigation and restore launcher focus. Narrow
+  panes hide the parent, and pane resizing preserves the open editor and ink selection.
+- Reserve panels separate placement choices from restoration and confirmed deletion.
+- Alt-menu surfaces and child editors share the file catalog's 160 ms fade-and-rise
+  entrance, with reduced-motion and close/reopen cleanup.
+- Alt-menus are slightly roomier, with 240/272 px widths, 34 px buttons and larger text and padding.
+- Double-tap ink and frame menus unfold downward with the measured header divider
+  4 px above the drawing cursor's top edge, clamped to pane bounds. Frame menus
+  open with a 16 px screen-space gap to the right of the frame when space permits.
+- Double-tap menu sections overlap from right to left on entry and left to right
+  on Back, with synchronized 220 ms height and vertical-position changes. Rapid
+  navigation retargets the transition; resize, live updates and reduced motion settle it cleanly.
+- Double-tap and Alt-menus close with a quick 100 ms opacity fade. Live input and
+  edit sessions release immediately while an inert visual snapshot disappears;
+  reopen, teardown and reduced motion clean up pending snapshots.
+- Tags share file-catalog sizing, 48 px rows and responsive placement. The remove-all
+  action reserves its space so the first assignment keeps the list stable.
+
+### Fixed
+
+- Double-tap menu shadows reveal with the panel instead of appearing abruptly after unfolding.
+- Menu scrolling supports wheel, pen and touch without activating rows or moving the canvas;
+  low panes keep color controls and reserve actions reachable.
+- Overlapping ink groups require an explicit choice; canvas-link actions use the
+  selected link's exact source membership.
+- Live assignment updates retain menu pages, controls and frozen editing sessions.
+
 ## [0.15.2] - 2026-11-28
 
 Live Markdown embeds, collapsible reading pages and persistent content reserves.
@@ -186,6 +224,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.15.5]: https://github.com/DM-13-Prod/graphite/compare/0.15.2...0.15.5
 [0.15.2]: https://github.com/DM-13-Prod/graphite/compare/0.15.0...0.15.2
 [0.15.0]: https://github.com/DM-13-Prod/graphite/compare/0.14.6...0.15.0
 [0.14.6]: https://github.com/DM-13-Prod/graphite/compare/0.14.1...0.14.6

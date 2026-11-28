@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.15.2 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.15.5 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -44,7 +44,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.15.2**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.15.5**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -94,8 +94,27 @@ can use these checked-in assets without rebuilding.
   to tune the pressure menu.
 - Draw a wave under ink and choose **Быстро выделить** for +75% stroke width and
   the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
-  Choose **Создать CallOut** on a rectangle for a 12% backdrop. Double-tap an ink
+  Choose **Добавить заливку** (“Add fill”) on a rectangle for a 12% backdrop. Double-tap an ink
   group's bounding box or a rectangle's frame to edit it again.
+
+### Double-tap editors
+
+Frame menus keep frequent actions at the top and group settings under
+**Встраивание** (Embed), **Флеш-карточка** (Flashcard), **Заливка** (Fill) and
+**Резервы** (Reserves), with at most six root rows. Ink menus follow **Canvas link →
+File links → Tags → Color → Thickness**. The thickness slider expands with the same
+animation as the Alt-menu, revealing its label, value and endpoints during adjustment.
+**Back** restores the previous scroll position and launcher focus. Narrow panes hide
+the parent while a child editor is open; scrolling a menu never draws or pans the canvas.
+Root menus unfold downward with the divider below their title and description 4 px above
+the drawing cursor's top edge at the second tap, clamped to the pane.
+Entering a section slides the new page over the previous one from right to left;
+Back reverses the direction. The shell smoothly adjusts its height and vertical
+position over the same 220 ms without stretching content. Reduced motion skips these transitions.
+Separate editors fade in and rise by 7 px over 160 ms. Tags share the file catalog's
+dimensions, rows and placement; live updates and resizing do not replay the entrance.
+Double-tap and Alt-menus close with a quick 100 ms fade. Input is released immediately,
+so the next stroke can begin while the noninteractive visual copy disappears.
 
 ### Embed a Markdown note
 
@@ -125,7 +144,7 @@ Enlarged text is repainted at screen scale to stay crisp without changing line w
 Small frames show moderately reduced content; normal frames keep the usual font size.
 The filename appears inside the page in a compact header, sits closely above the
 first content line, and scrolls away with the text.
-The frame menu's **Сделать сворачиваемым** (“Make collapsible”) configures a compact
+The frame menu's **Встраивание → Сделать сворачиваемым** (“Embed → Make collapsible”) configures a compact
 multiline filename plaque and a full-size reading page in two preview stages.
 Move and resize each independently using corners or edges; the expanded page always
 contains the plaque. Opening and closing take 240 ms; the frame follows the page
@@ -137,8 +156,8 @@ controls without an instruction panel. The same menu can reconfigure the sizes o
 Reading uses plugin-styled scrollbars, including nested code and tables. Space and
 navigation keys scroll without leaving reading; other buttons and focus changes keep the mode active.
 
-The frame menu also changes/removes the embed, opens the native Markdown editor
-beside the drawing, and restores reserves in place or beside the frame. The
+The **Встраивание** (Embed) section also changes/removes the embed and opens the native Markdown editor
+beside the drawing; **Резервы** (Reserves) restores ink in place or beside the frame. The
 **Резервы рисунка** (“Drawing reserves”) pane action/command includes reserves whose
 frames were deleted. Replacing the source keeps existing reserves and annotations;
 live source edits do not move handwriting along with words.
