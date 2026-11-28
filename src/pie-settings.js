@@ -29,6 +29,9 @@ function createPieSettingsModal(Modal, Setting) {
       this.testPointerId = null;
       this.saveTimer = null;
       this.statusEl = null;
+      this.nativeStatusEl = null;
+      this.unsubscribeNativeStatus = null;
+      this.pressureSource = "pointer";
     }
 
     onOpen() {
@@ -37,19 +40,23 @@ function createPieSettingsModal(Modal, Setting) {
     }
 
     onClose() {
+      this.unsubscribeNativeStatus?.();
+      this.unsubscribeNativeStatus = null;
+      this.testPie?.destroy();
+      this.testPie = null;
+      this.testPointerId = null;
       if (this.saveTimer) {
         window.clearTimeout(this.saveTimer);
         this.saveTimer = null;
         this.plugin.updatePieSettings(this.settings);
       }
-      this.testPie?.destroy();
-      this.testPie = null;
-      this.testPointerId = null;
       this.contentEl.empty();
       if (this.plugin.pieSettingsModal === this) this.plugin.pieSettingsModal = null;
     }
 
     display() {
+      this.unsubscribeNativeStatus?.();
+      this.unsubscribeNativeStatus = null;
       this.testPie?.destroy();
       this.testPie = null;
       this.testPointerId = null;
@@ -166,7 +173,6 @@ function createPieSettingsModal(Modal, Setting) {
       setting.addSlider((slider) => slider
         .setLimits(options.min, options.max, options.step)
         .setValue(value)
-        .setDynamicTooltip()
         .onChange((next) => {
           setting.setName(`${options.name}: ${options.format(next)}`);
           this.update({ [options.key]: next });
@@ -184,17 +190,21 @@ function createPieSettingsModal(Modal, Setting) {
     }
 
     buildTestPanel(panel) {
-      panel.createEl("h3", { text: "Тестовое поле" });
+      const heading = panel.createEl("h3", { text: "Тестовое поле" });
+      heading.id = "graphite-pie-test-label";
       panel.createEl("p", {
         cls: "graphite-pie-test-hint",
         text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже."
       });
       const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
-      pad.setAttribute("aria-label", "Поле проверки pie-menu");
+      // Obsidian turns aria-label into a hover tooltip. Reference the visible
+      // heading instead so the pad stays named without obscuring pen debugging.
+      pad.setAttribute("aria-labelledby", heading.id);
       this.statusEl = panel.createEl("p", {
         cls: "graphite-pie-test-status",
         text: "Готово к проверке."
       });
+      this.nativeStatusEl = panel.createEl("p", { cls: "graphite-pie-native-status" });
 
       const pressureRow = panel.createDiv({ cls: "graphite-pie-test-pressure" });
       const pressureLabel = pressureRow.createSpan({
@@ -210,8 +220,16 @@ function createPieSettingsModal(Modal, Setting) {
         pressureLabel.textContent = `Давление для мыши: ${this.simulatedPressure.toFixed(2)}`;
       });
 
+      const nativePressure = this.plugin?.getPenPressureSource?.();
+      this.unsubscribeNativeStatus = nativePressure?.subscribeStatus?.(diagnostics => this.setNativeStatus(diagnostics));
+      if (!nativePressure) this.setNativeStatus(null);
       this.testPie = new PressurePieMenu(this.contentEl, {
         settings: this.settings,
+        nativePressure,
+        onPressure: (pressure, source) => {
+          this.pressureSource = source;
+          this.setPressureStatus(pressure);
+        },
         onOpen: () => this.setStatus("Меню открыто — выберите сектор.")
       });
       this.testPie.layer.style.zIndex = "10000";
@@ -235,21 +253,26 @@ function createPieSettingsModal(Modal, Setting) {
         this.testPointerId = event.pointerId;
         try { pad.setPointerCapture(event.pointerId); } catch (error) { console.error(error); }
         const pressure = pressureFor(event);
-        this.testPie.arm({ clientX: event.clientX, clientY: event.clientY, pressure });
-        this.setStatus(`Давление ${pressure.toFixed(2)} · ${this.stateLabel()}`);
+        this.pressureSource = event.pointerType === "pen" ? "pointer" : "mouse";
+        this.testPie.arm({ clientX: event.clientX, clientY: event.clientY, pressure,
+          pointerType: event.pointerType, pointerId: event.pointerId, timeStamp: event.timeStamp });
+        this.setPressureStatus(pressure);
       });
       pad.addEventListener("pointermove", (event) => {
         if (event.pointerId !== this.testPointerId) return;
         event.preventDefault();
-        const pressure = pressureFor(event);
-        this.testPie.move({ clientX: event.clientX, clientY: event.clientY, pressure });
-        this.setStatus(`Давление ${pressure.toFixed(2)} · ${this.stateLabel()}`);
+        this.testPie.move(event.pointerType === "pen" ? event : {
+          clientX: event.clientX, clientY: event.clientY, pressure: pressureFor(event)
+        });
+        const pressure = event.pointerType === "pen" ? this.testPie.pressure : pressureFor(event);
+        this.setPressureStatus(pressure);
       });
       pad.addEventListener("pointerrawupdate", (event) => {
         if (event.pointerId !== this.testPointerId) return;
-        const pressure = pressureFor(event);
-        this.testPie.updatePressure(pressure);
-        this.setStatus(`Давление ${pressure.toFixed(2)} · ${this.stateLabel()}`);
+        if (event.pointerType !== "pen") return;
+        this.testPie.updatePointerPressure(event);
+        const pressure = this.testPie.pressure;
+        this.setPressureStatus(pressure);
       });
       const end = (event) => {
         if (event.pointerId !== this.testPointerId) return;
@@ -271,6 +294,33 @@ function createPieSettingsModal(Modal, Setting) {
 
     stateLabel() {
       return STATE_LABELS[this.testPie?.stateName] || "ожидание";
+    }
+
+    setPressureStatus(pressure) {
+      const source = this.pressureSource === "native" ? " · Windows Raw Input" : "";
+      this.setStatus(`Давление ${pressure.toFixed(2)} · ${this.stateLabel()}${source}`);
+      if (this.pressureSource === "native" && this.nativeStatusEl) {
+        this.nativeStatusEl.textContent = "Windows Raw Input: нативное давление принято в активном контакте.";
+      }
+    }
+
+    setNativeStatus(diagnostics) {
+      if (!this.nativeStatusEl) return;
+      if (!diagnostics) {
+        this.nativeStatusEl.textContent = "Windows Raw Input не используется на этой платформе.";
+      } else if (diagnostics.status === "queued") {
+        this.nativeStatusEl.textContent = "Windows Raw Input: фоновый запуск запланирован; обычный ввод уже работает.";
+      } else if (diagnostics.status === "starting") {
+        this.nativeStatusEl.textContent = "Windows Raw Input: запуск PowerShell и компиляция helper…";
+      } else if (diagnostics.status === "ready") {
+        const devices = diagnostics.devices === null ? "число HID-устройств неизвестно" : `HID-устройств: ${diagnostics.devices}`;
+        const reports = diagnostics.receivedPressure ? "; отчёты давления получены" : "; отчётов давления пока нет";
+        this.nativeStatusEl.textContent = `Windows Raw Input: готов; ${devices}${reports}.`;
+      } else if (diagnostics.status === "unavailable") {
+        this.nativeStatusEl.textContent = `Windows Raw Input недоступен: ${diagnostics.error || "причина не определена"}`;
+      } else {
+        this.nativeStatusEl.textContent = "Windows Raw Input: ожидание открытия Pie-поверхности.";
+      }
     }
 
     setStatus(text) {

@@ -1,7 +1,6 @@
 ﻿# Dependencies and native build intermediates
 node_modules/
-native/windows-ink-helper/bin/
-native/windows-ink-helper/obj/
+native/pen-pressure-helper/*.exe
 
 # Operating-system files
 .DS_Store

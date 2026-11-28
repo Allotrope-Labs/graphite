@@ -4,13 +4,13 @@ const vm = require("vm");
 const path = require("path");
 const { createRequire } = require("module");
 
-function harness(saved = {}) {
-  const filename=path.resolve(__dirname,"../src/main.js"),nativeRequire=createRequire(filename);
+function harness(saved = {}, options = {}) {
+  const filename=options.filename || path.resolve(__dirname,"../src/main.js"),nativeRequire=createRequire(filename);
   const files=new Map(),events=new Map(),opened=[],settings=[];
   class TFolder { constructor(path) {this.path=path;} }
   let modalOpens=0,layoutReady;
   class Plugin {
-    constructor() {this.commands=[];}
+    constructor() {this.commands=[];this.cleanups=[];}
     async loadData() {return saved;}
     saveData(data) {this.saved=data;}
     registerView() {}
@@ -18,6 +18,7 @@ function harness(saved = {}) {
     addSettingTab(tab) {this.tab=tab;}
     addCommand(command) {this.commands.push(command);}
     registerEvent() {}
+    register(callback) {this.cleanups.push(callback);}
   }
   class Setting {
     constructor() {settings.push(this);}
@@ -37,13 +38,17 @@ function harness(saved = {}) {
         onChange:fn=>{this.change=fn;return dropdown;}};callback(dropdown);return this;
     }
   }
-  const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {},
+  const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {},Platform:options.platform,
     normalizePath:(value)=>value.replace(/\\/g,"/").replace(/\/+/g,"/")};
   const debugRequire=createRequire(path.resolve(__dirname,"../src/legacy-settings.js"));
   const debugContext={module:{exports:{}},require:(name)=>name==="obsidian"?obsidian:debugRequire(name)};
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,"../src/legacy-settings.js"),"utf8"),debugContext);
-  const context={module:{exports:{}},console,performance,setTimeout,clearTimeout,
-    require:(name)=>name==="obsidian"?obsidian:name==="./symbol-recorder"?{SymbolRecorderModal:class {open(){modalOpens+=1;} close(){}}}:name==="../src/legacy-settings.js"?debugContext.module.exports:nativeRequire(name)};
+  const context={module:{exports:{}},console:options.console || console,performance,setTimeout,clearTimeout,Buffer:options.denyNode?undefined:Buffer,process:options.denyNode?undefined:process,
+    require:(name)=>{
+      if(name==="obsidian")return obsidian;
+      if(options.denyNode)throw new Error(`Node API loaded on mobile: ${name}`);
+      return name==="./symbol-recorder"?{SymbolRecorderModal:class {open(){modalOpens+=1;} close(){}}}:name==="../src/legacy-settings.js"?debugContext.module.exports:nativeRequire(name);
+    }};
   vm.runInNewContext(fs.readFileSync(filename,"utf8"),context);
   const plugin=new context.module.exports();
   const root=new TFolder("/");
@@ -207,3 +212,90 @@ test("recorded default_templates.json loads separately from personal calibration
   expect(plugin.defaultSymbolTemplates[0].source).toBe("default");
   expect(plugin.symbolSettings.samples).toHaveLength(0);
 });
+
+test("bundled plugin uses Pointer Events on non-Windows hosts without loading Node or Electron APIs", async () => {
+  const filename = path.resolve(__dirname, "../main.js");
+  for (const platform of [{ isMobileApp: true, isIosApp: true }, { isMobileApp: true, isAndroidApp: true },
+    { isDesktopApp: true, isMacOS: true }, { isDesktopApp: true, isLinux: true }]) {
+    const { plugin } = harness({}, { filename, platform, denyNode: true });
+    await plugin.onload();
+    expect(plugin.getPenPressureSource()).toBeNull();
+    expect(plugin.getPenPressureSource()).toBeNull();
+    const file = await plugin.createGraphiteFile();
+    expect(JSON.parse(file.data).canvas.mode).toBe("a4-grid");
+    plugin.onunload();
+  }
+});
+
+test("Windows plugin load never launches the helper and unload cancels queued startup before other cleanup failures", async () => {
+  const errors = [], { plugin } = harness({}, { filename: path.resolve(__dirname, "../main.js"),
+    platform: { isDesktopApp: true, isWin: true }, console: { ...console, error: (...args) => errors.push(args) } });
+  await plugin.onload();
+  const source = plugin.getPenPressureSource();
+  expect(source.status).toBe("idle"); expect(source.child).toBeNull(); expect(source.pendingStart).toBeNull();
+  let launches = 0, queued;
+  source.launch = () => { launches++; throw new Error("Cancelled launch must not execute"); };
+  source.scheduleStart = callback => { queued = callback; return () => {}; };
+  source.retain(); expect(source.status).toBe("queued"); expect(launches).toBe(0);
+  plugin.graphCompatibility = { close() { throw new Error("Unrelated cleanup failed"); } };
+  let settingsClosed = false;
+  plugin.pieSettingsModal = { close() { settingsClosed = true; } };
+  plugin.onunload();
+  queued();
+  expect(source.closed).toBe(true); expect(launches).toBe(0); expect(source.child).toBeNull();
+  expect(source.shutdownHandlers).toHaveLength(0); expect(source.pendingStart).toBeNull();
+  expect(settingsClosed).toBe(true); expect(errors).toHaveLength(1);
+  expect(plugin.cleanups).toHaveLength(1); expect(() => plugin.cleanups[0]()).not.toThrow();
+});
+
+test.skipIf(process.platform !== "win32")("three-file install compiles its readable Windows source and cleans compiler intermediates", async () => {
+  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "Graphite catalogue "));
+  const compilerTemp = fs.mkdtempSync(path.join(require("os").tmpdir(), "Graphite compiler "));
+  let plugin, child;
+  try {
+    for (const file of ["main.js", "manifest.json", "styles.css"]) fs.copyFileSync(path.join(__dirname, "..", file), path.join(root, file));
+    expect(fs.readdirSync(root).sort()).toEqual(["main.js", "manifest.json", "styles.css"]);
+    ({ plugin } = harness({}, { filename: path.join(root, "main.js"), platform: { isDesktopApp: true, isWin: true } }));
+    plugin.manifest = { id: "graphite-files", dir: root };
+    plugin.app.vault.adapter = { getFullPath: value => value };
+    await plugin.onload();
+    const source = plugin.getPenPressureSource();
+    expect(plugin.getPenPressureSource()).toBe(source); expect(source.child).toBeNull();
+    const launch = source.launch();
+    const lines = launch.input.split("\n");
+    expect(Number(lines.shift())).toBe(process.pid);
+    for (const name of ["Lifetime.cs", "Program.cs"]) {
+      const count = Number(lines.shift());
+      expect(lines.splice(0, count).join("\n")).toBe(fs.readFileSync(path.join(__dirname, "../native/pen-pressure-helper", name), "utf8").replace(/\r\n?/g, "\n"));
+    }
+    source.spawn = (file, args, options) => require("child_process").spawn(file, args, {
+      ...options, env: { ...process.env, TEMP: compilerTemp, TMP: compilerTemp }
+    });
+    const started = performance.now();
+    const release = source.retain();
+    expect(source.status).toBe("queued"); expect(source.child).toBeNull();
+    const secondRelease = source.retain();
+    const deadline = Date.now() + 5000;
+    while (["queued", "starting"].includes(source.status) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    child = source.child; expect(child).not.toBeNull();
+    expect(source.status).toBe("ready");
+    console.log(`Graphite source compilation + Raw Input ready: ${Math.round(performance.now() - started)} ms`);
+    expect(child.spawnfile).toBe(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
+    expect(fs.readdirSync(root).sort()).toEqual(["main.js", "manifest.json", "styles.css"]);
+    expect(fs.readdirSync(compilerTemp)).toEqual([]);
+    const exited = new Promise(resolve => child.once("close", resolve));
+    secondRelease(); release(); plugin.onunload();
+    await exited;
+    expect(source.child).toBeNull(); expect(source.closed).toBe(true);
+    expect(() => process.kill(child.pid, 0)).toThrow();
+    expect(fs.readdirSync(root).sort()).toEqual(["main.js", "manifest.json", "styles.css"]);
+    expect(fs.readdirSync(compilerTemp)).toEqual([]);
+  } finally {
+    plugin?.onunload();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once("close", resolve)); child.kill(); await exited;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(compilerTemp, { recursive: true, force: true });
+  }
+}, 10000);

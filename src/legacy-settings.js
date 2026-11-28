@@ -1,5 +1,5 @@
 // Settings tab and defaults for this version of Graphite.
-const { Notice, PluginSettingTab, Setting } = require("obsidian");
+const { PluginSettingTab, Setting } = require("obsidian");
 const { PACKS } = require("../engine/symbol-catalog");
 const { missingCalibration } = require("../engine/symbol-templates");
 const { ENGINE_DEFAULTS } = require("../engine/index.js");
@@ -22,8 +22,7 @@ const DEFAULT_DEBUG_SETTINGS = {
   arrowGestures: ENGINE_DEFAULTS.arrowGestures,
   smoothZoom: true,
   smoothScroll: true,
-  pieMenu: { ...PIE_DEFAULTS },
-  recognitionLanguage: "auto"
+  pieMenu: { ...PIE_DEFAULTS }
 };
 
 class GraphiteDebugSettingsTab extends PluginSettingTab {
@@ -255,49 +254,6 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
             this.plugin.setDebugSettings({ ellipseSensitivity: value });
           });
       });
-
-    if (this.plugin.recognitionEnabled) {
-      containerEl.createEl("h3", { text: "Распознавание" });
-
-      new Setting(containerEl)
-        .setName("Язык рукописи")
-        .setDesc("Авто выбирает русский или английский по кандидатам распознавания.")
-        .addDropdown((dropdown) => {
-          dropdown
-            .addOptions({
-              auto: "Авто",
-              ru: "Русский",
-              en: "English"
-            })
-            .setValue(this.plugin.debugSettings.recognitionLanguage || "auto")
-            .onChange((value) => {
-              this.plugin.setDebugSettings({ recognitionLanguage: value });
-            });
-        });
-
-      new Setting(containerEl)
-        .setName("Windows Ink helper")
-        .setDesc("Локальное распознавание работает без сети. Проверьте, что helper собран.")
-        .addButton((button) => {
-          button.setButtonText("Проверить").onClick(() => {
-            new Notice(
-              this.plugin.isRecognitionAvailable()
-                ? "Windows Ink helper готов."
-                : "Windows Ink helper не найден. Соберите native/windows-ink-helper/build.ps1."
-            );
-          });
-        })
-        .addButton((button) => {
-          button.setButtonText("Распознать лист").onClick(() => {
-            const view = this.plugin.getActiveGraphiteView();
-            if (!view) {
-              new Notice("Откройте файл .gph или .graphite.");
-              return;
-            }
-            view.recognizeText();
-          });
-        });
-    }
 
     new Setting(containerEl)
       .setName("Сбросить настройки")

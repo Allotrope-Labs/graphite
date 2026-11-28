@@ -1,3 +1,4 @@
+const { PenPressureInput } = require("./pen-pressure");
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const PIE_DEFAULTS = Object.freeze({
@@ -99,7 +100,13 @@ class PressurePieMenu {
     this.doc = container.ownerDocument || document;
     this.win = this.doc.defaultView || window;
     this.onOpen = typeof options.onOpen === "function" ? options.onOpen : () => {};
+    this.onPressure = typeof options.onPressure === "function" ? options.onPressure : () => {};
     this.settings = normalizePieSettings(options.settings);
+    this.pressureInput = new PenPressureInput(this.win, sample => {
+      const result = this.moveSample(sample);
+      this.onPressure(this.pressure, sample.source || "pointer");
+      return result;
+    }, () => this.cancel(), options.nativePressure, () => this.fallbackToPointerPressure());
 
     this.layer = this.doc.createElement("div");
     this.layer.className = "graphite-pie-layer";
@@ -178,10 +185,16 @@ class PressurePieMenu {
     this.progress = 0;
     this.belowSince = 0;
     this.setActiveSector(null);
+    this.pressureInput.start(sample);
     if (this.pressure >= this.settings.minPressure) this.startHolding();
   }
 
   move(sample) {
+    if (this.pressureInput.pointerId !== null) return this.pressureInput.update(sample);
+    return this.moveSample(sample);
+  }
+
+  moveSample(sample) {
     if (this.state === "idle" || this.state === "closing") return null;
     const point = this.point(sample);
     const pressure = pressureValue(sample.pressure);
@@ -237,6 +250,23 @@ class PressurePieMenu {
     return null;
   }
 
+  updatePointerPressure(sample) {
+    this.pressureInput.update(sample);
+  }
+
+  fallbackToPointerPressure() {
+    if (!this.isActive || this.isOpen) return;
+    this.cancelTick();
+    this.cancelHoldTimer();
+    this.hideCharge();
+    this.state = "armed";
+    this.holdAnchor = null;
+    this.pressure = 0;
+    this.progress = 0;
+    this.belowSince = 0;
+    this.onPressure(0, "pointer");
+  }
+
   updatePressure(value) {
     if (this.state === "idle" || this.state === "closing" || this.state === "open") return;
     const pressure = pressureValue(value);
@@ -259,6 +289,7 @@ class PressurePieMenu {
   }
 
   release(sample) {
+    this.pressureInput.stop();
     const point = sample ? this.point(sample) : this.position;
     if (this.state === "open") {
       const sector = this.hitTest(point);
@@ -284,6 +315,7 @@ class PressurePieMenu {
   }
 
   cancel() {
+    this.pressureInput.stop();
     this.cancelTick();
     this.hideCharge();
     if (this.state === "open") {
@@ -295,6 +327,7 @@ class PressurePieMenu {
   }
 
   destroy() {
+    this.pressureInput.destroy();
     this.cancelTick();
     this.cancelComplete();
     this.cancelHoldTimer();
@@ -415,6 +448,7 @@ class PressurePieMenu {
   }
 
   openMenu() {
+    this.pressureInput.stop();
     this.state = "open";
     this.cancelTick();
     this.progress = 1;
@@ -433,6 +467,7 @@ class PressurePieMenu {
   }
 
   resetPress() {
+    this.pressureInput.stop();
     this.cancelTick();
     this.cancelHoldTimer();
     this.hideCharge();

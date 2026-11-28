@@ -121,12 +121,12 @@ function harness(mode = "free-dots") {
   view.toolHost = new ToolHost(view, { svg: (tag, attrs) => { const el = new Element();
     for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value); return el; },
     requestFrame: context.requestAnimationFrame, cancelFrame: context.cancelAnimationFrame });
-  const attachPie = () => {
+  const attachPie = (options = {}) => {
     const win = { ...context, requestAnimationFrame:callback=>context.requestAnimationFrame(()=>callback(now)) };
     const doc = { createElement:()=>new Element(), createElementNS:()=>new Element(), defaultView:win, body:new Element() };
     const container = new Element(); container.ownerDocument = doc;
     view.pieMenu = new (require("../src/pie-menu").PressurePieMenu)(container, {
-      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode()
+      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), ...options
     });
     return view.pieMenu;
   };
@@ -200,7 +200,8 @@ function harness(mode = "free-dots") {
     view.contentEl ||= new Element(); view.contentEl.ownerDocument = doc; view.scrollEl.ownerDocument = doc; view.saveNow = () => {};
     view.colorPicker = new (require("../src/colors/picker").ColorPicker)(view); return view.colorPicker;
   };
-  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, document:context.document };
+  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, document:context.document,
+    clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
 
 describe("shared menu entrance lifecycle", () => {
@@ -5797,6 +5798,341 @@ describe("field tool view integration", () => {
     }
   });
 
+  test("stationary pen pressure opens Pie from captured coalesced packets without a drawing step", () => {
+    for (const stream of ["pointerrawupdate", "pointermove"]) {
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie(),listeners=new Map();
+      pie.win.addEventListener=(type,handler)=>listeners.set(type,handler);
+      pie.win.removeEventListener=(type,handler)=>{if(listeners.get(type)===handler)listeners.delete(type);};
+      const pen=(type,pressure,timeStamp)=>({...event(200,200,type),pointerType:"pen",buttons:1,pressure,timeStamp});
+      view.onPointerDown(pen("pointerdown",.2,0));
+      const points=view.activePoints,ink=view.activeInkPath.data();
+      const packet=pen(stream,.2,20);packet.getCoalescedEvents=()=>[pen(stream,.4,10),pen(stream,1,20)];
+      // Window capture must observe force even if another document handler owns
+      // the packet. No view motion handler or new ink point is needed.
+      listeners.get(stream)?.(packet);
+      expect(pie.pressure).toBe(1);expect(pie.stateName).toBe("holding");
+      expect(view.activePoints).toBe(points);expect(points).toHaveLength(1);expect(view.activeInkPath.data()).toBe(ink);
+      advance(0);tick(16);tick(32);
+      expect(pie.isOpen).toBe(true);expect(view.pressMode).toBe("pie");
+      expect(pie.menuCenter).toEqual({x:200,y:200});expect(listeners.size).toBe(0);
+      view.onPointerEnd(pen("pointerup",0,40));
+      expect(view.engine.getContentStrokes()).toHaveLength(0);expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("macOS and Linux pen pressure opens Pie through Pointer Events without preparing a Windows helper", () => {
+    for (const platform of [{ isDesktopApp: true, isMacOS: true }, { isDesktopApp: true, isLinux: true }]) {
+      const { view, event, attachPie, advance, tick } = harness();
+      const forbidden = () => { throw new Error("Windows compilation must not run on this host"); };
+      const source = require("../src/native-pen-pressure").createPenPressureSource(platform, { launch: forbidden, spawn: forbidden });
+      expect(source).toBeNull();
+      const samples = [], pie = attachPie({ nativePressure: source, onPressure: (pressure, kind) => samples.push({ pressure, kind }) });
+      const pen = (type, pressure, timeStamp) => ({ ...event(200, 200, type), pointerType: "pen", buttons: 1, pressure, timeStamp });
+      view.onPointerDown(pen("pointerdown", .2, 0));
+      view.onPointerMove(pen("pointermove", 1, 20));
+      expect(pie.stateName).toBe("holding"); expect(samples.at(-1).kind).toBe("pointer");
+      advance(0); tick(16); tick(32); expect(pie.isOpen).toBe(true);
+      view.onPointerEnd(pen("pointerup", 0, 40)); pie.destroy();
+      expect(view.engine.getContentStrokes()).toHaveLength(0);
+    }
+  });
+
+  function nativePressureHarness(options = {}) {
+    const h = harness(), samples = [], { nativeOptions, ...pieOptions } = options;
+    const { EventEmitter } = require("events"), child = new EventEmitter();
+    child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {};
+    child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
+    child.stdin.end = () => {}; child.kill = () => { child.killed = true; };
+    const source = new (require("../src/native-pen-pressure").NativePenPressureSource)({
+      platform: "win32", launch: () => ({ file: "powershell.exe" }), spawn: () => child,
+      scheduleStart: callback => { callback(); return () => {}; }, ...h.clock, ...nativeOptions
+    });
+    const pie = h.attachPie({ nativePressure: source, onPressure: (pressure, kind) => samples.push({ pressure, kind }), ...pieOptions });
+    const pen = (pressure, type = "pointermove", extra = {}) => ({ ...h.event(200, 200, type), pointerType: "pen", buttons: 1, pressure, ...extra });
+    const report = (pressure, partial = {}) => child.stdout.emit("data", JSON.stringify({ type: "pressure", device: "huion:5:1",
+      pressure, min: 0, max: 8191, time: Date.now(), tip: true, ...partial }) + "\n");
+    return { ...h, pie, source, child, pen, report, samples };
+  }
+
+  test("queued helper startup leaves DOM pen pressure usable and joins the current contact without resetting its hold", () => {
+    let run;
+    const { view, pie, source, child, pen, report, samples, advance, tick } = nativePressureHarness({
+      nativeOptions: { scheduleStart: callback => { run = callback; return () => {}; } },
+      settings: { holdDelayMs: 100, fastMs: 20 }
+    });
+    expect(source.status).toBe("queued"); expect(source.child).toBeNull();
+    view.onPointerDown(pen(.2, "pointerdown", { timeStamp: 0 }));
+    view.onPointerRawUpdate(pen(1, "pointerrawupdate", { timeStamp: 20 }));
+    expect(pie.stateName).toBe("holding"); expect(samples.at(-1).kind).toBe("pointer");
+    const points = view.activePoints;
+    advance(60); run(); expect(source.status).toBe("starting");
+    child.stdout.emit("data", '{"type":"ready","devices":1}\n');
+    expect(pie.stateName).toBe("holding"); expect(pie.pressureInput.pointerId).toBe(1);
+    report(8191); expect(samples.at(-1).kind).toBe("native");
+    expect(view.activePoints).toBe(points); expect(points).toHaveLength(1);
+    advance(40); expect(pie.stateName).toBe("charging");
+    tick(16); tick(32); expect(pie.isOpen).toBe(true);
+    view.onPointerEnd(pen(0, "pointerup", { timeStamp: 40 })); pie.destroy();
+    expect(child.killed).toBe(true); expect(source.child).toBeNull();
+  });
+
+  test("real HID-format force-only reports open Pie without any DOM move or ink sample", () => {
+    const { view, pie, source, child, pen, report, samples, advance, tick } = nativePressureHarness();
+    view.onPointerDown(pen(.2, "pointerdown"));
+    const points = view.activePoints, ink = view.activeInkPath.data();
+    // Vary pressure without any pointer motion.
+    for (const pressure of [2048, 2400, 2700, 3200, 5600, 8190]) report(pressure);
+    expect(pie.pressure).toBeCloseTo(8190 / 8191, 6); expect(pie.stateName).toBe("holding");
+    expect(samples.at(-1).kind).toBe("native"); expect(points).toHaveLength(1);
+    expect(view.activePoints).toBe(points); expect(view.activeInkPath.data()).toBe(ink);
+    advance(0); tick(16); tick(32); expect(pie.isOpen).toBe(true);
+    expect(pie.menuCenter).toEqual({ x: 200, y: 200 }); expect(view.pressMode).toBe("pie");
+    expect(source.listeners.size).toBe(0); expect(child.killed).toBeUndefined();
+    view.onPointerEnd(pen(0, "pointerup"));
+    expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.history.undoCount).toBe(0);
+    pie.destroy(); expect(child.killed).toBe(true);
+  });
+
+  test("native force outranks stale DOM pressure while DOM motion still enforces the drift guard", () => {
+    const { view, pie, pen, report, advance, tick } = nativePressureHarness({ settings: { holdDelayMs: 350 } });
+    view.onPointerDown(pen(.2, "pointerdown")); report(8191);
+    view.onPointerMove(pen(.2)); view.onPointerRawUpdate(pen(.2, "pointerrawupdate"));
+    expect(pie.pressure).toBe(1); expect(pie.stateName).toBe("holding");
+    view.onPointerRawUpdate(pen(.2, "pointerrawupdate", { clientX: 230 }));
+    expect(pie.isActive).toBe(false); report(8191); advance(1000); tick(32);
+    expect(pie.isOpen).toBe(false); view.abortActiveStroke(); pie.destroy();
+  });
+
+  test("native pressure loss, hover, barrel, disconnect and helper failure cancel a stationary hold", () => {
+    for (const end of ["pressure", "hover", "barrel", "eraser", "disconnect", "failure"]) {
+      const { view, pie, source, child, pen, report, advance, tick } = nativePressureHarness({ settings: { holdDelayMs: 350 } });
+      view.onPointerDown(pen(.2, "pointerdown")); report(8191); expect(pie.stateName).toBe("holding");
+      if (end === "pressure") report(0);
+      if (end === "hover") report(0, { tip: false });
+      if (end === "barrel") report(8191, { barrel: true });
+      if (end === "eraser") report(8191, { eraser: true });
+      if (end === "disconnect") child.stdout.emit("data", '{"type":"reset"}\n');
+      if (end === "failure") child.emit("close", 1);
+      advance(1000); tick(32); tick(32); expect(pie.isOpen, end).toBe(false);
+      if (end === "pressure") { report(8191); expect(pie.stateName).toBe("holding"); }
+      else if (end === "failure") {
+        expect(pie.stateName).toBe("armed"); expect(pie.pressureInput.pointerId).toBe(1);
+      } else expect(source.listeners.size).toBe(0);
+      view.abortActiveStroke(); pie.destroy();
+    }
+  });
+
+  test("native readings are isolated to their device and the current DOM pen contact", () => {
+    const { view, pie, source, pen, report, advance, tick } = nativePressureHarness({ settings: { holdDelayMs: 350 } });
+    report(8191); expect(pie.isActive).toBe(false);
+    view.onPointerDown(pen(.2, "pointerdown"));
+    report(8191, { time: pie.pressureInput.startedAt - 100 });
+    report(8191, { tip: false }); report(8191, { eraser: true }); expect(pie.stateName).toBe("armed");
+    report(2000); report(8191, { device: "another-tablet" }); expect(pie.stateName).toBe("armed");
+    report(8191); expect(pie.stateName).toBe("holding");
+    report(0, { time: pie.pressureInput.nativeTime - 1 }); expect(pie.pressure).toBe(1);
+    view.onPointerEnd(pen(0, "pointerup")); expect(source.listeners.size).toBe(0);
+    report(8191); advance(1000); tick(32); expect(pie.isActive).toBe(false);
+    view.onPointerDown(pen(.2, "pointerdown")); report(8191, { device: "another-tablet" });
+    expect(pie.stateName).toBe("holding"); view.onWindowBlur(); expect(source.listeners.size).toBe(0);
+    pie.destroy();
+  });
+
+  test("the settings pressure display updates from native input without a pad move", () => {
+    const { pie, source, child, pen, report } = nativePressureHarness();
+    const plugin = { getPenPressureSource: () => source, debugSettings: {}, updatePieSettings() {} };
+    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
+    const modal = new Modal({}, plugin), panel = new Element(); modal.contentEl = pie.container;
+    modal.buildTestPanel(panel); pie.destroy();
+    expect(modal.nativeStatusEl.textContent).toContain("запуск PowerShell");
+    child.stdout.emit("data", '{"type":"ready","devices":3}\n');
+    expect(modal.nativeStatusEl.textContent).toContain("HID-устройств: 3");
+    expect(modal.nativeStatusEl.textContent).toContain("отчётов давления пока нет");
+    const pad = panel.querySelectorAll(".graphite-pie-test-pad")[0];
+    pad.events.pointerdown(pen(.2, "pointerdown")); report(7400);
+    expect(modal.statusEl.textContent).toContain("Давление 0.90");
+    expect(modal.statusEl.textContent).toContain("Windows Raw Input");
+    expect(modal.nativeStatusEl.textContent).toContain("давление принято в активном контакте");
+    expect(modal.testPie.stateName).toBe("holding");
+    modal.onClose(); expect(source.listeners.size).toBe(0); expect(source.statusListeners.size).toBe(0); expect(child.killed).toBe(true);
+  });
+
+  test("PowerShell launch and compilation failures leave DOM pressure fully usable", () => {
+    for (const failure of ["missing-source", "EACCES", "ENOENT", "EPERM", "compilation", "stdin", "timeout"])
+      for (const stream of ["pointermove", "pointerrawupdate"]) {
+        const nativeOptions = failure === "missing-source" ? { launch: () => { throw new Error("missing source"); } }
+          : failure === "EACCES" ? { spawn: () => { throw new Error("EACCES"); } } : {};
+        const { view, pie, source, child, pen, samples, advance, tick } = nativePressureHarness({ nativeOptions });
+        view.onPointerDown(pen(.2, "pointerdown", { timeStamp: 0 }));
+        if (["ENOENT", "EPERM"].includes(failure)) child.emit("error", Object.assign(new Error(failure), { code: failure }));
+        if (failure === "compilation") { child.stderr.emit("data", "Cannot compile source: policy restriction"); child.emit("exit", 1); }
+        if (failure === "stdin") child.stdin.emit("error", new Error("EPIPE"));
+        if (failure === "timeout") advance(5000);
+        expect(source.status).toBe("unavailable"); expect(pie.pressureInput.pointerId).toBe(1);
+        const packet = pen(1, stream, { timeStamp: 20 });
+        if (stream === "pointermove") view.onPointerMove(packet); else view.onPointerRawUpdate(packet);
+        expect(pie.pressure).toBe(1); expect(pie.stateName).toBe("holding"); expect(samples.at(-1).kind).toBe("pointer");
+        advance(0); tick(16); tick(32); expect(pie.isOpen).toBe(true);
+        view.onPointerEnd(pen(0, "pointerup", { timeStamp: 40 }));
+        expect(view.engine.getContentStrokes()).toHaveLength(0); pie.destroy();
+      }
+  });
+
+  test("native helper failure drops its charge and resumes DOM pressure in the same contact", () => {
+    for (const stream of ["pointermove", "pointerrawupdate"]) for (const stage of ["holding", "charging"]) {
+      const { view, pie, source, child, pen, report, samples, advance, tick } = nativePressureHarness({ settings: { holdDelayMs: 10, fastMs: 20 } });
+      view.onPointerDown(pen(.2, "pointerdown", { timeStamp: 0 })); report(8191);
+      if (stage === "charging") { advance(10); tick(5); expect(pie.stateName).toBe("charging"); }
+      child.emit("close", 1);
+      expect(pie.stateName).toBe("armed"); expect(pie.progress).toBe(0); expect(pie.pressure).toBe(0);
+      expect(samples.at(-1).kind).toBe("pointer"); expect(pie.pressureInput.pointerId).toBe(1);
+      // A dead helper's last high pressure must not finish its hold or override
+      // the next DOM reading, even inside the native-priority interval.
+      report(8191);
+      const low = pen(.2, stream, { timeStamp: 10 });
+      if (stream === "pointermove") view.onPointerMove(low); else view.onPointerRawUpdate(low);
+      expect(pie.pressure).toBe(.2); expect(samples.at(-1).kind).toBe("pointer");
+      advance(100); tick(16); tick(32); expect(pie.isOpen).toBe(false);
+      const points = view.activePoints;
+      const packet = pen(1, stream, { timeStamp: 20 });
+      if (stream === "pointermove") view.onPointerMove(packet); else view.onPointerRawUpdate(packet);
+      expect(pie.pressure).toBe(1); expect(pie.stateName).toBe("holding"); expect(samples.at(-1).kind).toBe("pointer");
+      expect(view.activePoints).toBe(points); expect(source.status).toBe("unavailable");
+      advance(10); tick(16); tick(32); expect(pie.isOpen).toBe(true);
+      view.onPointerEnd(pen(0, "pointerup", { timeStamp: 40 })); pie.destroy();
+    }
+  });
+
+  test("a late native startup failure does not cancel a hold already driven by DOM pressure", () => {
+    for (const failure of ["exit", "timeout"]) {
+      const { view, pie, child, pen, advance, tick } = nativePressureHarness();
+      view.onPointerDown(pen(1, "pointerdown", { timeStamp: 0 }));
+      expect(pie.stateName).toBe("holding");
+      if (failure === "timeout") advance(5000); else child.emit("exit", 1);
+      expect(pie.isActive).toBe(true); expect(pie.pressure).toBe(1);
+      advance(0); tick(16); tick(32); expect(pie.isOpen).toBe(true);
+      view.onPointerEnd(pen(0, "pointerup", { timeStamp: 40 })); pie.destroy();
+    }
+  });
+
+  test("the settings pad switches from native to DOM pressure after the helper fails", () => {
+    const { pie, source, child, pen, report } = nativePressureHarness();
+    const plugin = { getPenPressureSource: () => source, debugSettings: {}, updatePieSettings() {} };
+    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
+    const modal = new Modal({}, plugin), panel = new Element(); modal.contentEl = pie.container;
+    modal.buildTestPanel(panel); pie.destroy();
+    const pad = panel.querySelectorAll(".graphite-pie-test-pad")[0];
+    pad.events.pointerdown(pen(.2, "pointerdown", { timeStamp: 0 })); report(7400);
+    expect(modal.statusEl.textContent).toContain("Windows Raw Input");
+    child.stderr.emit("data", "Cannot compile source: policy restriction"); child.emit("close", 1);
+    expect(modal.nativeStatusEl.textContent).toContain("Cannot compile source: policy restriction");
+    expect(modal.statusEl.textContent).not.toContain("Windows Raw Input");
+    pad.events.pointermove(pen(.75, "pointermove", { timeStamp: 20 }));
+    expect(modal.statusEl.textContent).toContain("Давление 0.75");
+    expect(modal.testPie.stateName).toBe("holding"); modal.onClose();
+  });
+
+  test("raw pen pressure is not overwritten by a stale regular copy and move-only input resumes", () => {
+    const {view,event,attachPie,advance}=harness(),pie=attachPie();
+    pie.setSettings({holdDelayMs:180});
+    const pen=(type,pressure,timeStamp)=>({...event(200,200,type),pointerType:"pen",buttons:1,pressure,timeStamp});
+    view.onPointerDown(pen("pointerdown",.2,0));
+    view.onPointerRawUpdate(pen("pointerrawupdate",1,20));
+    view.onPointerMove(pen("pointermove",.2,20));
+    expect(pie.pressure).toBe(1);expect(pie.stateName).toBe("holding");
+    advance(100);view.onPointerMove(pen("pointermove",.2,120));
+    expect(pie.pressure).toBe(.2);expect(pie.stateName).toBe("armed");
+    view.onPointerMove(pen("pointermove",1,130));expect(pie.stateName).toBe("holding");
+    view.onPointerRawUpdate(pen("pointerrawupdate",.1,10));
+    expect(pie.pressure).toBe(1);expect(pie.stateName).toBe("holding");
+    view.abortActiveStroke();
+  });
+
+  test("a pressure-only regular packet is applied when raw input stops without requiring another move", () => {
+    const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
+    const pen=(type,pressure,timeStamp)=>({...event(200,200,type),pointerType:"pen",buttons:1,pressure,timeStamp});
+    view.onPointerDown(pen("pointerdown",.2,0));
+    view.onPointerRawUpdate(pen("pointerrawupdate",.2,10));
+    view.onPointerMove(pen("pointermove",1,20));expect(pie.stateName).toBe("armed");
+    advance(79);expect(pie.stateName).toBe("armed");advance(1);expect(pie.stateName).toBe("holding");
+    advance(0);tick(16);tick(32);expect(pie.isOpen).toBe(true);
+    expect(pie.menuCenter).toEqual({x:200,y:200});view.abortActiveStroke();
+  });
+
+  test("coalesced pressure drops stop a stationary hold and ended contacts release their input listener", () => {
+    for (const finish of ["pointerup","pointercancel","lostpointercapture","blur"]) {
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie(),listeners=new Map();
+      pie.win.addEventListener=(type,handler)=>listeners.set(type,handler);
+      pie.win.removeEventListener=(type,handler)=>{if(listeners.get(type)===handler)listeners.delete(type);};
+      const pen=(type,pressure,timeStamp,extra={})=>({...event(200,200,type),pointerType:"pen",buttons:1,pressure,timeStamp,...extra});
+      view.onPointerDown(pen("pointerdown",1,0));
+      listeners.get("pointerrawupdate")?.(pen("pointerrawupdate",1,20,{getCoalescedEvents:()=>[pen("pointerrawupdate",0,20)]}));
+      expect(pie.pressure).toBe(0);expect(pie.stateName).toBe("armed");
+      advance(1000);tick(32);expect(pie.isOpen).toBe(false);
+      const late=listeners.get("pointerrawupdate");
+      if(finish==="blur")view.onWindowBlur();else view.onPointerEnd(pen(finish,0,30));
+      expect(listeners.size).toBe(0);
+      late?.(pen("pointerrawupdate",1,40));advance(1000);tick(32);
+      expect(pie.isActive).toBe(false);expect(view.drawing).toBe(false);
+    }
+  });
+
+  test("captured pressure uses the real hold position and raw motion still cancels the gesture", () => {
+    const {view,event,attachPie,advance,tick}=harness(),pie=attachPie(),listeners=new Map();
+    pie.win.addEventListener=(type,handler)=>listeners.set(type,handler);
+    pie.win.removeEventListener=(type,handler)=>{if(listeners.get(type)===handler)listeners.delete(type);};
+    const pen=(x,type,pressure,timeStamp)=>({...event(x,200,type),pointerType:"pen",buttons:1,pressure,timeStamp});
+    view.onPointerDown(pen(200,"pointerdown",.2,0));
+    const raw=pen(208,"pointerrawupdate",1,10);listeners.get("pointerrawupdate")(raw);
+    view.onPointerRawUpdate(raw);view.onPointerMove(pen(208,"pointermove",.2,10));
+    expect(pie.stateName).toBe("holding");expect(pie.holdAnchor).toEqual({x:208,y:200});
+    // A regular duplicate can have divergent coordinates as well as force.
+    view.onPointerMove(pen(300,"pointermove",.2,11));expect(pie.stateName).toBe("holding");
+    listeners.get("pointerrawupdate")(pen(230,"pointerrawupdate",1,20));
+    expect(pie.isActive).toBe(false);expect(listeners.size).toBe(0);
+    advance(1000);tick(32);expect(pie.isOpen).toBe(false);view.abortActiveStroke();
+  });
+
+  test("captured contact endings cancel pressure timers even when a document handler consumes the event", () => {
+    for(const finish of ["pointerup","pointercancel","lostpointercapture","blur"]) {
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie(),listeners=new Map();
+      pie.win.addEventListener=(type,handler)=>listeners.set(type,handler);
+      pie.win.removeEventListener=(type,handler)=>{if(listeners.get(type)===handler)listeners.delete(type);};
+      const pen=(type,extra={})=>({...event(200,200,type),pointerType:"pen",buttons:1,pressure:1,...extra});
+      view.onPointerDown(pen("pointerdown"));
+      listeners.get(finish)(pen(finish,{pointerId:2}));
+      if(finish!=="blur")expect(pie.stateName).toBe("holding");
+      listeners.get(finish)?.(pen(finish));advance(1000);tick(32);tick(32);
+      expect(pie.isActive).toBe(false);expect(listeners.size).toBe(0);view.abortActiveStroke();
+    }
+  });
+
+  test("stationary charging reacts to pressure loss, ignores other pointers and rearms on a new contact", () => {
+    for(const finish of ["release","cancel","movement","destroy"]) {
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie(),listeners=new Map();
+      pie.win.addEventListener=(type,handler)=>listeners.set(type,handler);
+      pie.win.removeEventListener=(type,handler)=>{if(listeners.get(type)===handler)listeners.delete(type);};
+      pie.setSettings({holdDelayMs:0,slowMs:1000,fastMs:1000});
+      const pen=(pressure,timeStamp,extra={})=>({...event(200,200,"pointerrawupdate"),pointerType:"pen",buttons:1,pressure,timeStamp,...extra});
+      view.onPointerDown(pen(1,0,{type:"pointerdown"}));advance(0);tick(16);tick(32);
+      expect(pie.progress).toBeGreaterThan(0);
+      for(const extra of [{pointerId:2},{pointerType:"mouse"},{isPrimary:false}])listeners.get("pointerrawupdate")(pen(0,10,extra));
+      expect(pie.pressure).toBe(1);
+      listeners.get("pointerrawupdate")(pen(0,20));tick(64);tick(64);tick(64);
+      expect(pie.stateName).toBe("armed");expect(pie.progress).toBe(0);
+      if(finish==="release")view.onPointerEnd(pen(0,30,{type:"pointerup"}));
+      else if(finish==="cancel")view.abortActiveStroke();
+      else if(finish==="movement")listeners.get("pointerrawupdate")(pen(1,30,{clientX:250}));
+      else pie.destroy();
+      expect(listeners.size).toBe(0);
+      if(finish!=="destroy") {
+        view.abortActiveStroke();view.onPointerDown(pen(.2,40,{type:"pointerdown"}));
+        listeners.get("pointerrawupdate")(pen(1,50));expect(pie.stateName).toBe("holding");
+      }
+      view.abortActiveStroke();
+    }
+  });
+
   test("two short Space taps exit each tool; one tap keeps the tool and cancels an active preview", () => {
     for(const mode of ["transform","scissors","paperclip"]){
       const {view,event,advance,tick}=harness();addField(view,"field",40);
@@ -6913,7 +7249,7 @@ describe("canvas navigation", () => {
     expect(report.events.every(event=>!("key" in event))).toBe(true);
   });
 
-  test("Space plus Windows Ink contact or left mouse drag pans without requiring a right-button event", () => {
+  test("Space plus pen contact or left mouse drag pans without requiring a right-button event", () => {
     for(const mode of ["a4-grid","free-dots"])for(const zoom of [.5,1,2])for(const pointerType of ["pen","mouse"]){
       const {view,event}=zoomHarness(mode);view.setZoom(zoom);view.setSurfaceHeight(12000);
       view.scrollEl.scrollTop=2192;if(mode==="free-dots")view.scrollEl.scrollLeft=1200;

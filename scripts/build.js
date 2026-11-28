@@ -1,0 +1,38 @@
+const { readFileSync } = require("fs");
+const { resolve } = require("path");
+
+function sourceBanner(name, source) {
+  // Keep the C# literally readable in the distributed main.js. Only JavaScript
+  // template delimiters need escaping; String.raw preserves C# string escapes.
+  const literal = source.replace(/`|\$\{/g, value => value === "`" ? "${'`'}" : "${'${'}");
+  return "// Windows Raw Input helper source; compiled only on Windows when needed.\n" +
+    `const ${name} = String.raw\`` + literal + "`;\n";
+}
+
+async function build() {
+  const root = resolve(__dirname, "..");
+  // Obsidian's installer does not fetch separate notice files. Preserve their
+  // complete text in both standalone bundles as well as in manual-install ZIPs.
+  const notices = ["docs/THIRD_PARTY_NOTICES.md", "DETEXIFY-ODbL.txt", "FEATHER-LICENSE.txt"]
+    .map(name => `${name.split("/").pop()}\n\n${readFileSync(resolve(root, name), "utf8").replace(/\r\n?/g, "\n").trimEnd()}`)
+    .join("\n\n");
+  if (notices.includes("*/")) throw new Error("Third-party notices cannot contain a JavaScript comment terminator");
+  const noticeBanner = `/*!\n${notices}\n*/\n`;
+  // Community installs fetch main.js, manifest.json and styles.css. Carry the
+  // original C# source instead of a binary or a separately downloaded asset.
+  const source = readFileSync(resolve(root, "native/pen-pressure-helper/Program.cs"), "utf8").replace(/\r\n?/g, "\n");
+  const lifetime = readFileSync(resolve(root, "native/pen-pressure-helper/Lifetime.cs"), "utf8").replace(/\r\n?/g, "\n");
+  const shared = { target: "node", format: "cjs", minify: false, outdir: root };
+  for (const config of [
+    { entrypoints: [resolve(root, "engine/worker.js")], naming: "engine-worker.js", banner: noticeBanner },
+    { entrypoints: [resolve(root, "src/main.js")], naming: "main.js", external: ["obsidian"],
+      banner: noticeBanner + sourceBanner("GRAPHITE_PEN_PRESSURE_LIFETIME_SOURCE", lifetime) + sourceBanner("GRAPHITE_PEN_PRESSURE_SOURCE", source) }
+  ]) {
+    const result = await Bun.build({ ...shared, ...config });
+    for (const message of result.logs) console.error(message);
+    if (!result.success) throw new Error(`Failed to build ${config.naming}`);
+    for (const output of result.outputs) console.log(`Built ${output.path} (${output.size} bytes)`);
+  }
+}
+
+build().catch(error => { console.error(error); process.exitCode = 1; });

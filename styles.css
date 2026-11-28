@@ -586,50 +586,6 @@
   user-select: none;
 }
 
-.graphite-recognition-hint {
-  color: var(--text-muted);
-  margin-bottom: 16px;
-}
-
-.graphite-recognition-item {
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
-  margin-bottom: 12px;
-  padding: 10px;
-}
-
-.graphite-recognition-meta {
-  color: var(--text-muted);
-  font-size: 11px;
-  margin-bottom: 6px;
-}
-
-.graphite-recognition-text {
-  box-sizing: border-box;
-  font-family: var(--font-text);
-  min-height: 52px;
-  resize: vertical;
-  width: 100%;
-}
-
-.graphite-recognition-candidates {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.graphite-recognition-candidate {
-  font-size: 12px;
-  padding: 2px 8px;
-}
-
-.graphite-recognition-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 16px;
-}
 .graphite-stroke.graphite-symbol-filled { fill: var(--graphite-stroke-color, var(--text-normal)); }
 .graphite-stroke.graphite-stroke-link.graphite-symbol-filled { fill: var(--graphite-link-color); }
 .graphite-stroke.graphite-stroke-tag { stroke: var(--tag-color, var(--text-accent)); }
@@ -1255,6 +1211,15 @@
   font-size: var(--font-ui-smaller);
   min-height: 2.4em;
   margin: 10px 0 0;
+}
+
+.graphite-pie-native-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
 }
 
 .graphite-pie-test-pressure {

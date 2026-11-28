@@ -1,4 +1,4 @@
-const { Modal, Plugin, Setting, TextFileView, Notice, TFolder, normalizePath, setIcon, MarkdownRenderer, Component } = require("obsidian");
+const { Modal, Plugin, Setting, TextFileView, Notice, TFolder, normalizePath, setIcon, MarkdownRenderer, Component, Platform } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
 const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometry");
@@ -6,6 +6,7 @@ const { InkPath, strokePathData } = require("./stroke-path");
 const { CanvasCursor } = require("./canvas-cursor");
 const { SmoothValue } = require("./smooth-value");
 const { PressurePieMenu, normalizePieSettings, PIE_SECTORS } = require("./pie-menu");
+const { createPenPressureSource } = require("./native-pen-pressure");
 const { createAlternativeActionRegistry } = require("./alternative-actions");
 const { runAlternativeTool } = require("./alternative-tools");
 const { ColorFeedback } = require("./alternative-tools/color-feedback");
@@ -39,10 +40,6 @@ const { ColorPicker } = require("./colors/picker");
 const { themeCSS, invalidateThemeColors, themeKey } = require("./colors/theme-palette");
 const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { DEFAULT_DEBUG_SETTINGS, GraphiteDebugSettingsTab } = require("../src/legacy-settings.js");
-const {
-  isAvailable: isRecognitionAvailable,
-  recognizeNode
-} = require("./recognition/index.js");
 
 const VIEW_TYPE = "graphite-canvas";
 const EXTENSIONS = ["gph", "graphite"];
@@ -66,7 +63,6 @@ const ALTERNATIVE_PAN_EASE_PX = 12;
 const SPACE_TAP_MAX_MS = 250;
 const SPACE_DOUBLE_TAP_MS = 350;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
-const RECOGNITION_ENABLED = false;
 const PieSettingsModal = createPieSettingsModal(Modal, Setting);
 
 function createSvgElement(tag, attributes) {
@@ -85,83 +81,6 @@ function emptyElement(element) {
   }
 }
 
-class RecognitionModal extends Modal {
-  constructor(app, items, onApply) {
-    super(app);
-    this.items = Array.isArray(items) ? items : [];
-    this.onApply = onApply;
-    this.textareas = new Map();
-  }
-
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl("h2", { text: "Распознавание рукописи" });
-    contentEl.createEl("p", {
-      cls: "graphite-recognition-hint",
-      text: "Проверьте текст. Штрихи останутся в файле и их можно будет вернуть."
-    });
-
-    for (const item of this.items) {
-      const block = contentEl.createDiv({ cls: "graphite-recognition-item" });
-      block.createDiv({
-        cls: "graphite-recognition-meta",
-        text: `${item.language || "auto"} · ${String(item.nodeId || "").slice(0, 20)}`
-      });
-      const textarea = block.createEl("textarea", {
-        cls: "graphite-recognition-text"
-      });
-      textarea.value = item.text || "";
-      textarea.rows = Math.max(2, (item.text || "").split(/\r?\n/).length + 1);
-      textarea.spellcheck = false;
-      this.textareas.set(item.nodeId, textarea);
-
-      const candidates = Array.isArray(item.candidates)
-        ? Array.from(new Set(item.candidates.filter(Boolean))).slice(0, 6)
-        : [];
-      if (candidates.length > 0) {
-        const chips = block.createDiv({ cls: "graphite-recognition-candidates" });
-        for (const candidate of candidates) {
-          const chip = chips.createEl("button", {
-            cls: "graphite-recognition-candidate",
-            text: candidate
-          });
-          chip.addEventListener("click", () => {
-            textarea.value = candidate;
-            textarea.focus();
-          });
-        }
-      }
-    }
-
-    const actions = contentEl.createDiv({ cls: "graphite-recognition-actions" });
-    const apply = actions.createEl("button", {
-      cls: "mod-cta",
-      text: "Заменить штрихи текстом"
-    });
-    apply.addEventListener("click", () => {
-      const edited = [];
-      for (const item of this.items) {
-        const textarea = this.textareas.get(item.nodeId);
-        const text = textarea ? textarea.value.trim() : "";
-        if (text) {
-          edited.push({ ...item, text });
-        }
-      }
-      this.close();
-      if (edited.length > 0) {
-        this.onApply(edited);
-      }
-    });
-    const cancel = actions.createEl("button", { text: "Оставить рукопись" });
-    cancel.addEventListener("click", () => this.close());
-  }
-
-  onClose() {
-    this.contentEl.empty();
-  }
-}
-
 class InputDiagnosticsModal extends Modal {
   constructor(app, report) {
     super(app);
@@ -170,7 +89,7 @@ class InputDiagnosticsModal extends Modal {
 
   onOpen() {
     this.contentEl.createEl("h2", { text: "Диагностика кнопки пера" });
-    this.contentEl.createEl("p", { text: "Скопируйте отчёт и отправьте его для проверки событий Windows Ink." });
+    this.contentEl.createEl("p", { text: "Скопируйте отчёт и отправьте его для проверки событий пера." });
     const field = this.contentEl.createEl("textarea");
     field.value = this.report;
     field.readOnly = true;
@@ -346,7 +265,8 @@ class GraphiteView extends TextFileView {
     this.setMenuIcon = setIcon;
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
-      settings: this.plugin?.debugSettings?.pieMenu
+      settings: this.plugin?.debugSettings?.pieMenu,
+      nativePressure: this.plugin?.getPenPressureSource?.()
     });
     this.alternativeMenu = new AlternativeActionMenu(this.surfaceEl, {
       registry: this.plugin.alternativeActions,
@@ -452,6 +372,8 @@ class GraphiteView extends TextFileView {
   }
 
   async onClose() {
+    this.pieMenu?.destroy();
+    this.pieMenu = null;
     this.foldEditor?.destroy(); this.embedPicker?.destroy(); this.reservePanel?.destroy(); this.markdownEmbeds?.destroy();
     if (this.colorThemeFrame != null) this.contentEl.ownerDocument.defaultView.cancelAnimationFrame(this.colorThemeFrame);
     this.colorThemeFrame = null;
@@ -471,8 +393,6 @@ class GraphiteView extends TextFileView {
     this.spaceHeld = false;
     this.abortActiveStroke();
     this.cancelTimer();
-    this.pieMenu?.destroy();
-    this.pieMenu = null;
     this.alternativeMenu?.destroy();
     this.symbolSuggestion?.destroy();
     this.symbolSuggestion = null;
@@ -1586,11 +1506,7 @@ class GraphiteView extends TextFileView {
     this.startActivePath();
     this.pieMenu?.cancel();
     if (this.isPiePointer(event)) {
-      this.pieMenu.arm({
-        clientX: event.clientX,
-        clientY: event.clientY,
-        pressure: event.pressure
-      });
+      this.pieMenu.arm(event);
     }
 
     try {
@@ -2188,7 +2104,7 @@ class GraphiteView extends TextFileView {
     if (event.pointerType !== "pen" || this.pressMode === "pie" || !this.pieMenu?.isActive) {
       return;
     }
-    this.pieMenu.updatePressure(event.pressure);
+    this.pieMenu.updatePointerPressure(event);
   }
 
   onPointerMove(event) {
@@ -2219,22 +2135,14 @@ class GraphiteView extends TextFileView {
     this.rememberInkPointer(event);
 
     if (this.pressMode === "pie") {
-      this.pieMenu?.move({
-        clientX: event.clientX,
-        clientY: event.clientY,
-        pressure: event.pressure
-      });
+      this.pieMenu?.move(event);
       return;
     }
 
     this.appendActiveSamples(event);
 
     if (this.pieMenu?.isActive) {
-      this.pieMenu.move({
-        clientX: event.clientX,
-        clientY: event.clientY,
-        pressure: event.pressure
-      });
+      this.pieMenu.move(event);
       if (this.pressMode === "pie") return;
     }
 
@@ -2278,7 +2186,7 @@ class GraphiteView extends TextFileView {
       if (event.pointerId !== pan.pointerId) return;
       if (event.type === "pointerout" && (pan.pointerType !== "pen" || event.relatedTarget !== null)) return;
       // Space is the pen's drag switch. Contact/lift and implicit capture release
-      // must not interrupt it: Windows Ink can report all of them at zero force.
+      // must not interrupt it: pen drivers can report all of them at zero force.
       if (pan.mode === "space" && pan.pointerType === "pen" && this.spaceHeld &&
           (event.type === "pointerup" || event.type === "lostpointercapture")) return;
       // A delayed loss from an old target is not a loss of the current capture.
@@ -2605,115 +2513,6 @@ class GraphiteView extends TextFileView {
     this.markDirty();
     this.flashcards?.resume();
     await this.saveNow();
-  }
-
-  async recognizeText() {
-    if (!this.plugin.recognitionEnabled) {
-      return;
-    }
-    if (typeof process !== "undefined" && process.platform !== "win32") {
-      new Notice("Распознавание рукописи пока доступно только в Windows.");
-      return;
-    }
-    const pluginDir = this.plugin.getPluginDirectory();
-    if (!isRecognitionAvailable(pluginDir)) {
-      new Notice(
-        "Windows Ink helper не найден. Соберите native/windows-ink-helper/build.ps1."
-      );
-      return;
-    }
-    const nodes = this.engine
-      .getNodes()
-      .filter(
-        (node) =>
-          node.kind === "text" &&
-          node.renderMode !== "text" &&
-          Array.isArray(node.strokes) &&
-          node.strokes.length > 0
-      );
-    if (nodes.length === 0) {
-      new Notice("Нет рукописных текстовых узлов для распознавания.");
-      return;
-    }
-
-    const language = this.plugin.debugSettings.recognitionLanguage || "auto";
-    const items = [];
-    const failures = [];
-    for (const node of nodes) {
-      const result = await recognizeNode(node, { pluginDir, language });
-      if (!result.ok || !result.text) {
-        failures.push(node.id);
-        continue;
-      }
-      const lines = Array.isArray(result.lines) ? result.lines : [];
-      const languages = Array.from(
-        new Set(lines.map((line) => line.language).filter(Boolean))
-      );
-      const candidates =
-        lines.length === 1 && Array.isArray(lines[0].candidates)
-          ? Array.from(new Set(lines[0].candidates)).slice(0, 8)
-          : [];
-      items.push({
-        nodeId: node.id,
-        text: result.text,
-        language: languages.length === 1 ? languages[0] : "mixed",
-        candidates,
-        provider: result.provider
-      });
-    }
-
-    if (items.length === 0) {
-      new Notice("Не удалось распознать рукопись.");
-      return;
-    }
-    if (failures.length > 0) {
-      new Notice(`Не распознано узлов: ${failures.length}.`);
-    }
-    new RecognitionModal(this.app, items, (edited) => {
-      this.applyRecognition(edited).catch((error) => {
-        console.error("Graphite Files: recognition apply failed", error);
-        new Notice("Не удалось применить распознанный текст.");
-      });
-    }).open();
-  }
-
-  async applyRecognition(items) {
-    const changed = this.engine.setNodesText(
-      items.map((item) => ({
-        nodeId: item.nodeId,
-        text: item.text,
-        meta: {
-          provider: item.provider,
-          language: item.language,
-          candidates: item.candidates
-        }
-      }))
-    );
-    if (!changed) {
-      return;
-    }
-    this.renderAll();
-    this.markDirty();
-    await this.saveNow();
-    new Notice(`Распознано узлов: ${items.length}.`);
-  }
-
-  async restoreText() {
-    const ids = this.engine
-      .getNodes()
-      .filter((node) => node.renderMode === "text")
-      .map((node) => node.id);
-    if (ids.length === 0) {
-      new Notice("Нет распознанных текстовых узлов.");
-      return;
-    }
-    if (!this.engine.clearNodesText(ids)) {
-      return;
-    }
-    this.renderAll();
-    this.markDirty();
-    await this.saveNow();
-    new Notice(`Возвращена рукопись: ${ids.length}.`);
   }
 
   startTimer() {
@@ -3190,6 +2989,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   async onload() {
     this.colorEditorMode = "theme";
     this.alternativeActions = createAlternativeActionRegistry();
+    this.getPenPressureSource();
     const saved = await this.loadData();
     this.savedData = saved || {};
     this.symbolSettings = normalizeSymbolSettings(saved?.symbols);
@@ -3250,16 +3050,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       arrowGestures: typeof saved?.arrowGestures === "boolean" ? saved.arrowGestures : DEFAULT_DEBUG_SETTINGS.arrowGestures,
       smoothZoom: typeof saved?.smoothZoom === "boolean" ? saved.smoothZoom : DEFAULT_DEBUG_SETTINGS.smoothZoom,
       smoothScroll: typeof saved?.smoothScroll === "boolean" ? saved.smoothScroll : DEFAULT_DEBUG_SETTINGS.smoothScroll,
-      pieMenu: normalizePieSettings(saved?.pieMenu),
-      recognitionLanguage:
-        saved &&
-        (saved.recognitionLanguage === "ru" ||
-          saved.recognitionLanguage === "en" ||
-          saved.recognitionLanguage === "auto")
-          ? saved.recognitionLanguage
-          : "auto"
+      pieMenu: normalizePieSettings(saved?.pieMenu)
     };
-    this.recognitionEnabled = RECOGNITION_ENABLED;
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
     this.registerExtensions(EXTENSIONS, VIEW_TYPE);
     if (this.app.vault.getFiles && this.app.metadataCache) {
@@ -3347,32 +3139,6 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         new Notice("Откройте файл .gph или .graphite.");
       }
     });
-    if (RECOGNITION_ENABLED) {
-      this.addCommand({
-        id: "recognize-handwriting",
-        name: "Распознать рукописный текст",
-        callback: () => {
-          const view = this.getActiveGraphiteView();
-          if (!view) {
-            new Notice("Откройте файл .gph или .graphite.");
-            return;
-          }
-          view.recognizeText();
-        }
-      });
-      this.addCommand({
-        id: "restore-handwriting",
-        name: "Вернуть рукопись вместо текста",
-        callback: () => {
-          const view = this.getActiveGraphiteView();
-          if (!view) {
-            new Notice("Откройте файл .gph или .graphite.");
-            return;
-          }
-          view.restoreText();
-        }
-      });
-    }
     this.app.workspace.onLayoutReady?.(() => {
       if (this.needsSymbolCalibration()) this.openSymbolRecorder();
     });
@@ -3403,6 +3169,14 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if (this.pieSettingsModal) return;
     this.pieSettingsModal = new PieSettingsModal(this.app, this);
     this.pieSettingsModal.open();
+  }
+
+  getPenPressureSource() {
+    if (this.penPressureSource === undefined) {
+      this.penPressureSource = createPenPressureSource(Platform);
+      if (this.penPressureSource) this.register?.(() => this.penPressureSource.close());
+    }
+    return this.penPressureSource;
   }
 
   updatePieSettings(partial) {
@@ -3445,10 +3219,6 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       new Notice("Не удалось создать файл Graphite");
       return null;
     }
-  }
-
-  isRecognitionAvailable() {
-    return isRecognitionAvailable(this.getPluginDirectory());
   }
 
   getPluginDirectory() {
@@ -3500,14 +3270,12 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   onunload() {
-    this.graphCompatibility?.close();
-    this.backlinksAdapter?.close();
-    this.graphAdapter?.close();
-    this.referenceUpdater?.close();
-    this.tagIndex?.close();
-    this.tagBridge?.close();
-    this.symbolRecorder?.close();
-    this.pieSettingsModal?.close();
+    // Native ownership must end even if another component's cleanup throws.
+    for (const key of ["penPressureSource", "graphCompatibility", "backlinksAdapter", "graphAdapter",
+      "referenceUpdater", "tagIndex", "tagBridge", "symbolRecorder", "pieSettingsModal"]) {
+      try { this[key]?.close(); }
+      catch (error) { console.error(`Graphite Files: failed to close ${key}`, error); }
+    }
     if (this.debugApplyTimer) {
       clearTimeout(this.debugApplyTimer);
       this.debugApplyTimer = null;
