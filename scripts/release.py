@@ -44,15 +44,31 @@ def package(ref, output):
         raise ValueError("Output must be outside the repository")
 
     commit = git("rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
-    paths = git("ls-tree", "-rz", "--name-only", commit).decode("utf-8").split("\0")
+    objects = {}
+    for record in git("ls-tree", "-rz", commit).decode("utf-8").split("\0"):
+        if not record:
+            continue
+        metadata, name = record.split("\t", 1)
+        mode, kind, oid = metadata.split()
+        if kind != "blob" or mode not in {"100644", "100755"}:
+            raise ValueError(f"Unsupported tracked entry: {name}")
+        objects[name] = oid
     prefix = "graphite-files/"
-    backup_bytes = git("archive", "--format=zip", f"--prefix={prefix}", commit)
+    # Suppress Windows checkout conversion for this command only; repository and
+    # user Git configuration stay untouched. Archives must contain commit bytes.
+    backup_bytes = git("-c", "core.autocrlf=false", "archive", "--format=zip", f"--prefix={prefix}", commit)
     with zipfile.ZipFile(io.BytesIO(backup_bytes)) as archive:
         files = {item.filename: archive.read(item) for item in archive.infolist() if not item.is_dir()}
-        expected_names = {prefix + name for name in paths if name}
+        expected_names = {prefix + name for name in objects}
         if set(files) != expected_names:
             raise ValueError("Git archive is not a complete tracked snapshot")
         entries = {item.filename: item for item in archive.infolist()}
+    object_format = git("rev-parse", "--show-object-format").decode().strip()
+    for name, oid in objects.items():
+        data = files[prefix + name]
+        blob = f"blob {len(data)}\0".encode("ascii") + data
+        if hashlib.new(object_format, blob).hexdigest() != oid:
+            raise ValueError(f"Archive bytes differ from the committed Git blob: {name}")
 
     for name in files:
         parts = PurePosixPath(name).parts
