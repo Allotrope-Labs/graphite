@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.15.5 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.16.0 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -44,17 +44,14 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.15.5**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.16.0**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
 - Much of the current plugin interface and command names are in Russian.
-- Handwriting-to-text recognition is disabled in the current build. The Windows
-  Ink helper is retained for development; geometric and symbol recognition are
-  separate features.
-- The manifest allows mobile installation, but this repository does not claim
-  verified mobile compatibility. The background worker and Windows Ink helper
-  have desktop-specific requirements.
+- The current build targets desktop Obsidian (`isDesktopOnly: true`). The
+  background worker uses desktop APIs; macOS and Linux use standard Pointer
+  Events for pen input, while Windows can also use Raw Input.
 
 ## Install a development copy
 
@@ -74,6 +71,17 @@ This private repository contains the development version.
 The repository includes the built `main.js` and `engine-worker.js`, `manifest.json`,
 `styles.css`, and symbol templates. A fresh clone
 can use these checked-in assets without rebuilding.
+
+### Install or update from a release
+
+Download **`graphite-0.16.0-plugin.zip`** from the
+[0.16.0 release](https://github.com/DM-13-Prod/graphite/releases/tag/0.16.0).
+With Obsidian closed, extract its `graphite-files/` folder into the vault's
+`.obsidian/plugins/` directory, replacing plugin files. The archive includes the
+background worker, default templates and third-party notices; it omits personal
+`data.json`, so an update preserves existing settings and calibration.
+
+The separate **backup ZIP** contains the source, tests and documentation. Use the plugin ZIP for a normal update.
 
 ## Getting started
 
@@ -193,6 +201,52 @@ bun run test
 The test command covers engine behavior, recognition, field tools, links, input
 routing and plugin registration. It does not replace testing inside Obsidian.
 
+Pressure input is selected automatically from Obsidian's platform flags. Windows
+desktop adds a Raw Input helper for stationary pen pressure; macOS and Linux keep
+Pointer Events. `bun run build` includes the complete, readable `Program.cs` and
+`Lifetime.cs` sources from `native/pen-pressure-helper/` at the top of `main.js`
+and leaves both JavaScript bundles unminified. Loading the plugin creates no
+helper process. On Windows only, opening the first canvas or Pie-menu settings
+pad schedules startup with `requestIdleCallback` (a 1-second scheduling timeout,
+or a deferred timer on hosts without that API). The system Windows PowerShell
+host then compiles the sources with `Add-Type` and the installed .NET Framework.
+The UI never awaits compilation; Pointer Events stay active while startup is
+queued, during compilation and after a compiler/host error.
+
+Surfaces share one process until the last one closes. Closing it or unloading the
+plugin cancels queued work and terminates a running helper; stale callbacks cannot
+restart it. Before either compilation, the host installs an owner-process watcher
+and a kill-on-close Windows Job Object to cover compiler descendants as well.
+Stdin EOF also ends the helper independently of its UI message loop. A missing
+`ready` handshake within 5 seconds of spawning disables native input for the open
+surfaces, preserving standard input.
+
+There is no bundled executable, encoded binary, runtime download or dependency
+installation. The .NET compiler can create temporary files in the system temp
+directory and normally removes them after compilation; forced termination can
+interrupt that compiler cleanup. Nothing is written into
+the plugin directory by this path. macOS and Linux never start PowerShell or
+request compilation. Automated host-isolation checks cover those paths; physical
+macOS testing is still pending. Current Obsidian targets Windows 10/11. See the
+[helper guide](native/pen-pressure-helper/README.md) for lifecycle details and
+physical verification. The settings pad labels native readings **Windows Raw Input**.
+
+The disabled Windows Ink handwriting-to-text integration has been removed.
+Geometry and symbol recognition, and text already saved in drawings, remain supported.
+
+### Package a release
+
+After building, testing and committing a release, Python 3 can package that exact
+commit into an existing, empty directory outside the repository:
+
+```sh
+python scripts/release.py --ref HEAD --output /path/to/empty-release-directory
+```
+
+The packager verifies matching manifest/package versions, creates install and full
+tracked-backup ZIPs with a top-level `graphite-files/` folder, copies the five
+standalone runtime assets and verifies `SHA256SUMS.txt`. It never rewrites `data.json`.
+
 `bun scripts/runtime-smoke.js` checks the bundled worker and round-trips a generated drawing.
 
 ### Repository map
@@ -200,7 +254,7 @@ routing and plugin registration. It does not replace testing inside Obsidian.
 ```text
 engine/             Vector document model, VDB, geometry, recognition and tools
 src/                Obsidian integration, canvas, input, menus and link UI
-native/             Windows Ink helper source and checked-in binary
+native/             Windows Raw Input pen-pressure helper source
 scripts/            Tests and build tools
 docs/               Guides and artwork
 main.js             Built Obsidian plugin
@@ -215,6 +269,8 @@ default_templates.json  Default symbol templates
 Recognition data, recognizer adaptations, Hershey font data and Feather icons
 have their own notices. See [THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md),
 [DETEXIFY-ODbL.txt](DETEXIFY-ODbL.txt) and [FEATHER-LICENSE.txt](FEATHER-LICENSE.txt).
+The build preserves their complete text in both JavaScript bundles; release ZIPs
+also include the separate notice files.
 
 ---
 

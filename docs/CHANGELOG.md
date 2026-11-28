@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+## [0.16.0] - 2026-11-28
+
+Live stationary pen pressure on Windows, deferred native startup and source-only helper distribution.
+Changes since the published 0.15.5 release.
+
+### Added
+
+- Windows Raw Input pressure for the canvas Pie-menu and its settings test pad,
+  including force changes while the pen stays still. The adapter reads each HID
+  device's logical pressure range; pointer coordinates still come from Obsidian.
+- Live settings diagnostics for queued startup, compilation, readiness, received
+  pressure reports and failures, with a Windows Raw Input label on native readings.
+- Deferred, shared helper startup: opening the first canvas or settings pad queues
+  compilation outside UI construction while standard Pointer Events remain usable.
+- Windows process-lifecycle checks covering slow/failed compilation, cancelled
+  startup, stdin EOF, owner exit and compiler-descendant cleanup.
+- A repeatable release packager for commit-based install/backup ZIPs and SHA-256 checksums.
+
+### Changed
+
+- Distribute readable, unminified JavaScript and both complete C# helper sources
+  inside `main.js`. Windows PowerShell compiles them on demand with the installed
+  .NET Framework; the pressure adapter ships no executable and downloads nothing.
+- Protect the host and compiler descendants with an owner-process watcher and a
+  kill-on-close Windows Job Object before either compilation. Closing the last
+  surface or unloading the plugin cancels startup and stops the shared helper.
+- Mark the plugin desktop-only. macOS and Linux retain standard Pointer Events;
+  native compilation is limited to Windows desktop hosts.
+- Preserve complete bundled third-party notices in both standalone JavaScript files
+  and include separate notices in the manual-install archive.
+
+### Fixed
+
+- Capture raw and coalesced pressure independently of distance-filtered ink so a
+  stationary press can charge or cancel the menu without adding stroke points.
+- Hand off an active contact from DOM pressure to native input without resetting
+  its hold. A native failure preserves the DOM contact and standard-input fallback.
+- Keep browser timer/idle API receivers intact and reject stale startup callbacks
+  or packets after cancellation, teardown or a replacement helper.
+- Remove hover tooltips that obscured pressure testing while keeping its pad labeled.
+- Resolve nested Markdown resources with portable vault paths rather than Node's
+  desktop path API, including parent/current segments and missing targets.
+
+### Removed
+
+- The disabled Windows Ink handwriting-to-text pipeline, its prebuilt executable,
+  commands and settings. Geometry and symbol recognition, and rendering
+  of text already saved in drawings, remain available.
+
 ## [0.15.5] - 2026-11-28
 
 Compact saved-object editors, smoother menu navigation and consistent tag/file catalogs.
@@ -224,6 +273,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.16.0]: https://github.com/DM-13-Prod/graphite/compare/0.15.5...0.16.0
 [0.15.5]: https://github.com/DM-13-Prod/graphite/compare/0.15.2...0.15.5
 [0.15.2]: https://github.com/DM-13-Prod/graphite/compare/0.15.0...0.15.2
 [0.15.0]: https://github.com/DM-13-Prod/graphite/compare/0.14.6...0.15.0
