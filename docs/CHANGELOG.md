@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+### Added
+
+- Live Markdown inside recognized rectangles: whole notes, heading sections and
+  block links, with a single-target catalog, source preview and explicit confirmation.
+- Persistent content reserves stored in the drawing. Fully enclosed ink and fields
+  can be restored in place or beside their frame, including after a restart or frame deletion.
+- Frame actions for reading, changing/removing an embed, opening the native source
+  editor beside the drawing, and managing reserves; a drawing-wide reserve command.
+- A separate reading mode with scrolling, hold-and-drag or Shift + mouse text selection, source-relative
+  links, read-only checkboxes and a smooth scroll to the top on exit. Every visible Markdown
+  embed joins independently, including new frames entering the viewport while panning.
+- Hold text with pen, touch or the left mouse button to select a word, then extend
+  either direction with edge autoscroll, including nested scrollers and a stationary pointer.
+- Tap outside the selected fragment, including unselected text or an empty area
+  of the embed or canvas, to clear selection while staying in reading mode.
+  Taps within the highlighted text and scroll drags preserve the selection.
+- Collapsible Markdown embeds with a multiline filename plaque and a full-size reading page.
+  Configure both states in two preview stages using move, corner and independent edge handles;
+  expanded bounds always contain the plaque. Reading animates between the two states,
+  with reconfiguration and restoration of the original frame in the double-tap menu.
+
+### Changed
+
+- Double-tap inside a Markdown embed to enter reading, and double-tap outside all reading embeds
+  to return to writing without leaving ink. Frame double-taps still open management.
+- Markdown text stays upright regardless of frame winding, starting corner or rotation.
+  Pen and mouse reading supports both scroll axes with release inertia, including wide
+  nested code and tables; leaving reading smoothly returns pages to the top.
+- Reading has plugin-styled scrollbars, smooth wheel scrolling, Shift + wheel horizontal
+  scrolling, keyboard navigation and reduced-motion support. Unrelated keys, secondary
+  buttons and focus changes keep reading active; Escape, the exit button or an outside
+  double-tap return to writing.
+- Drawing format v4 retains archived geometry, identities and metadata separately
+  from active compilation, selection and erasing, while reading older documents.
+- Backlinks, Graph references and rename-safe Undo/Redo include active and reserved
+  Markdown sources without copying the source note's body links into the drawing.
+- Markdown follows frame transforms and canvas zoom, updates after pen contact,
+  and shares flashcard concealment/reveal masks, focus and accessibility guards.
+- Enlarged Markdown repaints at screen density without changing its logical layout.
+  Redundant SVG masks no longer soften visible text; concealment transitions retain their masks.
+- Markdown note selection now shares the file-link menu's tree, virtual rows, pen scrolling,
+  keyboard handling, placement and motion, with compact section selection and a canvas preview.
+- Small Markdown frames keep their content visible at a moderately reduced size;
+  normal frames retain the usual font size. The filename appears in a compact header
+  inside each page and scrolls out of view with the text.
+- Filename headers use a single line with ellipsis for long names, show `.md` only
+  when the complete filename fits, and sit closely above the first content line.
+- Right mouse / pen barrel drags pan the canvas while keeping Markdown reading,
+  local scroll and text selection active. Reading automatically ends when the
+  last available embed moves completely offscreen, after a held canvas pan finishes.
+  Explicitly collapsing the last page keeps reading available, including while panning offscreen.
+- Markdown embeds use 75% opacity while writing and full opacity while reading.
+- Leaving reading mode smoothly scrolls each Markdown page and its nested blocks back to the top.
+- Reading pages and their frames move together above canvas content on a tap,
+  scrolling, selection, links or keyboard focus. A 240 ms sweep progressively
+  changes which page covers the overlapping area, preserving fully opaque paper,
+  live page content, selection and independent scrolling, including rapid switches.
+  Focus no longer moves the page or pulses its outline width.
+- Double-tap an expanded collapsible page to collapse only it without leaving reading,
+  including the last open page; double-tap a plaque to reopen it, also within reading mode.
+- Collapsible embed frames follow the expanded page through 240 ms opening/closing transitions;
+  transform previews keep compact controls without an overlay instruction panel.
+- Markdown content now starts closer to the top of its frame while keeping preview and reading layout aligned.
+
+### Fixed
+
+- Selected Markdown text stays highlighted throughout scroll drags without blinking.
+- Hidden YAML frontmatter no longer leaves a heading-sized gap below the filename divider.
+- Reading paper fully covers lower pages, including ordinary embeds and animated folds.
+- Fold animation no longer stretches the top and bottom frame strokes or an inset border.
+- Entering Markdown reading keeps the preview's text size, line wrapping and
+  block positions. Draggable scrollbars overlay the page instead of taking
+  space from paragraphs, code blocks, tables and nested previews.
+- Code blocks and tables in passive Markdown embeds stay sharp after fractional canvas
+  panning and release inertia; nested scrolling remains available in reading mode.
+- Nested Ink Drawing previews fit the available Markdown width with their intrinsic
+  SVG/image proportions, avoiding clipping and screen-scale-dependent heights.
+
 ## [0.15.0] - 2026-11-25
 
 Theme-aware ink, CallOuts, and file links with native Graph and backlinks.

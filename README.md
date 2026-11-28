@@ -35,6 +35,7 @@ and document metadata, rather than flattened images.
 | **File links and Graph** | Multiple file destinations per ink group, native drawing nodes, backlinks and rename-safe undo/redo. |
 | **Tags on handwritten ink** | Assign multiple tags, edit local bindings, and find drawings with native `tag:` search (verified on Obsidian 1.15.1 desktop). |
 | **Spatial flashcards** | Turn a recognized rectangle into a concealed answer; tap to reveal it, then write normally. Nested cards, link previews and viewport reset are supported. |
+| **Live Markdown in frames** | Embed a whole note, heading or block, annotate above it, and enter a separate reading mode. Previous ink stays in persistent, restorable reserves. |
 | **Reversible stroke thickness** | Adjust selected ink from +0% to +150% with live preview, compact controls, and double-tap re-editing. |
 | **Theme-aware ink and CallOuts** | Assign 12 live theme roles or exact HEX colors; re-edit fixed ink groups and add 12%-opacity rectangle backdrops. |
 | **Room to think** | Notebook-style grid paper or a free dotted canvas, with smooth zoom, scrolling and panning. |
@@ -96,8 +97,58 @@ can use these checked-in assets without rebuilding.
   Choose **Создать CallOut** on a rectangle for a 12% backdrop. Double-tap an ink
   group's bounding box or a rectangle's frame to edit it again.
 
+### Embed a Markdown note
+
+1. Draw a rectangle, open its contextual menu, and choose **Встроить заметку**
+   (“Embed note”). A double-tap on any saved rectangle opens the same frame actions.
+2. Use the same searchable file-tree menu as file links, then tap a Markdown file to review it.
+   **Вся заметка** (“Whole note”) is the default;
+   select a heading or enter a `[[Note#^block]]` link for a smaller fragment.
+3. Check the canvas preview and confirm. Fully enclosed ink moves to a persistent
+   reserve inside the drawing; crossing strokes and fields stay whole on the canvas.
+   Opening, previewing, going Back or pressing `Esc` does not edit the document.
+4. Write above the passive Markdown normally. Double-tap inside the embed to read,
+   drag with the pen or mouse to scroll both axes with inertia, and follow links.
+   Hold text with the pen, touch or left mouse button, then drag to select; edges
+   auto-scroll the selection. Shift + mouse drag also selects text. The wheel scrolls
+   smoothly; Shift + wheel scrolls horizontally.
+   Every visible embed joins reading independently, including frames appearing while panning.
+   A tap, scrolling, selection, a link or keyboard focus brings the interacted page
+   and its frame forward with a 240 ms sweep across the overlapping area, preserving
+   each page's scroll position. Pages stay stationary and opaque throughout the transition.
+   Double-tap outside all reading embeds, press **К письму** or use `Esc` to return
+   to writing. Pages and nested blocks smoothly scroll to the top and local ink reappears. Double-tap
+   the frame itself for management. Checkboxes remain read-only.
+
+Text always stays upright, regardless of the frame's drawing direction or rotation.
+Enlarged text is repainted at screen scale to stay crisp without changing line wrapping.
+Small frames show moderately reduced content; normal frames keep the usual font size.
+The filename appears inside the page in a compact header, sits closely above the
+first content line, and scrolls away with the text.
+The frame menu's **Сделать сворачиваемым** (“Make collapsible”) configures a compact
+multiline filename plaque and a full-size reading page in two preview stages.
+Move and resize each independently using corners or edges; the expanded page always
+contains the plaque. Opening and closing take 240 ms; the frame follows the page
+without stretching its stroke. Double-tap an expanded page to collapse it while
+staying in reading, even after the last page closes; double-tap a plaque to reopen it.
+The selected page progressively covers the previous page without moving either one.
+Leaving reading collapses all open pages. Transform previews use compact
+controls without an instruction panel. The same menu can reconfigure the sizes or restore the original ordinary embed.
+Reading uses plugin-styled scrollbars, including nested code and tables. Space and
+navigation keys scroll without leaving reading; other buttons and focus changes keep the mode active.
+
+The frame menu also changes/removes the embed, opens the native Markdown editor
+beside the drawing, and restores reserves in place or beside the frame. The
+**Резервы рисунка** (“Drawing reserves”) pane action/command includes reserves whose
+frames were deleted. Replacing the source keeps existing reserves and annotations;
+live source edits do not move handwriting along with words.
+
+Drawings now save as **document format v4**, with support for older documents.
+Markdown text stays in its source note. See [Markdown embeds and reserves](docs/MARKDOWN_EMBEDS.md)
+for source limits, heading ambiguity and the data model.
+
 See [file links and Graph](docs/FILE_LINKS.md), [field tools](docs/FIELD_TOOLS.md), [contextual actions and stroke links](docs/ALTERNATIVE_ACTIONS.md)
-and [flashcards](docs/FLASHCARDS.md), plus [colors and CallOuts](docs/COLORS.md) and
+and [flashcards](docs/FLASHCARDS.md), plus [Markdown embeds and reserves](docs/MARKDOWN_EMBEDS.md), [colors and CallOuts](docs/COLORS.md) and
 [symbol recognition](docs/SYMBOLS.md), for detailed behavior and developer notes.
 These guides are currently in Russian.
 
