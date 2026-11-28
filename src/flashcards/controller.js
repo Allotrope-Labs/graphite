@@ -23,7 +23,7 @@ class FlashcardController {
     };
     for (const name of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"])
       this.doc.addEventListener(name, this.onDocumentPointer, true);
-    this.onVisibility = () => { if (this.doc.hidden) this.reset(); else this.resume(); };
+    this.onVisibility = () => { if (this.doc.hidden) this.reset({ preserveReveal: !!this.view.markdownEmbeds?.reading }); else this.resume(); };
     this.doc.addEventListener("visibilitychange", this.onVisibility);
     this.onMotion = () => { this.transitions.clear(); this.renderer.invalidate(); this.requestViewport(); };
     view.motionQuery?.addEventListener?.("change", this.onMotion);
@@ -309,6 +309,7 @@ class FlashcardController {
     if (this.menu && !visible.has(this.menu.id) && !this.rectangle(this.menu.id)?.rectangleOnly) this.closeMenu();
     if (this.menu?.id && this.rectangle(this.menu.id)?.rectangleOnly && !this.isVisible(this.rectangle(this.menu.id), layout.box)) this.closeMenu();
     this.syncControls(layout, visible); this.renderer.sync(refresh, layout.box, visible);
+    this.view.markdownEmbeds?.syncVisibility();
   }
   requestViewport() {
     this.viewportPending = true; this.renderer.schedule();
@@ -324,7 +325,11 @@ class FlashcardController {
     element.setAttribute("role", "menu"); element.setAttribute("aria-label", "Действия прямоугольника"); element.setAttribute("data-graphite-ui", "true");
     let actions = [...(card.rectangleOnly ? [["create", "Создать флеш-карточку"]] : [["toggle", this.isOpen(id) ? "Скрыть ответ" : "Показать ответ"], ["remove", "Убрать флеш-карточку"]]),
       ...(card.owner.callout ? [["remove-callout", "Убрать заливку"]] : []), ["callout", card.owner.callout ? "Изменить цвет CallOut" : "Создать CallOut"]];
-    if (choices) actions = choices.map((item, i) => [`choose:${item.card.id}`, `Прямоугольник ${i + 1}${item.card.owner.callout ? " · CallOut" : ""}${!item.card.rectangleOnly ? " · карточка" : ""}`]);
+    const embed = this.view.engine.embeds.forStroke(card.owner), reserves = this.view.engine.reserves.forStroke(card.owner);
+    actions = [...(embed ? [["read", `Читать · ${embed.target.linkText}`], ["edit-source", "Редактировать заметку"], ["embed", "Изменить заметку или раздел"], ["remove-embed", "Убрать встраивание"]] : [["embed", "Встроить заметку"]]),
+      ...(reserves.length ? [["reserves", `Резерв · ${reserves.reduce((n, reserve) => n + this.view.engine.reserves.count(reserve), 0)} объектов`]] : []), ...actions];
+    if (embed) actions.splice(3, 0, ...(embed.fold ? [["fold", "Изменить масштабы встраивания"], ["unfold", "Перевести обратно в обычное встраивание"]] : [["fold", "Сделать сворачиваемым"]]));
+    if (choices) actions = choices.map((item, i) => [`choose:${item.card.id}`, `Прямоугольник ${i + 1}${item.card.owner.callout ? " · CallOut" : ""}${!item.card.rectangleOnly ? " · карточка" : ""}${this.view.engine.embeds.forStroke(item.card.owner) ? ` · ${this.view.engine.embeds.forStroke(item.card.owner).target.linkText}` : ""}`]);
     const buttons = actions.map(([action, label]) => {
       const button = this.doc.createElement("button"); button.className = "graphite-alternative-slot"; button.textContent = label;
       button.type = "button"; button.setAttribute("role", "menuitem"); element.appendChild(button); return { button, action };
@@ -343,6 +348,8 @@ class FlashcardController {
     if (choices) this.view.strokeLinks?.navigation.showHighlight(choices.map(item => item.card.owner));
   }
   closeMenu() {
+    if (this.menu && this.view.embedPicker?.session?.parent === this.menu.element) this.view.embedPicker.close(false);
+    if (this.menu && this.view.reservePanel?.session?.parent === this.menu.element) this.view.reservePanel.close();
     if (this.menu && this.view.colorPicker?.session?.parent === this.menu.element) this.view.colorPicker.close(false);
     this.menu?.element.remove(); this.menu = null;
   }
@@ -358,10 +365,28 @@ class FlashcardController {
       menu.element.insertBefore(button, callout?.button || null); menu.buttons.splice(index < 0 ? menu.buttons.length : index, 0, { button, action: "remove-callout" });
     } else if (!owner.callout && removal) { removal.button.remove(); menu.buttons = menu.buttons.filter(item => item !== removal); }
   }
-  action(action, id) {
+  action(action, id, keyboard = false) {
     if (action.startsWith("choose:")) { const selected = action.slice(7); this.openMenu(selected); const owner = this.rectangle(selected)?.owner; if (owner) this.view.strokeLinks?.navigation.showHighlight([owner]); return; }
     const card = this.rectangle(id);
     if (action === "callout") { if (card) this.view.colorPicker?.openCallout(card.owner.id, this.menu.element); return; }
+    const embed = card && this.view.engine.embeds.forStroke(card.owner);
+    if (action === "embed") {
+      if (this.view.embedPicker?.session?.parent === this.menu.element) this.view.embedPicker.close(false);
+      else if (card) this.view.embedPicker?.open(card.owner.id, this.menu.element, { keyboard });
+      return;
+    }
+    if (action === "reserves") { if (card) this.view.reservePanel?.open({ strokeId: card.owner.id, parent: this.menu.element }); return; }
+    if (action === "read") { this.closeMenu(); if (embed) this.view.markdownEmbeds?.enterReading(embed.id); return; }
+    if (action === "edit-source") { this.closeMenu(); if (embed) void this.view.editEmbeddedSource(embed); return; }
+    if (action === "fold") { this.closeMenu(); if (embed) this.view.foldEditor?.open(embed.id); return; }
+    if (action === "unfold") {
+      this.closeMenu(); this.view.markdownEmbeds?.exitReading({ smooth: false }); this.view.cancelPreviewWork();
+      if (embed && this.view.engine.embeds.unfold(embed.id)) { this.view.renderAll(); this.view.markDirty(); void this.view.saveNow(); } return;
+    }
+    if (action === "remove-embed") {
+      this.closeMenu(); this.view.cancelPreviewWork();
+      if (embed && this.view.engine.embeds.remove(embed.id)) { this.view.renderAll(); this.view.markDirty(); void this.view.saveNow(); } return;
+    }
     this.closeMenu();
     if (action === "toggle") this.isOpen(id) ? this.hide(id) : this.reveal(id);
     if (action === "remove") {
@@ -376,6 +401,8 @@ class FlashcardController {
     this.view.scrollEl.focus?.({ preventScroll: true });
   }
   handleUI(event) {
+    if (this.menu && this.view.embedPicker?.session?.parent === this.menu.element && !this.menu.element.contains(event.target)) return false;
+    if (this.menu && this.view.reservePanel?.session?.parent === this.menu.element && !this.menu.element.contains(event.target)) return false;
     if (this.menu && this.view.colorPicker?.session?.parent === this.menu.element && !this.menu.element.contains(event.target)) return false;
     if (this.uiPress) {
       const press = this.uiPress; if (event.pointerId !== press.pointerId) return false;
@@ -420,7 +447,7 @@ class FlashcardController {
       const next = event.code === "Home" ? 0 : event.code === "End" ? this.menu.buttons.length - 1 : (index + (event.code === "ArrowDown" ? 1 : this.menu.buttons.length - 1)) % this.menu.buttons.length;
       this.menu.buttons[next].button.focus(); return true;
     }
-    if (event.code === "Enter") { event.preventDefault(); this.action(this.menu.buttons[index].action, this.menu.id); return true; }
+    if (event.code === "Enter") { event.preventDefault(); this.action(this.menu.buttons[index].action, this.menu.id, true); return true; }
     return false;
   }
   reset({ preserveReveal = false } = {}) {

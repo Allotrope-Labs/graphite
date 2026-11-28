@@ -19,8 +19,11 @@ class ToolHost {
   get defersDocumentWork() { return Boolean(this.adapter&&!this.adapter.linkId); }
 
   activate(id, context) {
+    if (this.view.markdownEmbeds?.reading) return false;
     if (id === "stroke-link" ? !context?.sourceIds?.length : !TOOL_DEFINITIONS.some(tool => tool.id === id)) return false;
+    this.view.foldEditor?.close();
     this.view.tagPicker?.close();
+    this.view.markdownEmbeds?.exitReading(); this.view.embedPicker?.close(); this.view.reservePanel?.close();
     this.view.resetSpaceTaps();
     this.cancelGesture(); this.view.abortActiveStroke(); this.view.cancelTimer();
     this.adapter?.destroy();this.adapter=null;
@@ -196,6 +199,7 @@ class ToolHost {
     });
     this.view.flashcards?.sync({ movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {} });
     this.view.syncCallouts?.({ movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {} });
+    this.view.markdownEmbeds?.sync({ movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {} });
     return matrix;
   }
 
@@ -210,6 +214,7 @@ class ToolHost {
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops();
     this.view.syncCallouts?.();
     this.view.flashcards?.sync();
+    this.view.markdownEmbeds?.sync(null);
   }
 
   pointerUp(event) {
@@ -291,7 +296,7 @@ class ToolHost {
   }
 
   resumeTimer() { if (this.view.ready && this.view.engine.getWetStrokes().length) this.view.startTimer(); }
-  render() { if(this.adapter){this.adapter.render();return;}this.renderTransformPreview(); renderOverlay(this); }
+  render() { if(this.view.foldEditor?.session){this.view.foldEditor.refresh();return;}if(this.adapter){this.adapter.render();return;}this.renderTransformPreview(); renderOverlay(this); }
   destroy() { this.deactivate(); }
 }
 

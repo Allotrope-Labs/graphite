@@ -67,7 +67,9 @@ class ColorFeedback {
     if (!wave || this.view.motionQuery?.matches) return;
     if (!this.layer) {
       this.layer = this.svg("g", { class: "graphite-color-feedback", "aria-hidden": "true", "pointer-events": "none" });
-      this.view.svg.appendChild(this.layer);
+      const foreground = this.view.markdownEmbeds?.foregroundLayer;
+      if (foreground?.parentNode) foreground.parentNode.insertBefore(this.layer, foreground);
+      else this.view.svg.appendChild(this.layer);
     }
     this.layer.appendChild(wave);
     wave.style.opacity = "0";

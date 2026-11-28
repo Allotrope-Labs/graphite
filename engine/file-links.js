@@ -35,7 +35,7 @@ function normalizeFileLinks(raw) {
 }
 function pruneFileLinks(document) {
   if (!document.fileLinks?.length) return;
-  const available = new Set(document.getContentStrokes().flatMap(strokeIdentityIds));
+  const available = require("./retained-content").retainedIds(document);
   document.fileLinks = normalizeFileLinks(document.fileLinks).flatMap(group => {
     const sourceStrokeIds = group.sourceStrokeIds.filter(id => available.has(id));
     return sourceStrokeIds.length ? [{ ...group, sourceStrokeIds }] : [];

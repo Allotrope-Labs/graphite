@@ -15,7 +15,7 @@ function normalizeStrokeTags(raw) {
 
 function pruneStrokeTags(document) {
   if (!document.strokeTags?.length) return;
-  const available = new Set(document.getContentStrokes().flatMap(strokeIdentityIds));
+  const available = require("./retained-content").retainedIds(document);
   document.strokeTags = normalizeStrokeTags(document.strokeTags).flatMap(group => {
     const strokeIds = group.strokeIds.filter(id => available.has(id));
     return strokeIds.length ? [{ ...group, strokeIds }] : [];

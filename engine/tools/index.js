@@ -103,6 +103,7 @@ class TransformSession {
       document.rebuildIndexesAndGrid();
     }
     this.originals = copy(next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
+    this.reserveOriginals = document.contentReserves.slice();
     this.nodeIds = this.originals.map(node => node.id);
     this.changed = false;
     this.closed = false;
@@ -153,6 +154,7 @@ class TransformSession {
     }));
     this.applied = true;
     this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map(node => replacements.get(node.id) || node);
+    this.engine.reserves.transformOwned(this.originals.flatMap(node => node.strokes).flatMap(require("../stroke-identity").strokeIdentityIds), this.transform, this.reserveOriginals);
     if (this.nextSeparations) this.engine.document.separations = this.nextSeparations;
     this.engine.document.rebuildIndexesAndGrid();
     return true;
@@ -238,7 +240,7 @@ class FieldTools {
         rightOutside.length && { ...item, id: createId("separation"), leftPartIds: leftInside, rightPartIds: rightOutside }].filter(Boolean);
     });
     document.nodes = document.nodes.flatMap(node => node.id === merged.id ? [merged] : ids.has(node.id) ? [] : [node]);
-    remapNodeReferences(document.nodes, new Map(nodes.slice(1).map(node => [node.id, merged.id])));
+    remapNodeReferences(require("../retained-content").retainedNodes(document), new Map(nodes.slice(1).map(node => [node.id, merged.id])));
     document.rebuildIndexesAndGrid();
     this.record("paperclip", before);
     return merged;

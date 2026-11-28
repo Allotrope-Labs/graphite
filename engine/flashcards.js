@@ -20,10 +20,11 @@ function resolveOwner(card, strokes) {
 
 function pruneFlashcards(document) {
   if (!document.flashcards?.length) return;
-  const strokes = document.getContentStrokes(), claimed = new Set();
+  const strokes = require("./retained-content").retainedStrokes(document), claimed = new Set();
   document.flashcards = normalizeFlashcards(document.flashcards).filter(card => {
     const owner = resolveOwner(card, strokes);
-    if (!owner || claimed.has(owner.id)) return false;
+    if (!owner) return card.ownerStrokeIds.some(id => document.retainedStrokeIds?.includes(id));
+    if (claimed.has(owner.id)) return false;
     claimed.add(owner.id); return true;
   });
 }

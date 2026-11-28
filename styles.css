@@ -810,6 +810,8 @@
 .graphite-link-preview,
 .graphite-color-picker,
 .graphite-menu-exit,
+.graphite-pen-panel,
+.graphite-markdown-exit,
 .graphite-flashcard-controls {
   font-family: var(--font-interface);
   --graphite-pie-tone-1: color-mix(in srgb, var(--background-primary) 22%, #111216 78%);
@@ -829,6 +831,103 @@
   --graphite-danger: var(--text-error);
   --graphite-warning: var(--text-warning);
 }
+
+.graphite-pen-panel { position: fixed; z-index: 1030; display: flex; flex-direction: column; gap: 8px; padding: 10px; box-sizing: border-box; color: var(--graphite-text); background: var(--graphite-surface); border: 1px solid var(--graphite-border); border-radius: 8px; box-shadow: 0 6px 24px #0006; font-size: 13px; color-scheme: dark; user-select: none; touch-action: none; overflow: hidden; }
+.graphite-pen-panel * { box-sizing: border-box; }
+.graphite-pen-header { display: flex; flex: 0 0 auto; flex-direction: column; gap: 8px; min-width: 0; padding: 4px 2px; overflow-wrap: anywhere; }
+.graphite-pen-panel .graphite-pen-search { height: 44px; width: 100%; background: var(--graphite-surface-raised); color: var(--graphite-text); border: 1px solid var(--graphite-border); border-radius: 5px; padding: 8px; user-select: text; touch-action: auto; }
+.graphite-pen-list { flex: 1 1 0; min-height: 48px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; overflow-anchor: none; position: relative; }
+.graphite-pen-panel .graphite-pen-action { display: flex; flex-direction: column; justify-content: center; width: 100%; min-height: 44px; height: auto; padding: 8px 12px; margin: 0 0 4px; text-align: left; white-space: normal; box-shadow: none; border: 1px solid var(--graphite-border); border-radius: 4px; color: var(--graphite-text); background: var(--graphite-surface-raised); font-size: 13px; overflow-wrap: anywhere; }
+.graphite-pen-panel .graphite-pen-action:hover { background: color-mix(in srgb, var(--graphite-accent) 14%, var(--graphite-surface-raised)); }
+.graphite-pen-panel :focus-visible, .graphite-markdown-exit:focus-visible { outline: 2px solid var(--graphite-focus); outline-offset: -2px; }
+.graphite-pen-panel:focus { outline: none; }
+.graphite-pen-panel .graphite-pen-action[aria-checked="true"] { border-color: var(--graphite-accent); background: color-mix(in srgb, var(--graphite-accent) 22%, var(--graphite-surface-raised)); }
+.graphite-pen-panel .mod-cta { background: var(--interactive-accent); color: var(--text-on-accent); text-align: center; align-items: center; }
+.graphite-pen-panel .mod-warning { color: var(--graphite-danger); }
+.graphite-pen-panel button:disabled { opacity: .45; cursor: default; }
+.graphite-pen-panel [hidden] { display: none !important; }
+.graphite-pen-hint, .graphite-pen-panel small { color: var(--graphite-text-muted); font-size: 11px; line-height: 1.4; }
+.graphite-pen-footer { flex: 0 0 auto; min-height: 82px; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--graphite-border); padding-top: 8px; }
+.graphite-pen-back { order: -1; flex-shrink: 0; }
+.graphite-embed-picker .graphite-tag-input-block { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 32px 28px; gap: 5px 6px; }
+.graphite-embed-picker .graphite-tag-input-block input { grid-area: 1 / 1 / 2 / -1; min-width: 0; }
+.graphite-embed-picker .graphite-file-back ~ input { grid-column: 1; }
+.graphite-embed-picker .graphite-file-back { grid-area: 1 / 2; height: 32px; margin: 0; float: none; }
+.graphite-embed-picker .graphite-tag-hint { grid-area: 2 / 1 / 3 / -1; padding-top: 0; overflow: hidden; }
+.graphite-embed-picker .graphite-tag-assigned { display: grid; grid-template-rows: 30px 32px; gap: 4px; max-height: none; overflow: hidden; }
+.graphite-embed-picker .graphite-tag-assigned[hidden], .graphite-embed-picker [hidden] { display: none !important; }
+.graphite-embed-picker .graphite-embed-target { height: 30px; width: 100%; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12px; }
+.graphite-embed-actions { display: flex; gap: 6px; }
+.graphite-embed-picker .graphite-embed-action, .graphite-embed-picker .graphite-file-back { min-height: 30px; padding: 0 8px; border: 1px solid var(--graphite-pie-edge); border-radius: 4px; box-shadow: none; color: var(--graphite-pie-ink); background: var(--graphite-pie-tone-2); font-size: 11px; cursor: pointer; }
+.graphite-embed-actions .graphite-embed-action { flex: 1; min-width: 0; height: 32px; white-space: normal; line-height: 13px; }
+.graphite-embed-actions .mod-cta { flex: 2; color: var(--text-on-accent); background: var(--interactive-accent); }
+.graphite-embed-picker .graphite-embed-action:hover, .graphite-embed-picker .graphite-embed-action:focus-visible, .graphite-embed-picker .graphite-file-back:hover { border-color: var(--interactive-accent); }
+.graphite-embed-picker :focus-visible { outline: 1px solid var(--interactive-accent); outline-offset: -1px; }
+.graphite-embed-picker:focus { outline: none; }
+.graphite-embed-picker button:disabled { opacity: .45; cursor: default; }
+.graphite-reserve-selected { opacity: .2 !important; }
+.graphite-reserve-crossing { filter: drop-shadow(0 0 3px var(--text-warning)); }
+.graphite-markdown-embed { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box; color: var(--text-normal); background: color-mix(in srgb, var(--graphite-embed-callout, var(--background-primary)) 12%, var(--background-primary)); opacity: .75; pointer-events: none; font-family: var(--font-text); font-size: var(--font-text-size, 16px); line-height: 1.5; border-radius: 2px; contain: layout paint; --graphite-embed-scroll-thumb: color-mix(in srgb, var(--text-normal) 28%, transparent); }
+.graphite-markdown-viewport { flex: 1 1 0; min-height: 0; overflow: hidden; padding: min(4px, var(--graphite-embed-padding, 12px)) var(--graphite-embed-padding, 12px) var(--graphite-embed-padding, 12px); overscroll-behavior: none; user-select: none; overflow-anchor: none; }
+/* The same page width/height in writing and reading: controls overlay content
+   instead of introducing native scrollbar gutters and reflowing the note. */
+.graphite-markdown-embed .graphite-markdown-viewport, .graphite-markdown-embed .graphite-markdown-viewport * { scrollbar-width: none; scrollbar-gutter: auto; scroll-behavior: auto; overscroll-behavior: none; }
+.graphite-markdown-embed .graphite-markdown-viewport::-webkit-scrollbar, .graphite-markdown-embed .graphite-markdown-viewport *::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.graphite-markdown-scrollbars { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
+.graphite-markdown-scroll-track { position: absolute; pointer-events: auto; cursor: default; touch-action: none; user-select: none; }
+.graphite-markdown-scroll-thumb { position: absolute; box-sizing: border-box; border: 3px solid transparent; border-radius: 6px; background: var(--graphite-embed-scroll-thumb); background-clip: padding-box; }
+.graphite-markdown-scroll-track:hover .graphite-markdown-scroll-thumb { background-color: var(--interactive-accent); }
+.graphite-markdown-viewport > div { min-height: 100%; }
+.graphite-markdown-viewport > div > :first-child { margin-top: 0; }
+.graphite-markdown-viewport > div > :last-child { margin-bottom: 0; }
+.graphite-markdown-source { position: relative; min-width: 0; overflow: hidden; margin: 0 0 2px; padding: 0 0 1px; border-bottom: 1px solid color-mix(in srgb, var(--interactive-accent) 34%, var(--background-modifier-border)); color: var(--text-normal); font: 650 13px/1.25 var(--font-interface); }
+.graphite-markdown-source-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graphite-markdown-source-measure { position: absolute; top: 0; left: 0; width: max-content; visibility: hidden; pointer-events: none; white-space: nowrap; }
+/* MarkdownRenderer keeps a hidden YAML <pre> before the first visible block.
+   It must not make that heading/paragraph retain its normal section spacing. */
+.graphite-markdown-viewport > div > .graphite-markdown-source + *,
+.graphite-markdown-viewport > div > .graphite-markdown-source ~ .frontmatter + * { margin-top: 0; }
+.graphite-markdown-viewport > div > .graphite-markdown-source + * > :first-child,
+.graphite-markdown-viewport > div > .graphite-markdown-source ~ .frontmatter + * > :first-child { margin-top: 0; }
+.graphite-markdown-fold-caption { display: none; }
+.graphite-markdown-embed.is-folded .graphite-markdown-viewport { display: none; }
+.graphite-markdown-embed.is-folded .graphite-markdown-fold-caption { display: flex; align-items: center; width: 100%; height: 100%; padding: 6px 10px; box-sizing: border-box; font: 650 13px/1.35 var(--font-interface); white-space: normal; overflow-wrap: anywhere; overflow: hidden; }
+.graphite-markdown-embed.is-foldable { background: var(--background-primary); }
+.graphite-markdown-embed.is-fold-preview { opacity: 1; }
+.graphite-fold-edit-owner, .graphite-embed-owner { visibility: hidden; }
+.graphite-markdown-paper { fill: var(--background-primary); pointer-events: none; }
+.graphite-stroke.graphite-markdown-frame { fill: none; pointer-events: none; vector-effect: non-scaling-stroke; }
+.graphite-fold-bounds { fill: none; stroke: var(--interactive-accent); }
+.graphite-fold-handle { fill: var(--background-primary); stroke: var(--interactive-accent); }
+.graphite-fold-anchor { fill: color-mix(in srgb, var(--interactive-accent) 12%, transparent); stroke: var(--interactive-accent); stroke-dasharray: 4 3; }
+.graphite-fold-controls { position: fixed; z-index: 1031; display: flex; flex-direction: column; gap: 5px; user-select: none; touch-action: none; }
+.graphite-fold-controls button { width: 36px; height: 36px; min-height: 36px; padding: 0; color: var(--text-normal); background: var(--background-primary); border: 1px solid var(--interactive-accent); border-radius: 6px; font-size: 20px; box-shadow: 0 2px 8px #0003; }
+.graphite-fold-controls [hidden] { display: none !important; }
+.graphite-markdown-viewport img { max-width: 100%; height: auto; }
+/* Ink computes fixed preview heights from screen pixels. Let its intrinsic
+   image/SVG determine the height inside a scaled, possibly narrower frame. */
+.graphite-markdown-viewport .ddc_ink_drawing-embed .ddc_ink_resize-container { max-width: 100% !important; height: auto !important; }
+.graphite-markdown-viewport .ddc_ink_drawing-embed-preview { position: relative !important; height: auto !important; }
+.graphite-markdown-viewport .ddc_ink_drawing-embed-preview :is(svg, img) { display: block; max-width: 100%; max-height: none !important; height: auto !important; }
+/* Passive nested scrollers keep a cached bitmap after fractional canvas pans.
+   Paint their clipped contents with the embed; enable scrolling only for reading. */
+.graphite-markdown-viewport pre, .graphite-markdown-viewport table { max-width: 100%; overflow: hidden; }
+.graphite-markdown-viewport pre, .graphite-markdown-viewport pre code { white-space: pre; overflow-wrap: normal; word-break: normal; }
+.graphite-markdown-viewport .markdown-embed { max-width: 100%; }
+.graphite-markdown-embed.is-reading { opacity: 1; pointer-events: auto; }
+.graphite-markdown-embed.is-reading .graphite-markdown-viewport { overflow: auto; pointer-events: auto; user-select: text; touch-action: none; cursor: grab; }
+.graphite-markdown-embed.is-reading .graphite-markdown-viewport pre, .graphite-markdown-embed.is-reading .graphite-markdown-viewport table { overflow: auto; }
+.graphite-markdown-embed.is-reading .graphite-markdown-viewport:focus { outline: none; }
+.graphite-markdown-embed.is-reading .graphite-markdown-viewport a { cursor: pointer; }
+.graphite-markdown-embed.is-selecting .graphite-markdown-viewport { cursor: text; }
+/* Pointer handlers prevent native drag selection; keep the existing highlight
+   painted instead of hiding it with user-select: none during each scroll. */
+.graphite-markdown-embed.is-scrolling .graphite-markdown-viewport, .graphite-markdown-embed.is-scrolling .graphite-markdown-viewport * { cursor: grabbing; }
+.graphite-markdown-embed input, .graphite-markdown-embed .task-list-item-checkbox { pointer-events: none !important; }
+.graphite-markdown-error { color: var(--text-error); font: 13px/1.5 var(--font-interface); }
+.graphite-markdown-exit { position: absolute; right: 16px; bottom: 60px; z-index: 100; min-height: 44px; padding: 8px 16px; color: var(--graphite-text); background: var(--graphite-surface); border: 1px solid var(--graphite-border); }
+.graphite-flashcard-menu { max-height: calc(100vh - 32px); overflow: auto; }
+@media (prefers-reduced-motion: reduce) { .graphite-pen-panel, .graphite-pen-panel * { animation: none !important; transition: none !important; } }
 
 .graphite-stroke.graphite-own-color { stroke: var(--graphite-stroke-color); }
 .graphite-stroke.graphite-own-color.graphite-symbol-filled { fill: var(--graphite-stroke-color); }

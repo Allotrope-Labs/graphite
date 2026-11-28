@@ -143,6 +143,7 @@ class AlternativeActionMenu {
     const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
     this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.bottom = "auto"; this.menuEl.style.top = `${top - anchor.top}px`;
     if (this.view.filePicker?.session?.parent === this.menuEl) this.view.filePicker.alignToParent();
+    if (this.view.embedPicker?.session?.parent === this.menuEl) this.view.embedPicker.alignToParent();
     if (this.view.colorPicker?.session?.parent === this.menuEl) this.view.colorPicker.alignToParent();
   }
 
@@ -169,6 +170,8 @@ class AlternativeActionMenu {
   consume(event) { event.preventDefault(); event.stopPropagation?.(); }
 
   handlePointer(event) {
+    if (this.view?.embedPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
+    if (this.view?.reservePanel?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.colorPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.tagPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.filePicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
@@ -187,7 +190,7 @@ class AlternativeActionMenu {
         if (selected && target) {
           const tool = this.registry.toolFor(press.button.slot);
           if (!tool?.keepMenuOpen) this.close();
-          if (tool) this.onSelect(tool, { stroke: target.stroke, slot: press.button.slot, menuId: target.menuId, editContext });
+          if (tool) this.onSelect(tool, { stroke: target.stroke, slot: press.button.slot, menuId: target.menuId, editContext, keyboard: false });
         }
       }
       return true;
@@ -221,7 +224,7 @@ class AlternativeActionMenu {
       this.consume(event); const tool = this.registry.toolFor(item.slot); if (!tool) return true;
       const session = this.controls[0]?.session, editContext = session && { document: session.document, sourceIds: [...session.sourceIds], waveId: session.waveId };
       if (!tool.keepMenuOpen) this.close();
-      this.onSelect(tool, { stroke: target.stroke, slot: item.slot, menuId: target.menuId, editContext }); return true;
+      this.onSelect(tool, { stroke: target.stroke, slot: item.slot, menuId: target.menuId, editContext, keyboard: true }); return true;
     }
     return false;
   }

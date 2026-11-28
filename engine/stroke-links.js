@@ -5,6 +5,7 @@ const { pruneStrokeWidthModifiers } = require("./stroke-width-modifiers");
 const { pruneFlashcards } = require("./flashcards");
 const { pruneFileLinks } = require("./file-links");
 const { pruneStrokeColorGroups } = require("./stroke-color-groups");
+const { retainedIds } = require("./retained-content");
 
 const stringIds = value => [...new Set((Array.isArray(value)?value:[]).filter(id=>typeof id==="string"&&id))];
 function normalizeStrokeLinks(raw) {
@@ -83,8 +84,9 @@ function pruneStrokeLinks(document) {
   pruneStrokeWidthModifiers(document);
   pruneFlashcards(document);
   pruneStrokeColorGroups(document);
+  require("./markdown-embeds").pruneMarkdownEmbeds(document);
   if(!document.strokeLinks.length)return;
-  const available=new Set(document.getContentStrokes().flatMap(strokeIdentityIds)),claimed=new Set();
+  const available=retainedIds(document),claimed=new Set();
   document.strokeLinks=normalizeStrokeLinks(document.strokeLinks).flatMap(link=>{
     const sourceStrokeIds=link.sourceStrokeIds.filter(id=>available.has(id)&&!claimed.has(id));
     if(!sourceStrokeIds.length)return [];

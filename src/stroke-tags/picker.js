@@ -17,7 +17,7 @@ class StrokeTagPicker {
     this.events = []; this.frame = null; this.session = null; this.pointer = null;
     this.animations = new Map(); this.chips = new Map(); this.leavingChips = new Map(); this.catalogKeys = null;
     this.resizeTimer = null; this.resizeHold = null; this.positioned = false;
-    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) {
+    for (const type of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) {
       const handler = event => this.handlePointer(event);
       this.doc.addEventListener(type, handler, true); this.events.push([type, handler]);
     }
@@ -42,10 +42,11 @@ class StrokeTagPicker {
   }
   open(sourceIds, { ellipseId, parent } = {}) {
     this.view.colorPicker?.close(false);
+    if (this.view.embedPicker !== this) this.view.embedPicker?.close(false);
     if (this.view.filePicker !== this) this.view.filePicker?.close(false);
     this.close(false); this.view.cancelPreviewWork(); this.view.cancelTimer();
     this.view.strokeLinks.clearPending(); this.view.strokeLinks.hideHover();
-    this.session = { sourceIds: [...sourceIds], ellipseId, parent };
+    this.session = { sourceIds: [...sourceIds], ellipseId, parent, document: this.view.engine.document };
     if (ellipseId || parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     const el = this.element = this.doc.createElement("div"); el.className = "graphite-tag-picker";
     el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Теги выбранных штрихов");
@@ -293,15 +294,13 @@ class StrokeTagPicker {
   }
   handlePointer(event) {
     if (!this.session && !this.pointer) return false;
-    if (this.session && this.view.isPanPointer(event)) {
-      this.view.handleAlternativePointer(event); event.preventDefault(); event.stopImmediatePropagation(); return true;
-    }
     if (this.pointer) {
-      const press = this.pointer; if (event.pointerId !== press.id) { event.preventDefault(); event.stopImmediatePropagation(); return true; }
+      const press = this.pointer; if (event.pointerId !== press.id) { press.invalid = true; event.preventDefault(); event.stopImmediatePropagation(); return true; }
       event.preventDefault(); event.stopImmediatePropagation();
-      const now = this.win.performance.now(), drift = Math.hypot(event.clientX - press.x, event.clientY - press.y);
-      press.maxDrift = Math.max(press.maxDrift, drift);
-      if (event.type === "pointermove" && press.list && press.maxDrift > 6) {
+      const now = this.win.performance.now();
+      for (const sample of [...(event.getCoalescedEvents?.() || []), event]) press.maxDrift = Math.max(press.maxDrift, Math.hypot(sample.clientX - press.x, sample.clientY - press.y));
+      if (event.buttons & 34 || this.view.isPanPointer(event)) press.invalid = true;
+      if (["pointermove", "pointerrawupdate"].includes(event.type) && press.list && press.maxDrift > 6) {
         const old = this.list.scrollTop; this.list.scrollTop -= event.clientY - press.lastY;
         press.samples.push({ time: now, position: this.list.scrollTop });
         press.samples = press.samples.filter(sample => now - sample.time <= 80);
@@ -311,9 +310,11 @@ class StrokeTagPicker {
       if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
         this.pointer = null;
         if (press.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
-        if (event.type !== "pointerup" || !this.session) return true;
+        if (event.type !== "pointerup" || press.invalid || this.session !== press.session || this.view.engine.document !== press.session.document) return true;
         if (press.list && press.maxDrift > 6) this.inertia(press.samples.filter(sample => now - sample.time <= 80));
         else if (press.maxDrift <= 6 && now - press.time <= 250) {
+          if (press.sequence !== this.sequence) return true;
+          if (press.button && (press.disabled || press.button.disabled || !this.element.contains(press.button))) return true;
           if (press.tag) this.toggle(press.tag);
           else if (press.remove) this.removeTag(press.remove);
           else if (press.outside && this.confirmDraft()) this.close();
@@ -322,9 +323,12 @@ class StrokeTagPicker {
       return true;
     }
     if (event.type !== "pointerdown") return false;
+    if (this.view.isPanPointer(event)) {
+      this.view.handleAlternativePointer(event); event.preventDefault(); event.stopImmediatePropagation(); return true;
+    }
     const inside = this.element.contains(event.target), parent = this.session.parent?.contains(event.target);
     if (parent) return false;
-    if (inside && this.input.contains(event.target)) { this.stopInertia(); event.stopImmediatePropagation(); return true; }
+    if (inside && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) { this.stopInertia(); event.stopImmediatePropagation(); return true; }
     if (event.button !== 0 || event.isPrimary === false) { event.preventDefault(); event.stopImmediatePropagation(); return true; }
     this.stopInertia(); event.preventDefault(); event.stopImmediatePropagation();
     // Explicitly leave text editing before owning the outside contact. This also
@@ -333,7 +337,7 @@ class StrokeTagPicker {
     const button = inside ? event.target.closest?.("button") : null, time = this.win.performance.now();
     const press = this.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, maxDrift: 0, time,
       outside: !inside, list: inside && this.list.contains(event.target), tag: button?.dataset.tag, remove: button?.dataset.removeTag,
-      samples: [{ time, position: this.list.scrollTop }] };
+      button, disabled: button?.disabled, session: this.session, sequence: this.sequence, samples: [{ time, position: this.list.scrollTop }] };
     // Capture a stable element: virtualized rows are replaced while scrolling.
     try { this.element.setPointerCapture(event.pointerId); press.capture = this.element; } catch {}
     return true;

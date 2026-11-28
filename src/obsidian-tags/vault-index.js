@@ -1,6 +1,7 @@
 const { normalizeTag, tagKey } = require("../../engine/tag-names");
 const { normalizeStrokeTags } = require("../../engine/stroke-tags");
 const { normalizeFileLinks } = require("../../engine/file-links");
+const { normalizeMarkdownEmbeds } = require("../../engine/markdown-embeds");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const EXTENSIONS = new Set(["gph", "graphite"]);
 
@@ -9,10 +10,15 @@ function isGraphite(file) { return !!file && EXTENSIONS.has(file.extension?.toLo
 function tagProjection(raw) {
   let data;
   try { data = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return { text: "", cache: {}, groups: [], fileLinks: [], valid: false }; }
-  if (!data || typeof data !== "object" || (data.version != null && data.version > 3)) return { text: "", cache: {}, groups: [], fileLinks: [], valid: false };
+  if (!data || typeof data !== "object" || (data.version != null && data.version > 4)) return { text: "", cache: {}, groups: [], fileLinks: [], valid: false };
   const strokes = [...(Array.isArray(data?.wetStrokes) ? data.wetStrokes : []),
     ...(Array.isArray(data?.nodes) ? data.nodes.flatMap(node => Array.isArray(node?.strokes) ? node.strokes : []) : [])];
   const available = new Set(strokes.filter(stroke => stroke && typeof stroke.id === "string").flatMap(strokeIdentityIds));
+  const reserves = Array.isArray(data.contentReserves) ? data.contentReserves : [], reserveIds = new Map();
+  for (const reserve of reserves) for (const stroke of (reserve.wetStrokes || []).concat((reserve.nodes || []).flatMap(node => node.strokes || []))) {
+    for (const id of strokeIdentityIds(stroke)) reserveIds.set(id, reserve.id);
+  }
+  const retained = new Set([...available, ...reserveIds.keys()]);
   const groups = normalizeStrokeTags(data?.strokeTags).flatMap(group => {
     const strokeIds = group.strokeIds.filter(id => available.has(id));
     return strokeIds.length ? [{ ...group, strokeIds }] : [];
@@ -32,12 +38,22 @@ function tagProjection(raw) {
     entries.push({ tag, position: { start: { line, col: 0, offset }, end: { line, col: tag.length, offset: offset + tag.length } } });
     lines.push(tag); offset += tag.length + 1;
   }
-  const fileLinks = normalizeFileLinks(data.fileLinks).filter(group => group.sourceStrokeIds.some(id => available.has(id)));
+  const fileLinks = normalizeFileLinks(data.fileLinks).filter(group => group.sourceStrokeIds.some(id => retained.has(id)));
+  const embeds = normalizeMarkdownEmbeds(data.markdownEmbeds).filter(embed => embed.ownerStrokeIds.some(id => retained.has(id)));
   const links = [];
   for (const group of fileLinks) for (const target of group.targets) {
     const original = `[[${target.linkText}${target.alias ? `|${target.alias}` : ""}]]`, line = lines.length;
     links.push({ link: target.linkText, original, displayText: target.alias || target.linkText,
-      graphite: { groupId: group.id, targetId: target.id, sourceStrokeIds: group.sourceStrokeIds },
+       graphite: { groupId: group.id, targetId: target.id, sourceStrokeIds: group.sourceStrokeIds,
+         ...(!group.sourceStrokeIds.some(id => available.has(id)) ? { reserveId: reserveIds.get(group.sourceStrokeIds.find(id => reserveIds.has(id))) } : {}) },
+      position: { start: { line, col: 0, offset }, end: { line, col: original.length, offset: offset + original.length } } });
+    lines.push(original); offset += original.length + 1;
+  }
+  for (const embed of embeds) {
+    const original = `![[${embed.target.linkText}]]`, line = lines.length;
+    links.push({ link: embed.target.linkText, original, displayText: embed.target.linkText,
+      graphite: { groupId: embed.id, targetId: embed.id, embedId: embed.id, sourceStrokeIds: embed.ownerStrokeIds, locator: embed.target.locator,
+        ...(!embed.ownerStrokeIds.some(id => available.has(id)) ? { reserveId: reserveIds.get(embed.ownerStrokeIds.find(id => reserveIds.has(id))) } : {}) },
       position: { start: { line, col: 0, offset }, end: { line, col: original.length, offset: offset + original.length } } });
     lines.push(original); offset += original.length + 1;
   }
@@ -87,7 +103,7 @@ class VaultTagIndex {
       const entry = { ...tagProjection(raw), file, path, revision };
       const previous = this.entries.get(path);
       this.entries.set(path, entry);
-      if (!previous || previous.text !== entry.text || JSON.stringify(previous.fileLinks) !== JSON.stringify(entry.fileLinks)) {
+      if (!previous || previous.text !== entry.text || JSON.stringify(previous.fileLinks) !== JSON.stringify(entry.fileLinks) || JSON.stringify(previous.cache.links) !== JSON.stringify(entry.cache.links)) {
         this.cachedCatalog = null; this.onChange(file, entry);
       }
     } catch (error) { if (!this.closed && this.revisions.get(path) === revision) console.error(`Graphite: tag index could not read ${path}`, error); }

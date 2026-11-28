@@ -27,6 +27,10 @@ const { NativeGraphAdapter } = require("./obsidian-graph/native-graph-adapter");
 const { StrokeTagPicker } = require("./stroke-tags/picker");
 const { StrokeFilePicker } = require("./stroke-files/picker");
 const { FlashcardController } = require("./flashcards/controller");
+const { MarkdownEmbedRenderer } = require("./markdown-embeds/renderer");
+const { MarkdownEmbedPicker } = require("./markdown-embeds/picker");
+const { FoldEditor } = require("./markdown-embeds/fold-editor");
+const { ContentReservePanel } = require("./content-reserves/panel");
 const { renderBackdrops } = require("./stroke-tags/backdrops");
 const { resolvesStroke } = require("../engine/stroke-identity");
 const { renderCallouts } = require("./callouts/renderer");
@@ -286,6 +290,27 @@ class GraphiteView extends TextFileView {
     return "pencil";
   }
 
+  onPaneMenu(menu, source) {
+    super.onPaneMenu?.(menu, source);
+    menu.addItem(item => item.setTitle("Резервы рисунка").setIcon("archive-restore").onClick(() => this.reservePanel?.open()));
+  }
+
+  async editEmbeddedSource(embed) {
+    try {
+      const resolver = this.markdownEmbeds.resolver, file = resolver.file(embed.target.linkText, this.file?.path || "");
+      let line = 0; try { line = (await resolver.resolve(embed.target, this.file?.path || "")).line; } catch {}
+      const workspace = this.app.workspace;
+      const leaf = workspace.getLeavesOfType("markdown").find(leaf => leaf.view.file === file) || workspace.getLeaf("split", "vertical");
+      await leaf.openFile(file, { eState: { line } });
+    } catch (error) { new Notice(error.message); }
+  }
+
+  closeAlternativePanels() {
+    const parent = this.alternativeMenu?.menuEl; if (!parent) return;
+    for (const picker of [this.colorPicker, this.tagPicker, this.filePicker, this.embedPicker, this.reservePanel])
+      if (picker?.session?.parent === parent) picker.close(false);
+  }
+
   async onOpen() {
     this.contentEl.empty();
     this.contentEl.classList.add("graphite-view-content");
@@ -327,11 +352,7 @@ class GraphiteView extends TextFileView {
       registry: this.plugin.alternativeActions,
       view: this,
       labelFor: (tool, stroke) => tool?.labelFor ? tool.labelFor({ view: this, stroke }) : tool?.label,
-      onClose: () => {
-        if (this.colorPicker?.session?.parent === this.alternativeMenu?.menuEl) this.colorPicker.close(false);
-        if (this.tagPicker?.session && this.tagPicker.session.parent === this.alternativeMenu?.menuEl) this.tagPicker.close(false);
-        if (this.filePicker?.session && this.filePicker.session.parent === this.alternativeMenu?.menuEl) this.filePicker.close(false);
-      },
+      onClose: () => this.closeAlternativePanels(),
       onSelect: (tool, context) => runAlternativeTool(tool, { ...context, view: this, engine: this.engine })
     });
     this.symbolSuggestion = new SymbolSuggestionIndicator(this.surfaceEl);
@@ -341,13 +362,17 @@ class GraphiteView extends TextFileView {
     this.toolStatusEl = this.contentEl.createEl("button", { cls: "graphite-tool-status" });
     this.strokeLinks = new StrokeLinkController(this,createSvgElement);
     this.createMarkdownPreview = () => {
-      const component = new Component(); component.load();
+      const component = new Component(); component.load(); let closed = false;
       return { render: (text, element, sourcePath) => MarkdownRenderer.render(this.app, text, element, sourcePath, component),
-        close: () => component.unload() };
+        close: () => { if (!closed) { closed = true; component.unload(); } } };
     };
     this.tagPicker = new StrokeTagPicker(this);
     this.filePicker = new StrokeFilePicker(this, setIcon);
     this.flashcards = new FlashcardController(this, createSvgElement);
+    this.markdownEmbeds = new MarkdownEmbedRenderer(this, createSvgElement);
+    this.foldEditor = new FoldEditor(this);
+    this.embedPicker = new MarkdownEmbedPicker(this);
+    this.reservePanel = new ContentReservePanel(this);
     this.engine.eraseTargetFilter = stroke => !this.flashcards.protects(stroke);
     this.toolStatusEl.hidden = true;
     this.toolStatusEl.setAttribute("aria-live", "polite");
@@ -358,7 +383,7 @@ class GraphiteView extends TextFileView {
 
     this.setSurfaceHeight(Math.max(MIN_SURFACE_HEIGHT, Math.round(window.innerHeight * 2.5)));
 
-    this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover();this.flashcards?.requestViewport();this.colorPicker?.close(false); });
+    this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover();this.flashcards?.requestViewport();this.colorPicker?.close(false);this.markdownEmbeds?.sync(); });
     this.registerDomEvent(this.scrollEl, "wheel", (event) => this.onWheel(event), { passive: false, capture: true });
     this.registerDomEvent(this.svg.ownerDocument, "pointerdown", event => {
       if (this.widthSession && this.isPanPointer(event)) this.handleAlternativePointer(event);
@@ -419,6 +444,7 @@ class GraphiteView extends TextFileView {
     this.colorThemeKey = themeKey(this.contentEl);
     this.registerEvent(this.app.workspace.on("css-change", () => this.requestThemeRefresh()));
     this.registerDomEvent(window, "keydown", (event) => this.onKeyDown(event), { capture: true });
+    this.registerDomEvent(window, "keypress", (event) => this.onKeyPress(event), { capture: true });
     this.registerDomEvent(window, "keyup", (event) => this.onKeyUp(event), { capture: true });
 
     this.ready = true;
@@ -426,6 +452,7 @@ class GraphiteView extends TextFileView {
   }
 
   async onClose() {
+    this.foldEditor?.destroy(); this.embedPicker?.destroy(); this.reservePanel?.destroy(); this.markdownEmbeds?.destroy();
     if (this.colorThemeFrame != null) this.contentEl.ownerDocument.defaultView.cancelAnimationFrame(this.colorThemeFrame);
     this.colorThemeFrame = null;
     this.colorPicker?.destroy();
@@ -543,6 +570,7 @@ class GraphiteView extends TextFileView {
       this.svg.setAttribute("preserveAspectRatio", "none");
     }
     this.surfaceEl.style.backgroundPosition = `${-this.canvasOrigin.x * this.zoom}px ${-this.canvasOrigin.y * this.zoom}px`;
+    this.markdownEmbeds?.updateResolution();
     this.alternativeMenu?.updateViewport({ zoom: this.zoom, origin: this.canvasOrigin });
     this.symbolSuggestion?.updateViewport({ zoom: this.zoom, origin: this.canvasOrigin });
     this.updateHorizontalBounds();
@@ -636,7 +664,7 @@ class GraphiteView extends TextFileView {
     // SVG transform attributes are painted from vector geometry, unlike CSS
     // scale on a promoted surface, which resamples a cached bitmap on zoom-out.
     this.zoomGroup ||= createSvgElement("g");
-    for (const group of [this.debugGroup, this.calloutLayer, this.tagBackdrops, this.nodeGroup, this.wetGroup, this.activeGroup, this.colorFeedback?.layer, this.flashcards?.renderer.layer, this.toolGroup]) {
+    for (const group of [this.debugGroup, this.calloutLayer, this.tagBackdrops, this.markdownEmbeds?.layer, this.nodeGroup, this.wetGroup, this.activeGroup, this.colorFeedback?.layer, this.flashcards?.renderer.layer, this.markdownEmbeds?.foregroundLayer, this.toolGroup]) {
       if (group?.parentNode === this.svg) this.zoomGroup.appendChild(group);
     }
     const width = this.zoomPreview.width, height = this.zoomPreview.height;
@@ -673,6 +701,7 @@ class GraphiteView extends TextFileView {
     const y = top - preview.viewportTop - this.canvasOrigin.y * this.zoom;
     const matrix = `matrix(${this.zoom} 0 0 ${this.zoom} ${x} ${y})`;
     this.zoomGroup.setAttribute("transform", matrix);
+    this.markdownEmbeds?.updateResolution();
     // Keep the paper's exact CSS grid, margin and shadow in an isolated layer.
     // Only ink is vector-scaled; the grid's one-screen-pixel lines stay stable.
     const paper = this.zoomPaperEl, size = this.engine.document.canvas.cellSize * this.zoom;
@@ -732,6 +761,8 @@ class GraphiteView extends TextFileView {
   }
 
   onWheel(event) {
+    if (this.foldEditor?.gesture) { event.preventDefault(); event.stopPropagation?.(); return; }
+    if (this.markdownEmbeds?.wheel(event)) return;
     this.strokeLinks?.navigation.cancel();this.strokeLinks?.hideHover();this.strokeLinks?.clearPending();
     this.stopPanInertia();
     if (!this.ready || event.defaultPrevented) return;
@@ -1036,7 +1067,7 @@ class GraphiteView extends TextFileView {
     const strokes = this.engine.getContentStrokes().map(stroke => this.colorPicker?.session?.strokeId === stroke.id && !stroke.callout && this.colorPicker.draft ? { ...stroke, callout: { color: this.colorPicker.draft, opacity: CALLOUT_OPACITY } } : stroke);
     this.calloutLayer = this.renderCallouts(this.svg, strokes, { preview,
       colorFor: stroke => this.colorPicker?.calloutColorFor(stroke) ?? stroke.callout.color });
-    if (this.calloutLayer) this.svg.insertBefore(this.calloutLayer, this.tagBackdrops || this.nodeGroup);
+    if (this.calloutLayer) this.nodeGroup.parentNode?.insertBefore(this.calloutLayer, this.tagBackdrops || this.markdownEmbeds?.layer || this.nodeGroup);
   }
 
   styleStrokeWidth(path, stroke) {
@@ -1090,7 +1121,7 @@ class GraphiteView extends TextFileView {
   syncTagBackdrops(preview) {
     this.tagBackdrops?.remove();
     this.tagBackdrops = this.renderTagBackdrops(this.svg, this.engine.getContentStrokes(), preview);
-    if (this.tagBackdrops) this.nodeGroup.parentNode?.insertBefore(this.tagBackdrops, this.nodeGroup);
+    if (this.tagBackdrops) this.nodeGroup.parentNode?.insertBefore(this.tagBackdrops, this.markdownEmbeds?.layer || this.nodeGroup);
   }
 
   captureColorFeedback(stroke, targets) { return this.colorFeedback.capture(stroke, targets); }
@@ -1447,6 +1478,7 @@ class GraphiteView extends TextFileView {
     this.toolHost?.render();
     this.flashcards?.sync();
     this.updateHint();
+    this.markdownEmbeds?.sync(null);
   }
 
   renderWetVdbPreview() {
@@ -1483,7 +1515,7 @@ class GraphiteView extends TextFileView {
     if (!this.hintEl) {
       return;
     }
-    const hasContent = this.engine.getWetStrokes().length > 0 || this.engine.getNodes().length > 0;
+    const hasContent = this.engine.getWetStrokes().length > 0 || this.engine.getNodes().length > 0 || this.engine.reserves.all.length > 0;
     this.hintEl.classList.toggle("is-hidden", hasContent || this.drawing || Boolean(this.chooserDismissed));
     for (const [mode, button] of this.canvasButtons || []) {
       const selected = mode === this.engine.document.canvas.mode;
@@ -1493,6 +1525,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerDown(event) {
+    if (this.markdownEmbeds?.canvasInput(event)) return;
     this.stopSmoothNavigation();
     if (this.handleAlternativePointer(event)) return;
     this.stopPanInertia();
@@ -1520,7 +1553,7 @@ class GraphiteView extends TextFileView {
       }
       return;
     }
-    if (this.flashcards?.begin(event)) return;
+    if (this.flashcards?.begin(event)) { this.markdownEmbeds?.cancelTap(); return; }
     if (!this.engine.document.captureInk && this.plugin?.needsSymbolCalibration?.()) {
       event.preventDefault();
       this.plugin.openSymbolRecorder();
@@ -1528,7 +1561,8 @@ class GraphiteView extends TextFileView {
     }
     event.preventDefault();
 
-    if (!this.flashcards?.contact) this.strokeLinks?.begin(event);
+    this.markdownEmbeds?.beginTap(event);
+    if (!this.flashcards?.contact && !this.markdownEmbeds?.tapContact) this.strokeLinks?.begin(event);
     this.drawing = true;
     this.activeEraseState = { active: false };
     this.activePointerId = event.pointerId;
@@ -1652,7 +1686,8 @@ class GraphiteView extends TextFileView {
 
   handleAlternativePointer(event) {
     if (this.colorPicker?.press || this.colorPicker?.element?.contains(event.target)) return false;
-    if ((this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session) && this.isPanPointer(event)) {
+    if ((this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session || this.embedPicker?.session) && this.isPanPointer(event)) {
+      this.embedPicker?.close();
       this.alternativeMenu?.close();
       this.strokeLinks?.dismissForPan();
       if(event.pointerType==="pen")this.beginAlternativePress(this.spaceHeld ? "space" : "button", this.alternativePointerSample(event), { panOnly: true });
@@ -1777,7 +1812,8 @@ class GraphiteView extends TextFileView {
     return false;
   }
 
-  startPanning(event, mode = (event.buttons & 2) !== 0 || event.button === 2 ? "button" : "space", inputAnchor = null) {
+  startPanning(event, mode = (event.buttons & 2) !== 0 || event.button === 2 ? "button" : "space", inputAnchor = null, readingCapture = null) {
+    this.markdownEmbeds?.cancelTap();
     this.flashcards?.cancelContact();
     if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
     this.stopSmoothNavigation();
@@ -1792,10 +1828,10 @@ class GraphiteView extends TextFileView {
     // Pen contact can already have implicit capture on the SVG or an ink path.
     // Keep that capture, including when the barrel button was held at tip-down:
     // transferring it would emit lostpointercapture before the first drag move.
-    const captureTarget = mode === "space" && event.pointerType === "pen" && !event.buttons ? null
+    const captureTarget = readingCapture || (mode === "space" && event.pointerType === "pen" && !event.buttons ? null
       : this.drawing ? this.svg
       : event.target?.hasPointerCapture?.(event.pointerId) ? event.target
-      : this.svg.hasPointerCapture(event.pointerId) ? this.svg : this.scrollEl;
+      : this.svg.hasPointerCapture(event.pointerId) ? this.svg : this.scrollEl);
     if (this.drawing) {
       this.activePointerId = null;
       this.abortActiveStroke();
@@ -2089,6 +2125,7 @@ class GraphiteView extends TextFileView {
 
   enterPieMode() {
     if (!this.drawing) return;
+    this.markdownEmbeds?.cancelTap();
     this.flashcards?.cancelContact();
     this.alternativeMenu?.close();
     if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
@@ -2117,7 +2154,8 @@ class GraphiteView extends TextFileView {
   }
 
   activateTool(id, context) {
-    if (!this.ready || this.engine.document.captureInk) return false;
+    if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading) return false;
+    this.embedPicker?.close(); this.reservePanel?.close();
     this.alternativeMenu?.hide();
     this.strokeLinks?.closeMenu();
     this.symbolSuggestion?.hide();
@@ -2125,6 +2163,8 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerRawUpdate(event) {
+    if (this.markdownEmbeds?.canvasInput(event)) return;
+    this.markdownEmbeds?.moveTap(event);
     if (this.handleAlternativePointer(event)) return;
     if (this.flashcards?.move(event)) return;
     this.strokeLinks?.moveContact(event);
@@ -2147,6 +2187,8 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerMove(event) {
+    if (this.markdownEmbeds?.canvasInput(event)) return;
+    this.markdownEmbeds?.moveTap(event);
     if (this.handleAlternativePointer(event)) return;
     if (this.flashcards?.move(event)) return;
     this.strokeLinks?.moveContact(event);
@@ -2209,7 +2251,12 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerEnd(event) {
+    if (this.markdownEmbeds?.canvasInput(event)) return;
     if (this.handleAlternativePointer(event)) return;
+    if (event.type === "pointerout" && this.markdownEmbeds?.tapContact) return;
+    if (this.markdownEmbeds?.finishTap(event)) {
+      this.updateHint(); if (this.engine.getWetStrokes().length) this.startTimer(); return;
+    }
     // Capturing a contact from a child path emits pointerout before pointerup.
     // It is not the end of the captured flashcard contact.
     if (event.type === "pointerout" && this.flashcards?.contact) return;
@@ -2329,6 +2376,7 @@ class GraphiteView extends TextFileView {
     this.updateHint();
     this.startTimer();
     this.scheduleWetPreviewRender();
+    this.markdownEmbeds?.flush();
   }
 
   onKeyDown(event) {
@@ -2337,15 +2385,16 @@ class GraphiteView extends TextFileView {
       return;
     }
     const textInput=event.target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName||"");
+    if (this.embedPicker?.keyDown(event) || this.reservePanel?.keyDown(event) || this.markdownEmbeds?.keyDown(event)) return;
     if (this.colorPicker?.keyDown(event)) return;
     const semanticPan=event.code==='Space'&&!textInput&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&
-      Boolean(this.widthSession||this.strokeLinks?.menu||this.tagPicker?.session||this.filePicker?.session||this.flashcards?.menu||this.flashcards?.controlsLayer.contains(event.target));
-    if(semanticPan){this.alternativeMenu?.close();this.strokeLinks?.dismissForPan();this.flashcards?.closeMenu();this.scrollEl.focus?.({preventScroll:true});}
-    if (this.flashcards?.keyDown(event)) return;
+      Boolean(this.widthSession||this.strokeLinks?.menu||this.tagPicker?.session||this.filePicker?.session||this.embedPicker?.session||this.flashcards?.menu||this.flashcards?.controlsLayer.contains(event.target));
+    if(semanticPan){this.embedPicker?.close();this.alternativeMenu?.close();this.strokeLinks?.dismissForPan();this.flashcards?.closeMenu();this.scrollEl.focus?.({preventScroll:true});}
     if(this.filePicker?.keyDown(event))return;
+    if(this.tagPicker?.keyDown(event))return;
+    if (this.flashcards?.keyDown(event)) return;
     if(this.alternativeMenu?.keyDown(event))return;
     if(this.strokeLinks?.keyDown(event))return;
-    if(this.tagPicker?.keyDown(event))return;
     if(event.code==='Escape'&&(this.strokeLinks?.navigation.motion||this.strokeLinks?.pending)) {
       event.preventDefault();this.strokeLinks.clearPending();this.strokeLinks.navigation.clear();return;
     }
@@ -2444,6 +2493,14 @@ class GraphiteView extends TextFileView {
     }
   }
 
+  onKeyPress(event) {
+    // Tablet drivers can send a separate Space char after its cancelled keydown.
+    // It belongs to the pan gesture, not the newly focused canvas's page scroll.
+    if (!this.spaceHeld || this.app.workspace.activeLeaf !== this.leaf || event.code !== "Space" && event.key !== " " ||
+      event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return;
+    event.preventDefault(); event.stopPropagation();
+  }
+
   onKeyUp(event) {
     if (this.alternativeMenu?.keyUp(event) || this.strokeLinks?.menu?.control?.keyUp(event)) return;
     if (event.code !== "Space" && event.key !== " ") return;
@@ -2471,8 +2528,10 @@ class GraphiteView extends TextFileView {
   }
 
   onWindowBlur() {
+    this.foldEditor?.close();
+    this.markdownEmbeds?.suspendReading(); this.embedPicker?.close(); this.reservePanel?.close();
     this.colorPicker?.close(false);
-    this.flashcards?.reset();
+    this.flashcards?.reset({ preserveReveal: !!this.markdownEmbeds?.reading });
     this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.stopSmoothNavigation();
@@ -2491,6 +2550,8 @@ class GraphiteView extends TextFileView {
   }
 
   async undo() {
+    this.foldEditor?.close();
+    this.markdownEmbeds?.exitReading(); this.embedPicker?.close(); this.reservePanel?.close();
     this.colorPicker?.close(false);
     this.flashcards?.reset({ preserveReveal: true });
     this.tagPicker?.close();
@@ -2515,6 +2576,8 @@ class GraphiteView extends TextFileView {
   }
 
   async redo() {
+    this.foldEditor?.close();
+    this.markdownEmbeds?.exitReading(); this.embedPicker?.close(); this.reservePanel?.close();
     this.colorPicker?.close(false);
     this.flashcards?.reset({ preserveReveal: true });
     this.tagPicker?.close();
@@ -2649,6 +2712,7 @@ class GraphiteView extends TextFileView {
 
   startTimer() {
     this.cancelTimer();
+    if (this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session || this.markdownEmbeds?.reading) return;
     if(this.widthSession || this.colorPicker?.session || this.toolHost?.defersDocumentWork)return;
     this.timerDone = false;
     this.timerDeadline = performance.now() + SAVE_DELAY_MS;
@@ -2675,6 +2739,7 @@ class GraphiteView extends TextFileView {
   }
 
   scheduleVdbPreview() {
+    if (this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session) return;
     if (this.widthSession || this.colorPicker?.session) return;
     if(this.writingPreviewTimeout)clearTimeout(this.writingPreviewTimeout);
     if(this.engine.getWetStrokes().some(stroke=>stroke.writingPending)){
@@ -2698,6 +2763,7 @@ class GraphiteView extends TextFileView {
   }
 
   async prepareVdbPreview(options = {}) {
+    if (this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session || this.markdownEmbeds?.reading) return;
     if (!this.ready || this.drawing || this.widthSession || this.colorPicker?.session || this.toolHost?.busy || this.toolHost?.defersDocumentWork) {
       return;
     }
@@ -2758,6 +2824,7 @@ class GraphiteView extends TextFileView {
   }
 
   runBackground(operation) {
+    if (this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session || this.markdownEmbeds?.reading) return null;
     if(this.widthSession || this.colorPicker?.session || this.toolHost?.defersDocumentWork)return null;
     const wet = this.engine.getWetStrokes();
     const nodes = this.engine.getNodes();
@@ -2773,7 +2840,8 @@ class GraphiteView extends TextFileView {
     this.backgroundJob = job;
     return this.backgroundEngine.run(operation, this.engine.options, { wetStrokes: wet, nodes, canvas: this.engine.document.canvas,
       symbolSuggestions: this.engine.getSymbolSuggestions().map(({ points, ...item }) => item),
-      separations: this.engine.document.separations, strokeLinks:this.engine.document.strokeLinks, fileLinks:this.engine.document.fileLinks, strokeTags:this.engine.document.strokeTags, strokeWidthModifiers:this.engine.document.strokeWidthModifiers, strokeColorGroups:this.engine.document.strokeColorGroups, flashcards:this.engine.document.flashcards }).then((result) => {
+      separations: this.engine.document.separations, strokeLinks:this.engine.document.strokeLinks, fileLinks:this.engine.document.fileLinks, strokeTags:this.engine.document.strokeTags, strokeWidthModifiers:this.engine.document.strokeWidthModifiers, strokeColorGroups:this.engine.document.strokeColorGroups, flashcards:this.engine.document.flashcards,
+      markdownEmbeds: this.engine.document.markdownEmbeds, contentReserves: this.engine.document.contentReserves }).then((result) => {
       if (this.backgroundJob !== job || this.drawing || this.widthSession || this.colorPicker?.session || this.toolHost?.busy || !this.ready || job.version !== this.changeVersion || job.document !== this.engine.document) return null;
       this.backgroundJob = null;
       return result;
@@ -2794,6 +2862,7 @@ class GraphiteView extends TextFileView {
   }
 
   completeTimer() {
+    if (this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session || this.markdownEmbeds?.reading) return;
     if (this.timerDone || !this.ready || this.drawing || this.widthSession || this.colorPicker?.session || this.toolHost?.busy || this.toolHost?.defersDocumentWork) {
       return;
     }
@@ -3010,6 +3079,7 @@ class GraphiteView extends TextFileView {
     this.toolHost?.deactivate();
     this.flashcards?.reset();
     this.cancelPreviewWork();
+    this.embedPicker?.close(); this.reservePanel?.close(); this.markdownEmbeds?.reset();
     this.stopSmoothNavigation();
     this.stopPanInertia();
     this.alternativeButton.cancel();
@@ -3044,6 +3114,7 @@ class GraphiteView extends TextFileView {
   }
 
   clear() {
+    this.embedPicker?.close(); this.reservePanel?.close(); this.markdownEmbeds?.reset();
     this.colorPicker?.close(false);
     this.flashcards?.reset();
     this.tagPicker?.close();
@@ -3063,6 +3134,7 @@ class GraphiteView extends TextFileView {
   }
 
   resetPressState() {
+    this.markdownEmbeds?.cancelTap();
     this.flashcards?.cancelContact();
     if(this.strokeLinks)this.strokeLinks.contact=null;
     this.clearErasePreview();
@@ -3210,6 +3282,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       id: "pie-menu-settings", name: "Настройки pie-menu",
       callback: () => this.openPieSettings()
     });
+    this.addCommand({ id: "content-reserves", name: "Резервы рисунка", checkCallback: checking => {
+      const view = this.getActiveGraphiteView(); if (!view?.ready) return false;
+      if (!checking) view.reservePanel?.open(); return true;
+    } });
     for (const tool of TOOL_DEFINITIONS) this.addCommand({
       id: `tool-${tool.id}`, name: tool.title, icon: tool.icon,
       checkCallback: checking => {

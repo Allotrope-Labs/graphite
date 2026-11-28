@@ -54,7 +54,7 @@ class ColorPicker {
     return this.open({ strokeId, parent, points: owner.points });
   }
   open(context) {
-    this.close(false); this.view.tagPicker?.close(false); this.view.filePicker?.close(false);
+    this.close(false); this.view.tagPicker?.close(false); this.view.filePicker?.close(false); this.view.embedPicker?.close(false);
     this.view.cancelPreviewWork(); this.view.cancelTimer(); this.view.strokeLinks?.hideHover();
     this.session = { ...context, document: this.view.engine.document };
     if (context.parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;

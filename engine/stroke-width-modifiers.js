@@ -23,11 +23,11 @@ function normalizeStrokeWidthModifiers(raw) {
 // First valid group wins the entire logical stroke, deterministically.
 function pruneStrokeWidthModifiers(document) {
   if (!document.strokeWidthModifiers?.length) return;
-  const strokes = document.getContentStrokes(), claimed = new Set();
+  const strokes = require("./retained-content").retainedStrokes(document), claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
   document.strokeWidthModifiers = normalizeStrokeWidthModifiers(document.strokeWidthModifiers).flatMap(group => {
     const selected = new Set(group.strokeIds), members = strokes.filter(stroke =>
       resolvesStroke(stroke, selected) && !strokeIdentityIds(stroke).some(id => claimed.has(id)));
-    const strokeIds = uniqueIds(members.flatMap(strokeIdentityIds));
+    const strokeIds = uniqueIds(members.flatMap(strokeIdentityIds).concat(group.strokeIds.filter(id => retained.has(id))));
     for (const id of strokeIds) claimed.add(id);
     return strokeIds.length ? [{ ...group, strokeIds }] : [];
   });

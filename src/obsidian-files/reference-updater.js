@@ -5,7 +5,7 @@ const { isGraphite, tagProjection } = require("../obsidian-tags/vault-index");
 // intentionally never passed to a JSON text replacement operation.
 function updateJSON(raw, changes) {
   const data = JSON.parse(raw);
-  if (!data || Array.isArray(data) || typeof data !== "object" || (data.version != null && data.version > 3) ||
+  if (!data || Array.isArray(data) || typeof data !== "object" || (data.version != null && data.version > 4) ||
       (data.format && data.format !== "graphite")) throw new Error("Неподдерживаемый документ Graphite");
   let changed = false;
   for (const group of data.fileLinks || []) for (const target of group.targets || []) {
@@ -13,7 +13,25 @@ function updateJSON(raw, changes) {
       (!item.oldLink || item.oldLink === target.linkText));
     if (change && target.linkText !== change.linkText) { target.linkText = change.linkText; changed = true; }
   }
+  for (const embed of data.markdownEmbeds || []) {
+    const change = changes.find(item => item.embedId === embed.id && (!item.oldLink || item.oldLink === embed.target?.linkText));
+    if (change) { const previous = JSON.stringify(embed.target); rebaseEmbed(embed, change.linkText, change.locatorRename); if (previous !== JSON.stringify(embed.target)) changed = true; }
+  }
   return changed ? JSON.stringify(data) : raw;
+}
+
+function rebaseEmbed(embed, linkText, rename) {
+  const previous = embed.target.linkText.split("#").slice(1).join("#"), subpath = linkText.split("#").slice(1).join("#");
+  const locator = { ...embed.target.locator };
+  if (previous !== subpath) {
+    if (locator.kind === "heading") locator.heading = subpath;
+    if (locator.kind === "block") locator.id = subpath.replace(/^\^/, "");
+  }
+  if (rename && locator.kind === "heading") {
+    const normalize = value => value.replace(/^#/, "").trim().replace(/\s+/g, " ").toLowerCase();
+    locator.ancestry = (locator.ancestry || []).map(value => normalize(value) === normalize(rename.oldPath) ? rename.newPath.replace(/^#/, "") : value);
+  }
+  embed.target = { ...embed.target, linkText, locator };
 }
 
 class ReferenceUpdater {
@@ -120,6 +138,7 @@ class ReferenceUpdater {
     const views = this.views().filter(view => view.file === file);
     for (const view of views) {
       view.cancelPreviewWork();
+      view.embedPicker?.close(); view.reservePanel?.close(); view.markdownEmbeds?.exitReading();
       view.toolHost?.deactivate();
       if (view.savePromise) await view.savePromise;
     }
@@ -130,6 +149,13 @@ class ReferenceUpdater {
             (!item.oldLink || item.oldLink === target.linkText));
           return change ? { linkText: change.linkText } : {};
         });
+        for (const state of [view.engine.document, ...view.engine.history.entries.flatMap(entry => [entry.before, entry.after])]) {
+          state.markdownEmbeds = (state.markdownEmbeds || []).map(value => {
+            const change = changes.find(item => item.embedId === value.id && (!item.oldLink || item.oldLink === value.target.linkText));
+            if (!change) return value;
+            const embed = { ...value }; rebaseEmbed(embed, change.linkText, change.locatorRename); return embed;
+          });
+        }
         view.markDirty(); view.renderAll();
       }
       await views[0].saveNow();
@@ -142,10 +168,11 @@ class ReferenceUpdater {
     for (const extension of ["gph", "graphite"]) this.iterateReferences(extension, (path, reference) => {
       const hash = reference.link.indexOf("#"); if (hash < 0) return;
       const linkpath = reference.link.slice(0, hash), subpath = reference.link.slice(hash + 1);
-      if (normalize(subpath) !== normalize(oldPath) || this.app.metadataCache.getFirstLinkpathDest(linkpath, path) !== file) return;
-      const link = `${linkpath}#${newPath.replace(/^#/, "")}`;
+      const ancestor = reference.graphite.embedId && reference.graphite.locator?.ancestry?.some(value => normalize(value) === normalize(oldPath));
+      if (normalize(subpath) !== normalize(oldPath) && !ancestor || this.app.metadataCache.getFirstLinkpathDest(linkpath, path) !== file) return;
+      const link = normalize(subpath) === normalize(oldPath) ? `${linkpath}#${newPath.replace(/^#/, "")}` : reference.link;
       if (!byPath.has(path)) byPath.set(path, []);
-      byPath.get(path).push({ reference, change: `[[${link}]]` });
+      byPath.get(path).push({ reference: { ...reference, graphite: { ...reference.graphite, locatorRename: { oldPath, newPath } } }, change: `[[${link}]]` });
     }, true);
     for (const [path, updates] of byPath) {
       const source = this.app.vault.getAbstractFileByPath(path);

@@ -32,6 +32,14 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
     labelFor({ stroke }) { return stroke.callout ? "Изменить цвет CallOut" : "Создать CallOut"; },
     run({ view, stroke }) { return view.colorPicker?.openCallout(stroke.id, view.alternativeMenu?.menuEl) || false; }
   }),
+  Object.freeze({ id: "markdown-embed", group: ALTERNATIVE_TOOL_GROUP, label: "Встроить заметку", icon: "file-text", session: true, keepMenuOpen: true,
+    labelFor({ view, stroke }) { return view.engine.embeds.forStroke(stroke) ? "Изменить встраивание" : "Встроить заметку"; },
+    run({ view, stroke, keyboard = false }) {
+      const picker = view.embedPicker, parent = view.alternativeMenu?.menuEl;
+      if (picker?.session?.parent === parent && picker.session.strokeId === stroke.id) { picker.close(false); return true; }
+      return picker?.open(stroke.id, parent, { keyboard }) || false;
+    }
+  }),
   Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, label: "Привязать к #tag", icon: "tag", session: true, keepMenuOpen: true,
     labelFor({view, stroke}) {
       if (view.tagPicker?.session || view.alternativeMenu?.pickerContext) return "Привязать к #tag";
@@ -86,6 +94,7 @@ function runAlternativeTool(tool, context) {
   if (tool.id === "text-color" && view?.colorPicker) return view.colorPicker.fromWave(context.stroke, view.widthSession);
   if (tool.id === "callout" && view?.colorPicker?.session?.strokeId === context.stroke?.id) { view.colorPicker.close(); return true; }
   if (view?.colorPicker?.session) view.colorPicker.close(false);
+  if (view?.embedPicker?.session && tool.id !== "markdown-embed") view.embedPicker.close(false);
   if (["stroke-link", "stroke-files", "stroke-tags"].includes(tool.id) && view?.filePicker?.session) {
     const { sourceIds, ellipseId, parent } = view.filePicker.session;
     if (tool.id === "stroke-files") { closePicker(view, view.filePicker); return true; }

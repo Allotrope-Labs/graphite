@@ -487,6 +487,7 @@ class FlashcardRenderer {
       ctx.restore();
       item.dirty = false;
     }
+    this.view.markdownEmbeds?.syncVisibility();
     this.prepareIdle();
   }
   schedule() {

@@ -11,10 +11,10 @@ function normalizeStrokeColorGroups(raw) {
   });
 }
 function pruneStrokeColorGroups(document) {
-  const strokes = document.getContentStrokes(), claimed = new Set();
+  const strokes = require("./retained-content").retainedStrokes(document), claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
   document.strokeColorGroups = normalizeStrokeColorGroups(document.strokeColorGroups).flatMap(group => {
     const selected = new Set(group.strokeIds), members = strokes.filter(stroke => normalizeColor(stroke.color) && resolvesStroke(stroke, selected) && !strokeIdentityIds(stroke).some(id => claimed.has(id)));
-    const strokeIds = unique(members.flatMap(strokeIdentityIds)); strokeIds.forEach(id => claimed.add(id));
+    const strokeIds = unique(members.flatMap(strokeIdentityIds).concat(group.strokeIds.filter(id => retained.has(id)))); strokeIds.forEach(id => claimed.add(id));
     return strokeIds.length ? [{ ...group, strokeIds }] : [];
   });
 }

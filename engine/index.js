@@ -22,6 +22,8 @@ const { StrokeTags } = require("./stroke-tags");
 const { StrokeWidthModifiers } = require("./stroke-width-modifiers");
 const { Flashcards } = require("./flashcards");
 const { StrokeColorGroups } = require("./stroke-color-groups");
+const { MarkdownEmbeds } = require("./markdown-embeds");
+const { ContentReserves } = require("./content-reserves");
 const { setRectangleCallout } = require("./callouts");
 const { originIds, canCombineSources } = require("./stroke-identity");
 
@@ -116,6 +118,8 @@ class GraphiteEngine {
     this.widths = new StrokeWidthModifiers(this);
     this.flashcards = new Flashcards(this);
     this.colors = new StrokeColorGroups(this);
+    this.embeds = new MarkdownEmbeds(this);
+    this.reserves = new ContentReserves(this);
   }
 
   getMergeOptions() {
@@ -407,7 +411,7 @@ class GraphiteEngine {
       item.strokeIds.length === suggestion.strokeIds.length && item.strokeIds.every((id, i) => id === suggestion.strokeIds[i]))) return false;
     const before = this.document.captureHistoryState();
     const replacement = symbolReplacement(strokes, suggestion.match, suggestion.bbox, this.document.cellSize);
-    if (!canCombineSources(strokes, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups)) return false;
+    if (!canCombineSources(strokes, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves)) return false;
     this.document.removeStrokes(suggestion.strokeIds, null, { preserveLinks:true });
     this.document.addWetStroke(replacement);
     this.symbolSuggestions = [];
@@ -443,6 +447,8 @@ class GraphiteEngine {
     if (result.state.strokeWidthModifiers) document.strokeWidthModifiers = result.state.strokeWidthModifiers;
     if (result.state.flashcards) document.flashcards = result.state.flashcards;
     if (result.state.strokeColorGroups) document.strokeColorGroups = result.state.strokeColorGroups;
+    if (result.state.markdownEmbeds) document.markdownEmbeds = result.state.markdownEmbeds;
+    if (result.state.reserveReferences) require("./retained-content").applyReserveReferences(document, result.state.reserveReferences);
     const existing = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke]));
     for (const stroke of result.changedStrokes) existing.set(stroke.id, stroke);
     document.wetStrokes = result.state.wetStrokes.map((id) => existing.get(id));
@@ -583,7 +589,7 @@ class GraphiteEngine {
       writingPending=true;
       arrow={pending:true};
     }
-    if (arrow?.stroke && !canCombineSources([stroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups)) arrow=null;
+    if (arrow?.stroke && !canCombineSources([stroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)) arrow=null;
     if (arrow && arrow.stroke) {
       this.lastStrokeChange.nodesChanged = true;
       stroke = arrow.stroke;
@@ -609,7 +615,7 @@ class GraphiteEngine {
         ? item => this.symbolMatcher.isPendingPath(item, "line", this.document.cellSize) : undefined
     });
     if (snapped?.targets.length && numericRetracing(rawStroke, this.recentGestureStrokes)) snapped = null;
-    if (snapped?.targets.length && !canCombineSources([rawStroke,...snapped.targets.map(item=>item.stroke)],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups)) snapped=null;
+    if (snapped?.targets.length && !canCombineSources([rawStroke,...snapped.targets.map(item=>item.stroke)],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)) snapped=null;
     if(snapped&&deferLines&&!meta.resolveWriting&&uncertainPrimitive(snapped.stroke,this.options)){
       writingPending=true;
       // Retain every original side; no speculative merge consumes pen paths.
@@ -652,7 +658,7 @@ class GraphiteEngine {
       else delete node.angle;
       const replacedIds = new Set(saved.slice(1).map((target) => target.node.id));
       this.document.nodes = this.document.nodes.filter((item) => !replacedIds.has(item.id));
-      for (const item of this.document.nodes) {
+      require("./retained-content").editNodeReferences(require("./retained-content").retainedNodes(this.document), item => {
         for (const key of ["targetNodeId", "fromNodeId", "toNodeId"]) {
           if (replacedIds.has(item[key])) item[key] = node.id;
         }
@@ -660,7 +666,7 @@ class GraphiteEngine {
         for (const key of ["groupedNodeIds", "enclosedNodeIds"]) {
           if (Array.isArray(item[key])) item[key] = Array.from(new Set(item[key].map((id) => replacedIds.has(id) ? node.id : id)));
         }
-      }
+      });
     } else {
       this.document.addWetStroke(stroke);
     }
@@ -696,7 +702,7 @@ class GraphiteEngine {
         continue;
       }
       const originals=[stroke,...this.getContentStrokes().filter(item=>result.consumed.includes(item.id))];
-      if(!canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups))continue;
+      if(!canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves))continue;
       result.stroke.originIds=originIds(originals);
       const selected = new Set([stroke.id, ...result.consumed]);
       const wasCompiled = this.document.nodes.some((node) => node.strokes.some((item) => selected.has(item.id)));

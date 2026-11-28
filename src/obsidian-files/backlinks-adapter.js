@@ -41,12 +41,13 @@ class BacklinksAdapter {
     if (matches.length) { const title = doc.createElement("h5");title.textContent = `Graphite · ${matches.length}`;host.appendChild(title); }
     for (const { entry, ref } of matches) {
       const row = doc.createElement("button");row.type = "button";row.className = "graphite-backlink-source";
-      const title = doc.createElement("strong"), target = doc.createElement("small");title.textContent = entry.path;target.textContent = ref.displayText || ref.link;
+      const title = doc.createElement("strong"), target = doc.createElement("small");title.textContent = entry.path;target.textContent = `${ref.graphite.reserveId ? "В резерве · " : ""}${ref.displayText || ref.link}`;
       row.append(title, target);host.appendChild(row);
       row.addEventListener("click", async event => {
         const leaf = this.app.workspace.getLeaf(event.ctrlKey || event.metaKey);
         await leaf.openFile(entry.file);
         const view = leaf.view;
+        if (ref.graphite.reserveId) { view.reservePanel?.open({ reserveId: ref.graphite.reserveId }); return; }
         const strokes = view.flashcards?.selectable(view.engine.links.resolve(ref.graphite.sourceStrokeIds)) || [];
         if (!strokes.length) return;
         const navigation = view.strokeLinks.navigation, box = view.engine.widths.bounds(strokes);
@@ -58,7 +59,7 @@ class BacklinksAdapter {
       try {
         const raw = await this.app.vault.cachedRead(entry.file);
         if (this.closed || this.items.get(backlinks) !== state || revision !== state.revision || !row.isConnected) return;
-        row.appendChild(staticPreview(doc, raw, ref.graphite.sourceStrokeIds));
+        row.appendChild(staticPreview(doc, raw, ref.graphite.sourceStrokeIds, { reserveId: ref.graphite.reserveId }));
       } catch { /* The path remains usable when a preview is unavailable. */ }
     }
   }

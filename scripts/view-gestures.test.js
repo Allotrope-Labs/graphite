@@ -42,8 +42,9 @@ class Element {
   get firstChild() { return this.children[0]; }
   contains(target) { return target === this || this.children.some(child => child.contains(target)); }
   getBoundingClientRect() { return { left:0, top:0, right:800, bottom:1000 }; }
-  querySelectorAll(selector) { return this.children.flatMap(child => [...(selector === "button" && child.tagName === "BUTTON" ? [child] : []), ...child.querySelectorAll(selector)]); }
-  closest(selector) { return selector === "[data-graphite-ui]" && this.hasAttribute("data-graphite-ui") || selector === "[data-color-action]" && this.dataset.colorAction || selector.startsWith(".") && this.className?.split(" ").includes(selector.slice(1)) || selector === "button" && this.tagName === "BUTTON" ? this : this.parentNode?.closest(selector); }
+  matches(selector) { return selector.split(",").some(raw => { const part = raw.trim(); return part === "*" || (part.startsWith("[") ? this.hasAttribute(part.slice(1, -1)) : part.startsWith(".") ? this.classes.has(part.slice(1)) || this.className?.split(" ").includes(part.slice(1)) : this.tagName === part.toUpperCase()); }); }
+  querySelectorAll(selector) { return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]); }
+  closest(selector) { return this.matches(selector) ? this : this.parentNode?.closest(selector); }
   setPointerCapture(id) { this.pointerId = id; }
   hasPointerCapture(id) { return this.pointerId === id; }
   releasePointerCapture() { this.pointerId = null; }
@@ -88,7 +89,8 @@ function harness(mode = "free-dots") {
     cancelAnimationFrame: (id) => frames.delete(id),
     document: { createElementNS: () => { const element=new Element();element.ownerDocument=context.document;return element; },
       defaultView:{getComputedStyle:element=>({getPropertyValue:()=>"#222222",stroke:element.style["--graphite-stroke-color"]||"#222222",
-        fill:element.classList.contains("graphite-symbol-filled")?element.style["--graphite-stroke-color"]||"#222222":element.attributes.fill||"none"})} },
+        fill:element.classList.contains("graphite-symbol-filled")?element.style["--graphite-stroke-color"]||"#222222":element.attributes.fill||"none",
+        overflowX: element.style.overflowX || element.style.overflow || "visible", overflowY: element.style.overflowY || element.style.overflow || "visible"})} },
     require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, TextFileView:class {}, Notice:class {} }
       : name === "../src/legacy-settings.js" ? { DEFAULT_DEBUG_SETTINGS:ENGINE_DEFAULTS, GraphiteDebugSettingsTab:class {} }
       : name === "./symbol-recorder" ? { SymbolRecorderModal:class {} }
@@ -731,6 +733,1522 @@ describe("shared color picker", () => {
   });
 });
 
+describe("Markdown embeds on the canvas", () => {
+  test("initial menu cleanup tolerates controllers that have not been constructed", () => {
+    const { view } = harness(); view.colorPicker = { close() { throw new Error("inactive panel closed"); } };
+    expect(() => view.closeAlternativePanels()).not.toThrow();
+    const parent = new Element(), closed = []; view.alternativeMenu = { menuEl: parent };
+    view.embedPicker = { session: { parent }, close: () => closed.push("embed") };
+    view.closeAlternativePanels(); expect(closed).toEqual(["embed"]);
+  });
+  function setup({ IntersectionObserver } = {}) {
+    const h = harness(), { view, document: doc } = h; h.attachFlashcards();
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 1000, width: 800, height: 1000 });
+    doc.createElement = tag => { const element = new Element(); element.ownerDocument = doc; element.tagName = tag.toUpperCase(); element.value = ""; return element; };
+    let text = "# Section\nContent\n## Nested\nDetails\n# Other\nEnd", saves = 0, closed = 0;
+    const file = { path: "Notes/Source.md", basename: "Source", extension: "md", stat: { mtime: 1, size: 100 } }, listeners = [];
+    const on = (name, callback) => { const ref = { name, callback }; listeners.push(ref); return ref; }, offref = ref => listeners.splice(listeners.indexOf(ref), 1);
+    view.app = { vault: { on, offref, getFiles: () => [file], cachedRead: async () => text, getAbstractFileByPath: path => path === file.path ? file : null },
+      metadataCache: { on, offref, getFileCache: () => ({}), getFirstLinkpathDest: link => ["Source", file.path].includes(link) ? file : null, fileToLinktext: () => "Source" },
+      workspace: { openLinkText: (...args) => opened.push(args), setActiveLeaf() {} } };
+    const opened = []; view.file = { path: "Drawing.gph" }; view.saveNow = () => { saves++; };
+    view.createMarkdownPreview = () => ({ render: async (value, element, sourcePath) => { element.textContent = value; element.sourcePath = sourcePath; }, close() { closed++; } });
+    const svg = (tag, attrs = {}) => { const element = doc.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value); return element; };
+    if (IntersectionObserver) doc.defaultView.IntersectionObserver = IntersectionObserver;
+    view.markdownEmbeds = new (require("../src/markdown-embeds/renderer").MarkdownEmbedRenderer)(view, svg);
+    view.embedPicker = new (require("../src/markdown-embeds/picker").MarkdownEmbedPicker)(view);
+    view.reservePanel = new (require("../src/content-reserves/panel").ContentReservePanel)(view);
+    const { createStroke } = require("../engine/geometry"), frame = createStroke([{ x: 100, y: 100 }, { x: 400, y: 100 }, { x: 400, y: 300 }, { x: 100, y: 300 }, { x: 100, y: 100 }], { id: "embed-frame" });
+    frame.primitive = "rectangle"; view.engine.document.addWetStroke(frame);
+    const ink = createStroke([{ x: 150, y: 150 }, { x: 200, y: 170 }], { id: "reserved-ink", preserveInk: true }); view.engine.document.addWetStroke(ink); view.renderAll();
+    const pen = (type, target, x = 10, y = 10, extra = {}) => ({ ...h.event(x, y, type), pointerType: "pen", target, stopImmediatePropagation() {}, stopPropagation() {}, ...extra });
+    const idle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+    return { ...h, frame, ink, file, opened, pen, idle, saves: () => saves, closed: () => closed, change: value => { text = value; file.stat.mtime++; view.markdownEmbeds.invalidateSource(); } };
+  }
+  function scroller(element, { width = 300, height = 160, totalWidth = 2000, totalHeight = 2000, round = false } = {}) {
+    let left = element.scrollLeft, top = element.scrollTop;
+    Object.assign(element, { clientWidth: width, clientHeight: height, scrollWidth: totalWidth, scrollHeight: totalHeight }); element.style.overflow = "auto";
+    const clamp = (value, max) => Math.max(0, Math.min(max, round ? Math.round(value) : value));
+    Object.defineProperty(element, "scrollLeft", { get: () => left, set: value => { left = clamp(value, totalWidth - width); }, configurable: true });
+    Object.defineProperty(element, "scrollTop", { get: () => top, set: value => { top = clamp(value, totalHeight - height); }, configurable: true });
+    return element;
+  }
+  function addEmbedFrame(h, id, x, y = 100) {
+    const { createStroke } = require("../engine/geometry"), frame = createStroke([
+      { x, y }, { x: x + 300, y }, { x: x + 300, y: y + 200 }, { x, y: y + 200 }, { x, y }
+    ], { id });
+    frame.primitive = "rectangle"; h.view.engine.document.addWetStroke(frame); return frame;
+  }
+  function selectionText(h, item, value = "zero alpha beta gamma delta end ".repeat(150)) {
+    const doc = h.document, node = doc.createElement("span"), ranges = [], selection = { anchorNode: null, focusNode: null,
+      get rangeCount() { return this.anchorNode && this.focusNode ? 1 : 0; },
+      get isCollapsed() { return this.anchorNode === this.focusNode && this.anchorOffset === this.focusOffset; },
+      getRangeAt() { return { getClientRects: () => {
+        if (this.anchorNode !== node || this.focusNode !== node) return [];
+        const start = Math.min(this.anchorOffset, this.focusOffset), end = Math.max(this.anchorOffset, this.focusOffset), rects = [];
+        for (let offset = start; offset < end;) {
+          const next = Math.min(end, (Math.floor(offset / 32) + 1) * 32), left = (offset % 32 * 10 - item.content.scrollLeft) * scale(),
+            top = (Math.floor(offset / 32) * 20 - item.content.scrollTop) * scale(), width = (next - offset) * 10 * scale(), height = 16 * scale();
+          rects.push({ left, right: left + width, top: top + 2 * scale(), bottom: top + 18 * scale(), width, height }); offset = next;
+        }
+        return rects;
+      } }; },
+      setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset) {
+        Object.assign(this, { anchorNode, anchorOffset, focusNode, focusOffset }); ranges.push([anchorNode, anchorOffset, focusNode, focusOffset]);
+      }, removeAllRanges() { this.anchorNode = this.focusNode = null; }
+    };
+    node.nodeType = 3; node.data = value; item.content.appendChild(node); node.parentElement = item.content;
+    doc.getSelection = () => selection;
+    const scale = () => h.view.zoom * item.textBox.scale;
+    item.content.getBoundingClientRect = () => ({ left: 0, top: 0, right: item.content.clientWidth * scale(), bottom: item.content.clientHeight * scale() });
+    doc.caretPositionFromPoint = (x, y) => ({ offsetNode: node, offset: Math.max(0, Math.min(value.length,
+      Math.floor((y / scale() + item.content.scrollTop) / 20) * 32 + Math.round((x / scale() + item.content.scrollLeft) / 10))) });
+    doc.createRange = () => ({ setStart(node, offset) { this.offset = offset; }, setEnd() {}, getClientRects() {
+      const left = (this.offset % 32 * 10 - item.content.scrollLeft) * scale(), top = (Math.floor(this.offset / 32) * 20 - item.content.scrollTop) * scale();
+      return [{ left, right: left + 10 * scale(), top: top + 2 * scale(), bottom: top + 18 * scale() }];
+    } });
+    return { node, ranges, selection, scale };
+  }
+  test("fold setup previews both stages, resizes edges independently, clamps expanded movement, and commits only once", async () => {
+    const h = setup(), { view, frame, idle, pen, saves } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    view.app.workspace.activeLeaf = view.leaf;
+    view.foldEditor = new (require("../src/markdown-embeds/fold-editor").FoldEditor)(view);
+    const editor = view.foldEditor, before = view.getViewData(), count = view.engine.history.undoCount;
+    expect(editor.open(embed.id)).toBe(true); expect(editor.layer.children).toHaveLength(9);
+    expect(editor.controls.children).toEqual([editor.confirm, editor.back, editor.cancel]);
+    expect(editor.controls.querySelectorAll(".graphite-fold-hint")).toHaveLength(0);
+    expect(view.markdownEmbeds.items.get(embed.id).group.parentNode).toBe(view.markdownEmbeds.foregroundLayer);
+    expect(view.markdownEmbeds.items.get(embed.id).foldCaption.textContent).toBe("Source.md");
+    const start = { ...editor.session.collapsed }, x = start.x + start.width, y = start.y + start.height / 2;
+    view.onPointerDown(pen("pointerdown", view.svg, x, y)); view.onPointerMove(pen("pointermove", view.svg, x + 60, y + 100)); view.onPointerEnd(pen("pointerup", view.svg, x + 60, y + 100));
+    expect(editor.session.collapsed.width).toBe(start.width + 60); expect(editor.session.collapsed.height).toBe(start.height);
+    expect(view.getViewData()).toBe(before); expect(view.drawing).toBe(false); expect(editor.accept()).toBe(true);
+    expect(editor.session.stage).toBe("expanded"); expect(editor.layer.children).toHaveLength(10);
+    const expanded = { ...editor.session.expanded }, middle = { x: expanded.x + expanded.width / 2, y: expanded.y + expanded.height / 2 };
+    editor.pointer(pen("pointerdown", view.svg, middle.x, middle.y)); editor.pointer(pen("pointermove", view.svg, middle.x + 1000, middle.y + 1000)); editor.pointer(pen("pointerup", view.svg, middle.x + 1000, middle.y + 1000));
+    expect(require("../engine/markdown-fold").containsRect(editor.session.expanded, editor.session.collapsed)).toBe(true);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    expect(editor.accept()).toBe(true); expect(editor.session).toBeNull(); expect(view.engine.history.undoCount).toBe(count + 1); expect(saves()).toBe(1);
+    expect(view.engine.embeds.get(embed.id).fold).toBeTruthy(); expect(view.markdownEmbeds.items.get(embed.id).host.classList.contains("is-folded")).toBe(true);
+  });
+  test("fold cancellation, lost capture, invalidated source geometry and blur keep previews out of document history", async () => {
+    for (const reason of ["escape", "blur", "changed", "cancel"]) {
+      const { view, frame, idle, pen, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      view.app.workspace.activeLeaf = view.leaf; view.foldEditor = new (require("../src/markdown-embeds/fold-editor").FoldEditor)(view);
+      const editor = view.foldEditor, before = view.getViewData(), count = view.engine.history.undoCount; editor.open(embed.id);
+      const original = { ...editor.session.collapsed };
+      editor.pointer(pen("pointerdown", view.svg, original.x + 40, original.y + 20)); editor.pointer(pen("pointermove", view.svg, original.x + 100, original.y + 80));
+      editor.pointer(pen("lostpointercapture", view.svg)); expect(editor.session.collapsed).toEqual(original); expect(editor.gesture).toBeNull();
+      editor.accept();
+      if (reason === "escape") view.onKeyDown({ code: "Escape", target: view.scrollEl, preventDefault() {}, stopPropagation() {} });
+      else if (reason === "blur") view.onWindowBlur();
+      else if (reason === "changed") { const current = view.engine.embeds.get(embed.id); current.layout = { ...current.layout, width: 350 }; editor.refresh(); }
+      else editor.close();
+      expect(editor.session).toBeNull(); expect(view.markdownEmbeds.foldPreview).toBeNull(); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+      if (reason !== "changed") expect(view.getViewData()).toBe(before);
+    }
+  });
+  test("folded pages open explicitly, animate from their anchor, remain transient, and expose reconfigure/revert menu actions", async () => {
+    const h = setup(), { view, frame, idle, document, tick } = h, other = addEmbedFrame(h, "other-fold", 500);
+    const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+    for (let i = 0; i < embeds.length; i++) view.engine.embeds.setFold(embeds[i].id, { x: 100 + i * 400, y: 100, width: 160, height: 50 }, { x: 60 + i * 400, y: 60, width: 320, height: 240 });
+    view.renderAll(); await idle(); const r = view.markdownEmbeds, item = r.items.get(embeds[0].id), second = r.items.get(embeds[1].id), before = view.getViewData(), count = view.engine.history.undoCount;
+    const motions = []; item.group.animate = (frames, options) => { const motion = { frames, options, cancel() {} }; motions.push(motion); return motion; };
+    expect(r.enterReading(embeds[0].id)).toBe(true); expect(item.textBox.width).toBe(320); expect(item.textBox.scale).toBe(1);
+    expect(r.isReading(second)).toBe(false); expect(second.host.classList.contains("is-folded")).toBe(true);
+    expect(motions[0].frames[0].transform).toContain("matrix(0.5,0,0,");
+    scroller(item.content); item.content.scrollTop = 100; r.exitReading(); tick(400);
+    expect(item.textBox.width).toBe(160); expect(item.content.scrollTop).toBe(0); expect(motions).toHaveLength(2);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
+    view.flashcards.openMenu(`rectangle:${frame.id}`);
+    expect(view.flashcards.menu.buttons.find(b => b.action === "fold").button.textContent).toBe("Изменить масштабы встраивания");
+    expect(view.flashcards.menu.buttons.find(b => b.action === "unfold").button.textContent).toBe("Перевести обратно в обычное встраивание");
+    view.flashcards.action("unfold", `rectangle:${frame.id}`); expect(view.engine.embeds.get(embeds[0].id).fold).toBeUndefined();
+    expect(view.engine.embeds.owner(view.engine.embeds.get(embeds[0].id)).bbox).toEqual(frame.bbox);
+  });
+  test("folded layout and scroll units stay readable at every zoom, reduced motion skips transitions, and flashcard concealment blocks opening", async () => {
+    const { view, frame, idle, pen } = setup(), embed = view.engine.embeds.attach(frame.id, "Source");
+    view.engine.embeds.setFold(embed.id, { x: 140, y: 120, width: 160, height: 60 }, { x: 80, y: 80, width: 360, height: 260 });
+    view.motionQuery = { matches: true }; view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id), before = view.getViewData();
+    item.group.animate = () => { throw Error("reduced motion started an animation"); };
+    for (const zoom of [.25, 1, 4]) {
+      view.zoom = zoom; r.updateResolution(); expect(r.enterReading(embed.id)).toBe(true);
+      const matrix = item.foreign.getAttribute("transform").slice(7,-1).split(" ").map(Number);
+      expect(Number(item.foreign.getAttribute("width")) * matrix[0]).toBe(360); expect(item.textBox.scale).toBe(1); expect(item.foldMotion).toBeNull();
+      scroller(item.content); r.pointer(pen("pointerdown", item.content, 220*zoom, 180*zoom));
+      r.pointer(pen("pointermove", item.content, 220*zoom - 20, 180*zoom - 30));
+      r.pointer(pen("pointerup", item.content, 220*zoom - 20, 180*zoom - 30));
+      expect(item.content.scrollTop).toBeCloseTo(30/zoom, 8); r.exitReading(); expect(item.content.scrollTop).toBe(0);
+    }
+    const card = view.engine.flashcards.create(frame.id); view.renderAll();
+    expect(item.host.getAttribute("aria-hidden")).toBe("true"); expect(item.host.inert).toBe(true); expect(r.enterReading(embed.id)).toBe(false);
+    view.flashcards.revealed.add(card.id); view.flashcards.transitions.clear(); r.syncVisibility(); expect(r.enterReading(embed.id)).toBe(true);
+    view.flashcards.revealed.delete(card.id); r.syncVisibility();
+    expect(r.reading).toBeNull(); expect(item.foldOpen).toBe(false); expect(item.host.inert).toBe(true); expect(item.group.getAttribute("mask")).toContain("graphite-embed-mask");
+    expect(item.foldGhost).toBeNull();
+  });
+  test("reading pages sit above canvas content, keep live DOM when raised, and return to the passive layer on exit", async () => {
+    const h = setup(), { view, frame, idle, document } = h, other = addEmbedFrame(h, "overlap-frame", 260);
+    const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source")); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, [first, second] = embeds.map(embed => r.items.get(embed.id)), before = view.getViewData(), count = view.engine.history.undoCount;
+    const page = first.content.firstChild, title = first.sourceTitle;
+    scroller(first.content); const nested = document.createElement("pre"); scroller(nested); first.content.appendChild(nested);
+    expect(r.enterReading(embeds[0].id)).toBe(true);
+    const layers = [...view.svg.children], front = layers.indexOf(r.foregroundLayer);
+    for (const layer of [view.nodeGroup, view.wetGroup, view.activeGroup, view.flashcards.renderer.layer]) expect(front).toBeGreaterThan(layers.indexOf(layer));
+    expect(front).toBeLessThan(layers.indexOf(view.toolGroup));
+    expect([...r.foregroundLayer.children]).toEqual([second.group, first.group]);
+    for (const item of [first, second]) {
+      expect(item.paper.parentNode).toBe(item.group); expect(item.group.firstChild).toBe(item.paper);
+      expect(item.group.children.at(-1)).toBe(item.frame); expect(item.paper.style.display).toBe("");
+      expect(item.paper.style.fill).toBe("var(--background-primary)");
+      expect(view.strokePaths.get(item.owner.id).classList.contains("graphite-embed-owner")).toBe(true);
+    }
+    first.content.scrollTop = 150; first.content.scrollLeft = 70; nested.scrollTop = 90; nested.scrollLeft = 110;
+    expect(r.enterReading(embeds[1].id)).toBe(true); expect(r.enterReading(embeds[0].id)).toBe(true);
+    expect(first.content.firstChild).toBe(page); expect(first.sourceTitle).toBe(title);
+    expect([first.content.scrollTop, first.content.scrollLeft, nested.scrollTop, nested.scrollLeft]).toEqual([150, 70, 90, 110]);
+    expect(document.activeElement).toBe(first.content); expect(r.reading.id).toBe(embeds[0].id);
+    view.renderAll(); expect([...r.foregroundLayer.children]).toEqual([second.group, first.group]);
+    r.exitReading({ smooth: false }); expect(r.foregroundLayer.children).toHaveLength(0);
+    expect(first.group.parentNode).toBe(r.layer); expect(second.group.parentNode).toBe(r.layer);
+    expect(first.frame).toBeNull(); expect(first.paper).toBeNull(); expect(second.frame).toBeNull();
+    expect(view.strokePaths.get(frame.id).classList.contains("graphite-embed-owner")).toBe(false);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(view.dirty).toBe(false);
+    r.destroy(); expect(r.foregroundLayer.parentNode).toBeNull();
+  });
+  test("single interactions on exposed rear pages raise their paper and frame, matching geometric hits, focus and scrolling to visual order", async () => {
+    for (const folded of [false, true]) for (const pointerType of ["pen", "mouse", "touch"]) {
+      const h = setup(), { view, frame, idle, pen, advance, document, saves } = h, other = addEmbedFrame(h, "rear-page", 260);
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+      if (folded) for (let n = 0; n < 2; n++) view.engine.embeds.setFold(embeds[n].id,
+        { x: 120 + 300*n, y: 120, width: 160, height: 50 }, { x: 60 + 200*n, y: 60, width: 360, height: 260 });
+      view.renderAll(); await idle(); const r = view.markdownEmbeds, items = embeds.map(embed => r.items.get(embed.id));
+      r.enterReading(embeds[0].id); if (folded) r.enterReading(embeds[1].id);
+      items.forEach(item => scroller(item.content)); view.smoothScroll = false;
+      const before = view.getViewData(), count = view.engine.history.undoCount;
+      const tap = (item, x) => { r.pointer(pen("pointerdown", item.content, x, 160, { pointerType })); r.pointer(pen("pointerup", item.content, x, 160, { pointerType })); };
+      for (const index of [0, 1, 0, 1]) {
+        const item = items[index], x = index ? 520 : 150;
+        tap(item, x);
+        expect([...r.foregroundLayer.children].at(-1)).toBe(item.group); expect(r.reading.id).toBe(item.embed.id); expect(document.activeElement).toBe(item.content);
+        expect(item.group.children.at(-1)).toBe(item.frame); expect(item.group.firstChild).toBe(item.paper); expect(item.paper.style.display).toBe("");
+        expect(r.tapItem(pen("pointerdown", view.svg, 320, 160, { pointerType }))).toBe(item);
+        r.pointer(pen("pointerdown", view.svg, 320, 160, { pointerType })); expect(r.pointerContact.embedId).toBe(item.embed.id);
+        r.pointer(pen("pointermove", view.svg, 320, 130, { pointerType })); r.pointer(pen("pointerup", view.svg, 320, 130, { pointerType }));
+        expect(item.content.scrollTop).toBeGreaterThan(0); view.renderAll(); expect([...r.foregroundLayer.children].at(-1)).toBe(item.group);
+        advance(400);
+      }
+      expect(items.every(item => r.isReading(item))).toBe(true); expect(view.getViewData()).toBe(before);
+      expect(view.engine.history.undoCount).toBe(count); expect(view.dirty).toBe(false); expect(saves()).toBe(0); expect(view.drawing).toBe(false);
+      r.exitReading({ smooth: false });
+    }
+  });
+  test("cancelled, long, drifting, secondary, link and scrollbar contacts cannot collapse an expanded reading page", async () => {
+    for (const reason of ["cancel", "lost", "long", "raw", "secondary", "middle", "bar", "link"]) {
+      const h = setup(), { view, frame, idle, pen, advance, opened, document } = h, other = addEmbedFrame(h, "front-page", 260);
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+      for (let n = 0; n < embeds.length; n++) view.engine.embeds.setFold(embeds[n].id, { x: 120 + n*300, y: 120, width: 160, height: 50 }, { x: 60 + n*200, y: 60, width: 360, height: 260 });
+      view.renderAll(); await idle();
+      const r = view.markdownEmbeds, [rear, front] = embeds.map(embed => r.items.get(embed.id)); r.enterReading(embeds[0].id); r.enterReading(embeds[1].id);
+      const target = reason === "link" ? rear.content.appendChild(document.createElement("a")) : rear.content;
+      if (reason === "link") target.setAttribute("data-href", "Other");
+      if (reason === "bar") { r.onScrollbar = () => ({}); r.dragScrollbar = () => {}; }
+      const extra = reason === "middle" ? { pointerType: "mouse", button: 1, buttons: 4 } : {};
+      for (let n = 0; n < 2; n++) {
+        r.pointer(pen("pointerdown", target, 150, 160, extra));
+        if (reason === "long") advance(300);
+        if (reason === "raw") r.pointer(pen("pointerrawupdate", target, 150, 160, { getCoalescedEvents: () => [{ clientX: 190, clientY: 160 }] }));
+        if (reason === "secondary") r.pointer(pen("pointerdown", target, 150, 160, { pointerId: 2, isPrimary: false }));
+        r.pointer(pen(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", target, 150, 160, extra)); advance(80);
+      }
+      expect([...r.foregroundLayer.children].at(-1)).toBe(rear.group); expect(r.isReading(rear)).toBe(true); expect(rear.foldOpen).toBe(true); expect(front.foldOpen).toBe(true);
+      expect(opened.length).toBe(reason === "link" ? 2 : 0); expect(view.drawing).toBe(false); r.exitReading({ smooth: false });
+    }
+  });
+  test("standalone secondary or eraser contacts cannot activate a rear page or start Shift selection", async () => {
+    for (const folded of [false, true]) for (const extra of [{ isPrimary: false }, { pointerType: "mouse", isPrimary: false, shiftKey: true }, { pointerType: "mouse", buttons: 33, shiftKey: true }]) {
+      const h = setup(), { view, frame, idle, pen } = h, other = addEmbedFrame(h, "secondary-front", 260);
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+      if (folded) view.engine.embeds.setFold(embeds[0].id, { x: 120, y: 120, width: 160, height: 50 }, { x: 60, y: 60, width: 360, height: 260 });
+      view.renderAll(); await idle();
+      const r = view.markdownEmbeds, rear = r.items.get(embeds[0].id), front = r.items.get(embeds[1].id); r.enterReading(front.embed.id);
+      const before = view.getViewData(); r.pointer(pen("pointerdown", rear.content, 150, 160, extra));
+      expect(r.reading.id).toBe(front.embed.id); expect(r.foregroundLayer.children.at(-1)).toBe(front.group); expect(r.nativePointer).toBeFalsy();
+      if (folded) expect(rear.foldOpen).not.toBe(true);
+      r.pointer(pen("pointerup", rear.content, 150, 160, extra)); expect(view.getViewData()).toBe(before); expect(view.drawing).toBe(false); r.exitReading({ smooth: false });
+    }
+  });
+  test("raising a reading page animates the opaque overlap, preserves live content and scrolling, and cleans up presentation snapshots", async () => {
+    for (const reason of ["finish", "switch", "blur", "hidden", "zoom", "geometry", "conceal", "retire", "reset", "destroy"]) {
+      const h = setup(), { view, frame, idle, document, saves } = h, other = addEmbedFrame(h, "stack-front", 260);
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+      recordAnimations(document, "createElementNS", "createElement"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, [a, b] = embeds.map(embed => r.items.get(embed.id));
+      r.enterReading(a.embed.id); r.stack.stop();
+      const page = a.content.firstChild, title = a.sourceTitle, before = view.getViewData(), count = view.engine.history.undoCount;
+      b.content.scrollTop = 140; b.content.scrollLeft = 45;
+      const nested = b.content.appendChild(document.createElement("pre")); nested.scrollTop = 60; nested.scrollLeft = 80;
+      r.focusReading(b); const active = r.stack.active;
+      expect(active).not.toBeNull(); expect(active.motion.element).toBe(active.rect); expect(active.motion.options.duration).toBe(240);
+      expect(active.ghost.parentNode).toBe(b.group); expect(active.ghost.getAttribute("aria-hidden")).toBe("true");
+      expect(active.pageClip.firstChild.getAttribute("points")).toBe(b.polygon.map(p => `${p.x},${p.y}`).join(" "));
+      expect(active.ghost.querySelectorAll(".graphite-markdown-embed").every(host => host.inert)).toBe(true);
+      expect(active.motion.keyframes.every(keyframe => !Object.hasOwn(keyframe, "opacity"))).toBe(true);
+      expect(active.motion.keyframes[1].transform).not.toContain("matrix(0,");
+      expect(a.content.firstChild).toBe(page); expect(a.sourceTitle).toBe(title);
+      expect([b.content.scrollTop, b.content.scrollLeft, nested.scrollTop, nested.scrollLeft]).toEqual([140, 45, 60, 80]);
+      expect(b.group.style.transform).toBeUndefined(); expect(b.group.style.opacity).toBeUndefined();
+      r.focusReading(b); expect(r.stack.active).toBe(active);
+      if (reason === "finish") active.motion.onfinish();
+      else if (reason === "switch") { r.focusReading(a); expect(r.stack.active).not.toBe(active); active.motion.onfinish(); expect(r.stack.active).not.toBeNull(); }
+      else if (reason === "blur" || reason === "hidden") { document.hidden = reason === "hidden"; r.suspendReading(); }
+      else if (reason === "zoom") { view.zoom = 2; r.updateResolution(); }
+      else if (reason === "geometry") { b.polygon = b.polygon.map(p => ({ x: p.x + 20, y: p.y })); r.surface.sync(b); }
+      else if (reason === "conceal") { view.engine.flashcards.create(frame.id); view.flashcards.sync(); r.syncVisibility(); }
+      else if (reason === "retire") r.retire(a.embed.id, a);
+      else r[reason]();
+      expect(active.motion.cancelled).toBe(true); expect(active.ghost.parentNode).toBeNull();
+      if (reason !== "switch") { expect(active.clip.parentNode).toBeNull(); expect(active.pageClip.parentNode).toBeNull(); }
+      if (reason !== "switch") expect(r.stack.active).toBeNull();
+      expect(view.drawing).toBe(false); expect(view.dirty).toBe(false); expect(saves()).toBe(0);
+      if (reason !== "conceal") { expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); }
+      if (reason !== "destroy") r.exitReading({ smooth: false });
+      expect(active.clip.parentNode).toBeNull(); expect(active.pageClip.parentNode).toBeNull();
+    }
+  });
+  test("non-overlapping pages and reduced or disabled motion raise immediately without overlap snapshots", async () => {
+    for (const reason of ["separate", "reduced", "disabled"]) {
+      const h = setup(), { view, frame, idle, document } = h, other = addEmbedFrame(h, "stack-other", reason === "separate" ? 500 : 260);
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source")); recordAnimations(document, "createElementNS", "createElement"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, b = r.items.get(embeds[1].id); r.enterReading(embeds[0].id); r.stack.stop();
+      if (reason === "reduced") view.motionQuery = { matches: true };
+      r.focusReading(b, { animate: reason !== "disabled" }); expect(r.stack.active).toBeNull(); expect(r.isFront(b)).toBe(true); r.exitReading({ smooth: false });
+    }
+  });
+  test("fold frames share the page's animated geometry, hide the saved anchor, and restore it after unfolding or disposal", async () => {
+    for (const dispose of ["unfold", "reset", "destroy"]) {
+      const { view, frame, idle, document } = setup(), embed = view.engine.embeds.attach(frame.id, "Source");
+      const collapsed = { x: 140, y: 120, width: 160, height: 60 }, expanded = { x: 80, y: 80, width: 360, height: 260 };
+      view.engine.embeds.setFold(embed.id, collapsed, expanded); const animations = recordAnimations(document, "createElementNS", "createElement"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id), ownerPath = view.strokePaths.get(frame.id), before = view.getViewData(), count = view.engine.history.undoCount;
+      const geometry = box => view.pathData(require("../engine/markdown-fold").rectPolygon(box)) + " Z";
+      expect(item.frame.getAttribute("d")).toBe(geometry(collapsed)); expect(ownerPath.classList.contains("graphite-embed-owner")).toBe(true);
+      r.enterReading(embed.id); expect(item.frame.getAttribute("d")).toBe(geometry(expanded)); expect(item.frame.parentNode).toBe(item.group);
+      expect(item.foldMotion.element).toBe(item.group); expect(item.group.children.at(-1)).toBe(item.frame);
+      expect(item.frame.style.vectorEffect).toBe("non-scaling-stroke"); expect(item.paper.style.display).toBe("");
+      expect(item.foldGhost.parentNode).toBe(item.group); item.foldMotion.onfinish(); expect(item.foldGhost).toBeNull();
+      expect(item.group.parentNode).toBe(r.foregroundLayer); r.exitReading();
+      expect(item.frame.getAttribute("d")).toBe(geometry(collapsed)); expect(item.foldMotion.element).toBe(item.group); expect(item.group.parentNode).toBe(r.foregroundLayer);
+      expect(item.paper.style.display).toBe(""); expect(item.frame.style.vectorEffect).toBe("non-scaling-stroke");
+      item.foldMotion.onfinish(); expect(item.group.parentNode).toBe(r.layer); expect(item.foldGhost).toBeNull();
+      expect(item.paper.style.display).toBe("none");
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(animations.some(a => a.options.duration === 240)).toBe(true);
+      if (dispose === "unfold") { view.engine.embeds.unfold(embed.id); view.renderAll(); }
+      else r[dispose]();
+      expect(item.frame).toBeNull(); expect(ownerPath.classList.contains("graphite-embed-owner")).toBe(false);
+    }
+  });
+  test("concealing a fold anchor collapses its whole foreground page and discards expanded snapshots beyond the card", async () => {
+    const { view, frame, idle, document } = setup(), embed = view.engine.embeds.attach(frame.id, "Source");
+    view.engine.embeds.setFold(embed.id, { x: 140, y: 120, width: 160, height: 60 }, { x: 80, y: 80, width: 360, height: 260 });
+    const card = view.engine.flashcards.create(frame.id); view.flashcards.revealed.add(card.id); view.flashcards.transitions.clear();
+    recordAnimations(document, "createElementNS", "createElement"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); expect(r.enterReading(embed.id)).toBe(true); expect(item.foldGhost).not.toBeNull();
+    const motion = item.foldMotion; view.flashcards.revealed.delete(card.id); view.flashcards.transitions.clear(); r.syncVisibility();
+    expect(motion.cancelled).toBe(true); expect(item.foldGhost).toBeNull(); expect(item.foldMotion).toBeNull(); expect(item.foldOpen).toBe(false);
+    expect(item.group.parentNode).toBe(r.layer); expect(item.host.inert).toBe(true); expect(item.host.getAttribute("aria-hidden")).toBe("true");
+    expect(item.group.getAttribute("mask")).toContain("graphite-embed-mask"); expect(r.enterReading(embed.id)).toBe(false);
+  });
+  test("concealment also discards an expanded snapshot while its page is already closing", async () => {
+    const { view, frame, idle, document } = setup(), embed = view.engine.embeds.attach(frame.id, "Source");
+    view.engine.embeds.setFold(embed.id, { x: 140, y: 120, width: 160, height: 60 }, { x: 80, y: 80, width: 360, height: 260 });
+    const card = view.engine.flashcards.create(frame.id); view.flashcards.revealed.add(card.id); view.flashcards.transitions.clear();
+    recordAnimations(document, "createElementNS", "createElement"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); r.enterReading(embed.id); item.foldMotion.onfinish(); r.collapseReading(item);
+    const motion = item.foldMotion; expect(r.isReading(item)).toBe(false); expect(item.foldGhost).not.toBeNull();
+    view.flashcards.revealed.delete(card.id); view.flashcards.transitions.clear(); r.syncVisibility();
+    expect(motion.cancelled).toBe(true); expect(item.foldGhost).toBeNull(); expect(item.group.parentNode).toBe(r.layer);
+    expect(item.host.inert).toBe(true); expect(item.host.getAttribute("aria-hidden")).toBe("true"); expect(r.reading.pages.size).toBe(0);
+    r.exitReading({ smooth: false });
+  });
+  test("foreground reading and fold frames stay in the canvas zoom group through preview, commit and reentry", async () => {
+    const { view, frame, idle } = setup(), embed = view.engine.embeds.attach(frame.id, "Source");
+    view.engine.embeds.setFold(embed.id, { x: 140, y: 120, width: 160, height: 60 }, { x: 80, y: 80, width: 360, height: 260 }); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); r.enterReading(embed.id); const before = JSON.parse(view.getViewData()), count = view.engine.history.undoCount;
+    for (const zoom of [2, .5, 1]) {
+      view.beginZoomPreview({ x: 250, y: 200 }); view.previewZoom(zoom);
+      expect(r.foregroundLayer.parentNode).toBe(view.zoomGroup); expect(item.group.parentNode).toBe(r.foregroundLayer);
+      expect(view.zoomGroup.children.indexOf(r.foregroundLayer)).toBeGreaterThan(view.zoomGroup.children.indexOf(view.flashcards.renderer.layer));
+      expect(item.frame.getAttribute("d")).toBe(view.pathData(item.polygon) + " Z");
+      expect(Number(item.frame.style.strokeWidth)).toBeCloseTo(view.strokeWidth(item.owner) * zoom, 8); view.commitZoomPreview();
+      expect(r.foregroundLayer.parentNode).toBe(view.zoomGroup); expect(item.group.parentNode).toBe(r.foregroundLayer);
+    }
+    // A zoom-out may allocate more blank canvas without changing the content.
+    const after = JSON.parse(view.getViewData()); delete before.canvas; delete after.canvas;
+    expect(after).toEqual(before); expect(view.engine.history.undoCount).toBe(count); expect(view.dirty).toBe(false); r.exitReading({ smooth: false });
+  });
+  test("moving a fold preview beyond a concealed source cannot reveal its content outside the flashcard", async () => {
+    const { view, frame, idle } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"), card = view.engine.flashcards.create(frame.id);
+    view.renderAll(); await idle(); const r = view.markdownEmbeds, item = r.items.get(embed.id), before = view.getViewData();
+    for (const stage of ["collapsed", "expanded"]) {
+      r.setFoldPreview({ id: embed.id, stage, collapsed: { x: 500, y: 400, width: 160, height: 50 }, expanded: { x: 450, y: 350, width: 320, height: 240 } });
+      expect(item.group.parentNode).toBe(r.foregroundLayer); expect(item.host.getAttribute("aria-hidden")).toBe("true");
+      expect(item.group.style.visibility).toBe("hidden"); expect(item.host.inert).toBe(true);
+    }
+    view.flashcards.revealed.add(card.id); view.flashcards.transitions.clear(); r.syncVisibility(); expect(item.group.style.visibility).toBe("");
+    r.setFoldPreview(null); expect(item.frame).toBeNull(); expect(item.group.parentNode).toBe(r.layer); expect(view.getViewData()).toBe(before);
+  });
+  test("double taps collapse expanded embeds independently, including the last page, while keeping the reading session available", async () => {
+    for (const pointerType of ["mouse", "pen", "touch"]) {
+      const h = setup(), { view, frame, idle, pen, advance, document, tick, saves } = h, other = addEmbedFrame(h, "collapse-neighbor", 500);
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+      for (let n = 0; n < 2; n++) view.engine.embeds.setFold(embeds[n].id, { x: 130 + n*380, y: 130, width: 160, height: 50 }, { x: 80 + n*380, y: 80, width: 320, height: 240 });
+      recordAnimations(document, "createElementNS", "createElement"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, items = embeds.map(embed => r.items.get(embed.id)), before = view.getViewData(), count = view.engine.history.undoCount;
+      r.enterReading(embeds[0].id); r.enterReading(embeds[1].id); items.forEach(item => item.foldMotion?.onfinish());
+      const session = r.reading, exit = r.exitButton;
+      const tap = (item, x) => { r.pointer(pen("pointerdown", item.content, x, 210, { pointerType })); r.pointer(pen("pointerup", item.content, x, 210, { pointerType })); };
+      for (let index = 0; index < 2; index++) {
+        const item = items[index], x = 220 + 380*index; scroller(item.content); item.content.scrollTop = 140;
+        tap(item, x); expect(item.foldOpen).toBe(true); advance(80); tap(item, x);
+        expect(item.foldOpen).toBe(false); expect(r.isReading(item)).toBe(false); expect(item.host.inert).toBe(true);
+        expect(item.foldMotion.options.duration).toBe(240); expect(item.group.parentNode).toBe(r.foregroundLayer); expect(item.paper.style.display).toBe("");
+        expect(r.reading).toBe(session); expect(r.exitButton).toBe(exit); expect(r.reading.pages.size).toBe(1 - index);
+        item.foldMotion.onfinish(); tick(400); r.sync(); expect(item.content.scrollTop).toBe(0); expect(item.group.parentNode).toBe(r.layer);
+      }
+      expect(r.reading.keepAlive).toBe(true); expect(r.inkHoles.children).toHaveLength(0); expect(r.scrollbars.pages.size).toBe(0);
+      const item = items[0]; r.pointer(pen("pointerdown", view.svg, 200, 150, { pointerType })); r.pointer(pen("pointerup", view.svg, 200, 150, { pointerType }));
+      expect(r.isReading(item)).toBe(false); expect(item.foldOpen).toBe(false); advance(80);
+      r.pointer(pen("pointerdown", view.svg, 200, 150, { pointerType })); r.pointer(pen("pointerup", view.svg, 200, 150, { pointerType }));
+      expect(r.isReading(item)).toBe(true); expect(item.foldOpen).toBe(true); expect(r.reading.keepAlive).toBe(false); expect(r.reading).toBe(session);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0); expect(view.dirty).toBe(false);
+      r.collapseReading(item); item.foldMotion.onfinish();
+      for (let n = 0; n < 2; n++) { r.pointer(pen("pointerdown", view.svg, 760, 700, { pointerType })); r.pointer(pen("pointerup", view.svg, 760, 700, { pointerType })); advance(80); }
+      expect(r.reading).toBeNull(); expect(r.exitButton).toBeNull(); expect(view.drawing).toBe(false);
+    }
+  });
+  test("collapsed plaques need two taps to open in an existing reading session, and invalid pairs cannot open them", async () => {
+    for (const pointerType of ["pen", "mouse", "touch"]) for (const zoom of [.5, 1, 2]) {
+      const h = setup(), { view, frame, idle, pen, advance, saves } = h, other = addEmbedFrame(h, "double-open", 500);
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+      for (let n = 0; n < 2; n++) view.engine.embeds.setFold(embeds[n].id,
+        { x: 130 + n*380, y: 130, width: 160, height: 50 }, { x: 80 + n*380, y: 80, width: 320, height: 240 });
+      view.markdownEmbeds.viewport = () => ({ minX: 0, minY: 0, maxX: 1000, maxY: 1000 });
+      view.zoom = zoom; view.renderAll(); await idle(); const r = view.markdownEmbeds, item = r.items.get(embeds[1].id); r.enterReading(embeds[0].id);
+      const before = view.getViewData(), count = view.engine.history.undoCount, session = r.reading;
+      const send = (type, x = 600, y = 150, extra = {}) => {
+        const event = pen(type, view.svg, x*zoom, y*zoom, { pointerType, ...extra }); r.pointer(event);
+        if (type === "pointerdown") view.onPointerDown(event); else if (type === "pointerup") view.onPointerEnd(event);
+      };
+      for (const reason of ["cancel", "lost", "long", "raw", "secondary", "distant", "late", "outside"]) {
+        r.cancelTap(); send("pointerdown"); send("pointerup");
+        expect(item.foldOpen).not.toBe(true); expect(r.reading.id).toBe(embeds[0].id); expect(r.reading.pages.size).toBe(1);
+        advance(reason === "late" ? 351 : 80); send("pointerdown", reason === "distant" ? 645 : reason === "outside" ? 760 : 600, reason === "outside" ? 700 : 150);
+        if (reason === "long") advance(251);
+        if (reason === "raw") send("pointerrawupdate", 600, 150, { getCoalescedEvents: () => [{ clientX: 650*zoom, clientY: 150*zoom }] });
+        if (reason === "secondary") send("pointerdown", 600, 150, { pointerId: 2, isPrimary: false });
+        send(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", reason === "distant" ? 645 : reason === "outside" ? 760 : 600, reason === "outside" ? 700 : 150);
+        expect(item.foldOpen).not.toBe(true); expect(r.reading).toBe(session); expect(item.content.scrollTop).toBe(0); expect(view.drawing).toBe(false);
+      }
+      r.cancelTap(); send("pointerdown"); send("pointerup"); expect(item.foldOpen).not.toBe(true); advance(80); send("pointerdown");
+      expect(item.foldOpen).not.toBe(true); send("pointerup"); expect(item.foldOpen).toBe(true); expect(r.reading.pages.size).toBe(2); expect(r.reading.id).toBe(embeds[1].id);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0); expect(view.dirty).toBe(false);
+      r.exitReading({ smooth: false });
+    }
+  });
+  test("wheel, nested drag, links, selection and keyboard focus activate the interacted page without resetting live state", async () => {
+    const h = setup(), { view, frame, idle, document, pen, opened } = h, other = addEmbedFrame(h, "interaction-neighbor", 450);
+    const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source")); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, [a, b] = embeds.map(embed => r.items.get(embed.id)); r.enterReading(embeds[0].id);
+    for (const item of [a, b]) scroller(item.content); view.smoothScroll = false;
+    const code = document.createElement("pre"); scroller(code); b.content.appendChild(code); code.scrollLeft = 50; a.content.scrollTop = 80;
+    const before = view.getViewData(), count = view.engine.history.undoCount;
+    r.wheel({ target: code, deltaX: 20, deltaY: 25, preventDefault() {} });
+    expect(r.reading.id).toBe(b.embed.id); expect(r.foregroundLayer.children.at(-1)).toBe(b.group); expect(document.activeElement).toBe(b.content);
+    expect(code.scrollLeft).toBe(70); expect(code.scrollTop).toBe(25); expect(a.content.scrollTop).toBe(80);
+    const link = document.createElement("a"); link.setAttribute("data-href", "Other"); a.content.appendChild(link);
+    r.pointer(pen("pointerdown", link, 210, 180)); expect(r.foregroundLayer.children.at(-1)).toBe(a.group);
+    r.pointer(pen("pointerup", link, 210, 180)); expect(opened).toEqual([["Other", "Notes/Source.md", false]]);
+    r.pointer(pen("pointerdown", code, 520, 190)); r.pointer(pen("pointermove", code, 500, 170)); r.pointer(pen("pointerup", code, 500, 170));
+    expect(r.reading.id).toBe(b.embed.id); expect(code.scrollLeft).toBe(90); expect(code.scrollTop).toBe(45);
+    r.pointer(pen("pointerdown", a.content, 210, 180, { pointerType: "mouse", shiftKey: true }));
+    expect(r.reading.id).toBe(a.embed.id); expect(r.foregroundLayer.children.at(-1)).toBe(a.group); r.pointer(pen("pointerup", a.content, 210, 180, { pointerType: "mouse" }));
+    b.host.events.focusin(); expect(r.reading.id).toBe(b.embed.id); expect(r.foregroundLayer.children.at(-1)).toBe(b.group);
+    r.keyDown({ code: "ArrowDown", target: a.content, preventDefault() {} }); expect(r.foregroundLayer.children.at(-1)).toBe(a.group);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(view.dirty).toBe(false); r.exitReading({ smooth: false });
+  });
+  test("an empty reading session survives viewport retirement and suspension, and still owns explicit exit input", async () => {
+    for (const exit of ["outside", "escape", "button", "remove"]) {
+      const h = setup(), { view, frame, idle, pen, advance, document, saves } = h, other = addEmbedFrame(h, "offscreen-collapsed", 500), embed = view.engine.embeds.attach(frame.id, "Source");
+      const neighbor = view.engine.embeds.attach(other.id, "Source");
+      view.engine.embeds.setFold(neighbor.id, { x: 500, y: 130, width: 160, height: 50 }, { x: 460, y: 80, width: 320, height: 240 });
+      view.engine.embeds.setFold(embed.id, { x: 130, y: 130, width: 160, height: 50 }, { x: 80, y: 80, width: 320, height: 240 });
+      view.renderAll(); await idle(); const r = view.markdownEmbeds, item = r.items.get(embed.id); r.enterReading(embed.id); r.collapseReading(item);
+      const session = r.reading, before = view.getViewData(), count = view.engine.history.undoCount;
+      r.viewport = () => ({ minX: 1000, minY: 1000, maxX: 1800, maxY: 1800 }); r.sync();
+      expect(r.reading).toBe(session); expect(r.items.get(embed.id)).toBe(item); expect(r.reading.pages.size).toBe(0); expect(r.items.has(neighbor.id)).toBe(false);
+      document.hidden = true; r.suspendReading(); r.sync(); expect(r.reading).toBe(session); document.hidden = false; r.sync();
+      const send = type => { const event = pen(type, view.svg, 600, 600); r.pointer(event);
+        if (type === "pointerdown") view.onPointerDown(event); else view.onPointerEnd(event); };
+      send("pointerdown"); send("pointerup"); expect(view.drawing).toBe(false); expect(r.reading).toBe(session);
+      if (exit === "outside") { advance(80); send("pointerdown"); send("pointerup"); }
+      else if (exit === "escape") r.keyDown({ code: "Escape", target: view.scrollEl, preventDefault() {} });
+      else if (exit === "button") r.exitButton.events.click();
+      else { view.engine.embeds.remove(embed.id); r.sync(); }
+      expect(r.reading).toBeNull(); expect(r.exitButton).toBeNull(); expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+      expect(view.drawing).toBe(false); expect(view.dirty).toBe(false); expect(saves()).toBe(0);
+      if (exit !== "remove") { expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); }
+    }
+  });
+  test("ordinary double taps stay in reading, and tilted frame surfaces follow owner geometry, style and path replacements", async () => {
+    const { view, frame, idle, document, pen, advance } = setup();
+    frame.points = [{ x: 250, y: 80 }, { x: 400, y: 230 }, { x: 250, y: 380 }, { x: 100, y: 230 }, { x: 250, y: 80 }];
+    const embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); r.enterReading(embed.id);
+    const before = view.getViewData(), count = view.engine.history.undoCount, page = item.content.firstChild, ownerPath = view.strokePaths.get(frame.id);
+    expect(item.frame.getAttribute("d")).toBe(view.pathData(item.polygon) + " Z");
+    expect(item.paper.getAttribute("points")).toBe(item.polygon.map(p => `${p.x},${p.y}`).join(" "));
+    for (let n = 0; n < 2; n++) { r.pointer(pen("pointerdown", item.content, 250, 230)); r.pointer(pen("pointerup", item.content, 250, 230)); advance(80); }
+    expect(r.isReading(item)).toBe(true); expect(item.content.firstChild).toBe(page); expect(item.foldOpen).toBeUndefined();
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
+    const replacement = document.createElementNS("http://www.w3.org/2000/svg", "path"), computed = document.defaultView.getComputedStyle;
+    document.defaultView.getComputedStyle = element => element === replacement ? { ...computed(element), stroke: "rgb(12, 34, 56)", strokeWidth: "4.5px" } : computed(element);
+    view.strokePaths.set(frame.id, replacement); view.zoom = 2; r.updateResolution();
+    expect(ownerPath.classList.contains("graphite-embed-owner")).toBe(false); expect(replacement.classList.contains("graphite-embed-owner")).toBe(true);
+    expect(item.frameStroke).toBe("rgb(12, 34, 56)"); expect(item.frame.style.stroke).toBe(r.surface.focusStroke(item)); expect(item.frame.style.strokeWidth).toBe("9");
+    r.exitReading({ smooth: false }); expect(replacement.classList.contains("graphite-embed-owner")).toBe(false); expect(item.paper).toBeNull(); expect(item.frame).toBeNull();
+  });
+  test("focus blends into a stable frame accent without moving the page or changing its opacity or outline width", async () => {
+    for (const reason of ["finish", "next", "pointer", "wheel", "blur", "zoom", "hidden", "reduced", "destroy"]) {
+      const h = setup(), { view, frame, idle, document, pen } = h, other = addEmbedFrame(h, "focus-neighbor", 450);
+      const computed = document.defaultView.getComputedStyle, resolvedAccent = "rgb(80, 140, 200)";
+      document.defaultView.getComputedStyle = element => ({ ...computed(element), stroke: element.style.stroke?.includes("color-mix(") ? resolvedAccent : element.style.stroke || computed(element).stroke });
+      const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source")), animations = recordAnimations(document, "createElementNS", "createElement"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, [a, b] = embeds.map(embed => r.items.get(embed.id)); r.enterReading(embeds[0].id); r.enterReading(embeds[1].id);
+      const motion = b.focusMotion, before = view.getViewData(), count = view.engine.history.undoCount, width = b.frame.style.strokeWidth;
+      expect(motion.element).toBe(b.frame); expect(motion.options.duration).toBe(200); expect(motion.keyframes).toHaveLength(2);
+      expect(motion.keyframes[1]).toEqual({ stroke: resolvedAccent }); expect(b.surfaceFocused).toBe(true); expect(a.surfaceFocused).toBe(false);
+      expect(animations.every(animation => animation.element === a.frame || animation.element === b.frame)).toBe(true);
+      expect(motion.keyframes.every(frame => Object.keys(frame).join() === "stroke")).toBe(true);
+      expect(b.paper.style.display).toBe(""); expect(b.paper.style.fill).toBe("var(--background-primary)");
+      const accent = b.frame.style.stroke; expect(accent).toContain("var(--interactive-accent)");
+      if (reason === "finish") motion.onfinish();
+      else if (reason === "next") {
+        const computed = document.defaultView.getComputedStyle;
+        document.defaultView.getComputedStyle = element => element === b.frame && b.focusMotion === motion ? { ...computed(element), stroke: "rgb(40, 70, 90)" } : computed(element);
+        r.enterReading(a.embed.id); expect(a.focusMotion).not.toBeNull(); expect(b.surfaceFocused).toBe(false);
+        expect(b.focusMotion.keyframes).toEqual([{ stroke: "rgb(40, 70, 90)" }, { stroke: b.frameStroke }]);
+      }
+      else if (reason === "pointer" || reason === "wheel") {
+        if (reason === "pointer") { r.pointer(pen("pointerdown", b.content, 530, 180)); r.pointer(pen("pointerup", b.content, 530, 180)); }
+        else r.wheel({ target: b.content, deltaY: 10, preventDefault() {} });
+        expect(b.focusMotion).toBe(motion); expect(motion.cancelled).not.toBe(true); motion.onfinish();
+      }
+      else if (reason === "zoom") { view.zoom = 2; r.updateResolution(); }
+      else if (reason === "reduced") { view.motionQuery = { matches: true }; r.enterReading(a.embed.id); expect(a.focusMotion).toBeNull(); }
+      else if (reason === "destroy") r.destroy();
+      else { if (reason === "hidden") document.hidden = true; r.suspendReading(); }
+      expect(motion.cancelled).toBe(true); if (reason !== "next") expect(b.focusMotion).toBeNull();
+      if (["finish", "pointer", "wheel", "blur", "hidden", "zoom"].includes(reason)) { expect(b.surfaceFocused).toBe(true); expect(b.frame.style.stroke).toBe(accent); }
+      if (reason !== "destroy" && reason !== "zoom") expect(b.frame.style.strokeWidth).toBe(width);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(view.dirty).toBe(false);
+      if (reason !== "destroy") r.exitReading({ smooth: false });
+      expect(b.surfaceFocused).toBe(false);
+    }
+  });
+  test("fold controls swallow cancelled, secondary and raw-drift confirmation contacts and retain keyboard access", async () => {
+    const { view, frame, idle, pen, document } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    view.app.workspace.activeLeaf = view.leaf; view.foldEditor = new (require("../src/markdown-embeds/fold-editor").FoldEditor)(view);
+    const editor = view.foldEditor, before = view.getViewData(); editor.open(embed.id);
+    for (const reason of ["cancel", "raw", "second"]) {
+      editor.pointer(pen("pointerdown", editor.confirm));
+      if (reason === "raw") editor.pointer(pen("pointerrawupdate", editor.confirm, 10, 10, { getCoalescedEvents: () => [{ clientX: 60, clientY: 10 }] }));
+      if (reason === "second") editor.pointer(pen("pointerdown", editor.confirm, 10, 10, { pointerId: 2 }));
+      editor.pointer(pen(reason === "cancel" ? "pointercancel" : "pointerup", editor.confirm)); expect(editor.session.stage).toBe("collapsed");
+    }
+    const key = (code, extra = {}) => ({ code, target: document.activeElement, preventDefault() {}, stopPropagation() {}, ...extra });
+    editor.keyDown(key("Tab")); expect(document.activeElement).toBe(editor.cancel);
+    editor.keyDown(key("Tab", { shiftKey: true })); expect(document.activeElement).toBe(editor.confirm);
+    const width = editor.session.collapsed.width; editor.keyDown(key("ArrowRight", { altKey: true, shiftKey: true })); expect(editor.session.collapsed.width).toBe(width + 10);
+    editor.keyDown(key("Enter")); expect(editor.session.stage).toBe("expanded");
+    editor.keyDown(key("Escape")); expect(editor.session).toBeNull(); expect(view.getViewData()).toBe(before);
+  });
+  test("catalog and review drafts cancel without history, explicit confirmation archives once, and sourcePath is the note", async () => {
+    const { view, frame, idle, saves } = setup(), picker = view.embedPicker, before = view.getViewData(), count = view.engine.history.undoCount;
+    picker.open(frame.id); expect(picker.doc.activeElement).toBe(picker.element);
+    await picker.choose("Source"); expect(picker.confirm.disabled).toBe(false); expect(view.markdownEmbeds.items.has("markdown-draft")).toBe(true);
+    expect(view.getViewData()).toBe(before); picker.close(); expect(view.getViewData()).toBe(before); expect(view.markdownEmbeds.items.size).toBe(0);
+    picker.open(frame.id, null, { keyboard: true }); expect(picker.doc.activeElement).toBe(picker.input);
+    await picker.choose("Source"); expect(picker.confirm.textContent).toBe("Сохранить в резерв и встроить"); await picker.commit(); await idle();
+    expect(saves()).toBe(1); expect(view.engine.history.undoCount).toBe(count + 1); expect(view.engine.reserves.all).toHaveLength(1);
+    const item = [...view.markdownEmbeds.items.values()][0]; expect(item.content.firstChild.sourcePath).toBe("Notes/Source.md"); expect(item.host.inert).toBe(true);
+    picker.open(frame.id); await idle(); await picker.commit(); expect(saves()).toBe(1); expect(view.engine.history.undoCount).toBe(count + 1);
+  });
+  test("raw drift, cancellation, secondary pointers, disabled commits and source changes never select under a held pen", async () => {
+    for (const reason of ["raw", "cancel", "lost", "second", "changed"]) {
+      const { view, frame, pen, change, idle, saves } = setup(), picker = view.embedPicker; picker.open(frame.id); await picker.choose("Source");
+      const target = picker.confirm; picker.handlePointer(pen("pointerdown", target));
+      if (reason === "raw") picker.handlePointer(pen("pointerrawupdate", target, 10, 10, { getCoalescedEvents: () => [{ clientX: 50, clientY: 10 }] }));
+      if (reason === "second") picker.handlePointer(pen("pointerdown", target, 10, 10, { pointerId: 2 }));
+      if (reason === "changed") { change("# Section\nChanged content"); await idle(); }
+      picker.handlePointer(pen(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", target)); await idle();
+      expect(saves()).toBe(0); expect(view.engine.embeds.all).toHaveLength(0);
+    }
+  });
+  test("outside contact is swallowed, compact Back restores parent, and block input resolves within the selected note", async () => {
+    const { view, frame, pen, file, change } = setup(), picker = view.embedPicker, parent = picker.doc.createElement("div");
+    parent.getBoundingClientRect = () => ({ left: 20, top: 100, right: 236, bottom: 220, width: 216, height: 120 });
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500, width: 340, height: 500 });
+    picker.open(frame.id, parent); expect(parent.style.visibility).toBe("hidden"); expect(picker.backButton.textContent).toBe("← Назад");
+    let swallowed = 0; const outside = type => pen(type, view.svg, 700, 700, { stopImmediatePropagation() { swallowed++; } });
+    picker.handlePointer(outside("pointerdown")); picker.handlePointer(outside("pointerup")); expect(swallowed).toBe(2); expect(picker.session).toBeNull(); expect(parent.style.visibility).toBe(""); expect(view.drawing).toBe(false);
+    change("# Section\nBlock ^block\n# Other\nEnd");
+    view.app.metadataCache.getFileCache = () => ({ blocks: { block: { position: { start: { offset: 10, line: 1 }, end: { offset: 22, line: 1 } } } } });
+    picker.open(frame.id); await picker.choose("Source"); picker.input.value = "#^block"; picker.chooseSubtarget(); for (let i = 0; i < 12; i++) await Promise.resolve();
+    expect(picker.target.locator).toEqual({ kind: "block", id: "block" }); expect(picker.result.file).toBe(file);
+  });
+  test("the shared file tree shows only Markdown branches, reuses search rows, and offers recent sources without editing the drawing", async () => {
+    const { view, frame, file, saves } = setup(), picker = view.embedPicker, before = view.getViewData();
+    const files = [file, { path: "Attachments/Image.png", basename: "Image", extension: "png" },
+      ...Array.from({ length: 500 }, (_, i) => ({ path: `More/Note ${i}.md`, basename: `Note ${i}`, extension: "md" }))];
+    let reads = 0; view.app.vault.getFiles = () => { reads++; return files; };
+    view.app.vault.getRoot = () => ({ children: [{ path: "Empty", children: [] }, { path: "Attachments", children: [] }] });
+    view.app.metadataCache.fileToLinktext = target => target === file ? "Source" : target.path;
+    picker.open(frame.id);
+    expect(picker).toBeInstanceOf(require("../src/stroke-files/picker").StrokeFilePicker);
+    expect(picker.filtered).toEqual(["folder:More", "folder:Notes"]); expect(picker.hint.hidden).toBe(true);
+    picker.toggleFolder("folder:More"); expect(picker.filtered).toHaveLength(502); expect(picker.rows.children.length).toBeLessThan(30);
+    picker.input.value = "Source"; picker.refresh(); const row = picker.rows.children.find(row => row.dataset.tag === "Source");
+    expect(row.children[1].children[1].textContent).toBe(file.path); picker.refresh(); expect(picker.rows.children).toContain(row); expect(reads).toBe(2);
+    await picker.choose("Source"); picker.removeTag("__catalog"); expect(picker.input.value).toBe("Source"); expect(picker.mode).toBe("catalog");
+    expect(view.getViewData()).toBe(before); expect(saves()).toBe(0);
+    await picker.choose("Source"); await picker.commit(); picker.open(frame.id); picker.catalog();
+    expect(picker.filtered[0]).toBe("recent:Source"); expect(picker.byLink.get(picker.filtered[0]).description).toContain("Недавно");
+    expect(saves()).toBe(1); picker.close();
+  });
+  test("section rows preserve duplicate locators, canvas previews and Back stay transient, and a failed subtarget can be corrected", async () => {
+    const { view, frame, change, idle, saves } = setup(), picker = view.embedPicker;
+    change("# Parent\n## Duplicate\nfirst\n## Duplicate\nsecond\n# End"); const before = view.getViewData();
+    picker.open(frame.id); await picker.choose("Source"); expect(picker.filtered).toEqual(["__whole", "__heading:0", "__heading:1", "__heading:2", "__heading:3"]);
+    const duplicates = [...picker.byLink.values()].filter(item => item.name === "Duplicate");
+    expect(duplicates.map(item => item.description)).toEqual(["Parent / Строка 2", "Parent / Строка 4"]);
+    picker.list.scrollTop = 72; const firstRow = picker.rows.firstChild;
+    picker.toggle(duplicates[1].key); expect(picker.rows.firstChild).toBe(firstRow); expect(picker.list.scrollTop).toBe(72);
+    await idle(); expect(picker.target.locator).toMatchObject({ kind: "heading", line: 3, occurrence: 1, duplicates: 2 }); expect(picker.list.scrollTop).toBe(72);
+    expect(picker.result.renderText).toBe("## Duplicate\nsecond"); expect(picker.selection[0].linkText).toBe("__heading:2");
+    picker.removeTag("__preview"); expect(view.markdownEmbeds.draft).toBeNull(); picker.removeTag("__preview"); expect(view.markdownEmbeds.draft.target).toBe(picker.target);
+    await picker.choose("#Missing"); expect(picker.confirm.disabled).toBe(true); expect(picker.hint.classList.contains("is-error")).toBe(true);
+    picker.input.value = "#End"; picker.chooseSubtarget(); await idle(); expect(picker.target.locator.heading).toBe("End"); expect(picker.confirm.disabled).toBe(false);
+    picker.removeTag("__catalog"); expect(view.markdownEmbeds.draft).toBeNull(); expect(picker.assignedViewport.style.height).toBe("0px");
+    expect(view.getViewData()).toBe(before); expect(saves()).toBe(0); picker.close();
+  });
+  test("keyboard and IME use the file-menu navigation and cannot confirm a composition or compatibility click", async () => {
+    const { view, frame, idle, pen, advance, saves } = setup(), picker = view.embedPicker, before = view.getViewData(); picker.open(frame.id, null, { keyboard: true });
+    const key = (code, target = picker.input, extra = {}) => ({ code, target, preventDefault() {}, stopPropagation() {}, ...extra });
+    picker.input.value = "Source"; picker.input.events.compositionstart(); picker.keyDown(key("Enter")); picker.keyDown(key("Escape"));
+    expect(picker.session).not.toBeNull(); expect(picker.mode).toBe("catalog"); picker.input.events.compositionend();
+    picker.keyDown(key("ArrowDown")); const folder = picker.doc.activeElement; expect(folder.dataset.tag).toBe("folder:Notes");
+    picker.keyDown(key("ArrowRight", folder)); const row = picker.rows.children.find(row => row.dataset.tag === "Source");
+    picker.keyDown(key("Enter", row)); await idle(); expect(picker.mode).toBe("review");
+    picker.input.value = "#Nested"; picker.keyDown(key("Enter")); await idle(); expect(picker.target.locator.heading).toBe("Nested");
+    const click = detail => ({ detail, target: picker.confirm, preventDefault() {}, stopImmediatePropagation() {} });
+    picker.handlePointer(pen("pointerdown", picker.confirm)); picker.handlePointer(pen("pointercancel", picker.confirm)); picker.element.events.click(click(1));
+    expect(saves()).toBe(0); expect(view.getViewData()).toBe(before);
+    advance(800); picker.element.events.click(click(0)); await idle(); expect(saves()).toBe(1); expect(picker.session).toBeNull();
+  });
+  test("frame launchers toggle the shared child menu, compact Back and blur restore the parent without saving", async () => {
+    const { view, frame, idle, pen, saves } = setup(), picker = view.embedPicker;
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500, width: 340, height: 500 });
+    const frameId = `rectangle:${frame.id}`; view.flashcards.openMenu(frameId); const parent = view.flashcards.menu.element;
+    parent.getBoundingClientRect = () => ({ left: 20, top: 100, right: 236, bottom: 220, width: 216, height: 120 });
+    view.flashcards.action("embed", frameId); expect(parent.style.visibility).toBe("hidden");
+    await picker.choose("Source"); picker.removeTag("__back"); expect(picker.mode).toBe("catalog"); expect(picker.session).not.toBeNull();
+    picker.removeTag("__back"); expect(parent.style.visibility).toBe(""); expect(view.flashcards.menu.element).toBe(parent);
+    view.flashcards.action("embed", frameId); view.flashcards.action("embed", frameId); expect(picker.session).toBeNull(); expect(view.flashcards.menu.element).toBe(parent);
+    view.flashcards.action("embed", frameId); await picker.choose("Source"); const shell = picker.element;
+    picker.handlePointer(pen("pointerdown", picker.confirm)); view.onWindowBlur(); await idle();
+    expect(picker.session).toBeNull(); expect(picker.pointer).toBeNull(); expect(shell.pointerId).toBeNull(); expect(parent.style.visibility).toBe("");
+    expect(view.markdownEmbeds.draft).toBeNull(); expect(saves()).toBe(0); expect(view.engine.embeds.all).toHaveLength(0);
+  });
+  test("Space leaves note selection for the shared pan gesture and never activates a focused confirmation", async () => {
+    const { view, frame, idle, saves } = setup(), picker = view.embedPicker, before = view.getViewData();
+    picker.open(frame.id); await picker.choose("Source"); picker.confirm.focus();
+    const event = { code: "Space", key: " ", target: picker.confirm, preventDefault() {}, stopPropagation() {} };
+    view.onKeyDown(event); expect(picker.session).toBeNull(); expect(view.spaceHeld).toBe(true); expect(view.markdownEmbeds.draft).toBeNull();
+    let prevented = 0; view.onKeyPress({ ...event, target: view.scrollEl, preventDefault() { prevented++; } }); expect(prevented).toBe(1);
+    view.onKeyPress({ ...event, target: { tagName: "INPUT" }, preventDefault() { prevented++; } }); expect(prevented).toBe(1);
+    view.onKeyUp(event); await idle(); expect(saves()).toBe(0); expect(view.getViewData()).toBe(before);
+  });
+  test("reading scroll and link taps are transient, mask only local ink, and return to the page origin on exit", async () => {
+    const { view, frame, pen, idle, opened, tick } = setup(); const embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), before = view.getViewData(); expect(renderer.enterReading(embed.id)).toBe(true);
+    const page = item.content.firstChild, title = page.firstChild;
+    expect(title.className).toBe("graphite-markdown-source"); expect(title.children[0].textContent).toBe("Source");
+    expect(title.children[1].textContent).toBe("Source.md"); expect(title.children[1].getAttribute("aria-hidden")).toBe("true");
+    expect(title.title).toBe("Notes/Source.md"); expect(item.content.contains(title)).toBe(true);
+    expect(view.nodeGroup.getAttribute("mask")).toContain("graphite-reading"); expect(item.host.inert).toBe(false);
+    renderer.pointer(pen("pointerdown", item.content, 10, 100)); renderer.pointer(pen("pointermove", item.content, 10, 60)); renderer.pointer(pen("pointerup", item.content, 10, 60)); expect(item.content.scrollTop).toBe(40);
+    const link = item.doc?.createElement("a") || view.svg.ownerDocument.createElement("a"); link.setAttribute("data-href", "Other"); item.content.appendChild(link);
+    renderer.pointer(pen("pointerdown", link)); renderer.pointer(pen("pointerup", link)); expect(opened).toEqual([["Other", "Notes/Source.md", false]]);
+    renderer.wheel({ target: item.content, deltaY: 30, deltaX: 0, preventDefault() {}, stopPropagation() {} });
+    renderer.exitReading(); tick(400); expect(item.content.scrollTop).toBe(0); expect(view.nodeGroup.getAttribute("mask")).toBeNull(); expect(item.host.inert).toBe(true); expect(view.getViewData()).toBe(before);
+  });
+  test("reading activates every visible page with independent nested scroll, pointer ownership, links and keyboard targets", async () => {
+    const h = setup(), { view, frame, idle, pen, tick, saves, opened } = h, other = addEmbedFrame(h, "second-frame", 450);
+    const embeds = [frame, other].map(owner => view.engine.embeds.attach(owner.id, "Source")); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, items = embeds.map(embed => r.items.get(embed.id)), nested = items.map((item, i) => {
+      scroller(item.content); item.content.scrollTop = 5 + i;
+      item.host.getBoundingClientRect = item.content.getBoundingClientRect = () => ({ left: i * 350, top: 0, right: i * 350 + 300, bottom: 160 });
+      const code = h.document.createElement("pre"); scroller(code, { width: 150, height: 40, totalWidth: 1000, totalHeight: 40 });
+      code.getBoundingClientRect = () => ({ left: i * 350 + 20, top: 40, right: i * 350 + 170, bottom: 80 });
+      item.content.appendChild(code); code.scrollLeft = 10 + i; return code;
+    });
+    const before = view.getViewData(), count = view.engine.history.undoCount; expect(r.enterReading(embeds[0].id)).toBe(true);
+    expect(r.reading.pages.size).toBe(2); expect(r.inkHoles.children).toHaveLength(2); expect(r.scrollbars.pages.size).toBe(2);
+    for (const item of items) { expect(item.host.inert).toBe(false); expect(item.host.classList.contains("is-reading")).toBe(true); expect(item.content.tabIndex).toBe(0); }
+    view.smoothScroll = false;
+    r.wheel({ target: nested[1], deltaX: 40, deltaY: 20, preventDefault() {} });
+    expect(nested.map(code => code.scrollLeft)).toEqual([10, 51]); expect(items.map(item => item.content.scrollTop)).toEqual([5, 26]);
+    r.pointer(pen("pointerdown", items[0].content, 230, 190));
+    r.pointer(pen("pointermove", items[1].content, 220, 160)); r.pointer(pen("pointerup", items[1].content, 220, 160));
+    expect(items.map(item => item.content.scrollTop)).toEqual([35, 26]); expect(r.reading.id).toBe(embeds[0].id);
+    r.keyDown({ code: "ArrowDown", target: items[1].content, preventDefault() {} }); expect(items.map(item => item.content.scrollTop)).toEqual([35, 66]);
+    const entry = r.scrollbars.pages.get(embeds[1].id).entries.get(nested[1]).get("x");
+    r.pointer(pen("pointerdown", entry.thumb, 385, 75)); r.pointer(pen("pointermove", view.svg, 405, 75)); r.pointer(pen("pointerup", view.svg, 405, 75));
+    expect(nested[1].scrollLeft).toBeGreaterThan(51); expect(nested[0].scrollLeft).toBe(10); expect(r.reading.id).toBe(embeds[1].id);
+    const link = h.document.createElement("a"); link.setAttribute("data-href", "Other"); items[0].content.appendChild(link);
+    r.pointer(pen("pointerdown", link)); r.pointer(pen("pointerup", link)); expect(opened).toEqual([["Other", "Notes/Source.md", false]]);
+    r.exitReading(); expect(r.reading).toBeNull(); expect(r.scrollbars.pages.size).toBe(0); expect(r.inkHoles.children).toHaveLength(0);
+    expect(view.nodeGroup.getAttribute("mask")).toBeNull(); tick(400);
+    expect(items.map(item => item.content.scrollTop)).toEqual([0, 0]); expect(nested.map(code => code.scrollLeft)).toEqual([0, 0]);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0); expect(view.drawing).toBe(false);
+  });
+  test("held canvas pans enroll newly visible pages before pen-up and losing one page preserves the others", async () => {
+    const h = setup(), { view, frame, idle, pen, advance, change } = h, second = addEmbedFrame(h, "second-frame", 500), third = addEmbedFrame(h, "third-frame", 1000);
+    const embeds = [frame, second, third].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+    let viewport = { minX: 0, minY: 0, maxX: 850, maxY: 1000 }; view.flashcards.viewport = () => viewport; view.renderAll(); await idle();
+    const r = view.markdownEmbeds, first = r.items.get(embeds[0].id), middle = r.items.get(embeds[1].id); r.enterReading(embeds[0].id);
+    expect(r.items.has(embeds[2].id)).toBe(false); expect(r.reading.pages.size).toBe(2);
+    scroller(middle.content); middle.content.scrollTop = 80; view.maybeGrow = () => {};
+    r.pointer(pen("pointerdown", middle.content, 650, 200, { button: 2, buttons: 2 })); change("# New\nUpdated after navigation"); await idle();
+    viewport = { minX: 450, minY: 0, maxX: 1400, maxY: 1000 }; advance(16);
+    r.pointer(pen("pointermove", middle.host, 630, 200, { buttons: 2 })); await idle();
+    const last = r.items.get(embeds[2].id); expect(last).toBeTruthy(); expect(last.content.firstChild.textContent).toContain("Updated after navigation");
+    expect(first.host.inert).toBe(true); expect(r.isReading(middle)).toBe(true); expect(r.isReading(last)).toBe(true); expect(r.reading.pages.size).toBe(2);
+    expect(middle.content.firstChild.textContent).toContain("Content"); expect(middle.content.scrollTop).toBe(80); expect(view.panState).not.toBeNull();
+    advance(100); r.pointer(pen("pointerup", middle.host, 630, 200, { buttons: 0 })); await idle();
+    expect(r.items.has(embeds[0].id)).toBe(false); expect(r.reading.pages.size).toBe(2); expect(r.hasContact).toBe(false);
+    r.retire(embeds[1].id, middle); expect(r.isReading(last)).toBe(true); expect(r.reading.pages.size).toBe(1);
+    r.checkReadingViewport({ minX: 2000, minY: 2000, maxX: 3000, maxY: 3000 }); expect(r.reading).toBeNull(); expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+  });
+  test("held canvas pans cross empty gaps and enroll the next page before release", async () => {
+    for (const pointerType of ["mouse", "pen"]) {
+      const h = setup(), { view, frame, idle, pen, advance, saves } = h, distant = addEmbedFrame(h, "distant-frame", 2000);
+      const embeds = [frame, distant].map(owner => view.engine.embeds.attach(owner.id, "Source"));
+      let viewport = { minX: 0, minY: 0, maxX: 800, maxY: 1000 }; view.flashcards.viewport = () => viewport; view.renderAll(); await idle();
+      const r = view.markdownEmbeds, first = r.items.get(embeds[0].id), before = view.getViewData(), count = view.engine.history.undoCount;
+      r.enterReading(embeds[0].id); const extra = { pointerType, button: 2, buttons: 2 };
+      r.pointer(pen("pointerdown", first.content, 250, 200, extra)); const capture = view.panState.captureTarget;
+      viewport = { minX: 900, minY: 0, maxX: 1700, maxY: 1000 }; advance(16);
+      r.pointer(pen("pointermove", capture, 230, 200, extra));
+      expect(r.reading.pages.size).toBe(0); expect(r.exitButton).not.toBeNull(); expect(r.hasContact).toBe(true); expect(view.panState).not.toBeNull();
+      r.syncVisibility(); expect(r.reading.pages.size).toBe(0);
+      viewport = { minX: 1800, minY: 0, maxX: 2600, maxY: 1000 }; advance(16);
+      r.pointer(pen("pointermove", capture, 210, 200, extra)); await idle();
+      const next = r.items.get(embeds[1].id); expect(next).toBeTruthy(); expect(next.content.firstChild.textContent).toContain("Content");
+      expect(r.isReading(next)).toBe(true); expect(next.host.inert).toBe(false); expect(r.reading.id).toBe(embeds[1].id); expect(r.scrollbars.pages.size).toBe(1);
+      advance(100); r.pointer(pen("pointerup", capture, 210, 200, { ...extra, buttons: 0 })); await idle();
+      expect(r.isReading(next)).toBe(true); expect(r.hasContact).toBe(false); expect(view.panState).toBeNull(); expect(r.items.has(embeds[0].id)).toBe(false);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    }
+  });
+  test("concealing one page cancels only its contact and restores its scroll while other pages keep reading", async () => {
+    const h = setup(), { view, frame, idle, pen } = h, second = addEmbedFrame(h, "second-frame", 450);
+    const embeds = [frame, second].map(owner => view.engine.embeds.attach(owner.id, "Source")); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, first = r.items.get(embeds[0].id), other = r.items.get(embeds[1].id); scroller(first.content); scroller(other.content);
+    const card = view.engine.flashcards.create(frame.id); view.flashcards.sync(); view.flashcards.revealed.add(card.id); view.flashcards.completeReveals(); r.syncVisibility();
+    r.enterReading(embeds[0].id); r.pointer(pen("pointerdown", first.content, 230, 190)); r.pointer(pen("pointermove", first.content, 230, 160));
+    view.flashcards.revealed.delete(card.id); view.flashcards.transitions.clear(); r.syncVisibility();
+    expect(r.reading.pages.size).toBe(1); expect(first.host.inert).toBe(true); expect(first.host.getAttribute("aria-hidden")).toBe("true"); expect(first.content.scrollTop).toBe(0);
+    expect(r.canvasPointer?.cancelled).toBe(true); expect(first.host.hasPointerCapture(1)).toBe(false); expect(r.isReading(other)).toBe(true);
+    const up = pen("pointerup", other.content, 500, 160); r.pointer(up); view.onPointerEnd(up); expect(r.ownsInput(up)).toBe(true); expect(view.drawing).toBe(false);
+    view.flashcards.revealed.add(card.id); r.syncVisibility(); expect(r.isReading(first)).toBe(true); expect(r.reading.pages.size).toBe(2);
+    r.exitReading(); expect(r.inkHoles.children).toHaveLength(0);
+  });
+  test("exiting reading smoothly returns root and nested scrolling to the page origin and cleans up on reentry or disposal", async () => {
+    for (const finish of ["animation", "reenter", "reset", "hidden", "reduced"]) {
+      const h = setup(), { view, frame, idle, tick } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const code = h.document.createElement("pre"); scroller(code); item.content.appendChild(code);
+      item.content.scrollTop = 7; item.content.scrollLeft = 9; code.scrollTop = 14; code.scrollLeft = 12;
+      r.enterReading(embed.id); item.content.scrollTop = 807; item.content.scrollLeft = 409; code.scrollTop = 414; code.scrollLeft = 412;
+      if (finish === "reduced") view.motionQuery = { matches: true };
+      const before = view.getViewData(), count = view.engine.history.undoCount; r.exitReading();
+      expect(r.reading).toBeNull(); expect(item.host.inert).toBe(true); expect(r.scroll.motion).toBeNull(); expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+      if (finish !== "reduced") {
+         expect(item.content.scrollTop).toBe(807); expect(item.content.scrollLeft).toBe(409);
+         expect(code.scrollTop).toBe(414); expect(code.scrollLeft).toBe(412); expect(r.returns.frame).not.toBeNull(); tick(80);
+         expect(item.content.scrollTop).toBeGreaterThan(0); expect(item.content.scrollTop).toBeLessThan(807);
+         expect(item.content.scrollLeft).toBeGreaterThan(0); expect(item.content.scrollLeft).toBeLessThan(409);
+         expect(code.scrollTop).toBeGreaterThan(0); expect(code.scrollTop).toBeLessThan(414);
+         expect(code.scrollLeft).toBeGreaterThan(0); expect(code.scrollLeft).toBeLessThan(412);
+      }
+      if (finish === "reenter") { expect(r.enterReading(embed.id)).toBe(true); r.exitReading({ smooth: false }); }
+      else if (finish === "reset") r.reset();
+      else if (finish === "hidden") { h.document.hidden = true; r.suspendReading(); }
+      else tick(400);
+        expect([item.content.scrollTop, item.content.scrollLeft, code.scrollTop, code.scrollLeft]).toEqual([0, 0, 0, 0]);
+        expect(r.returns.pages.size).toBe(0); expect(r.returns.frame).toBeNull();
+      expect(item.host.classList.contains("is-returning")).toBe(false); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
+    }
+  });
+  test("double tap inside an embed enters reading and double tap outside exits without ink or history at every zoom", async () => {
+    for (const pointerType of ["pen", "mouse", "touch"]) for (const zoom of [.25, 1, 4]) {
+      const { view, frame, pen, idle, advance, tick, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.zoom = zoom; view.renderAll(); await idle();
+      const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), before = view.getViewData(), count = view.engine.history.undoCount;
+      const tap = (x, y) => {
+        for (const type of ["pointerdown", "pointerup"]) {
+          const event = pen(type, view.svg, x * zoom, y * zoom, { pointerType }); renderer.pointer(event);
+          if (type === "pointerdown") view.onPointerDown(event); else view.onPointerEnd(event);
+        }
+      };
+      tap(230, 190); expect(renderer.reading).toBeFalsy(); expect(view.getViewData()).toBe(before);
+      advance(80); tap(230, 190); expect(renderer.reading?.id).toBe(embed.id); expect(item.host.inert).toBe(false);
+      item.content.scrollTop = 90;
+      tap(500, 400); expect(renderer.reading?.id).toBe(embed.id); expect(view.drawing).toBe(false);
+      advance(80); tap(500, 400); expect(renderer.reading).toBeNull(); tick(400); expect(item.content.scrollTop).toBe(0);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+      expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+    }
+  });
+  test("entry double taps reject drift, cancellation, long, distant, interrupted and stale contacts while handwriting remains intact", async () => {
+    for (const reason of ["raw", "cancel", "lost", "second", "long", "late", "distant", "changed", "pan", "outside"]) {
+      const { view, frame, pen, idle, advance } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const renderer = view.markdownEmbeds;
+      const send = (type, x = 230, extra = {}) => {
+        const event = pen(type, view.svg, x, 190, extra); renderer.pointer(event);
+        if (type === "pointerdown") view.onPointerDown(event);
+        else if (type === "pointerrawupdate") view.onPointerRawUpdate(event);
+        else if (type === "pointermove") view.onPointerMove(event);
+        else view.onPointerEnd(event);
+      };
+      send("pointerdown"); send("pointerup"); advance(reason === "late" ? 351 : 50); send("pointerdown", reason === "distant" ? 280 : 230);
+      if (reason === "raw") send("pointerrawupdate", 230, { getCoalescedEvents: () => [{ clientX: 260, clientY: 190 }] });
+      if (reason === "second") renderer.pointer(pen("pointerdown", view.svg, 230, 190, { pointerId: 2, isPrimary: false }));
+      if (reason === "long") advance(251);
+      if (reason === "changed") { frame.points[0].x += 1; view.renderAll(); }
+      if (reason === "pan") send("pointerrawupdate", 230, { buttons: 2 });
+      if (reason === "outside") send("pointermove", 500);
+      send(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", reason === "distant" ? 280 : 230);
+      expect(renderer.reading).toBeFalsy();
+    }
+    const { view, frame, pen, idle } = setup(); view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const before = view.engine.getContentStrokes().length;
+    view.onPointerDown(pen("pointerdown", view.svg, 210, 190)); view.onPointerMove(pen("pointermove", view.svg, 260, 210)); view.onPointerEnd(pen("pointerup", view.svg, 280, 215));
+    expect(view.engine.getContentStrokes()).toHaveLength(before + 1); expect(view.engine.getWetStrokes().at(-1).points[0].x).toBe(210);
+  });
+  test("outside reading taps use the actual polygon and reject invalid pairs without drawing", async () => {
+    for (const reason of ["raw", "cancel", "lost", "second", "long", "late", "distant", "inside", "changed"]) {
+      const { view, frame, pen, idle, advance } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const renderer = view.markdownEmbeds; renderer.enterReading(embed.id); const before = view.getViewData();
+      const send = (type, x = 500, y = 400, extra = {}) => {
+        const event = pen(type, view.svg, x, y, extra); renderer.pointer(event);
+        if (type === "pointerdown") view.onPointerDown(event); else if (type === "pointerup") view.onPointerEnd(event);
+      };
+      send("pointerdown"); send("pointerup"); advance(reason === "late" ? 351 : 50);
+      send("pointerdown", reason === "distant" ? 550 : 500);
+      if (reason === "raw") send("pointerrawupdate", 500, 400, { getCoalescedEvents: () => [{ clientX: 540, clientY: 400 }] });
+      if (reason === "second") send("pointerdown", 500, 400, { pointerId: 2, isPrimary: false });
+      if (reason === "long") advance(251);
+      if (reason === "changed") { frame.points[0].x += 1; }
+      send(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", reason === "inside" ? 230 : reason === "distant" ? 550 : 500, reason === "inside" ? 190 : 400);
+      expect(renderer.reading?.id).toBe(embed.id); if (reason !== "changed") expect(view.getViewData()).toBe(before); expect(view.drawing).toBe(false);
+    }
+    const { view, frame, pen, idle, advance } = setup();
+    frame.points = [{ x: 250, y: 80 }, { x: 400, y: 230 }, { x: 250, y: 380 }, { x: 100, y: 230 }, { x: 250, y: 80 }];
+    const embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle(); const renderer = view.markdownEmbeds; renderer.enterReading(embed.id);
+    for (let i = 0; i < 2; i++) { renderer.pointer(pen("pointerdown", view.svg, 110, 90)); renderer.pointer(pen("pointerup", view.svg, 110, 90)); advance(50); }
+    expect(renderer.reading).toBeNull();
+  });
+  test("embedded frame double taps still open management and concealed content cannot enter reading", async () => {
+    const { view, frame, pen, idle, advance } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds;
+    const tap = (x, y) => {
+      const down = pen("pointerdown", view.svg, x, y), up = pen("pointerup", view.svg, x, y);
+      renderer.pointer(down); view.onPointerDown(down); renderer.pointer(up); view.onPointerEnd(up); advance(50);
+    };
+    tap(100, 190); tap(100, 190); expect(view.flashcards.menu).toBeTruthy(); expect(renderer.reading).toBeFalsy();
+    view.flashcards.closeMenu(); const card = view.engine.flashcards.create(frame.id); view.renderAll();
+    expect(renderer.items.get(embed.id).host.getAttribute("aria-hidden")).toBe("true");
+    tap(230, 190); expect(view.flashcards.isOpen(card.id)).toBe(true); expect(renderer.reading).toBeFalsy();
+    view.flashcards.completeReveals(); renderer.syncVisibility(); tap(230, 190); tap(230, 190); expect(renderer.reading?.id).toBe(embed.id);
+  });
+  test("reading contacts on masked ink stay inside the embed and do not prime outside exit", async () => {
+    const { view, frame, pen, idle, advance } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), before = view.getViewData(); renderer.enterReading(embed.id);
+    for (const [x, y] of [[500, 400], [230, 190], [500, 400]]) {
+      for (const type of ["pointerdown", "pointerup"]) {
+        const event = pen(type, view.svg, x, y); renderer.pointer(event);
+        if (type === "pointerdown") view.onPointerDown(event); else view.onPointerEnd(event);
+      }
+      advance(50);
+    }
+    expect(renderer.reading?.id).toBe(embed.id); expect(item.content.scrollTop).toBe(0); expect(view.getViewData()).toBe(before);
+  });
+  test("Markdown stays vertically upright for every frame traversal and after rotation", async () => {
+    const { view, frame, idle } = setup(), original = frame.points.slice(0, 4);
+    const embed = view.engine.embeds.attach(frame.id, "Source");
+    for (const angle of [0, .4, Math.PI / 2, Math.PI, 4.5]) for (let start = 0; start < 4; start++) for (const direction of [-1, 1]) {
+      const polygon = original.map((_, i) => original[(start + i * direction + 4) % 4]).map(p => ({ ...p,
+        x: 250 + (p.x - 250) * Math.cos(angle) - (p.y - 200) * Math.sin(angle), y: 200 + (p.x - 250) * Math.sin(angle) + (p.y - 200) * Math.cos(angle) }));
+      frame.points = polygon.concat(polygon[0]); view.renderAll(); await idle();
+      const item = view.markdownEmbeds.items.get(embed.id), matrix = item.foreign.getAttribute("transform").slice(7, -1).split(" ").map(Number);
+      expect(matrix[0]).toBeGreaterThan(0); expect(matrix[3]).toBe(matrix[0]); expect(matrix[1]).toBe(0); expect(matrix[2]).toBe(0);
+      expect(Number(item.foreign.getAttribute("width")) / item.resolution).toBe(300); expect(Number(item.foreign.getAttribute("height")) / item.resolution).toBe(200);
+      expect(matrix[0] * item.resolution).toBeCloseTo(item.textBox.scale, 8);
+    }
+  });
+  test("HTML text renders at screen density through zoom previews and frame scaling without changing logical layout or document state", async () => {
+    const { view, frame, idle, pen } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id), before = view.getViewData(), count = view.engine.history.undoCount;
+    for (const zoom of [.25, .8, 1, 1.25, 2, 4]) {
+      view.zoom = zoom; r.updateResolution(); const density = Math.max(1, zoom), matrix = item.foreign.getAttribute("transform").slice(7, -1).split(" ").map(Number);
+      expect(item.resolution).toBe(density); expect(item.host.style.zoom).toBe(String(density));
+      expect(item.host.style.width).toBe("300px"); expect(item.host.style.height).toBe("200px");
+      expect(Number(item.foreign.getAttribute("width")) * matrix[0]).toBeCloseTo(300, 8); expect(Number(item.foreign.getAttribute("height")) * matrix[3]).toBeCloseTo(200, 8);
+      expect(item.group.getAttribute("mask")).toBeNull(); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
+    }
+    view.surfaceWidth = 2000; view.surfaceHeight = 2000; view.applyZoom(2); expect(item.resolution).toBe(2);
+    view.beginZoomPreview({ x: 250, y: 200 }); view.previewZoom(3); expect(item.resolution).toBe(3); view.commitZoomPreview(); expect(item.resolution).toBe(3);
+    // The fake SVG has a fixed screen rect even after commit grows its origin.
+    view.flashcards.viewport = () => ({ minX: 0, minY: 0, maxX: 800, maxY: 1000 });
+    expect(r.enterReading(embed.id)).toBe(true); r.pointer(pen("pointerdown", item.content, 230, 190)); view.zoom = 4; r.updateResolution(); expect(item.resolution).toBe(3);
+    r.pointer(pen("pointerup", item.content, 230, 190)); expect(item.resolution).toBe(4); expect(r.pendingResolution).toBe(false);
+  });
+  test("small embeds show moderately reduced content without hints, preserve normal layouts and keep reading coordinates correct at every zoom", async () => {
+    for (const [width, height] of [[90, 55], [180, 100], [260, 150], [550, 450]]) {
+      const { view, frame, idle, pen, tick } = setup(); frame.points = [{ x: 100, y: 100 }, { x: 100 + width, y: 100 }, { x: 100 + width, y: 100 + height }, { x: 100, y: 100 + height }, { x: 100, y: 100 }];
+      const embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id), before = view.getViewData(), count = view.engine.history.undoCount;
+      const scale = width < 260 || height < 150 ? Math.max(.65, Math.min(width / 260, height / 150)) : 1;
+      expect(item.contentScale).toBe(scale); expect(item.host.children).toEqual([item.content]); expect(item.host.classList.contains("is-small")).toBe(false);
+      for (const zoom of [.5, 1, 2.5, 4]) {
+        view.zoom = zoom; r.updateResolution(); const matrix = item.foreign.getAttribute("transform").slice(7, -1).split(" ").map(Number);
+        expect(Number(item.foreign.getAttribute("width")) * matrix[0]).toBeCloseTo(width, 8);
+        expect(Number(item.foreign.getAttribute("height")) * matrix[3]).toBeCloseTo(height, 8);
+        expect(parseFloat(item.host.style.width)).toBeCloseTo(width / scale, 8); expect(item.textBox.scale).toBeCloseTo(scale, 8);
+        scroller(item.content); r.enterReading(embed.id); expect(item.content.getAttribute("title")).toBeNull(); expect(r.exitButton.textContent).toBe("К письму");
+        const x = (100 + width / 2) * zoom, y = (100 + height / 2) * zoom;
+        r.pointer(pen("pointerdown", item.content, x, y)); r.pointer(pen("pointermove", item.content, x - 12, y - 18));
+        expect(item.content.scrollLeft * zoom * scale).toBeCloseTo(12, 7); expect(item.content.scrollTop * zoom * scale).toBeCloseTo(18, 7);
+        r.pointer(pen("pointercancel", item.content, x - 12, y - 18)); r.exitReading(); tick(400);
+        expect([item.content.scrollLeft, item.content.scrollTop]).toEqual([0, 0]);
+      }
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
+    }
+  });
+  test("flashcard masks are active only while concealed or transitioning and never leave text in an offscreen mask after reveal", async () => {
+    const { view, frame, idle } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); expect(item.group.getAttribute("mask")).toBeNull();
+    const card = view.engine.flashcards.create(frame.id); view.renderAll(); expect(item.group.getAttribute("mask")).toContain("graphite-embed-mask");
+    view.flashcards.revealed.add(card.id); view.flashcards.transitions.set(card.id, { kind: "reveal", point: { x: 200, y: 200 }, radius: 500, started: 0, duration: 400 }); r.syncVisibility();
+    expect(item.group.getAttribute("mask")).toContain("graphite-embed-mask"); expect(item.host.inert).toBe(true);
+    view.flashcards.transitions.clear(); r.syncVisibility(); expect(item.group.getAttribute("mask")).toBeNull(); expect(r.enterReading(embed.id)).toBe(true);
+  });
+  test("pen drags scroll both axes in screen directions at every zoom without moving the canvas", async () => {
+    for (const zoom of [.25, 1, 4]) {
+      const { view, frame, pen, idle, tick } = setup();
+      frame.points = [{ x: 250, y: 80 }, { x: 400, y: 230 }, { x: 250, y: 380 }, { x: 100, y: 230 }, { x: 250, y: 80 }];
+      const embed = view.engine.embeds.attach(frame.id, "Source"); view.zoom = zoom; view.renderAll(); await idle();
+      const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), before = view.getViewData(); renderer.enterReading(embed.id);
+      const scale = zoom * item.textBox.scale, x = 250 * zoom, y = 200 * zoom;
+      renderer.pointer(pen("pointerdown", item.content, x, y));
+      renderer.pointer(pen("pointermove", item.content, x - 12, y - 18));
+      renderer.pointer(pen("pointerrawupdate", item.content, x - 20, y - 30));
+      renderer.pointer(pen("pointerup", item.content, x - 20, y - 30));
+      expect(item.content.scrollLeft).toBeCloseTo(20 / scale, 6); expect(item.content.scrollTop).toBeCloseTo(30 / scale, 6);
+      renderer.pointer(pen("pointerdown", item.content, x, y)); renderer.pointer(pen("pointermove", item.content, x + 10, y)); renderer.pointer(pen("pointerup", item.content, x + 10, y));
+      expect(item.content.scrollLeft).toBeCloseTo(10 / scale, 6); expect(item.content.scrollTop).toBeCloseTo(30 / scale, 6);
+      expect(view.scrollEl.scrollTop).toBe(0); expect(view.scrollEl.scrollLeft).toBe(0); expect(view.getViewData()).toBe(before);
+      renderer.exitReading(); tick(400); expect(item.content.scrollLeft).toBe(0); expect(item.content.scrollTop).toBe(0);
+    }
+  });
+  test("pen scrolling reaches nested wide code and passes only unconsumed movement to the embed", async () => {
+    const { view, frame, pen, idle, tick } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), code = view.svg.ownerDocument.createElement("pre");
+    let left = 0, top = 0; code.style.overflow = "auto"; code.clientWidth = 100; code.scrollWidth = 120; code.clientHeight = 100; code.scrollHeight = 110;
+    Object.defineProperty(code, "scrollLeft", { get: () => left, set: value => { left = Math.max(0, Math.min(20, value)); } });
+    Object.defineProperty(code, "scrollTop", { get: () => top, set: value => { top = Math.max(0, Math.min(10, value)); } });
+    item.content.appendChild(code); renderer.enterReading(embed.id);
+    renderer.pointer(pen("pointerdown", code, 230, 190)); renderer.pointer(pen("pointermove", code, 200, 165)); renderer.pointer(pen("pointerup", code, 200, 165));
+    expect(code.scrollLeft).toBe(20); expect(code.scrollTop).toBe(10); expect(item.content.scrollLeft).toBe(10); expect(item.content.scrollTop).toBe(15);
+    renderer.exitReading(); tick(400); expect(code.scrollLeft).toBe(0); expect(code.scrollTop).toBe(0); expect(item.content.scrollLeft).toBe(0); expect(item.content.scrollTop).toBe(0);
+  });
+  test("source updates wait for pen-up; concealed and transitioning cards remove DOM focus and share the reveal mask", async () => {
+    const { view, frame, change, idle, pen } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id); view.drawing = true; change("# Section\nUpdated"); await idle();
+    expect(item.content.firstChild.textContent).toContain("Content"); view.drawing = false; renderer.flush(); await idle(); expect(item.content.firstChild.textContent).toContain("Updated");
+    const card = view.engine.flashcards.create(frame.id); view.renderAll(); expect(item.host.getAttribute("aria-hidden")).toBe("true"); expect(renderer.enterReading(embed.id)).toBe(false);
+    view.flashcards.revealed.add(card.id); view.flashcards.transitions.set(card.id, { kind: "reveal", point: { x: 200, y: 200 }, radius: 500, started: 0, duration: 400 });
+    const texture = { mask: { factor: 1.5, canvas: { toDataURL: () => "data:image/png;base64,test" } } }; view.flashcards.renderer.items.set(card.id, { texture }); renderer.syncVisibility();
+    expect(item.mask.children.at(-1).getAttribute("mask")).toContain("aperture"); expect(item.host.inert).toBe(true);
+    view.flashcards.transitions.clear(); renderer.syncVisibility(); expect(renderer.enterReading(embed.id)).toBe(true);
+    renderer.pointer(pen("pointerdown", item.content)); renderer.exitReading(); expect(item.host.hasPointerCapture(1)).toBe(false);
+  });
+  test("virtualization and cancelled asynchronous previews unload components and cannot revive a draft", async () => {
+    const { view, frame, idle, closed } = setup(), picker = view.embedPicker;
+    let resolve; const cachedRead = view.app.vault.cachedRead; view.app.vault.cachedRead = () => new Promise(done => { resolve = done; });
+    picker.open(frame.id); const loading = picker.choose("Source"); picker.close(); resolve("# Late\nLate"); await loading; expect(picker.session).toBeNull(); expect(view.markdownEmbeds.items.size).toBe(0);
+    view.app.vault.cachedRead = cachedRead; view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle(); expect(view.markdownEmbeds.items.size).toBe(1);
+    view.flashcards.viewport = () => ({ minX: 2000, minY: 2000, maxX: 3000, maxY: 3000 }); view.markdownEmbeds.sync(); expect(view.markdownEmbeds.items.size).toBe(0); expect(closed()).toBeGreaterThan(0);
+  });
+  test("a staged source revision is discarded before flush and offscreen reading retirement cannot reenter sync", async () => {
+    const { view, frame, change, idle } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), original = item.content.firstChild;
+    let release; view.createMarkdownPreview = () => ({ render: (text, element) => { element.textContent = text; return new Promise(done => { release = done; }); }, close() {} });
+    change("# Staged\nOld revision"); await idle(); view.drawing = true; release(); await idle(); expect(item.staged).toBeTruthy();
+    change("# Latest\nNew revision"); view.drawing = false; renderer.flush(); expect(item.content.firstChild).toBe(original); await idle(); release(); await idle();
+    expect(item.content.firstChild.textContent).toContain("New revision"); expect(item.staged).toBeNull();
+    renderer.enterReading(embed.id); renderer.pendingRefresh = true;
+    view.flashcards.viewport = () => ({ minX: 2000, minY: 2000, maxX: 3000, maxY: 3000 }); renderer.sync();
+    expect(renderer.items.size).toBe(0); expect(renderer.reading).toBeNull(); expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+  });
+  test("reading exits only when its upright content is completely outside any viewport edge, including rotated frames", async () => {
+    for (const angle of [0, Math.PI / 4]) for (const edge of ["left", "right", "top", "bottom"]) {
+      const { view, frame, idle, saves } = setup();
+      frame.points = frame.points.map(p => ({ ...p, x: 250 + (p.x - 250) * Math.cos(angle) - (p.y - 200) * Math.sin(angle),
+        y: 200 + (p.x - 250) * Math.sin(angle) + (p.y - 200) * Math.cos(angle) }));
+      const embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id), before = view.getViewData(), count = view.engine.history.undoCount, b = item.textBox;
+      expect(r.enterReading(embed.id)).toBe(true);
+      const viewport = { minX: b.x - 800, maxX: b.x + b.width + 800, minY: b.y - 1000, maxY: b.y + b.height + 1000 };
+      const key = { left: "minX", right: "maxX", top: "minY", bottom: "maxY" }[edge];
+      const boundary = { left: b.x + b.width, right: b.x, top: b.y + b.height, bottom: b.y }[edge], direction = ["left", "top"].includes(edge) ? 1 : -1;
+      viewport[key] = boundary - direction * .01; view.flashcards.viewport = () => viewport; r.syncVisibility();
+      expect(r.reading?.id).toBe(embed.id); expect(item.host.inert).toBe(false);
+      viewport[key] = boundary; r.syncVisibility();
+      expect(r.reading).toBeNull(); expect(item.host.inert).toBe(true); expect(item.host.classList.contains("is-reading")).toBe(false);
+      expect(r.exitButton).toBeNull(); expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+      viewport[key] = boundary - direction * 10; r.syncVisibility(); expect(r.reading).toBeNull();
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    }
+  });
+  test("offscreen checks run during reading contacts and reset nested scroll, selection and masks without waiting for release", async () => {
+    for (const contact of ["scroll", "hold", "selection"]) {
+      const h = setup(), { view, frame, idle, pen, advance, tick, saves } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content);
+      const nested = h.document.createElement("pre"); scroller(nested); item.content.appendChild(nested);
+      item.content.scrollTop = 10; item.content.scrollLeft = 20; nested.scrollTop = 30; nested.scrollLeft = 40;
+      const { selection } = selectionText(h, item); r.enterReading(embed.id); const before = view.getViewData(), count = view.engine.history.undoCount;
+      r.pointer(pen("pointerdown", item.content, 60, 17)); if (contact === "selection") advance(450);
+      if (contact === "scroll") { r.pointer(pen("pointermove", item.content, 40, 37)); } else expect(r.selection[contact === "hold" ? "timer" : "active"]).not.toBeNull();
+      item.content.scrollTop = 100; item.content.scrollLeft = 110; nested.scrollTop = 120; nested.scrollLeft = 130;
+      view.flashcards.viewport = () => ({ minX: 2000, minY: 2000, maxX: 2800, maxY: 3000 }); r.sync();
+      expect(r.reading).toBeNull(); expect(r.canvasPointer?.cancelled).toBe(true); expect(item.host.hasPointerCapture(1)).toBe(false);
+      expect([item.content.scrollLeft, item.content.scrollTop, nested.scrollLeft, nested.scrollTop]).toEqual([0, 0, 0, 0]);
+      expect(selection.anchorNode).toBeNull(); expect(r.selection.timer).toBeNull(); expect(r.selection.frame).toBeNull(); expect(r.scroll.motion).toBeNull();
+      expect(view.nodeGroup.getAttribute("mask")).toBeNull(); expect(item.host.inert).toBe(true);
+      const move = pen("pointermove", view.svg, 40, 37, { buttons: 2 }); r.pointer(move); view.onPointerMove(move);
+      expect(r.ownsInput(move)).toBe(true); expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull();
+      const up = pen("pointerup", view.svg, 40, 37, { buttons: 0 }); r.pointer(up); view.onPointerEnd(up); tick(500);
+      expect(r.ownsInput(up)).toBe(true); expect(r.hasContact).toBe(false); expect(r.items.size).toBe(0);
+      expect(view.drawing).toBe(false); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    }
+  });
+  test("panning out of reading keeps the held pan and its final release owned until the offscreen embed can retire", async () => {
+    for (const pointerType of ["mouse", "pen"]) for (const releaseButton of [false, true]) {
+      const { view, frame, idle, pen, advance, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); r.enterReading(embed.id);
+      view.surfaceWidth = view.surfaceHeight = 4000; view.scrollEl.scrollWidth = view.scrollEl.scrollHeight = 4000; view.maybeGrow = () => {}; view.setCameraScroll(800, 900);
+      const before = view.getViewData(), count = view.engine.history.undoCount, extra = { pointerType, button: 2, buttons: 2 };
+      view.onPointerDown(pen("pointerdown", item.content, 250, 200, extra)); const capture = view.panState.captureTarget;
+      view.flashcards.viewport = () => ({ minX: 2000, minY: 2000, maxX: 2800, maxY: 3000 }); r.sync();
+      expect(r.reading.pages.size).toBe(0); expect(r.exitButton).not.toBeNull(); expect(view.panState).not.toBeNull(); expect(r.hasContact).toBe(true);
+      expect(capture.hasPointerCapture(1)).toBe(true); expect(item.host.inert).toBe(true); expect(r.inkHoles.children).toHaveLength(0);
+      advance(16); view.onPointerMove(pen("pointermove", capture, 220, 180, extra)); expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([830, 920]);
+      if (releaseButton) {
+        view.onPointerMove(pen("pointermove", capture, 220, 180, { ...extra, button: 0, buttons: 1 }));
+        expect(view.panState).toBeNull(); expect(r.canvasPointer?.cancelled).toBe(true);
+        view.onPointerRawUpdate(pen("pointerrawupdate", capture, 210, 170, extra));
+        expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull();
+      }
+      advance(100); const up = pen("pointerup", capture, 220, 180, { ...extra, buttons: 0 }); r.pointer(up); view.onPointerEnd(up);
+      expect(r.ownsInput(up)).toBe(true); expect(view.panState).toBeNull(); expect(r.hasContact).toBe(false); expect(capture.hasPointerCapture(1)).toBe(false); expect(r.items.size).toBe(0);
+      expect(r.reading).toBeNull(); expect(r.exitButton).toBeNull(); expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+      expect(view.alternativeButton.press).toBeNull(); expect(view.drawing).toBe(false); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    }
+  });
+  test("the reading intersection observer follows compositor motion and disconnects on exit and disposal", async () => {
+    const observers = [], IntersectionObserver = class {
+      constructor(callback, options) { this.callback = callback; this.options = options; this.targets = new Set(); observers.push(this); }
+      observe(target) { this.targets.add(target); }
+      disconnect() { this.targets.clear(); }
+    };
+    const { view, frame, idle } = setup({ IntersectionObserver }), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id), observer = observers[0]; r.enterReading(embed.id);
+    expect(observer.options.root).toBe(view.scrollEl); expect(observer.targets.has(item.foreign)).toBe(true);
+    // A compositor translation changes geometry without any canvas scroll event.
+    view.flashcards.viewport = () => ({ minX: 2000, minY: 2000, maxX: 2800, maxY: 3000 });
+    r.doc.hidden = true; observer.callback(); expect(r.reading?.id).toBe(embed.id); r.doc.hidden = false;
+    const coast = {}; view.panInertia = coast; observer.callback(); expect(r.reading).toBeNull(); expect(view.panInertia).toBe(coast); expect(observer.targets.size).toBe(0);
+    view.panInertia = null; view.flashcards.viewport = () => ({ minX: 0, minY: 0, maxX: 800, maxY: 1000 });
+    r.sync(); await idle(); expect(r.enterReading(embed.id)).toBe(true); expect(observer.targets.size).toBe(1); r.destroy(); expect(observer.targets.size).toBe(0);
+    expect(() => observer.callback()).not.toThrow(); expect(r.reading).toBeNull();
+  });
+  test("Shift mouse selection owns its whole contact and a second pointer cancels pen link activation", async () => {
+    const { view, frame, idle, pen, opened } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id); renderer.enterReading(embed.id);
+    for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+      const event = pen(type, type === "pointerdown" ? item.content : view.svg, 10, 10, { pointerType: "mouse", shiftKey: true });
+      expect(renderer.pointer(event)).toBe(true); expect(renderer.ownsInput(event)).toBe(true);
+    }
+    const link = view.svg.ownerDocument.createElement("a"); link.setAttribute("data-href", "Other"); item.content.appendChild(link);
+    renderer.pointer(pen("pointerdown", link)); renderer.pointer(pen("pointerdown", item.content, 10, 10, { pointerType: "mouse", pointerId: 2 })); renderer.pointer(pen("pointerup", link));
+    expect(opened).toEqual([]); renderer.exitReading();
+  });
+  test("Shift mouse selection resolves browser Selection endpoints even when foreignObject native dragging collapses", async () => {
+    const { view, frame, idle, pen, document: doc } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), ranges = []; renderer.enterReading(embed.id);
+    doc.caretPositionFromPoint = x => ({ offsetNode: item.content.firstChild, offset: Math.round(x / 10) });
+    doc.getSelection = () => ({ setBaseAndExtent: (...args) => ranges.push(args) });
+    renderer.pointer(pen("pointerdown", item.content, 100, 100, { pointerType: "mouse", shiftKey: true }));
+    renderer.pointer(pen("pointermove", view.svg, 240, 100, { pointerType: "mouse" }));
+    renderer.pointer(pen("pointerup", view.svg, 300, 100, { pointerType: "mouse" }));
+    expect(ranges.at(-1)).toEqual([item.content.firstChild, 10, item.content.firstChild, 30]); expect(renderer.nativeSelection).toBeNull(); expect(renderer.nativePointer).toBeNull();
+    expect(item.content.scrollTop).toBe(0); expect(view.drawing).toBe(false);
+  });
+  test("holding text selects a word with pen, touch or mouse and drags either endpoint without links, ink or inertia", async () => {
+    for (const pointerType of ["pen", "touch", "mouse"]) {
+      const h = setup(), { view, frame, idle, pen, advance, tick, opened } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { node, ranges } = selectionText(h, item); r.enterReading(embed.id);
+      const before = view.getViewData(), count = view.engine.history.undoCount, link = h.document.createElement("a"); link.setAttribute("data-href", "Other"); item.content.appendChild(link);
+      r.pointer(pen("pointerdown", link, 60, 10, { pointerType })); advance(449); expect(r.nativePointer).toBeFalsy(); advance(1);
+      expect(ranges.at(-1)).toEqual([node, 5, node, 10]); expect(r.pointerContact).toBeNull(); expect(r.hasContact).toBe(true); expect(item.host.hasPointerCapture(1)).toBe(true);
+      tick(16); expect(item.content.scrollTop).toBe(0); // a stationary hold never starts edge scrolling
+      r.pointer(pen("pointerrawupdate", view.svg, 190, 10, { pointerType })); expect(ranges.at(-1)).toEqual([node, 5, node, 19]);
+      r.pointer(pen("pointermove", view.svg, 20, 10, { pointerType })); expect(ranges.at(-1)).toEqual([node, 10, node, 2]);
+      const up = pen("pointerup", link, 20, 10, { pointerType }); r.pointer(up); view.onPointerEnd(up); tick(16);
+      item.content.events.click({ target: link, detail: 1, preventDefault() {}, stopImmediatePropagation() {} });
+      expect(opened).toEqual([]); expect(r.scroll.motion).toBeNull(); expect(r.selection.frame).toBeNull(); expect(r.selection.timer).toBeNull(); expect(item.host.hasPointerCapture(1)).toBe(false);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(h.saves()).toBe(0); expect(view.drawing).toBe(false);
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([0, 0]);
+    }
+  });
+  test("hold recognises Unicode words and caretRange fallback, and ignores whitespace and blank margins", async () => {
+    for (const sample of [{ text: "ноль привет мир", x: 70, range: [5, 11] }, { text: "zero alpha beta", x: 43, range: null }, { text: "zero alpha beta", x: 70, y: 19, range: null }]) {
+      const h = setup(), { view, frame, idle, pen, advance, document: doc } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { node, ranges } = selectionText(h, item, sample.text); r.enterReading(embed.id);
+      const caret = doc.caretPositionFromPoint; doc.caretRangeFromPoint = (x, y) => { const point = caret(x, y); return { startContainer: point.offsetNode, startOffset: point.offset }; }; doc.caretPositionFromPoint = undefined;
+      r.pointer(pen("pointerdown", item.content, sample.x, sample.y || 10)); advance(450);
+      expect(ranges.at(-1) || null).toEqual(sample.range ? [node, sample.range[0], node, sample.range[1]] : null);
+      r.suspendReading(); expect(r.selection.timer).toBeNull();
+    }
+  });
+  test("a short pen, touch or mouse tap outside the selected text clears the local selection while reading, ink, history and camera stay intact", async () => {
+    for (const pointerType of ["pen", "touch", "mouse"]) for (const area of ["text-before", "text-after", "whitespace", "gap", "image", "outside"]) {
+      const h = setup(), { view, frame, idle, pen, advance } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { selection } = selectionText(h, item); r.enterReading(embed.id);
+      r.pointer(pen("pointerdown", item.content, 60, 10, { pointerType })); advance(450); r.pointer(pen("pointerup", item.content, 60, 10, { pointerType }));
+      expect(selection.anchorNode).not.toBeNull(); const before = view.getViewData(), count = view.engine.history.undoCount;
+      const image = h.document.createElement("img"); item.content.appendChild(image);
+      const [target, x, y] = area === "outside" ? [view.svg, 500, 400] : area === "text-before" ? [item.content, 20, 10] : area === "text-after" ? [item.content, 120, 10] : area === "whitespace" ? [item.content, 43, 10] : [area === "image" ? image : item.content, 60, 19];
+      const down = pen("pointerdown", target, x, y, { pointerType }); r.pointer(down); view.onPointerDown(down); expect(selection.anchorNode).not.toBeNull();
+      const up = pen("pointerup", area === "outside" ? view.svg : item.host, x, y, { pointerType }); r.pointer(up); view.onPointerEnd(up);
+      expect(selection.anchorNode).toBeNull(); expect(selection.focusNode).toBeNull(); expect(r.reading?.id).toBe(embed.id);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(h.saves()).toBe(0); expect(view.drawing).toBe(false);
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([0, 0]); expect(item.content.scrollTop).toBe(0); expect(r.ownsInput(up)).toBe(true);
+    }
+  });
+  test("taps within the selected text keep forward and backward selections through the caretRange fallback; another editor stays untouched", async () => {
+    for (const area of ["text", "other-editor"]) for (const reverse of [false, true]) {
+      const h = setup(), { view, frame, idle, pen, document: doc } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { node, selection } = selectionText(h, item); r.enterReading(embed.id);
+      const caret = doc.caretPositionFromPoint; doc.caretPositionFromPoint = undefined;
+      doc.caretRangeFromPoint = (x, y) => { const hit = caret(x, y); return { startContainer: hit.offsetNode, startOffset: hit.offset }; };
+      const anchor = area === "other-editor" ? doc.createElement("span") : node, start = reverse ? 10 : 5, end = reverse ? 5 : 10; selection.setBaseAndExtent(anchor, start, anchor, end);
+      const x = area === "other-editor" ? 43 : 60;
+      r.pointer(pen("pointerdown", item.content, x, 10)); r.pointer(pen("pointerup", item.host, x, 10));
+      expect(selection.anchorNode).toBe(anchor); expect(selection.anchorOffset).toBe(start); expect(selection.focusNode).toBe(anchor); expect(selection.focusOffset).toBe(end);
+    }
+  });
+  test("wrapped selections keep taps on their actual highlighted lines but clear unselected text inside the overall range bounds at every zoom", async () => {
+    for (const zoom of [.5, 1, 2]) for (const reverse of [false, true]) for (const sample of [
+      { x: 240, y: 10, keep: true }, { x: 30, y: 30, keep: true }, { x: 30, y: 10, keep: false }, { x: 240, y: 30, keep: false }
+    ]) {
+      const h = setup(), { view, frame, idle, pen } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); view.zoom = zoom; r.updateResolution();
+      const { node, selection } = selectionText(h, item); r.enterReading(embed.id);
+      selection.setBaseAndExtent(node, reverse ? 38 : 20, node, reverse ? 20 : 38);
+      const x = sample.x * zoom, y = sample.y * zoom;
+      r.pointer(pen("pointerdown", item.content, x, y)); expect(selection.rangeCount).toBe(1);
+      r.pointer(pen("pointerup", item.host, x, y)); expect(selection.rangeCount).toBe(sample.keep ? 1 : 0);
+      expect(r.isReading(item)).toBe(true); expect(view.dirty).toBe(false); r.exitReading({ smooth: false });
+    }
+  });
+  test("scrolls, invalid contacts and taps that start or finish over selected text cannot accidentally clear a selection", async () => {
+    for (const reason of ["drag", "raw", "cancel", "lost", "second", "long", "right", "middle", "barrel", "changed", "start-selected", "end-selected"]) {
+      const h = setup(), { view, frame, idle, pen, advance } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { node, selection } = selectionText(h, item); r.enterReading(embed.id); selection.setBaseAndExtent(node, 5, node, 10);
+      const extra = reason === "right" ? { pointerType: "mouse", button: 2, buttons: 2 } : reason === "middle" ? { pointerType: "mouse", button: 1, buttons: 4 } : {};
+      const x = reason === "start-selected" || reason === "end-selected" ? 60 : 120;
+      r.pointer(pen("pointerdown", item.content, x, reason === "start-selected" ? 16 : reason === "end-selected" ? 19 : 10, extra));
+      if (reason === "drag") { r.pointer(pen("pointermove", item.content, 43, 50)); r.pointer(pen("pointermove", item.content, 43, 19)); }
+      if (reason === "raw") r.pointer(pen("pointerrawupdate", item.content, 43, 19, { getCoalescedEvents: () => [{ clientX: 90, clientY: 19 }] }));
+      if (reason === "second") r.pointer(pen("pointerdown", item.content, 43, 19, { pointerId: 2 }));
+      if (reason === "barrel") r.pointer(pen("pointerrawupdate", item.content, 43, 19, { buttons: 2 }));
+      if (reason === "long") advance(251);
+      if (reason === "changed") frame.points[0].x++;
+      r.pointer(pen(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", item.host, x, reason === "end-selected" ? 16 : reason === "start-selected" ? 19 : 10, extra));
+      expect(selection.anchorNode).toBe(node); expect(selection.focusNode).toBe(node); expect(r.reading?.id).toBe(embed.id);
+    }
+  });
+  test("scroll drift, raw excursions, cancellation, multiple contacts and stale or inactive sessions cannot activate a hold", async () => {
+    for (const reason of ["drag", "raw", "cancel", "lost", "second", "barrel", "control", "right", "changed", "hidden", "inactive", "blur", "exit", "retire"]) {
+      const h = setup(), { view, frame, idle, pen, advance } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { ranges } = selectionText(h, item); r.enterReading(embed.id);
+      const control = h.document.createElement("button"); item.content.appendChild(control);
+      r.pointer(pen("pointerdown", reason === "control" ? control : item.content, 60, 10, reason === "right" ? { button: 2, buttons: 2 } : {}));
+      if (reason === "drag") r.pointer(pen("pointermove", item.content, 60, 30));
+      if (reason === "raw") r.pointer(pen("pointerrawupdate", item.content, 60, 10, { getCoalescedEvents: () => [{ clientX: 90, clientY: 10 }] }));
+      if (reason === "second") r.pointer(pen("pointerdown", item.content, 60, 10, { pointerId: 2 }));
+      if (reason === "barrel") r.pointer(pen("pointerrawupdate", item.content, 60, 10, { buttons: 2 }));
+      if (reason === "cancel" || reason === "lost") r.pointer(pen(reason === "cancel" ? "pointercancel" : "lostpointercapture", item.content, 60, 10));
+      if (reason === "changed") frame.points[0].x++;
+      if (reason === "hidden") h.document.hidden = true;
+      if (reason === "inactive") view.app.workspace.activeLeaf = {};
+      if (reason === "blur") view.onWindowBlur();
+      if (reason === "exit") r.exitReading();
+      if (reason === "retire") r.retire(embed.id, item);
+      advance(500); expect(ranges).toEqual([]); expect(r.nativePointer).toBeFalsy(); expect(r.selection.timer).toBeNull();
+      r.suspendReading();
+    }
+  });
+  test("selection autoscrolls both axes under a stationary pointer, at every zoom, and stops on release", async () => {
+    for (const small of [false, true]) for (const zoom of [.25, 1, 4]) for (const direction of [-1, 1]) {
+      const h = setup(), { view, frame, idle, pen, advance, tick } = h;
+      if (small) frame.points = frame.points.map(point => ({ ...point, x: 100 + (point.x - 100) * .6, y: 100 + (point.y - 100) * .5 }));
+      const embed = view.engine.embeds.attach(frame.id, "Source"); view.zoom = zoom; view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { ranges, scale } = selectionText(h, item); r.enterReading(embed.id);
+      r.pointer(pen("pointerdown", item.content, 60 * scale(), 10 * scale())); advance(450); expect(r.nativePointer).toBe(1);
+      item.content.scrollLeft = item.content.scrollTop = 300;
+      const x = direction > 0 ? Math.min(300 * scale(), 800) - 1 : 1, y = direction > 0 ? Math.min(160 * scale(), 1000) - 1 : 1;
+      r.pointer(pen("pointermove", view.svg, x, y)); tick(); expect(r.selection.frame).not.toBeNull(); tick(16); const first = { x: item.content.scrollLeft, y: item.content.scrollTop }, calls = ranges.length;
+      tick(16); expect((item.content.scrollLeft - first.x) * direction).toBeGreaterThan(0); expect((item.content.scrollTop - first.y) * direction).toBeGreaterThan(0);
+      expect(ranges.length).toBeGreaterThan(calls); expect(r.selection.frame).not.toBeNull();
+      r.pointer(pen("pointerup", view.svg, x, y)); const end = [item.content.scrollLeft, item.content.scrollTop]; tick(50);
+      expect([item.content.scrollLeft, item.content.scrollTop]).toEqual(end); expect(r.selection.frame).toBeNull(); expect(r.scroll.motion).toBeNull();
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([0, 0]); r.exitReading(); tick(400); expect([item.content.scrollLeft, item.content.scrollTop]).toEqual([0, 0]);
+    }
+  });
+  test("nested selection edges scroll wide code locally and pass only boundary remainders to the viewport", async () => {
+    const h = setup(), { view, frame, idle, pen, advance, tick } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content, { totalWidth: 500 }); const { node } = selectionText(h, item);
+    const code = h.document.createElement("pre"); scroller(code, { width: 100, height: 40, totalWidth: 120, totalHeight: 40 }); item.content.appendChild(code); code.appendChild(node); node.parentElement = code;
+    code.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 40 }); r.enterReading(embed.id);
+    r.pointer(pen("pointerdown", code, 60, 10)); advance(450); r.pointer(pen("pointermove", view.svg, 99, 10)); tick(16);
+    expect(code.scrollLeft).toBeGreaterThan(0); expect(item.content.scrollLeft).toBe(0); tick(32); expect(code.scrollLeft).toBe(20); expect(item.content.scrollLeft).toBeGreaterThan(0);
+    r.pointer(pen("pointermove", view.svg, 150, 80)); tick(16); const left = item.content.scrollLeft; tick(32); expect(item.content.scrollLeft).toBe(left);
+    r.exitReading(); tick(400); expect(code.scrollLeft).toBe(0); expect(item.content.scrollLeft).toBe(0);
+  });
+  test("selection autoscroll cancels immediately on lifecycle changes, secondary input and bounds, retaining reading on blur", async () => {
+    for (const reason of ["cancel", "lost", "second", "barrel", "blur", "hidden", "inactive", "changed", "exit", "retire", "reset", "destroy", "bounds"]) {
+      const h = setup(), { view, frame, idle, pen, advance, tick } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); selectionText(h, item); r.enterReading(embed.id);
+      r.pointer(pen("pointerdown", item.content, 60, 10)); advance(450); r.pointer(pen("pointermove", view.svg, 299, 159)); tick(16); expect(item.content.scrollTop).toBeGreaterThan(0);
+      if (reason === "cancel" || reason === "lost") r.pointer(pen(reason === "cancel" ? "pointercancel" : "lostpointercapture", item.content, 299, 159));
+      if (reason === "second") r.pointer(pen("pointerdown", item.content, 299, 159, { pointerId: 2 }));
+      if (reason === "barrel") r.pointer(pen("pointerrawupdate", item.content, 299, 159, { buttons: 2 }));
+      if (reason === "blur") view.onWindowBlur();
+      if (reason === "hidden") h.document.hidden = true;
+      if (reason === "inactive") view.app.workspace.activeLeaf = {};
+      if (reason === "changed") frame.points[0].x++;
+      if (["exit", "reset", "destroy"].includes(reason)) r[reason === "exit" ? "exitReading" : reason]();
+      if (reason === "retire") r.retire(embed.id, item);
+      if (reason === "bounds") { item.content.scrollLeft = 1700; item.content.scrollTop = 1840; }
+      if (reason === "exit") tick(400);
+      const position = [item.content.scrollLeft, item.content.scrollTop]; tick(32); tick(32);
+      expect([item.content.scrollLeft, item.content.scrollTop]).toEqual(position); expect(r.selection.frame).toBeNull();
+      if (reason === "blur") expect(r.reading?.id).toBe(embed.id); r.suspendReading();
+    }
+  });
+  test("hold selection defers source refreshes and reduced-motion still allows deliberate edge scrolling without coast", async () => {
+    const h = setup(), { view, frame, idle, pen, advance, tick, change } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); selectionText(h, item); r.enterReading(embed.id); view.motionQuery = { matches: true };
+    r.pointer(pen("pointerdown", item.content, 60, 10)); change("# New\nUpdated during a hold"); await idle(); advance(450);
+    expect(r.nativePointer).toBe(1); expect(item.content.firstChild.textContent).toContain("Content");
+    r.pointer(pen("pointermove", view.svg, 299, 159)); tick(16); expect(item.content.scrollTop).toBeGreaterThan(0); expect(item.content.scrollTop).toBeLessThan(8);
+    r.pointer(pen("pointerup", view.svg, 299, 159)); await idle(); expect(item.content.firstChild.textContent).toContain("Updated during a hold");
+    expect(r.selection.frame).toBeNull(); expect(r.scroll.motion).toBeNull();
+  });
+  test("Shift drag also autoscrolls and resolves its endpoint inside the visible pane instead of neighbouring editors or scrollbar gutters", async () => {
+    const h = setup(), { view, frame, idle, pen, tick } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.zoom = 2; view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { ranges, node } = selectionText(h, item); r.enterReading(embed.id);
+    view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 200 });
+    view.scrollEl.clientWidth = 388; view.scrollEl.clientHeight = 188;
+    const caret = h.document.caretPositionFromPoint, points = []; h.document.caretPositionFromPoint = (x, y) => { points.push([x, y]); return caret(x, y); };
+    r.pointer(pen("pointerdown", item.content, 120, 20, { pointerType: "mouse", shiftKey: true }));
+    r.pointer(pen("pointermove", view.svg, 900, 800, { pointerType: "mouse" })); tick(16); const top = item.content.scrollTop; tick(16);
+    expect(item.content.scrollTop).toBeGreaterThan(top); expect(points.at(-1)).toEqual([387, 187]); expect(ranges.at(-1)[0]).toBe(node); expect(ranges.at(-1)[1]).toBe(6);
+    r.pointer(pen("pointermove", item.content, 200, 100, { pointerType: "mouse" })); expect(r.selection.frame).toBeNull();
+    r.pointer(pen("pointerup", item.content, 200, 100, { pointerType: "mouse" })); expect(r.selection.active).toBeNull();
+  });
+  test("a held word remains the fixed end when selection crosses paragraphs in either document direction", async () => {
+    const h = setup(), { view, frame, idle, pen, advance, document: doc } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { node, ranges } = selectionText(h, item); r.enterReading(embed.id);
+    const before = doc.createElement("span"), after = doc.createElement("span"); item.content.append(before, after); before.nodeType = after.nodeType = 3; before.data = after.data = "another paragraph";
+    before.compareDocumentPosition = other => other === node ? 4 : 0; after.compareDocumentPosition = other => other === node ? 2 : 0;
+    const caret = doc.caretPositionFromPoint; doc.caretPositionFromPoint = (x, y) => x < 30 ? { offsetNode: before, offset: 3 } : x > 200 ? { offsetNode: after, offset: 7 } : caret(x, y);
+    r.pointer(pen("pointerdown", item.content, 60, 10)); advance(450);
+    r.pointer(pen("pointermove", view.svg, 230, 70)); expect(ranges.at(-1)).toEqual([node, 5, after, 7]);
+    r.pointer(pen("pointermove", view.svg, 20, 70)); expect(ranges.at(-1)).toEqual([node, 10, before, 3]);
+    r.pointer(pen("pointerup", view.svg, 20, 70)); expect(r.selection.frame).toBeNull();
+  });
+  test("themed scrollbar thumbs drag both axes with pen or mouse without native focus scrolling or release inertia", async () => {
+    for (const pointerType of ["pen", "mouse"]) for (const axis of ["x", "y"]) {
+      const { view, frame, idle, pen, tick } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id); scroller(item.content);
+      item.content.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300, bottom: 160 }); renderer.enterReading(embed.id);
+      const track = renderer.scrollbars.pages.get(embed.id).entries.get(item.content).get(axis).track;
+      const before = view.getViewData(), start = axis === "x" ? [10, 155] : [295, 10], end = axis === "x" ? [70, 155] : [295, 70];
+      renderer.pointer(pen("pointerdown", track, ...start, { pointerType })); expect(renderer.pointerContact.bar.axis).toBe(axis); expect(item.host.hasPointerCapture(1)).toBe(true);
+      renderer.pointer(pen("pointermove", view.svg, ...end, { pointerType })); renderer.pointer(pen("pointerup", view.svg, ...end, { pointerType })); tick(16);
+      expect(item.content[axis === "x" ? "scrollLeft" : "scrollTop"]).toBeGreaterThan(0); expect(renderer.scroll.motion).toBeNull(); expect(item.host.hasPointerCapture(1)).toBe(false);
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([0, 0]); expect(view.getViewData()).toBe(before);
+      renderer.exitReading(); tick(400); expect(item.content.scrollLeft).toBe(0); expect(item.content.scrollTop).toBe(0);
+    }
+  });
+  test("overlay scrollbars preserve the page DOM and target nested scrolling at every zoom, then dispose on exit", async () => {
+    for (const zoom of [.25, 1, 4]) {
+      const { view, frame, idle, pen, tick, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id), stage = item.content.firstChild;
+      view.zoom = zoom; r.updateResolution(); scroller(item.content);
+      const nested = view.svg.ownerDocument.createElement("pre"); scroller(nested, { width: 150, height: 40, totalWidth: 1000, totalHeight: 40 }); item.content.appendChild(nested);
+      item.host.getBoundingClientRect = item.content.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300 * zoom, bottom: 160 * zoom });
+      nested.getBoundingClientRect = () => ({ left: 20 * zoom, top: 40 * zoom, right: 170 * zoom, bottom: 80 * zoom });
+      item.content.scrollTop = 7; nested.scrollLeft = 12; const before = view.getViewData(), count = view.engine.history.undoCount, transform = item.foreign.getAttribute("transform");
+      r.enterReading(embed.id); const bars = r.scrollbars.pages.get(embed.id), entry = bars.entries.get(nested).get("x"), root = bars.entries.get(item.content).get("y");
+      expect(item.content.firstChild).toBe(stage); expect(item.content.children).toEqual([stage, nested]); expect(bars.layer.parentNode).toBe(item.host);
+      expect(item.foreign.getAttribute("transform")).toBe(transform); expect(root.track.style.left).toBe("290px");
+      expect(entry.track.style.left).toBe("20px"); expect(entry.track.style.top).toBe("70px"); expect(entry.track.style.width).toBe("150px");
+      expect(r.scrollTargets(entry.thumb, item)).toEqual([nested, item.content]);
+      r.pointer(pen("pointerdown", entry.thumb, 25 * zoom, 75 * zoom));
+      r.pointer(pen("pointermove", view.svg, 55 * zoom, 75 * zoom)); r.pointer(pen("pointerup", view.svg, 55 * zoom, 75 * zoom));
+      expect(nested.scrollLeft).toBeGreaterThan(12); expect(item.content.scrollTop).toBe(7); expect(r.scroll.motion).toBeNull();
+      const layer = bars.layer; bars.schedule(); r.exitReading(); tick(400);
+      expect(layer.parentNode).toBeNull(); expect(bars.layer).toBeNull(); expect(bars.entries.size).toBe(0); expect(bars.frame).toBeNull();
+      expect(nested.scrollLeft).toBe(0); expect(item.content.scrollTop).toBe(0); expect(item.content.firstChild).toBe(stage);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    }
+  });
+  test("overlay bars follow DOM changes and coalesced scroll/resize events without leaving observers or frames after exit", async () => {
+    const { view, frame, idle, tick, document: doc } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const resize = [], mutations = [];
+    doc.defaultView.ResizeObserver = class {
+      constructor(callback) { this.callback = callback; this.targets = new Set(); resize.push(this); }
+      observe(element) { this.targets.add(element); }
+      unobserve(element) { this.targets.delete(element); }
+      disconnect() { this.targets.clear(); }
+    };
+    doc.defaultView.MutationObserver = class {
+      constructor(callback) { this.callback = callback; mutations.push(this); }
+      observe(element) { this.target = element; }
+      disconnect() { this.target = null; }
+    };
+    const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); r.enterReading(embed.id); const bars = r.scrollbars.pages.get(embed.id);
+    expect(resize[0].targets.has(item.content)).toBe(true); expect(mutations[0].target).toBe(item.content);
+    const nested = doc.createElement("pre"); scroller(nested); item.content.appendChild(nested);
+    resize[0].callback(); const frameId = bars.frame; mutations[0].callback(); item.content.events.scroll();
+    expect(bars.frame).toBe(frameId); tick(); expect(bars.entries.has(nested)).toBe(true);
+    nested.remove(); mutations[0].callback(); tick(); expect(bars.entries.has(nested)).toBe(false); expect(resize[0].targets.has(nested)).toBe(false);
+    resize[0].callback(); r.exitReading(); tick(); expect(resize[0].targets.size).toBe(0); expect(mutations[0].target).toBeNull(); expect(bars.frame).toBeNull();
+    expect(item.content.events.scroll).toBeUndefined(); resize[0].callback(); mutations[0].callback(); expect(bars.frame).toBeNull();
+  });
+  test("pen and mouse coast in every direction and at every zoom without canvas or drawing edits", async () => {
+    for (const pointerType of ["pen", "mouse"]) for (const direction of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, -1], [-1, 1]]) for (const zoom of [.25, 1, 4]) {
+      const { view, frame, idle, pen, advance, tick, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.zoom = zoom; view.renderAll(); await idle();
+      const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id); scroller(item.content); item.content.scrollLeft = item.content.scrollTop = 500;
+      renderer.enterReading(embed.id); const before = view.getViewData(), count = view.engine.history.undoCount, [x, y] = direction;
+      renderer.pointer(pen("pointerdown", item.content, 230, 190, { pointerType })); advance(16);
+      renderer.pointer(pen("pointerrawupdate", item.content, 230 - x * 12, 190 - y * 12, { pointerType })); advance(16);
+      renderer.pointer(pen("pointermove", item.content, 230 - x * 24, 190 - y * 24, { pointerType })); advance(4);
+      renderer.pointer(pen("pointerup", item.content, 230 - x * 24, 190 - y * 24, { pointerType }));
+      const left = item.content.scrollLeft, top = item.content.scrollTop; expect(renderer.scroll.motion?.kind).toBe("coast"); tick(16);
+      if (x) expect((item.content.scrollLeft - left) * x).toBeGreaterThan(0); else expect(item.content.scrollLeft).toBe(left);
+      if (y) expect((item.content.scrollTop - top) * y).toBeGreaterThan(0); else expect(item.content.scrollTop).toBe(top);
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([0, 0]); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+      renderer.exitReading(); tick(400); expect(item.content.scrollLeft).toBe(0); expect(item.content.scrollTop).toBe(0); expect(renderer.scroll.frame).toBeNull();
+    }
+  });
+  test("reading coasts stop on cancellation, a held release, reduced motion, another contact, blur and retirement", async () => {
+    for (const reason of ["cancel", "lost", "second", "pause", "reduce", "new", "wheel", "blur", "retire"]) {
+      const { view, frame, idle, pen, advance, tick } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id); scroller(item.content); renderer.enterReading(embed.id);
+      if (reason === "reduce") view.motionQuery = { matches: true };
+      renderer.pointer(pen("pointerdown", item.content, 230, 190)); advance(16); renderer.pointer(pen("pointermove", item.content, 200, 150));
+      if (reason === "second") renderer.pointer(pen("pointerdown", item.content, 210, 160, { pointerId: 2 }));
+      advance(reason === "pause" ? 100 : 4); renderer.pointer(pen(reason === "cancel" ? "pointercancel" : reason === "lost" ? "lostpointercapture" : "pointerup", item.content, 200, 150));
+      if (reason === "new") renderer.pointer(pen("pointerdown", item.content, 230, 190));
+      if (reason === "wheel") renderer.wheel({ target: item.content, deltaY: 80, preventDefault() {}, stopPropagation() {} });
+      if (reason === "blur") view.onWindowBlur();
+      if (reason === "retire") renderer.retire(embed.id, item);
+      const top = item.content.scrollTop; tick(16);
+      if (reason === "wheel") expect(renderer.scroll.motion?.kind).toBe("wheel");
+      else { expect(renderer.scroll.motion).toBeNull(); expect(item.content.scrollTop).toBe(top); }
+      if (reason === "blur") expect(renderer.reading?.id).toBe(embed.id);
+    }
+  });
+  test("wheel smoothing accumulates notches, normalizes both axes and Shift, and respects reduced motion and settings", async () => {
+    const { view, frame, idle, tick } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id); scroller(item.content); renderer.enterReading(embed.id);
+    const wheel = extra => renderer.wheel({ target: item.content, deltaX: 0, deltaY: 120, preventDefault() {}, stopPropagation() {}, ...extra });
+    wheel(); expect(item.content.scrollTop).toBe(0); tick(16); expect(item.content.scrollTop).toBeGreaterThan(0); expect(item.content.scrollTop).toBeLessThan(120);
+    wheel(); tick(2000); expect(item.content.scrollTop).toBeCloseTo(240, 6); expect(renderer.scroll.frame).toBeNull();
+    wheel({ deltaX: 3, deltaY: 2, deltaMode: 1 }); tick(2000); expect(item.content.scrollLeft).toBeCloseTo(48, 6); expect(item.content.scrollTop).toBeCloseTo(272, 6);
+    wheel({ deltaY: 1, deltaMode: 2, shiftKey: true }); tick(2000); expect(item.content.scrollLeft).toBeCloseTo(208, 6);
+    wheel({ deltaX: 1, deltaY: 1, deltaMode: 2 }); tick(2000); expect(item.content.scrollLeft).toBeCloseTo(508, 6); expect(item.content.scrollTop).toBeCloseTo(432, 6);
+    view.smoothScroll = false; wheel({ deltaY: 30 }); expect(item.content.scrollTop).toBeCloseTo(462, 6); expect(renderer.scroll.motion).toBeNull();
+    view.smoothScroll = true; view.motionQuery = { matches: true }; wheel({ deltaY: -20 }); expect(item.content.scrollTop).toBeCloseTo(442, 6); expect(renderer.scroll.motion).toBeNull();
+  });
+  test("rounded nested scroll bounds keep fractional motion local, stop blocked axes, and reverse without hidden wheel backlog", async () => {
+    const { view, frame, idle, tick, pen, advance } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), code = view.svg.ownerDocument.createElement("pre"), inline = view.svg.ownerDocument.createElement("code");
+    scroller(item.content, { totalWidth: 300, round: true }); scroller(code, { width: 100, height: 40, totalWidth: 300, totalHeight: 40, round: true });
+    inline.clientWidth = 100; inline.scrollWidth = 300; code.appendChild(inline); item.content.appendChild(code); renderer.enterReading(embed.id);
+    renderer.wheel({ target: inline, deltaX: 100, deltaY: 80, preventDefault() {}, stopPropagation() {} });
+    for (let i = 0; i < 80; i++) tick(16);
+    expect(code.scrollLeft).toBe(100); expect(item.content.scrollTop).toBe(80); expect(item.content.scrollLeft).toBe(0); expect(inline.scrollLeft).toBe(0);
+    renderer.pointer(pen("pointerdown", code, 230, 190)); advance(16); renderer.pointer(pen("pointermove", code, 210, 170)); advance(4); renderer.pointer(pen("pointerup", code, 210, 170));
+    for (let i = 0; i < 100; i++) tick(16);
+    expect(code.scrollLeft).toBe(200); expect(item.content.scrollTop).toBeGreaterThan(100); expect(renderer.scroll.motion).toBeNull();
+    const wheel = x => renderer.wheel({ target: inline, deltaX: x, deltaY: 0, preventDefault() {}, stopPropagation() {} });
+    wheel(500); tick(16); expect(renderer.scroll.motion).toBeNull(); wheel(-30); tick(16); expect(code.scrollLeft).toBeLessThan(200); tick(2000); expect(code.scrollLeft).toBe(170);
+    renderer.exitReading(); tick(400); expect(code.scrollLeft).toBe(0); expect(item.content.scrollTop).toBe(0);
+  });
+  test("unrelated keys, barrel and mouse buttons, tool shortcuts and focus changes keep reading active", async () => {
+    const { view, frame, idle, pen, tick, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"), card = view.engine.flashcards.create(frame.id);
+    view.flashcards.revealed.add(card.id); view.renderAll(); await idle(); const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id);
+    scroller(item.content); renderer.enterReading(embed.id); const before = view.getViewData(), count = view.engine.history.undoCount;
+    const key = (code, extra = {}) => view.onKeyDown({ code, target: view.scrollEl, preventDefault() {}, stopPropagation() {}, ...extra });
+    for (const code of ["KeyA", "KeyT", "Enter", "Space", "ArrowDown", "PageDown", "Tab"]) { key(code); expect(renderer.reading?.id).toBe(embed.id); }
+    for (const code of ["KeyZ", "KeyY"]) key(code, { ctrlKey: true });
+    let prevented = 0; renderer.keyPress({ code: "Space", target: view.scrollEl, preventDefault() { prevented++; }, stopPropagation() {} }); expect(prevented).toBe(1);
+    renderer.keyPress({ key: " ", target: view.svg.ownerDocument.createElement("input"), preventDefault() { prevented++; } }); expect(prevented).toBe(1);
+    for (const pointerType of ["mouse", "pen"]) {
+      const down = pen("pointerdown", item.content, 230, 190, { pointerType, button: 2, buttons: 2 });
+      renderer.pointer(down); view.onPointerDown(down); const up = pen("pointerup", view.svg, 230, 190, { pointerType, button: 2, buttons: 0 }); renderer.pointer(up); view.onPointerEnd(up);
+      expect(renderer.reading?.id).toBe(embed.id); expect(view.panState).toBeNull(); expect(view.drawing).toBe(false);
+    }
+    for (const type of ["pointermove", "pointerrawupdate"]) {
+      const event = pen(type, view.svg, 700, 500, { buttons: 2 });
+      if (type === "pointermove") view.onPointerMove(event); else view.onPointerRawUpdate(event);
+      expect(view.panState?.mode).toBe("button"); expect(renderer.reading?.id).toBe(embed.id);
+      view.onPointerEnd(pen("pointerup", view.svg, 700, 500, { buttons: 0 })); expect(view.panState).toBeNull();
+    }
+    expect(view.activateTool("transform")).toBe(false); expect(view.toolHost.activate("transform")).toBe(false); expect(view.toolHost.mode).toBeNull();
+    view.onWindowBlur(); tick(32); expect(renderer.reading?.id).toBe(embed.id); expect(view.flashcards.isOpen(card.id)).toBe(true); expect(item.host.inert).toBe(false);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
+    key("Escape"); expect(renderer.reading).toBeNull(); expect(view.nodeGroup.getAttribute("mask")).toBeNull();
+  });
+  test("right mouse and pen barrel drag the canvas inside or outside reading without scrolling text, links, ink or Undo", async () => {
+    for (const pointerType of ["mouse", "pen"]) for (const inside of [false, true]) {
+      const { view, frame, idle, pen, advance, tick, opened, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); r.enterReading(embed.id);
+      item.content.scrollTop = 70; item.content.scrollLeft = 40;
+      view.surfaceWidth = view.surfaceHeight = 4000; view.scrollEl.scrollWidth = view.scrollEl.scrollHeight = 4000; view.maybeGrow = () => {};
+      view.setCameraScroll(800, 900); const before = view.getViewData(), count = view.engine.history.undoCount;
+      const link = view.svg.ownerDocument.createElement("a"); link.setAttribute("data-href", "Other"); item.content.appendChild(link);
+      const target = inside ? link : view.svg, extra = { pointerType, button: 2, buttons: 2 };
+      const down = pen("pointerdown", target, 250, 200, extra); r.pointer(down); view.onPointerDown(down);
+      expect(view.panState?.mode).toBe("button"); expect(r.hasContact).toBe(true); expect(view.alternativeButton.press).toBeNull();
+      advance(16); const move = pen("pointermove", view.svg, 213, 177, extra); r.pointer(move); view.onPointerMove(move);
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([837, 923]);
+      expect([item.content.scrollLeft, item.content.scrollTop]).toEqual([40, 70]);
+      advance(100); const up = pen("pointerup", view.svg, 213, 177, { ...extra, buttons: 0 }); r.pointer(up); view.onPointerEnd(up);
+      expect(view.panState).toBeNull(); expect(r.hasContact).toBe(false); expect(r.reading?.id).toBe(embed.id);
+      expect(r.ownsInput(up)).toBe(true); expect(item.host.classList.contains("is-reading")).toBe(true);
+      item.content.events.click({ target: link, detail: 1, preventDefault() {}, stopImmediatePropagation() {} });
+      expect(opened).toEqual([]); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count);
+      expect(saves()).toBe(0); expect(view.drawing).toBe(false); expect(r.scroll.motion).toBeNull();
+      r.exitReading(); tick(400); expect([item.content.scrollLeft, item.content.scrollTop]).toEqual([0, 0]);
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([837, 923]);
+    }
+  });
+  test("an in-contact barrel switch reuses scroll or selection capture, cancels hold and defers source refresh until navigation ends", async () => {
+    for (const selected of [false, true]) {
+      const h = setup(), { view, frame, idle, pen, advance, change } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { node, selection, ranges } = selectionText(h, item); r.enterReading(embed.id);
+      view.surfaceWidth = view.surfaceHeight = 4000; view.scrollEl.scrollWidth = view.scrollEl.scrollHeight = 4000; view.maybeGrow = () => {}; view.setCameraScroll(800, 900);
+      r.pointer(pen("pointerdown", item.content, 60, 10)); if (selected) advance(450);
+      expect(item.host.hasPointerCapture(1)).toBe(true);
+      let releases = 0; const release = item.host.releasePointerCapture; item.host.releasePointerCapture = id => { releases++; release.call(item.host, id); };
+      const start = pen("pointerrawupdate", item.content, 60, 10, { button: 2, buttons: 2 }); r.pointer(start); view.onPointerRawUpdate(start);
+      expect(view.panState.captureTarget).toBe(item.host); expect(releases).toBe(0); expect(r.pointerContact).toBeNull(); expect(r.nativePointer).toBeNull();
+      expect(r.selection.timer).toBeNull(); expect(r.selection.frame).toBeNull();
+      const rangeCount = ranges.length, stage = item.content.firstChild; change("# Revised\nUpdated after navigation"); await idle();
+      expect(item.content.firstChild).toBe(stage); expect(r.pendingRefresh).toBe(true);
+      advance(16); view.onPointerRawUpdate(pen("pointerrawupdate", item.host, 40, 5, { buttons: 2 }));
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([820, 905]); expect(item.content.scrollTop).toBe(0);
+      view.onPointerEnd(pen("lostpointercapture", view.svg, 40, 5)); expect(view.panState).not.toBeNull();
+      advance(100); view.onPointerEnd(pen("pointerup", item.host, 40, 5, { button: 2, buttons: 0 })); await idle();
+      expect(view.panState).toBeNull(); expect(releases).toBe(1); expect(item.content.firstChild.textContent).toContain("Updated after navigation");
+      expect(ranges.length).toBe(rangeCount); if (selected) expect(selection.anchorNode).toBe(node);
+      expect(r.reading?.id).toBe(embed.id); expect(r.hasContact).toBe(false); expect(view.drawing).toBe(false);
+    }
+  });
+  test("reading navigation cancellation, capture loss, focus loss and exit release capture without starting coast or clearing text selection", async () => {
+    for (const reason of ["cancel", "lost", "blur", "hidden", "exit", "retire", "changed", "document", "inactive", "second"]) {
+      const h = setup(), { view, frame, idle, pen, advance, tick } = h, embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); const { node, selection } = selectionText(h, item); r.enterReading(embed.id);
+      selection.setBaseAndExtent(node, 5, node, 10); view.maybeGrow = () => {};
+      r.pointer(pen("pointerdown", item.content, 60, 10, { button: 2, buttons: 2 })); const capture = view.panState.captureTarget;
+      advance(16); r.pointer(pen("pointermove", capture, 40, 5, { buttons: 2 }));
+      if (reason === "blur") view.onWindowBlur();
+      else if (reason === "hidden") { h.document.hidden = true; r.suspendReading(); }
+      else if (reason === "exit") r.exitReading();
+      else if (reason === "retire") r.retire(embed.id, item);
+      else if (["changed", "document", "inactive", "second"].includes(reason)) {
+        if (reason === "changed") frame.points[0].x++;
+        if (reason === "document") view.engine.document = view.engine.document.constructor.fromJSON(view.getViewData());
+        if (reason === "inactive") view.app.workspace.activeLeaf = {};
+        if (reason === "second") r.pointer(pen("pointerdown", capture, 45, 10, { pointerId: 2, isPrimary: false }));
+        view.onPointerMove(pen("pointermove", capture, 30, 4, { buttons: 2 }));
+        expect(view.panState).toBeNull();
+        view.onPointerEnd(pen("pointerup", capture, 30, 4, { buttons: 0 }));
+      }
+      else view.onPointerEnd(pen(reason === "cancel" ? "pointercancel" : "lostpointercapture", capture, 40, 5));
+      tick(50); expect(view.panState).toBeNull(); expect(view.panInertia).toBeNull(); expect(view.panInertiaFrame).toBeNull();
+      expect(r.hasContact).toBe(false); expect(capture.hasPointerCapture(1)).toBe(false);
+      if (!["exit", "retire", "changed"].includes(reason)) { expect(r.reading?.id).toBe(embed.id); expect(selection.anchorNode).toBe(node); }
+      else expect(r.reading).toBeNull();
+      const up = pen("pointerup", view.svg, 40, 5, { buttons: 0 }); r.pointer(up); view.onPointerEnd(up); expect(view.drawing).toBe(false);
+    }
+  });
+  test("nested axis restrictions pass hidden overflow onward and release inertia follows a recent reversal", async () => {
+    const { view, frame, idle, pen, advance, tick } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id), nested = view.svg.ownerDocument.createElement("div");
+    scroller(item.content); scroller(nested); nested.style.overflowX = "hidden"; nested.style.overflowY = "auto"; item.content.appendChild(nested); renderer.enterReading(embed.id);
+    renderer.scrollContent(renderer.scrollTargets(nested, item), 20, 30); expect(nested.scrollLeft).toBe(0); expect(nested.scrollTop).toBe(30); expect(item.content.scrollLeft).toBe(20); expect(item.content.scrollTop).toBe(0);
+    renderer.pointer(pen("pointerdown", item.content, 230, 190)); advance(16); renderer.pointer(pen("pointermove", item.content, 230, 150));
+    advance(40); renderer.pointer(pen("pointermove", item.content, 230, 185)); advance(4); renderer.pointer(pen("pointerup", item.content, 230, 185));
+    const top = item.content.scrollTop; tick(16); expect(item.content.scrollTop).toBeLessThan(top);
+  });
+  test("native selection and scrollbar contacts defer source updates and link dragging never activates a compatibility click", async () => {
+    const { view, frame, idle, pen, opened, change } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+    const renderer = view.markdownEmbeds, item = renderer.items.get(embed.id); scroller(item.content);
+    item.content.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300, bottom: 160 }); renderer.enterReading(embed.id);
+    const track = renderer.scrollbars.pages.get(embed.id).entries.get(item.content).get("y").track;
+    expect(renderer.pointer(pen("pointerdown", track, 295, 100, { pointerType: "mouse" }))).toBe(true); expect(renderer.pointerContact.bar.axis).toBe("y");
+    change("# Changed\nUpdated while selecting"); await idle(); expect(item.content.firstChild.textContent).toContain("Content");
+    renderer.pointer(pen("pointerup", view.svg, 295, 100, { pointerType: "mouse" })); await idle(); expect(item.content.firstChild.textContent).toContain("Updated while selecting");
+    const link = view.svg.ownerDocument.createElement("a"); link.setAttribute("data-href", "Other"); item.content.appendChild(link);
+    renderer.pointer(pen("pointerdown", link, 230, 190, { pointerType: "mouse" })); renderer.pointer(pen("pointermove", view.svg, 200, 160, { pointerType: "mouse" })); renderer.pointer(pen("pointerup", view.svg, 200, 160, { pointerType: "mouse" }));
+    item.content.events.click({ target: link, detail: 1, preventDefault() {}, stopImmediatePropagation() {} }); expect(opened).toEqual([]);
+    renderer.pointer(pen("pointerdown", link, 230, 190, { pointerType: "mouse" })); renderer.pointer(pen("pointerup", link, 230, 190, { pointerType: "mouse", ctrlKey: true }));
+    expect(opened).toEqual([["Other", "Notes/Source.md", true]]);
+  });
+});
+
 describe("flashcards on the canvas",()=>{
   function canvasContexts(document) {
     const contexts=[];
@@ -772,7 +2290,7 @@ describe("flashcards on the canvas",()=>{
     view.engine.flashcards.remove(card.id); view.engine.setCallout(shape.id, { color: { kind: "theme", role: "orange" } }); view.renderAll();
     const before = view.engine.getContentStrokes().length; tap(240, 190); expect(view.engine.getContentStrokes()).toHaveLength(before + 1);
     const count = view.engine.history.undoCount; tap(200, 100); advance(40); tap(200, 100);
-    expect(cards.menu?.id).toBe(`rectangle:${shape.id}`); expect(cards.menu.buttons.map(item => item.action)).toEqual(["create", "remove-callout", "callout"]);
+    expect(cards.menu?.id).toBe(`rectangle:${shape.id}`); expect(cards.menu.buttons.map(item => item.action)).toEqual(["embed", "create", "remove-callout", "callout"]);
     expect(view.engine.history.undoCount).toBe(count);
     cards.action("remove-callout", `rectangle:${shape.id}`); expect(shape.callout).toBeUndefined(); expect(view.engine.flashcards.all).toHaveLength(0);
     view.engine.undo(); view.renderAll(); expect(view.engine.getContentStrokes().find(s => s.id === shape.id).callout).toBeDefined();
@@ -811,7 +2329,7 @@ describe("flashcards on the canvas",()=>{
     tap(200, 100); advance(40); tap(200, 100);
     expect(cards.menu.buttons).toHaveLength(2); expect(cards.menu.buttons.every(item => item.action.startsWith("choose:"))).toBe(true);
     cards.action("choose:rectangle:other-frame", cards.menu.id); expect(cards.menu.id).toBe("rectangle:other-frame");
-    expect(cards.menu.buttons.map(item => item.action)).toEqual(["create", "callout"]);
+    expect(cards.menu.buttons.map(item => item.action)).toEqual(["embed", "create", "callout"]);
   });
   test("concealed drags, coalesced excursions, cancelled and long contacts cannot reveal or create hidden ink",()=>{
     for(const kind of ["drag","raw","cancel","lost","long"]) {
@@ -2593,7 +4111,7 @@ describe("alternative action menu", () => {
     const before=view.getViewData(),top=view.scrollEl.scrollTop;
     view.onKeyDown(space);expect(view.panState).toBeNull();expect(menu.isOpen).toBe(false);
     advance(80);view.onKeyUp(space);
-    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","Создать CallOut"]);
+    expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","Создать CallOut","Встроить заметку"]);
     expect(view.scrollEl.scrollTop).toBe(top);expect(view.getViewData()).toBe(before);
     view.onKeyDown(space);advance(80);view.onKeyUp(space);expect(menu.isOpen).toBe(false);
   });

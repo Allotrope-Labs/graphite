@@ -66,7 +66,7 @@ function createAlternativeActionRegistry() {
   ] });
   registry.bindPrimitive("wave", "wave", { hasTargets: waveHasTargets });
   registry.registerMenu({ id: "rectangle", slots: [
-    { id: "first", toolId: "flashcard" }, { id: "second", toolId: "callout" }, { id: "third", toolId: null }
+    { id: "first", toolId: "flashcard" }, { id: "second", toolId: "callout" }, { id: "third", toolId: "markdown-embed" }
   ] });
   registry.bindPrimitive("rectangle", "rectangle");
   return registry;

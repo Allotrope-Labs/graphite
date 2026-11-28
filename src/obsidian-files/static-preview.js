@@ -8,15 +8,16 @@ const { strokePathData } = require("../stroke-path");
 const { themeCSS } = require("../colors/theme-palette");
 const { renderCallouts } = require("../callouts/renderer");
 
-function staticPreview(doc, raw, sourceIds) {
+function staticPreview(doc, raw, sourceIds, { reserveId } = {}) {
   // A thumbnail needs normalized ink, not an editable document's VDB raster,
   // node boundaries and topology. Building those here blocks the UI on big files.
   const data = typeof raw === "string" ? JSON.parse(raw) : raw;
-  if (!data || typeof data !== "object" || data.format && data.format !== "graphite" || data.version > 3) throw new Error("Некорректный документ Graphite");
-  const wet = Array.isArray(data.wetStrokes) ? data.wetStrokes : [];
-  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  if (!data || typeof data !== "object" || data.format && data.format !== "graphite" || data.version > 4) throw new Error("Некорректный документ Graphite");
+  const payload = reserveId ? data.contentReserves?.find(reserve => reserve.id === reserveId) || {} : data;
+  const wet = Array.isArray(payload.wetStrokes) ? payload.wetStrokes : [];
+  const nodes = Array.isArray(payload.nodes) ? payload.nodes : [];
   const strokes = Array.isArray(data) ? data : [...wet, ...nodes.flatMap(node => Array.isArray(node?.strokes) ? node.strokes : [])];
-  if (!strokes.length && Array.isArray(data.strokes)) strokes.push(...data.strokes);
+  if (!reserveId && !strokes.length && Array.isArray(data.strokes)) strokes.push(...data.strokes);
   const all = strokes.map(normalizeStroke).filter(Boolean), canvas = normalizeCanvas(data.canvas, 32);
   const polygons = normalizeFlashcards(data.flashcards).map(card => rectanglePolygon(resolveOwner(card, all))).filter(Boolean);
   // Whole-file previews show a stable starting viewport, independent of distant

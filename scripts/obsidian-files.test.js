@@ -95,6 +95,30 @@ test("a failed load preserves the previous live document and history", () => {
   const before = engine.serialize();expect(() => engine.load("{broken")).toThrow();
   expect(engine.serialize()).toBe(before);expect(engine.history.undoCount).toBe(1);
 });
+test("v4 projects active and reserved embeds without indexing Markdown body links, and closed rename keeps locators", () => {
+  const frame = { id: "frame" }, archived = { id: "inner" }, target = { linkText: "Old#Child", locator: { kind: "heading", heading: "Child", ancestry: ["Parent"], line: 5, occurrence: 0, duplicates: 1 } };
+  const data = { format: "graphite", version: 4, wetStrokes: [frame], nodes: [],
+    contentReserves: [{ id: "reserve", wetStrokes: [archived], nodes: [] }],
+    markdownEmbeds: [{ id: "active", ownerStrokeIds: ["frame"], target }, { id: "reserved", ownerStrokeIds: ["inner"], target: { linkText: "Old#^block", locator: { kind: "block", id: "block" } } }] };
+  const refs = tagProjection(data).cache.links; expect(refs).toHaveLength(2); expect(refs[0].original).toBe("![[Old#Child]]"); expect(refs[1].graphite.reserveId).toBe("reserve");
+  const renamed = JSON.parse(updateJSON(JSON.stringify(data), [{ embedId: "active", oldLink: "Old#Child", linkText: "New#Child" }, { embedId: "reserved", linkText: "New#^renamed" }]));
+  expect(renamed.markdownEmbeds[0].target.locator).toEqual(target.locator); expect(renamed.markdownEmbeds[1].target.locator).toEqual({ kind: "block", id: "renamed" });
+});
+test("native heading and parent renames rebase embeds in live, reserve and redo-only states", async () => {
+  const engine = new GraphiteEngine({ symbols: { enabled: false } }), frame = createStroke([[0,0],[100,0],[100,100],[0,100],[0,0]].map(([x,y]) => ({x,y})), { id: "frame" }); frame.primitive = "rectangle";
+  engine.document.addWetStroke(frame); engine.embeds.attach(frame.id, { linkText: "Target#Child", locator: { kind: "heading", heading: "Child", ancestry: ["Parent"], line: 3 } }); engine.undo();
+  const file = { path: "Drawing.gph", extension: "gph" }, target = { path: "Target.md" }, view = { file, engine, cancelPreviewWork() {}, markDirty() {}, renderAll() {}, saveNow: async () => {} };
+  const updater = new ReferenceUpdater({ vault: { getAbstractFileByPath: () => file }, metadataCache: { getFirstLinkpathDest: () => target } }, { entries: new Map(), read: async () => {} }, () => [view]);
+  await updater.renameSubpath(target, "#Parent", "#Renamed Parent"); await updater.renameSubpath(target, "#Child", "#Renamed Child"); engine.redo();
+  expect(engine.embeds.all[0].target).toMatchObject({ linkText: "Target#Renamed Child", locator: { heading: "Renamed Child", ancestry: ["Renamed Parent"] } });
+  engine.undo(); engine.redo(); expect(engine.embeds.all[0].target.locator.ancestry).toEqual(["Renamed Parent"]);
+});
+test("reserved backlink thumbnails use archived ink without exposing it in whole-file previews", () => {
+  const engine = new GraphiteEngine({ symbols: { enabled: false } }), frame = createStroke([[0,0],[100,0],[100,100],[0,100],[0,0]].map(([x,y]) => ({x,y})), { id: "frame" }); frame.primitive = "rectangle";
+  engine.document.addWetStroke(frame); engine.document.addWetStroke(createStroke([{x:20,y:20},{x:40,y:40}], {id:"inner"})); engine.embeds.attach(frame.id, "Source");
+  const doc = previewDocument(), raw = engine.serialize(), reserveId = engine.reserves.all[0].id;
+  expect(staticPreview(doc, raw, ["inner"]).children).toEqual([]); expect(staticPreview(doc, raw, ["inner"], { reserveId }).children).toHaveLength(1);
+});
 function previewDocument() {
   const doc = { createElement: () => element(), createElementNS: () => element() };
   const element = () => ({ ownerDocument: doc, children: [], attributes: {}, classList: { add() {} },
