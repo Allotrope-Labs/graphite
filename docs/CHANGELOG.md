@@ -2,8 +2,15 @@
 
 ## Unreleased
 
+## [0.15.2] - 2026-11-28
+
+Live Markdown embeds, collapsible reading pages and persistent content reserves.
+Changes since the published 0.15.0 release.
+
 ### Added
 
+- Quick highlight action in the wave alternative menu, applying the theme's red
+  and +75% stroke width in one Undo operation.
 - Live Markdown inside recognized rectangles: whole notes, heading sections and
   block links, with a single-target catalog, source preview and explicit confirmation.
 - Persistent content reserves stored in the drawing. Fully enclosed ink and fields
@@ -179,6 +186,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.15.2]: https://github.com/DM-13-Prod/graphite/compare/0.15.0...0.15.2
 [0.15.0]: https://github.com/DM-13-Prod/graphite/compare/0.14.6...0.15.0
 [0.14.6]: https://github.com/DM-13-Prod/graphite/compare/0.14.1...0.14.6
 [0.14.1]: https://github.com/DM-13-Prod/graphite/releases/tag/0.14.1

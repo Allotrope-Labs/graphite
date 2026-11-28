@@ -1,7 +1,7 @@
 {
   "id": "graphite-files",
   "name": "Graphite Files",
-  "version": "0.15.0",
+  "version": "0.15.2",
   "minAppVersion": "1.5.0",
   "description": "Vector canvas for .gph and .graphite files with wet-ink/baked-node states, anisotropic line clustering, persistent sparse VDB grid, 10-second compilation, and undo/redo. All data is stored inside the file as JSON without images.",
   "author": "Allotrope",

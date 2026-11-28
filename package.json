@@ -1,6 +1,6 @@
 {
   "name": "graphite-files",
-  "version": "0.15.0",
+  "version": "0.15.2",
   "private": true,
   "scripts": {
     "build": "bun build engine/worker.js --target=node --format=cjs --minify-whitespace --minify-syntax --outfile=engine-worker.js && bun build src/main.js --target=node --format=cjs --minify-whitespace --minify-syntax --external obsidian --outfile=main.js",

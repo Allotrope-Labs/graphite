@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.15.0 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.15.2 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -44,7 +44,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.15.0**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.15.2**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
