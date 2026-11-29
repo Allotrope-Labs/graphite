@@ -126,7 +126,7 @@ function harness(mode = "free-dots") {
     const doc = { createElement:()=>new Element(), createElementNS:()=>new Element(), defaultView:win, body:new Element() };
     const container = new Element(); container.ownerDocument = doc;
     view.pieMenu = new (require("../src/pie-menu").PressurePieMenu)(container, {
-      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), ...options
+      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), getPenId:()=>view.penId, ...options
     });
     return view.pieMenu;
   };
@@ -200,7 +200,14 @@ function harness(mode = "free-dots") {
     view.contentEl ||= new Element(); view.contentEl.ownerDocument = doc; view.scrollEl.ownerDocument = doc; view.saveNow = () => {};
     view.colorPicker = new (require("../src/colors/picker").ColorPicker)(view); return view.colorPicker;
   };
-  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, document:context.document,
+  const attachSpacingUI = () => {
+    if (!view.strokeLinks) attachLinks();
+    const doc = context.document;
+    doc.createElement = tag => { const el = new Element(); el.ownerDocument = doc; el.tagName = tag.toUpperCase(); return el; };
+    doc.addEventListener ||= () => {}; doc.removeEventListener ||= () => {};
+    view.saveNow = () => {};
+  };
+  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, document:context.document,
     clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
 
@@ -1404,6 +1411,25 @@ describe("Markdown embeds on the canvas", () => {
     const idle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
     return { ...h, frame, ink, file, opened, pen, idle, saves: () => saves, closed: () => closed, change: value => { text = value; file.stat.mtime++; view.markdownEmbeds.invalidateSource(); } };
   }
+  test("spacing carries Markdown surfaces and owned reserves through pressure preview, direction change, render, cancel and commit", async () => {
+    for (const end of ["pointercancel","pointerup"]) {
+      const {view,frame,ink,event,tick,idle}=setup(),embed=view.engine.embeds.attach(frame.id,"Source");view.renderAll();await idle();
+      const renderer=view.markdownEmbeds,item=renderer.items.get(embed.id),before=view.getViewData(),count=view.engine.history.undoCount;
+      const {host}=item,content=item.content;view.activateTool("spacing");
+      // Emulate the pen/Pie arbitration state as well as actual SVG contact.
+      view.onPointerDown({...event(50,50,"pointerdown"),pointerType:"pen"});view.drawing=true;view.activePointerId=1;view.pressMode="tool";
+      view.onPointerMove(event(110,50));tick();expect(item.polygon[0].x).toBe(160);expect(item.polygon[0].y).toBe(100);
+      view.renderAll();expect(renderer.items.get(embed.id)).toBe(item);expect(item.polygon[0].x).toBe(160);expect(item.host).toBe(host);expect(item.content).toBe(content);
+      view.onPointerMove(event(50,130));tick();expect(item.polygon[0].x).toBe(100);expect(item.polygon[0].y).toBe(180);
+      expect(view.getViewData()).toBe(before);expect(view.engine.reserves.all[0].wetStrokes[0].bbox.minX).toBe(ink.bbox.minX);
+      view.onPointerEnd(event(50,150,end));
+      expect(item.polygon[0].x).toBe(100);expect(item.polygon[0].y).toBe(end==="pointerup"?200:100);
+      expect(view.engine.reserves.all[0].wetStrokes[0].bbox.minY).toBe(end==="pointerup"?250:150);
+      expect(view.engine.history.undoCount).toBe(count+(end==="pointerup"?1:0));
+      if(end==="pointercancel"){expect(view.getViewData()).toBe(before);view.toolHost.deactivate();}
+      else expect(view.toolHost.mode).toBeNull();
+    }
+  });
   function scroller(element, { width = 300, height = 160, totalWidth = 2000, totalHeight = 2000, round = false } = {}) {
     let left = element.scrollLeft, top = element.scrollTop;
     Object.assign(element, { clientWidth: width, clientHeight: height, scrollWidth: totalWidth, scrollHeight: totalHeight }); element.style.overflow = "auto";
@@ -5773,28 +5799,126 @@ describe("field tool view integration", () => {
     keyboard(view,"Escape");keyboard(view,"Escape");expect(view.toolHost.mode).toBeNull();
   });
 
-  test("Pie-menu release activates the tool in each assigned direction without leaving ink or capture", () => {
+  test("Pie-menu release selects tools and the alternate pen without leaving ink or capture", () => {
     const {PIE_SECTORS}=require("../src/pie-menu");
-    for(const [sectorId,toolId,dx,dy,label] of [
-      ["top","transform",0,-65,"Трансформация"],
-      ["upper-left","scissors",-56,-33,"Ножницы"],
-      ["lower-left","paperclip",-56,33,"Скрепка"],
-      ["upper-right",null,56,-33,"[None]"]
+    for(const [sectorId,toolId,penId,dx,dy,label] of [
+      ["top","transform",null,0,-65,"Трансформация"],
+      ["upper-right","scissors",null,56,-33,"Ножницы"],
+      ["lower-right","paperclip",null,56,33,"Скрепка"],
+      ["lower-left",null,"accent-pen",-56,33,"Акцентная ручка"],
+      ["upper-left",null,null,-56,-33,"[None]"],
+      ["bottom","spacing",null,0,65,"Раздвинуть"]
     ]){
-      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
+      const {view,event,attachPie,advance,tick,attachSpacingUI}=harness(),pie=attachPie();attachSpacingUI();
+      view.toolHost.status();
       const pen=(x,y,type)=>({...event(x,y,type),pointerType:"pen",pressure:1});
       view.onPointerDown(pen(200,200,"pointerdown"));expect(pie.stateName).toBe("holding");
       advance(0);expect(pie.stateName).toBe("charging");tick(16);tick(32);
       expect(pie.isOpen).toBe(true);expect(view.pressMode).toBe("pie");
       const sector=PIE_SECTORS.find(sector=>sector.id===sectorId);
-      expect(sector.toolId||null).toBe(toolId);expect(sector.label).toBe(label);
-      expect(pie.sectorEls.get(sectorId).children[1].textContent).toBe(label);
+      expect(sector.toolId||null).toBe(toolId);expect(sector.penId||null).toBe(penId);expect(sector.label).toBe(label);
+      const text=pie.sectorEls.get(sectorId).children[1];
+      expect(sector.labelLines ? text.children.map(span=>span.textContent).join(" ") : text.textContent).toBe(label);
       view.onPointerMove(pen(200+dx,200+dy,"pointermove"));
       expect(pie.activeSector.id).toBe(sectorId);
       view.onPointerEnd(pen(200+dx,200+dy,"pointerup"));
       expect(view.lastPieSelection).toBe(sectorId);expect(view.toolHost.mode).toBe(toolId);
+      expect(view.penId).toBe(penId||"primary-pen");expect(view.toolStatusEl.hidden).toBe(!toolId);
       expect(view.drawing).toBe(false);expect(view.svg.hasPointerCapture(1)).toBe(false);
       expect(view.engine.getContentStrokes()).toHaveLength(0);expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("the same lower-left Pie button alternates its label, color role and selected pen across repeated openings", () => {
+    const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
+    const pen=(x,y,type)=>({...event(x,y,type),pointerType:"pen",pressure:1});
+    for(const [penId,label] of [["accent-pen","Акцентная ручка"],["primary-pen","Основная ручка"],["accent-pen","Акцентная ручка"]]){
+      view.onPointerDown(pen(200,200,"pointerdown"));advance(0);tick(16);tick(32);
+      expect(pie.isOpen).toBe(true);
+      const group=pie.sectorEls.get("lower-left"),text=group.children[1];
+      expect(text.children.map(span=>span.textContent).join(" ")).toBe(label);
+      expect(group.getAttribute("data-pen")).toBe(penId);
+      expect(pie.sectorEls.get("upper-left").children[1].textContent).toBe("[None]");
+      expect([...pie.sectorEls.values()].filter(sector=>sector.hasAttribute("data-pen"))).toHaveLength(1);
+      view.onPointerMove(pen(144,233,"pointermove"));expect(pie.activeSector.penId).toBe(penId);
+      view.onPointerEnd(pen(144,233,"pointerup"));expect(view.penId).toBe(penId);
+      expect(view.toolHost.mode).toBeNull();expect(view.toolStatusEl.hidden).toBe(true);
+      expect(view.drawing).toBe(false);expect(view.svg.hasPointerCapture(1)).toBe(false);
+      expect(view.engine.getContentStrokes()).toHaveLength(0);expect(view.engine.history.undoCount).toBe(0);
+      advance(220);
+    }
+  });
+
+  test("accent pen uses the ordinary ink path with theme-red preview, primitive recognition, history and reload", () => {
+    const {view,event,attachColors,tick}=harness();attachColors();
+    expect(view.selectPen("accent-pen")).toBe(true);
+    expect(view.toolHost.mode).toBeNull();expect(view.toolStatusEl.hidden).toBe(true);
+    expect(view.scrollEl.classList.contains("has-field-tool")).toBe(false);
+    view.onPointerDown(event(40,90,"pointerdown"));
+    expect(view.pressMode).toBe("ink");expect(view.toolHost.busy).toBe(false);
+    expect(view.activePath.classList.contains("graphite-own-color")).toBe(true);
+    expect(view.activePath.style["--graphite-stroke-color"]).toContain("--color-red");
+    view.onPointerMove(event(200,90));tick();view.onPointerEnd(event(400,90,"pointerup"));
+    expect(view.engine.getWetStrokes()).toHaveLength(1);
+    expect(view.engine.getWetStrokes()[0].color).toEqual({kind:"theme",role:"red"});
+    view.engine.undo();expect(view.engine.getContentStrokes()).toHaveLength(0);
+    view.engine.redo();expect(view.engine.getContentStrokes()[0].color).toEqual({kind:"theme",role:"red"});
+    view.engine.preparePrimitiveStrokes();view.engine.compileWetStrokes();
+    const stroke=view.engine.getContentStrokes()[0];
+    expect(stroke.primitive).toBe("line");expect(stroke.color).toEqual({kind:"theme",role:"red"});
+    const loaded=new (require("../engine").GraphiteEngine)();loaded.load(view.getViewData());
+    expect(loaded.getContentStrokes()[0].color).toEqual({kind:"theme",role:"red"});
+    view.applyPieSelection("lower-left");expect(view.penId).toBe("primary-pen");
+    view.onPointerDown(event(40,190,"pointerdown"));
+    expect(view.activePath.classList.contains("graphite-own-color")).toBe(false);
+    view.onPointerEnd(event(80,210,"pointerup"));
+    expect(view.engine.getWetStrokes()[0].color).toBeUndefined();
+  });
+
+  test("accent pen keeps shape alternative actions and eraser gestures without a tool banner or Escape exit", () => {
+    const {view,event,attachColors,attachAlternative,advance}=harness();attachColors();const menu=attachAlternative();
+    view.selectPen("accent-pen");
+    const rect=view.engine.addStroke([[20,20],[220,20],[220,120],[20,120],[20,20]].map(([x,y])=>({x,y})),{color:view.inkColor});
+    menu.strokeCompleted(rect);view.syncAlternativeMenu();expect(menu.isAvailable).toBe(true);
+    expect(view.beginAlternativePress("space",null)).toBe(true);advance(40);view.releaseAlternativePress("space");
+    expect(menu.isOpen).toBe(true);expect(view.toolHost.mode).toBeNull();expect(view.penId).toBe("accent-pen");menu.close();
+    const target=view.engine.addStroke([{x:40,y:250},{x:130,y:250}],{preserveInk:true});
+    const scratch=[[40,232],[52,268],[64,232],[76,268],[88,232],[100,268],[112,232],[124,268],[136,232]];
+    view.onPointerDown(event(...scratch[0],"pointerdown"));
+    for(const point of scratch.slice(1))view.onPointerMove(event(...point));
+    view.onPointerEnd(event(...scratch.at(-1),"pointerup"));
+    expect(view.engine.getContentStrokes().some(stroke=>stroke.id===target.id)).toBe(false);
+    expect(view.engine.getContentStrokes()).toHaveLength(1);
+    view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};
+    view.onPointerDown(event(40,300,"pointerdown"));
+    keyboard(view,"Escape");expect(view.toolHost.mode).toBeNull();expect(view.drawing).toBe(false);
+    expect(view.penId).toBe("accent-pen");
+    expect(view.svg.hasPointerCapture(1)).toBe(false);expect(view.toolStatusEl.hidden).toBe(true);
+  });
+
+  test("pen choice survives double lower-button taps and field-tool exits until another pen is selected in Pie", () => {
+    for(const source of ["space","button"]){
+      const {view,event,advance}=zoomHarness("a4-grid");
+      const pen=buttons=>({...event(400,300),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
+      const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
+      view.applyPieSelection("lower-left");expect(view.penId).toBe("accent-pen");
+      for(let i=0;i<2;i++){
+        view.onPointerMove(pen(0));
+        if(source==="space")view.onKeyDown(space);else view.onPointerMove(pen(2));
+        advance(40);
+        if(source==="space")view.onKeyUp(space);else view.onPointerMove(pen(0));
+        advance(100);
+      }
+      expect(view.penId).toBe("accent-pen");expect(view.toolHost.mode).toBeNull();expect(view.toolStatusEl.hidden).toBe(true);
+      for(const tool of ["transform","scissors","paperclip"]){
+        view.activateTool(tool);keyboard(view,"Escape");
+        expect(view.penId).toBe("accent-pen");expect(view.toolHost.mode).toBeNull();
+        view.activateTool(tool);view.applyPieSelection("lower-left");
+        expect(view.penId).toBe("primary-pen");expect(view.toolHost.mode).toBeNull();expect(view.toolStatusEl.hidden).toBe(true);
+        view.applyPieSelection("lower-left");expect(view.penId).toBe("accent-pen");
+      }
+      view.applyPieSelection("lower-left");expect(view.penId).toBe("primary-pen");
+      expect(view.inkColor).toBeNull();expect(view.engine.history.undoCount).toBe(0);
     }
   });
 
@@ -6240,7 +6364,7 @@ describe("field tool view integration", () => {
     expect(view.toolHost.mode).toBe("transform");
   });
 
-  test("Pie-Menu opens inside every tool, rolls back its preview and switches tools without ink or edits", () => {
+  test("Pie-Menu opens inside transform, scissors and paperclip, rolls back previews and switches tools without ink or edits", () => {
     for(const mode of ["transform","scissors","paperclip"]){
       const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
       addField(view,"field",40);view.renderAll();view.activateTool(mode);
@@ -6252,8 +6376,8 @@ describe("field tool view integration", () => {
       expect(pie.isOpen).toBe(true);expect(view.pressMode).toBe("pie");expect(view.toolHost.busy).toBe(false);
       expect(view.svg.hasPointerCapture(1)).toBe(true);expect(view.toolHost.transformPreview).toBeFalsy();
       expect(view.getViewData()).toBe(before);
-      view.onPointerMove(pen(17,27));expect(pie.activeSector.id).toBe("upper-left");
-      view.onPointerEnd(pen(17,27,"pointerup"));
+      view.onPointerMove(pen(129,27));expect(pie.activeSector.id).toBe("upper-right");
+      view.onPointerEnd(pen(129,27,"pointerup"));
       expect(view.toolHost.mode).toBe("scissors");expect(view.drawing).toBe(false);
       expect(view.svg.hasPointerCapture(1)).toBe(false);expect(view.engine.getWetStrokes()).toHaveLength(0);
       expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
@@ -6317,6 +6441,367 @@ describe("field tool view integration", () => {
       }
       advance(40);tap();expect(view.toolHost.mode,interruption).not.toBeNull();expect(view.spaceHeld).toBe(false);
     }
+  });
+});
+
+describe("spacing tool", () => {
+  const { createStroke, bboxOfStrokes } = require("../engine/geometry");
+  const add = (view,id,x,y=60,width=20) => {
+    const strokes=[createStroke([{x,y},{x:x+width,y:y+10}],{id:`${id}-ink`,createdAt:1000})];
+    return view.engine.document.addNode({id,kind:"text",strokes,bbox:bboxOfStrokes(strokes),createdAt:1000});
+  };
+  const keyboard = (view,code,target) => {
+    view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};
+    view.onKeyDown({code,target,preventDefault(){},stopPropagation(){}});
+  };
+
+  test("opens a nonmodal shared palette, anchors a crosshair, previews wet/compiled ink and commits the final release once", async () => {
+    const {view,event,tick,attachSpacingUI,frames}=harness();attachSpacingUI();view.selectPen("accent-pen");
+    add(view,"moving",100);add(view,"stationary",10);const wet=createStroke([{x:140,y:80},{x:160,y:90}],{id:"wet"});view.engine.document.addWetStroke(wet);
+    view.renderAll();const before=view.getViewData(),grid=view.engine.document.grid.cells,wetPath=view.strokePaths.get("wet"),original=view.renderedNodes.get("moving");
+    let saves=0;view.saveNow=()=>{saves++;};view.activateTool("spacing");const palette=view.toolHost.adapter.menu;
+    expect(palette.element.getAttribute("role")).toBe("dialog");expect(palette.element.parentNode).not.toBeNull();
+    expect(view.toolHost.defersDocumentWork).toBe(true);expect(view.toolHost.mode).toBe("spacing");
+    view.onPointerDown(event(60,40,"pointerdown"));
+    const guides=view.toolHost.adapter.guides;
+    expect(guides.arms).toHaveLength(4);expect(guides.angle).toBeNull();expect(guides.root.parentNode).toBe(view.toolGroup);
+    view.onPointerMove(event(63,42));tick();view.renderAll();
+    expect(view.toolHost.adapter.guides).toBe(guides);expect(guides.angle).toBeNull();expect(view.toolHost.bbox).toBeNull();
+    view.onPointerMove(event(80,45));view.onPointerMove(event(100,45));expect(frames.size).toBe(1);tick();
+    expect(original.nodeLayer.attributes.transform).toBe("matrix(1 0 0 1 40 0)");expect(wetPath.attributes.transform).toBe("matrix(1 0 0 1 40 0)");
+    expect(guides.root.attributes.transform).toBe("translate(60 40) scale(1)");expect(guides.angle).toBe(90);
+    expect(guides.lines[1].position.style.transform).toBe("translate(40px, 0px)");
+    expect(view.getViewData()).toBe(before);expect(view.engine.document.grid.cells).toBe(grid);expect(view.engine.history.undoCount).toBe(0);
+    view.onPointerEnd(event(115,45,"pointerup"));expect(view.toolHost.mode).toBeNull();expect(palette.element.parentNode).toBeNull();
+    expect(view.engine.document.getNode("moving").bbox.minX).toBe(155);expect(view.engine.getWetStrokes()[0].bbox.minX).toBe(195);
+    expect(view.engine.document.getNode("stationary").bbox.minX).toBe(10);expect(view.engine.history.undoCount).toBe(1);expect(saves).toBe(1);
+    expect(view.penId).toBe("accent-pen");expect(view.toolGroup.children).toHaveLength(0);expect(view.svg.hasPointerCapture(1)).toBe(false);expect(frames.size).toBe(0);
+    expect(wetPath.attributes.transform).toBeUndefined();expect(view.toolHost.transformPreview).toBeNull();
+    await view.undo();expect(view.engine.document.getNode("moving").bbox.minX).toBe(100);await view.redo();expect(view.engine.document.getNode("moving").bbox.minX).toBe(155);
+    view.onPointerDown(event(10,200,"pointerdown"));expect(view.pressMode).toBe("ink");expect(view.activePath).not.toBeNull();view.abortActiveStroke();
+  });
+
+  test("switches four directions after a clear transverse move, restores old layers and caches frozen selections", () => {
+    const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
+    add(view,"right",120,40);add(view,"left",0,40);add(view,"below",20,150);add(view,"above",20,0);view.renderAll();
+    const layers=new Map([...view.renderedNodes].map(([id,item])=>[id,item.nodeLayer])),before=view.getViewData();
+    view.activateTool("spacing");view.onPointerDown(event(70,70,"pointerdown"));
+    const move=(x,y)=>{view.onPointerMove(event(x,y));tick();return view.toolHost.gesture.session;};
+    let session=move(100,71);const right=session.previewKey;expect(session.direction).toBe("right");expect(layers.get("right").attributes.transform).toContain("30 0)");
+    session=move(100,102);expect(session.direction).toBe("right");
+    session=move(100,110);expect(session.direction).toBe("right");
+    session=move(100,130);expect(session.direction).toBe("down");expect(layers.get("right").attributes.transform).toBeUndefined();expect(layers.get("below").attributes.transform).toContain("0 60)");
+    session=move(20,70);expect(session.direction).toBe("left");expect(layers.get("below").attributes.transform).toContain("-50 0)");
+    session=move(70,0);expect(session.direction).toBe("up");expect(layers.get("below").attributes.transform).toBeUndefined();expect(layers.get("above").attributes.transform).toContain("0 -70)");
+    session=move(140,70);expect(session.direction).toBe("right");expect(session.previewKey).toBe(right);
+    session=move(70,70);expect(session.transform.dx).toBe(0);expect(view.getViewData()).toBe(before);
+    view.onPointerEnd(event(70,70,"pointerup"));expect(view.engine.history.undoCount).toBe(0);expect(view.toolHost.mode).toBeNull();
+    for(const layer of layers.values())expect(layer.attributes.transform).toBeUndefined();
+  });
+
+  test("after the initial crosshair, preview follows even subpixel motion without an active dead zone at every zoom", () => {
+    for(const zoom of [.25,1,4]) {
+      const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();view.zoom=zoom;add(view,"field",120,140);view.renderAll();
+      view.activateTool("spacing");const start={x:100*zoom,y:100*zoom};view.onPointerDown(event(start.x,start.y,"pointerdown"));
+      const move=(x,y)=>{view.onPointerMove(event(start.x+x,start.y+y));tick();return view.toolHost.gesture.session;};
+      expect(move(5,5).direction).toBeNull();
+      let session=move(7,0);expect(session.direction).toBe("right");expect(session.transform.dx).toBeCloseTo(7/zoom);
+      const guides=view.toolHost.adapter.guides;expect(guides.root.children.some(el=>el.attributes.class==="graphite-spacing-dead-zone")).toBe(false);expect(guides.root.attributes.transform).toBe(`translate(100 100) scale(${1/zoom})`);
+      session=move(.5,0);expect(session.direction).toBe("right");expect(session.transform.dx).toBeCloseTo(.5/zoom);expect(session.changed).toBe(true);
+      session=move(2,30);expect(session.direction).toBe("down");expect(session.transform.dy).toBeCloseTo(30/zoom);expect(guides.angle).toBe(0);
+      session=move(0,40);expect(session.direction).toBe("down");expect(guides.angle).toBe(0);
+      session=move(0,-.5);expect(session.direction).toBe("up");expect(guides.angle).toBe(0);expect(guides.lines.every(({rotation})=>rotation.style.transform==="rotate(0deg)")).toBe(true);
+      session=move(-36,2);expect(session.direction).toBe("left");expect(guides.angle).toBe(90);
+      session=move(19,1);expect(session.direction).toBe("right");expect(session.changed).toBe(true);expect(session.transform.dx).toBeCloseTo(19/zoom);expect(guides.angle).toBe(90);
+      move(0,0);view.onPointerEnd(event(start.x,start.y,"pointerup"));expect(view.engine.history.undoCount).toBe(0);expect(view.toolHost.mode).toBeNull();
+    }
+  });
+
+  test("coalesced input keeps diagonal hysteresis and displays only the final direction at the next preview frame", () => {
+    const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();add(view,"field",120,140);view.renderAll();
+    view.activateTool("spacing");view.onPointerDown(event(70,70,"pointerdown"));
+    view.onPointerMove({...event(88,89),getCoalescedEvents:()=>[event(88,70)]});
+    expect(view.toolHost.gesture.session.direction).toBeNull();tick();expect(view.toolHost.gesture.session.direction).toBe("right");
+    view.onPointerMove(event(88,89));tick();expect(view.toolHost.gesture.session.direction).toBe("right");
+    view.onPointerMove(event(88,93));tick();expect(view.toolHost.gesture.session.direction).toBe("right");
+    view.onPointerMove(event(88,110));tick();expect(view.toolHost.gesture.session.direction).toBe("down");
+    expect(view.toolHost.adapter.guides.lines.every(({rotation})=>rotation.style.transform==="rotate(0deg)")).toBe(true);
+    view.onPointerMove({...event(110,70),getCoalescedEvents:()=>[event(30,70),event(70,30)]});
+    tick();expect(view.toolHost.gesture.session.direction).toBe("right");expect(view.toolHost.adapter.guides.lines.every(({rotation})=>rotation.style.transform==="rotate(90deg)")).toBe(true);
+    view.onPointerEnd(event(110,70,"pointercancel"));
+  });
+
+  test("long axis reversals stay on their axis through offset anchor crossings at every zoom and keep subpixel preview live", () => {
+    for(const zoom of [.25,1,4])for(const axis of ["x","y"])for(const sign of [-1,1])for(const cross of [-1,1]) {
+      const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();view.zoom=zoom;
+      add(view,"positive",1200,1200);add(view,"negative",0,0);view.renderAll();const before=view.getViewData();
+      view.activateTool("spacing");view.onPointerDown(event(100,100,"pointerdown"));
+      const points=[[96,0],[80,8],[60,16],[40,22],[20,26],[8,28],[2,28],[.5,28],[0,28],[-.5,28],[-2,28],[-8,28],[-20,24],[-40,16],[-80,0]];
+      let previous;
+      for(const [along,across]of points) {
+        const primary=along*sign,side=across*cross,x=axis==="x"?primary:side,y=axis==="y"?primary:side;
+        view.onPointerMove(event(100+x,100+y));tick(16);const session=view.toolHost.gesture.session;
+        const direction=primary===0?previous:axis==="x"?primary>0?"right":"left":primary>0?"down":"up";
+        expect(session.direction).toBe(direction);expect(view.toolHost.gesture.axis).toBe(axis);
+        expect(session.transform[axis==="x"?"dx":"dy"]).toBeCloseTo(primary/zoom,8);
+        expect(session.transform[axis==="x"?"dy":"dx"]).toBe(0);
+        expect(view.toolHost.adapter.guides.angle).toBe(axis==="x"?90:0);expect(view.getViewData()).toBe(before);
+        previous=direction;
+      }
+      view.onPointerEnd(event(100,100,"pointercancel"));expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("a deliberate perpendicular move overcomes axis memory and release commits only that final direction", () => {
+    for(const axis of ["x","y"]) {
+      const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();add(view,"moving",250,250);view.renderAll();
+      const before=view.getViewData();view.activateTool("spacing");view.onPointerDown(event(100,100,"pointerdown"));
+      const move=(along,across,type="pointermove")=>{
+        const sample=event(100+(axis==="x"?along:across),100+(axis==="y"?along:across),type);
+        if(type==="pointerup")view.onPointerEnd(sample);else{view.onPointerMove(sample);tick();}
+      };
+      for(const along of [120,80,40,0,-40,-80,0])move(along,0);
+      move(0,28);expect(view.toolHost.gesture.axis).toBe(axis);expect(view.toolHost.gesture.session.transform.dx).toBeCloseTo(0);expect(view.toolHost.gesture.session.transform.dy).toBeCloseTo(0);
+      for(const across of [32,40,56])move(0,across);
+      expect(view.toolHost.gesture.axis).toBe(axis==="x"?"y":"x");expect(view.getViewData()).toBe(before);
+      // No preview frame is needed for the last, stronger transverse coordinate.
+      move(0,64,"pointerup");expect(view.engine.history.undoCount).toBe(1);
+      const box=view.engine.document.getNode("moving").bbox;
+      expect(box.minX).toBe(axis==="y"?314:250);expect(box.minY).toBe(axis==="x"?314:250);
+    }
+  });
+
+  test("axis memory depends on screen-space travel, not pointer frequency, pauses or coalesced packet boundaries", () => {
+    const points=[[96,0],[60,16],[20,28],[0,28],[-20,28],[-80,0],[0,0],[0,10],[0,24],[0,56],[12,64],[28,0],[80,0]];
+    const outcomes=[];
+    for(const mode of ["sparse","dense","coalesced"]) {
+      const {view,event,tick,advance,attachSpacingUI}=harness();attachSpacingUI();view.activateTool("spacing");view.onPointerDown(event(200,200,"pointerdown"));
+      const result=[];let previous=[0,0];
+      for(const point of points) {
+        const count=mode==="sparse"?1:16,samples=Array.from({length:count},(_,i)=>event(200+previous[0]+(point[0]-previous[0])*(i+1)/count,200+previous[1]+(point[1]-previous[1])*(i+1)/count));
+        if(mode==="coalesced")view.onPointerMove({...samples.at(-1),getCoalescedEvents:()=>samples});
+        else for(const sample of samples){view.onPointerMove(sample);tick(16);}
+        tick();const gesture=view.toolHost.gesture;result.push([gesture.axis,gesture.direction,gesture.axisMotion.bias]);
+        // Duplicated/stationary samples and long holds never manufacture confidence.
+        advance(1000);view.onPointerMove(event(200+point[0],200+point[1]));tick();expect(gesture.axisMotion.bias).toBe(result.at(-1)[2]);
+        previous=point;
+      }
+      outcomes.push(result);view.onPointerEnd(event(200,200,"pointercancel"));
+    }
+    for(const result of outcomes.slice(1))for(let i=0;i<points.length;i++) {
+      expect(result[i].slice(0,2)).toEqual(outcomes[0][i].slice(0,2));expect(result[i][2]).toBeCloseTo(outcomes[0][i][2],8);
+    }
+  });
+
+  test("persistent guides reveal once from the anchor and switch orientation immediately without animating ink", () => {
+    const {view,event,tick,advance,attachSpacingUI,document,frames,timers}=harness();attachSpacingUI();
+    const animations=recordAnimations(document,"createElementNS"),svg=view.toolHost.svg;
+    view.toolHost.svg=(tag,attrs)=>{const el=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attrs))el.setAttribute(key,value);return el;};
+    add(view,"field",120,140);view.renderAll();view.activateTool("spacing");view.onPointerDown(event(70,70,"pointerdown"));
+    const guides=view.toolHost.adapter.guides,root=guides.root,arms=guides.arms.slice();
+    expect(guides.effects.size).toBe(4);expect(animations.filter(a=>arms.includes(a.element)).every(a=>a.keyframes[0].transform==="scale(.05)")).toBe(true);
+    const rect=view.svg.getBoundingClientRect;let measures=0;view.svg.getBoundingClientRect=()=>{measures++;return rect();};
+    const move=(x,y)=>{view.onPointerMove(event(x,y));tick();};move(110,70);
+    expect(guides.lines.every(({reveal})=>guides.effects.get(reveal).animation.keyframes[0].clipPath.includes("inset"))).toBe(true);
+    const first=animations.length;move(115,70);view.renderAll();expect(view.toolHost.adapter.guides.root).toBe(root);expect(guides.arms).toEqual(arms);expect(animations.length).toBe(first);
+    const measured=measures;view.toolHost.render();view.toolHost.render();expect(measures).toBe(measured);
+    view.zoom=2;view.toolHost.render();expect(measures).toBe(measured+1);expect(root.attributes.transform).toBe("translate(70 70) scale(0.5)");view.zoom=1;view.toolHost.render();expect(measures).toBe(measured+2);view.svg.getBoundingClientRect=rect;
+    move(70,120);expect(guides.lines.every(({rotation})=>rotation.style.transform==="rotate(0deg)")).toBe(true);
+    expect(guides.lines[1].position.style.transform).toBe("translate(0px, 50px)");move(70,125);expect(guides.lines[1].position.style.transform).toBe("translate(0px, 55px)");
+    move(130,70);expect(guides.lines.every(({rotation})=>rotation.style.transform==="rotate(90deg)")).toBe(true);
+    expect(animations.length).toBe(first);expect(guides.lines.every(({rotation})=>!guides.effects.has(rotation))).toBe(true);
+    expect(guides.lines[1].position.style.transform).toBe("translate(60px, 0px)");
+    expect(animations.every(a=>a.element.attributes.class!=="graphite-spacing-position is-moving")).toBe(true);
+    expect(animations.every(a=>root.contains(a.element))).toBe(true);expect(view.renderedNodes.get("field").nodeLayer.attributes.transform).toBe("matrix(1 0 0 1 60 0)");
+    advance(1000);expect(guides.effects.size).toBe(0);expect(timers.size).toBe(0);expect(frames.size).toBe(0);
+    view.onPointerEnd(event(130,70,"pointercancel"));expect(root.parentNode).toBeNull();expect(animations.every(a=>a.cancelled)).toBe(true);view.toolHost.svg=svg;
+  });
+
+  test("all direction transitions immediately align both guides without creating rotation animations or reading computed style", () => {
+    const paths=[["right","down","left","up","right","down","left","up","right"],
+      ["right","up","left","down","right","up","left","down","right"],
+      ["right","left","right","up","down","up","left","right","down","up"]];
+    const points={right:[110,70],down:[70,110],left:[30,70],up:[70,30]};
+    for(const path of paths) {
+      const {view,event,tick,document,timers,attachSpacingUI}=harness();attachSpacingUI();const animations=recordAnimations(document,"createElementNS");
+      view.toolHost.svg=(tag,attrs)=>{const el=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attrs))el.setAttribute(key,value);return el;};
+      view.activateTool("spacing");view.onPointerDown(event(70,70,"pointerdown"));const guides=view.toolHost.adapter.guides;
+      document.defaultView.getComputedStyle=()=>{throw new Error("direction switch read computed style");};
+      let initialAnimations;
+      for(const direction of path) {
+        view.onPointerMove(event(...points[direction]));tick();expect(view.toolHost.gesture.session.direction).toBe(direction);
+        const angle=["right","left"].includes(direction)?90:0;expect(guides.angle).toBe(angle);
+        initialAnimations ??= animations.length;expect(animations.length).toBe(initialAnimations);
+        for(const {rotation}of guides.lines) {
+          expect(rotation.style.transform).toBe(`rotate(${angle}deg)`);expect(guides.effects.has(rotation)).toBe(false);
+          expect(rotation.getAnimations()).toHaveLength(0);
+        }
+      }
+      view.onPointerEnd(event(110,70,"pointercancel"));expect(timers.size).toBe(0);
+    }
+  });
+
+  test("guide effects retire on motion preference changes, cancellation and close without delaying a final release", () => {
+    for(const finish of ["preference","pointercancel","pointerup","close","reduced"]) {
+      const {view,event,tick,attachSpacingUI,document,timers}=harness();attachSpacingUI();const listeners=new Set();
+      view.motionQuery={matches:finish==="reduced",addEventListener:(name,fn)=>listeners.add(fn),removeEventListener:(name,fn)=>listeners.delete(fn)};
+      const animations=recordAnimations(document,"createElementNS");view.toolHost.svg=(tag,attrs)=>{const el=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attrs))el.setAttribute(key,value);return el;};
+      add(view,"field",120,140);view.renderAll();view.activateTool("spacing");view.onPointerDown(event(70,70,"pointerdown"));const guides=view.toolHost.adapter.guides;
+      view.onPointerMove(event(110,70));tick();view.onPointerMove(event(70,120));tick();
+      if(finish==="preference") {view.motionQuery.matches=true;for(const fn of listeners)fn();expect(guides.effects.size).toBe(0);view.toolHost.deactivate();}
+      else if(finish==="close")view.toolHost.deactivate();
+      else view.onPointerEnd(event(70,130,finish==="pointerup"?"pointerup":"pointercancel"));
+      expect(guides.root.parentNode).toBeNull();expect(guides.effects.size).toBe(0);expect(listeners.size).toBe(0);expect(timers.size).toBe(0);
+      expect(animations.every(a=>a.cancelled)).toBe(true);expect(view.engine.history.undoCount).toBe(finish==="pointerup"?1:0);
+      if(finish==="pointerup"){expect(view.engine.document.getNode("field").bbox.minY).toBe(200);expect(view.toolHost.mode).toBeNull();}
+      if(finish==="reduced")expect(animations).toHaveLength(0);
+    }
+  });
+
+  test("partial recognized fields get detached fragments only during preview and restore them on direction switch or cancel", () => {
+    const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
+    const left=createStroke([{x:10,y:60},{x:30,y:70}],{id:"left"}),right=createStroke([{x:120,y:60},{x:140,y:70}],{id:"right"});
+    view.engine.document.addNode({id:"word",kind:"text",strokes:[left,right],bbox:bboxOfStrokes([left,right]),recognizedText:"word",renderMode:"text"});view.renderAll();
+    const before=view.getViewData(),nodes=view.engine.document.nodes,source=view.renderedNodes.get("word");view.activateTool("spacing");view.onPointerDown(event(70,40,"pointerdown"));
+    view.onPointerMove(event(100,40));tick();const first=view.toolHost.transformPreview;
+    expect(first.temporary).toHaveLength(4);expect(source.nodeLayer.style.visibility).toBe("hidden");expect(view.engine.document.nodes).toBe(nodes);
+    view.onPointerMove(event(70,80));tick();expect(first.temporary.every(layer=>!layer.parentNode)).toBe(true);
+    expect(source.nodeLayer.style.visibility).toBe("");expect(view.toolHost.transformPreview.nodes[0].recognizedText).toBe("word");
+    view.onPointerEnd(event(70,80,"pointercancel"));expect(source.nodeLayer.style.visibility).toBe("");expect(view.nodeGroup.children).toEqual([source.nodeLayer]);
+    expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
+  });
+
+  test("same-direction frames only change SVG matrices; release performs a single geometry rebuild and render", () => {
+    const {view,event,tick,attachSpacingUI,frames}=harness();attachSpacingUI();add(view,"moving",120);add(view,"fixed",10);view.engine.document.rebuildIndexesAndGrid();view.renderAll();
+    const document=view.engine.document,before=view.getViewData();let rebuilds=0,computations=0,renders=0;
+    const rebuild=document.rebuildIndexesAndGrid.bind(document),compute=document.computeNodeCells.bind(document),render=view.renderAll.bind(view);
+    document.rebuildIndexesAndGrid=()=>{rebuilds++;return rebuild();};document.computeNodeCells=(...args)=>{computations++;return compute(...args);};view.renderAll=()=>{renders++;return render();};
+    view.activateTool("spacing");view.onPointerDown(event(70,40,"pointerdown"));
+    for(let i=1;i<=20;i++){view.onPointerMove(event(80+i,40));tick();}
+    expect(rebuilds).toBe(0);expect(computations).toBe(0);expect(renders).toBe(0);expect(view.getViewData()).toBe(before);
+    view.onPointerEnd(event(120,40,"pointerup"));expect(rebuilds).toBe(1);expect(computations).toBe(1);expect(renders).toBe(1);expect(frames.size).toBe(0);
+  });
+
+  test("repeated direction switches reuse detached OCR fragments and sync overlays only with the current selection", () => {
+    const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
+    const strokes=[[20,20],[120,20],[20,120],[120,120]].map(([x,y],i)=>createStroke([{x,y},{x:x+10,y:y+10}],{id:`quadrant-${i}`}));
+    view.engine.document.addNode({id:"page",kind:"text",strokes,bbox:bboxOfStrokes(strokes),recognizedText:"four quadrants",renderMode:"text"});
+    view.renderAll();const before=view.getViewData(),source=view.renderedNodes.get("page");
+    const document=view.engine.document,compute=document.computeNodeCells.bind(document),render=view.renderNode.bind(view);let computations=0,renders=0;
+    document.computeNodeCells=(...args)=>{computations++;return compute(...args);};view.renderNode=(...args)=>{renders++;return render(...args);};
+    const overlays=[];view.markdownEmbeds={exitReading(){},cancelTap(){},canvasInput(){},moveTap(){},finishTap(){},sync:preview=>overlays.push(preview)};
+    view.activateTool("spacing");view.onPointerDown(event(70,70,"pointerdown"));
+    const points=[[110,70],[70,110],[30,70],[70,30]],previews=[];
+    const move=i=>{view.onPointerMove(event(...points[i%4]));tick();return view.toolHost.transformPreview;};
+    for(let i=0;i<4;i++)previews.push(move(i));
+    expect(previews.every(preview=>preview.temporary.length===4)).toBe(true);
+    const prepared=[computations,renders];overlays.length=0;
+    for(let i=0;i<24;i++) {
+      const preview=move(i);expect(preview).toBe(previews[i%4]);expect(preview.temporary.every(layer=>layer.parentNode)).toBe(true);
+      expect(source.nodeLayer.style.visibility).toBe("hidden");expect(view.nodeGroup.children).toHaveLength(3);
+      expect([computations,renders]).toEqual(prepared);expect(overlays.at(-1)?.movingIds.size).toBe(2);
+    }
+    expect(overlays).toHaveLength(24);expect(overlays.every(Boolean)).toBe(true);expect(view.getViewData()).toBe(before);
+    view.onPointerEnd(event(70,30,"pointercancel"));
+    expect(overlays.at(-1)).toBeNull();expect(source.nodeLayer.style.visibility).toBe("");expect(view.nodeGroup.children).toEqual([source.nodeLayer]);
+    expect(previews.every(preview=>preview.temporary.every(layer=>!layer.parentNode))).toBe(true);
+    expect(view.toolHost.transformPreviews).toBeNull();expect(view.engine.history.undoCount).toBe(0);
+  });
+
+  test("spacing previews and commits a multiline enclosure as one unit through direction switches and undo", async () => {
+    const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
+    const frame={...createStroke([{x:0,y:0},{x:200,y:0},{x:200,y:200},{x:0,y:200},{x:0,y:0}],{id:"frame"}),primitive:"rectangle",barrier:true};
+    view.engine.document.addNode({id:"frame-node",kind:"shape",primitive:"rectangle",strokes:[frame],bbox:frame.bbox});
+    add(view,"top-line",140,40);add(view,"bottom-line",140,140);
+    view.engine.document.addWetStroke(createStroke([{x:130,y:80},{x:160,y:90}],{id:"wet-line"}));view.renderAll();
+    const before=view.getViewData(),layers=[view.renderedNodes.get("frame-node").nodeLayer,view.renderedNodes.get("top-line").nodeLayer,
+      view.renderedNodes.get("bottom-line").nodeLayer,view.strokePaths.get("wet-line")];
+    view.activateTool("spacing");view.onPointerDown(event(100,100,"pointerdown"));
+    for(const [x,y]of [[140,100],[100,140],[60,100],[100,60],[140,100]]) {
+      view.onPointerMove(event(x,y));tick();const session=view.toolHost.gesture.session;
+      const transforms=layers.map(layer=>layer.getAttribute("transform"));expect(new Set(transforms).size).toBe(1);
+      if(session.selection.strokeIds.includes("frame"))expect(session.selection.strokeIds).toHaveLength(4);else expect(session.selection.strokeIds).toHaveLength(0);
+      expect(view.getViewData()).toBe(before);
+    }
+    view.onPointerEnd(event(150,100,"pointerup"));expect(view.engine.history.undoCount).toBe(1);
+    expect(view.engine.document.getNode("frame-node").bbox.minX).toBe(50);
+    expect(view.engine.document.getNode("top-line").bbox.minX).toBe(190);expect(view.engine.document.getNode("bottom-line").bbox.minX).toBe(190);
+    expect(view.engine.getWetStrokes()[0].bbox.minX).toBe(180);expect(view.toolHost.transformPreviews).toBeNull();
+    await view.undo();expect(JSON.parse(view.getViewData())).toEqual(JSON.parse(before));await view.redo();expect(view.engine.document.getNode("frame-node").bbox.minX).toBe(50);
+  });
+
+  test("tap, subthreshold jitter, empty half-plane, returned gesture and A4 clamp create no undo or save", () => {
+    for(const mode of ["tap","jitter","empty","return","clamp"]) {
+      const {view,event,tick,attachSpacingUI}=harness(mode==="clamp"?"a4-grid":"free-dots");attachSpacingUI();add(view,"field",mode==="clamp"?620:120);
+      if(mode==="clamp")view.engine.document.nodes[0].strokes[0].bbox.maxX=640;
+      view.renderAll();const before=view.getViewData();let saves=0;view.saveNow=()=>{saves++;};view.activateTool("spacing");view.onPointerDown(event(70,40,"pointerdown"));
+      const end=mode==="jitter"?[73,42]:mode==="empty"?[70,0]:mode==="clamp"?[170,40]:[70,40];
+      if(mode==="return"){view.onPointerMove(event(170,40));tick();}
+      if(mode==="empty"){view.onPointerMove(event(...end));tick();view.renderAll();expect(view.toolHost.bbox).toBeNull();}
+      view.onPointerEnd(event(...end,"pointerup"));expect(view.engine.history.undoCount).toBe(0);expect(saves).toBe(0);expect(view.getViewData()).toBe(before);expect(view.toolHost.mode).toBeNull();
+    }
+  });
+
+  test("A4 dividers follow the clamped distance and downward moves extend the document surface", () => {
+    const {view,event,tick,attachSpacingUI}=harness("a4-grid");attachSpacingUI();add(view,"field",590);view.renderAll();
+    view.activateTool("spacing");view.onPointerDown(event(500,40,"pointerdown"));view.onPointerMove(event(700,40));tick();
+    const dx=view.toolHost.gesture.session.transform.dx;expect(dx).toBeGreaterThan(0);expect(dx).toBeLessThan(30);
+    expect(view.toolHost.adapter.guides.lines[1].position.style.transform).toBe(`translate(${dx}px, 0px)`);view.onPointerEnd(event(700,40,"pointerup"));
+    expect(view.engine.document.getNode("field").bbox.maxX).toBeLessThanOrEqual(640);
+    view.activateTool("spacing");view.onPointerDown(event(500,40,"pointerdown"));view.onPointerEnd(event(500,4000,"pointerup"));
+    expect(view.surfaceHeight).toBeGreaterThan(4000);
+  });
+
+  test("cancel, capture loss, blur, Escape, pan, tool/pen switches and close discard pending previews", async () => {
+    for(const end of ["pointercancel","lostpointercapture","blur","Escape","Space","pan","tool","pen","close"]) {
+      const {view,event,tick,attachSpacingUI,frames}=harness();attachSpacingUI();add(view,"moving",120);view.renderAll();const before=view.getViewData();
+      view.activateTool("spacing");view.onPointerDown(event(70,40,"pointerdown"));view.onPointerMove(event(120,40));tick();view.onPointerMove(event(160,40));
+      if(end==="blur")view.onWindowBlur();else if(end==="Escape"||end==="Space")keyboard(view,end);
+      else if(end==="tool")view.activateTool("scissors");else if(end==="pen")view.selectPen("accent-pen");else if(end==="close")await view.onClose();
+      else if(end==="pan")view.onPointerMove({...event(150,40),pointerType:"pen",buttons:2,stopPropagation(){}});
+      else view.onPointerEnd(event(160,40,end));tick();
+      expect(view.toolHost.busy).toBe(false);expect(view.engine.history.undoCount).toBe(0);expect(view.getViewData()).toBe(before);expect(frames.size).toBe(0);
+      expect(view.renderedNodes.get("moving").nodeLayer.attributes.transform).toBeUndefined();expect(view.toolHost.transformPreview).toBeNull();
+      if(!["close","tool","pen"].includes(end))view.toolHost.deactivate();
+    }
+  });
+
+  test("spacing blocks pressure Pie throughout the gesture and restores it after returning to writing", () => {
+    for(const pressure of [.4,1]) {
+      const {view,event,tick,advance,attachPie,attachSpacingUI}=harness();attachSpacingUI();const pie=attachPie();add(view,"field",120);view.renderAll();view.saveNow=()=>{};view.activateTool("spacing");
+      const pen=(x,y,type,force=1)=>({...event(x,y,type),pointerType:"pen",pressure:force});const before=view.getViewData();
+      view.onPointerDown(pen(70,40,"pointerdown",pressure));
+      view.onPointerRawUpdate(pen(70,40,"pointerrawupdate"));view.onPointerMove(pen(70,40));advance(500);tick(16);tick(32);
+      expect(pie.isActive).toBe(false);expect(pie.isOpen).toBe(false);expect(view.toolHost.busy).toBe(true);
+      expect(view.toolHost.adapter.guides.angle).toBeNull();expect(view.toolHost.adapter.guides.arms).toHaveLength(4);
+      view.onPointerMove(pen(110,40));tick();view.onPointerRawUpdate(pen(110,40,"pointerrawupdate"));advance(500);tick(32);
+      expect(pie.isActive).toBe(false);expect(view.toolHost.busy).toBe(true);expect(view.getViewData()).toBe(before);
+      expect(view.renderedNodes.get("field").nodeLayer.attributes.transform).toBe("matrix(1 0 0 1 40 0)");
+      view.onPointerEnd(pen(120,40,"pointerup"));expect(view.toolHost.mode).toBeNull();expect(view.engine.document.getNode("field").bbox.minX).toBe(170);
+      expect(view.engine.history.undoCount).toBe(1);expect(view.engine.getWetStrokes()).toHaveLength(0);expect(view.svg.hasPointerCapture(1)).toBe(false);
+      const after=view.getViewData();view.onPointerDown(pen(300,300,"pointerdown"));advance(0);tick(16);tick(32);
+      expect(pie.isOpen).toBe(true);expect(view.pressMode).toBe("pie");view.onPointerEnd(pen(300,300,"pointerup"));
+      expect(view.getViewData()).toBe(after);expect(view.engine.history.undoCount).toBe(1);
+    }
+  });
+
+  test("palette owns only inside UI contacts and its close button preserves ordinary outside anchor input", () => {
+    const {view,event,attachSpacingUI,document}=harness();attachSpacingUI();const listeners=new Map();
+    document.addEventListener=(name,handler)=>listeners.set(name,handler);document.removeEventListener=(name,handler)=>{if(listeners.get(name)===handler)listeners.delete(name);};
+    add(view,"field",120);view.renderAll();view.activateTool("spacing");const menu=view.toolHost.adapter.menu;let consumed=0;
+    const outside={...event(70,40,"pointerdown"),target:view.svg,stopImmediatePropagation(){consumed++;}};listeners.get("pointerdown")(outside);
+    expect(consumed).toBe(0);expect(menu.pointer).toBeNull();view.onPointerDown(outside);expect(view.toolHost.busy).toBe(true);view.toolHost.cancelGesture();
+    const inside={...event(20,20,"pointerdown"),target:menu.closeButton,stopImmediatePropagation(){consumed++;}};listeners.get("pointerdown")(inside);expect(consumed).toBe(1);
+    listeners.get("pointerup")({...inside,type:"pointerup"});expect(view.toolHost.mode).toBeNull();expect(listeners.size).toBe(0);expect(view.engine.history.undoCount).toBe(0);
+  });
+
+  test("palette close-button focus still allows Space and double-Space exit, and idle mode defers background compilation", async () => {
+    const {view,event,attachSpacingUI}=harness();attachSpacingUI();add(view,"field",120);view.renderAll();
+    view.activateTool("spacing");const target=view.toolHost.adapter.menu.closeButton;target.focus();keyboard(view,"Space",target);view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
+    keyboard(view,"Space",view.scrollEl);view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.toolHost.mode).toBeNull();
+    view.engine.document.addWetStroke(createStroke([{x:100,y:10},{x:110,y:20}],{id:"wet"}));
+    view.activateTool("spacing");expect(view.runBackground("compile")).toBeNull();await view.compileAndSave();expect(view.engine.getWetStrokes()).toHaveLength(1);
+    view.onPointerDown(event(70,40,"pointerdown"));view.onPointerEnd(event(100,40,"pointerup"));expect(view.engine.getWetStrokes()).toHaveLength(1);
   });
 });
 

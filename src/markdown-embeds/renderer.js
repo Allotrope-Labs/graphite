@@ -84,9 +84,10 @@ class MarkdownEmbedRenderer {
   }
   sync(preview = this.preview) {
     if (this.closed) return;
+    const previousPreview = this.preview;
     this.preview = preview;
     const readingViewport = this.reading && this.viewport();
-    const defer = this.view.drawing || this.hasContact;
+    const defer = (this.view.drawing && !preview && !previousPreview) || this.hasContact;
     // Existing page DOM and geometry stay fixed under a contact, but a held
     // canvas pan may bring new pages into reading without waiting for pen-up.
     if (defer && (!this.reading || !this.canvasPointer)) {

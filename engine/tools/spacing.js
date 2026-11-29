@@ -1,0 +1,152 @@
+const { bboxOfStrokes, computeBBox } = require("../geometry");
+const { visualInk, StrokeSpatialIndex } = require("../stroke-selection");
+const { strokeIdentityIds } = require("../stroke-identity");
+const { containsStroke } = require("./geometry");
+const { partNode } = require("./field-topology");
+
+const DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y", 1], up: ["y", -1] });
+
+// Integrate actual ink length on either side of an infinite axis-aligned line.
+// move markers never connect separate symbol paths; sampling density is irrelevant.
+function sideMeasure(strokes, axis, boundary) {
+  let score = 0, length = 0, first = 0;
+  for (const stroke of strokes) {
+    const points = visualInk(stroke).points;
+    if (!first && points.length) first = Math.sign(points[0][axis] - boundary);
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      if (b.move) continue;
+      const size = Math.hypot(b.x - a.x, b.y - a.y), av = a[axis] - boundary, bv = b[axis] - boundary;
+      length += size;
+      if (av * bv < 0) {
+        const fraction = Math.abs(av) / (Math.abs(av) + Math.abs(bv));
+        score += size * (fraction * Math.sign(av) + (1 - fraction) * Math.sign(bv));
+      } else score += size * Math.sign(av || bv);
+    }
+  }
+  return Math.abs(score) > Math.max(1, length) * 1e-10 ? Math.sign(score) : first;
+}
+
+class SpacingSession {
+  constructor(tools, point, options = {}) {
+    if (!point || ![point.x, point.y].every(Number.isFinite)) throw new Error("Некорректная граница раздвигания");
+    this.tools = tools; this.engine = tools.engine; this.document = this.engine.document;
+    this.point = { x: point.x, y: point.y }; this.before = this.document.captureHistoryState();
+    this.nodes = this.document.nodes.slice(); this.wet = this.document.wetStrokes.slice();
+    this.sourceNodes = this.before.nodes; this.sourceWet = this.before.wetStrokes;
+    this.strokes = this.sourceWet.concat(this.sourceNodes.flatMap(node => node.strokes));
+    this.canvas = { ...this.document.canvas }; this.cache = new Map(); this.deferred = true;
+    this.closed = false; this.changed = false; this.direction = null; this.transform = { dx: 0, dy: 0, scale: 1 };
+    this.widthFor = options.widthFor || (stroke => this.engine.widths.width(stroke));
+    this.boundsForNode = options.boundsForNode;
+    this.selection = { nodeIds: [], strokeIds: [], bbox: null };
+    this.originals = []; this.wetOriginals = []; this.units = this.buildUnits();
+  }
+
+  buildUnits() {
+    const groups = this.sourceWet.map(stroke => [stroke]).concat(this.sourceNodes.flatMap(node =>
+      node.primitive || node.topology?.joins.length ? [node.strokes] : node.strokes.map(stroke => [stroke])));
+    // Many physical strokes may share one logical origin. Keep that identity atomic.
+    const parents = groups.map((_, i) => i), sizes = groups.map(group => group.length), aliases = new Map(), groupByStroke = new Map();
+    const find = i => parents[i] === i ? i : (parents[i] = find(parents[i]));
+    const join = (a, b) => {
+      a = find(a); b = find(b); if (a === b) return;
+      if (sizes[a] < sizes[b]) [a, b] = [b, a];
+      parents[b] = a; sizes[a] += sizes[b];
+    };
+    groups.forEach((group, i) => group.forEach(stroke => groupByStroke.set(stroke.id, i)));
+    groups.forEach((group, i) => { for (const id of group.flatMap(strokeIdentityIds)) {
+      if (aliases.has(id)) join(i, aliases.get(id)); else aliases.set(id, i);
+    } });
+    // Spacing treats an enclosure and every contained stroke as one frozen unit,
+    // in both directions. This is independent of text lines, nodes and draw order.
+    const shapes = this.sourceNodes.flatMap(node => node.topology
+      ? node.topology.parts.map(part => partNode(node, part, node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)))) : [node])
+      .concat(this.strokes.map(stroke => ({ primitive:stroke.primitive, ellipse:stroke.ellipse, strokes:[stroke] })))
+      .filter(node => ["rectangle", "ellipse"].includes(node.primitive) && node.strokes.length);
+    const index = shapes.length && new StrokeSpatialIndex(this.strokes), seen = new Set();
+    for (const shape of shapes) {
+      const key = shape.strokes.map(stroke => stroke.id).join("\0");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const owner = groupByStroke.get(shape.strokes[0].id);
+      for (const stroke of shape.strokes) join(owner, groupByStroke.get(stroke.id));
+      for (const stroke of index.query(bboxOfStrokes(shape.strokes.map(visualInk)))) {
+        if (containsStroke(shape, visualInk(stroke))) join(owner, groupByStroke.get(stroke.id));
+      }
+    }
+    const units = new Map(); groups.forEach((group, i) => { const root = find(i);
+      if (!units.has(root)) units.set(root, []); units.get(root).push(...group);
+    });
+    return [...units.values()];
+  }
+
+  select(direction) {
+    if (this.cache.has(direction)) return this.cache.get(direction);
+    const [axis, sign] = DIRECTIONS[direction], selected = new Set();
+    for (const unit of this.units) if (sideMeasure(unit, axis, this.point[axis]) === sign) for (const stroke of unit) selected.add(stroke.id);
+    const strokes = this.strokes.filter(stroke => selected.has(stroke.id));
+    const selection = { nodeIds: this.nodes.filter(node => node.strokes.some(stroke => selected.has(stroke.id))).map(node => node.id),
+      strokeIds: strokes.map(stroke => stroke.id), bbox: strokes.length ? bboxOfStrokes(strokes.map(visualInk)) : null };
+    let session = null;
+    if (strokes.length) {
+      const { TransformSession } = require("./index");
+      session = new TransformSession(this.tools, [], { deferred: true, before: this.before, selection, remapSplits:true,
+        sourceNodes:this.sourceNodes, sourceWet:this.sourceWet, separations:this.before.separations, reserves:this.before.contentReserves });
+      session.label = "spacing";
+    }
+    // Clamp the complete moving group, including attached archived descendants.
+    let bounds = selection.bbox && { ...selection.bbox };
+    const extend = box => { if (!box) return; if (!bounds) bounds = { ...box };
+      else { bounds.minX = Math.min(bounds.minX, box.minX); bounds.minY = Math.min(bounds.minY, box.minY);
+        bounds.maxX = Math.max(bounds.maxX, box.maxX); bounds.maxY = Math.max(bounds.maxY, box.maxY); } };
+    const extendStroke = stroke => { const box = visualInk(stroke).bbox, radius = this.widthFor(stroke) / 2;
+      extend({ minX: box.minX - radius, minY: box.minY - radius, maxX: box.maxX + radius, maxY: box.maxY + radius }); };
+    for (const stroke of strokes) extendStroke(stroke);
+    for (const node of session?.originals || []) if (this.boundsForNode) extend(this.boundsForNode(node));
+    const ids = new Set(strokes.flatMap(strokeIdentityIds)), reserves = new Set();
+    let more = true;
+    while (more) { more = false; for (const reserve of this.before.contentReserves) if (!reserves.has(reserve.id) && reserve.ownerStrokeIds.some(id => ids.has(id))) {
+      reserves.add(reserve.id); more = true;
+      extend(computeBBox(reserve.placement.polygon));
+      for (const stroke of reserve.wetStrokes.concat(reserve.nodes.flatMap(node => node.strokes))) {
+        extendStroke(stroke); strokeIdentityIds(stroke).forEach(id => ids.add(id));
+      }
+    } }
+    const result = { session, selection, bounds }; this.cache.set(direction, result); return result;
+  }
+
+  update({ direction, distance = 0 } = {}) {
+    if (this.closed || !DIRECTIONS[direction] || !Number.isFinite(distance) || distance < 0) return false;
+    const next = this.select(direction), [axis, sign] = DIRECTIONS[direction];
+    let amount = distance;
+    if (this.canvas.mode === "a4-grid" && next.bounds) {
+      const box = next.bounds, width = this.canvas.widthCells * this.canvas.cellSize;
+      const limit = axis === "x" ? sign < 0 ? box.minX : width - box.maxX : sign < 0 ? box.minY : Infinity;
+      amount = Math.min(amount, Math.max(0, limit));
+    }
+    if (!next.selection.strokeIds.length) amount = 0;
+    this.direction = direction; this.selection = next.selection; this.current = next.session;
+    this.originals = this.current?.originals || []; this.wetOriginals = this.current?.wetOriginals || [];
+    this.draftNodes = this.current?.draftNodes; this.previewKey = next;
+    this.transform = { scale: 1, dx: axis === "x" ? sign * amount : 0, dy: axis === "y" ? sign * amount : 0 };
+    this.changed = amount > 1e-8; this.current?.update(this.transform); return true;
+  }
+
+  commit() {
+    if (this.closed) return false;
+    this.closed = true;
+    if (!this.changed || !this.current) return false;
+    // A stale gesture must never overwrite a concurrent document edit.
+    if (this.engine.document !== this.document || this.document.nodes.length !== this.nodes.length ||
+      this.document.nodes.some((node, i) => node !== this.nodes[i]) || this.document.wetStrokes.length !== this.wet.length ||
+      this.document.wetStrokes.some((stroke, i) => stroke !== this.wet[i]) ||
+      JSON.stringify(this.document.captureHistoryState()) !== JSON.stringify(this.before) ||
+      JSON.stringify(this.document.canvas) !== JSON.stringify(this.canvas)) return false;
+    try { return this.current.commit(); } catch (error) { this.current.cancel(); throw error; }
+  }
+
+  cancel() { if (this.closed) return; this.closed = true; for (const entry of this.cache.values()) entry.session?.cancel(); }
+}
+
+module.exports = { SpacingSession, sideMeasure, DIRECTIONS };

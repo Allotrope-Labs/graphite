@@ -115,6 +115,34 @@ function topologyCells(document, node, options) {
   return cells;
 }
 
+// A split is one-to-many, unlike paperclip's ID replacement. Keep collection
+// references to both fragments and resolve singular bindings to the nearer one.
+function remapSplitReferences(document, splits) {
+  const nodes = new Map(document.nodes.map(node => [node.id, node]));
+  const update = node => {
+    let result = node;
+    const assign = (key, value) => { if (result === node) result = { ...node }; result[key] = value; };
+    for (const key of ["groupedNodeIds", "enclosedNodeIds"]) if (node[key]?.some(id => splits.has(id))) {
+      assign(key, [...new Set(node[key].flatMap(id => splits.get(id) || [id]).filter(id => id !== node.id))]);
+    }
+    for (const key of ["targetNodeId", "fromNodeId", "toNodeId"]) if (splits.has(node[key])) {
+      const point = { x:(node.bbox.minX + node.bbox.maxX) / 2, y:(node.bbox.minY + node.bbox.maxY) / 2 };
+      const candidates = splits.get(node[key]).map(id => nodes.get(id)).filter(item => item && item.id !== node.id);
+      candidates.sort((a,b) => pointToBBoxDistanceSq(point.x,point.y,a.bbox) - pointToBBoxDistanceSq(point.x,point.y,b.bbox));
+      assign(key,candidates[0]?.id || null); if (key === "targetNodeId") assign("targetLineId",null);
+    }
+    if (node.topology) {
+      const parts = node.topology.parts.map(part => { const descriptor = update(part.descriptor); return descriptor === part.descriptor ? part : { ...part, descriptor }; });
+      if (parts.some((part,i) => part !== node.topology.parts[i])) assign("topology",{ ...node.topology,parts });
+    }
+    return result;
+  };
+  document.nodes = document.nodes.map(update);
+  document.contentReserves = document.contentReserves.map(reserve => {
+    const next = reserve.nodes.map(update); return next.some((node,i) => node !== reserve.nodes[i]) ? { ...reserve,nodes:next } : reserve;
+  });
+}
+
 function pruneTopology(node) {
   if (!node.topology) return;
   node.topology = normalizeTopology(node.topology, node.strokes);
@@ -126,4 +154,4 @@ function partNode(node, part, strokes) {
 }
 
 module.exports = { copy, normalizeTopology, topologyOf, partIds, normalizeSeparations, canAutoMerge,
-  inheritTopology, remapNodeReferences, topologyCells, pruneTopology, partNode };
+  inheritTopology, remapNodeReferences, remapSplitReferences, topologyCells, pruneTopology, partNode };

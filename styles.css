@@ -392,6 +392,14 @@
 }
 .graphite-tool-status[hidden] { display: none; }
 .has-field-tool .graphite-svg { cursor: crosshair; }
+.graphite-spacing-guides { pointer-events: none; }
+.graphite-spacing-guide { stroke: var(--interactive-accent); stroke-width: 1.75; stroke-linecap: round; stroke-opacity: .55; vector-effect: non-scaling-stroke; pointer-events: none; }
+.graphite-spacing-crosshair, .graphite-spacing-crosshair line, .graphite-spacing-position, .graphite-spacing-rotation { transform-box: view-box; transform-origin: 0 0; }
+.graphite-spacing-reveal { transform-box: fill-box; }
+.graphite-spacing-guide.is-origin { stroke-dasharray: 6 4; stroke-opacity: .35; }
+.graphite-spacing-guide.is-crosshair { stroke-opacity: .7; }
+.graphite-spacing-menu .graphite-spacing-help { margin: 5px 7px 9px; color: var(--graphite-text-muted); font-size: 12px; line-height: 18px; }
+.graphite-spacing-readout { display: block; margin: 0 7px 7px; color: var(--graphite-text); font-size: 12px; line-height: 18px; }
 
 .graphite-erase-target,
 .graphite-stroke-active.graphite-erase-active {
@@ -1122,6 +1130,11 @@
   pointer-events: none;
   opacity: 0.75;
   transition: opacity 100ms ease, fill 100ms ease;
+}
+
+.graphite-pie-sector[data-pen="accent-pen"] .graphite-pie-label {
+  fill: var(--color-red, var(--graphite-pie-ink));
+  opacity: 1;
 }
 
 .graphite-pie-sector.is-active .graphite-pie-label {

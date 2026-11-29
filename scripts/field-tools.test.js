@@ -13,6 +13,220 @@ function field(engine, id, strokes, metadata = {}) {
 }
 const geometry = engine => engine.getContentStrokes().map(stroke => ({ id: stroke.id, points: stroke.points })).sort((a,b)=>a.id.localeCompare(b.id));
 
+test("spacing chooses all four infinite half-planes, stages wet and compiled ink, and records exactly one undo", () => {
+  for (const [direction, axis, sign] of [["right","x",1],["left","x",-1],["down","y",1],["up","y",-1]]) {
+    const engine = makeEngine(), points = (side, far = 0) => axis === "x"
+      ? [{x:side * 80,y:far},{x:side * 100,y:far + 10}] : [{x:far,y:side * 80},{x:far + 10,y:side * 100}];
+    field(engine,"moving",[createStroke(points(sign),{id:"compiled"})]);
+    field(engine,"fixed",[createStroke(points(-sign),{id:"fixed"})]);
+    engine.document.addWetStroke(createStroke(points(sign,10000),{id:"wet"}));
+    const before = engine.serialize(), nodes = engine.document.nodes, grid = engine.document.grid.cells;
+    const session = engine.tools.beginSpacing({x:0,y:0});session.update({direction,distance:35});
+    expect(session.selection.strokeIds.sort()).toEqual(["compiled","wet"]);
+    expect(engine.serialize()).toBe(before);expect(engine.document.nodes).toBe(nodes);expect(engine.document.grid.cells).toBe(grid);
+    expect(engine.history.undoCount).toBe(0);expect(session.commit()).toBe(true);expect(session.commit()).toBe(false);
+    expect(engine.history.undoCount).toBe(1);expect(engine.document.getNode("moving").strokes[0].points[0][axis]).toBe(sign * 115);
+    expect(engine.getWetStrokes()[0].points[0][axis]).toBe(sign * 115);expect(engine.document.getNode("fixed").strokes[0].points[0][axis]).toBe(-sign * 80);
+    const after = engine.serialize();expect(engine.undo()).toBe("spacing");expect(JSON.parse(engine.serialize())).toEqual(JSON.parse(before));
+    expect(engine.redo()).toBe("spacing");expect(JSON.parse(engine.serialize())).toEqual(JSON.parse(after));
+    const loaded = makeEngine();loaded.load(after);expect(geometry(loaded)).toEqual(geometry(engine));
+  }
+});
+
+test("spacing integrates length, respects disjoint visual paths, and leaves ink exactly on the boundary stationary", () => {
+  const engine = makeEngine();
+  const add = (id, points, extra = {}) => engine.document.addWetStroke({...createStroke(points,{id}),...extra});
+  add("mostly-right",[{x:-10,y:0},{x:1,y:0},{x:2,y:0},{x:3,y:0},{x:40,y:0}]);
+  add("mostly-left",[{x:-40,y:10},{x:-3,y:10},{x:-2,y:10},{x:-1,y:10},{x:10,y:10}]);
+  add("tie-left",[{x:-20,y:20},{x:20,y:20}]);add("tie-right",[{x:20,y:30},{x:-20,y:30}]);
+  add("boundary",[{x:0,y:-200},{x:0,y:200}]);add("dot",[{x:30,y:90}]);
+  add("symbol",[{x:-1000,y:40},{x:-900,y:40}],{primitive:"symbol",symbol:{paths:[[{x:10,y:40},{x:30,y:40}],[{x:-5,y:40},{x:-6,y:40}]]}});
+  add("broken",[{x:-1,y:50},{x:-2,y:50},{x:100,y:50,move:true},{x:104,y:50}]);
+  const session = engine.tools.beginSpacing({x:0,y:0});session.update({direction:"right",distance:20});
+  expect(session.selection.strokeIds.sort()).toEqual(["broken","dot","mostly-right","symbol","tie-right"]);
+  session.update({direction:"left",distance:20});expect(session.selection.strokeIds.sort()).toEqual(["mostly-left","tie-left"]);
+  session.cancel();expect(engine.history.undoCount).toBe(0);
+});
+
+test("spacing changes direction from original geometry, caches membership, and cancels/no-ops without rebuilding", () => {
+  const engine = makeEngine();field(engine,"a",[ink("a",60)]);field(engine,"b",[ink("b",-100)]);
+  const before=engine.serialize(), nodes=engine.document.nodes, grid=engine.document.grid.cells;
+  let rebuilds=0;const rebuild=engine.document.rebuildIndexesAndGrid.bind(engine.document);
+  engine.document.rebuildIndexesAndGrid=()=>{rebuilds++;return rebuild();};
+  const session=engine.tools.beginSpacing({x:0,y:0});session.update({direction:"right",distance:200});const key=session.previewKey;
+  session.update({direction:"left",distance:30});session.update({direction:"down",distance:45});session.update({direction:"right",distance:7});
+  expect(session.previewKey).toBe(key);expect(session.originals[0].strokes[0].points[0].x).toBe(60);
+  expect(engine.serialize()).toBe(before);session.cancel();expect(session.update({direction:"right",distance:20})).toBe(false);
+  expect(rebuilds).toBe(0);expect(engine.document.nodes).toBe(nodes);expect(engine.document.grid.cells).toBe(grid);
+  for(const distance of [0,40]) {
+    const noOp=engine.tools.beginSpacing({x:0,y:500});noOp.update({direction:distance?"down":"right",distance});
+    expect(noOp.commit()).toBe(false);
+  }
+  const returned=engine.tools.beginSpacing({x:0,y:0});returned.update({direction:"right",distance:30});returned.update({direction:"right",distance:0});
+  expect(returned.commit()).toBe(false);expect(rebuilds).toBe(0);expect(engine.history.undoCount).toBe(0);
+});
+
+test("spacing splits ordinary OCR fields only on commit, preserves logical metadata and exclusions through reload", () => {
+  const engine=makeEngine();field(engine,"word",[ink("left",-60),ink("right",60)],{
+    recognizedText:"word",recognition:{confidence:1},renderMode:"text",baseline:30,lines:[{id:"line",strokeIds:["left","right"],bbox:{minX:-60,minY:16,maxX:72,maxY:31}}]});
+  field(engine,"binding",[ink("ref",0,200)],{targetNodeId:"word",targetLineId:"line",groupedNodeIds:["word"],enclosedNodeIds:["word"]});
+  engine.tags.add(["right"],"#spacing");engine.links.create(["left"],["right"]);engine.colors.set(["right"],{kind:"theme",role:"red"});
+  const metadata=JSON.stringify([engine.tags.all,engine.links.all,engine.document.strokeColorGroups]),before=engine.serialize(),count=engine.history.undoCount;
+  const session=engine.tools.beginSpacing({x:0,y:0});session.update({direction:"right",distance:50});expect(engine.serialize()).toBe(before);
+  expect(session.commit()).toBe(true);expect(engine.history.undoCount).toBe(count+1);
+  const fragments=engine.getNodes().filter(node=>node.strokes.some(stroke=>["left","right"].includes(stroke.id)));
+  expect(fragments).toHaveLength(2);for(const node of fragments){expect(node.recognizedText).toBeUndefined();expect(node.renderMode).toBeUndefined();expect(node.autoMergeLocked).toBe(true);}
+  expect(engine.document.separations).toHaveLength(1);expect(engine.document.getNode("binding").groupedNodeIds.sort()).toEqual(fragments.map(node=>node.id).sort());
+  expect(engine.document.getNode("binding").targetLineId).toBeNull();expect(JSON.stringify([engine.tags.all,engine.links.all,engine.document.strokeColorGroups])).toBe(metadata);
+  engine.document.mergeContentNodesByFieldOverlap();const loaded=makeEngine();loaded.load(engine.serialize());
+  expect(loaded.getNodes()).toHaveLength(3);engine.undo();expect(JSON.parse(engine.serialize())).toEqual(JSON.parse(before));engine.redo();expect(geometry(engine)).toEqual(geometry(loaded));
+});
+
+test("spacing preserves paperclipped blocks, nested containers and atomic logical origins", () => {
+  const engine=makeEngine();field(engine,"clip-a",[ink("clip-left",-20)]);field(engine,"clip-b",[ink("clip-right",70)]);
+  const joined=engine.tools.mergeFields(["clip-a","clip-b"]);
+  // Longer right-hand member makes the whole explicit block belong to the right.
+  joined.strokes[1]={...joined.strokes[1],points:[{x:70,y:16},{x:170,y:31}],bbox:{minX:70,minY:16,maxX:170,maxY:31}};
+  const rectangle=(id,x,y,size)=>{const stroke=createStroke([{x,y},{x:x+size,y},{x:x+size,y:y+size},{x,y:y+size},{x,y}],{id});return {...stroke,primitive:"rectangle",barrier:true};};
+  const outer=rectangle("outer",200,200,200),inner=rectangle("inner",220,220,80);
+  engine.document.addWetStroke(outer);field(engine,"inner-node",[inner],{primitive:"rectangle",kind:"shape"});
+  field(engine,"inside",[ink("inside",240,240)]);
+  engine.document.addWetStroke({...ink("alias-left",-60,500),originIds:["shared"]});
+  engine.document.addWetStroke({...ink("alias-right",30,500,100),originIds:["shared"]});
+  const session=engine.tools.beginSpacing({x:210,y:0});session.update({direction:"right",distance:40});
+  expect(session.selection.strokeIds.sort()).toEqual(["inner","inside","outer"]);session.commit();
+  expect(engine.getWetStrokes().find(stroke=>stroke.id==="outer").bbox.minX).toBe(240);expect(engine.document.getNode("inside").bbox.minX).toBe(280);
+  const second=engine.tools.beginSpacing({x:0,y:0});second.update({direction:"right",distance:30});
+  expect(second.selection.strokeIds).toContain("clip-left");expect(second.selection.strokeIds).toContain("clip-right");
+  expect(second.selection.strokeIds).toContain("alias-left");expect(second.selection.strokeIds).toContain("alias-right");second.commit();
+  expect(engine.document.getNode(joined.id).topology.joins).toHaveLength(1);
+  expect(engine.document.getNode(joined.id).strokes.find(stroke=>stroke.id==="clip-left").bbox.minX).toBe(10);
+});
+
+test("spacing never separates content from its enclosing frame, even when the frame alone belongs to the other side", () => {
+  const engine=makeEngine(),stroke=createStroke([{x:-100,y:-100},{x:100,y:-100},{x:100,y:100},{x:-100,y:100},{x:-100,y:-100}],{id:"frame"});
+  stroke.primitive="rectangle";stroke.barrier=true;field(engine,"frame",[stroke],{primitive:"rectangle",kind:"shape"});
+  field(engine,"inside",[ink("inside",40,0)]);
+  const session=engine.tools.beginSpacing({x:0,y:0});session.update({direction:"right",distance:200});
+  expect(session.selection.strokeIds.sort()).toEqual(["frame","inside"]);session.commit();engine.adaptEllipses();
+  expect(engine.document.getNode("frame").bbox.minX).toBe(100);expect(engine.document.getNode("frame").bbox.maxX).toBe(300);
+  expect(engine.document.getNode("inside").bbox.minX).toBe(240);
+});
+
+test("spacing freezes multiline rectangle/ellipse membership across all directions, wet/compiled storage, history and reload", () => {
+  for(const primitive of ["rectangle","ellipse"])for(const wetFrame of [false,true])for(const frameFirst of [false,true]) {
+    const engine=makeEngine(),ellipse={cx:100,cy:100,rx:100,ry:80,rotation:0};
+    const points=primitive==="rectangle" ? [[0,0],[200,0],[200,200],[0,200],[0,0]].map(([x,y])=>({x,y}))
+      : Array.from({length:81},(_,i)=>({x:100+100*Math.cos(i*Math.PI/40),y:100+80*Math.sin(i*Math.PI/40)}));
+    const frame={...createStroke(points,{id:"frame"}),primitive,barrier:true,...(primitive==="ellipse"?{ellipse,ellipseBase:ellipse}:{})};
+    const addFrame=()=>wetFrame?engine.document.addWetStroke(frame):field(engine,"frame-node",[frame],{kind:"shape",primitive,ellipse:frame.ellipse});
+    if(frameFirst)addFrame();
+    const rows=[ink("row-1",130,55),ink("row-2",40,90),ink("row-3",120,125)];
+    const outside=ink("outside",220,90);field(engine,"recognized",[...rows,outside],{recognizedText:"three lines and outside",renderMode:"text",
+      lines:rows.map((stroke,i)=>({id:`line-${i}`,strokeIds:[stroke.id],bbox:stroke.bbox}))});
+    engine.document.addWetStroke(ink("wet-row",80,125));
+    const inner={...createStroke([{x:70,y:70},{x:110,y:70},{x:110,y:110},{x:70,y:110},{x:70,y:70}],{id:"inner"}),primitive:"rectangle",barrier:true};
+    field(engine,"nested",[inner],{kind:"shape",primitive:"rectangle"});
+    engine.document.addWetStroke(ink("nested-ink",80,80,5));
+    // Visible symbol paths, rather than its obsolete recognition samples, determine membership.
+    engine.document.addWetStroke({...ink("symbol",-500,-500),primitive:"symbol",symbol:{paths:[[{x:110,y:145},{x:125,y:145}]]}});
+    // A stroke crossing the enclosure and one in the ellipse's bounding-box corner stay independent.
+    engine.document.addWetStroke(ink("crossing",190,100,40));
+    if(primitive==="ellipse")field(engine,"corner",[ink("corner",180,30,5)]);
+    if(!frameFirst)addFrame();
+    engine.document.rebuildIndexesAndGrid();
+    const before=engine.serialize(),original=geometry(engine),session=engine.tools.beginSpacing({x:100,y:100});
+    const group=["frame","row-1","row-2","row-3","wet-row","inner","nested-ink","symbol"];
+    expect(session.units.find(unit=>unit.some(stroke=>stroke.id==="frame")).map(stroke=>stroke.id).sort()).toEqual(group.slice().sort());
+    for(const direction of ["right","left","down","up","right","down"]) {
+      session.update({direction,distance:300});const selected=new Set(session.selection.strokeIds),moves=selected.has("frame");
+      for(const id of group)expect(selected.has(id)).toBe(moves);
+      expect(engine.serialize()).toBe(before);
+    }
+    const direction=session.selection.strokeIds.includes("frame")?"down":"up",dy=direction==="down"?300:-300;
+    session.update({direction,distance:300});const selected=new Set(session.selection.strokeIds);expect(selected.has("frame")).toBe(true);
+    expect(session.commit()).toBe(true);engine.adaptEllipses();
+    for(const stroke of engine.getContentStrokes()) {
+      const old=original.find(item=>item.id===stroke.id),delta=selected.has(stroke.id)?dy:0;
+      expect(stroke.points.map(p=>({x:p.x,y:p.y}))).toEqual(old.points.map(p=>({x:p.x,y:p.y+delta})));
+    }
+    expect(engine.history.undoCount).toBe(1);const after=engine.serialize();engine.undo();expect(JSON.parse(engine.serialize())).toEqual(JSON.parse(before));
+    engine.redo();expect(JSON.parse(engine.serialize())).toEqual(JSON.parse(after));
+    const loaded=makeEngine();loaded.load(after);expect(geometry(loaded)).toEqual(geometry(engine));
+  }
+});
+
+test("spacing connects enclosure membership transitively through paperclips and logical origins while leaving outside ink independent", () => {
+  const engine=makeEngine(),frame={...createStroke([{x:0,y:0},{x:100,y:0},{x:100,y:100},{x:0,y:100},{x:0,y:0}],{id:"frame"}),primitive:"rectangle",barrier:true};
+  field(engine,"frame-node",[frame],{kind:"shape",primitive:"rectangle"});
+  field(engine,"inside-node",[{...ink("inside",70,30),originIds:["shared"]}]);
+  field(engine,"alias-node",[{...ink("alias",200,200),originIds:["shared"]}]);
+  field(engine,"clipped-node",[ink("clipped",250,200)]);engine.tools.mergeFields(["alias-node","clipped-node"]);
+  field(engine,"outside-node",[ink("outside",170,300)]);
+  const session=engine.tools.beginSpacing({x:100,y:100});session.update({direction:"left",distance:100});
+  const ids=["alias","clipped","frame","inside"].sort();
+  const unit=session.units.find(group=>group.some(stroke=>stroke.id==="frame"));expect(unit.map(stroke=>stroke.id).sort()).toEqual(ids);
+  for(const direction of ["right","left","up","down","right"]) {
+    session.update({direction,distance:200});const selected=new Set(session.selection.strokeIds);
+    for(const id of ids)expect(selected.has(id)).toBe(selected.has("frame"));
+  }
+  const originalOutside=engine.document.getNode("outside-node").bbox;session.update({direction:"up",distance:200});
+  expect(session.selection.strokeIds.sort()).toEqual(ids);expect(session.commit()).toBe(true);expect(engine.document.getNode("outside-node").bbox).toEqual(originalOutside);
+});
+
+test("spacing clamps the entire A4 group at visual edges, permits downward growth and leaves free canvas unlimited", () => {
+  for(const [direction,expected] of [["left",-20],["right",28],["up",-10],["down",1000]]) {
+    const engine=makeEngine();engine.setCanvas({mode:"a4-grid",widthCells:8});field(engine,"a",[ink("a",20,10,80)]);
+    const point={x:direction==="left"?200:direction==="right"?-10:0,y:direction==="up"?200:-10};
+    const session=engine.tools.beginSpacing(point,{widthFor:()=>0});session.update({direction,distance:1000});
+    expect(session.transform[direction==="left"||direction==="right"?"dx":"dy"]).toBe(expected);session.commit();
+  }
+  const engine=makeEngine();field(engine,"a",[ink("a",20,10)]);const session=engine.tools.beginSpacing({x:100,y:0});
+  session.update({direction:"left",distance:1000});expect(session.transform.dx).toBe(-1000);session.commit();expect(engine.getNodes()[0].bbox.minX).toBe(-980);
+  const a4=makeEngine();a4.setCanvas({mode:"a4-grid",widthCells:8});field(a4,"a",[ink("a",20,10,80)]);
+  const clamped=a4.tools.beginSpacing({x:0,y:0},{widthFor:()=>8});clamped.update({direction:"right",distance:1000});expect(clamped.transform.dx).toBe(24);
+  const reserved=ink("reserved",100,20,20);
+  a4.document.contentReserves=[{id:"reserve",ownerStrokeIds:["a"],createdAt:1,placement:{polygon:[{x:20,y:10},{x:100,y:10},{x:100,y:40},{x:20,y:40}]},wetStrokes:[reserved],nodes:[]}];
+  const group=a4.tools.beginSpacing({x:0,y:0},{widthFor:()=>8});group.update({direction:"right",distance:1000});expect(group.transform.dx).toBe(4);
+});
+
+test("spacing clamps multiline container contents by the enclosing outline on A4", () => {
+  const engine=makeEngine();engine.setCanvas({mode:"a4-grid",widthCells:20});
+  const frame={...createStroke([{x:40,y:40},{x:300,y:40},{x:300,y:220},{x:40,y:220},{x:40,y:40}],{id:"frame"}),primitive:"rectangle",barrier:true};
+  field(engine,"frame-node",[frame],{kind:"shape",primitive:"rectangle"});
+  field(engine,"top",[ink("top",230,70)]);field(engine,"bottom",[ink("bottom",230,160)]);
+  const session=engine.tools.beginSpacing({x:170,y:0},{widthFor:()=>4});session.update({direction:"right",distance:500});
+  expect(session.selection.strokeIds.sort()).toEqual(["bottom","frame","top"]);expect(session.transform.dx).toBe(18);session.commit();
+  expect(engine.document.getNode("frame-node").bbox.maxX).toBe(318);expect(engine.document.getNode("top").bbox.minX).toBe(248);
+  expect(engine.document.getNode("bottom").bbox.minX).toBe(248);
+});
+
+test("spacing moves owned nested reserves once and retains flashcards and embeds across undo and reload", () => {
+  const engine=makeEngine(),frame=createStroke([{x:100,y:100},{x:300,y:100},{x:300,y:300},{x:100,y:300},{x:100,y:100}],{id:"frame"});
+  frame.primitive="rectangle";frame.barrier=true;field(engine,"frame-node",[frame],{primitive:"rectangle",kind:"shape"});
+  const card=engine.flashcards.create("frame"),embed=engine.embeds.attach("frame","Source");expect(embed).toBeTruthy();
+  const hidden=ink("hidden",150,150),child=ink("child",170,170);
+  const polygon=frame.points.slice(0,4).map(({x,y})=>({x,y}));
+  engine.document.contentReserves=[{id:"parent",ownerStrokeIds:["frame"],createdAt:1,placement:{polygon},wetStrokes:[hidden],nodes:[]},
+    {id:"child-reserve",ownerStrokeIds:["hidden"],createdAt:2,placement:{polygon},wetStrokes:[child],nodes:[]}];
+  const before=engine.serialize(),session=engine.tools.beginSpacing({x:50,y:50});
+  session.update({direction:"right",distance:75});expect(session.selection.strokeIds).toEqual(["frame"]);session.commit();
+  expect(engine.reserves.get("parent").wetStrokes[0].bbox.minX).toBe(225);expect(engine.reserves.get("child-reserve").wetStrokes[0].bbox.minX).toBe(245);
+  expect(engine.flashcards.get(card.id)).toEqual(card);expect(engine.embeds.get(embed.id)).toEqual(embed);expect(engine.embeds.owner(embed).bbox.minX).toBe(175);
+  const after=engine.serialize();engine.undo();expect(JSON.parse(engine.serialize())).toEqual(JSON.parse(before));engine.redo();expect(JSON.parse(engine.serialize())).toEqual(JSON.parse(after));
+  const loaded=makeEngine();loaded.load(after);expect(loaded.reserves.get("child-reserve").wetStrokes[0].bbox.minX).toBe(245);expect(loaded.embeds.get(embed.id)).toEqual(embed);
+});
+
+test("spacing rejects invalid updates and stale document gestures without recording history", () => {
+  const engine=makeEngine();field(engine,"a",[ink("a",60)]);
+  expect(()=>engine.tools.beginSpacing({x:NaN,y:0})).toThrow();const session=engine.tools.beginSpacing({x:0,y:0});
+  for(const update of [{direction:"diagonal",distance:10},{direction:"right",distance:-1},{direction:"up",distance:Infinity}])expect(session.update(update)).toBe(false);
+  session.update({direction:"right",distance:20});field(engine,"new",[ink("new",200)]);
+  expect(session.commit()).toBe(false);expect(engine.document.getNode("a").bbox.minX).toBe(60);expect(engine.history.undoCount).toBe(0);
+  const metadata=engine.tools.beginSpacing({x:0,y:0});metadata.update({direction:"right",distance:20});engine.tags.add(["a"],"#concurrent");
+  const before=engine.serialize(),count=engine.history.undoCount;expect(metadata.commit()).toBe(false);expect(engine.serialize()).toBe(before);expect(engine.history.undoCount).toBe(count);
+});
+
 test("flashcard owner survives deferred transform cancel, commit, history and reload without storing copied geometry", () => {
   const engine=makeEngine(),box=createStroke([{x:0,y:0},{x:100,y:0},{x:100,y:100},{x:0,y:100},{x:0,y:0}],{id:"frame"});
   box.primitive="rectangle";box.barrier=true;

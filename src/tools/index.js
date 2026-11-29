@@ -1,12 +1,14 @@
 const { bboxOfStrokes, pointInBBox, cellPairs, extractBoundary } = require("../../engine/geometry");
 const { renderOverlay, corners } = require("./overlay");
 const { StrokeLinkTool, STROKE_LINK_TOOL } = require("./stroke-link");
+const { SpacingTool, SPACING_TOOL } = require("./spacing");
 const TRANSFORM_TAP_DRIFT_PX = 4;
 
 const TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({ id: "transform", title: "Режим трансформации", icon: "move", hint: "Перенос · ручки: масштаб · тап на пересечении: выбор слоя · два нажатия нижней кнопки пера / Space: выход" }),
   Object.freeze({ id: "scissors", title: "Ножницы", icon: "scissors", hint: "Проведите поперёк VDB-поля, моста или пунктирной связи · два нажатия нижней кнопки пера / Space: выход" }),
-  Object.freeze({ id: "paperclip", title: "Скрепка", icon: "paperclip", hint: "Проведите от одного VDB-поля к другому · два нажатия нижней кнопки пера / Space: выход" })
+  Object.freeze({ id: "paperclip", title: "Скрепка", icon: "paperclip", hint: "Проведите от одного VDB-поля к другому · два нажатия нижней кнопки пера / Space: выход" }),
+  SPACING_TOOL
 ]);
 
 class ToolHost {
@@ -16,7 +18,13 @@ class ToolHost {
   }
 
   get busy() { return Boolean(this.gesture); }
-  get defersDocumentWork() { return Boolean(this.adapter&&!this.adapter.linkId); }
+  get defersDocumentWork() { return Boolean(this.adapter?.defersDocumentWork); }
+
+  get livePreview() {
+    const session = this.gesture?.session;
+    return session?.deferred && session.selection.strokeIds.length
+      ? { movingIds: new Set(session.selection.strokeIds), transform: session.transform || {} } : null;
+  }
 
   activate(id, context) {
     if (this.view.markdownEmbeds?.reading) return false;
@@ -29,6 +37,7 @@ class ToolHost {
     this.adapter?.destroy();this.adapter=null;
     this.mode = id; this.selectedIds = []; this.bbox = null;
     if(id==="stroke-link")this.adapter=new StrokeLinkTool(this,context);
+    if(id==="spacing")this.adapter=new SpacingTool(this);
     this.view.strokeLinks?.reset({ preserveMenuExit: true });
     this.view.refreshLinkStyles?.();
     this.view.scrollEl.classList.add("has-field-tool");
@@ -59,6 +68,7 @@ class ToolHost {
     if (session?.deferred) {
       const { scale = 1, dx = 0, dy = 0, origin = { x:0, y:0 } } = session.transform || {};
       const box = session.selection.bbox;
+      if (!box) { this.bbox = null; return; }
       this.bbox = { minX:origin.x + (box.minX - origin.x) * scale + dx,
         minY:origin.y + (box.minY - origin.y) * scale + dy,
         maxX:origin.x + (box.maxX - origin.x) * scale + dx,
@@ -148,16 +158,36 @@ class ToolHost {
     this.updateBBox(); this.render();
   }
 
-  renderTransformPreview() {
-    const session = this.gesture?.session;
+  renderTransformPreview(session = this.gesture?.session) {
     if (!session?.deferred) return;
+    const key = session.previewKey || session;
+    if (this.previewSession && this.previewSession !== session) this.clearTransformPreview();
+    this.previewSession = session;
+    this.transformPreviews ||= new Map();
+    if (this.transformPreview && this.transformPreview.key !== key) {
+      this.restoreTransformPreview(this.transformPreview); this.transformPreview = null;
+    }
     let preview = this.transformPreview;
     if (!preview) {
-      const document = this.view.engine.document, nodeMap = new Map(document.nodes.map(node => [node.id,node]));
-      const sourceByStroke = new Map(document.nodes.flatMap(node => node.strokes.map(stroke => [stroke.id,node])));
-      preview = this.transformPreview = { nodes:[], layers:[], temporary:[], hidden:[], widthPaths:[] };
+      preview = this.transformPreviews.get(key);
+      if (preview) {
+        for (const { layer, parent, before } of preview.placements) parent.insertBefore(layer, before);
+        for (const { layer } of preview.hidden) layer.style.visibility = "hidden";
+      }
+    }
+    if (!preview) {
+      const document = this.view.engine.document;
+      this.previewSources ||= { nodeMap:new Map(document.nodes.map(node => [node.id,node])),
+        sourceByStroke:new Map(document.nodes.flatMap(node => node.strokes.map(stroke => [stroke.id,node]))) };
+      const { nodeMap, sourceByStroke } = this.previewSources;
+      preview = { key, nodes:[], layers:[], temporary:[], placements:[], hidden:[], widthPaths:[], transforms:[] };
+      for (const stroke of session.wetOriginals || []) {
+        const path = this.view.strokePaths.get(stroke.id);
+        if (path) { preview.layers.push(path); preview.widthPaths.push({ path, width:this.view.strokeWidth(stroke) }); }
+      }
       for (const original of session.originals) {
         const source = sourceByStroke.get(original.strokes[0].id), rendered = this.view.renderedNodes.get(source.id);
+        if (!rendered) continue;
         if (source.strokes.length === original.strokes.length) {
           preview.nodes.push(original);
           preview.layers.push(rendered.nodeLayer, rendered.debugLayer);
@@ -180,6 +210,8 @@ class ToolHost {
             this.view.nodeGroup.insertBefore(fragment.nodeLayer,rendered.nodeLayer);
             this.view.debugGroup.insertBefore(fragment.debugLayer,rendered.debugLayer);
             preview.temporary.push(fragment.nodeLayer,fragment.debugLayer);
+            preview.placements.push({ layer:fragment.nodeLayer, parent:this.view.nodeGroup, before:rendered.nodeLayer },
+              { layer:fragment.debugLayer, parent:this.view.debugGroup, before:rendered.debugLayer });
             if (moving) {
               preview.nodes.push(visual); preview.layers.push(fragment.nodeLayer,fragment.debugLayer);
               const paths = [...fragment.nodeLayer.children].filter(path => (path.getAttribute("class") || "").split(/\s+/).includes("graphite-stroke"));
@@ -188,29 +220,38 @@ class ToolHost {
           }
         }
       }
+      preview.transforms = preview.layers.map(layer => ({ layer, transform:layer.getAttribute("transform") }));
+      this.transformPreviews.set(key, preview);
     }
+    this.transformPreview = preview;
     const { scale = 1, dx = 0, dy = 0, origin = { x:0, y:0 } } = session.transform || {};
     const matrix = `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`;
     for (const layer of preview.layers) layer.setAttribute("transform",matrix);
     // Geometry scales, visual pen width does not. Match the committed transform.
     for (const { path, width } of preview.widthPaths) path.style.setProperty("--graphite-stroke-width", String(width / scale));
-    if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops({
-      movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {}
-    });
-    this.view.flashcards?.sync({ movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {} });
-    this.view.syncCallouts?.({ movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {} });
-    this.view.markdownEmbeds?.sync({ movingIds: new Set(preview.nodes.flatMap(node => node.strokes.map(stroke => stroke.id))), transform: session.transform || {} });
+    const moving = { movingIds:new Set(session.selection.strokeIds), transform:session.transform || {} };
+    if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops(moving);
+    this.view.flashcards?.sync(moving);
+    this.view.syncCallouts?.(moving);
+    this.view.markdownEmbeds?.sync(moving);
     return matrix;
+  }
+
+  restoreTransformPreview(preview) {
+    for (const { layer, transform } of preview.transforms) {
+      if (transform === null) layer.removeAttribute("transform"); else layer.setAttribute("transform",transform);
+    }
+    for (const { path, width } of preview.widthPaths) path.style.setProperty("--graphite-stroke-width", String(width));
+    for (const layer of preview.temporary) layer.parentNode?.removeChild(layer);
+    for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
   }
 
   clearTransformPreview() {
     const preview = this.transformPreview;
-    if (!preview) return;
-    for (const layer of preview.layers) layer.removeAttribute("transform");
-    for (const { path, width } of preview.widthPaths) path.style.setProperty("--graphite-stroke-width", String(width));
-    for (const layer of preview.temporary) layer.parentNode?.removeChild(layer);
-    for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
+    if (!preview && !this.transformPreviews) return;
+    if (preview) this.restoreTransformPreview(preview);
     this.transformPreview = null;
+    this.transformPreviews = null; this.previewSession = null; this.previewSources = null;
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops();
     this.view.syncCallouts?.();
     this.view.flashcards?.sync();
@@ -283,6 +324,7 @@ class ToolHost {
   }
 
   keyDown(event) {
+    if (this.adapter?.keyDown?.(event)) return true;
     if (!this.mode || event.code !== "Escape") return false;
     event.preventDefault(); event.stopPropagation();
     if (this.busy) { this.cancelGesture(); this.resumeTimer(); } else this.deactivate();

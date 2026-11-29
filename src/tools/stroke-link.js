@@ -8,6 +8,7 @@ class StrokeLinkTool {
   constructor(host,{sourceIds,ellipseId,linkId}) {
     this.host=host;this.view=host.view;
     this.sourceIds=sourceIds;this.ellipseId=ellipseId;this.linkId=linkId||null;
+    this.defersDocumentWork=!this.linkId;
   }
   static context(view,shape) {
     const candidates=view.engine.links.visibleStrokes().filter(stroke=>stroke.id!==shape.id &&

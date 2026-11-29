@@ -58,14 +58,15 @@ class TransformSession {
   constructor(tools, nodeIds, options = {}) {
     this.tools = tools;
     this.engine = tools.engine;
-    this.before = this.engine.document.captureHistoryState();
-    this.selection = tools.resolver.selection(nodeIds);
-    if (!this.selection.strokeIds.length) throw new Error("Нет скомпилированного поля для трансформации");
+    this.before = options.before || this.engine.document.captureHistoryState();
+    this.selection = options.selection || tools.resolver.selection(nodeIds);
+    if (!this.selection.strokeIds.length) throw new Error("Нет штрихов для трансформации");
     // UI gestures stage their frozen membership and transform parameters. The
     // default programmatic session still applies each update synchronously.
     this.deferred = options.deferred === true;
-    const ids = new Set(this.selection.strokeIds), document = this.engine.document, next = [];
-    for (const node of document.nodes) {
+    this.remapSplits = options.remapSplits === true; this.splitNodeIds = new Map();
+    const ids = new Set(this.selection.strokeIds), document = this.engine.document, sourceNodes = options.sourceNodes || document.nodes, next = [];
+    for (const node of sourceNodes) {
       const moving = node.strokes.filter(stroke => ids.has(stroke.id));
       if (!moving.length || moving.length === node.strokes.length) { next.push(node); continue; }
       const stationary = node.strokes.filter(stroke => !ids.has(stroke.id));
@@ -88,14 +89,15 @@ class TransformSession {
       left.autoMergeLocked = right.autoMergeLocked = true;
       left.topology = { parts: stationaryParts, joins: [] };
       right.id = createId("node");
+      this.splitNodeIds.set(node.id, [left.id, right.id]);
       right.topology = { parts: movingParts, joins: [] };
-      this.nextSeparations = (this.nextSeparations || document.separations).map(item => ({ ...item,
+      this.nextSeparations = (this.nextSeparations || options.separations || document.separations).map(item => ({ ...item,
         leftPartIds: item.leftPartIds.flatMap(id => remapping.get(id) || [id]),
         rightPartIds: item.rightPartIds.flatMap(id => remapping.get(id) || [id])
       })).concat({ id: createId("separation"), leftPartIds: stationaryParts.map(part => part.id), rightPartIds: movingParts.map(part => part.id) });
       next.push(left, right);
     }
-    this.partitioned = next.length !== document.nodes.length;
+    this.partitioned = next.length !== sourceNodes.length;
     if (this.deferred) this.draftNodes = next;
     else if (this.partitioned) {
       document.nodes = next;
@@ -103,7 +105,8 @@ class TransformSession {
       document.rebuildIndexesAndGrid();
     }
     this.originals = copy(next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
-    this.reserveOriginals = document.contentReserves.slice();
+    this.wetOriginals = copy((options.sourceWet || document.wetStrokes).filter(stroke => ids.has(stroke.id)));
+    this.reserveOriginals = (options.reserves || document.contentReserves).slice();
     this.nodeIds = this.originals.map(node => node.id);
     this.changed = false;
     this.closed = false;
@@ -153,9 +156,16 @@ class TransformSession {
       return [node.id, node];
     }));
     this.applied = true;
-    this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map(node => replacements.get(node.id) || node);
-    this.engine.reserves.transformOwned(this.originals.flatMap(node => node.strokes).flatMap(require("../stroke-identity").strokeIdentityIds), this.transform, this.reserveOriginals);
+    const liveNodes = new Map(this.engine.document.nodes.map(node => [node.id,node]));
+    this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map(node => replacements.get(node.id) ||
+      (this.remapSplits && !this.splitNodeIds.has(node.id) ? liveNodes.get(node.id) : null) || node);
+    if (this.wetOriginals.length) {
+      const wet = new Map(this.wetOriginals.map(stroke => [stroke.id, transformStroke(stroke, this.transform)]));
+      this.engine.document.wetStrokes = this.engine.document.wetStrokes.map(stroke => wet.get(stroke.id) || stroke);
+    }
+    this.engine.reserves.transformOwned(this.originals.flatMap(node => node.strokes).concat(this.wetOriginals).flatMap(require("../stroke-identity").strokeIdentityIds), this.transform, this.reserveOriginals);
     if (this.nextSeparations) this.engine.document.separations = this.nextSeparations;
+    if (this.remapSplits && this.splitNodeIds.size) require("./field-topology").remapSplitReferences(this.engine.document, this.splitNodeIds);
     this.engine.document.rebuildIndexesAndGrid();
     return true;
   }
@@ -167,7 +177,7 @@ class TransformSession {
       this.closed = true; return false;
     }
     if (this.deferred) this.applyTransform();
-    this.tools.record("transform", this.before);
+    this.tools.record(this.label || "transform", this.before);
     this.closed = true;
     return true;
   }
@@ -190,6 +200,8 @@ class FieldTools {
   }
 
   beginTransform(nodeIds, options) { return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options); }
+
+  beginSpacing(point, options) { return new (require("./spacing").SpacingSession)(this, point, options); }
 
   transformFields(nodeIds, transform) {
     const session = this.beginTransform(nodeIds);

@@ -81,7 +81,7 @@ test("field tools register independent commands with active-view availability an
   const {plugin}=harness(); await plugin.onload();
   let active=null,activated=[],exits=0;
   plugin.app.workspace.getActiveViewOfType=()=>active;
-  for(const id of ["transform","scissors","paperclip"]){
+  for(const id of ["transform","scissors","paperclip","spacing"]){
     const command=plugin.commands.find(command=>command.id===`tool-${id}`);
     expect(command.checkCallback(true)).toBe(false);
     active={ready:true,engine:{document:{}},activateTool:id=>activated.push(id),toolHost:{mode:id,deactivate:()=>{exits++;}}};
@@ -91,6 +91,7 @@ test("field tools register independent commands with active-view availability an
   }
   active={toolHost:{mode:"transform",deactivate:()=>{exits++;}}};
   plugin.commands.find(command=>command.id==="tool-ink").checkCallback(false);expect(exits).toBe(1);
+  expect(plugin.commands.some(command=>command.id==="tool-accent-pen")).toBe(false);
   expect(plugin.commands.some(command=>command.id.includes("unlock"))).toBe(false);
 });
 

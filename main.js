@@ -6649,6 +6649,44 @@ var require_field_topology = __commonJS((exports2, module2) => {
       }
     return cells;
   }
+  function remapSplitReferences(document2, splits) {
+    const nodes = new Map(document2.nodes.map((node) => [node.id, node]));
+    const update = (node) => {
+      let result = node;
+      const assign = (key, value) => {
+        if (result === node)
+          result = { ...node };
+        result[key] = value;
+      };
+      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
+        if (node[key]?.some((id) => splits.has(id))) {
+          assign(key, [...new Set(node[key].flatMap((id) => splits.get(id) || [id]).filter((id) => id !== node.id))]);
+        }
+      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
+        if (splits.has(node[key])) {
+          const point2 = { x: (node.bbox.minX + node.bbox.maxX) / 2, y: (node.bbox.minY + node.bbox.maxY) / 2 };
+          const candidates = splits.get(node[key]).map((id) => nodes.get(id)).filter((item) => item && item.id !== node.id);
+          candidates.sort((a, b) => pointToBBoxDistanceSq(point2.x, point2.y, a.bbox) - pointToBBoxDistanceSq(point2.x, point2.y, b.bbox));
+          assign(key, candidates[0]?.id || null);
+          if (key === "targetNodeId")
+            assign("targetLineId", null);
+        }
+      if (node.topology) {
+        const parts = node.topology.parts.map((part) => {
+          const descriptor = update(part.descriptor);
+          return descriptor === part.descriptor ? part : { ...part, descriptor };
+        });
+        if (parts.some((part, i) => part !== node.topology.parts[i]))
+          assign("topology", { ...node.topology, parts });
+      }
+      return result;
+    };
+    document2.nodes = document2.nodes.map(update);
+    document2.contentReserves = document2.contentReserves.map((reserve) => {
+      const next = reserve.nodes.map(update);
+      return next.some((node, i) => node !== reserve.nodes[i]) ? { ...reserve, nodes: next } : reserve;
+    });
+  }
   function pruneTopology(node) {
     if (!node.topology)
       return;
@@ -6672,6 +6710,7 @@ var require_field_topology = __commonJS((exports2, module2) => {
     canAutoMerge,
     inheritTopology,
     remapNodeReferences,
+    remapSplitReferences,
     topologyCells,
     pruneTopology,
     partNode
@@ -10544,6 +10583,231 @@ var require_field_resolver = __commonJS((exports2, module2) => {
   module2.exports = { FieldResolver };
 });
 
+// engine/tools/spacing.js
+var require_spacing = __commonJS((exports2, module2) => {
+  var { bboxOfStrokes, computeBBox } = require_geometry();
+  var { visualInk, StrokeSpatialIndex } = require_stroke_selection();
+  var { strokeIdentityIds } = require_stroke_identity();
+  var { containsStroke } = require_geometry2();
+  var { partNode } = require_field_topology();
+  var DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y", 1], up: ["y", -1] });
+  function sideMeasure(strokes, axis, boundary) {
+    let score = 0, length = 0, first = 0;
+    for (const stroke of strokes) {
+      const points = visualInk(stroke).points;
+      if (!first && points.length)
+        first = Math.sign(points[0][axis] - boundary);
+      for (let i = 1;i < points.length; i++) {
+        const a = points[i - 1], b = points[i];
+        if (b.move)
+          continue;
+        const size = Math.hypot(b.x - a.x, b.y - a.y), av = a[axis] - boundary, bv = b[axis] - boundary;
+        length += size;
+        if (av * bv < 0) {
+          const fraction = Math.abs(av) / (Math.abs(av) + Math.abs(bv));
+          score += size * (fraction * Math.sign(av) + (1 - fraction) * Math.sign(bv));
+        } else
+          score += size * Math.sign(av || bv);
+      }
+    }
+    return Math.abs(score) > Math.max(1, length) * 0.0000000001 ? Math.sign(score) : first;
+  }
+
+  class SpacingSession {
+    constructor(tools, point, options = {}) {
+      if (!point || ![point.x, point.y].every(Number.isFinite))
+        throw new Error("Некорректная граница раздвигания");
+      this.tools = tools;
+      this.engine = tools.engine;
+      this.document = this.engine.document;
+      this.point = { x: point.x, y: point.y };
+      this.before = this.document.captureHistoryState();
+      this.nodes = this.document.nodes.slice();
+      this.wet = this.document.wetStrokes.slice();
+      this.sourceNodes = this.before.nodes;
+      this.sourceWet = this.before.wetStrokes;
+      this.strokes = this.sourceWet.concat(this.sourceNodes.flatMap((node) => node.strokes));
+      this.canvas = { ...this.document.canvas };
+      this.cache = new Map;
+      this.deferred = true;
+      this.closed = false;
+      this.changed = false;
+      this.direction = null;
+      this.transform = { dx: 0, dy: 0, scale: 1 };
+      this.widthFor = options.widthFor || ((stroke) => this.engine.widths.width(stroke));
+      this.boundsForNode = options.boundsForNode;
+      this.selection = { nodeIds: [], strokeIds: [], bbox: null };
+      this.originals = [];
+      this.wetOriginals = [];
+      this.units = this.buildUnits();
+    }
+    buildUnits() {
+      const groups = this.sourceWet.map((stroke) => [stroke]).concat(this.sourceNodes.flatMap((node) => node.primitive || node.topology?.joins.length ? [node.strokes] : node.strokes.map((stroke) => [stroke])));
+      const parents = groups.map((_, i) => i), sizes = groups.map((group) => group.length), aliases = new Map, groupByStroke = new Map;
+      const find = (i) => parents[i] === i ? i : parents[i] = find(parents[i]);
+      const join = (a, b) => {
+        a = find(a);
+        b = find(b);
+        if (a === b)
+          return;
+        if (sizes[a] < sizes[b])
+          [a, b] = [b, a];
+        parents[b] = a;
+        sizes[a] += sizes[b];
+      };
+      groups.forEach((group, i) => group.forEach((stroke) => groupByStroke.set(stroke.id, i)));
+      groups.forEach((group, i) => {
+        for (const id of group.flatMap(strokeIdentityIds)) {
+          if (aliases.has(id))
+            join(i, aliases.get(id));
+          else
+            aliases.set(id, i);
+        }
+      });
+      const shapes = this.sourceNodes.flatMap((node) => node.topology ? node.topology.parts.map((part) => partNode(node, part, node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id)))) : [node]).concat(this.strokes.map((stroke) => ({ primitive: stroke.primitive, ellipse: stroke.ellipse, strokes: [stroke] }))).filter((node) => ["rectangle", "ellipse"].includes(node.primitive) && node.strokes.length);
+      const index = shapes.length && new StrokeSpatialIndex(this.strokes), seen = new Set;
+      for (const shape of shapes) {
+        const key = shape.strokes.map((stroke) => stroke.id).join("\x00");
+        if (seen.has(key))
+          continue;
+        seen.add(key);
+        const owner = groupByStroke.get(shape.strokes[0].id);
+        for (const stroke of shape.strokes)
+          join(owner, groupByStroke.get(stroke.id));
+        for (const stroke of index.query(bboxOfStrokes(shape.strokes.map(visualInk)))) {
+          if (containsStroke(shape, visualInk(stroke)))
+            join(owner, groupByStroke.get(stroke.id));
+        }
+      }
+      const units = new Map;
+      groups.forEach((group, i) => {
+        const root = find(i);
+        if (!units.has(root))
+          units.set(root, []);
+        units.get(root).push(...group);
+      });
+      return [...units.values()];
+    }
+    select(direction) {
+      if (this.cache.has(direction))
+        return this.cache.get(direction);
+      const [axis, sign] = DIRECTIONS[direction], selected = new Set;
+      for (const unit of this.units)
+        if (sideMeasure(unit, axis, this.point[axis]) === sign)
+          for (const stroke of unit)
+            selected.add(stroke.id);
+      const strokes = this.strokes.filter((stroke) => selected.has(stroke.id));
+      const selection = {
+        nodeIds: this.nodes.filter((node) => node.strokes.some((stroke) => selected.has(stroke.id))).map((node) => node.id),
+        strokeIds: strokes.map((stroke) => stroke.id),
+        bbox: strokes.length ? bboxOfStrokes(strokes.map(visualInk)) : null
+      };
+      let session = null;
+      if (strokes.length) {
+        const { TransformSession } = require_tools();
+        session = new TransformSession(this.tools, [], {
+          deferred: true,
+          before: this.before,
+          selection,
+          remapSplits: true,
+          sourceNodes: this.sourceNodes,
+          sourceWet: this.sourceWet,
+          separations: this.before.separations,
+          reserves: this.before.contentReserves
+        });
+        session.label = "spacing";
+      }
+      let bounds = selection.bbox && { ...selection.bbox };
+      const extend = (box) => {
+        if (!box)
+          return;
+        if (!bounds)
+          bounds = { ...box };
+        else {
+          bounds.minX = Math.min(bounds.minX, box.minX);
+          bounds.minY = Math.min(bounds.minY, box.minY);
+          bounds.maxX = Math.max(bounds.maxX, box.maxX);
+          bounds.maxY = Math.max(bounds.maxY, box.maxY);
+        }
+      };
+      const extendStroke = (stroke) => {
+        const box = visualInk(stroke).bbox, radius = this.widthFor(stroke) / 2;
+        extend({ minX: box.minX - radius, minY: box.minY - radius, maxX: box.maxX + radius, maxY: box.maxY + radius });
+      };
+      for (const stroke of strokes)
+        extendStroke(stroke);
+      for (const node of session?.originals || [])
+        if (this.boundsForNode)
+          extend(this.boundsForNode(node));
+      const ids = new Set(strokes.flatMap(strokeIdentityIds)), reserves = new Set;
+      let more = true;
+      while (more) {
+        more = false;
+        for (const reserve of this.before.contentReserves)
+          if (!reserves.has(reserve.id) && reserve.ownerStrokeIds.some((id) => ids.has(id))) {
+            reserves.add(reserve.id);
+            more = true;
+            extend(computeBBox(reserve.placement.polygon));
+            for (const stroke of reserve.wetStrokes.concat(reserve.nodes.flatMap((node) => node.strokes))) {
+              extendStroke(stroke);
+              strokeIdentityIds(stroke).forEach((id) => ids.add(id));
+            }
+          }
+      }
+      const result = { session, selection, bounds };
+      this.cache.set(direction, result);
+      return result;
+    }
+    update({ direction, distance = 0 } = {}) {
+      if (this.closed || !DIRECTIONS[direction] || !Number.isFinite(distance) || distance < 0)
+        return false;
+      const next = this.select(direction), [axis, sign] = DIRECTIONS[direction];
+      let amount = distance;
+      if (this.canvas.mode === "a4-grid" && next.bounds) {
+        const box = next.bounds, width = this.canvas.widthCells * this.canvas.cellSize;
+        const limit = axis === "x" ? sign < 0 ? box.minX : width - box.maxX : sign < 0 ? box.minY : Infinity;
+        amount = Math.min(amount, Math.max(0, limit));
+      }
+      if (!next.selection.strokeIds.length)
+        amount = 0;
+      this.direction = direction;
+      this.selection = next.selection;
+      this.current = next.session;
+      this.originals = this.current?.originals || [];
+      this.wetOriginals = this.current?.wetOriginals || [];
+      this.draftNodes = this.current?.draftNodes;
+      this.previewKey = next;
+      this.transform = { scale: 1, dx: axis === "x" ? sign * amount : 0, dy: axis === "y" ? sign * amount : 0 };
+      this.changed = amount > 0.00000001;
+      this.current?.update(this.transform);
+      return true;
+    }
+    commit() {
+      if (this.closed)
+        return false;
+      this.closed = true;
+      if (!this.changed || !this.current)
+        return false;
+      if (this.engine.document !== this.document || this.document.nodes.length !== this.nodes.length || this.document.nodes.some((node, i) => node !== this.nodes[i]) || this.document.wetStrokes.length !== this.wet.length || this.document.wetStrokes.some((stroke, i) => stroke !== this.wet[i]) || JSON.stringify(this.document.captureHistoryState()) !== JSON.stringify(this.before) || JSON.stringify(this.document.canvas) !== JSON.stringify(this.canvas))
+        return false;
+      try {
+        return this.current.commit();
+      } catch (error) {
+        this.current.cancel();
+        throw error;
+      }
+    }
+    cancel() {
+      if (this.closed)
+        return;
+      this.closed = true;
+      for (const entry of this.cache.values())
+        entry.session?.cancel();
+    }
+  }
+  module2.exports = { SpacingSession, sideMeasure, DIRECTIONS };
+});
+
 // engine/tools/index.js
 var require_tools = __commonJS((exports2, module2) => {
   var { createId, computeBBox } = require_geometry();
@@ -10609,13 +10873,15 @@ var require_tools = __commonJS((exports2, module2) => {
     constructor(tools, nodeIds, options = {}) {
       this.tools = tools;
       this.engine = tools.engine;
-      this.before = this.engine.document.captureHistoryState();
-      this.selection = tools.resolver.selection(nodeIds);
+      this.before = options.before || this.engine.document.captureHistoryState();
+      this.selection = options.selection || tools.resolver.selection(nodeIds);
       if (!this.selection.strokeIds.length)
-        throw new Error("Нет скомпилированного поля для трансформации");
+        throw new Error("Нет штрихов для трансформации");
       this.deferred = options.deferred === true;
-      const ids = new Set(this.selection.strokeIds), document2 = this.engine.document, next = [];
-      for (const node of document2.nodes) {
+      this.remapSplits = options.remapSplits === true;
+      this.splitNodeIds = new Map;
+      const ids = new Set(this.selection.strokeIds), document2 = this.engine.document, sourceNodes = options.sourceNodes || document2.nodes, next = [];
+      for (const node of sourceNodes) {
         const moving = node.strokes.filter((stroke) => ids.has(stroke.id));
         if (!moving.length || moving.length === node.strokes.length) {
           next.push(node);
@@ -10644,15 +10910,16 @@ var require_tools = __commonJS((exports2, module2) => {
         left.autoMergeLocked = right.autoMergeLocked = true;
         left.topology = { parts: stationaryParts, joins: [] };
         right.id = createId("node");
+        this.splitNodeIds.set(node.id, [left.id, right.id]);
         right.topology = { parts: movingParts, joins: [] };
-        this.nextSeparations = (this.nextSeparations || document2.separations).map((item) => ({
+        this.nextSeparations = (this.nextSeparations || options.separations || document2.separations).map((item) => ({
           ...item,
           leftPartIds: item.leftPartIds.flatMap((id) => remapping.get(id) || [id]),
           rightPartIds: item.rightPartIds.flatMap((id) => remapping.get(id) || [id])
         })).concat({ id: createId("separation"), leftPartIds: stationaryParts.map((part) => part.id), rightPartIds: movingParts.map((part) => part.id) });
         next.push(left, right);
       }
-      this.partitioned = next.length !== document2.nodes.length;
+      this.partitioned = next.length !== sourceNodes.length;
       if (this.deferred)
         this.draftNodes = next;
       else if (this.partitioned) {
@@ -10661,7 +10928,8 @@ var require_tools = __commonJS((exports2, module2) => {
         document2.rebuildIndexesAndGrid();
       }
       this.originals = copy(next.filter((node) => node.strokes.some((stroke) => ids.has(stroke.id))));
-      this.reserveOriginals = document2.contentReserves.slice();
+      this.wetOriginals = copy((options.sourceWet || document2.wetStrokes).filter((stroke) => ids.has(stroke.id)));
+      this.reserveOriginals = (options.reserves || document2.contentReserves).slice();
       this.nodeIds = this.originals.map((node) => node.id);
       this.changed = false;
       this.closed = false;
@@ -10720,10 +10988,17 @@ var require_tools = __commonJS((exports2, module2) => {
         return [node.id, node];
       }));
       this.applied = true;
-      this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map((node) => replacements.get(node.id) || node);
-      this.engine.reserves.transformOwned(this.originals.flatMap((node) => node.strokes).flatMap(require_stroke_identity().strokeIdentityIds), this.transform, this.reserveOriginals);
+      const liveNodes = new Map(this.engine.document.nodes.map((node) => [node.id, node]));
+      this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map((node) => replacements.get(node.id) || (this.remapSplits && !this.splitNodeIds.has(node.id) ? liveNodes.get(node.id) : null) || node);
+      if (this.wetOriginals.length) {
+        const wet = new Map(this.wetOriginals.map((stroke) => [stroke.id, transformStroke(stroke, this.transform)]));
+        this.engine.document.wetStrokes = this.engine.document.wetStrokes.map((stroke) => wet.get(stroke.id) || stroke);
+      }
+      this.engine.reserves.transformOwned(this.originals.flatMap((node) => node.strokes).concat(this.wetOriginals).flatMap(require_stroke_identity().strokeIdentityIds), this.transform, this.reserveOriginals);
       if (this.nextSeparations)
         this.engine.document.separations = this.nextSeparations;
+      if (this.remapSplits && this.splitNodeIds.size)
+        require_field_topology().remapSplitReferences(this.engine.document, this.splitNodeIds);
       this.engine.document.rebuildIndexesAndGrid();
       return true;
     }
@@ -10738,7 +11013,7 @@ var require_tools = __commonJS((exports2, module2) => {
       }
       if (this.deferred)
         this.applyTransform();
-      this.tools.record("transform", this.before);
+      this.tools.record(this.label || "transform", this.before);
       this.closed = true;
       return true;
     }
@@ -10764,6 +11039,9 @@ var require_tools = __commonJS((exports2, module2) => {
     }
     beginTransform(nodeIds, options) {
       return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options);
+    }
+    beginSpacing(point, options) {
+      return new (require_spacing()).SpacingSession(this, point, options);
     }
     transformFields(nodeIds, transform) {
       const session = this.beginTransform(nodeIds);
@@ -12567,12 +12845,15 @@ var require_pie_menu = __commonJS((exports2, module2) => {
   var SECTOR_GAP_DEG = 5.5;
   var SECTORS = [
     { id: "top", label: "Трансформация", toolId: "transform", angle: -90, tone: 1 },
-    { id: "upper-right", label: "[None]", angle: -30, tone: 2 },
-    { id: "lower-right", label: "[None]", angle: 30, tone: 3 },
-    { id: "bottom", label: "[None]", angle: 90, tone: 1 },
-    { id: "lower-left", label: "Скрепка", toolId: "paperclip", angle: 150, tone: 3 },
-    { id: "upper-left", label: "Ножницы", toolId: "scissors", angle: 210, tone: 2 }
+    { id: "upper-right", label: "Ножницы", toolId: "scissors", angle: -30, tone: 2 },
+    { id: "lower-right", label: "Скрепка", toolId: "paperclip", angle: 30, tone: 3 },
+    { id: "bottom", label: "Раздвинуть", toolId: "spacing", angle: 90, tone: 1 },
+    { id: "lower-left", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"], penId: "accent-pen", angle: 150, tone: 3 },
+    { id: "upper-left", label: "[None]", angle: 210, tone: 2 }
   ];
+  function pieSectorForPen(sector, penId) {
+    return sector?.penId && penId === "accent-pen" ? { ...sector, label: "Основная ручка", labelLines: ["Основная", "ручка"], penId: "primary-pen" } : sector;
+  }
   function clamp01(value) {
     return Math.min(1, Math.max(0, value));
   }
@@ -12638,6 +12919,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.win = this.doc.defaultView || window;
       this.onOpen = typeof options.onOpen === "function" ? options.onOpen : () => {};
       this.onPressure = typeof options.onPressure === "function" ? options.onPressure : () => {};
+      this.getPenId = typeof options.getPenId === "function" ? options.getPenId : () => "primary-pen";
       this.settings = normalizePieSettings(options.settings);
       this.pressureInput = new PenPressureInput(this.win, (sample) => {
         const result = this.moveSample(sample);
@@ -13057,10 +13339,13 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       el.className = "graphite-pie";
       el.setAttribute("aria-hidden", "true");
       const svg = createSvgElement(this.doc, "svg", { viewBox: "-112 -112 224 224", "aria-hidden": "true" });
-      SECTORS.forEach((sector) => {
+      SECTORS.forEach((definition) => {
+        const sector = pieSectorForPen(definition, this.getPenId());
         const group = createSvgElement(this.doc, "g", {
           class: `graphite-pie-sector tone-${sector.tone}`,
-          "data-sector": sector.id
+          "data-sector": sector.id,
+          ...sector.toolId ? { "data-tool": sector.toolId } : {},
+          ...sector.penId ? { "data-pen": sector.penId } : {}
         });
         group.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS) }));
         const position = polar(sector.angle, LABEL_RADIUS);
@@ -13070,7 +13355,15 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           y: position.y,
           ...sector.id === "top" && sector.toolId ? { textLength: 68, lengthAdjust: "spacingAndGlyphs" } : {}
         });
-        label.textContent = sector.label;
+        if (sector.labelLines) {
+          label.setAttribute("aria-label", sector.label);
+          sector.labelLines.forEach((line, index) => {
+            const span = createSvgElement(this.doc, "tspan", { x: position.x, y: position.y + (index - (sector.labelLines.length - 1) / 2) * 12 });
+            span.textContent = line;
+            label.appendChild(span);
+          });
+        } else
+          label.textContent = sector.label;
         group.appendChild(label);
         svg.appendChild(group);
         this.sectorEls.set(sector.id, group);
@@ -13086,6 +13379,17 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     }
     showMenu() {
       this.buildMenu();
+      for (const definition of SECTORS) {
+        if (!definition.penId)
+          continue;
+        const sector = pieSectorForPen(definition, this.getPenId()), group = this.sectorEls.get(sector.id);
+        group.setAttribute("data-pen", sector.penId);
+        const label = group.children[1];
+        label.setAttribute("aria-label", sector.label);
+        sector.labelLines.forEach((line, index) => {
+          label.children[index].textContent = line;
+        });
+      }
       this.cancelClose();
       this.menuEl.style.left = `${this.menuCenter.x}px`;
       this.menuEl.style.top = `${this.menuCenter.y}px`;
@@ -13124,7 +13428,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       if (angle < 0)
         angle += 360;
       const index = Math.floor((angle + 120) % 360 / 60);
-      return SECTORS[index] || null;
+      return pieSectorForPen(SECTORS[index], this.getPenId()) || null;
     }
     setActiveSector(sector) {
       if (this.activeSector === sector)
@@ -13153,6 +13457,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     PIE_DEFAULTS,
     normalizePieSettings,
     PIE_SECTORS: SECTORS,
+    pieSectorForPen,
     pieDurationForPressure: durationForPressure
   };
 });
@@ -13592,6 +13897,7 @@ var require_stroke_link = __commonJS((exports2, module2) => {
       this.sourceIds = sourceIds;
       this.ellipseId = ellipseId;
       this.linkId = linkId || null;
+      this.defersDocumentWork = !this.linkId;
     }
     static context(view, shape) {
       const candidates = view.engine.links.visibleStrokes().filter((stroke) => stroke.id !== shape.id && !(shape.primitiveSources || []).some((source) => source.id === stroke.id));
@@ -17123,16 +17429,872 @@ var require_overlay = __commonJS((exports2, module2) => {
   module2.exports = { renderJoins, renderOverlay, corners };
 });
 
+// src/context-menu.js
+var require_context_menu = __commonJS((exports2, module2) => {
+  var {
+    playMenuEntrance,
+    finishMenuEntrance,
+    playMenuExit,
+    finishMenuExits,
+    cloneMenuSurface,
+    playMenuPageTransition,
+    finishMenuPageTransition,
+    finishMenuMotion
+  } = require_menu_motion();
+  var { CURSOR_HOTSPOT_PX } = require_canvas_cursor();
+  var CURSOR_HEADER_GAP = 4;
+
+  class ContextMenu {
+    constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack } = {}) {
+      finishMenuExits(view);
+      this.view = view;
+      this.doc = view.svg.ownerDocument;
+      this.win = this.doc.defaultView;
+      this.onAction = onAction;
+      this.onClose = onClose;
+      this.onBack = onBack;
+      this.unfold = unfold;
+      this.pages = new Map;
+      this.page = "root";
+      this.sequence = 0;
+      this.pointer = null;
+      this.element = this.node("div", `graphite-context-menu ${className}`);
+      this.element.setAttribute("role", "dialog");
+      this.element.setAttribute("aria-label", label);
+      this.element.setAttribute("data-graphite-ui", "true");
+      this.element.tabIndex = -1;
+      this.element.graphiteMenu = this;
+      this.viewport = this.node("div", "graphite-context-viewport", null, this.element);
+      this.surface = this.node("div", "graphite-context-surface", null, this.viewport);
+      this.header = this.node("div", "graphite-context-header", null, this.surface);
+      this.backButton = this.node("button", "graphite-context-back", "←", this.header);
+      this.backButton.type = "button";
+      this.backButton.setAttribute("aria-label", "Назад");
+      this.heading = this.node("div", "graphite-context-heading", null, this.header);
+      this.title = this.node("strong", "graphite-context-title", label, this.heading);
+      this.subtitle = this.node("small", "graphite-context-subtitle", null, this.heading);
+      this.closeButton = this.node("button", "graphite-context-close", "×", this.header);
+      this.closeButton.type = "button";
+      this.closeButton.setAttribute("aria-label", "Закрыть меню");
+      this.accessory = this.node("div", "graphite-context-accessory", null, this.surface);
+      this.body = this.node("div", "graphite-context-body", null, this.surface);
+      this.doc.body.appendChild(this.element);
+      this.element.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation?.();
+        if (event.detail || event.pointerType || this.win.performance.now() - (this.lastPointerAt ?? -Infinity) < 750)
+          return;
+        const entry = this.entryAt(event.target);
+        if (entry && !entry.element.disabled)
+          this.activate(entry, true);
+      });
+      this.onWheel = (event) => {
+        if (!this.element.contains(event.target))
+          return;
+        event.preventDefault();
+        event.stopImmediatePropagation?.();
+        this.stopInertia();
+        this.finishPageTransition();
+        this.body.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? this.body.clientHeight : 1);
+      };
+      this.element.addEventListener("wheel", this.onWheel, { passive: false });
+      this.resize = () => {
+        this.finishPageTransition();
+        this.position();
+        this.onPosition?.();
+      };
+      this.observer = this.win.ResizeObserver ? new this.win.ResizeObserver(this.resize) : null;
+      this.observer?.observe(view.scrollEl);
+      this.win.addEventListener?.("resize", this.resize);
+      this.controls = [];
+      this.entries = [];
+      this.backButton.hidden = true;
+    }
+    node(tag, className, text, parent) {
+      const element = this.doc.createElement(tag);
+      if (className)
+        element.className = className;
+      if (text != null)
+        element.textContent = text;
+      parent?.appendChild(element);
+      return element;
+    }
+    setPage(key, { title, subtitle = "", groups = [], controls = [] }) {
+      if (key === this.page)
+        this.finishPageTransition();
+      let page = this.pages.get(key);
+      if (!page) {
+        page = { element: this.node("div", "graphite-context-page", null, this.body), rows: new Map };
+        this.pages.set(key, page);
+      }
+      Object.assign(page, { title, subtitle, controls });
+      const focused = this.doc.activeElement, hadFocus = page.element.contains(focused), scroll = this.body.scrollTop, ordered = [], rows = new Map, sections = [], allSections = [];
+      for (const [index, group] of groups.entries()) {
+        const section = page.sections?.[index] || this.node("section", "graphite-context-section");
+        allSections.push(section);
+        section.className = `graphite-context-section${group.separated ? " is-separated" : ""}`;
+        const children = [];
+        if (group.label) {
+          const heading = section.heading || (section.heading = this.node("div", "graphite-context-section-title"));
+          heading.textContent = group.label;
+          children.push(heading);
+          section.setAttribute("aria-label", group.label);
+        } else
+          section.removeAttribute("aria-label");
+        for (const item of group.items || []) {
+          if (item.control) {
+            children.push(item.control);
+            continue;
+          }
+          const id = item.key || item.action, row = page.rows.get(id) || { element: this.node("button", "graphite-context-row") };
+          const button = row.element;
+          button.type = "button";
+          button.disabled = !!item.disabled;
+          button.className = `graphite-context-row${item.variant ? ` is-${item.variant}` : ""}`;
+          button.dataset.action = item.action;
+          button.setAttribute("aria-label", [item.label, item.description].filter(Boolean).join(" · "));
+          if (item.next)
+            button.setAttribute("aria-haspopup", "dialog");
+          else
+            button.removeAttribute("aria-haspopup");
+          button.replaceChildren();
+          if (item.icon && this.view.setMenuIcon) {
+            const icon = this.node("span", "graphite-context-icon", null, button);
+            icon.setAttribute("aria-hidden", "true");
+            this.view.setMenuIcon(icon, item.icon);
+          }
+          const text = this.node("span", "graphite-context-row-text", null, button);
+          this.node("span", "graphite-context-row-label", item.label, text);
+          if (item.description)
+            this.node("small", "graphite-context-row-description", item.description, text);
+          if (item.color) {
+            const swatch = this.node("span", "graphite-context-swatch", null, button);
+            swatch.style.background = item.color;
+            swatch.setAttribute("aria-hidden", "true");
+          }
+          if (item.next) {
+            const next = this.node("span", "graphite-context-next", "›", button);
+            next.setAttribute("aria-hidden", "true");
+          }
+          Object.assign(row, item, { element: button, button });
+          rows.set(id, row);
+          ordered.push(row);
+          children.push(button);
+        }
+        this.reconcile(section, children);
+        if (children.length)
+          sections.push(section);
+      }
+      this.reconcile(page.element, sections);
+      page.sections = allSections;
+      page.rows = rows;
+      page.entries = ordered;
+      page.element.hidden = key !== this.page;
+      if (key === this.page) {
+        this.updateHeader();
+        this.body.scrollTop = scroll;
+        if (focused && page.element.contains(focused) && this.doc.activeElement !== focused)
+          focused.focus?.({ preventScroll: true });
+        else if (hadFocus && !page.element.contains(focused))
+          (this.entries[0]?.element || this.backButton).focus?.({ preventScroll: true });
+      }
+      return page;
+    }
+    reconcile(parent, children) {
+      children.forEach((child, index) => {
+        if (parent.children[index] !== child)
+          parent.insertBefore(child, parent.children[index] || null);
+      });
+      for (const child of [...parent.children])
+        if (!children.includes(child))
+          child.remove();
+    }
+    updateHeader() {
+      const page = this.pages.get(this.page);
+      if (!page)
+        return;
+      this.title.textContent = page.title;
+      this.subtitle.textContent = page.subtitle;
+      this.subtitle.hidden = !page.subtitle;
+      this.backButton.hidden = this.page === "root";
+      this.accessory.hidden = this.page !== "root";
+      this.entries = page.entries;
+      this.controls = page.controls;
+    }
+    showPage(key, { focus = true, launcher } = {}) {
+      const page = this.pages.get(key);
+      if (!page)
+        return;
+      this.stopInertia();
+      const changing = this.opened && key !== this.page;
+      if (changing)
+        finishMenuEntrance(this.element);
+      if (changing && this.pageTransitionDepth >= 2)
+        this.finishPageTransition();
+      const depth = (this.pageTransitionDepth || 0) + 1;
+      const style = changing && this.win.getComputedStyle(this.element);
+      const before = changing && this.element.animate && this.surface.animate && !this.view.motionQuery?.matches && style.visibility !== "hidden" && style.display !== "none" ? { rect: this.element.getBoundingClientRect(), snapshot: cloneMenuSurface(this.element) } : null;
+      if (changing)
+        this.finishPageTransition();
+      const previous = this.pages.get(this.page);
+      if (previous)
+        previous.scroll = this.body.scrollTop;
+      if (launcher)
+        page.launcher = launcher;
+      for (const [id, item] of this.pages)
+        item.element.hidden = id !== key;
+      this.page = key;
+      this.sequence++;
+      this.updateHeader();
+      this.body.scrollTop = page.scroll || 0;
+      this.position();
+      if (!this.opened) {
+        this.opened = true;
+        playMenuEntrance(this.view, this.element, { unfold: this.unfold });
+      } else if (before)
+        this.transitionPage(before, key === "root" ? -1 : 1, depth);
+      if (focus)
+        (this.entries.find((item) => !item.element.disabled)?.element || this.backButton).focus?.({ preventScroll: true });
+    }
+    transitionPage({ rect: before, snapshot }, direction, depth) {
+      const rect = this.element.getBoundingClientRect(), style = this.win.getComputedStyle(this.element), old = snapshot.element;
+      const width = before.width ?? before.right - before.left, height = rect.height ?? rect.bottom - rect.top, oldHeight = before.height ?? before.bottom - before.top, top = parseFloat(this.element.style.top) || 0;
+      if (!(width > 0 && height > 0 && oldHeight > 0))
+        return;
+      const borderX = parseFloat(style.borderLeftWidth) || 0, borderY = parseFloat(style.borderTopWidth) || 0, paddingX = parseFloat(style.paddingLeft) || 0, paddingY = parseFloat(style.paddingTop) || 0;
+      Object.assign(old.style, {
+        position: "absolute",
+        left: `${-borderX - paddingX}px`,
+        top: `${-borderY - paddingY}px`,
+        right: "auto",
+        bottom: "auto",
+        width: `${width}px`,
+        height: `${oldHeight}px`,
+        minWidth: "0",
+        minHeight: "0",
+        maxWidth: "none",
+        maxHeight: "none",
+        margin: "0",
+        transform: "none",
+        translate: "0 0",
+        opacity: "1",
+        clipPath: "none",
+        boxShadow: "none",
+        borderColor: "transparent",
+        borderRadius: "0",
+        zIndex: "0",
+        pointerEvents: "none"
+      });
+      const surfaceHeight = this.surface.getBoundingClientRect().height ?? Math.max(0, height - borderY - (parseFloat(style.borderBottomWidth) || 0) - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0));
+      this.surface.style.height = `${surfaceHeight}px`;
+      this.surface.style.flex = "0 0 auto";
+      this.viewport.insertBefore(old, this.surface);
+      snapshot.restoreScroll();
+      this.pageTransitionDepth = depth;
+      const maxHeight = `${Math.max(oldHeight, height)}px`;
+      this.pageTransition = playMenuPageTransition(this.view, this.element, [
+        { element: this.element, keyframes: [{ height: `${oldHeight}px`, maxHeight, top: `${top + (before.top ?? top) - (rect.top ?? top)}px` }, { height: `${height}px`, maxHeight, top: `${top}px` }] },
+        { element: this.surface, keyframes: [{ translate: `${direction * 100}% 0` }, { translate: "0% 0" }] },
+        { element: old, keyframes: [{ translate: "0% 0", opacity: 1 }, { translate: `${-direction * 24}% 0`, opacity: 0.65 }] }
+      ], () => {
+        old.remove();
+        this.surface.style.height = "";
+        this.surface.style.flex = "";
+        this.pageTransition = null;
+        this.pageTransitionDepth = 0;
+      });
+    }
+    finishPageTransition() {
+      finishMenuPageTransition(this.element);
+    }
+    back() {
+      const launcher = this.pages.get(this.page)?.launcher;
+      this.onBack?.();
+      this.showPage("root", { focus: false });
+      const target = this.entries.find((item) => item.action === launcher)?.element;
+      (target || this.entries[0]?.element || this.element).focus?.({ preventScroll: true });
+    }
+    rememberLauncher(action, target) {
+      this.launcher = this.entries.find((item) => item.action === action && (!target || item.target?.id === target.id))?.key || action;
+    }
+    restoreLauncher() {
+      const row = this.entries.find((item) => (item.key || item.action) === this.launcher);
+      (row?.element || this.entries[0]?.element || this.element).focus?.({ preventScroll: true });
+    }
+    position() {
+      if (this.destroyed || this.pageTransition)
+        return;
+      const viewport = this.view.scrollEl.getBoundingClientRect(), width = Math.max(0, Math.min(296, (viewport.width ?? viewport.right - viewport.left) - 16));
+      const height = Math.max(0, (viewport.height ?? viewport.bottom - viewport.top) - 16), expansion = this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0), reserve = this.controls.reduce((sum, control) => sum + (control.expansionHeight || 0), 0) / 2;
+      this.element.style.width = `${width}px`;
+      this.collapsedMaxHeight = Math.max(0, height - reserve * 2);
+      this.updateControlExpansion();
+      const rect = this.element.getBoundingClientRect(), anchor = this.anchor || { right: viewport.left + 8, bottom: viewport.top + 8 };
+      const measuredWidth = Math.min(width, rect.width || width), measuredHeight = Math.min(this.collapsedMaxHeight, (rect.height || rect.bottom - rect.top || 240) - expansion);
+      this.element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - measuredWidth - 8, anchor.right + 6))}px`;
+      const headerBottom = this.unfold ? this.header.getBoundingClientRect().bottom - rect.top : 0;
+      const scale = this.win.devicePixelRatio || 1;
+      const cursorTop = Math.round((anchor.bottom - CURSOR_HOTSPOT_PX) * scale) / scale + 1;
+      const top = this.unfold ? cursorTop - CURSOR_HEADER_GAP - (Number.isFinite(headerBottom) ? Math.max(0, headerBottom) : 0) : anchor.bottom;
+      this.element.style.top = `${Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - measuredHeight - 8 - reserve, top))}px`;
+    }
+    updateControlExpansion(control) {
+      if (control && !this.controls.includes(control))
+        return;
+      this.finishPageTransition();
+      const extra = this.controls.reduce((sum, control2) => sum + (control2.extraHeight || 0), 0);
+      this.element.style.setProperty("--graphite-width-menu-offset", `${-extra / 2}px`);
+      if (this.collapsedMaxHeight != null)
+        this.element.style.maxHeight = `${this.collapsedMaxHeight + extra}px`;
+    }
+    entryAt(target) {
+      if (this.backButton.contains(target) && !this.backButton.hidden)
+        return { element: this.backButton, action: "__back" };
+      if (this.closeButton.contains(target))
+        return { element: this.closeButton, action: "__close" };
+      return this.entries.find((item) => item.element.contains(target));
+    }
+    activate(entry, keyboard = false) {
+      if (entry.action === "__close")
+        this.onClose?.();
+      else if (entry.action === "__back")
+        this.back();
+      else {
+        this.rememberLauncher(entry.action, entry.target);
+        this.onAction?.(entry.action, entry.target, keyboard);
+      }
+    }
+    consume(event) {
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
+      event.stopPropagation?.();
+    }
+    handlePointer(event) {
+      if (this.lastEvent === event)
+        return true;
+      this.lastEvent = event;
+      if (this.pointer) {
+        const press = this.pointer;
+        this.consume(event);
+        if (event.pointerId !== press.id) {
+          press.invalid = true;
+          return true;
+        }
+        for (const sample of [...event.getCoalescedEvents?.() || [], event])
+          press.drift = Math.max(press.drift, Math.hypot(sample.clientX - press.x, sample.clientY - press.y));
+        if (this.view.isPanPointer(event))
+          press.invalid = true;
+        const now = this.win.performance.now();
+        if (["pointermove", "pointerrawupdate"].includes(event.type) && press.scroll && press.drift > 6) {
+          this.finishPageTransition();
+          this.body.scrollTop -= event.clientY - press.lastY;
+          press.samples.push({ time: now, position: this.body.scrollTop });
+          press.samples = press.samples.filter((sample) => now - sample.time <= 80);
+        }
+        press.lastY = event.clientY;
+        if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
+          this.releasePointer();
+          if (event.type === "pointerup" && !press.invalid && !this.destroyed && press.sequence === this.sequence) {
+            if (press.drift <= 6 && now - press.time <= 350 && press.entry && !press.entry.element.disabled && this.element.contains(press.entry.element))
+              this.activate(press.entry);
+            else if (press.drift > 6 && press.scroll)
+              this.inertia(press.samples);
+          }
+        }
+        return true;
+      }
+      if (this.destroyed)
+        return false;
+      for (const control of this.controls) {
+        if (event.type === "pointerdown" && control.element?.contains(event.target))
+          this.finishPageTransition();
+        if (control.handlePointer(event)) {
+          event.stopImmediatePropagation?.();
+          return true;
+        }
+      }
+      if (event.type !== "pointerdown")
+        return false;
+      const inside = this.element.contains(event.target);
+      if (inside && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName || "")) {
+        this.stopInertia();
+        this.finishPageTransition();
+        return true;
+      }
+      this.consume(event);
+      this.stopInertia();
+      this.lastPointerAt = this.win.performance.now();
+      const entry = inside ? this.entryAt(event.target) : null, time = this.lastPointerAt;
+      this.pointer = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        lastY: event.clientY,
+        drift: 0,
+        time,
+        entry,
+        invalid: event.button !== 0 || event.isPrimary === false,
+        scroll: inside && this.body.contains(event.target),
+        sequence: this.sequence,
+        samples: [{ time, position: this.body.scrollTop }]
+      };
+      try {
+        this.element.setPointerCapture(event.pointerId);
+        this.pointer.capture = this.element;
+      } catch {}
+      if (entry)
+        entry.element.focus?.({ preventScroll: true });
+      if (!inside && !this.pointer.invalid)
+        this.onClose?.();
+      return true;
+    }
+    releasePointer() {
+      const press = this.pointer;
+      this.pointer = null;
+      if (press?.capture?.hasPointerCapture?.(press.id))
+        press.capture.releasePointerCapture(press.id);
+    }
+    inertia(samples) {
+      if (this.view.motionQuery?.matches || samples.length < 2)
+        return;
+      let previous = this.win.performance.now(), velocity = (samples.at(-1).position - samples[0].position) / Math.max(1, samples.at(-1).time - samples[0].time);
+      const step = (now) => {
+        this.frame = null;
+        if (this.destroyed)
+          return;
+        const dt = Math.min(32, now - previous), before = this.body.scrollTop;
+        previous = now;
+        this.body.scrollTop += velocity * dt;
+        velocity *= Math.exp(-dt / 140);
+        if (before !== this.body.scrollTop && Math.abs(velocity) > 0.015)
+          this.frame = this.win.requestAnimationFrame(step);
+      };
+      this.frame = this.win.requestAnimationFrame(step);
+    }
+    stopInertia() {
+      if (this.frame != null)
+        this.win.cancelAnimationFrame(this.frame);
+      this.frame = null;
+    }
+    keyDown(event) {
+      if (event.isComposing)
+        return false;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "") && !(this.accessory.contains(event.target) && ["Tab", "Escape"].includes(event.code)))
+        return false;
+      for (const control of this.controls) {
+        if (control.element?.contains(event.target))
+          this.finishPageTransition();
+        if (control.keyDown(event))
+          return true;
+      }
+      if (event.code === "Escape") {
+        this.consume(event);
+        this.page === "root" ? this.onClose?.() : this.back();
+        return true;
+      }
+      const accessory = this.accessory.hidden ? [] : [...this.accessory.querySelectorAll("button, input, select, textarea, [tabindex]")].filter((element) => !element.disabled && !element.hidden && element.tabIndex !== -1);
+      const items = [
+        ...!this.backButton.hidden ? [this.backButton] : [],
+        ...accessory,
+        ...this.entries.filter((item) => !item.element.disabled).map((item) => item.element),
+        ...this.controls.map((control) => control.slider),
+        this.closeButton
+      ];
+      const focused = this.doc.activeElement, index = items.indexOf(focused);
+      if (["ArrowDown", "ArrowUp", "Home", "End", "Tab"].includes(event.code)) {
+        this.consume(event);
+        this.finishPageTransition();
+        const next = event.code === "Home" ? 0 : event.code === "End" ? items.length - 1 : (index + (event.code === "ArrowUp" || event.shiftKey ? items.length - 1 : 1)) % items.length;
+        items[next]?.focus?.({ preventScroll: true });
+        items[next]?.scrollIntoView?.({ block: "nearest" });
+        return true;
+      }
+      if (event.code === "Enter") {
+        const entry = this.entryAt(focused);
+        if (entry) {
+          this.consume(event);
+          this.activate(entry, true);
+          return true;
+        }
+      }
+      return false;
+    }
+    destroy({ preserveContact = false, animate = true, exitOwner = this } = {}) {
+      if (this.destroyed)
+        return;
+      if (animate && this.opened)
+        playMenuExit(this.view, this.element, { owner: exitOwner });
+      finishMenuMotion(this.element);
+      this.destroyed = true;
+      this.stopInertia();
+      if (!preserveContact)
+        this.releasePointer();
+      this.observer?.disconnect();
+      this.win.removeEventListener?.("resize", this.resize);
+      this.element.removeEventListener("wheel", this.onWheel);
+      this.element.remove();
+      this.element.graphiteMenu = null;
+    }
+  }
+  module2.exports = { ContextMenu };
+});
+
+// src/tools/spacing-guides.js
+var require_spacing_guides = __commonJS((exports2, module2) => {
+  var GUIDE_EASING = "cubic-bezier(.16,1,.3,1)";
+  var GUIDE_MOTION = Object.freeze({ crosshair: 240, reveal: 280, settle: 130 });
+
+  class SpacingGuides {
+    constructor(host, start) {
+      this.host = host;
+      this.view = host.view;
+      this.start = start;
+      this.win = this.view.svg.ownerDocument.defaultView;
+      this.effects = new Map;
+      this.angle = null;
+      const node = (tag, attrs, parent) => {
+        const element = host.svg(tag, attrs);
+        parent?.appendChild(element);
+        return element;
+      };
+      this.root = node("g", { class: "graphite-spacing-guides", "pointer-events": "none", "aria-hidden": "true" }, this.view.toolGroup);
+      this.crosshair = node("g", { class: "graphite-spacing-crosshair" }, this.root);
+      this.arms = [-1, 1].flatMap((sign) => [
+        node("line", { class: "graphite-spacing-guide is-crosshair", x1: sign * 3, y1: 0, x2: sign * 14, y2: 0 }, this.crosshair),
+        node("line", { class: "graphite-spacing-guide is-crosshair", x1: 0, y1: sign * 3, x2: 0, y2: sign * 14 }, this.crosshair)
+      ]);
+      this.lines = ["origin", "moving"].map((kind) => {
+        const position = node("g", { class: `graphite-spacing-position is-${kind}` }, this.root);
+        const rotation = node("g", { class: "graphite-spacing-rotation" }, position);
+        const reveal = node("g", { class: "graphite-spacing-reveal", opacity: 0 }, rotation);
+        const line = node("line", { class: `graphite-spacing-guide is-${kind}`, x1: 0, y1: 0, x2: 0, y2: 0 }, reveal);
+        return { position, rotation, reveal, line };
+      });
+      this.preference = this.view.motionQuery;
+      this.onMotion = () => {
+        if (this.preference.matches)
+          this.finish();
+      };
+      this.preference?.addEventListener?.("change", this.onMotion);
+      this.layout();
+      for (const arm of this.arms)
+        this.animate(arm, [{ opacity: 0, transform: "scale(.05)" }, { opacity: 1, transform: "scale(1)" }], GUIDE_MOTION.crosshair);
+    }
+    animate(element, frames, duration) {
+      this.stop(element);
+      if (!element.animate || this.view.motionQuery?.matches)
+        return;
+      const animation = element.animate(frames, { duration, easing: GUIDE_EASING, fill: "both" });
+      const entry = { animation };
+      const finish = () => {
+        if (this.effects.get(element) === entry)
+          this.stop(element);
+      };
+      animation.onfinish = animation.oncancel = finish;
+      this.effects.set(element, entry);
+      entry.timer = this.win.setTimeout(finish, duration + 50);
+    }
+    stop(element) {
+      const effect = this.effects.get(element);
+      if (!effect)
+        return;
+      this.effects.delete(element);
+      this.win.clearTimeout(effect.timer);
+      effect.animation.onfinish = effect.animation.oncancel = null;
+      effect.animation.cancel();
+    }
+    finish() {
+      for (const element of [...this.effects.keys()])
+        this.stop(element);
+    }
+    layout() {
+      const { view, start } = this, zoom = view.zoom, origin = view.canvasOrigin;
+      const key = [zoom, origin.x, origin.y, view.surfaceWidth, view.surfaceHeight, view.scrollEl.clientWidth, view.scrollEl.clientHeight].join(":");
+      if (key === this.layoutKey)
+        return;
+      this.layoutKey = key;
+      const rect = view.svg.getBoundingClientRect();
+      this.root.setAttribute("transform", `translate(${start.x} ${start.y}) scale(${1 / zoom})`);
+      const width = Math.max(view.surfaceWidth || 0, (rect.width || rect.right - rect.left) / zoom);
+      const height = Math.max(view.surfaceHeight || 0, (rect.height || rect.bottom - rect.top) / zoom);
+      const reach = Math.hypot(Math.max(Math.abs(start.x - origin.x), Math.abs(origin.x + width - start.x)), Math.max(Math.abs(start.y - origin.y), Math.abs(origin.y + height - start.y))) * zoom + 32;
+      for (const { line } of this.lines) {
+        line.setAttribute("x1", -reach);
+        line.setAttribute("x2", reach);
+      }
+      this.revealReach = reach;
+      const viewport = view.scrollEl.getBoundingClientRect();
+      const x = rect.left + (start.x - origin.x) * zoom, y = rect.top + (start.y - origin.y) * zoom;
+      this.visibleReach = Math.min(reach, Math.hypot(Math.max(Math.abs(x - viewport.left), Math.abs(viewport.right - x)), Math.max(Math.abs(y - viewport.top), Math.abs(viewport.bottom - y))) + 16);
+    }
+    update(session) {
+      this.layout();
+      if (!session.direction)
+        return;
+      const angle = ["left", "right"].includes(session.direction) ? 90 : 0;
+      if (angle !== this.angle)
+        for (const { rotation } of this.lines)
+          rotation.style.transform = `rotate(${angle}deg)`;
+      if (this.angle === null) {
+        this.crosshair.style.opacity = "0";
+        this.animate(this.crosshair, [{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.65)" }], GUIDE_MOTION.settle);
+        for (const { reveal } of this.lines) {
+          reveal.setAttribute("opacity", 1);
+          const span = this.revealReach, end = Math.max(0, span - this.visibleReach);
+          this.animate(reveal, [
+            { opacity: 0, clipPath: `inset(-8px ${span}px -8px ${span}px)` },
+            { opacity: 1, clipPath: `inset(-8px ${end}px -8px ${end}px)` }
+          ], GUIDE_MOTION.reveal);
+        }
+      }
+      this.angle = angle;
+      const { dx, dy } = session.transform;
+      this.lines[1].position.style.transform = `translate(${dx * this.view.zoom}px, ${dy * this.view.zoom}px)`;
+    }
+    destroy() {
+      this.finish();
+      this.preference?.removeEventListener?.("change", this.onMotion);
+      this.root.remove();
+    }
+  }
+  module2.exports = { SpacingGuides, GUIDE_MOTION };
+});
+
+// src/tools/spacing.js
+var require_spacing2 = __commonJS((exports2, module2) => {
+  var { ContextMenu } = require_context_menu();
+  var { SpacingGuides } = require_spacing_guides();
+  var SPACING_TOOL = Object.freeze({
+    id: "spacing",
+    title: "Раздвинуть",
+    icon: "between-horizontal-start",
+    hint: "Коснитесь границы и потяните в любую сторону · отпускание применяет сдвиг и возвращает письмо"
+  });
+  var DEAD_ZONE_PX = 6;
+  var AXIS_HYSTERESIS_PX = 16;
+  var AXIS_MEMORY_PX = 64;
+  var AXIS_MEMORY_BIAS = 0.75;
+  var ARROWS = { right: "→", left: "←", down: "↓", up: "↑" };
+  function spacingAxis(gesture, x, y) {
+    const motion = gesture.axisMotion, dx = x - motion.x, dy = y - motion.y, length = Math.hypot(dx, dy);
+    if (length) {
+      const decay = Math.exp(-length / AXIS_MEMORY_PX), alignment = (dx * dx - dy * dy) / (length * length);
+      motion.bias = motion.bias * decay + AXIS_MEMORY_PX * alignment * (1 - decay);
+    }
+    motion.x = x;
+    motion.y = y;
+    const axis = gesture.axis || (Math.abs(x) >= Math.abs(y) ? "x" : "y");
+    const current = Math.abs(axis === "x" ? x : y), other = Math.abs(axis === "x" ? y : x);
+    const confidence = axis === "x" ? motion.bias : -motion.bias;
+    const margin = AXIS_HYSTERESIS_PX + Math.max(0, confidence) * AXIS_MEMORY_BIAS;
+    return other > current + margin ? axis === "x" ? "y" : "x" : axis;
+  }
+
+  class SpacingTool {
+    constructor(host) {
+      this.host = host;
+      this.view = host.view;
+      this.defersDocumentWork = true;
+      const menu = this.menu = new ContextMenu(this.view, { label: SPACING_TOOL.title, className: "graphite-spacing-menu", onClose: () => host.deactivate() });
+      menu.setPage("root", { title: SPACING_TOOL.title, subtitle: "Весь документ · целые штрихи и блоки" });
+      menu.node("p", "graphite-spacing-help", "Коснитесь холста и потяните влево, вправо, вверх или вниз. Направление можно менять на ходу.", menu.body);
+      this.readout = menu.node("output", "graphite-spacing-readout", "Отпустите перо, чтобы применить и вернуться к письму.", menu.body);
+      this.readout.setAttribute("aria-live", "polite");
+      menu.showPage("root", { focus: false });
+      this.events = [];
+      for (const type of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) {
+        const handler = (event) => {
+          if (this.menu.pointer || this.menu.element.contains(event.target)) {
+            if (!this.menu.pointer && event.type === "pointerdown" && this.view.isPanPointer(event)) {
+              this.view.onPointerDown(event);
+              this.menu.consume(event);
+            } else
+              this.menu.handlePointer(event);
+          }
+        };
+        menu.doc.addEventListener(type, handler, true);
+        this.events.push([type, handler]);
+      }
+    }
+    pointerDown(event) {
+      if (event.button !== 0 || !event.isPrimary)
+        return false;
+      if (this.host.gesture)
+        return true;
+      event.preventDefault();
+      this.view.resetSpaceTaps();
+      this.view.cancelTimer();
+      this.view.cancelPreviewWork();
+      if (this.view.engine.getNodes().some((node) => !this.view.renderedNodes.has(node.id)))
+        this.view.renderAll();
+      const start = this.view.getPoint(event);
+      const session = this.view.engine.tools.beginSpacing(start, { boundsForNode: (node) => this.textBounds(node) });
+      this.host.gesture = { pointerId: event.pointerId, start, session, axis: null, axisMotion: { x: 0, y: 0, bias: 0 } };
+      try {
+        this.view.svg.setPointerCapture(event.pointerId);
+      } catch (error) {
+        this.cancelGesture();
+        console.error("Graphite: spacing pointer capture failed", error);
+      }
+      this.render();
+      return true;
+    }
+    textBounds(node) {
+      if (node.renderMode !== "text" || !node.recognizedText)
+        return null;
+      const layer = this.view.renderedNodes.get(node.id)?.nodeLayer, box = layer?.getBBox?.();
+      return box && [box.x, box.y, box.width, box.height].every(Number.isFinite) ? { minX: box.x, minY: box.y, maxX: box.x + box.width, maxY: box.y + box.height } : node.bbox;
+    }
+    pointerMove(event) {
+      const gesture = this.host.gesture;
+      if (!gesture || gesture.pointerId !== event.pointerId)
+        return true;
+      event.preventDefault();
+      const rect = this.view.svg.getBoundingClientRect();
+      for (const sample of [...event.getCoalescedEvents?.() || [], event]) {
+        const point = this.view.getPoint(sample, rect), dx = point.x - gesture.start.x, dy = point.y - gesture.start.y;
+        if (!Number.isFinite(dx) || !Number.isFinite(dy))
+          continue;
+        const x = Math.abs(dx) * this.view.zoom, y = Math.abs(dy) * this.view.zoom;
+        if (!gesture.direction && Math.max(x, y) <= DEAD_ZONE_PX)
+          continue;
+        gesture.axis = spacingAxis(gesture, dx * this.view.zoom, dy * this.view.zoom);
+        if (x === 0 && y === 0) {
+          gesture.pending = { direction: gesture.direction, distance: 0 };
+          continue;
+        }
+        const component = gesture.axis === "x" ? dx : dy;
+        const direction = component === 0 ? gesture.direction : gesture.axis === "x" ? component > 0 ? "right" : "left" : component > 0 ? "down" : "up";
+        gesture.direction = direction;
+        gesture.pending = { direction, distance: Math.abs(component) };
+      }
+      if (this.host.frame === null)
+        this.host.frame = this.host.requestFrame(() => {
+          this.host.frame = null;
+          this.flush();
+        });
+      return true;
+    }
+    flush() {
+      const gesture = this.host.gesture;
+      if (!gesture?.pending)
+        return;
+      gesture.session.update(gesture.pending);
+      gesture.pending = null;
+      this.render();
+    }
+    pointerUp(event) {
+      const gesture = this.host.gesture;
+      if (!gesture || gesture.pointerId !== event.pointerId)
+        return true;
+      if (event.type === "pointerout")
+        return true;
+      if (event.type !== "pointerup") {
+        this.cancelGesture();
+        return true;
+      }
+      event.preventDefault();
+      this.pointerMove(event);
+      if (this.host.frame !== null)
+        this.host.cancelFrame(this.host.frame);
+      this.host.frame = null;
+      this.flush();
+      let changed = false;
+      try {
+        changed = gesture.session.commit();
+      } catch (error) {
+        gesture.session.cancel();
+        console.error("Graphite: spacing failed", error);
+      } finally {
+        this.host.clearTransformPreview();
+        this.host.gesture = null;
+        this.host.release(gesture.pointerId);
+      }
+      this.host.deactivate();
+      if (changed) {
+        this.view.adjustHeightToContent();
+        this.view.renderAll();
+        this.view.markDirty();
+        this.view.saveNow();
+      }
+      this.host.resumeTimer();
+      return true;
+    }
+    cancelGesture({ releasePointer = true } = {}) {
+      if (this.host.frame !== null)
+        this.host.cancelFrame(this.host.frame);
+      this.host.frame = null;
+      const gesture = this.host.gesture;
+      this.host.gesture = null;
+      gesture?.session.cancel();
+      this.host.clearTransformPreview();
+      if (gesture && releasePointer)
+        this.host.release(gesture.pointerId);
+      this.render();
+      this.host.resumeTimer();
+    }
+    keyDown(event) {
+      if (event.code === "Space") {
+        this.view.scrollEl.focus?.({ preventScroll: true });
+        return false;
+      }
+      if (event.code === "Escape")
+        return false;
+      return this.menu.element.contains(event.target) && this.menu.keyDown(event);
+    }
+    render() {
+      const layer = this.view.toolGroup;
+      if (!layer)
+        return;
+      const gesture = this.host.gesture;
+      if (this.destroyed || !gesture) {
+        this.guides?.destroy();
+        this.guides = null;
+        while (layer.firstChild)
+          layer.removeChild(layer.firstChild);
+      }
+      if (this.destroyed)
+        return;
+      if (!gesture) {
+        this.readout.textContent = "Отпустите перо, чтобы применить и вернуться к письму.";
+        return;
+      }
+      const { start, session } = gesture;
+      if (!this.guides)
+        this.guides = new SpacingGuides(this.host, start);
+      this.guides.update(session);
+      if (!session.direction)
+        return;
+      this.host.renderTransformPreview(session);
+      const { dx, dy } = session.transform;
+      const distance = Math.abs(dx || dy), count = session.selection.strokeIds.length;
+      const readout = !count ? "На этой стороне нет штрихов" : `${ARROWS[session.direction]} ${Math.round(distance * 10) / 10} · штрихов: ${count}${distance === 0 ? " · граница листа или нулевой сдвиг" : ""}`;
+      if (this.readout.textContent !== readout)
+        this.readout.textContent = readout;
+    }
+    destroy() {
+      this.destroyed = true;
+      this.cancelGesture();
+      for (const [type, handler] of this.events)
+        this.menu.doc.removeEventListener(type, handler, true);
+      this.menu.destroy();
+    }
+  }
+  module2.exports = { SpacingTool, SPACING_TOOL, DEAD_ZONE_PX, AXIS_HYSTERESIS_PX };
+});
+
 // src/tools/index.js
 var require_tools2 = __commonJS((exports2, module2) => {
   var { bboxOfStrokes, pointInBBox, cellPairs, extractBoundary } = require_geometry();
   var { renderOverlay, corners } = require_overlay();
   var { StrokeLinkTool, STROKE_LINK_TOOL } = require_stroke_link();
+  var { SpacingTool, SPACING_TOOL } = require_spacing2();
   var TRANSFORM_TAP_DRIFT_PX = 4;
   var TOOL_DEFINITIONS = Object.freeze([
     Object.freeze({ id: "transform", title: "Режим трансформации", icon: "move", hint: "Перенос · ручки: масштаб · тап на пересечении: выбор слоя · два нажатия нижней кнопки пера / Space: выход" }),
     Object.freeze({ id: "scissors", title: "Ножницы", icon: "scissors", hint: "Проведите поперёк VDB-поля, моста или пунктирной связи · два нажатия нижней кнопки пера / Space: выход" }),
-    Object.freeze({ id: "paperclip", title: "Скрепка", icon: "paperclip", hint: "Проведите от одного VDB-поля к другому · два нажатия нижней кнопки пера / Space: выход" })
+    Object.freeze({ id: "paperclip", title: "Скрепка", icon: "paperclip", hint: "Проведите от одного VDB-поля к другому · два нажатия нижней кнопки пера / Space: выход" }),
+    SPACING_TOOL
   ]);
 
   class ToolHost {
@@ -17151,7 +18313,11 @@ var require_tools2 = __commonJS((exports2, module2) => {
       return Boolean(this.gesture);
     }
     get defersDocumentWork() {
-      return Boolean(this.adapter && !this.adapter.linkId);
+      return Boolean(this.adapter?.defersDocumentWork);
+    }
+    get livePreview() {
+      const session = this.gesture?.session;
+      return session?.deferred && session.selection.strokeIds.length ? { movingIds: new Set(session.selection.strokeIds), transform: session.transform || {} } : null;
     }
     activate(id, context) {
       if (this.view.markdownEmbeds?.reading)
@@ -17174,6 +18340,8 @@ var require_tools2 = __commonJS((exports2, module2) => {
       this.bbox = null;
       if (id === "stroke-link")
         this.adapter = new StrokeLinkTool(this, context);
+      if (id === "spacing")
+        this.adapter = new SpacingTool(this);
       this.view.strokeLinks?.reset({ preserveMenuExit: true });
       this.view.refreshLinkStyles?.();
       this.view.scrollEl.classList.add("has-field-tool");
@@ -17211,6 +18379,10 @@ var require_tools2 = __commonJS((exports2, module2) => {
       if (session?.deferred) {
         const { scale = 1, dx = 0, dy = 0, origin = { x: 0, y: 0 } } = session.transform || {};
         const box = session.selection.bbox;
+        if (!box) {
+          this.bbox = null;
+          return;
+        }
         this.bbox = {
           minX: origin.x + (box.minX - origin.x) * scale + dx,
           minY: origin.y + (box.minY - origin.y) * scale + dy,
@@ -17333,17 +18505,47 @@ var require_tools2 = __commonJS((exports2, module2) => {
       this.updateBBox();
       this.render();
     }
-    renderTransformPreview() {
-      const session = this.gesture?.session;
+    renderTransformPreview(session = this.gesture?.session) {
       if (!session?.deferred)
         return;
+      const key = session.previewKey || session;
+      if (this.previewSession && this.previewSession !== session)
+        this.clearTransformPreview();
+      this.previewSession = session;
+      this.transformPreviews ||= new Map;
+      if (this.transformPreview && this.transformPreview.key !== key) {
+        this.restoreTransformPreview(this.transformPreview);
+        this.transformPreview = null;
+      }
       let preview = this.transformPreview;
       if (!preview) {
-        const document2 = this.view.engine.document, nodeMap = new Map(document2.nodes.map((node) => [node.id, node]));
-        const sourceByStroke = new Map(document2.nodes.flatMap((node) => node.strokes.map((stroke) => [stroke.id, node])));
-        preview = this.transformPreview = { nodes: [], layers: [], temporary: [], hidden: [], widthPaths: [] };
+        preview = this.transformPreviews.get(key);
+        if (preview) {
+          for (const { layer, parent, before } of preview.placements)
+            parent.insertBefore(layer, before);
+          for (const { layer } of preview.hidden)
+            layer.style.visibility = "hidden";
+        }
+      }
+      if (!preview) {
+        const document2 = this.view.engine.document;
+        this.previewSources ||= {
+          nodeMap: new Map(document2.nodes.map((node) => [node.id, node])),
+          sourceByStroke: new Map(document2.nodes.flatMap((node) => node.strokes.map((stroke) => [stroke.id, node])))
+        };
+        const { nodeMap, sourceByStroke } = this.previewSources;
+        preview = { key, nodes: [], layers: [], temporary: [], placements: [], hidden: [], widthPaths: [], transforms: [] };
+        for (const stroke of session.wetOriginals || []) {
+          const path = this.view.strokePaths.get(stroke.id);
+          if (path) {
+            preview.layers.push(path);
+            preview.widthPaths.push({ path, width: this.view.strokeWidth(stroke) });
+          }
+        }
         for (const original of session.originals) {
           const source = sourceByStroke.get(original.strokes[0].id), rendered = this.view.renderedNodes.get(source.id);
+          if (!rendered)
+            continue;
           if (source.strokes.length === original.strokes.length) {
             preview.nodes.push(original);
             preview.layers.push(rendered.nodeLayer, rendered.debugLayer);
@@ -17358,7 +18560,7 @@ var require_tools2 = __commonJS((exports2, module2) => {
               layer.style.visibility = "hidden";
             }
             const stationary = session.draftNodes.find((node) => node.id === source.id);
-            for (const [node, moving] of [[stationary, false], [original, true]]) {
+            for (const [node, moving2] of [[stationary, false], [original, true]]) {
               const cells = document2.computeNodeCells(node), padding = document2.getPaddingCells();
               const visual = { ...node, vdb: {
                 cellSize: document2.cellSize,
@@ -17370,7 +18572,8 @@ var require_tools2 = __commonJS((exports2, module2) => {
               this.view.nodeGroup.insertBefore(fragment.nodeLayer, rendered.nodeLayer);
               this.view.debugGroup.insertBefore(fragment.debugLayer, rendered.debugLayer);
               preview.temporary.push(fragment.nodeLayer, fragment.debugLayer);
-              if (moving) {
+              preview.placements.push({ layer: fragment.nodeLayer, parent: this.view.nodeGroup, before: rendered.nodeLayer }, { layer: fragment.debugLayer, parent: this.view.debugGroup, before: rendered.debugLayer });
+              if (moving2) {
                 preview.nodes.push(visual);
                 preview.layers.push(fragment.nodeLayer, fragment.debugLayer);
                 const paths = [...fragment.nodeLayer.children].filter((path) => (path.getAttribute("class") || "").split(/\s+/).includes("graphite-stroke"));
@@ -17380,36 +18583,48 @@ var require_tools2 = __commonJS((exports2, module2) => {
             }
           }
         }
+        preview.transforms = preview.layers.map((layer) => ({ layer, transform: layer.getAttribute("transform") }));
+        this.transformPreviews.set(key, preview);
       }
+      this.transformPreview = preview;
       const { scale = 1, dx = 0, dy = 0, origin = { x: 0, y: 0 } } = session.transform || {};
       const matrix = `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`;
       for (const layer of preview.layers)
         layer.setAttribute("transform", matrix);
       for (const { path, width } of preview.widthPaths)
         path.style.setProperty("--graphite-stroke-width", String(width / scale));
+      const moving = { movingIds: new Set(session.selection.strokeIds), transform: session.transform || {} };
       if (this.view.engine.tags?.all.length)
-        this.view.syncTagBackdrops({
-          movingIds: new Set(preview.nodes.flatMap((node) => node.strokes.map((stroke) => stroke.id))),
-          transform: session.transform || {}
-        });
-      this.view.flashcards?.sync({ movingIds: new Set(preview.nodes.flatMap((node) => node.strokes.map((stroke) => stroke.id))), transform: session.transform || {} });
-      this.view.syncCallouts?.({ movingIds: new Set(preview.nodes.flatMap((node) => node.strokes.map((stroke) => stroke.id))), transform: session.transform || {} });
-      this.view.markdownEmbeds?.sync({ movingIds: new Set(preview.nodes.flatMap((node) => node.strokes.map((stroke) => stroke.id))), transform: session.transform || {} });
+        this.view.syncTagBackdrops(moving);
+      this.view.flashcards?.sync(moving);
+      this.view.syncCallouts?.(moving);
+      this.view.markdownEmbeds?.sync(moving);
       return matrix;
     }
-    clearTransformPreview() {
-      const preview = this.transformPreview;
-      if (!preview)
-        return;
-      for (const layer of preview.layers)
-        layer.removeAttribute("transform");
+    restoreTransformPreview(preview) {
+      for (const { layer, transform } of preview.transforms) {
+        if (transform === null)
+          layer.removeAttribute("transform");
+        else
+          layer.setAttribute("transform", transform);
+      }
       for (const { path, width } of preview.widthPaths)
         path.style.setProperty("--graphite-stroke-width", String(width));
       for (const layer of preview.temporary)
         layer.parentNode?.removeChild(layer);
       for (const { layer, visibility } of preview.hidden)
         layer.style.visibility = visibility || "";
+    }
+    clearTransformPreview() {
+      const preview = this.transformPreview;
+      if (!preview && !this.transformPreviews)
+        return;
+      if (preview)
+        this.restoreTransformPreview(preview);
       this.transformPreview = null;
+      this.transformPreviews = null;
+      this.previewSession = null;
+      this.previewSources = null;
       if (this.view.engine.tags?.all.length)
         this.view.syncTagBackdrops();
       this.view.syncCallouts?.();
@@ -17507,6 +18722,8 @@ var require_tools2 = __commonJS((exports2, module2) => {
       this.resumeTimer();
     }
     keyDown(event) {
+      if (this.adapter?.keyDown?.(event))
+        return true;
       if (!this.mode || event.code !== "Escape")
         return false;
       event.preventDefault();
@@ -18079,516 +19296,6 @@ var require_navigation = __commonJS((exports2, module2) => {
     }
   }
   module2.exports = { StrokeLinkNavigation };
-});
-
-// src/context-menu.js
-var require_context_menu = __commonJS((exports2, module2) => {
-  var {
-    playMenuEntrance,
-    finishMenuEntrance,
-    playMenuExit,
-    finishMenuExits,
-    cloneMenuSurface,
-    playMenuPageTransition,
-    finishMenuPageTransition,
-    finishMenuMotion
-  } = require_menu_motion();
-  var { CURSOR_HOTSPOT_PX } = require_canvas_cursor();
-  var CURSOR_HEADER_GAP = 4;
-
-  class ContextMenu {
-    constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack } = {}) {
-      finishMenuExits(view);
-      this.view = view;
-      this.doc = view.svg.ownerDocument;
-      this.win = this.doc.defaultView;
-      this.onAction = onAction;
-      this.onClose = onClose;
-      this.onBack = onBack;
-      this.unfold = unfold;
-      this.pages = new Map;
-      this.page = "root";
-      this.sequence = 0;
-      this.pointer = null;
-      this.element = this.node("div", `graphite-context-menu ${className}`);
-      this.element.setAttribute("role", "dialog");
-      this.element.setAttribute("aria-label", label);
-      this.element.setAttribute("data-graphite-ui", "true");
-      this.element.tabIndex = -1;
-      this.element.graphiteMenu = this;
-      this.viewport = this.node("div", "graphite-context-viewport", null, this.element);
-      this.surface = this.node("div", "graphite-context-surface", null, this.viewport);
-      this.header = this.node("div", "graphite-context-header", null, this.surface);
-      this.backButton = this.node("button", "graphite-context-back", "←", this.header);
-      this.backButton.type = "button";
-      this.backButton.setAttribute("aria-label", "Назад");
-      this.heading = this.node("div", "graphite-context-heading", null, this.header);
-      this.title = this.node("strong", "graphite-context-title", label, this.heading);
-      this.subtitle = this.node("small", "graphite-context-subtitle", null, this.heading);
-      this.closeButton = this.node("button", "graphite-context-close", "×", this.header);
-      this.closeButton.type = "button";
-      this.closeButton.setAttribute("aria-label", "Закрыть меню");
-      this.accessory = this.node("div", "graphite-context-accessory", null, this.surface);
-      this.body = this.node("div", "graphite-context-body", null, this.surface);
-      this.doc.body.appendChild(this.element);
-      this.element.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation?.();
-        if (event.detail || event.pointerType || this.win.performance.now() - (this.lastPointerAt ?? -Infinity) < 750)
-          return;
-        const entry = this.entryAt(event.target);
-        if (entry && !entry.element.disabled)
-          this.activate(entry, true);
-      });
-      this.onWheel = (event) => {
-        if (!this.element.contains(event.target))
-          return;
-        event.preventDefault();
-        event.stopImmediatePropagation?.();
-        this.stopInertia();
-        this.finishPageTransition();
-        this.body.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? this.body.clientHeight : 1);
-      };
-      this.element.addEventListener("wheel", this.onWheel, { passive: false });
-      this.resize = () => {
-        this.finishPageTransition();
-        this.position();
-        this.onPosition?.();
-      };
-      this.observer = this.win.ResizeObserver ? new this.win.ResizeObserver(this.resize) : null;
-      this.observer?.observe(view.scrollEl);
-      this.win.addEventListener?.("resize", this.resize);
-      this.controls = [];
-      this.entries = [];
-      this.backButton.hidden = true;
-    }
-    node(tag, className, text, parent) {
-      const element = this.doc.createElement(tag);
-      if (className)
-        element.className = className;
-      if (text != null)
-        element.textContent = text;
-      parent?.appendChild(element);
-      return element;
-    }
-    setPage(key, { title, subtitle = "", groups = [], controls = [] }) {
-      if (key === this.page)
-        this.finishPageTransition();
-      let page = this.pages.get(key);
-      if (!page) {
-        page = { element: this.node("div", "graphite-context-page", null, this.body), rows: new Map };
-        this.pages.set(key, page);
-      }
-      Object.assign(page, { title, subtitle, controls });
-      const focused = this.doc.activeElement, hadFocus = page.element.contains(focused), scroll = this.body.scrollTop, ordered = [], rows = new Map, sections = [], allSections = [];
-      for (const [index, group] of groups.entries()) {
-        const section = page.sections?.[index] || this.node("section", "graphite-context-section");
-        allSections.push(section);
-        section.className = `graphite-context-section${group.separated ? " is-separated" : ""}`;
-        const children = [];
-        if (group.label) {
-          const heading = section.heading || (section.heading = this.node("div", "graphite-context-section-title"));
-          heading.textContent = group.label;
-          children.push(heading);
-          section.setAttribute("aria-label", group.label);
-        } else
-          section.removeAttribute("aria-label");
-        for (const item of group.items || []) {
-          if (item.control) {
-            children.push(item.control);
-            continue;
-          }
-          const id = item.key || item.action, row = page.rows.get(id) || { element: this.node("button", "graphite-context-row") };
-          const button = row.element;
-          button.type = "button";
-          button.disabled = !!item.disabled;
-          button.className = `graphite-context-row${item.variant ? ` is-${item.variant}` : ""}`;
-          button.dataset.action = item.action;
-          button.setAttribute("aria-label", [item.label, item.description].filter(Boolean).join(" · "));
-          if (item.next)
-            button.setAttribute("aria-haspopup", "dialog");
-          else
-            button.removeAttribute("aria-haspopup");
-          button.replaceChildren();
-          if (item.icon && this.view.setMenuIcon) {
-            const icon = this.node("span", "graphite-context-icon", null, button);
-            icon.setAttribute("aria-hidden", "true");
-            this.view.setMenuIcon(icon, item.icon);
-          }
-          const text = this.node("span", "graphite-context-row-text", null, button);
-          this.node("span", "graphite-context-row-label", item.label, text);
-          if (item.description)
-            this.node("small", "graphite-context-row-description", item.description, text);
-          if (item.color) {
-            const swatch = this.node("span", "graphite-context-swatch", null, button);
-            swatch.style.background = item.color;
-            swatch.setAttribute("aria-hidden", "true");
-          }
-          if (item.next) {
-            const next = this.node("span", "graphite-context-next", "›", button);
-            next.setAttribute("aria-hidden", "true");
-          }
-          Object.assign(row, item, { element: button, button });
-          rows.set(id, row);
-          ordered.push(row);
-          children.push(button);
-        }
-        this.reconcile(section, children);
-        if (children.length)
-          sections.push(section);
-      }
-      this.reconcile(page.element, sections);
-      page.sections = allSections;
-      page.rows = rows;
-      page.entries = ordered;
-      page.element.hidden = key !== this.page;
-      if (key === this.page) {
-        this.updateHeader();
-        this.body.scrollTop = scroll;
-        if (focused && page.element.contains(focused) && this.doc.activeElement !== focused)
-          focused.focus?.({ preventScroll: true });
-        else if (hadFocus && !page.element.contains(focused))
-          (this.entries[0]?.element || this.backButton).focus?.({ preventScroll: true });
-      }
-      return page;
-    }
-    reconcile(parent, children) {
-      children.forEach((child, index) => {
-        if (parent.children[index] !== child)
-          parent.insertBefore(child, parent.children[index] || null);
-      });
-      for (const child of [...parent.children])
-        if (!children.includes(child))
-          child.remove();
-    }
-    updateHeader() {
-      const page = this.pages.get(this.page);
-      if (!page)
-        return;
-      this.title.textContent = page.title;
-      this.subtitle.textContent = page.subtitle;
-      this.subtitle.hidden = !page.subtitle;
-      this.backButton.hidden = this.page === "root";
-      this.accessory.hidden = this.page !== "root";
-      this.entries = page.entries;
-      this.controls = page.controls;
-    }
-    showPage(key, { focus = true, launcher } = {}) {
-      const page = this.pages.get(key);
-      if (!page)
-        return;
-      this.stopInertia();
-      const changing = this.opened && key !== this.page;
-      if (changing)
-        finishMenuEntrance(this.element);
-      if (changing && this.pageTransitionDepth >= 2)
-        this.finishPageTransition();
-      const depth = (this.pageTransitionDepth || 0) + 1;
-      const style = changing && this.win.getComputedStyle(this.element);
-      const before = changing && this.element.animate && this.surface.animate && !this.view.motionQuery?.matches && style.visibility !== "hidden" && style.display !== "none" ? { rect: this.element.getBoundingClientRect(), snapshot: cloneMenuSurface(this.element) } : null;
-      if (changing)
-        this.finishPageTransition();
-      const previous = this.pages.get(this.page);
-      if (previous)
-        previous.scroll = this.body.scrollTop;
-      if (launcher)
-        page.launcher = launcher;
-      for (const [id, item] of this.pages)
-        item.element.hidden = id !== key;
-      this.page = key;
-      this.sequence++;
-      this.updateHeader();
-      this.body.scrollTop = page.scroll || 0;
-      this.position();
-      if (!this.opened) {
-        this.opened = true;
-        playMenuEntrance(this.view, this.element, { unfold: this.unfold });
-      } else if (before)
-        this.transitionPage(before, key === "root" ? -1 : 1, depth);
-      if (focus)
-        (this.entries.find((item) => !item.element.disabled)?.element || this.backButton).focus?.({ preventScroll: true });
-    }
-    transitionPage({ rect: before, snapshot }, direction, depth) {
-      const rect = this.element.getBoundingClientRect(), style = this.win.getComputedStyle(this.element), old = snapshot.element;
-      const width = before.width ?? before.right - before.left, height = rect.height ?? rect.bottom - rect.top, oldHeight = before.height ?? before.bottom - before.top, top = parseFloat(this.element.style.top) || 0;
-      if (!(width > 0 && height > 0 && oldHeight > 0))
-        return;
-      const borderX = parseFloat(style.borderLeftWidth) || 0, borderY = parseFloat(style.borderTopWidth) || 0, paddingX = parseFloat(style.paddingLeft) || 0, paddingY = parseFloat(style.paddingTop) || 0;
-      Object.assign(old.style, {
-        position: "absolute",
-        left: `${-borderX - paddingX}px`,
-        top: `${-borderY - paddingY}px`,
-        right: "auto",
-        bottom: "auto",
-        width: `${width}px`,
-        height: `${oldHeight}px`,
-        minWidth: "0",
-        minHeight: "0",
-        maxWidth: "none",
-        maxHeight: "none",
-        margin: "0",
-        transform: "none",
-        translate: "0 0",
-        opacity: "1",
-        clipPath: "none",
-        boxShadow: "none",
-        borderColor: "transparent",
-        borderRadius: "0",
-        zIndex: "0",
-        pointerEvents: "none"
-      });
-      const surfaceHeight = this.surface.getBoundingClientRect().height ?? Math.max(0, height - borderY - (parseFloat(style.borderBottomWidth) || 0) - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0));
-      this.surface.style.height = `${surfaceHeight}px`;
-      this.surface.style.flex = "0 0 auto";
-      this.viewport.insertBefore(old, this.surface);
-      snapshot.restoreScroll();
-      this.pageTransitionDepth = depth;
-      const maxHeight = `${Math.max(oldHeight, height)}px`;
-      this.pageTransition = playMenuPageTransition(this.view, this.element, [
-        { element: this.element, keyframes: [{ height: `${oldHeight}px`, maxHeight, top: `${top + (before.top ?? top) - (rect.top ?? top)}px` }, { height: `${height}px`, maxHeight, top: `${top}px` }] },
-        { element: this.surface, keyframes: [{ translate: `${direction * 100}% 0` }, { translate: "0% 0" }] },
-        { element: old, keyframes: [{ translate: "0% 0", opacity: 1 }, { translate: `${-direction * 24}% 0`, opacity: 0.65 }] }
-      ], () => {
-        old.remove();
-        this.surface.style.height = "";
-        this.surface.style.flex = "";
-        this.pageTransition = null;
-        this.pageTransitionDepth = 0;
-      });
-    }
-    finishPageTransition() {
-      finishMenuPageTransition(this.element);
-    }
-    back() {
-      const launcher = this.pages.get(this.page)?.launcher;
-      this.onBack?.();
-      this.showPage("root", { focus: false });
-      const target = this.entries.find((item) => item.action === launcher)?.element;
-      (target || this.entries[0]?.element || this.element).focus?.({ preventScroll: true });
-    }
-    rememberLauncher(action, target) {
-      this.launcher = this.entries.find((item) => item.action === action && (!target || item.target?.id === target.id))?.key || action;
-    }
-    restoreLauncher() {
-      const row = this.entries.find((item) => (item.key || item.action) === this.launcher);
-      (row?.element || this.entries[0]?.element || this.element).focus?.({ preventScroll: true });
-    }
-    position() {
-      if (this.destroyed || this.pageTransition)
-        return;
-      const viewport = this.view.scrollEl.getBoundingClientRect(), width = Math.max(0, Math.min(296, (viewport.width ?? viewport.right - viewport.left) - 16));
-      const height = Math.max(0, (viewport.height ?? viewport.bottom - viewport.top) - 16), expansion = this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0), reserve = this.controls.reduce((sum, control) => sum + (control.expansionHeight || 0), 0) / 2;
-      this.element.style.width = `${width}px`;
-      this.collapsedMaxHeight = Math.max(0, height - reserve * 2);
-      this.updateControlExpansion();
-      const rect = this.element.getBoundingClientRect(), anchor = this.anchor || { right: viewport.left + 8, bottom: viewport.top + 8 };
-      const measuredWidth = Math.min(width, rect.width || width), measuredHeight = Math.min(this.collapsedMaxHeight, (rect.height || rect.bottom - rect.top || 240) - expansion);
-      this.element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - measuredWidth - 8, anchor.right + 6))}px`;
-      const headerBottom = this.unfold ? this.header.getBoundingClientRect().bottom - rect.top : 0;
-      const scale = this.win.devicePixelRatio || 1;
-      const cursorTop = Math.round((anchor.bottom - CURSOR_HOTSPOT_PX) * scale) / scale + 1;
-      const top = this.unfold ? cursorTop - CURSOR_HEADER_GAP - (Number.isFinite(headerBottom) ? Math.max(0, headerBottom) : 0) : anchor.bottom;
-      this.element.style.top = `${Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - measuredHeight - 8 - reserve, top))}px`;
-    }
-    updateControlExpansion(control) {
-      if (control && !this.controls.includes(control))
-        return;
-      this.finishPageTransition();
-      const extra = this.controls.reduce((sum, control2) => sum + (control2.extraHeight || 0), 0);
-      this.element.style.setProperty("--graphite-width-menu-offset", `${-extra / 2}px`);
-      if (this.collapsedMaxHeight != null)
-        this.element.style.maxHeight = `${this.collapsedMaxHeight + extra}px`;
-    }
-    entryAt(target) {
-      if (this.backButton.contains(target) && !this.backButton.hidden)
-        return { element: this.backButton, action: "__back" };
-      if (this.closeButton.contains(target))
-        return { element: this.closeButton, action: "__close" };
-      return this.entries.find((item) => item.element.contains(target));
-    }
-    activate(entry, keyboard = false) {
-      if (entry.action === "__close")
-        this.onClose?.();
-      else if (entry.action === "__back")
-        this.back();
-      else {
-        this.rememberLauncher(entry.action, entry.target);
-        this.onAction?.(entry.action, entry.target, keyboard);
-      }
-    }
-    consume(event) {
-      event.preventDefault();
-      event.stopImmediatePropagation?.();
-      event.stopPropagation?.();
-    }
-    handlePointer(event) {
-      if (this.lastEvent === event)
-        return true;
-      this.lastEvent = event;
-      if (this.pointer) {
-        const press = this.pointer;
-        this.consume(event);
-        if (event.pointerId !== press.id) {
-          press.invalid = true;
-          return true;
-        }
-        for (const sample of [...event.getCoalescedEvents?.() || [], event])
-          press.drift = Math.max(press.drift, Math.hypot(sample.clientX - press.x, sample.clientY - press.y));
-        if (this.view.isPanPointer(event))
-          press.invalid = true;
-        const now = this.win.performance.now();
-        if (["pointermove", "pointerrawupdate"].includes(event.type) && press.scroll && press.drift > 6) {
-          this.finishPageTransition();
-          this.body.scrollTop -= event.clientY - press.lastY;
-          press.samples.push({ time: now, position: this.body.scrollTop });
-          press.samples = press.samples.filter((sample) => now - sample.time <= 80);
-        }
-        press.lastY = event.clientY;
-        if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
-          this.releasePointer();
-          if (event.type === "pointerup" && !press.invalid && !this.destroyed && press.sequence === this.sequence) {
-            if (press.drift <= 6 && now - press.time <= 350 && press.entry && !press.entry.element.disabled && this.element.contains(press.entry.element))
-              this.activate(press.entry);
-            else if (press.drift > 6 && press.scroll)
-              this.inertia(press.samples);
-          }
-        }
-        return true;
-      }
-      if (this.destroyed)
-        return false;
-      for (const control of this.controls) {
-        if (event.type === "pointerdown" && control.element?.contains(event.target))
-          this.finishPageTransition();
-        if (control.handlePointer(event)) {
-          event.stopImmediatePropagation?.();
-          return true;
-        }
-      }
-      if (event.type !== "pointerdown")
-        return false;
-      const inside = this.element.contains(event.target);
-      if (inside && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName || "")) {
-        this.stopInertia();
-        this.finishPageTransition();
-        return true;
-      }
-      this.consume(event);
-      this.stopInertia();
-      this.lastPointerAt = this.win.performance.now();
-      const entry = inside ? this.entryAt(event.target) : null, time = this.lastPointerAt;
-      this.pointer = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
-        lastY: event.clientY,
-        drift: 0,
-        time,
-        entry,
-        invalid: event.button !== 0 || event.isPrimary === false,
-        scroll: inside && this.body.contains(event.target),
-        sequence: this.sequence,
-        samples: [{ time, position: this.body.scrollTop }]
-      };
-      try {
-        this.element.setPointerCapture(event.pointerId);
-        this.pointer.capture = this.element;
-      } catch {}
-      if (entry)
-        entry.element.focus?.({ preventScroll: true });
-      if (!inside && !this.pointer.invalid)
-        this.onClose?.();
-      return true;
-    }
-    releasePointer() {
-      const press = this.pointer;
-      this.pointer = null;
-      if (press?.capture?.hasPointerCapture?.(press.id))
-        press.capture.releasePointerCapture(press.id);
-    }
-    inertia(samples) {
-      if (this.view.motionQuery?.matches || samples.length < 2)
-        return;
-      let previous = this.win.performance.now(), velocity = (samples.at(-1).position - samples[0].position) / Math.max(1, samples.at(-1).time - samples[0].time);
-      const step = (now) => {
-        this.frame = null;
-        if (this.destroyed)
-          return;
-        const dt = Math.min(32, now - previous), before = this.body.scrollTop;
-        previous = now;
-        this.body.scrollTop += velocity * dt;
-        velocity *= Math.exp(-dt / 140);
-        if (before !== this.body.scrollTop && Math.abs(velocity) > 0.015)
-          this.frame = this.win.requestAnimationFrame(step);
-      };
-      this.frame = this.win.requestAnimationFrame(step);
-    }
-    stopInertia() {
-      if (this.frame != null)
-        this.win.cancelAnimationFrame(this.frame);
-      this.frame = null;
-    }
-    keyDown(event) {
-      if (event.isComposing)
-        return false;
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "") && !(this.accessory.contains(event.target) && ["Tab", "Escape"].includes(event.code)))
-        return false;
-      for (const control of this.controls) {
-        if (control.element?.contains(event.target))
-          this.finishPageTransition();
-        if (control.keyDown(event))
-          return true;
-      }
-      if (event.code === "Escape") {
-        this.consume(event);
-        this.page === "root" ? this.onClose?.() : this.back();
-        return true;
-      }
-      const accessory = this.accessory.hidden ? [] : [...this.accessory.querySelectorAll("button, input, select, textarea, [tabindex]")].filter((element) => !element.disabled && !element.hidden && element.tabIndex !== -1);
-      const items = [
-        ...!this.backButton.hidden ? [this.backButton] : [],
-        ...accessory,
-        ...this.entries.filter((item) => !item.element.disabled).map((item) => item.element),
-        ...this.controls.map((control) => control.slider),
-        this.closeButton
-      ];
-      const focused = this.doc.activeElement, index = items.indexOf(focused);
-      if (["ArrowDown", "ArrowUp", "Home", "End", "Tab"].includes(event.code)) {
-        this.consume(event);
-        this.finishPageTransition();
-        const next = event.code === "Home" ? 0 : event.code === "End" ? items.length - 1 : (index + (event.code === "ArrowUp" || event.shiftKey ? items.length - 1 : 1)) % items.length;
-        items[next]?.focus?.({ preventScroll: true });
-        items[next]?.scrollIntoView?.({ block: "nearest" });
-        return true;
-      }
-      if (event.code === "Enter") {
-        const entry = this.entryAt(focused);
-        if (entry) {
-          this.consume(event);
-          this.activate(entry, true);
-          return true;
-        }
-      }
-      return false;
-    }
-    destroy({ preserveContact = false, animate = true, exitOwner = this } = {}) {
-      if (this.destroyed)
-        return;
-      if (animate && this.opened)
-        playMenuExit(this.view, this.element, { owner: exitOwner });
-      finishMenuMotion(this.element);
-      this.destroyed = true;
-      this.stopInertia();
-      if (!preserveContact)
-        this.releasePointer();
-      this.observer?.disconnect();
-      this.win.removeEventListener?.("resize", this.resize);
-      this.element.removeEventListener("wheel", this.onWheel);
-      this.element.remove();
-      this.element.graphiteMenu = null;
-    }
-  }
-  module2.exports = { ContextMenu };
 });
 
 // src/stroke-links/controller.js
@@ -24448,9 +25155,10 @@ var require_renderer3 = __commonJS((exports2, module2) => {
     sync(preview = this.preview) {
       if (this.closed)
         return;
+      const previousPreview = this.preview;
       this.preview = preview;
       const readingViewport = this.reading && this.viewport();
-      const defer = this.view.drawing || this.hasContact;
+      const defer = this.view.drawing && !preview && !previousPreview || this.hasContact;
       if (defer && (!this.reading || !this.canvasPointer)) {
         if (readingViewport)
           this.checkReadingViewport(readingViewport);
@@ -27908,7 +28616,7 @@ var { bboxCenter, mergeCellRuns, pairsToCellSet } = require_geometry();
 var { InkPath, strokePathData } = require_stroke_path();
 var { CanvasCursor } = require_canvas_cursor();
 var { SmoothValue } = require_smooth_value();
-var { PressurePieMenu, normalizePieSettings, PIE_SECTORS } = require_pie_menu();
+var { PressurePieMenu, normalizePieSettings, PIE_SECTORS, pieSectorForPen } = require_pie_menu();
 var { createPenPressureSource } = require_native_pen_pressure();
 var { createAlternativeActionRegistry } = require_alternative_actions();
 var { runAlternativeTool } = require_alternative_tools();
@@ -27965,6 +28673,7 @@ var ALTERNATIVE_PAN_EASE_PX = 12;
 var SPACE_TAP_MAX_MS = 250;
 var SPACE_DOUBLE_TAP_MS = 350;
 var NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
+var ACCENT_INK_COLOR = Object.freeze({ kind: "theme", role: "red" });
 var PieSettingsModal = createPieSettingsModal(Modal, Setting);
 function createSvgElement(tag, attributes) {
   const element = document.createElementNS(SVG_NS, tag);
@@ -28049,6 +28758,7 @@ class GraphiteView extends TextFileView {
     this.wheelScrollFrame = null;
     this.layoutKey = null;
     this.ready = false;
+    this.penId = "primary-pen";
     this.drawing = false;
     this.activePoints = null;
     this.activePath = null;
@@ -28112,6 +28822,9 @@ class GraphiteView extends TextFileView {
   getIcon() {
     return "pencil";
   }
+  get inkColor() {
+    return !this.engine.document.captureInk && this.penId === "accent-pen" ? ACCENT_INK_COLOR : null;
+  }
   onPaneMenu(menu, source) {
     super.onPaneMenu?.(menu, source);
     menu.addItem((item) => item.setTitle("Резервы рисунка").setIcon("archive-restore").onClick(() => this.reservePanel?.open()));
@@ -28169,6 +28882,7 @@ class GraphiteView extends TextFileView {
     this.setMenuIcon = setIcon;
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
+      getPenId: () => this.penId,
       settings: this.plugin?.debugSettings?.pieMenu,
       nativePressure: this.plugin?.getPenPressureSource?.()
     });
@@ -29010,7 +29724,7 @@ class GraphiteView extends TextFileView {
     const tagged = new Set((this.engine.tags?.all || []).flatMap((group) => group.strokeIds));
     this.tagVisualIds = new Set(content.filter((stroke) => resolvesStroke(stroke, tagged)).map((stroke) => stroke.id));
     this.tagSelectionIds = new Set(this.engine.tags?.resolve(this.filePicker?.session?.sourceIds || this.tagPicker?.session?.sourceIds || []).map((stroke) => stroke.id) || []);
-    const draft = this.toolHost?.adapter;
+    const draft = this.toolHost?.mode === "stroke-link" ? this.toolHost.adapter : null;
     if (draft)
       for (const stroke of this.engine.links.resolve(draft.sourceIds))
         this.linkVisualIds.add(stroke.id);
@@ -29085,6 +29799,7 @@ class GraphiteView extends TextFileView {
   createActivePath(points) {
     const path = createSvgElement("path", { class: "graphite-stroke graphite-stroke-active" });
     path.setAttribute("d", this.pathData(points, true));
+    this.styleStrokeColor(path, { color: this.inkColor });
     return path;
   }
   scheduleActiveRender() {
@@ -29387,9 +30102,9 @@ class GraphiteView extends TextFileView {
     }
     this.toolHost?.updateBBox();
     this.toolHost?.render();
-    this.flashcards?.sync();
+    this.flashcards?.sync(this.toolHost?.livePreview);
     this.updateHint();
-    this.markdownEmbeds?.sync(null);
+    this.markdownEmbeds?.sync(this.toolHost?.livePreview);
   }
   renderWetVdbPreview() {
     if (this.wetPreviewLayer?.parentNode)
@@ -30065,7 +30780,7 @@ class GraphiteView extends TextFileView {
     return true;
   }
   isPiePointer(event) {
-    return Boolean(this.pieMenu) && event.pointerType === "pen" && this.engine.document.captureInk !== true;
+    return Boolean(this.pieMenu) && event.pointerType === "pen" && this.toolHost?.mode !== "spacing" && this.engine.document.captureInk !== true;
   }
   startActivePath() {
     if (!this.activePoints || this.activePath)
@@ -30104,9 +30819,23 @@ class GraphiteView extends TextFileView {
   }
   applyPieSelection(selection) {
     this.lastPieSelection = selection;
-    const toolId = selection?.toolId || PIE_SECTORS.find((sector) => sector.id === selection)?.toolId;
-    if (toolId)
-      this.activateTool(toolId);
+    const sector = typeof selection === "string" ? pieSectorForPen(PIE_SECTORS.find((sector2) => sector2.id === selection), this.penId) : selection;
+    if (sector?.penId)
+      this.selectPen(sector.penId);
+    else if (sector?.toolId)
+      this.activateTool(sector.toolId);
+  }
+  selectPen(id) {
+    if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading || id !== "primary-pen" && id !== "accent-pen")
+      return false;
+    this.abortActiveStroke();
+    this.toolHost?.deactivate();
+    this.penId = id;
+    this.resetSpaceTaps();
+    this.alternativeMenu?.hide();
+    this.strokeLinks?.closeMenu();
+    this.symbolSuggestion?.hide();
+    return true;
   }
   activateTool(id, context) {
     if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading)
@@ -30319,7 +31048,7 @@ class GraphiteView extends TextFileView {
       if (points.length === 1) {
         points.push({ ...points[0], x: points[0].x + 0.01, t: points[0].t + 1 });
       }
-      const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState });
+      const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState, color: this.inkColor });
       if (stroke) {
         this.alternativeMenu?.strokeCompleted(stroke);
         this.symbolSuggestion?.strokeCompleted(stroke);
@@ -30349,6 +31078,9 @@ class GraphiteView extends TextFileView {
     if (this.colorPicker?.keyDown(event))
       return;
     const semanticPan = event.code === "Space" && !textInput && !event.ctrlKey && !event.metaKey && !event.altKey && Boolean(this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session || this.embedPicker?.session || this.flashcards?.menu || this.flashcards?.controlsLayer.contains(event.target));
+    const spacingPan = event.code === "Space" && this.toolHost?.mode === "spacing" && this.toolHost.adapter.menu.element.contains(event.target);
+    if (spacingPan)
+      this.scrollEl.focus?.({ preventScroll: true });
     if (semanticPan) {
       this.embedPicker?.close();
       this.alternativeMenu?.close();
@@ -30405,7 +31137,7 @@ class GraphiteView extends TextFileView {
     if (!this.panState && this.toolHost?.keyDown(event))
       return;
     if (event.code === "Space" || event.key === " ") {
-      const target2 = semanticPan ? this.scrollEl : event.target;
+      const target2 = semanticPan || spacingPan ? this.scrollEl : event.target;
       if (!this.ready || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || target2?.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target2?.tagName || "") || target2?.closest?.(".modal-container, .menu, [role='button'], [contenteditable='true']")) {
         this.resetSpaceTaps();
         return;

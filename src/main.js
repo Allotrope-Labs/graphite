@@ -5,7 +5,7 @@ const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometr
 const { InkPath, strokePathData } = require("./stroke-path");
 const { CanvasCursor } = require("./canvas-cursor");
 const { SmoothValue } = require("./smooth-value");
-const { PressurePieMenu, normalizePieSettings, PIE_SECTORS } = require("./pie-menu");
+const { PressurePieMenu, normalizePieSettings, PIE_SECTORS, pieSectorForPen } = require("./pie-menu");
 const { createPenPressureSource } = require("./native-pen-pressure");
 const { createAlternativeActionRegistry } = require("./alternative-actions");
 const { runAlternativeTool } = require("./alternative-tools");
@@ -63,6 +63,7 @@ const ALTERNATIVE_PAN_EASE_PX = 12;
 const SPACE_TAP_MAX_MS = 250;
 const SPACE_DOUBLE_TAP_MS = 350;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
+const ACCENT_INK_COLOR = Object.freeze({ kind: "theme", role: "red" });
 const PieSettingsModal = createPieSettingsModal(Modal, Setting);
 
 function createSvgElement(tag, attributes) {
@@ -148,6 +149,7 @@ class GraphiteView extends TextFileView {
     this.wheelScrollFrame = null;
     this.layoutKey = null;
     this.ready = false;
+    this.penId = "primary-pen";
     this.drawing = false;
     this.activePoints = null;
     this.activePath = null;
@@ -209,6 +211,10 @@ class GraphiteView extends TextFileView {
     return "pencil";
   }
 
+  get inkColor() {
+    return !this.engine.document.captureInk && this.penId === "accent-pen" ? ACCENT_INK_COLOR : null;
+  }
+
   onPaneMenu(menu, source) {
     super.onPaneMenu?.(menu, source);
     menu.addItem(item => item.setTitle("Резервы рисунка").setIcon("archive-restore").onClick(() => this.reservePanel?.open()));
@@ -265,6 +271,7 @@ class GraphiteView extends TextFileView {
     this.setMenuIcon = setIcon;
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
+      getPenId: () => this.penId,
       settings: this.plugin?.debugSettings?.pieMenu,
       nativePressure: this.plugin?.getPenPressureSource?.()
     });
@@ -1018,7 +1025,7 @@ class GraphiteView extends TextFileView {
     const tagged = new Set((this.engine.tags?.all || []).flatMap(group => group.strokeIds));
     this.tagVisualIds = new Set(content.filter(stroke => resolvesStroke(stroke, tagged)).map(stroke => stroke.id));
     this.tagSelectionIds = new Set(this.engine.tags?.resolve(this.filePicker?.session?.sourceIds || this.tagPicker?.session?.sourceIds || []).map(stroke => stroke.id) || []);
-    const draft=this.toolHost?.adapter;
+    const draft=this.toolHost?.mode==="stroke-link" ? this.toolHost.adapter : null;
     if(draft)for(const stroke of this.engine.links.resolve(draft.sourceIds))this.linkVisualIds.add(stroke.id);
     for(const [id,path] of this.strokePaths) {
       path.classList.toggle("graphite-stroke-link",this.linkVisualIds.has(id));
@@ -1088,6 +1095,7 @@ class GraphiteView extends TextFileView {
   createActivePath(points) {
     const path = createSvgElement("path", { class: "graphite-stroke graphite-stroke-active" });
     path.setAttribute("d", this.pathData(points, true));
+    this.styleStrokeColor(path, { color: this.inkColor });
     return path;
   }
 
@@ -1401,9 +1409,9 @@ class GraphiteView extends TextFileView {
     }
     this.toolHost?.updateBBox();
     this.toolHost?.render();
-    this.flashcards?.sync();
+    this.flashcards?.sync(this.toolHost?.livePreview);
     this.updateHint();
-    this.markdownEmbeds?.sync(null);
+    this.markdownEmbeds?.sync(this.toolHost?.livePreview);
   }
 
   renderWetVdbPreview() {
@@ -2034,6 +2042,7 @@ class GraphiteView extends TextFileView {
   isPiePointer(event) {
     return Boolean(this.pieMenu) &&
       event.pointerType === "pen" &&
+      this.toolHost?.mode !== "spacing" &&
       this.engine.document.captureInk !== true;
   }
 
@@ -2070,8 +2079,22 @@ class GraphiteView extends TextFileView {
 
   applyPieSelection(selection) {
     this.lastPieSelection = selection;
-    const toolId = selection?.toolId || PIE_SECTORS.find(sector => sector.id === selection)?.toolId;
-    if (toolId) this.activateTool(toolId);
+    const sector = typeof selection === "string" ? pieSectorForPen(PIE_SECTORS.find(sector => sector.id === selection), this.penId) : selection;
+    if (sector?.penId) this.selectPen(sector.penId);
+    else if (sector?.toolId) this.activateTool(sector.toolId);
+  }
+
+  selectPen(id) {
+    if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading ||
+      (id !== "primary-pen" && id !== "accent-pen")) return false;
+    this.abortActiveStroke();
+    this.toolHost?.deactivate();
+    this.penId = id;
+    this.resetSpaceTaps();
+    this.alternativeMenu?.hide();
+    this.strokeLinks?.closeMenu();
+    this.symbolSuggestion?.hide();
+    return true;
   }
 
   activateTool(id, context) {
@@ -2274,7 +2297,7 @@ class GraphiteView extends TextFileView {
       if (points.length === 1) {
         points.push({ ...points[0], x: points[0].x + 0.01, t: points[0].t + 1 });
       }
-      const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState });
+      const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState, color: this.inkColor });
       if (stroke) {
         this.alternativeMenu?.strokeCompleted(stroke);
         this.symbolSuggestion?.strokeCompleted(stroke);
@@ -2302,7 +2325,9 @@ class GraphiteView extends TextFileView {
     if (this.embedPicker?.keyDown(event) || this.reservePanel?.keyDown(event) || this.markdownEmbeds?.keyDown(event)) return;
     if (this.colorPicker?.keyDown(event)) return;
     const semanticPan=event.code==='Space'&&!textInput&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&
-      Boolean(this.widthSession||this.strokeLinks?.menu||this.tagPicker?.session||this.filePicker?.session||this.embedPicker?.session||this.flashcards?.menu||this.flashcards?.controlsLayer.contains(event.target));
+       Boolean(this.widthSession||this.strokeLinks?.menu||this.tagPicker?.session||this.filePicker?.session||this.embedPicker?.session||this.flashcards?.menu||this.flashcards?.controlsLayer.contains(event.target));
+    const spacingPan=event.code==="Space"&&this.toolHost?.mode==="spacing"&&this.toolHost.adapter.menu.element.contains(event.target);
+    if(spacingPan)this.scrollEl.focus?.({preventScroll:true});
     if(semanticPan){this.embedPicker?.close();this.alternativeMenu?.close();this.strokeLinks?.dismissForPan();this.flashcards?.closeMenu();this.scrollEl.focus?.({preventScroll:true});}
     if(this.filePicker?.keyDown(event))return;
     if(this.tagPicker?.keyDown(event))return;
@@ -2333,7 +2358,7 @@ class GraphiteView extends TextFileView {
     }
     if (!this.panState && this.toolHost?.keyDown(event)) return;
     if (event.code === "Space" || event.key === " ") {
-      const target = semanticPan ? this.scrollEl : event.target;
+      const target = semanticPan || spacingPan ? this.scrollEl : event.target;
       if (!this.ready || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || target?.isContentEditable ||
           /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target?.tagName || "") ||
           target?.closest?.(".modal-container, .menu, [role='button'], [contenteditable='true']")) {

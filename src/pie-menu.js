@@ -21,12 +21,18 @@ const SECTOR_GAP_DEG = 5.5;
 
 const SECTORS = [
   { id: "top", label: "Трансформация", toolId: "transform", angle: -90, tone: 1 },
-  { id: "upper-right", label: "[None]", angle: -30, tone: 2 },
-  { id: "lower-right", label: "[None]", angle: 30, tone: 3 },
-  { id: "bottom", label: "[None]", angle: 90, tone: 1 },
-  { id: "lower-left", label: "Скрепка", toolId: "paperclip", angle: 150, tone: 3 },
-  { id: "upper-left", label: "Ножницы", toolId: "scissors", angle: 210, tone: 2 }
+  { id: "upper-right", label: "Ножницы", toolId: "scissors", angle: -30, tone: 2 },
+  { id: "lower-right", label: "Скрепка", toolId: "paperclip", angle: 30, tone: 3 },
+  { id: "bottom", label: "Раздвинуть", toolId: "spacing", angle: 90, tone: 1 },
+  { id: "lower-left", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"], penId: "accent-pen", angle: 150, tone: 3 },
+  { id: "upper-left", label: "[None]", angle: 210, tone: 2 }
 ];
+
+function pieSectorForPen(sector, penId) {
+  return sector?.penId && penId === "accent-pen"
+    ? { ...sector, label: "Основная ручка", labelLines: ["Основная", "ручка"], penId: "primary-pen" }
+    : sector;
+}
 
 function clamp01(value) {
   return Math.min(1, Math.max(0, value));
@@ -101,6 +107,7 @@ class PressurePieMenu {
     this.win = this.doc.defaultView || window;
     this.onOpen = typeof options.onOpen === "function" ? options.onOpen : () => {};
     this.onPressure = typeof options.onPressure === "function" ? options.onPressure : () => {};
+    this.getPenId = typeof options.getPenId === "function" ? options.getPenId : () => "primary-pen";
     this.settings = normalizePieSettings(options.settings);
     this.pressureInput = new PenPressureInput(this.win, sample => {
       const result = this.moveSample(sample);
@@ -548,10 +555,13 @@ class PressurePieMenu {
     el.setAttribute("aria-hidden", "true");
     const svg = createSvgElement(this.doc, "svg", { viewBox: "-112 -112 224 224", "aria-hidden": "true" });
 
-    SECTORS.forEach((sector) => {
+    SECTORS.forEach((definition) => {
+      const sector = pieSectorForPen(definition, this.getPenId());
       const group = createSvgElement(this.doc, "g", {
         class: `graphite-pie-sector tone-${sector.tone}`,
-        "data-sector": sector.id
+        "data-sector": sector.id,
+        ...(sector.toolId ? { "data-tool": sector.toolId } : {}),
+        ...(sector.penId ? { "data-pen": sector.penId } : {})
       });
       group.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS) }));
       const position = polar(sector.angle, LABEL_RADIUS);
@@ -561,7 +571,14 @@ class PressurePieMenu {
         y: position.y,
         ...(sector.id === "top" && sector.toolId ? { textLength: 68, lengthAdjust: "spacingAndGlyphs" } : {})
       });
-      label.textContent = sector.label;
+      if (sector.labelLines) {
+        label.setAttribute("aria-label", sector.label);
+        sector.labelLines.forEach((line, index) => {
+          const span = createSvgElement(this.doc, "tspan", { x: position.x, y: position.y + (index - (sector.labelLines.length - 1) / 2) * 12 });
+          span.textContent = line;
+          label.appendChild(span);
+        });
+      } else label.textContent = sector.label;
       group.appendChild(label);
       svg.appendChild(group);
       this.sectorEls.set(sector.id, group);
@@ -580,6 +597,14 @@ class PressurePieMenu {
 
   showMenu() {
     this.buildMenu();
+    for (const definition of SECTORS) {
+      if (!definition.penId) continue;
+      const sector = pieSectorForPen(definition, this.getPenId()), group = this.sectorEls.get(sector.id);
+      group.setAttribute("data-pen", sector.penId);
+      const label = group.children[1];
+      label.setAttribute("aria-label", sector.label);
+      sector.labelLines.forEach((line, index) => { label.children[index].textContent = line; });
+    }
     this.cancelClose();
     this.menuEl.style.left = `${this.menuCenter.x}px`;
     this.menuEl.style.top = `${this.menuCenter.y}px`;
@@ -615,7 +640,7 @@ class PressurePieMenu {
     let angle = Math.atan2(dy, dx) * 180 / Math.PI;
     if (angle < 0) angle += 360;
     const index = Math.floor(((angle + 120) % 360) / 60);
-    return SECTORS[index] || null;
+    return pieSectorForPen(SECTORS[index], this.getPenId()) || null;
   }
 
   setActiveSector(sector) {
@@ -643,5 +668,6 @@ module.exports = {
   PIE_DEFAULTS,
   normalizePieSettings,
   PIE_SECTORS: SECTORS,
+  pieSectorForPen,
   pieDurationForPressure: durationForPressure
 };
