@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.16.0 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.16.5 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -31,6 +31,7 @@ and document metadata, rather than flattened images.
 | **From ink to geometry** | Lines, corners, rectangles, ellipses, waves and arrows, with structural snapping. |
 | **Personal symbols** | Calibrated symbol recognition with automatic, suggestion-only and off modes; original ink can be restored. |
 | **Structured ink fields** | Sparse VDB occupancy grids group strokes into editable fields; transform, scale, separate and merge them. |
+| **Make room with spacing** | Shift wet and compiled ink in four directions, keeping enclosed content together, with a live preview and one Undo step. |
 | **Connections between strokes** | Create stroke-to-stroke links with target previews and navigation. |
 | **File links and Graph** | Multiple file destinations per ink group, native drawing nodes, backlinks and rename-safe undo/redo. |
 | **Tags on handwritten ink** | Assign multiple tags, edit local bindings, and find drawings with native `tag:` search (verified on Obsidian 1.15.1 desktop). |
@@ -38,13 +39,14 @@ and document metadata, rather than flattened images.
 | **Live Markdown in frames** | Embed a whole note, heading or block, annotate above it, and enter a separate reading mode. Previous ink stays in persistent, restorable reserves. |
 | **Reversible stroke thickness** | Adjust selected ink from +0% to +150% with live preview, compact controls, and double-tap re-editing. |
 | **Theme-aware ink and CallOuts** | Assign 12 live theme roles or exact HEX colors; re-edit fixed ink groups and add 12%-opacity rectangle backdrops. |
+| **Comment pen** | Separate muted ink at 50% opacity, temporary showing while writing, and remembered visibility for each file. |
 | **Room to think** | Notebook-style grid paper or a free dotted canvas, with smooth zoom, scrolling and panning. |
 | **Editable documents** | Undo/redo, background processing on desktop and vector data stored inside the drawing file. |
 
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.16.0**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.16.5**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -74,8 +76,10 @@ can use these checked-in assets without rebuilding.
 
 ### Install or update from a release
 
-Download **`graphite-0.16.0-plugin.zip`** from the
-[0.16.0 release](https://github.com/DM-13-Prod/graphite/releases/tag/0.16.0).
+Download **`graphite-<version>-plugin.zip`** from the
+[latest published release](https://github.com/DM-13-Prod/graphite/releases/latest).
+Published packages can trail the development version; use the clone instructions
+above for the current checked-in build.
 With Obsidian closed, extract its `graphite-files/` folder into the vault's
 `.obsidian/plugins/` directory, replacing plugin files. The archive includes the
 background worker, default templates and third-party notices; it omits personal
@@ -90,6 +94,8 @@ The separate **backup ZIP** contains the source, tests and documentation. Use th
   process ink into geometry and fields.
 - Use the pressure pie menu or Obsidian commands **Режим трансформации**,
   **Ножницы** and **Скрепка** to move/scale, separate or merge fields.
+- Choose **Раздвинуть** (“Make room”) in the bottom pie sector or commands to shift
+  content in four directions. Releasing applies the result and returns to writing.
 - Hold `Space` or the pen's mapped side button while dragging to pan. A stationary
   press can open available contextual actions; see the detailed interaction guide.
 - Use `Ctrl` + mouse wheel to zoom. `Esc` cancels a gesture/menu; another `Esc`
@@ -104,6 +110,53 @@ The separate **backup ZIP** contains the source, tests and documentation. Use th
   the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
   Choose **Добавить заливку** (“Add fill”) on a rectangle for a 12% backdrop. Double-tap an ink
   group's bounding box or a rectangle's frame to edit it again.
+
+### Make room
+
+Choose **Раздвинуть**, touch the canvas at the spacing boundary, and drag right,
+left, down or up. The preview includes offscreen content, wet ink and compiled
+fields. Direction can change during the same gesture; stable axis tracking keeps
+small sideways drift from switching it accidentally. Guides show the original
+boundary and the current displacement.
+
+Rectangles, ellipses and their enclosed content move as whole groups, including
+nested containers. Ordinary text fields can split at the boundary. Tags, CallOuts,
+flashcards, Markdown embeds and their reserves follow their owners. Notebook
+paper constrains the shift at its top and side edges and extends downward.
+
+Release to apply one Undo step and resume the selected pen. `Esc`, a pan or lost
+contact cancels the preview; a tap, empty selection or zero shift creates no edit.
+See [field tools](docs/FIELD_TOOLS.md#раздвинуть) for detailed interaction rules.
+
+### Comment pen
+
+The upper-left pie sector selects **Перо комментариев** (“Comment pen”); choosing
+it again returns to the primary pen. The lower-left sector switches primary and
+accent pens, or goes directly from comments to the accent pen. `Esc`, panning and
+field tools preserve the selected pen.
+
+Comment ink uses the theme's muted color at 50% opacity by default. Recoloring
+keeps its type and opacity. Comments attach to ordinary ink and to one another
+using the same field settings, including after compilation and a writing pause.
+They move with their field even when hidden; recognition keeps the two ink types
+separate. Hidden comments do not enlarge the visible VDB or transform frame.
+
+Comments start hidden. An **eye button** beside the zoom indicator appears when
+the active drawing contains comments and remembers manual visibility per file,
+including after restart or rename. Selecting the comment pen temporarily shows
+them and disables the toggle; changing pen restores the manual state. Open views
+share the file preference, while temporary showing stays local to each view.
+Toggling does not change drawing data, Undo, canvas size, zoom or camera position.
+
+Ink fades and the eye's slash draws or erases along its path over **120 ms**.
+Rapid taps reverse the transition, reduced motion settles it immediately, and
+visibility changes reuse existing ink layers. Mouse or hovering-pen tooltips
+appear after 450 ms; keyboard focus shows them immediately, with `Enter`/`Space`
+activation and `Esc` dismissal.
+
+Hidden comments cannot be erased or directly activate links or menus. Closed
+flashcard answers stay concealed, including when their frame is a comment.
+See [comment visibility](docs/FIELD_TOOLS.md#видимость-комментариев) for details.
 
 ### Double-tap editors
 

@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+## [0.16.5] - 2026-11-30
+
+Make room for new ideas and keep optional annotations in a separate comment pen.
+Changes since the published 0.16.0 release.
+
+### Added
+
+- **Раздвинуть** (“Make room”): drag a boundary in any of four directions to shift
+  wet and compiled ink, including offscreen content, with a live preview and one
+  Undo step on release. Stable axis tracking and guides keep direction changes
+  predictable; notebook paper constrains the shift at its top and side edges.
+- Whole-group spacing for rectangles, ellipses and their enclosed content,
+  including nested containers. Tags, CallOuts, flashcards, Markdown embeds and
+  reserves follow their owners while ordinary text fields can split at the boundary.
+- A third, independent **comment pen** in the upper-left pie sector, using the
+  theme's muted color at 50% opacity by default. Colors remain editable without
+  changing comment identity, and switching tools or panning preserves the pen.
+- An eye button beside zoom with remembered visibility per file, shared across
+  open views and retained through restart and file/folder rename. The comment pen
+  temporarily shows comments locally without changing that preference.
+- Keyboard-accessible comment controls and mouse/hovering-pen tooltips, with
+  reversible 120 ms ink fades and an animated eye slash; reduced motion is supported.
+
+### Changed
+
+- Keep hidden annotations structurally attached during move, scale and spacing,
+  while deriving hit areas, visible VDB, transform frames and link/tag bounds from
+  exposed ink. Spacing binds annotations to their nearest ordinary stroke.
+- Reuse ink and recognized-text layers when visibility changes, share fade
+  surfaces between consecutive comments, and cache visibility-dependent overlays.
+  Visibility toggles preserve drawing data, Undo, canvas size, zoom and camera.
+- Apply comment visibility and half-opacity throughout previews, backlinks,
+  reserves, Markdown frames and flashcards. Comment identity survives recognition,
+  original-ink restoration, background processing, save/load and Undo/Redo in
+  document format v4.
+
+### Fixed
+
+- Use the same distance and writing-tempo settings when attaching new ink to wet
+  strokes or compiled fields, including slow writing after a pause and larger
+  configured slow radii. Barriers, paper regions and explicit separations remain respected.
+- Prevent ordinary and comment sources from being consumed into one symbol or
+  primitive, or inheriting each other's gesture context and wave color.
+- Exclude hidden comments from direct hits, scratch erasing, hover and editing
+  menus. Hidden link targets remain distinct from deleted ones, mixed recognized
+  text cannot reveal hidden comments, and hidden flashcard frames still conceal answers.
+- Rebind canvas input, pressure menus, cursors and comment controls when a live
+  view moves to an Obsidian popout window.
+
 ## [0.16.0] - 2026-11-28
 
 Live stationary pen pressure on Windows, deferred native startup and source-only helper distribution.
@@ -273,6 +322,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.16.5]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...master
 [0.16.0]: https://github.com/DM-13-Prod/graphite/compare/0.15.5...0.16.0
 [0.15.5]: https://github.com/DM-13-Prod/graphite/compare/0.15.2...0.15.5
 [0.15.2]: https://github.com/DM-13-Prod/graphite/compare/0.15.0...0.15.2
