@@ -48,7 +48,7 @@ parentPort.on("message", ({ id, operation, options, packed }) => {
     const previousSources = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke.primitiveSources]));
     const previousPending = new Map(document.getContentStrokes().map(stroke=>[stroke.id,stroke.pendingPrimitive]));
     const previousWriting = new Map(document.getContentStrokes().map(stroke=>[stroke.id,`${stroke.writingText}:${stroke.writingPending}`]));
-    const appearanceKey = stroke => `${colorKey(stroke.color)}|${stroke.callout ? colorKey(stroke.callout.color) : "none"}`;
+    const appearanceKey = stroke => `${stroke.comment === true}|${colorKey(stroke.color)}|${stroke.callout ? colorKey(stroke.callout.color) : "none"}`;
     const previousColors = new Map(document.getContentStrokes().map(stroke=>[stroke.id,appearanceKey(stroke)]));
     const previousOrigins = new Map(document.getContentStrokes().map(stroke=>[stroke.id,stroke.originIds]));
     const previousEllipses = new Map(document.nodes.map(node => [node.id, node.ellipse]));

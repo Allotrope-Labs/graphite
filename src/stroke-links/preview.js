@@ -1,4 +1,5 @@
 const { staticPreview } = require("../obsidian-files/static-preview");
+const { visibleInk } = require("../comments/visibility");
 
 function markdownSnippet(raw, linkText, cache) {
   const subpath = linkText.slice(linkText.indexOf("#") + 1);
@@ -18,7 +19,7 @@ class StrokeLinkPreview {
   constructor(controller) {this.controller=controller;this.view=controller.view;this.element=null;}
   open(link,sourceBox) {
     this.close();
-    const view=this.view,doc=view.svg.ownerDocument,targets=link.tagOnly||link.fileOnly?[]:view.engine.links.targets(link);
+    const view=this.view,doc=view.svg.ownerDocument,allTargets=link.tagOnly||link.fileOnly?[]:view.engine.links.targets(link),targets=visibleInk(view,allTargets);
     const element=doc.createElement("div");element.className="graphite-link-preview";
     element.setAttribute("role","tooltip");element.setAttribute("aria-label","Предпросмотр ссылки");
     const tags=view.engine.tags?.selection(link.sourceStrokeIds)||[];
@@ -32,7 +33,7 @@ class StrokeLinkPreview {
         row.addEventListener("click",event=>{event.preventDefault();void view.app.workspace.openLinkText(target.linkText,view.file?.path||"",event.ctrlKey||event.metaKey);});list.appendChild(row);
         const slot=doc.createElement("div");slot.className="graphite-preview-destination";list.appendChild(slot);
         if(exists&&/^(gph|graphite)$/i.test(exists.extension)) {
-          void view.app.vault.cachedRead(exists).then(raw=>{if(this.element===element){slot.appendChild(staticPreview(doc,raw));this.position();}}).catch(()=>{});
+           void view.app.vault.cachedRead(exists).then(raw=>{if(this.element===element){slot.appendChild(staticPreview(doc,raw,null,{commentsVisible:view.plugin?.commentPreferences?.get(exists.path)}));this.position();}}).catch(()=>{});
         } else if(exists?.extension==='md') {
           void view.app.vault.cachedRead(exists).then(async raw=>{
             if(this.element!==element)return;
@@ -73,7 +74,10 @@ class StrokeLinkPreview {
       for(const stroke of targets)svg.appendChild(view.createStrokePath(stroke,true));
       view.flashcards?.renderer.renderDetached(svg,box);
       content.appendChild(svg);
-    } else if(!link.tagOnly&&!link.fileOnly) {content.textContent="Цель удалена · двойной тап: дополнить или удалить ссылку";element.classList.add("is-broken");}
+    } else if(!link.tagOnly&&!link.fileOnly) {
+      content.textContent=allTargets.length ? "Цель скрыта · покажите комментарии или откройте флеш-карточку" : "Цель удалена · двойной тап: дополнить или удалить ссылку";
+      if (!allTargets.length) element.classList.add("is-broken");
+    }
     else content.hidden=true;
     doc.body.appendChild(element);this.element=element;
     element.style.maxWidth=`${maxWidth+20}px`;content.style.maxWidth=`${maxWidth}px`;content.style.maxHeight=`${maxHeight}px`;

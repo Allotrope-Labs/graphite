@@ -40,7 +40,7 @@ class FlashcardRenderer {
   background() { return this.style(this.view.surfaceEl)?.backgroundColor || "#282828"; }
   snapshot() {
     if (this.content) return this.content;
-    const engine = this.view.engine, strokes = engine.getContentStrokes(), visible = engine.links.visibleStrokes();
+    const engine = this.view.engine, strokes = engine.getContentStrokes(), visible = engine.links.visibleStrokes().filter(stroke => this.view.isStrokeVisible?.(stroke) !== false);
     const order = new Map(strokes.map((stroke, i) => [stroke, i]));
     return this.content = { index: new StrokeSpatialIndex(strokes), visible: new Set(visible), order, styles: new Map(),
       nodes: engine.getNodes().filter(node => node.renderMode === "text") };
@@ -49,7 +49,8 @@ class FlashcardRenderer {
     const styles = this.snapshot().styles;
     if (!styles.has(stroke)) {
       const style = this.style(this.view.strokePaths.get(stroke.id));
-      styles.set(stroke, { stroke: style?.stroke, strokeWidth: style?.strokeWidth });
+      // Palette weights describe settled ink, never an intermediate CSS fade.
+      styles.set(stroke, { stroke: style?.stroke, strokeWidth: style?.strokeWidth, opacity: stroke.comment === true ? .5 : parseFloat(style?.opacity) || 1 });
     }
     return styles.get(stroke);
   }
@@ -65,7 +66,7 @@ class FlashcardRenderer {
     for (const stroke of candidates) {
       if (++work % 64 === 0) yield;
       const path = this.view.strokePaths.get(stroke.id), style = this.inkStyle(stroke);
-      signature.push(path, stroke, stroke.points, stroke.color, stroke.symbol, stroke.arrow, this.snapshot().visible.has(stroke), style?.stroke, style?.strokeWidth);
+      signature.push(path, stroke, stroke.points, stroke.color, stroke.symbol, stroke.arrow, this.snapshot().visible.has(stroke), style?.stroke, style?.strokeWidth, style?.opacity);
     }
     for (const node of this.snapshot().nodes) if (overlaps(node.bbox, card.box))
       signature.push(node, this.view.renderedNodes.get(node.id)?.nodeLayer, this.style(this.view.renderedNodes.get(node.id)?.nodeLayer?.firstChild)?.fill);
@@ -105,12 +106,13 @@ class FlashcardRenderer {
       const style = this.inkStyle(stroke);
       const color = this.color(style?.stroke || stroke.color || rgb(fallback));
       const thickness = Math.max(.1, parseFloat(style?.strokeWidth) || this.view.strokeWidth(stroke));
+      const opacity = Math.max(0, Math.min(1, Number(style?.opacity) || 0));
       const points = visualInk(stroke).points;
       const segment = (a, b) => {
         const length = Math.hypot(b.x - a.x, b.y - a.y), steps = Math.max(1, Math.ceil(length / cell));
         for (let j = 0; j < steps; j++) {
           const t = (j + .5) / steps;
-          add({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, Math.max(thickness, length) * thickness / steps, color);
+          add({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, opacity * Math.max(thickness, length) * thickness / steps, color);
         }
       };
       // Stream the same clipped fragments and weights instead of materializing
@@ -129,11 +131,11 @@ class FlashcardRenderer {
     }
     // Imported recognized text is displayed instead of its original handwriting.
     for (const node of this.snapshot().nodes) {
-      if (node.renderMode !== "text" || this.view.nodeHasLinkedInk(node) || !overlaps(node.bbox, box)) continue;
+      if (node.renderMode !== "text" || this.view.nodeHasLinkedInk(node) || node.strokes.every(stroke => this.view.isStrokeVisible?.(stroke) === false) || !overlaps(node.bbox, box)) continue;
       const layer = this.view.renderedNodes.get(node.id)?.nodeLayer;
       const color = this.color(this.style(layer?.firstChild)?.fill || rgb(fallback));
       const x = Math.max(box.minX, (node.bbox.minX + node.bbox.maxX) / 2), y = Math.max(box.minY, (node.bbox.minY + node.bbox.maxY) / 2);
-      add({ x: Math.min(box.maxX, x), y: Math.min(box.maxY, y) }, Math.max(1, (node.recognizedText || "").length * 8), color);
+      add({ x: Math.min(box.maxX, x), y: Math.min(box.maxY, y) }, (node.strokes.every(stroke => stroke.comment === true) ? .5 : 1) * Math.max(1, (node.recognizedText || "").length * 8), color);
     }
     colors.sort((a, b) => b.weight - a.weight);
     const dominant = colors[0]?.color || fallback, accents = colors.slice(1, 7);
@@ -231,6 +233,7 @@ class FlashcardRenderer {
       }
       const linked = !!this.view.linkVisualIds?.has(card.owner.id), tagged = !!this.view.tagVisualIds?.has(card.owner.id);
       this.view.styleStrokeColor?.(guard.frame, card.owner);
+      this.view.styleCommentInk?.(guard.frame, card.owner);
       if (guard.linked !== linked || guard.tagged !== tagged) {
         guard.frame.classList.toggle("graphite-stroke-link", linked); guard.frame.classList.toggle("graphite-stroke-tag", tagged);
         guard.linked = linked; guard.tagged = tagged;

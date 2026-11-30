@@ -4,6 +4,7 @@ const { computeBBox, bboxOfStrokes, boxesWithinDistance } = require("./geometry"
 const { samePaperRegion } = require("./paper");
 const { featherPaths, fitSymbolPaths } = require("./feather");
 const { originIds, canCombineSources } = require("./stroke-identity");
+const { sameInkKind, isComment } = require("./comment-ink");
 
 // Longer than the 1.5s preview delay so a deliberate pause between pen paths
 // does not permanently split a multi-stroke marker.
@@ -29,10 +30,12 @@ function symbolReplacement(strokes, match, box, cellSize) {
   const originals = strokes.map(stroke => ({ id: stroke.id, createdAt: stroke.createdAt,
     ...(stroke.originIds ? { originIds:stroke.originIds } : {}),
     ...(stroke.color ? { color: stroke.color } : {}),
+    ...(isComment(stroke) ? { comment: true } : {}),
     startedAt: stroke.startedAt ?? stroke.createdAt - Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0)),
     points: stroke.points.map(point => ({ ...point })) }));
   return { id: strokes[0].id, originIds:originIds(strokes), createdAt: strokes.at(-1).createdAt, points, bbox: computeBBox(points),
     ...(strokes[0].color ? { color: strokes[0].color } : {}),
+    ...(isComment(strokes[0]) ? { comment: true } : {}),
     primitive: "symbol", symbol: { value: match.symbol, paths, originalStrokes: originals,
       confidence: match.confidence, source: match.source } };
 }
@@ -91,7 +94,7 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
   };
   for (const stroke of eligible) for (const other of nearby(stroke.bbox)) {
     if(tallBraces.has(stroke.id)||tallBraces.has(other.id))continue;
-    if (!parents.has(other) || stroke === other || !boxesWithinDistance(stroke.bbox, other.bbox, cellSize * 0.4)) continue;
+    if (!parents.has(other) || stroke === other || !sameInkKind(stroke, other) || !boxesWithinDistance(stroke.bbox, other.bbox, cellSize * 0.4)) continue;
     if (Math.abs(stroke.createdAt - other.createdAt) > 4000 || !samePaperRegion(stroke, other, document.canvas)) continue;
     const a = root(stroke), b = root(other); if (a !== b) parents.set(a, b);
   }
@@ -104,7 +107,7 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
   const consumed = new Set();
   const context = group => {
     const box=bboxOfStrokes(group),ids=new Set(group.map(stroke=>stroke.id));
-    const neighbours=nearby(box).filter(item=>!ids.has(item.id)&&samePaperRegion(group[0],item,document.canvas));
+    const neighbours=nearby(box).filter(item=>!ids.has(item.id)&&sameInkKind(group[0],item)&&samePaperRegion(group[0],item,document.canvas));
     const inWord=neighbours.some(item=>boxesWithinDistance(box,item.bbox,cellSize*.4));
     const centerY=(box.minY+box.maxY)/2;
     const sameLine=item=>centerY>=item.bbox.minY-cellSize*.5&&centerY<=item.bbox.maxY+cellSize*.5;
@@ -157,6 +160,7 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
     if (!best && Math.max(component.maxX - component.minX, component.maxY - component.minY) > maxSize) continue;
     for (let start = best ? -1 : end; start >= 0 && group.length < 12; start -= 1) {
       const stroke = eligible[start];
+      if (!sameInkKind(stroke, eligible[end])) continue;
       if(tallBraces.has(stroke.id))continue;
       if (consumed.has(stroke.id) || (group.length && startedAt(group[0]) - stroke.createdAt > MAX_GAP_MS)) break;
       if (group.length && (!boxesWithinDistance(stroke.bbox, bboxOfStrokes(group), Math.max(cellSize * 1.2, matcher.calibratedGap)) ||
@@ -167,7 +171,7 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
       let match = matcher.recognizeCandidate(group, context(group));
       // Two bars inside a three-bar run are not an approximation sign. Keep
       // the complete run available to ordinary geometry/text processing.
-      if(match?.symbol==="≈"&&nearby(box).some(other=>!group.includes(other)&&!consumed.has(other.id)&&
+       if(match?.symbol==="≈"&&nearby(box).some(other=>sameInkKind(group[0],other)&&!group.includes(other)&&!consumed.has(other.id)&&
         other.bbox.maxX-other.bbox.minX>(box.maxX-box.minX)*.55&&
         other.bbox.maxY-other.bbox.minY<(other.bbox.maxX-other.bbox.minX)*.6&&
         Math.min(box.maxX,other.bbox.maxX)-Math.max(box.minX,other.bbox.minX)>(box.maxX-box.minX)*.5&&

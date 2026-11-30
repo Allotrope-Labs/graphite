@@ -7,6 +7,8 @@ const { StrokeWidthControl } = require("../alternative-tools/stroke-width-contro
 const { ContextMenu } = require("../context-menu");
 const { playMenuExit, finishMenuExits } = require("../menu-motion");
 const { colorLabel, colorCSS } = require("../../engine/color-values");
+const { selectableInk } = require("../comments/visibility");
+const { strokeIdentityIds } = require("../../engine/stroke-identity");
 
 const TAP_MAX_MS=250,DOUBLE_TAP_MS=350,TAP_DRIFT_PX=5,HIT_PX=6,HOVER_MS=450,HOVER_NOISE_PX=12;
 
@@ -28,12 +30,12 @@ class StrokeLinkController {
     for(const group of tags?.all||[])for(const stroke of tags.strokes(group))
       if(!source.some(item=>item.stroke.id===stroke.id))source.push({stroke,link:{id:`tag:${group.id}`,sourceStrokeIds:group.strokeIds,tagOnly:true}});
     const targets=links.all.flatMap(link=>links.targets(link));
-    const references=[this.view.engine.document,this.view.engine.document.flashcards,this.view.engine.document.strokeWidthModifiers,this.view.engine.document.strokeColorGroups,this.view.flashcards?.revision,...links.all,...(files?.all||[]),...(tags?.all||[]),...this.view.engine.getContentStrokes().flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color]),...source.map(item=>item.stroke).concat(targets)
+    const references=[this.view.engine.document,this.view.commentRevision,this.view.engine.document.flashcards,this.view.engine.document.strokeWidthModifiers,this.view.engine.document.strokeColorGroups,this.view.flashcards?.revision,...links.all,...(files?.all||[]),...(tags?.all||[]),...this.view.engine.getContentStrokes().flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color]),...source.map(item=>item.stroke).concat(targets)
       .flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color])];
     if(references.length===this.sourceReferences.length&&references.every((value,i)=>value===this.sourceReferences[i]))return;
     this.sourceReferences=references;this.owners=new Map(source.map(item=>[item.stroke.id,item.link]));
     const groups=new Map();
-    for(const {stroke,link}of source){const visible=this.view.flashcards?this.view.flashcards.exposed(stroke):stroke;if(!visible)continue;
+    for(const {stroke,link}of source){const visible=selectableInk(this.view,[stroke])[0];if(!visible)continue;
       if(!groups.has(link.id))groups.set(link.id,{link,strokes:[]});groups.get(link.id).strokes.push(visible);}
     this.sourceBoxes=[...groups.values()].map(group=>({...group,box:bboxOfStrokes(group.strokes.map(visualInk))}));
     this.syncEditScopes();
@@ -55,9 +57,9 @@ class StrokeLinkController {
       ...engine.getContentStrokes().filter(stroke=>stroke.color&&!engine.colors?.group(stroke)&&stroke.primitive!=="wave").map(stroke=>({key:`ink:${stroke.id}`,kind:"color",record:stroke,ids:[stroke.id]}))], byMembers=new Map();
     for(const facet of records) {
       const all=engine.links.resolve(facet.ids),signature=all.map(stroke=>stroke.id).sort().join("\n");if(!signature)continue;
-      const exposed=all.map(stroke=>this.view.flashcards?this.view.flashcards.exposed(stroke):stroke).filter(Boolean);if(!exposed.length)continue;
+      const exposed=selectableInk(this.view,all);if(!exposed.length)continue;
       let scope=byMembers.get(signature);
-      if(!scope){scope={key:facet.key,ids:[...facet.ids],strokes:exposed,facets:[],box:engine.widths.bounds(exposed)};byMembers.set(signature,scope);}
+      if(!scope){scope={key:facet.key,ids:exposed.flatMap(strokeIdentityIds),strokes:exposed,facets:[],box:engine.widths.bounds(exposed)};byMembers.set(signature,scope);}
       scope.facets.push(facet);
     }
     this.editScopes=[...byMembers.values()];
@@ -79,7 +81,7 @@ class StrokeLinkController {
     return group?{id,sourceStrokeIds:group.strokeIds,tagOnly:true}:null;
   }
   sourceBox(id) {
-    const strokes=this.view.engine.links.resolve(this.semantic(id)?.sourceStrokeIds||[]);if(!strokes.length)return null;
+    const strokes=selectableInk(this.view,this.view.engine.links.resolve(this.semantic(id)?.sourceStrokeIds||[]));if(!strokes.length)return null;
     const box=bboxOfStrokes(strokes.map(visualInk)),v=this.view,rect=v.svg.getBoundingClientRect();
     return {left:rect.left+(box.minX-v.canvasOrigin.x)*v.zoom-3,right:rect.left+(box.maxX-v.canvasOrigin.x)*v.zoom+3,
       top:rect.top+(box.minY-v.canvasOrigin.y)*v.zoom-3,bottom:rect.top+(box.maxY-v.canvasOrigin.y)*v.zoom+3};

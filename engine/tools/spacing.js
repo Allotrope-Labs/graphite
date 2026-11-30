@@ -1,4 +1,5 @@
-const { bboxOfStrokes, computeBBox } = require("../geometry");
+const { bboxOfStrokes, computeBBox, pointToBBoxDistanceSq } = require("../geometry");
+const { isComment } = require("../comment-ink");
 const { visualInk, StrokeSpatialIndex } = require("../stroke-selection");
 const { strokeIdentityIds } = require("../stroke-identity");
 const { containsStroke } = require("./geometry");
@@ -35,6 +36,7 @@ class SpacingSession {
     this.nodes = this.document.nodes.slice(); this.wet = this.document.wetStrokes.slice();
     this.sourceNodes = this.before.nodes; this.sourceWet = this.before.wetStrokes;
     this.strokes = this.sourceWet.concat(this.sourceNodes.flatMap(node => node.strokes));
+    this.visibleIds = new Set(this.strokes.filter(stroke => this.engine.strokeInteractionFilter?.(stroke) !== false).map(stroke => stroke.id));
     this.canvas = { ...this.document.canvas }; this.cache = new Map(); this.deferred = true;
     this.closed = false; this.changed = false; this.direction = null; this.transform = { dx: 0, dy: 0, scale: 1 };
     this.widthFor = options.widthFor || (stroke => this.engine.widths.width(stroke));
@@ -58,6 +60,21 @@ class SpacingSession {
     groups.forEach((group, i) => { for (const id of group.flatMap(strokeIdentityIds)) {
       if (aliases.has(id)) join(i, aliases.get(id)); else aliases.set(id, i);
     } });
+    // Ordinary text may split at the spacing boundary. Attached annotations
+    // follow their nearest ordinary member instead of being stranded behind it.
+    for (const node of this.sourceNodes) {
+      const ordinary = node.strokes.filter(stroke => !isComment(stroke));
+      if (!ordinary.length) continue;
+      for (const stroke of node.strokes.filter(isComment)) {
+        const x = (stroke.bbox.minX + stroke.bbox.maxX) / 2, y = (stroke.bbox.minY + stroke.bbox.maxY) / 2;
+        let parent = ordinary[0], distance = Infinity;
+        for (const candidate of ordinary) {
+          const next = pointToBBoxDistanceSq(x, y, candidate.bbox);
+          if (next < distance) { parent = candidate; distance = next; }
+        }
+        join(groupByStroke.get(stroke.id), groupByStroke.get(parent.id));
+      }
+    }
     // Spacing treats an enclosure and every contained stroke as one frozen unit,
     // in both directions. This is independent of text lines, nodes and draw order.
     const shapes = this.sourceNodes.flatMap(node => node.topology
@@ -84,7 +101,10 @@ class SpacingSession {
   select(direction) {
     if (this.cache.has(direction)) return this.cache.get(direction);
     const [axis, sign] = DIRECTIONS[direction], selected = new Set();
-    for (const unit of this.units) if (sideMeasure(unit, axis, this.point[axis]) === sign) for (const stroke of unit) selected.add(stroke.id);
+    for (const unit of this.units) {
+      const visible = unit.filter(stroke => this.visibleIds.has(stroke.id));
+      if (sideMeasure(visible.length ? visible : unit, axis, this.point[axis]) === sign) for (const stroke of unit) selected.add(stroke.id);
+    }
     const strokes = this.strokes.filter(stroke => selected.has(stroke.id));
     const selection = { nodeIds: this.nodes.filter(node => node.strokes.some(stroke => selected.has(stroke.id))).map(node => node.id),
       strokeIds: strokes.map(stroke => stroke.id), bbox: strokes.length ? bboxOfStrokes(strokes.map(visualInk)) : null };

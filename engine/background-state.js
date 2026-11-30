@@ -52,6 +52,7 @@ function unpackState(packed, previous = null) {
       cached.stroke.pendingPrimitive === stroke.pendingPrimitive &&
       cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending &&
        cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) &&
+       cached.stroke.comment === stroke.comment &&
        Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) &&
        JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) &&
       cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform &&

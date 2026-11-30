@@ -175,7 +175,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
   if (stroke.primitive || stroke.preserveInk) return null;
   const continuous = continuousArrow(stroke);
   if (continuous) return { stroke: continuous, consumed: [] };
-  const candidates = recent.filter((item) => !item.primitive && !item.preserveInk && item.createdAt <= startedAt);
+  const candidates = recent.filter((item) => require("./comment-ink").sameInkKind(stroke, item) && !item.primitive && !item.preserveInk && item.createdAt <= startedAt);
   let pending = false;
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const candidate = candidates[index];

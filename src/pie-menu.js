@@ -25,11 +25,11 @@ const SECTORS = [
   { id: "lower-right", label: "Скрепка", toolId: "paperclip", angle: 30, tone: 3 },
   { id: "bottom", label: "Раздвинуть", toolId: "spacing", angle: 90, tone: 1 },
   { id: "lower-left", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"], penId: "accent-pen", angle: 150, tone: 3 },
-  { id: "upper-left", label: "[None]", angle: 210, tone: 2 }
+  { id: "upper-left", label: "Перо комментариев", labelLines: ["Перо", "комментариев"], penId: "comment-pen", angle: 210, tone: 2 }
 ];
 
 function pieSectorForPen(sector, penId) {
-  return sector?.penId && penId === "accent-pen"
+  return (sector?.penId === "accent-pen" && penId === "accent-pen") || (sector?.penId === "comment-pen" && penId === "comment-pen")
     ? { ...sector, label: "Основная ручка", labelLines: ["Основная", "ручка"], penId: "primary-pen" }
     : sector;
 }

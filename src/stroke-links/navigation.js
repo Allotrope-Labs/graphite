@@ -1,5 +1,6 @@
 const { intersectionGroups } = require("../../engine/stroke-selection");
 const { resolvesStroke } = require("../../engine/stroke-identity");
+const { selectableInk } = require("../comments/visibility");
 
 class StrokeLinkNavigation {
   constructor(view,svg) {this.view=view;this.svg=svg;this.frame=null;this.motion=null;this.highlight=null;this.animations=new Set();this.hideTimer=null;}
@@ -16,7 +17,7 @@ class StrokeLinkNavigation {
   }
   navigate(id) {
     this.clear();
-    const v=this.view,link=v.engine.links.get(id),targets=v.engine.links.targets(link);
+    const v=this.view,link=v.engine.links.get(id),targets=selectableInk(v,v.engine.links.targets(link));
     if(!link||!targets.length||!v.ready)return false;
     v.stopSmoothNavigation();v.stopPanInertia();v.strokeLinks?.hideHover();
     const groups=intersectionGroups(targets),primary=groups.find(group=>group.strokes.some(stroke=>
@@ -62,6 +63,7 @@ class StrokeLinkNavigation {
   }
   showHighlight(strokes) {
     this.clearHighlight();
+    strokes = selectableInk(this.view, strokes); if (!strokes.length) return;
     const v=this.view,layer=this.svg("g",{class:"graphite-link-highlight","aria-hidden":"true","pointer-events":"none"});
     const pad=4/v.zoom;
     for(const group of intersectionGroups(strokes)){const box=v.engine.widths.bounds(group.strokes);layer.appendChild(this.svg("rect",{

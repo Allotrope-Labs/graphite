@@ -26,6 +26,7 @@ const { MarkdownEmbeds } = require("./markdown-embeds");
 const { ContentReserves } = require("./content-reserves");
 const { setRectangleCallout } = require("./callouts");
 const { originIds, canCombineSources } = require("./stroke-identity");
+const { sameInkKind } = require("./comment-ink");
 
 const ENGINE_DEFAULTS = {
   cellSize: 32,
@@ -126,6 +127,7 @@ class GraphiteEngine {
     return {
       lineTolerancePx: this.options.lineTolerancePx,
       bridgeXRadiusPx: this.options.clusterXRadiusFast,
+      bridgeXRadiusSlowPx: this.options.clusterXRadiusSlow,
       bridgeYRadiusPx: this.options.clusterYRadius,
       bridgeTimeGapMs: this.options.fastTimeGapMs
     };
@@ -481,8 +483,8 @@ class GraphiteEngine {
     return true;
   }
 
-  getWetVdbPreview() {
-    return this.document.getWetVdbPreview();
+  getWetVdbPreview(filter) {
+    return this.document.getWetVdbPreview(filter);
   }
 
   bindStrokeToEllipse(stroke, meta) {
@@ -562,6 +564,7 @@ class GraphiteEngine {
     const rawStroke = { ...stroke, startedAt, points: stroke.points.map((point) => ({ ...point })) };
     // Keep the shaft while a recently finished wing is eligible, even when
     // drawing that wing took longer than the gap allowed between strokes.
+    this.recentGestureStrokes = this.recentGestureStrokes.filter(item => sameInkKind(stroke, item));
     const windowStart = this.recentGestureStrokes.reduce((earliest, item) => {
       const gap = startedAt - item.createdAt;
       return gap >= 0 && gap <= ARROW_GAP_MS
@@ -573,7 +576,7 @@ class GraphiteEngine {
     // draft lines remain eligible, using originals rather than the display.
     const recentIds = new Set(this.recentGestureStrokes.map(item => item.id));
     for (const item of this.document.wetStrokes) {
-      if ((item.primitive && (item.primitive !== "line" || !item.primitiveDraft)) || item.preserveInk || item.writingText || recentIds.has(item.id) ||
+      if (!sameInkKind(stroke, item) || (item.primitive && (item.primitive !== "line" || !item.primitiveDraft)) || item.preserveInk || item.writingText || recentIds.has(item.id) ||
         startedAt < item.createdAt || startedAt - item.createdAt > ARROW_GAP_MS) continue;
       const source = item.primitiveSources?.length === 1 ? item.primitiveSources[0] : item;
       this.recentGestureStrokes.push({ ...source, id: item.id, primitive: undefined, barrier: undefined });
@@ -677,7 +680,8 @@ class GraphiteEngine {
   }
 
   previewErase(points, state = null) {
-    return this.options.scratchErase ? findEraseTargets(points, this.getContentStrokes(), state, stroke => this.widths.width(stroke)).filter(stroke => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)) : [];
+    // Invisible/protected ink must not activate scratch detection in the first place.
+    return this.options.scratchErase ? findEraseTargets(points, this.getContentStrokes().filter(stroke => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, stroke => this.widths.width(stroke)) : [];
   }
 
   reprocessArrows() {

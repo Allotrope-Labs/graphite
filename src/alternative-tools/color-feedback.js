@@ -72,8 +72,9 @@ class ColorFeedback {
       else this.view.svg.appendChild(this.layer);
     }
     this.layer.appendChild(wave);
+    const opacity = wave.style.opacity || this.style(wave)?.opacity || 1;
     wave.style.opacity = "0";
-    this.animate(wave, [{ opacity: 1 }, { opacity: 0 }], WAVE_FADE_MS, () => wave.parentNode?.removeChild(wave));
+    this.animate(wave, [{ opacity: Number(opacity) }, { opacity: 0 }], WAVE_FADE_MS, () => wave.parentNode?.removeChild(wave));
   }
 
   clear() {

@@ -117,8 +117,8 @@ function waveTargets(shape, { strokes = [], cellSize = 16 } = {}) {
 }
 
 function inheritWaveColor(shape, context) {
-  if (shape.primitive !== "wave" || shape.color) return false;
-  const color = waveTargets(shape, context).find(stroke => stroke.primitive !== "wave" && stroke.color)?.color;
+  if (shape.primitive !== "wave" || shape.color || shape.comment === true) return false;
+  const color = waveTargets(shape, context).find(stroke => stroke.comment !== true && stroke.primitive !== "wave" && stroke.color)?.color;
   if (!color) return false;
   shape.color = color;
   return true;

@@ -3,6 +3,8 @@ const { strokePathData } = require("../stroke-path");
 const { visualInk } = require("../../engine/stroke-selection");
 const { bounds } = require("../../engine/flashcard-geometry");
 const { resolvesStroke } = require("../../engine/stroke-identity");
+const { isComment, commentColor, COMMENT_OPACITY } = require("../../engine/comment-ink");
+const { themeCSS } = require("../colors/theme-palette");
 let serial = 0;
 
 class ContentReservePanel extends PenPanel {
@@ -49,7 +51,10 @@ class ContentReservePanel extends PenPanel {
     for (const polygon of polygons) mask.appendChild(create("polygon", { points: polygon.map(p=>`${p.x},${p.y}`).join(" "), fill:"black" }));
     const defs = create("defs", {}); defs.appendChild(mask); layer.appendChild(defs);
     const ink = create("g", { mask: `url(#${maskId})` }); layer.appendChild(ink);
-    for (const stroke of preview.wetStrokes.concat(preview.nodes.flatMap(node => node.strokes))) ink.appendChild(create("path", { d: strokePathData(visualInk(stroke).points), fill:"none",stroke:"var(--graphite-accent, #8ec07c)","stroke-width":this.view.engine.widths.width(stroke),opacity:.8 }));
+    for (const stroke of preview.wetStrokes.concat(preview.nodes.flatMap(node => node.strokes))) {
+      if (this.view.isStrokeVisible?.(stroke) === false) continue;
+      ink.appendChild(create("path", { d: strokePathData(visualInk(stroke).points), fill:"none",stroke:isComment(stroke) ? themeCSS(this.view.contentEl, commentColor(stroke)) : "var(--graphite-accent, #8ec07c)","stroke-width":this.view.engine.widths.width(stroke),opacity:isComment(stroke) ? COMMENT_OPACITY : .8 }));
+    }
     layer.appendChild(create("polygon", { points:preview.polygon.map(p=>`${p.x},${p.y}`).join(" "),fill:"none",stroke:"var(--graphite-accent, #8ec07c)","stroke-dasharray":"6 4" }));
     const box = bounds(preview.polygon); this.view.strokeLinks?.navigation.reserve(box);
   }

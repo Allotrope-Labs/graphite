@@ -98,6 +98,7 @@ class MarkdownEmbedRenderer {
     const records = this.draft ? document.markdownEmbeds.filter(embed => !embed.ownerStrokeIds.some(id => this.draft.ownerStrokeIds.includes(id))).concat(this.draft) : document.markdownEmbeds;
     for (const embed of records) {
       const owner = this.view.engine.embeds.owner(embed), basePolygon = rectanglePolygon(owner); if (!basePolygon) continue;
+      if (this.view.isStrokeVisible?.(owner) === false) continue;
       const polygon = preview?.movingIds?.has(owner.id) ? transformPolygon(basePolygon, preview.transform) : basePolygon;
       const fold = this.folds.geometry(embed, polygon);
       // After collapsing the last page, keep one offscreen anchor for input

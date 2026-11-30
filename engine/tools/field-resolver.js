@@ -1,13 +1,38 @@
-const { pointToBBoxDistanceSq, bboxOfStrokes, rasterizeStroke, parseCellKey } = require("../geometry");
+const { pointToBBoxDistanceSq, bboxOfStrokes, rasterizeStroke, parseCellKey, cellPairs, extractBoundary } = require("../geometry");
 const { containsStroke, distanceToPath } = require("./geometry");
 const { partNode } = require("./field-topology");
 
 class FieldResolver {
-  constructor(engine) { this.engine = engine; }
+  constructor(engine) { this.engine = engine; this.interactionCache = new WeakMap(); }
+
+  // Presentation filtering must never change a field's structural membership.
+  // Only the direct hit surface is rebuilt from the currently exposed ink.
+  interactionNode(node) {
+    const filter = this.engine.strokeInteractionFilter;
+    if (!filter) return node;
+    const strokes = node.strokes.filter(filter);
+    if (!strokes.length) return null;
+    if (strokes.length === node.strokes.length) return node;
+    const document = this.engine.document;
+    const references = [node.topology, node.vdb, document.cellSize, document.smoothingCells, document.blockingMaxGapCells,
+      document.barrierCells, ...strokes.flatMap(stroke => [stroke, stroke.points])];
+    const cached = this.interactionCache.get(node);
+    if (cached && references.length === cached.references.length && references.every((item, i) => item === cached.references[i])) return cached.node;
+    const ids = new Set(strokes.map(stroke => stroke.id)), parts = node.topology?.parts.filter(part => part.strokeIds.some(id => ids.has(id)));
+    const partIds = new Set(parts?.map(part => part.id));
+    const visible = { ...node, strokes, bbox: bboxOfStrokes(strokes),
+      ...(parts ? { topology: { parts, joins: node.topology.joins.filter(join => partIds.has(join.fromPartId) && partIds.has(join.toPartId)) } } : {}) };
+    const cells = document.computeNodeCells(visible), paddingCells = document.getPaddingCells();
+    visible.vdb = { cellSize: document.cellSize, paddingCells, cells: cellPairs(cells),
+      boundary: cellPairs(extractBoundary(document.nodeBoundaryCells(visible, cells, paddingCells))) };
+    this.interactionCache.set(node, { references, node: visible });
+    return visible;
+  }
 
   at(point, radius = 12) {
     const candidates = [];
-    for (const node of this.engine.document.nodes) {
+    for (const source of this.engine.document.nodes) {
+      const node = this.interactionNode(source); if (!node) continue;
       if (pointToBBoxDistanceSq(point.x, point.y, node.bbox) > (radius + this.engine.document.cellSize * 2) ** 2 &&
           !node.topology?.joins.length) continue;
       let distance = Math.min(...node.strokes.map(stroke => distanceToPath(point, stroke.points)));
@@ -17,7 +42,7 @@ class FieldResolver {
           { minX: cx * size, minY: cy * size, maxX: (cx + 1) * size, maxY: (cy + 1) * size })));
       }
       for (const join of node.topology?.joins || []) distance = Math.min(distance, distanceToPath(point, [join.a, join.b]));
-      if (distance <= radius) candidates.push({ node, distance });
+      if (distance <= radius) candidates.push({ node: source, distance });
     }
     return candidates.sort((a, b) => a.distance - b.distance ||
       (a.node.bbox.maxX - a.node.bbox.minX) * (a.node.bbox.maxY - a.node.bbox.minY) -

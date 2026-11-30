@@ -7,7 +7,7 @@ class WaveEditSession {
   static fromWave(view, shape) {
     const source = view.engine.getContentStrokes().find(stroke => stroke.id === shape?.id);
     if (!source) return null;
-    const visible = view.engine.links.visibleStrokes(), strokes = view.flashcards ? view.flashcards.selectable(visible) : visible;
+    const visible = view.engine.links.visibleStrokes(), strokes = require("../comments/visibility").selectableInk(view, visible);
     const targets = waveTargets(source, { strokes, cellSize: view.engine.document.cellSize });
     return targets.length ? new WaveEditSession(view, targets.flatMap(strokeIdentityIds), { waveId: source.id, anchor: source.bbox }) : null;
   }

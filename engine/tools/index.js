@@ -265,9 +265,11 @@ class FieldTools {
     let before = null;
     let removedJoins = 0;
     for (const node of document.nodes) {
+      const exposed = this.resolver.interactionNode(node);
+      if (!exposed) { next.push(node); continue; }
       // The gesture must touch an occupied voxel (or a join). Use the existing
       // exact field as a broad phase before copying topology/rebuilding parts.
-      if (!node.topology?.joins.length && ![...document.computeNodeCells(node)].some(key => {
+      if (!exposed.topology?.joins.length && ![...document.computeNodeCells(exposed)].some(key => {
         const [cx,cy] = key.split(",").map(Number), size = document.cellSize;
         return cx * size <= bbox.maxX && (cx + 1) * size >= bbox.minX &&
           cy * size <= bbox.maxY && (cy + 1) * size >= bbox.minY;
@@ -277,9 +279,11 @@ class FieldTools {
       for (const part of topology.parts) {
         const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
         const descriptor = partNode(node, part, strokes);
-        descriptor.vdb = { cellSize: document.cellSize, cells: [...document.computeNodeCells(descriptor)].map(key => key.split(",").map(Number)) };
+        const hitDescriptor = this.resolver.interactionNode(descriptor);
+        if (!hitDescriptor) { parts.push(part); continue; }
+        hitDescriptor.vdb = { cellSize: document.cellSize, cells: [...document.computeNodeCells(hitDescriptor)].map(key => key.split(",").map(Number)) };
         const left = [], right = [];
-        if (!descriptor.primitive && gestureCrossesField(path, descriptor)) for (const stroke of strokes) (strokeSide(stroke, path) < 0 ? left : right).push(stroke);
+        if (!descriptor.primitive && gestureCrossesField(path, hitDescriptor)) for (const stroke of strokes) (strokeSide(stroke, path) < 0 ? left : right).push(stroke);
         if (!left.length || !right.length) { parts.push(part); continue; }
         changed = true;
         const children = [left, right].map(group => {
@@ -293,7 +297,7 @@ class FieldTools {
       }
       const joins = [];
       for (const join of topology.joins) {
-        if (pathsCross(path, [join.a, join.b])) { changed = true; removedJoins++; continue; }
+        if ((!this.engine.strokeInteractionFilter || exposed.topology?.joins.some(item => item.id === join.id)) && pathsCross(path, [join.a, join.b])) { changed = true; removedJoins++; continue; }
         const endpoint = (id, p) => remapping.has(id) ? remapping.get(id)[sideOfPath(p, path) < 0 ? 0 : 1].id : id;
         joins.push({ ...join, fromPartId: endpoint(join.fromPartId, join.a), toPartId: endpoint(join.toPartId, join.b) });
       }

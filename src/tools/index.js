@@ -67,7 +67,7 @@ class ToolHost {
     const session = this.gesture?.session;
     if (session?.deferred) {
       const { scale = 1, dx = 0, dy = 0, origin = { x:0, y:0 } } = session.transform || {};
-      const box = session.selection.bbox;
+      const box = this.gesture.selectionBBox || session.selection.bbox;
       if (!box) { this.bbox = null; return; }
       this.bbox = { minX:origin.x + (box.minX - origin.x) * scale + dx,
         minY:origin.y + (box.minY - origin.y) * scale + dy,
@@ -77,7 +77,8 @@ class ToolHost {
     }
     const nodes = this.selectedIds.map(id => this.view.engine.document.getNode(id)).filter(Boolean);
     this.selectedIds = nodes.map(node => node.id);
-    this.bbox = nodes.length ? bboxOfStrokes(nodes.flatMap(node => node.strokes)) : null;
+    const visible = nodes.map(node => this.view.engine.tools.resolver.interactionNode(node)).filter(Boolean);
+    this.bbox = visible.length ? bboxOfStrokes(visible.flatMap(node => node.strokes)) : null;
   }
 
   pointerDown(event) {
@@ -104,9 +105,10 @@ class ToolHost {
       if (this.view.engine.getNodes().some(node => !this.view.renderedNodes.has(node.id))) this.view.renderAll();
       const session = tools.beginTransform(this.selectedIds, { deferred:true });
       this.selectedIds = session.nodeIds;
-      this.bbox = session.selection.bbox;
+      this.bbox = bboxOfStrokes(session.originals.flatMap(node => node.strokes).filter(stroke => this.view.isStrokeVisible(stroke)));
       const boxCorners = corners(this.bbox), anchor = handle >= 0 ? boxCorners[(handle + 2) % 4] : null;
       this.gesture = { pointerId: event.pointerId, start: p, session, anchor, tapIds, tapIndex,
+        selectionBBox: this.bbox,
         handlePoint: handle >= 0 ? boxCorners[handle] : null };
     } else {
       this.selectedIds = this.mode === "paperclip" && candidates[0] ? [candidates[0].id] : [];

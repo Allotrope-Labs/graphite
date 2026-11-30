@@ -160,6 +160,7 @@ class CompilePipeline {
       newNodeIds: new Set(textRecord.nodes.map(node => node.id)),
       lineTolerancePx: this.options.lineTolerancePx,
       bridgeXRadiusPx: this.options.clusterXRadiusFast,
+      bridgeXRadiusSlowPx: this.options.clusterXRadiusSlow,
       bridgeYRadiusPx: this.options.clusterYRadius,
       bridgeTimeGapMs: this.options.fastTimeGapMs
     });

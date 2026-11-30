@@ -12,6 +12,7 @@ function normalizeSymbol(raw) {
       id: typeof stroke.id === "string" ? stroke.id : "original", createdAt: stroke.createdAt,
       ...(Array.isArray(stroke.originIds) ? {originIds:[...new Set(stroke.originIds.filter(id=>typeof id==="string"&&id))]} : {}),
       ...(normalizeColor(stroke.color) ? { color: normalizeColor(stroke.color) } : {}),
+      ...(stroke.comment === true ? { comment: true } : {}),
       ...(Number.isFinite(stroke.startedAt) ? { startedAt: stroke.startedAt } : {}),
       points: (Array.isArray(stroke.points) ? stroke.points : []).slice(0, 8192)
         .filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)).map((p) => ({ ...p }))

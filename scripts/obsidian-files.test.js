@@ -140,6 +140,18 @@ test("static source previews clip concealed flashcard ink, including sparse cros
   expect(crossing.children[0].attributes.d).toBe("M -20 50 L 0 50 M 100 50 L 120 50");
   expect(staticPreview(doc, engine.serialize(), ["missing"]).children).toEqual([]);
 });
+test("static comment previews obey per-file visibility and half-opacity without exposing a hidden owner's closed answer", () => {
+  const engine = new GraphiteEngine({ symbols: { enabled: false } });
+  const frame = createStroke([[0,0],[100,0],[100,100],[0,100],[0,0]].map(([x,y]) => ({ x, y })), { id: "frame", comment: true });
+  frame.primitive = "rectangle"; engine.document.addWetStroke(frame); engine.flashcards.create(frame.id);
+  engine.document.addWetStroke(createStroke([{ x: 20, y: 20 }, { x: 80, y: 80 }], { id: "answer" }));
+  engine.document.addWetStroke(createStroke([{ x: 120, y: 20 }, { x: 140, y: 40 }], { id: "comment", comment: true, color: "#13579b" }));
+  const doc = previewDocument(), raw = engine.serialize();
+  expect(staticPreview(doc, raw, ["comment"]).children).toHaveLength(0);
+  const shown = staticPreview(doc, raw, ["comment"], { commentsVisible: true });
+  expect(shown.children).toHaveLength(1); expect(shown.children[0].attributes).toMatchObject({ opacity: "0.5", stroke: "#13579b" });
+  for (const commentsVisible of [false, true]) expect(staticPreview(doc, raw, ["answer"], { commentsVisible }).children).toHaveLength(0);
+});
 test("Markdown previews locate cached headings and block ranges instead of incidental text", () => {
   const raw = "Introduction mentions Section\n# Section\nHeading text\nBlock text ^block\nUnrelated";
   const start = raw.indexOf("# Section"), block = raw.indexOf("Block text"), end = raw.indexOf("\nUnrelated");

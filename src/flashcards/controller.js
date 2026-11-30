@@ -130,6 +130,7 @@ class FlashcardController {
   occludes(point) { return !!this.hiddenAt(point); }
   concealedPolygons() { return this.cards.filter(card => !this.isOpen(card.id)).map(card => card.polygon); }
   exposed(stroke) {
+    if (this.view.isStrokeVisible?.(stroke) === false) return null;
     const ink = visualInk(stroke), polygons = this.cards.filter(card => !this.isOpen(card.id) && card.owner.id !== stroke.id && overlaps(card.box, ink.bbox)).map(card => card.polygon);
     if (!polygons.length) return stroke;
     const points = fragments(ink.points, polygons, true);
@@ -188,7 +189,8 @@ class FlashcardController {
     if (this.view.engine.document.captureInk || this.view.toolHost?.mode || event.button !== 0 || event.isPrimary === false ||
       (event.buttons & 34) || this.view.isPanPointer(event)) { this.frameTap = null; return false; }
     this.completeReveals();
-    const hidden = this.hiddenAt(this.view.getPoint(event)), frame = this.frameHit(event);
+    const covering = this.hiddenAt(this.view.getPoint(event));
+    const hidden = covering && this.view.isStrokeVisible?.(covering.owner) !== false ? covering : null, frame = this.frameHit(event);
     const card = hidden || frame, onFrame = frame && (!hidden || hidden.id === frame.id);
     const second = onFrame && this.frameTap?.id === card.id && this.win.performance.now() - this.frameTap.at <= DOUBLE_TAP_MS &&
       Math.hypot(event.clientX - this.frameTap.x, event.clientY - this.frameTap.y) <= 20;
@@ -259,7 +261,7 @@ class FlashcardController {
         this.observer?.observe(sentinel);
         this.controls.set(card.id, control = { group, close, sentinel });
       }
-      const hidden = !visible.has(card.id) || this.covered(card), closed = !this.isOpen(card.id);
+      const hidden = !visible.has(card.id) || this.covered(card) || this.view.isStrokeVisible?.(card.owner) === false, closed = !this.isOpen(card.id);
       if (control.group.hidden !== hidden) control.group.hidden = hidden;
       if (control.close.hidden !== closed) control.close.hidden = closed;
       const box = card.box, v = this.view;

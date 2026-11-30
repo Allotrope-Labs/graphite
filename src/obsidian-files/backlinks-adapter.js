@@ -1,6 +1,6 @@
 const { staticPreview } = require("./static-preview");
 class BacklinksAdapter {
-  constructor(app, index) { this.app = app; this.index = index; this.items = new Map(); this.restore = []; this.closed = false; }
+  constructor(app, index, preferences) { this.app = app; this.index = index; this.preferences = preferences; this.items = new Map(); this.restore = []; this.closed = false; }
   start() {
     const adapter = this, registry = this.app.viewRegistry?.viewByType;
     if (typeof registry?.backlink === "function") {
@@ -48,7 +48,7 @@ class BacklinksAdapter {
         await leaf.openFile(entry.file);
         const view = leaf.view;
         if (ref.graphite.reserveId) { view.reservePanel?.open({ reserveId: ref.graphite.reserveId }); return; }
-        const strokes = view.flashcards?.selectable(view.engine.links.resolve(ref.graphite.sourceStrokeIds)) || [];
+        const strokes = require("../comments/visibility").selectableInk(view, view.engine.links.resolve(ref.graphite.sourceStrokeIds));
         if (!strokes.length) return;
         const navigation = view.strokeLinks.navigation, box = view.engine.widths.bounds(strokes);
         navigation.reserve(box);
@@ -59,7 +59,7 @@ class BacklinksAdapter {
       try {
         const raw = await this.app.vault.cachedRead(entry.file);
         if (this.closed || this.items.get(backlinks) !== state || revision !== state.revision || !row.isConnected) return;
-        row.appendChild(staticPreview(doc, raw, ref.graphite.sourceStrokeIds, { reserveId: ref.graphite.reserveId }));
+        row.appendChild(staticPreview(doc, raw, ref.graphite.sourceStrokeIds, { reserveId: ref.graphite.reserveId, commentsVisible: this.preferences?.get(entry.path) }));
       } catch { /* The path remains usable when a preview is unavailable. */ }
     }
   }

@@ -90,6 +90,7 @@ function createStroke(rawPoints, options = {}) {
     points,
     bbox,
     createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
+    ...(options.comment === true ? { comment: true } : {}),
     ...(Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter(id => typeof id === "string" && id))] } : {}),
     ...(normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {})
   };
@@ -107,6 +108,7 @@ function normalizeStroke(raw) {
     createdAt: raw.createdAt,
     bbox: raw.bbox,
     color: raw.color,
+    comment: raw.comment,
     originIds: raw.originIds
   });
   if (typeof raw.primitive === "string") {

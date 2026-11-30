@@ -1,4 +1,5 @@
 const { samePaperRegion } = require("./paper");
+const { sameInkKind } = require("./comment-ink");
 
 const WRITING_SETTLE_MS = 350;
 const FLOW_GAP_MS = 1800;
@@ -19,7 +20,7 @@ function writingContext(stroke, content, options = {}) {
   const peers=[];
   if(size>cell*8)return {text:false,peers};
   for(const other of content){
-    if(other.id===stroke.id||other.primitive||!samePaperRegion(stroke,other,options.canvas))continue;
+    if(other.id===stroke.id||other.primitive||!sameInkKind(stroke,other)||!samePaperRegion(stroke,other,options.canvas))continue;
     const b=other.bbox,h=b.maxY-b.minY,s=extent(other);
     if(other.writingText&&height<cell*.2&&size<=Math.max(cell*3,h*1.5)&&
       a.minY>=b.minY-cell*.3&&a.maxY<=b.maxY+cell*.3&&

@@ -907,6 +907,7 @@ var require_symbol_data = __commonJS((exports2, module2) => {
         createdAt: stroke.createdAt,
         ...Array.isArray(stroke.originIds) ? { originIds: [...new Set(stroke.originIds.filter((id) => typeof id === "string" && id))] } : {},
         ...normalizeColor(stroke.color) ? { color: normalizeColor(stroke.color) } : {},
+        ...stroke.comment === true ? { comment: true } : {},
         ...Number.isFinite(stroke.startedAt) ? { startedAt: stroke.startedAt } : {},
         points: (Array.isArray(stroke.points) ? stroke.points : []).slice(0, 8192).filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)).map((p) => ({ ...p }))
       })).filter((stroke) => stroke.points.length) : []
@@ -1130,6 +1131,7 @@ var require_geometry = __commonJS((exports2, module2) => {
       points,
       bbox,
       createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
+      ...options.comment === true ? { comment: true } : {},
       ...Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter((id) => typeof id === "string" && id))] } : {},
       ...normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {}
     };
@@ -1146,6 +1148,7 @@ var require_geometry = __commonJS((exports2, module2) => {
       createdAt: raw.createdAt,
       bbox: raw.bbox,
       color: raw.color,
+      comment: raw.comment,
       originIds: raw.originIds
     });
     if (typeof raw.primitive === "string") {
@@ -2186,7 +2189,7 @@ var require_clustering = __commonJS((exports2, module2) => {
         parent[rootB] = rootA;
       }
     };
-    const searchRadius = Math.max(config.xRadiusFast, config.yRadius);
+    const searchRadius = Math.max(config.xRadiusFast, config.xRadiusSlow, config.yRadius);
     for (let i = 0;i < strokes.length; i += 1) {
       const stroke = strokes[i];
       if (!grid) {
@@ -2471,6 +2474,16 @@ var require_ink_guard = __commonJS((exports2, module2) => {
   module2.exports = { numericStroke, numericGroup, numericRetracing, negativeMatch, rejectsSymbol };
 });
 
+// engine/comment-ink.js
+var require_comment_ink = __commonJS((exports2, module2) => {
+  var COMMENT_COLOR = Object.freeze({ kind: "theme", role: "muted" });
+  var COMMENT_OPACITY = 0.5;
+  var isComment = (stroke) => stroke?.comment === true;
+  var sameInkKind = (a, b) => isComment(a) === isComment(b);
+  var commentColor = (stroke) => stroke.color || (isComment(stroke) ? COMMENT_COLOR : null);
+  module2.exports = { COMMENT_COLOR, COMMENT_OPACITY, isComment, sameInkKind, commentColor };
+});
+
 // engine/arrows.js
 var require_arrows = __commonJS((exports2, module2) => {
   var { computeBBox, strokeLength } = require_geometry();
@@ -2670,7 +2683,7 @@ var require_arrows = __commonJS((exports2, module2) => {
     const continuous = continuousArrow(stroke);
     if (continuous)
       return { stroke: continuous, consumed: [] };
-    const candidates = recent.filter((item) => !item.primitive && !item.preserveInk && item.createdAt <= startedAt);
+    const candidates = recent.filter((item) => require_comment_ink().sameInkKind(stroke, item) && !item.primitive && !item.preserveInk && item.createdAt <= startedAt);
     let pending = false;
     for (let index = candidates.length - 1;index >= 0; index -= 1) {
       const candidate = candidates[index];
@@ -4398,6 +4411,8 @@ var require_stroke_identity = __commonJS((exports2, module2) => {
   function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = [], colors = [], embeds = [], reserves = []) {
     if (strokes.length < 2)
       return true;
+    if (strokes.some((stroke) => !require_comment_ink().sameInkKind(stroke, strokes[0])))
+      return false;
     const { sameColor } = require_color_values();
     if (strokes.some((stroke) => !sameColor(stroke.color, strokes[0].color) || stroke.callout))
       return false;
@@ -6402,7 +6417,7 @@ var require_field_topology = __commonJS((exports2, module2) => {
 // engine/document.js
 var require_document = __commonJS((exports2, module2) => {
   var { VDBGrid } = require_vdb_grid();
-  var { clusterStrokes, summarizeCluster } = require_clustering();
+  var { CLUSTER_DEFAULTS, clusterStrokes, shouldMerge, summarizeCluster } = require_clustering();
   var { ellipseContainsStroke } = require_primitives();
   var { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require_paper();
   var { normalizeSymbol } = require_symbol_data();
@@ -6417,6 +6432,7 @@ var require_document = __commonJS((exports2, module2) => {
   var { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require_field_topology();
   var {
     bboxGapX,
+    bboxGapY,
     bboxOfStrokes,
     blockCellSet,
     cellPairs,
@@ -6430,8 +6446,7 @@ var require_document = __commonJS((exports2, module2) => {
     normalizeArrow,
     pairsToCellSet,
     parseCellKey,
-    rasterizeStroke,
-    strokeTimeGap
+    rasterizeStroke
   } = require_geometry();
   var DOCUMENT_FORMAT = "graphite";
   var DOCUMENT_VERSION = 4;
@@ -6465,85 +6480,13 @@ var require_document = __commonJS((exports2, module2) => {
     const strokes = node.strokes || [];
     return strokes.length > 0 && strokes.every((stroke) => ellipseContainsStroke(ellipse, stroke));
   }
-  function textBaseline(node) {
-    if (node && Number.isFinite(node.baseline)) {
-      return node.baseline;
-    }
-    let bottom = -Infinity;
-    for (const stroke of node && node.strokes || []) {
-      if (stroke && stroke.bbox && Number.isFinite(stroke.bbox.maxY)) {
-        bottom = Math.max(bottom, stroke.bbox.maxY);
-      }
-    }
-    if (Number.isFinite(bottom)) {
-      return bottom;
-    }
-    return node && node.bbox && Number.isFinite(node.bbox.maxY) ? node.bbox.maxY : 0;
-  }
-  function strokeHasPointTime(stroke) {
-    return Boolean(stroke && Array.isArray(stroke.points) && stroke.points.some((point) => Number.isFinite(point.t) && point.t > 0));
-  }
-  function textBaselines(node) {
-    const baselines = [];
-    if (node && Array.isArray(node.lines)) {
-      for (const line of node.lines) {
-        if (line && Number.isFinite(line.baseline)) {
-          baselines.push(line.baseline);
-        }
-      }
-    }
-    if (baselines.length === 0) {
-      baselines.push(textBaseline(node));
-    }
-    return baselines;
-  }
-  function baselineDistance(a, b) {
-    let best = Infinity;
-    for (const baselineA of textBaselines(a)) {
-      for (const baselineB of textBaselines(b)) {
-        best = Math.min(best, Math.abs(baselineA - baselineB));
-      }
-    }
-    return best;
-  }
-  function textNodeTimeGap(a, b) {
-    let best = Infinity;
-    for (const strokeA of a && a.strokes || []) {
-      if (!strokeHasPointTime(strokeA)) {
-        continue;
-      }
-      for (const strokeB of b && b.strokes || []) {
-        if (!strokeHasPointTime(strokeB)) {
-          continue;
-        }
-        const gap = strokeTimeGap(strokeA, strokeB);
-        if (gap < best) {
-          best = gap;
-          if (best === 0) {
-            return 0;
-          }
-        }
-      }
-    }
-    return best;
-  }
   function shouldBridgeTextNodes(a, b, options) {
-    if (!a || !b || a.kind !== "text" || b.kind !== "text") {
+    if (!a || !b || a.kind !== "text" || b.kind !== "text")
       return false;
-    }
-    const xRadius = Number.isFinite(options.bridgeXRadiusPx) ? options.bridgeXRadiusPx : 0;
-    const yRadius = Number.isFinite(options.bridgeYRadiusPx) ? options.bridgeYRadiusPx : 0;
-    const maxTimeGap = Number.isFinite(options.bridgeTimeGapMs) ? options.bridgeTimeGapMs : 0;
-    if (xRadius <= 0 || yRadius <= 0 || maxTimeGap <= 0) {
+    const radiusX = Math.max(options.xRadiusFast, options.xRadiusSlow);
+    if ((bboxGapX(a.bbox, b.bbox) / radiusX) ** 2 + (bboxGapY(a.bbox, b.bbox) / options.yRadius) ** 2 > 1)
       return false;
-    }
-    const dx = bboxGapX(a.bbox, b.bbox);
-    const dy = baselineDistance(a, b);
-    if ((dx / xRadius) ** 2 + (dy / yRadius) ** 2 > 1) {
-      return false;
-    }
-    const timeGap = textNodeTimeGap(a, b);
-    return Number.isFinite(timeGap) && timeGap <= maxTimeGap;
+    return a.strokes.some((left) => b.strokes.some((right) => shouldMerge(left, right, options)));
   }
   function applyNodeMetadata(target, source, fallbackBBox) {
     if (!source) {
@@ -6997,28 +6940,6 @@ var require_document = __commonJS((exports2, module2) => {
     getNodeOccupiedCells(node) {
       return this.computeNodeCells(node);
     }
-    barrierBlocksBridge(a, b) {
-      if (this.barrierCells.size === 0 || !a || !b || !a.bbox || !b.bbox) {
-        return false;
-      }
-      const bbox = {
-        minX: Math.min(a.bbox.minX, b.bbox.minX),
-        minY: Math.min(a.bbox.minY, b.bbox.minY),
-        maxX: Math.max(a.bbox.maxX, b.bbox.maxX),
-        maxY: Math.max(a.bbox.maxY, b.bbox.maxY)
-      };
-      const minCx = Math.floor(bbox.minX / this.cellSize);
-      const minCy = Math.floor(bbox.minY / this.cellSize);
-      const maxCx = Math.floor(bbox.maxX / this.cellSize);
-      const maxCy = Math.floor(bbox.maxY / this.cellSize);
-      for (const key of this.barrierCells) {
-        const [cx, cy] = parseCellKey(key);
-        if (cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy) {
-          return true;
-        }
-      }
-      return false;
-    }
     nodeBoundaryCells(node, cells, paddingCells) {
       const field = dilateCellSet(cells, paddingCells);
       if (!isBarrierNode(node)) {
@@ -7037,11 +6958,13 @@ var require_document = __commonJS((exports2, module2) => {
       }
       return field;
     }
-    getWetVdbPreview() {
+    getWetVdbPreview(filter) {
       const contentCells = new Set;
       const marginCells = new Set;
       const barrierCells = new Set;
       for (const stroke of this.wetStrokes) {
+        if (filter && !filter(stroke))
+          continue;
         const target = stroke.barrier === true || stroke.primitive === "line" ? barrierCells : paperRegion(stroke, this.canvas) === "margin" ? marginCells : contentCells;
         for (const key of this.grid.getOwnerCells(stroke.id)) {
           target.add(key);
@@ -7087,6 +7010,15 @@ var require_document = __commonJS((exports2, module2) => {
       }
       const paddingCells = this.getPaddingCells();
       const barrierField = dilateCellSet(this.barrierCells, paddingCells);
+      const clusterOptions = {
+        xRadiusFast: options.bridgeXRadiusPx ?? CLUSTER_DEFAULTS.xRadiusFast,
+        xRadiusSlow: options.bridgeXRadiusSlowPx ?? CLUSTER_DEFAULTS.xRadiusSlow,
+        yRadius: options.bridgeYRadiusPx ?? CLUSTER_DEFAULTS.yRadius,
+        fastTimeGapMs: options.bridgeTimeGapMs ?? CLUSTER_DEFAULTS.fastTimeGapMs,
+        barrierCells: this.barrierCells,
+        cellSize: this.cellSize,
+        canvas: this.canvas
+      };
       const parent = contentNodes.map((_, index) => index);
       const members = contentNodes.map((node) => [node]);
       const find = (index) => {
@@ -7139,7 +7071,9 @@ var require_document = __commonJS((exports2, module2) => {
       }
       for (let i = 0;i < contentNodes.length; i += 1) {
         for (let j = i + 1;j < contentNodes.length; j += 1) {
-          if (!this.barrierBlocksBridge(contentNodes[i], contentNodes[j]) && shouldBridgeTextNodes(contentNodes[i], contentNodes[j], options)) {
+          if (find(i) === find(j))
+            continue;
+          if (shouldBridgeTextNodes(contentNodes[i], contentNodes[j], clusterOptions)) {
             union(i, j);
           }
         }
@@ -7498,6 +7432,7 @@ var require_document = __commonJS((exports2, module2) => {
       const wetContent = wetStrokes.filter((stroke) => stroke.barrier !== true && !stroke.primitive);
       const clusters = clusterStrokes(wetContent, {
         xRadiusFast: this.mergeOptions.bridgeXRadiusPx,
+        xRadiusSlow: this.mergeOptions.bridgeXRadiusSlowPx,
         yRadius: this.mergeOptions.bridgeYRadiusPx,
         fastTimeGapMs: this.mergeOptions.bridgeTimeGapMs,
         cellSize: this.cellSize,
@@ -7790,9 +7725,9 @@ var require_alternative_targets = __commonJS((exports2, module2) => {
     return expandIntersections(seeds, candidates, INTERIOR_EPSILON);
   }
   function inheritWaveColor(shape, context) {
-    if (shape.primitive !== "wave" || shape.color)
+    if (shape.primitive !== "wave" || shape.color || shape.comment === true)
       return false;
-    const color = waveTargets(shape, context).find((stroke) => stroke.primitive !== "wave" && stroke.color)?.color;
+    const color = waveTargets(shape, context).find((stroke) => stroke.comment !== true && stroke.primitive !== "wave" && stroke.color)?.color;
     if (!color)
       return false;
     shape.color = color;
@@ -7942,6 +7877,7 @@ var require_pipeline = __commonJS((exports2, module2) => {
         newNodeIds: new Set(textRecord.nodes.map((node) => node.id)),
         lineTolerancePx: this.options.lineTolerancePx,
         bridgeXRadiusPx: this.options.clusterXRadiusFast,
+        bridgeXRadiusSlowPx: this.options.clusterXRadiusSlow,
         bridgeYRadiusPx: this.options.clusterYRadius,
         bridgeTimeGapMs: this.options.fastTimeGapMs
       });
@@ -8189,6 +8125,8 @@ var require_snapping = __commonJS((exports2, module2) => {
     const radius = Number.isFinite(options.snapDistancePx) ? Math.max(0, options.snapDistancePx) : SNAP_DISTANCE_PX;
     const ends = [stroke.points[0], stroke.points[stroke.points.length - 1]];
     const targets = rawTargets.filter((target) => {
+      if (!require_comment_ink().sameInkKind(rawStroke, target.stroke))
+        return false;
       const bbox = target.stroke.bbox || computeBBox(target.stroke.points);
       return ends.some((point) => point.x >= bbox.minX - radius && point.x <= bbox.maxX + radius && point.y >= bbox.minY - radius && point.y <= bbox.maxY + radius);
     }).map((target) => {
@@ -9931,6 +9869,7 @@ var require_symbols = __commonJS((exports2, module2) => {
   var { samePaperRegion } = require_paper();
   var { featherPaths, fitSymbolPaths } = require_feather();
   var { originIds, canCombineSources } = require_stroke_identity();
+  var { sameInkKind, isComment } = require_comment_ink();
   var MAX_GAP_MS = 4000;
   function cleanSymbolPaths(symbol, bbox, cellSize) {
     const feather = featherPaths(symbol, bbox);
@@ -9959,6 +9898,7 @@ var require_symbols = __commonJS((exports2, module2) => {
       createdAt: stroke.createdAt,
       ...stroke.originIds ? { originIds: stroke.originIds } : {},
       ...stroke.color ? { color: stroke.color } : {},
+      ...isComment(stroke) ? { comment: true } : {},
       startedAt: stroke.startedAt ?? stroke.createdAt - Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0)),
       points: stroke.points.map((point) => ({ ...point }))
     }));
@@ -9969,6 +9909,7 @@ var require_symbols = __commonJS((exports2, module2) => {
       points,
       bbox: computeBBox(points),
       ...strokes[0].color ? { color: strokes[0].color } : {},
+      ...isComment(strokes[0]) ? { comment: true } : {},
       primitive: "symbol",
       symbol: {
         value: match.symbol,
@@ -10039,7 +9980,7 @@ var require_symbols = __commonJS((exports2, module2) => {
       for (const other of nearby(stroke.bbox)) {
         if (tallBraces.has(stroke.id) || tallBraces.has(other.id))
           continue;
-        if (!parents.has(other) || stroke === other || !boxesWithinDistance(stroke.bbox, other.bbox, cellSize * 0.4))
+        if (!parents.has(other) || stroke === other || !sameInkKind(stroke, other) || !boxesWithinDistance(stroke.bbox, other.bbox, cellSize * 0.4))
           continue;
         if (Math.abs(stroke.createdAt - other.createdAt) > 4000 || !samePaperRegion(stroke, other, document.canvas))
           continue;
@@ -10060,7 +10001,7 @@ var require_symbols = __commonJS((exports2, module2) => {
     const consumed = new Set;
     const context = (group) => {
       const box = bboxOfStrokes(group), ids = new Set(group.map((stroke) => stroke.id));
-      const neighbours = nearby(box).filter((item) => !ids.has(item.id) && samePaperRegion(group[0], item, document.canvas));
+      const neighbours = nearby(box).filter((item) => !ids.has(item.id) && sameInkKind(group[0], item) && samePaperRegion(group[0], item, document.canvas));
       const inWord = neighbours.some((item) => boxesWithinDistance(box, item.bbox, cellSize * 0.4));
       const centerY = (box.minY + box.maxY) / 2;
       const sameLine = (item) => centerY >= item.bbox.minY - cellSize * 0.5 && centerY <= item.bbox.maxY + cellSize * 0.5;
@@ -10098,6 +10039,8 @@ var require_symbols = __commonJS((exports2, module2) => {
         continue;
       for (let start = best ? -1 : end;start >= 0 && group.length < 12; start -= 1) {
         const stroke = eligible[start];
+        if (!sameInkKind(stroke, eligible[end]))
+          continue;
         if (tallBraces.has(stroke.id))
           continue;
         if (consumed.has(stroke.id) || group.length && startedAt(group[0]) - stroke.createdAt > MAX_GAP_MS)
@@ -10109,7 +10052,7 @@ var require_symbols = __commonJS((exports2, module2) => {
         if (Math.max(box.maxX - box.minX, box.maxY - box.minY) > maxSize)
           break;
         let match = matcher.recognizeCandidate(group, context(group));
-        if (match?.symbol === "≈" && nearby(box).some((other) => !group.includes(other) && !consumed.has(other.id) && other.bbox.maxX - other.bbox.minX > (box.maxX - box.minX) * 0.55 && other.bbox.maxY - other.bbox.minY < (other.bbox.maxX - other.bbox.minX) * 0.6 && Math.min(box.maxX, other.bbox.maxX) - Math.max(box.minX, other.bbox.minX) > (box.maxX - box.minX) * 0.5 && boxesWithinDistance(box, other.bbox, Math.max(cellSize, box.maxY - box.minY))))
+        if (match?.symbol === "≈" && nearby(box).some((other) => sameInkKind(group[0], other) && !group.includes(other) && !consumed.has(other.id) && other.bbox.maxX - other.bbox.minX > (box.maxX - box.minX) * 0.55 && other.bbox.maxY - other.bbox.minY < (other.bbox.maxX - other.bbox.minX) * 0.6 && Math.min(box.maxX, other.bbox.maxX) - Math.max(box.minX, other.bbox.minX) > (box.maxX - box.minX) * 0.5 && boxesWithinDistance(box, other.bbox, Math.max(cellSize, box.maxY - box.minY))))
           match = null;
         if (match && !options.final && matcher.isPendingGroup(group, match)) {
           continue;
@@ -10150,17 +10093,61 @@ var require_symbols = __commonJS((exports2, module2) => {
 
 // engine/tools/field-resolver.js
 var require_field_resolver = __commonJS((exports2, module2) => {
-  var { pointToBBoxDistanceSq, bboxOfStrokes, rasterizeStroke, parseCellKey } = require_geometry();
+  var { pointToBBoxDistanceSq, bboxOfStrokes, rasterizeStroke, parseCellKey, cellPairs, extractBoundary } = require_geometry();
   var { containsStroke, distanceToPath } = require_geometry2();
   var { partNode } = require_field_topology();
 
   class FieldResolver {
     constructor(engine) {
       this.engine = engine;
+      this.interactionCache = new WeakMap;
+    }
+    interactionNode(node) {
+      const filter = this.engine.strokeInteractionFilter;
+      if (!filter)
+        return node;
+      const strokes = node.strokes.filter(filter);
+      if (!strokes.length)
+        return null;
+      if (strokes.length === node.strokes.length)
+        return node;
+      const document = this.engine.document;
+      const references = [
+        node.topology,
+        node.vdb,
+        document.cellSize,
+        document.smoothingCells,
+        document.blockingMaxGapCells,
+        document.barrierCells,
+        ...strokes.flatMap((stroke) => [stroke, stroke.points])
+      ];
+      const cached = this.interactionCache.get(node);
+      if (cached && references.length === cached.references.length && references.every((item, i) => item === cached.references[i]))
+        return cached.node;
+      const ids = new Set(strokes.map((stroke) => stroke.id)), parts = node.topology?.parts.filter((part) => part.strokeIds.some((id) => ids.has(id)));
+      const partIds = new Set(parts?.map((part) => part.id));
+      const visible = {
+        ...node,
+        strokes,
+        bbox: bboxOfStrokes(strokes),
+        ...parts ? { topology: { parts, joins: node.topology.joins.filter((join) => partIds.has(join.fromPartId) && partIds.has(join.toPartId)) } } : {}
+      };
+      const cells = document.computeNodeCells(visible), paddingCells = document.getPaddingCells();
+      visible.vdb = {
+        cellSize: document.cellSize,
+        paddingCells,
+        cells: cellPairs(cells),
+        boundary: cellPairs(extractBoundary(document.nodeBoundaryCells(visible, cells, paddingCells)))
+      };
+      this.interactionCache.set(node, { references, node: visible });
+      return visible;
     }
     at(point, radius = 12) {
       const candidates = [];
-      for (const node of this.engine.document.nodes) {
+      for (const source of this.engine.document.nodes) {
+        const node = this.interactionNode(source);
+        if (!node)
+          continue;
         if (pointToBBoxDistanceSq(point.x, point.y, node.bbox) > (radius + this.engine.document.cellSize * 2) ** 2 && !node.topology?.joins.length)
           continue;
         let distance = Math.min(...node.strokes.map((stroke) => distanceToPath(point, stroke.points)));
@@ -10171,7 +10158,7 @@ var require_field_resolver = __commonJS((exports2, module2) => {
         for (const join of node.topology?.joins || [])
           distance = Math.min(distance, distanceToPath(point, [join.a, join.b]));
         if (distance <= radius)
-          candidates.push({ node, distance });
+          candidates.push({ node: source, distance });
       }
       return candidates.sort((a, b) => a.distance - b.distance || (a.node.bbox.maxX - a.node.bbox.minX) * (a.node.bbox.maxY - a.node.bbox.minY) - (b.node.bbox.maxX - b.node.bbox.minX) * (b.node.bbox.maxY - b.node.bbox.minY)).map((item) => item.node);
     }
@@ -10267,7 +10254,8 @@ var require_field_resolver = __commonJS((exports2, module2) => {
 
 // engine/tools/spacing.js
 var require_spacing = __commonJS((exports2, module2) => {
-  var { bboxOfStrokes, computeBBox } = require_geometry();
+  var { bboxOfStrokes, computeBBox, pointToBBoxDistanceSq } = require_geometry();
+  var { isComment } = require_comment_ink();
   var { visualInk, StrokeSpatialIndex } = require_stroke_selection();
   var { strokeIdentityIds } = require_stroke_identity();
   var { containsStroke } = require_geometry2();
@@ -10309,6 +10297,7 @@ var require_spacing = __commonJS((exports2, module2) => {
       this.sourceNodes = this.before.nodes;
       this.sourceWet = this.before.wetStrokes;
       this.strokes = this.sourceWet.concat(this.sourceNodes.flatMap((node) => node.strokes));
+      this.visibleIds = new Set(this.strokes.filter((stroke) => this.engine.strokeInteractionFilter?.(stroke) !== false).map((stroke) => stroke.id));
       this.canvas = { ...this.document.canvas };
       this.cache = new Map;
       this.deferred = true;
@@ -10346,6 +10335,23 @@ var require_spacing = __commonJS((exports2, module2) => {
             aliases.set(id, i);
         }
       });
+      for (const node of this.sourceNodes) {
+        const ordinary = node.strokes.filter((stroke) => !isComment(stroke));
+        if (!ordinary.length)
+          continue;
+        for (const stroke of node.strokes.filter(isComment)) {
+          const x = (stroke.bbox.minX + stroke.bbox.maxX) / 2, y = (stroke.bbox.minY + stroke.bbox.maxY) / 2;
+          let parent = ordinary[0], distance = Infinity;
+          for (const candidate of ordinary) {
+            const next = pointToBBoxDistanceSq(x, y, candidate.bbox);
+            if (next < distance) {
+              parent = candidate;
+              distance = next;
+            }
+          }
+          join(groupByStroke.get(stroke.id), groupByStroke.get(parent.id));
+        }
+      }
       const shapes = this.sourceNodes.flatMap((node) => node.topology ? node.topology.parts.map((part) => partNode(node, part, node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id)))) : [node]).concat(this.strokes.map((stroke) => ({ primitive: stroke.primitive, ellipse: stroke.ellipse, strokes: [stroke] }))).filter((node) => ["rectangle", "ellipse"].includes(node.primitive) && node.strokes.length);
       const index = shapes.length && new StrokeSpatialIndex(this.strokes), seen = new Set;
       for (const shape of shapes) {
@@ -10374,10 +10380,12 @@ var require_spacing = __commonJS((exports2, module2) => {
       if (this.cache.has(direction))
         return this.cache.get(direction);
       const [axis, sign] = DIRECTIONS[direction], selected = new Set;
-      for (const unit of this.units)
-        if (sideMeasure(unit, axis, this.point[axis]) === sign)
+      for (const unit of this.units) {
+        const visible = unit.filter((stroke) => this.visibleIds.has(stroke.id));
+        if (sideMeasure(visible.length ? visible : unit, axis, this.point[axis]) === sign)
           for (const stroke of unit)
             selected.add(stroke.id);
+      }
       const strokes = this.strokes.filter((stroke) => selected.has(stroke.id));
       const selection = {
         nodeIds: this.nodes.filter((node) => node.strokes.some((stroke) => selected.has(stroke.id))).map((node) => node.id),
@@ -10803,7 +10811,12 @@ var require_tools = __commonJS((exports2, module2) => {
       let before = null;
       let removedJoins = 0;
       for (const node of document.nodes) {
-        if (!node.topology?.joins.length && ![...document.computeNodeCells(node)].some((key) => {
+        const exposed = this.resolver.interactionNode(node);
+        if (!exposed) {
+          next.push(node);
+          continue;
+        }
+        if (!exposed.topology?.joins.length && ![...document.computeNodeCells(exposed)].some((key) => {
           const [cx, cy] = key.split(",").map(Number), size = document.cellSize;
           return cx * size <= bbox.maxX && (cx + 1) * size >= bbox.minX && cy * size <= bbox.maxY && (cy + 1) * size >= bbox.minY;
         })) {
@@ -10815,9 +10828,14 @@ var require_tools = __commonJS((exports2, module2) => {
         for (const part of topology.parts) {
           const strokes = node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id));
           const descriptor = partNode(node, part, strokes);
-          descriptor.vdb = { cellSize: document.cellSize, cells: [...document.computeNodeCells(descriptor)].map((key) => key.split(",").map(Number)) };
+          const hitDescriptor = this.resolver.interactionNode(descriptor);
+          if (!hitDescriptor) {
+            parts.push(part);
+            continue;
+          }
+          hitDescriptor.vdb = { cellSize: document.cellSize, cells: [...document.computeNodeCells(hitDescriptor)].map((key) => key.split(",").map(Number)) };
           const left = [], right = [];
-          if (!descriptor.primitive && gestureCrossesField(path, descriptor))
+          if (!descriptor.primitive && gestureCrossesField(path, hitDescriptor))
             for (const stroke of strokes)
               (strokeSide(stroke, path) < 0 ? left : right).push(stroke);
           if (!left.length || !right.length) {
@@ -10836,7 +10854,7 @@ var require_tools = __commonJS((exports2, module2) => {
         }
         const joins = [];
         for (const join of topology.joins) {
-          if (pathsCross(path, [join.a, join.b])) {
+          if ((!this.engine.strokeInteractionFilter || exposed.topology?.joins.some((item) => item.id === join.id)) && pathsCross(path, [join.a, join.b])) {
             changed = true;
             removedJoins++;
             continue;
@@ -10883,6 +10901,7 @@ var require_tools = __commonJS((exports2, module2) => {
 // engine/writing-flow.js
 var require_writing_flow = __commonJS((exports2, module2) => {
   var { samePaperRegion } = require_paper();
+  var { sameInkKind } = require_comment_ink();
   var WRITING_SETTLE_MS = 350;
   var FLOW_GAP_MS = 1800;
   var extent = (s) => Math.max(s.bbox.maxX - s.bbox.minX, s.bbox.maxY - s.bbox.minY);
@@ -10899,7 +10918,7 @@ var require_writing_flow = __commonJS((exports2, module2) => {
     if (size > cell * 8)
       return { text: false, peers };
     for (const other of content) {
-      if (other.id === stroke.id || other.primitive || !samePaperRegion(stroke, other, options.canvas))
+      if (other.id === stroke.id || other.primitive || !sameInkKind(stroke, other) || !samePaperRegion(stroke, other, options.canvas))
         continue;
       const b = other.bbox, h = b.maxY - b.minY, s = extent(other);
       if (other.writingText && height < cell * 0.2 && size <= Math.max(cell * 3, h * 1.5) && a.minY >= b.minY - cell * 0.3 && a.maxY <= b.maxY + cell * 0.3 && Math.max(0, a.minX - b.maxX, b.minX - a.maxX) < cell) {
@@ -10972,6 +10991,7 @@ var require_engine = __commonJS((exports2, module2) => {
   var { ContentReserves } = require_content_reserves();
   var { setRectangleCallout } = require_callouts();
   var { originIds, canCombineSources } = require_stroke_identity();
+  var { sameInkKind } = require_comment_ink();
   var ENGINE_DEFAULTS = {
     cellSize: 32,
     clusterXRadiusFast: 64,
@@ -11042,6 +11062,7 @@ var require_engine = __commonJS((exports2, module2) => {
       return {
         lineTolerancePx: this.options.lineTolerancePx,
         bridgeXRadiusPx: this.options.clusterXRadiusFast,
+        bridgeXRadiusSlowPx: this.options.clusterXRadiusSlow,
         bridgeYRadiusPx: this.options.clusterYRadius,
         bridgeTimeGapMs: this.options.fastTimeGapMs
       };
@@ -11420,8 +11441,8 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       return true;
     }
-    getWetVdbPreview() {
-      return this.document.getWetVdbPreview();
+    getWetVdbPreview(filter) {
+      return this.document.getWetVdbPreview(filter);
     }
     bindStrokeToEllipse(stroke, meta) {
       if (this.document.captureInk || stroke.manualTransform)
@@ -11496,6 +11517,7 @@ var require_engine = __commonJS((exports2, module2) => {
       if (flow.text && flow.peers.some((peer) => peer.writingText) || stroke.writingText)
         return keepWriting();
       const rawStroke = { ...stroke, startedAt, points: stroke.points.map((point) => ({ ...point })) };
+      this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => sameInkKind(stroke, item));
       const windowStart = this.recentGestureStrokes.reduce((earliest, item) => {
         const gap = startedAt - item.createdAt;
         return gap >= 0 && gap <= ARROW_GAP_MS ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest;
@@ -11503,7 +11525,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => existingIds.has(item.id) && item.createdAt <= startedAt && windowStart - item.createdAt <= ARROW_GAP_MS);
       const recentIds = new Set(this.recentGestureStrokes.map((item) => item.id));
       for (const item of this.document.wetStrokes) {
-        if (item.primitive && (item.primitive !== "line" || !item.primitiveDraft) || item.preserveInk || item.writingText || recentIds.has(item.id) || startedAt < item.createdAt || startedAt - item.createdAt > ARROW_GAP_MS)
+        if (!sameInkKind(stroke, item) || item.primitive && (item.primitive !== "line" || !item.primitiveDraft) || item.preserveInk || item.writingText || recentIds.has(item.id) || startedAt < item.createdAt || startedAt - item.createdAt > ARROW_GAP_MS)
           continue;
         const source = item.primitiveSources?.length === 1 ? item.primitiveSources[0] : item;
         this.recentGestureStrokes.push({ ...source, id: item.id, primitive: undefined, barrier: undefined });
@@ -11628,7 +11650,7 @@ var require_engine = __commonJS((exports2, module2) => {
       return stroke;
     }
     previewErase(points, state = null) {
-      return this.options.scratchErase ? findEraseTargets(points, this.getContentStrokes(), state, (stroke) => this.widths.width(stroke)).filter((stroke) => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)) : [];
+      return this.options.scratchErase ? findEraseTargets(points, this.getContentStrokes().filter((stroke) => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, (stroke) => this.widths.width(stroke)) : [];
     }
     reprocessArrows() {
       this.resolvePendingPrimitives();
@@ -11917,7 +11939,7 @@ var require_background_state = __commonJS((exports2, module2) => {
     const versions = new Map(packed.geometryVersions);
     for (const stroke of packed.strokes) {
       const cached = previous?.get(stroke.id);
-      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform && Boolean(cached.stroke.primitiveSources) === Boolean(stroke.primitiveSources)) {
+      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && cached.stroke.comment === stroke.comment && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform && Boolean(cached.stroke.primitiveSources) === Boolean(stroke.primitiveSources)) {
         byId.set(stroke.id, cached.stroke);
         continue;
       }
@@ -12014,7 +12036,7 @@ parentPort.on("message", ({ id, operation, options, packed }) => {
     const previousSources = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke.primitiveSources]));
     const previousPending = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke.pendingPrimitive]));
     const previousWriting = new Map(document.getContentStrokes().map((stroke) => [stroke.id, `${stroke.writingText}:${stroke.writingPending}`]));
-    const appearanceKey = (stroke) => `${colorKey(stroke.color)}|${stroke.callout ? colorKey(stroke.callout.color) : "none"}`;
+    const appearanceKey = (stroke) => `${stroke.comment === true}|${colorKey(stroke.color)}|${stroke.callout ? colorKey(stroke.callout.color) : "none"}`;
     const previousColors = new Map(document.getContentStrokes().map((stroke) => [stroke.id, appearanceKey(stroke)]));
     const previousOrigins = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke.originIds]));
     const previousEllipses = new Map(document.nodes.map((node) => [node.id, node.ellipse]));

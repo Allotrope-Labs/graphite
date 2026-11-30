@@ -20,6 +20,7 @@ class EmbedSurface {
     }
     item.paper.setAttribute("points", item.polygon.map(p => `${p.x},${p.y}`).join(" "));
     item.frame.setAttribute("d", v.pathData(item.polygon) + " Z");
+    v.styleCommentInk?.(item.frame, item.owner);
     const style = path && r.win.getComputedStyle?.(path), width = parseFloat(style?.strokeWidth) || v.strokeWidth(item.owner);
     item.frameStroke = style?.stroke || "var(--text-normal)";
     if (!r.isReading(item)) item.surfaceFocused = false;

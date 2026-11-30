@@ -1,5 +1,5 @@
 const { VDBGrid } = require("./vdb-grid");
-const { clusterStrokes, summarizeCluster } = require("./clustering");
+const { CLUSTER_DEFAULTS, clusterStrokes, shouldMerge, summarizeCluster } = require("./clustering");
 const { ellipseContainsStroke } = require("./primitives");
 const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
 const { normalizeSymbol } = require("./symbol-data");
@@ -14,6 +14,7 @@ const { normalizeReserves } = require("./content-reserves");
 const { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require("./tools/field-topology");
 const {
   bboxGapX,
+  bboxGapY,
   bboxOfStrokes,
   blockCellSet,
   cellPairs,
@@ -27,8 +28,7 @@ const {
   normalizeArrow,
   pairsToCellSet,
   parseCellKey,
-  rasterizeStroke,
-  strokeTimeGap
+  rasterizeStroke
 } = require("./geometry");
 
 const DOCUMENT_FORMAT = "graphite";
@@ -70,100 +70,13 @@ function nodeInsideEllipse(node, ellipse) {
   return strokes.length > 0 && strokes.every((stroke) => ellipseContainsStroke(ellipse, stroke));
 }
 
-function textBaseline(node) {
-  if (node && Number.isFinite(node.baseline)) {
-    return node.baseline;
-  }
-  let bottom = -Infinity;
-  for (const stroke of (node && node.strokes) || []) {
-    if (stroke && stroke.bbox && Number.isFinite(stroke.bbox.maxY)) {
-      bottom = Math.max(bottom, stroke.bbox.maxY);
-    }
-  }
-  if (Number.isFinite(bottom)) {
-    return bottom;
-  }
-  return node && node.bbox && Number.isFinite(node.bbox.maxY) ? node.bbox.maxY : 0;
-}
-
-function strokeHasPointTime(stroke) {
-  return Boolean(
-    stroke &&
-      Array.isArray(stroke.points) &&
-      stroke.points.some((point) => Number.isFinite(point.t) && point.t > 0)
-  );
-}
-
-function textBaselines(node) {
-  const baselines = [];
-  if (node && Array.isArray(node.lines)) {
-    for (const line of node.lines) {
-      if (line && Number.isFinite(line.baseline)) {
-        baselines.push(line.baseline);
-      }
-    }
-  }
-  if (baselines.length === 0) {
-    baselines.push(textBaseline(node));
-  }
-  return baselines;
-}
-
-function baselineDistance(a, b) {
-  let best = Infinity;
-  for (const baselineA of textBaselines(a)) {
-    for (const baselineB of textBaselines(b)) {
-      best = Math.min(best, Math.abs(baselineA - baselineB));
-    }
-  }
-  return best;
-}
-
-function textNodeTimeGap(a, b) {
-  let best = Infinity;
-  for (const strokeA of (a && a.strokes) || []) {
-    if (!strokeHasPointTime(strokeA)) {
-      continue;
-    }
-    for (const strokeB of (b && b.strokes) || []) {
-      if (!strokeHasPointTime(strokeB)) {
-        continue;
-      }
-      const gap = strokeTimeGap(strokeA, strokeB);
-      if (gap < best) {
-        best = gap;
-        if (best === 0) {
-          return 0;
-        }
-      }
-    }
-  }
-  return best;
-}
-
 function shouldBridgeTextNodes(a, b, options) {
-  if (!a || !b || a.kind !== "text" || b.kind !== "text") {
-    return false;
-  }
-  const xRadius = Number.isFinite(options.bridgeXRadiusPx)
-    ? options.bridgeXRadiusPx
-    : 0;
-  const yRadius = Number.isFinite(options.bridgeYRadiusPx)
-    ? options.bridgeYRadiusPx
-    : 0;
-  const maxTimeGap = Number.isFinite(options.bridgeTimeGapMs)
-    ? options.bridgeTimeGapMs
-    : 0;
-  if (xRadius <= 0 || yRadius <= 0 || maxTimeGap <= 0) {
-    return false;
-  }
-  const dx = bboxGapX(a.bbox, b.bbox);
-  const dy = baselineDistance(a, b);
-  if ((dx / xRadius) ** 2 + (dy / yRadius) ** 2 > 1) {
-    return false;
-  }
-  const timeGap = textNodeTimeGap(a, b);
-  return Number.isFinite(timeGap) && timeGap <= maxTimeGap;
+  if (!a || !b || a.kind !== "text" || b.kind !== "text") return false;
+  const radiusX = Math.max(options.xRadiusFast, options.xRadiusSlow);
+  if ((bboxGapX(a.bbox, b.bbox) / radiusX) ** 2 + (bboxGapY(a.bbox, b.bbox) / options.yRadius) ** 2 > 1) return false;
+  // A compile timer must not change attachment eligibility. Match the actual
+  // stroke pair with the wet clustering rules, including slow ink and barriers.
+  return a.strokes.some(left => b.strokes.some(right => shouldMerge(left, right, options)));
 }
 
 function applyNodeMetadata(target, source, fallbackBBox) {
@@ -702,29 +615,6 @@ class GraphiteDocument {
     return this.computeNodeCells(node);
   }
 
-  barrierBlocksBridge(a, b) {
-    if (this.barrierCells.size === 0 || !a || !b || !a.bbox || !b.bbox) {
-      return false;
-    }
-    const bbox = {
-      minX: Math.min(a.bbox.minX, b.bbox.minX),
-      minY: Math.min(a.bbox.minY, b.bbox.minY),
-      maxX: Math.max(a.bbox.maxX, b.bbox.maxX),
-      maxY: Math.max(a.bbox.maxY, b.bbox.maxY)
-    };
-    const minCx = Math.floor(bbox.minX / this.cellSize);
-    const minCy = Math.floor(bbox.minY / this.cellSize);
-    const maxCx = Math.floor(bbox.maxX / this.cellSize);
-    const maxCy = Math.floor(bbox.maxY / this.cellSize);
-    for (const key of this.barrierCells) {
-      const [cx, cy] = parseCellKey(key);
-      if (cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   nodeBoundaryCells(node, cells, paddingCells) {
     const field = dilateCellSet(cells, paddingCells);
     if (!isBarrierNode(node)) {
@@ -743,11 +633,12 @@ class GraphiteDocument {
     return field;
   }
 
-  getWetVdbPreview() {
+  getWetVdbPreview(filter) {
     const contentCells = new Set();
     const marginCells = new Set();
     const barrierCells = new Set();
     for (const stroke of this.wetStrokes) {
+      if (filter && !filter(stroke)) continue;
       const target =
         stroke.barrier === true || stroke.primitive === "line"
           ? barrierCells
@@ -798,6 +689,13 @@ class GraphiteDocument {
 
     const paddingCells = this.getPaddingCells();
     const barrierField = dilateCellSet(this.barrierCells, paddingCells);
+    const clusterOptions = {
+      xRadiusFast: options.bridgeXRadiusPx ?? CLUSTER_DEFAULTS.xRadiusFast,
+      xRadiusSlow: options.bridgeXRadiusSlowPx ?? CLUSTER_DEFAULTS.xRadiusSlow,
+      yRadius: options.bridgeYRadiusPx ?? CLUSTER_DEFAULTS.yRadius,
+      fastTimeGapMs: options.bridgeTimeGapMs ?? CLUSTER_DEFAULTS.fastTimeGapMs,
+      barrierCells: this.barrierCells, cellSize: this.cellSize, canvas: this.canvas
+    };
     const parent = contentNodes.map((_, index) => index);
     const members = contentNodes.map(node => [node]);
 
@@ -849,10 +747,8 @@ class GraphiteDocument {
 
     for (let i = 0; i < contentNodes.length; i += 1) {
       for (let j = i + 1; j < contentNodes.length; j += 1) {
-        if (
-          !this.barrierBlocksBridge(contentNodes[i], contentNodes[j]) &&
-          shouldBridgeTextNodes(contentNodes[i], contentNodes[j], options)
-        ) {
+        if (find(i) === find(j)) continue;
+        if (shouldBridgeTextNodes(contentNodes[i], contentNodes[j], clusterOptions)) {
           union(i, j);
         }
       }
@@ -1261,6 +1157,7 @@ class GraphiteDocument {
     const wetContent = wetStrokes.filter((stroke) => stroke.barrier !== true && !stroke.primitive);
     const clusters = clusterStrokes(wetContent, {
       xRadiusFast: this.mergeOptions.bridgeXRadiusPx,
+      xRadiusSlow: this.mergeOptions.bridgeXRadiusSlowPx,
       yRadius: this.mergeOptions.bridgeYRadiusPx,
       fastTimeGapMs: this.mergeOptions.bridgeTimeGapMs,
       cellSize: this.cellSize,

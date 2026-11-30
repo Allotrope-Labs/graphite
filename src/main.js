@@ -38,6 +38,9 @@ const { renderCallouts } = require("./callouts/renderer");
 const { CALLOUT_OPACITY } = require("../engine/callouts");
 const { ColorPicker } = require("./colors/picker");
 const { themeCSS, invalidateThemeColors, themeKey } = require("./colors/theme-palette");
+const { COMMENT_OPACITY, isComment, commentColor } = require("../engine/comment-ink");
+const { CommentControl } = require("./comments/control");
+const { CommentPreferences } = require("./comments/preferences");
 const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { DEFAULT_DEBUG_SETTINGS, GraphiteDebugSettingsTab } = require("../src/legacy-settings.js");
 
@@ -150,6 +153,10 @@ class GraphiteView extends TextFileView {
     this.layoutKey = null;
     this.ready = false;
     this.penId = "primary-pen";
+    this.commentVisibility = false;
+    this.commentRevision = 0;
+    this.engine.strokeInteractionFilter = stroke => this.isStrokeVisible(stroke);
+    this.engine.eraseTargetFilter = stroke => this.isStrokeVisible(stroke) && !this.flashcards?.protects(stroke);
     this.drawing = false;
     this.activePoints = null;
     this.activePath = null;
@@ -215,6 +222,112 @@ class GraphiteView extends TextFileView {
     return !this.engine.document.captureInk && this.penId === "accent-pen" ? ACCENT_INK_COLOR : null;
   }
 
+  get commentInk() { return !this.engine.document.captureInk && this.penId === "comment-pen"; }
+  get commentsVisible() { return this.commentInk || this.commentVisibility; }
+  isStrokeVisible(stroke) { return !isComment(stroke) || this.commentsVisible; }
+  selectableStrokes(strokes) {
+    const visible = strokes.filter(stroke => this.isStrokeVisible(stroke));
+    return this.flashcards ? this.flashcards.selectable(visible) : visible;
+  }
+  toggleComments() {
+    if (this.commentInk || this.drawing || this.panState || this.toolHost?.busy) return false;
+    const next = !this.commentsVisible;
+    if (this.plugin?.commentPreferences && this.file?.path) return this.plugin.commentPreferences.set(this.file.path, next);
+    this.commentVisibility = next; this.refreshCommentVisibility(); return true;
+  }
+  refreshCommentVisibility() {
+    if (this.drawing || this.panState || this.toolHost?.busy) { this.pendingCommentVisibility = true; return; }
+    this.pendingCommentVisibility = false;
+    if (this.plugin?.commentPreferences) this.commentVisibility = this.plugin.commentPreferences.get(this.file?.path);
+    const visible = this.commentsVisible;
+    if (visible === this.lastCommentVisibility) { this.commentControl?.sync(); return; }
+    // Read the camera before changing styles. Offscreen ink settles directly;
+    // hundreds of invisible opacity transitions must not compete with the HUD.
+    const rect = this.svg?.getBoundingClientRect(), pane = this.scrollEl?.getBoundingClientRect();
+    this.commentMotionViewport = rect && pane ? { minX: this.canvasOrigin.x + (pane.left - rect.left) / this.zoom,
+      minY: this.canvasOrigin.y + (pane.top - rect.top) / this.zoom, maxX: this.canvasOrigin.x + (pane.right - rect.left) / this.zoom,
+      maxY: this.canvasOrigin.y + (pane.bottom - rect.top) / this.zoom } : null;
+    this.commentControl?.sync();
+    this.lastCommentVisibility = visible; this.commentRevision++;
+    this.colorPicker?.close(false); this.tagPicker?.close(); this.filePicker?.close();
+    this.embedPicker?.close(); this.reservePanel?.close();
+    this.alternativeMenu?.reset(); this.symbolSuggestion?.reset(); this.colorFeedback.clear();
+    this.strokeLinks?.reset(); this.flashcards?.cancelContact(); this.flashcards?.closeMenu();
+    this.foldEditor?.close(); this.markdownEmbeds?.cancelTap();
+    this.toolHost?.cancelGesture();
+    if (this.toolHost) { this.toolHost.selectedIds = []; this.toolHost.bbox = null; this.toolHost.overlayFields = null; }
+    this.clearErasePreview();
+    if (!this.ready) return;
+    // Visibility is presentation state: keep the existing stroke/text DOM and
+    // path geometry. Only interaction surfaces and visibility-dependent extras
+    // need refreshing; a full render used to invalidate every compiled field.
+    const nodes = this.engine.getNodes(), nodeMap = new Map(nodes.map(node => [node.id, node]));
+    if (nodes.some(node => !this.renderedNodes.has(node.id))) { this.renderAll(); return; }
+    for (const stroke of this.engine.getWetStrokes()) {
+      const path = this.strokePaths.get(stroke.id); if (path && isComment(stroke)) this.styleCommentInk(path, stroke);
+    }
+    for (const batch of this.wetCommentBatches || []) this.styleCommentBatch(batch);
+    for (const node of nodes) {
+      const rendered = this.renderedNodes.get(node.id);
+      if (rendered) this.refreshNodeComments(node, nodeMap, rendered);
+    }
+    this.strokeLinks?.sync(); this.syncAlternativeMenu();
+    if (this.engine.tags?.all.length) this.refreshCommentTagBackdrops();
+    this.refreshCommentCallouts(); this.renderWetVdbPreview();
+    this.toolHost?.render();
+    if (this.engine.flashcards.all.length || this.flashcards?.cards.length) this.flashcards?.sync();
+    if (this.engine.document.markdownEmbeds.length || this.markdownEmbeds?.items.size) this.markdownEmbeds?.sync();
+  }
+
+  styleCommentInk(path, stroke, immediate = false) {
+    const comment = isComment(stroke);
+    path.classList.toggle("graphite-comment-ink", comment);
+    if (comment) path.style.opacity = String(COMMENT_OPACITY);
+    else if (path.style.opacity !== undefined && path.style.opacity !== "") {
+      if (path.style.removeProperty) path.style.removeProperty("opacity"); else delete path.style.opacity;
+    }
+    // Detached previews retain immediate display semantics. Live paths stay
+    // attached for CSS opacity/visibility transitions (also across reversals).
+    if (!comment) path.commentBatch = null;
+    const batched = comment && !immediate && !!path.commentBatch;
+    const motion = !immediate && !batched && this.commentInViewport(stroke.bbox);
+    path.classList.toggle("graphite-comment-batched", batched);
+    path.classList.toggle("graphite-comment-motion", motion && comment);
+    path.classList.toggle("is-comment-hidden", !this.isStrokeVisible(stroke));
+    path.style.display = this.isStrokeVisible(stroke) || motion || batched ? "" : "none";
+    if (this.isStrokeVisible(stroke)) path.removeAttribute("aria-hidden"); else path.setAttribute("aria-hidden", "true");
+  }
+
+  commentInViewport(box) {
+    const viewport = this.commentMotionViewport;
+    return !box || !viewport || box.maxX >= viewport.minX && box.minX <= viewport.maxX && box.maxY >= viewport.minY && box.minY <= viewport.maxY;
+  }
+
+  styleCommentBatch(batch) {
+    batch.group.classList.toggle("graphite-comment-motion", this.commentInViewport(batch.box));
+    batch.group.classList.toggle("is-comment-hidden", !this.commentsVisible);
+  }
+
+  // Consecutive comment paths share a fade surface without changing paint order
+  // or multiplying their settled .5 opacity. This avoids one animation per stroke.
+  batchCommentPaths(parent, entries) {
+    const batches = []; let batch = null;
+    for (const { path, stroke } of entries) {
+      if (!isComment(stroke)) { batch = null; continue; }
+      if (!batch) {
+        const group = createSvgElement("g", { class: "graphite-comment-batch", "pointer-events": "none" });
+        parent.insertBefore(group, path); batches.push(batch = { group, box: stroke.bbox && { ...stroke.bbox } });
+      } else if (batch.box && stroke.bbox) {
+        batch.box.minX = Math.min(batch.box.minX, stroke.bbox.minX); batch.box.minY = Math.min(batch.box.minY, stroke.bbox.minY);
+        batch.box.maxX = Math.max(batch.box.maxX, stroke.bbox.maxX); batch.box.maxY = Math.max(batch.box.maxY, stroke.bbox.maxY);
+      }
+      batch.group.appendChild(path); path.commentBatch = batch;
+      this.styleCommentInk(path, stroke);
+    }
+    for (const batch of batches) this.styleCommentBatch(batch);
+    return batches;
+  }
+
   onPaneMenu(menu, source) {
     super.onPaneMenu?.(menu, source);
     menu.addItem(item => item.setTitle("Резервы рисунка").setIcon("archive-restore").onClick(() => this.reservePanel?.open()));
@@ -241,6 +354,7 @@ class GraphiteView extends TextFileView {
     this.contentEl.classList.add("graphite-view-content");
 
     this.scrollEl = this.contentEl.createDiv({ cls: "graphite-scroll" });
+    this.canvasInputEvents = [];
     this.scrollEl.setAttribute("tabindex", "0");
     this.scrollEl.setAttribute("aria-label", "Холст Graphite");
     this.motionQuery = this.scrollEl.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -249,6 +363,7 @@ class GraphiteView extends TextFileView {
     this.marginEl.setAttribute("aria-hidden", "true");
 
     this.svg = createSvgElement("svg", { class: "graphite-svg" });
+    this.canvasInputDocument = this.svg.ownerDocument;
     this.debugGroup = createSvgElement("g", { class: "graphite-debug-group" });
     this.nodeGroup = createSvgElement("g", { class: "graphite-node-group" });
     this.wetGroup = createSvgElement("g", { class: "graphite-wet-group" });
@@ -283,10 +398,14 @@ class GraphiteView extends TextFileView {
       onSelect: (tool, context) => runAlternativeTool(tool, { ...context, view: this, engine: this.engine })
     });
     this.symbolSuggestion = new SymbolSuggestionIndicator(this.surfaceEl);
-    this.zoomEl = this.contentEl.createEl("button", { cls: "graphite-zoom", text: "100%" });
+    this.bottomBar = this.contentEl.createDiv({ cls: "graphite-bottom-bar" });
+    this.hudEl = this.bottomBar.createDiv({ cls: "graphite-hud" });
+    this.zoomEl = this.hudEl.createEl("button", { cls: "graphite-zoom graphite-hud-button", text: "100%" });
+    this.zoomEl.setAttribute("data-graphite-ui", "true");
+    this.commentControl = new CommentControl(this, this.hudEl);
     this.toolHost = new ToolHost(this, { svg: createSvgElement,
       requestFrame: callback => requestAnimationFrame(callback), cancelFrame: id => cancelAnimationFrame(id) });
-    this.toolStatusEl = this.contentEl.createEl("button", { cls: "graphite-tool-status" });
+    this.toolStatusEl = this.bottomBar.createEl("button", { cls: "graphite-tool-status" });
     this.strokeLinks = new StrokeLinkController(this,createSvgElement);
     this.createMarkdownPreview = () => {
       const component = new Component(); component.load(); let closed = false;
@@ -300,7 +419,6 @@ class GraphiteView extends TextFileView {
     this.foldEditor = new FoldEditor(this);
     this.embedPicker = new MarkdownEmbedPicker(this);
     this.reservePanel = new ContentReservePanel(this);
-    this.engine.eraseTargetFilter = stroke => !this.flashcards.protects(stroke);
     this.toolStatusEl.hidden = true;
     this.toolStatusEl.setAttribute("aria-live", "polite");
     this.registerDomEvent(this.toolStatusEl, "click", () => this.toolHost.deactivate());
@@ -312,16 +430,16 @@ class GraphiteView extends TextFileView {
 
     this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover();this.flashcards?.requestViewport();this.colorPicker?.close(false);this.markdownEmbeds?.sync(); });
     this.registerDomEvent(this.scrollEl, "wheel", (event) => this.onWheel(event), { passive: false, capture: true });
-    this.registerDomEvent(this.svg.ownerDocument, "pointerdown", event => {
+    this.registerCanvasEvent("document", "pointerdown", event => {
       if (this.widthSession && this.isPanPointer(event)) this.handleAlternativePointer(event);
       else this.alternativeMenu?.handlePointer(event);
     }, { capture: true });
-    this.registerDomEvent(this.svg.ownerDocument, "wheel", event => {
+    this.registerCanvasEvent("document", "wheel", event => {
       if (this.alternativeMenu?.isOpen && this.alternativeMenu.menuEl.contains(event.target)) {
         event.preventDefault(); event.stopImmediatePropagation?.();
       }
     }, { capture: true, passive: false });
-    this.registerDomEvent(this.svg.ownerDocument,"pointerdown",event=>{
+    this.registerCanvasEvent("document","pointerdown",event=>{
       if(this.strokeLinks?.menu&&this.isPanPointer(event))this.handleAlternativePointer(event);
       else this.strokeLinks?.menuPointer(event);
     },{capture:true});
@@ -332,35 +450,35 @@ class GraphiteView extends TextFileView {
     }, { capture: true });
     // Hovering pens cannot take pointer capture. Keep following an active drag
     // across the document even if its pointer leaves the canvas element.
-    this.registerDomEvent(this.svg.ownerDocument, "pointermove", (event) => {
+    this.registerCanvasEvent("document", "pointermove", (event) => {
       if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerMove(event);
     }, { capture:true });
     this.registerDomEvent(this.scrollEl, "pointerover", event => {
       if (!this.drawing && !this.canvasCursor?.hasRecentRawMotion(event)) this.strokeLinks?.hoverMove(event);
     }, { capture:true });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture", "pointerout"]) {
-      this.registerDomEvent(this.svg.ownerDocument, type, (event) => {
+      this.registerCanvasEvent("document", type, (event) => {
         if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy) this.onPointerEnd(event);
       }, { capture:true });
     }
     this.registerDomEvent(this.svg, "pointerdown", (event) => this.onPointerDown(event));
-    this.registerDomEvent(this.svg.ownerDocument, "pointerrawupdate", (event) => {
+    this.registerCanvasEvent("document", "pointerrawupdate", (event) => {
       if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerRawUpdate(event);
     }, { capture:true });
     this.registerDomEvent(this.svg, "pointerup", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "pointercancel", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "lostpointercapture", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "dragstart", (event) => event.preventDefault());
-    this.registerDomEvent(this.svg.ownerDocument,"pointerout",event=>{
+    this.registerCanvasEvent("document","pointerout",event=>{
       if(event.relatedTarget===null)this.strokeLinks?.hideHover();
     });
     this.registerDomEvent(this.scrollEl, "contextmenu", (event) => {
       event.preventDefault();
       event.stopPropagation();
     });
-    this.registerDomEvent(window, "blur", () => this.onWindowBlur());
-    this.registerDomEvent(window, "focus", () => this.flashcards?.resume());
-    this.registerDomEvent(window, "resize", () => this.onViewportResize());
+    this.registerCanvasEvent("window", "blur", () => this.onWindowBlur());
+    this.registerCanvasEvent("window", "focus", () => this.flashcards?.resume());
+    this.registerCanvasEvent("window", "resize", () => this.onViewportResize());
     const ResizeObserver = this.scrollEl.ownerDocument.defaultView.ResizeObserver;
     if (ResizeObserver) {
       this.viewportSize = { width:this.scrollEl.offsetWidth, height:this.scrollEl.offsetHeight };
@@ -368,17 +486,50 @@ class GraphiteView extends TextFileView {
       this.canvasResizeObserver.observe(this.scrollEl, { box:"border-box" });
     }
     this.registerEvent(this.app.workspace.on("active-leaf-change", leaf => { if (leaf !== this.leaf) this.onWindowBlur(); else this.flashcards?.resume(); }));
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.bindCanvasDocument()));
     this.colorThemeKey = themeKey(this.contentEl);
     this.registerEvent(this.app.workspace.on("css-change", () => this.requestThemeRefresh()));
-    this.registerDomEvent(window, "keydown", (event) => this.onKeyDown(event), { capture: true });
-    this.registerDomEvent(window, "keypress", (event) => this.onKeyPress(event), { capture: true });
-    this.registerDomEvent(window, "keyup", (event) => this.onKeyUp(event), { capture: true });
+    this.registerCanvasEvent("window", "keydown", (event) => this.onKeyDown(event), { capture: true });
+    this.registerCanvasEvent("window", "keypress", (event) => this.onKeyPress(event), { capture: true });
+    this.registerCanvasEvent("window", "keyup", (event) => this.onKeyUp(event), { capture: true });
 
     this.ready = true;
     this.applyLoadedDocument();
   }
 
+  registerCanvasEvent(scope, type, handler, options) {
+    const doc = this.svg.ownerDocument, target = scope === "window" ? doc.defaultView : doc;
+    target.addEventListener(type, handler, options);
+    this.canvasInputEvents.push({ scope, type, handler, options, target });
+  }
+
+  bindCanvasDocument() {
+    const doc = this.svg?.ownerDocument;
+    if (!this.ready || !doc) return;
+    this.commentControl?.sync();
+    if (doc === this.canvasInputDocument) return;
+    this.onWindowBlur();
+    if (this.colorThemeFrame != null) this.canvasInputDocument.defaultView.cancelAnimationFrame(this.colorThemeFrame);
+    this.colorThemeFrame = null;
+    this.canvasInputDocument = doc;
+    for (const entry of this.canvasInputEvents) {
+      entry.target.removeEventListener(entry.type, entry.handler, entry.options);
+      entry.target = entry.scope === "window" ? doc.defaultView : doc;
+      entry.target.addEventListener(entry.type, entry.handler, entry.options);
+    }
+    this.motionQuery = doc.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)");
+    this.pieMenu?.destroy();
+    this.pieMenu = new PressurePieMenu(this.contentEl, { onOpen: () => this.enterPieMode(), getPenId: () => this.penId,
+      settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.plugin?.getPenPressureSource?.() });
+    this.canvasCursor?.destroy();
+    this.canvasCursor = new CanvasCursor(this.scrollEl, { isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
+    this.requestThemeRefresh();
+  }
+
   async onClose() {
+    for (const entry of this.canvasInputEvents || []) entry.target.removeEventListener(entry.type, entry.handler, entry.options);
+    this.canvasInputEvents = [];
+    this.commentControl?.destroy(); this.commentControl = null;
     this.pieMenu?.destroy();
     this.pieMenu = null;
     this.foldEditor?.destroy(); this.embedPicker?.destroy(); this.reservePanel?.destroy(); this.markdownEmbeds?.destroy();
@@ -544,6 +695,7 @@ class GraphiteView extends TextFileView {
     this.strokeLinks?.menu?.shell.resize(); this.flashcards?.menu?.shell.resize();
     this.colorPicker?.alignToParent();
     if (this.reservePanel?.session && !this.reservePanel.session.parent) this.reservePanel.position();
+    this.commentControl?.position();
   }
 
   setZoom(value, anchor = null) {
@@ -596,7 +748,7 @@ class GraphiteView extends TextFileView {
     // SVG transform attributes are painted from vector geometry, unlike CSS
     // scale on a promoted surface, which resamples a cached bitmap on zoom-out.
     this.zoomGroup ||= createSvgElement("g");
-    for (const group of [this.debugGroup, this.calloutLayer, this.tagBackdrops, this.markdownEmbeds?.layer, this.nodeGroup, this.wetGroup, this.activeGroup, this.colorFeedback?.layer, this.flashcards?.renderer.layer, this.markdownEmbeds?.foregroundLayer, this.toolGroup]) {
+    for (const group of [this.debugGroup, this.calloutLayer, ...(this.tagBackdropVariants?.values() || [this.tagBackdrops]), this.markdownEmbeds?.layer, this.nodeGroup, this.wetGroup, this.activeGroup, this.colorFeedback?.layer, this.flashcards?.renderer.layer, this.markdownEmbeds?.foregroundLayer, this.toolGroup]) {
       if (group?.parentNode === this.svg) this.zoomGroup.appendChild(group);
     }
     const width = this.zoomPreview.width, height = this.zoomPreview.height;
@@ -942,6 +1094,7 @@ class GraphiteView extends TextFileView {
       this.styleTagPath(cached.path, stroke);
       this.styleStrokeColor(cached.path, stroke);
       this.styleStrokeWidth(cached.path, stroke);
+      this.styleCommentInk(cached.path, stroke);
       this.strokePaths.set(stroke.id, cached.path);
       return cached.path;
     }
@@ -955,6 +1108,7 @@ class GraphiteView extends TextFileView {
     path.classList.toggle("graphite-stroke-link",Boolean(this.linkVisualIds?.has(stroke.id)));
     this.styleTagPath(path, stroke, detached);
     this.styleStrokeWidth(path, stroke);
+    this.styleCommentInk(path, stroke, detached);
     if (!detached) {
       this.strokePaths.set(stroke.id, path);
       this.pathCache.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, symbol:stroke.symbol, primitive:stroke.primitive, color:stroke.color, path });
@@ -966,7 +1120,7 @@ class GraphiteView extends TextFileView {
 
   styleStrokeColor(path, stroke) {
     const preview = this.colorPicker?.colorFor(stroke);
-    const color = preview === undefined ? stroke.color : preview;
+    const color = preview === undefined ? commentColor(stroke) : preview || (isComment(stroke) ? commentColor({ comment: true }) : null);
     path.classList.toggle("graphite-own-color", !!color);
     if (color) path.style.setProperty("--graphite-stroke-color", themeCSS(this.contentEl, color));
     else path.style.removeProperty?.("--graphite-stroke-color");
@@ -980,7 +1134,7 @@ class GraphiteView extends TextFileView {
       invalidateThemeColors(); const key = themeKey(this.contentEl);
       if (key === this.colorThemeKey) return;
       this.colorThemeKey = key;
-      this.colorPicker?.refreshTheme(); this.strokeLinks?.hideHover(); this.renderedNodes.clear();
+      this.colorPicker?.refreshTheme(); this.strokeLinks?.hideHover();
       this.flashcards?.renderer.invalidateTheme(); this.renderAll();
     });
   }
@@ -999,7 +1153,17 @@ class GraphiteView extends TextFileView {
     const strokes = this.engine.getContentStrokes().map(stroke => this.colorPicker?.session?.strokeId === stroke.id && !stroke.callout && this.colorPicker.draft ? { ...stroke, callout: { color: this.colorPicker.draft, opacity: CALLOUT_OPACITY } } : stroke);
     this.calloutLayer = this.renderCallouts(this.svg, strokes, { preview,
       colorFor: stroke => this.colorPicker?.calloutColorFor(stroke) ?? stroke.callout.color });
+    const byId = new Map(strokes.filter(isComment).map(stroke => [stroke.id, stroke]));
+    this.commentCallouts = Array.from(this.calloutLayer?.children || []).filter(path => byId.has(path.getAttribute("data-callout-owner")));
+    this.refreshCommentCallouts();
     if (this.calloutLayer) this.nodeGroup.parentNode?.insertBefore(this.calloutLayer, this.tagBackdrops || this.markdownEmbeds?.layer || this.nodeGroup);
+  }
+
+  refreshCommentCallouts() {
+    for (const path of this.commentCallouts || []) {
+      path.classList.add("graphite-comment-motion");
+      path.classList.toggle("is-comment-hidden", !this.commentsVisible);
+    }
   }
 
   styleStrokeWidth(path, stroke) {
@@ -1037,6 +1201,8 @@ class GraphiteView extends TextFileView {
 
   nodeHasLinkedInk(node) {
     const editing = new Set(this.engine.editingInkIds || []);
+    // A single OCR string cannot represent independently hideable spans.
+    if (node.strokes.some(isComment) && !node.strokes.every(isComment)) return true;
     return node.strokes.some(stroke=>this.linkReferencedIds?.has(stroke.id) || this.tagVisualIds?.has(stroke.id) || this.engine.widths.group(stroke) || this.engine.colors?.group(stroke) || resolvesStroke(stroke, editing));
   }
 
@@ -1047,13 +1213,35 @@ class GraphiteView extends TextFileView {
 
   renderTagBackdrops(parent, strokes, preview) {
     if (!this.engine.tags?.all.length) return;
-    return renderBackdrops(parent, strokes, createSvgElement, this.engine.tags?.all || [], { ...preview, widthFor: stroke => this.strokeWidth(stroke) });
+    return renderBackdrops(parent, strokes.filter(stroke => this.isStrokeVisible(stroke)), createSvgElement, this.engine.tags?.all || [], { ...preview, widthFor: stroke => this.strokeWidth(stroke) });
   }
 
   syncTagBackdrops(preview) {
-    this.tagBackdrops?.remove();
+    for (const layer of this.tagBackdropVariants?.values() || []) layer?.remove();
+    this.tagBackdrops?.remove(); this.tagBackdropVariants = null;
     this.tagBackdrops = this.renderTagBackdrops(this.svg, this.engine.getContentStrokes(), preview);
     if (this.tagBackdrops) this.nodeGroup.parentNode?.insertBefore(this.tagBackdrops, this.markdownEmbeds?.layer || this.nodeGroup);
+    if (this.engine.getContentStrokes().some(stroke => isComment(stroke) && this.tagVisualIds?.has(stroke.id)))
+      this.tagBackdropVariants = new Map([[this.commentsVisible, this.tagBackdrops]]);
+  }
+
+  refreshCommentTagBackdrops() {
+    if (!this.tagBackdropVariants) return;
+    const visible = this.commentsVisible;
+    if (!this.tagBackdropVariants.has(visible)) {
+      const layer = this.renderTagBackdrops(this.svg, this.engine.getContentStrokes());
+      this.tagBackdropVariants.set(visible, layer);
+      if (layer) {
+        layer.classList.add("graphite-comment-motion", "is-comment-hidden");
+        this.nodeGroup.parentNode?.insertBefore(layer, this.markdownEmbeds?.layer || this.nodeGroup);
+        // @starting-style supplies the incoming opacity without a layout read.
+        layer.classList.remove("is-comment-hidden");
+      }
+    }
+    this.tagBackdrops = this.tagBackdropVariants.get(visible);
+    for (const [state, layer] of this.tagBackdropVariants) if (layer) {
+      layer.classList.add("graphite-comment-motion"); layer.classList.toggle("is-comment-hidden", state !== visible);
+    }
   }
 
   captureColorFeedback(stroke, targets) { return this.colorFeedback.capture(stroke, targets); }
@@ -1095,7 +1283,8 @@ class GraphiteView extends TextFileView {
   createActivePath(points) {
     const path = createSvgElement("path", { class: "graphite-stroke graphite-stroke-active" });
     path.setAttribute("d", this.pathData(points, true));
-    this.styleStrokeColor(path, { color: this.inkColor });
+    const stroke = { color: this.inkColor, comment: this.commentInk };
+    this.styleStrokeColor(path, stroke); this.styleCommentInk(path, stroke);
     return path;
   }
 
@@ -1120,6 +1309,7 @@ class GraphiteView extends TextFileView {
         this.styleTagPath(previous.path, stroke);
         this.styleStrokeColor(previous.path, stroke);
         this.styleStrokeWidth(previous.path, stroke);
+        this.styleCommentInk(previous.path, stroke);
         this.strokePaths.set(stroke.id, previous.path);
         continue;
       }
@@ -1134,14 +1324,22 @@ class GraphiteView extends TextFileView {
       this.wetRendered.delete(id);
       this.strokePaths.delete(id);
     }
+    const entries = this.engine.getWetStrokes().map(stroke => ({ stroke, comment: isComment(stroke), path: this.wetRendered.get(stroke.id).path }));
+    if (!this.wetCommentEntries || entries.length !== this.wetCommentEntries.length || entries.some((item, i) => item.path !== this.wetCommentEntries[i].path || item.comment !== this.wetCommentEntries[i].comment)) {
+      for (const { path } of entries) { path.commentBatch = null; this.wetGroup.appendChild(path); }
+      for (const batch of this.wetCommentBatches || []) batch.group.remove();
+      this.wetCommentBatches = this.batchCommentPaths(this.wetGroup, entries); this.wetCommentEntries = entries;
+    }
     this.syncAlternativeMenu();
+    this.commentControl?.sync();
     if (syncFlashcards) this.flashcards?.sync();
   }
 
   syncAlternativeMenu() {
     const visible = this.engine.links.visibleStrokes();
-    this.alternativeMenu?.sync(this.flashcards ? this.flashcards.selectable(visible) : visible, { cellSize: this.engine.document.cellSize });
-    this.symbolSuggestion?.sync(this.engine.getSymbolSuggestions());
+    this.alternativeMenu?.sync(this.selectableStrokes(visible), { cellSize: this.engine.document.cellSize });
+    const byId = new Map(this.engine.getContentStrokes().map(stroke => [stroke.id, stroke]));
+    this.symbolSuggestion?.sync(this.engine.getSymbolSuggestions().filter(item => item.strokeIds.every(id => this.isStrokeVisible(byId.get(id)))));
     // One lower-button target at a time: the most recent input wins.
     if (this.symbolSuggestion?.isAvailable && this.alternativeMenu?.isAvailable) {
       if (this.symbolSuggestion.target.sequence >= this.alternativeMenu.target.sequence) this.alternativeMenu.hide();
@@ -1187,8 +1385,9 @@ class GraphiteView extends TextFileView {
     if (typeof node.toNodeId === "string") targetIds.add(node.toNodeId);
 
     if (node.kind === "connector" && node.fromNodeId && node.toNodeId) {
-      const from = nodeMap.get(node.fromNodeId);
-      const to = nodeMap.get(node.toNodeId);
+      const fromNode = nodeMap.get(node.fromNodeId), toNode = nodeMap.get(node.toNodeId);
+      const from = fromNode && this.engine.tools.resolver.interactionNode(fromNode);
+      const to = toNode && this.engine.tools.resolver.interactionNode(toNode);
       if (from && to) {
         const a = bboxCenter(from.bbox);
         const b = bboxCenter(to.bbox);
@@ -1214,7 +1413,7 @@ class GraphiteView extends TextFileView {
         if (node.kind === "connector" && id === node.toNodeId) {
           continue;
         }
-        const target = nodeMap.get(id);
+        const targetNode = nodeMap.get(id), target = targetNode && this.engine.tools.resolver.interactionNode(targetNode);
         if (!target) {
           continue;
         }
@@ -1254,25 +1453,13 @@ class GraphiteView extends TextFileView {
     }
   }
 
-  renderNode(node, nodeMap, detached = false) {
-    const showText=node.renderMode==="text"&&typeof node.recognizedText==="string"&&!this.nodeHasLinkedInk(node);
-    const references = [node, showText, this.engine.document.strokeTags, ...Object.keys(node).filter(key => key !== "strokes").flatMap(key => [key, node[key]]),
-      ...node.strokes.flatMap(stroke => [stroke, ...Object.keys(stroke).flatMap(key => [key, stroke[key]])]),
-      ...[node.targetNodeId, node.fromNodeId, node.toNodeId, ...(node.groupedNodeIds || []), ...(node.enclosedNodeIds || [])]
-        .flatMap(id => [id, nodeMap.get(id)?.bbox])];
-    const cached = this.renderedNodes.get(node.id);
-    if (!detached && cached && references.length === cached.references.length && references.every((value,index) => value === cached.references[index])) {
-      if (!showText) {
-        for (const stroke of node.strokes) this.createStrokePath(stroke);
-      }
-      return cached;
-    }
-    const color = this.colorForNode(node.id);
+  renderNodeDebug(node, nodeMap, color, interactionNode) {
     const debugLayer = createSvgElement("g", { class: "graphite-node-debug" });
+    if (!interactionNode) debugLayer.style.display = "none";
 
-    if (node.vdb && Array.isArray(node.vdb.cells)) {
-      const cellSize = node.vdb.cellSize || 32;
-      for (const run of mergeCellRuns(pairsToCellSet(node.vdb.cells))) {
+    if (interactionNode?.vdb && Array.isArray(interactionNode.vdb.cells)) {
+      const cellSize = interactionNode.vdb.cellSize || 32;
+      for (const run of mergeCellRuns(pairsToCellSet(interactionNode.vdb.cells))) {
         debugLayer.appendChild(
           createSvgElement("rect", {
             class: "graphite-vdb-occupied",
@@ -1287,9 +1474,9 @@ class GraphiteView extends TextFileView {
       }
     }
 
-    if (node.vdb && Array.isArray(node.vdb.boundary)) {
-      const cellSize = node.vdb.cellSize || 32;
-      for (const run of mergeCellRuns(pairsToCellSet(node.vdb.boundary))) {
+    if (interactionNode?.vdb && Array.isArray(interactionNode.vdb.boundary)) {
+      const cellSize = interactionNode.vdb.cellSize || 32;
+      for (const run of mergeCellRuns(pairsToCellSet(interactionNode.vdb.boundary))) {
         debugLayer.appendChild(
           createSvgElement("rect", {
             class: "graphite-vdb-cell",
@@ -1307,18 +1494,70 @@ class GraphiteView extends TextFileView {
       }
     }
 
-    this.renderBindings(node, nodeMap, debugLayer, color);
+    if (interactionNode) this.renderBindings(interactionNode, nodeMap, debugLayer, color);
+    return debugLayer;
+  }
 
+  refreshNodeComments(node, nodeMap, rendered) {
+    if (rendered.commentRevision === this.commentRevision) return;
+    rendered.commentRevision = this.commentRevision;
+    for (const { path, stroke } of rendered.comments) this.styleCommentInk(path, stroke);
+    for (const batch of rendered.commentBatches) this.styleCommentBatch(batch);
+    const targets = [node.targetNodeId, node.fromNodeId, node.toNodeId, ...(node.groupedNodeIds || []), ...(node.enclosedNodeIds || [])];
+    if (!rendered.comments.length && !targets.some(id => nodeMap.get(id)?.strokes.some(isComment))) return;
+    const interactionNode = this.engine.tools.resolver.interactionNode(node), visible = this.commentsVisible;
+    // VDB/binding DOM has two presentation variants, both tied to the same
+    // geometry references. Repeated toggles reuse them instead of rasterizing.
+    let debug = rendered.commentDebug.get(visible);
+    if (!debug) {
+      debug = this.renderNodeDebug(node, nodeMap, this.colorForNode(node.id), interactionNode);
+      rendered.commentDebug.set(visible, debug);
+    }
+    if (debug !== rendered.debugLayer) {
+      const previous = rendered.debugLayer;
+      if (previous.parentNode) previous.parentNode.insertBefore(debug, previous);
+      previous.remove(); rendered.debugLayer = debug;
+    }
+    for (const join of rendered.joins) join.remove();
+    const count = rendered.nodeLayer.children.length;
+    if (interactionNode) renderJoins(interactionNode, rendered.nodeLayer, createSvgElement);
+    rendered.joins = Array.from(rendered.nodeLayer.children).slice(count);
+    const first = rendered.nodeLayer.firstChild;
+    for (const join of rendered.joins) rendered.nodeLayer.insertBefore(join, first);
+  }
+
+  renderNode(node, nodeMap, detached = false) {
+    const showText=node.renderMode==="text"&&typeof node.recognizedText==="string"&&!this.nodeHasLinkedInk(node);
+    const targets = [node.targetNodeId, node.fromNodeId, node.toNodeId, ...(node.groupedNodeIds || []), ...(node.enclosedNodeIds || [])];
+    const references = [node, showText, this.colorThemeKey, this.engine.document.strokeTags, ...Object.keys(node).filter(key => key !== "strokes").flatMap(key => [key, node[key]]),
+      ...node.strokes.flatMap(stroke => [stroke, ...Object.keys(stroke).flatMap(key => [key, stroke[key]])]),
+      ...targets.flatMap(id => [id, nodeMap.get(id)?.bbox, nodeMap.get(id)?.strokes])];
+    const cached = this.renderedNodes.get(node.id);
+    if (!detached && cached && references.length === cached.references.length && references.every((value,index) => value === cached.references[index])) {
+      this.refreshNodeComments(node, nodeMap, cached);
+      if (!showText) {
+        for (const stroke of node.strokes) this.createStrokePath(stroke);
+      }
+      return cached;
+    }
+    const color = this.colorForNode(node.id), interactionNode = this.engine.tools.resolver.interactionNode(node);
+    const debugLayer = this.renderNodeDebug(node, nodeMap, color, interactionNode);
     const nodeLayer = createSvgElement("g", { class: "graphite-node" });
-    renderJoins(node, nodeLayer, createSvgElement);
+    if (interactionNode) renderJoins(interactionNode, nodeLayer, createSvgElement);
+    const joins = Array.from(nodeLayer.children), comments = [], entries = [];
     if (showText) {
       this.renderRecognizedText(node, nodeLayer, color);
+      if (node.strokes.every(isComment)) for (const path of Array.from(nodeLayer.children).slice(joins.length)) comments.push({ path, stroke: node.strokes[0] });
     } else {
       for (const stroke of node.strokes || []) {
-        nodeLayer.appendChild(this.createStrokePath(stroke, detached));
+        const path = this.createStrokePath(stroke, detached); nodeLayer.appendChild(path);
+        entries.push({ path, stroke });
+        if (isComment(stroke)) comments.push({ path, stroke });
       }
     }
-    const rendered = { references, debugLayer, nodeLayer };
+    const commentBatches = detached ? [] : this.batchCommentPaths(nodeLayer, entries);
+    const rendered = { references, debugLayer, nodeLayer, comments, commentBatches, joins, commentRevision: this.commentRevision,
+      commentDebug: new Map([[this.commentsVisible, debugLayer]]) };
     if (!detached) this.renderedNodes.set(node.id, rendered);
     return rendered;
   }
@@ -1350,7 +1589,7 @@ class GraphiteView extends TextFileView {
         : bbox.maxY - fontSize * 0.18;
       const lineIds = new Set(line.strokeIds || []);
       const lineStrokes = lineIds.size ? node.strokes.filter(stroke => lineIds.has(stroke.id)) : node.strokes;
-      const textColor = themeCSS(this.contentEl, lineStrokes.find(stroke => stroke.color)?.color) || "var(--text-normal)";
+      const textColor = themeCSS(this.contentEl, commentColor(lineStrokes.find(stroke => stroke.color) || lineStrokes[0] || {})) || "var(--text-normal)";
       const textElement = createSvgElement("text", {
         class: "graphite-recognized-text",
         x: bbox.minX,
@@ -1362,6 +1601,7 @@ class GraphiteView extends TextFileView {
         "data-node-id": node.id
       });
       textElement.textContent = lineText;
+      this.styleCommentInk(textElement, lineStrokes[0] || {});
       nodeLayer.appendChild(textElement);
     }
   }
@@ -1417,7 +1657,7 @@ class GraphiteView extends TextFileView {
   renderWetVdbPreview() {
     if (this.wetPreviewLayer?.parentNode) this.wetPreviewLayer.parentNode.removeChild(this.wetPreviewLayer);
     this.wetPreviewLayer = null;
-    const preview = this.engine.getWetVdbPreview();
+    const preview = this.engine.getWetVdbPreview(stroke => this.isStrokeVisible(stroke));
     if (!preview || !Array.isArray(preview.boundary) || preview.boundary.length === 0) {
       return;
     }
@@ -1877,6 +2117,7 @@ class GraphiteView extends TextFileView {
     this.scrollEl.classList.remove("is-panning");
     if (coasting) this.panInertiaResumeTimer = resumeTimer && pan.resumeTimer;
     else if (resumeTimer && pan.resumeTimer && this.ready && this.engine.getWetStrokes().length) this.startTimer();
+    if (this.pendingCommentVisibility) this.refreshCommentVisibility();
   }
 
   stopPanInertia() {
@@ -2086,10 +2327,11 @@ class GraphiteView extends TextFileView {
 
   selectPen(id) {
     if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading ||
-      (id !== "primary-pen" && id !== "accent-pen")) return false;
+      !["primary-pen", "accent-pen", "comment-pen"].includes(id)) return false;
     this.abortActiveStroke();
     this.toolHost?.deactivate();
     this.penId = id;
+    this.refreshCommentVisibility();
     this.resetSpaceTaps();
     this.alternativeMenu?.hide();
     this.strokeLinks?.closeMenu();
@@ -2187,6 +2429,11 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerEnd(event) {
+    try { return this.handlePointerEnd(event); }
+    finally { if (this.pendingCommentVisibility) this.refreshCommentVisibility(); }
+  }
+
+  handlePointerEnd(event) {
     if (this.markdownEmbeds?.canvasInput(event)) return;
     if (this.handleAlternativePointer(event)) return;
     if (event.type === "pointerout" && this.markdownEmbeds?.tapContact) return;
@@ -2297,7 +2544,7 @@ class GraphiteView extends TextFileView {
       if (points.length === 1) {
         points.push({ ...points[0], x: points[0].x + 0.01, t: points[0].t + 1 });
       }
-      const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState, color: this.inkColor });
+      const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState, color: this.inkColor, comment: this.commentInk });
       if (stroke) {
         this.alternativeMenu?.strokeCompleted(stroke);
         this.symbolSuggestion?.strokeCompleted(stroke);
@@ -2321,6 +2568,7 @@ class GraphiteView extends TextFileView {
       return;
     }
     if (event.isComposing) return;
+    if (this.commentControl?.keyDown(event)) return;
     const textInput=event.target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName||"");
     if (this.embedPicker?.keyDown(event) || this.reservePanel?.keyDown(event) || this.markdownEmbeds?.keyDown(event)) return;
     if (this.colorPicker?.keyDown(event)) return;
@@ -2356,7 +2604,10 @@ class GraphiteView extends TextFileView {
       if (this.engine.getWetStrokes().length) this.startTimer();
       return;
     }
-    if (!this.panState && this.toolHost?.keyDown(event)) return;
+    if (!this.panState && this.toolHost?.keyDown(event)) {
+      if (this.pendingCommentVisibility) this.refreshCommentVisibility();
+      return;
+    }
     if (event.code === "Space" || event.key === " ") {
       const target = semanticPan || spacingPan ? this.scrollEl : event.target;
       if (!this.ready || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || target?.isContentEditable ||
@@ -2467,6 +2718,7 @@ class GraphiteView extends TextFileView {
   }
 
   onWindowBlur() {
+    this.commentControl?.reset();
     this.foldEditor?.close();
     this.markdownEmbeds?.suspendReading(); this.embedPicker?.close(); this.reservePanel?.close();
     this.colorPicker?.close(false);
@@ -2486,6 +2738,7 @@ class GraphiteView extends TextFileView {
     this.stopPanInertia();
     this.stopPanning();
     this.resumeAfterAlternativePress();
+    if (this.pendingCommentVisibility) this.refreshCommentVisibility();
   }
 
   async undo() {
@@ -2883,6 +3136,9 @@ class GraphiteView extends TextFileView {
   }
 
   applyLoadedDocument() {
+    this.commentVisibility = this.plugin?.commentPreferences?.get(this.file?.path) ?? this.commentVisibility;
+    this.commentMotionViewport = null;
+    this.commentControl?.reset(); this.lastCommentVisibility = this.commentsVisible;
     this.applyCanvasLayout();
     if (this.pendingCanvasHeight > 0) {
       this.setSurfaceHeight(Math.max(this.surfaceHeight, this.pendingCanvasHeight - this.canvasOrigin.y));
@@ -2900,9 +3156,11 @@ class GraphiteView extends TextFileView {
     }
     if (this.lastSerializedData !== null && data === this.lastSerializedData) {
       if (this.serializedVersion === this.changeVersion) this.dirty = false;
+      this.commentControl?.reset(); this.refreshCommentVisibility();
       return;
     }
     this.colorPicker?.close(false);
+    this.commentControl?.reset();
     this.tagPicker?.close();
     this.strokeLinks?.reset();
     this.colorFeedback.clear();
@@ -2944,6 +3202,10 @@ class GraphiteView extends TextFileView {
   }
 
   clear() {
+    this.commentControl?.reset();
+    this.calloutLayer?.remove(); this.calloutLayer = null; this.commentCallouts = null;
+    for (const layer of this.tagBackdropVariants?.values() || []) layer?.remove();
+    this.tagBackdrops?.remove(); this.tagBackdrops = this.tagBackdropVariants = null;
     this.embedPicker?.close(); this.reservePanel?.close(); this.markdownEmbeds?.reset();
     this.colorPicker?.close(false);
     this.flashcards?.reset();
@@ -2961,6 +3223,7 @@ class GraphiteView extends TextFileView {
     if (this.activeGroup) emptyElement(this.activeGroup);
     this.renderedNodes.clear();
     this.wetRendered.clear();
+    this.wetCommentBatches = this.wetCommentEntries = null;
   }
 
   resetPressState() {
@@ -3007,6 +3270,7 @@ class GraphiteView extends TextFileView {
     this.stopPanning(false);
     this.pieMenu?.cancel();
     this.resetPressState();
+    if (this.pendingCommentVisibility) this.refreshCommentVisibility();
   }
 }
 
@@ -3017,6 +3281,11 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     this.getPenPressureSource();
     const saved = await this.loadData();
     this.savedData = saved || {};
+    this.commentPreferences = new CommentPreferences(this, saved?.commentVisibility);
+    if (this.app.vault.on) {
+      this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.commentPreferences.rename(oldPath, file.path)));
+      this.registerEvent(this.app.vault.on("delete", file => this.commentPreferences.remove(file.path)));
+    }
     this.symbolSettings = normalizeSymbolSettings(saved?.symbols);
     this.defaultSymbolTemplates = [];
     const directory = this.manifest?.dir || (this.manifest?.id ? `${this.app.vault.configDir || ".obsidian"}/plugins/${this.manifest.id}` : "");
@@ -3090,7 +3359,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.referenceUpdater.start();
       await this.tagIndex.start();
       this.graphAdapter = new NativeGraphAdapter(this.app, this.tagIndex, this.tagBridge).start();
-      this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex).start();
+      this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex, this.commentPreferences).start();
     }
     this.addSettingTab(new GraphiteDebugSettingsTab(this.app, this));
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
@@ -3220,7 +3489,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   persistSettings() {
-    const data = { ...this.savedData, ...this.debugSettings, symbols: this.symbolSettings };
+    const data = { ...this.savedData, ...this.debugSettings, symbols: this.symbolSettings, commentVisibility: { ...this.commentPreferences?.values } };
     this.settingsSave = (this.settingsSave || Promise.resolve()).catch(() => {}).then(() => this.saveData(data));
     return this.settingsSave;
   }

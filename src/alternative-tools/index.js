@@ -143,7 +143,7 @@ function runAlternativeTool(tool, context) {
   }
   if(tool.session && (view || tool.id !== "text-color")) {view?.cancelPreviewWork();return view?tool.run({...context,stroke}):false;}
   const targets = tool.resolveTargets ? tool.resolveTargets(stroke, {
-    strokes: view?.flashcards ? view.flashcards.selectable(strokes) : strokes, cellSize: engine.document.cellSize
+    strokes: view ? require("../comments/visibility").selectableInk(view, strokes) : strokes, cellSize: engine.document.cellSize
   }) : [stroke];
   if (!targets.length) return false;
   view?.cancelPreviewWork();

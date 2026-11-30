@@ -92,7 +92,7 @@ function clusterStrokes(strokes, options = {}) {
     }
   };
 
-  const searchRadius = Math.max(config.xRadiusFast, config.yRadius);
+  const searchRadius = Math.max(config.xRadiusFast, config.xRadiusSlow, config.yRadius);
   for (let i = 0; i < strokes.length; i += 1) {
     const stroke = strokes[i];
     if (!grid) {

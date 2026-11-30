@@ -176,6 +176,7 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
   const radius = Number.isFinite(options.snapDistancePx) ? Math.max(0, options.snapDistancePx) : SNAP_DISTANCE_PX;
   const ends = [stroke.points[0], stroke.points[stroke.points.length - 1]];
   const targets = rawTargets.filter((target) => {
+    if (!require("./comment-ink").sameInkKind(rawStroke, target.stroke)) return false;
     const bbox = target.stroke.bbox || computeBBox(target.stroke.points);
     return ends.some((point) => point.x >= bbox.minX - radius && point.x <= bbox.maxX + radius &&
       point.y >= bbox.minY - radius && point.y <= bbox.maxY + radius);

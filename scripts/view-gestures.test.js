@@ -174,7 +174,7 @@ function harness(mode = "free-dots") {
     view.flashcards=new (require("../src/flashcards/controller").FlashcardController)(view,(tag,attrs)=>{
       const el=doc.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attrs||{}))el.setAttribute(key,value);return el;
     });
-    view.engine.eraseTargetFilter=stroke=>!view.flashcards.protects(stroke);
+    view.engine.eraseTargetFilter=stroke=>view.isStrokeVisible(stroke)&&!view.flashcards.protects(stroke);
     return view.flashcards;
   };
   const attachPicker = () => {
@@ -210,6 +210,380 @@ function harness(mode = "free-dots") {
   return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, document:context.document,
     clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
+
+describe("comment pen and view visibility", () => {
+  const keyboard = (view, code) => view.onKeyDown({ code, key: code, preventDefault() {}, stopPropagation() {}, target: view.scrollEl });
+  function setup() {
+    const h = harness(); h.attachColors(); const { view, document: doc } = h;
+    for (const target of [doc, doc.defaultView]) {
+      target.events = {};
+      target.addEventListener = (name, fn) => { (target.events[name] ||= new Set()).add(fn); };
+      target.removeEventListener = (name, fn) => target.events[name]?.delete(fn);
+    }
+    doc.defaultView.innerWidth = 800; doc.defaultView.innerHeight = 1000;
+    doc.body.ownerDocument = doc;
+    const parent = doc.createElement("div"), control = view.commentControl = new (require("../src/comments/control").CommentControl)(view, parent);
+    control.button.getBoundingClientRect = () => ({ left: 84, right: 114, top: 954, bottom: 984, width: 30, height: 30 });
+    const create = doc.createElement;
+    doc.createElement = tag => { const el = create(tag); if (tag === "div") el.getBoundingClientRect = () => ({ width: 240, height: 72 }); return el; };
+    const add = (id = "comment", x = 40, extra = {}) => view.engine.addStroke([{ x, y: 60 }, { x: x + 20, y: 80 }], { id, preserveInk: true, comment: true, ...extra });
+    const emit = (target, name, extra = {}) => {
+      const event = { target, pointerId: 3, isPrimary: true, pointerType: name === "click" && extra.detail === 0 ? "" : "mouse", clientX: 96, clientY: 968, button: 0, buttons: 0,
+        preventDefault() { this.prevented = true; }, stopPropagation() {}, ...extra };
+      const handlers = target.events?.[name]; if (typeof handlers === "function") handlers(event); else for (const fn of handlers || []) fn(event);
+      return event;
+    };
+    return { ...h, control, add, emit };
+  }
+  test("comment pen follows ordinary input, recognition, history and reload with muted half-opacity throughout", () => {
+    const { view, event, tick, control } = setup();
+    view.selectPen("comment-pen"); expect(view.commentsVisible).toBe(true); expect(view.commentVisibility).toBe(false);
+    expect(view.toolHost.mode).toBeNull(); expect(view.toolStatusEl.hidden).toBe(true);
+    view.onPointerDown(event(40, 90, "pointerdown"));
+    expect(view.activePath.style.opacity).toBe("0.5"); expect(view.activePath.style["--graphite-stroke-color"]).toContain("--text-muted");
+    view.onPointerMove(event(200, 90)); tick(); view.onPointerEnd(event(400, 90, "pointerup"));
+    let stroke = view.engine.getContentStrokes()[0]; expect(stroke.comment).toBe(true); expect(stroke.color).toBeUndefined();
+    expect(view.strokePaths.get(stroke.id).style.opacity).toBe("0.5"); expect(control.button.hidden).toBe(false);
+    view.engine.preparePrimitiveStrokes(); view.engine.compileWetStrokes(); view.renderAll();
+    stroke = view.engine.getContentStrokes()[0]; expect(stroke).toMatchObject({ primitive: "line", comment: true });
+    expect(view.createStrokePath(stroke, true).style.opacity).toBe("0.5");
+    const loaded = new (require("../engine").GraphiteEngine)(); loaded.load(view.getViewData()); expect(loaded.getContentStrokes()[0].comment).toBe(true);
+    view.selectPen("primary-pen"); expect(view.strokePaths.get(stroke.id).classList.contains("is-comment-hidden")).toBe(true);
+    view.toggleComments(); expect(view.strokePaths.get(stroke.id).style.display).toBe("");
+    expect(view.strokePaths.get(stroke.id).style.opacity).toBe("0.5"); expect(view.nodeGroup.children).toHaveLength(view.engine.getNodes().length);
+  });
+  test("all Pie transitions and field-tool exits preserve the specified pen independently from manual visibility", () => {
+    const { view } = setup(); view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
+    for (const [initial, sector, expected] of [["primary-pen", "upper-left", "comment-pen"], ["accent-pen", "upper-left", "comment-pen"],
+      ["comment-pen", "upper-left", "primary-pen"], ["primary-pen", "lower-left", "accent-pen"],
+      ["accent-pen", "lower-left", "primary-pen"], ["comment-pen", "lower-left", "accent-pen"]]) {
+      view.selectPen(initial); view.applyPieSelection(sector); expect(view.penId).toBe(expected);
+    }
+    view.selectPen("comment-pen");
+    for (const id of ["transform", "scissors", "paperclip", "spacing"]) {
+      view.activateTool(id); keyboard(view, "Escape"); expect(view.penId).toBe("comment-pen"); expect(view.commentsVisible).toBe(true);
+    }
+    keyboard(view, "Escape"); expect(view.penId).toBe("comment-pen");
+    expect(view.toggleComments()).toBe(false); expect(view.engine.history.undoCount).toBe(0);
+  });
+  test("spacing previews hidden comments structurally, commits once and resumes the selected comment pen", () => {
+    const { view, event, tick, add } = setup(); add("comment", 140); view.engine.compileWetStrokes(); view.renderAll();
+    const before = view.getViewData(), history = view.engine.history.undoCount;
+    view.activateTool("spacing"); view.onPointerDown(event(100, 30, "pointerdown")); view.onPointerMove(event(130, 30)); tick();
+    expect(view.toolHost.livePreview.movingIds.has("comment")).toBe(true);
+    expect(view.strokePaths.get("comment").classList.contains("is-comment-hidden")).toBe(true);
+    expect(view.getViewData()).toBe(before);
+    view.onPointerEnd(event(140, 30, "pointerup"));
+    expect(view.engine.getContentStrokes()[0]).toMatchObject({ comment: true, bbox: { minX: 180 } });
+    expect(view.engine.history.undoCount).toBe(history + 1); expect(view.toolHost.mode).toBeNull();
+    view.selectPen("comment-pen"); view.activateTool("spacing");
+    view.onPointerDown(event(100, 30, "pointerdown")); view.onPointerMove(event(130, 30)); tick();
+    expect(view.strokePaths.get("comment").style.opacity).toBe("0.5");
+    view.onPointerEnd(event(145, 30, "pointerup"));
+    expect(view.penId).toBe("comment-pen"); expect(view.commentsVisible).toBe(true); expect(view.commentVisibility).toBe(false);
+    view.onPointerDown(event(20, 250, "pointerdown")); view.onPointerEnd(event(40, 260, "pointerup"));
+    expect(view.engine.getContentStrokes().at(-1).comment).toBe(true);
+  });
+  test("pan, Space and the lower pen button preserve forced showing while shared changes wait for pan/tool completion", () => {
+    const { view, event, tick, add } = setup(); add(); view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
+    view.selectPen("comment-pen"); keyboard(view, "Space");
+    view.onPointerDown({ ...event(200, 200, "pointerdown"), pointerType: "mouse", buttons: 1, stopPropagation() {} });
+    expect(view.panState).not.toBeNull(); view.stopPanning(false);
+    view.onKeyUp({ code: "Space", preventDefault() {}, stopPropagation() {} });
+    view.onPointerDown({ ...event(200, 200, "pointerdown"), pointerType: "pen", button: 2, buttons: 2, stopPropagation() {} });
+    expect(view.panState).not.toBeNull(); view.onPointerEnd({ ...event(200, 200, "pointerup"), pointerType: "pen", buttons: 0, stopPropagation() {} });
+    expect(view.penId).toBe("comment-pen"); expect(view.commentsVisible).toBe(true); expect(view.commentVisibility).toBe(false);
+    view.selectPen("primary-pen"); view.file = { path: "A.gph" }; let visible = false;
+    view.plugin.commentPreferences = { get: () => visible }; view.refreshCommentVisibility();
+    view.startPanning({ ...event(200, 200, "pointerdown"), pointerType: "mouse", button: 2, buttons: 2, stopPropagation() {} });
+    visible = true; view.refreshCommentVisibility(); expect(view.commentsVisible).toBe(false); expect(view.pendingCommentVisibility).toBe(true);
+    view.stopPanning(false); expect(view.commentsVisible).toBe(true); expect(view.pendingCommentVisibility).toBe(false);
+    view.activateTool("spacing"); view.onPointerDown(event(0, 0, "pointerdown")); view.onPointerMove(event(20, 0)); tick();
+    visible = false; view.refreshCommentVisibility(); expect(view.commentsVisible).toBe(true); expect(view.pendingCommentVisibility).toBe(true);
+    keyboard(view, "Escape"); expect(view.pendingCommentVisibility).toBe(false); expect(view.commentsVisible).toBe(false);
+  });
+  test("manual state is shared per file, forced showing stays local and toggles leave content, camera and history untouched", () => {
+    const first = setup(), second = setup(), views = [first.view, second.view];
+    const plugin = { app: { workspace: { getLeavesOfType: () => views.map(view => ({ view })) } }, persistSettings: async () => {} };
+    plugin.commentPreferences = new (require("../src/comments/preferences").CommentPreferences)(plugin);
+    for (const view of views) { view.plugin.commentPreferences = plugin.commentPreferences; view.file = { path: "A.gph" }; }
+    for (const h of [first, second]) { h.add(); h.view.renderAll(); h.view.dirty = false; h.view.refreshCommentVisibility(); }
+    const before = views.map(view => [view.engine.serialize(), view.engine.history.undoCount, view.changeVersion, view.zoom, view.surfaceWidth, view.surfaceHeight, view.scrollEl.scrollLeft, view.scrollEl.scrollTop]);
+    first.view.selectPen("comment-pen"); expect(first.view.commentsVisible).toBe(true); expect(second.view.commentsVisible).toBe(false);
+    second.view.toggleComments(); expect(views.every(view => view.commentsVisible)).toBe(true);
+    second.view.toggleComments(); expect(first.view.commentsVisible).toBe(true); expect(second.view.commentsVisible).toBe(false);
+    first.view.selectPen("accent-pen"); expect(first.view.commentsVisible).toBe(false);
+    for (const [i, view] of views.entries()) {
+      expect([view.engine.serialize(), view.engine.history.undoCount, view.changeVersion, view.zoom, view.surfaceWidth, view.surfaceHeight, view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual(before[i]);
+      expect(view.dirty).toBe(false);
+    }
+  });
+  test("loading identical content at a new path refreshes its own visibility and never duplicates compiled DOM", () => {
+    const { view, add } = setup(); add(); view.engine.compileWetStrokes(); view.file = { path: "A.gph" };
+    view.plugin.commentPreferences = { get: path => path === "B.gph" }; view.refreshCommentVisibility();
+    const raw = view.getViewData(); view.file = { path: "B.gph" }; view.setViewData(raw);
+    expect(view.commentsVisible).toBe(true); expect(view.nodeGroup.children).toHaveLength(1);
+    expect(view.strokePaths.get("comment").style.display).toBe("");
+    view.file = { path: "A.gph" }; view.setViewData(raw);
+    expect(view.commentsVisible).toBe(false); expect(view.nodeGroup.children).toHaveLength(1);
+    expect(view.strokePaths.get("comment").classList.contains("is-comment-hidden")).toBe(true);
+  });
+  test("theme changes replace compiled layers without duplicate ink or changing comment visibility and history", () => {
+    const { view, add, tick, document: doc } = setup(); add(); view.engine.compileWetStrokes(); view.renderAll();
+    const before = view.getViewData(), history = view.engine.history.undoCount;
+    const oldLayer = view.nodeGroup.children[0], computed = doc.defaultView.getComputedStyle; let color = "#222222";
+    doc.defaultView.getComputedStyle = element => ({ ...computed(element), color, getPropertyValue: () => color });
+    view.requestThemeRefresh(); tick(); color = "#dddddd"; view.requestThemeRefresh(); tick();
+    expect(view.nodeGroup.children).toHaveLength(view.engine.getNodes().length); expect(view.debugGroup.children).toHaveLength(view.engine.getNodes().length);
+    expect(oldLayer.parentNode).toBeNull(); expect(view.strokePaths.get("comment").classList.contains("is-comment-hidden")).toBe(true);
+    view.toggleComments(); expect(view.nodeGroup.children).toHaveLength(1); expect(view.strokePaths.get("comment").style.opacity).toBe("0.5");
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(history);
+  });
+  test("mixed OCR falls back to visible handwriting and neither wet nor compiled VDB reveals hidden regions", () => {
+    const { view, add } = setup(), { createStroke, bboxOfStrokes } = require("../engine/geometry");
+    add("wet-comment", 600); view.renderAll(); expect(view.wetPreviewLayer).toBeNull();
+    const ordinary = createStroke([{ x: 20, y: 20 }, { x: 40, y: 40 }], { id: "ordinary" });
+    const comment = createStroke([{ x: 300, y: 20 }, { x: 320, y: 40 }], { id: "compiled-comment", comment: true });
+    view.engine.document.addNode({ id: "mixed", kind: "text", renderMode: "text", recognizedText: "public secret", strokes: [ordinary, comment], bbox: bboxOfStrokes([ordinary, comment]) });
+    const before = view.getViewData(); view.renderAll();
+    const rendered = view.renderedNodes.get("mixed"); expect(rendered.nodeLayer.querySelectorAll("text")).toHaveLength(0);
+    expect(view.strokePaths.get(comment.id).classList.contains("is-comment-hidden")).toBe(true);
+    expect(rendered.debugLayer.children.every(cell => Number(cell.getAttribute("x")) < 100)).toBe(true);
+    view.toggleComments(); expect(view.wetPreviewLayer).not.toBeNull();
+    expect(view.strokePaths.get(comment.id).style.opacity).toBe("0.5"); expect(view.getViewData()).toBe(before);
+  });
+  test("automatically attached comments stay outside hidden transform overlays but move and scale with the parent", () => {
+    const { view, event, tick } = setup(); view.engine.configure({ cellSize: 8 });
+    for (const [id, x, comment, time] of [["ordinary", 100, false, 1000], ["attached", 120, true, 2500]]) {
+      view.engine.addStroke([{ x, y: 100, t: time }, { x: x + 8, y: 115, t: time + 50 }], { id, comment, preserveInk: true });
+      view.engine.compileWetStrokes();
+    }
+    expect(view.engine.getNodes()).toHaveLength(1); view.renderAll(); view.refreshCommentVisibility();
+    const node = view.engine.getNodes()[0], before = view.getViewData(), history = view.engine.history.undoCount;
+    const extent = parent => Math.max(...parent.children.flatMap(child => child.getAttribute("class") === "graphite-tool-field"
+      ? [Number(child.getAttribute("x")) + Number(child.getAttribute("width"))] : child.children.length ? [extent(child)] : [-Infinity]));
+    view.activateTool("transform"); view.onPointerDown(event(104, 108, "pointerdown"));
+    expect(view.toolHost.gesture.session.selection.strokeIds).toEqual(["ordinary", "attached"]);
+    expect(view.toolHost.bbox.maxX).toBe(108); expect(extent(view.toolGroup)).toBe(112);
+    view.onPointerMove(event(144, 118)); tick();
+    expect(view.toolHost.bbox.maxX).toBe(148); expect(view.getViewData()).toBe(before);
+    expect(view.strokePaths.get("attached").classList.contains("is-comment-hidden")).toBe(true);
+    view.onPointerEnd(event(144, 118, "pointerup"));
+    expect(view.engine.getContentStrokes().find(stroke => stroke.id === "attached").bbox.minX).toBe(160);
+    expect(view.engine.history.undoCount).toBe(history + 1); expect(extent(view.toolGroup)).toBe(152);
+    view.toolHost.deactivate(); view.toggleComments();
+    view.activateTool("transform"); view.toolHost.selectedIds = [node.id]; view.toolHost.updateBBox(); view.toolHost.render();
+    expect(view.toolHost.bbox.maxX).toBe(168); expect(extent(view.toolGroup)).toBe(168);
+    view.toolHost.deactivate(); view.toggleComments();
+    view.activateTool("transform"); view.toolHost.selectedIds = [node.id]; view.toolHost.updateBBox(); view.toolHost.render();
+    const box = { ...view.toolHost.bbox }, anchor = { x: box.maxX, y: box.maxY };
+    view.onPointerDown(event(box.minX, box.minY, "pointerdown"));
+    view.onPointerMove(event(anchor.x + 2 * (box.minX - anchor.x), anchor.y + 2 * (box.minY - anchor.y))); tick();
+    expect(view.toolHost.gesture.session.transform.scale).toBe(2);
+    view.onPointerEnd(event(anchor.x + 2 * (box.minX - anchor.x), anchor.y + 2 * (box.minY - anchor.y), "pointerup"));
+    expect(view.engine.getContentStrokes().find(stroke => stroke.id === "attached").bbox.minX).toBe(anchor.x + 2 * (160 - anchor.x));
+    expect(view.engine.history.undoCount).toBe(history + 2);
+    view.engine.undo(); view.renderAll(); expect(view.engine.getNodes()).toHaveLength(1);
+    view.engine.redo(); view.renderAll(); expect(view.engine.getNodes()).toHaveLength(1);
+  });
+  test("rapid toggles reuse ordinary, comment and OCR DOM with bounded VDB variants and immediate interaction filtering", () => {
+    const { view, add, control } = setup(), { createStroke, bboxOfStrokes } = require("../engine/geometry");
+    const ordinary = createStroke([{ x: 20, y: 20 }, { x: 40, y: 40 }], { id: "ordinary" });
+    const comment = createStroke([{ x: 300, y: 20 }, { x: 320, y: 40 }], { id: "compiled-comment", comment: true });
+    const ocr = createStroke([{ x: 500, y: 20 }, { x: 540, y: 40 }], { id: "ocr-comment", comment: true });
+    view.engine.document.addNode({ id: "mixed", kind: "text", strokes: [ordinary, comment], bbox: bboxOfStrokes([ordinary, comment]) });
+    view.engine.document.addNode({ id: "ocr", kind: "text", renderMode: "text", recognizedText: "comment", strokes: [ocr], bbox: ocr.bbox });
+    add("wet-comment", 700); view.renderAll(); view.refreshCommentVisibility();
+    const mixed = view.renderedNodes.get("mixed"), text = view.renderedNodes.get("ocr"), glyph = text.comments[0].path;
+    const paths = new Map(view.strokePaths), before = view.getViewData(), history = view.engine.history.undoCount;
+    const compute = view.engine.document.computeNodeCells.bind(view.engine.document); let rasterizations = 0;
+    view.engine.document.computeNodeCells = (...args) => { rasterizations++; return compute(...args); };
+    view.renderAll = () => { throw new Error("visibility must not rebuild the drawing"); };
+    for (let i = 0; i < 12; i++) {
+      view.toggleComments();
+      expect(view.renderedNodes.get("mixed")).toBe(mixed); expect(view.renderedNodes.get("ocr")).toBe(text);
+      expect(text.comments[0].path).toBe(glyph); expect(glyph.textContent).toBe("comment");
+      for (const [id, path] of paths) expect(view.strokePaths.get(id)).toBe(path);
+      expect(view.strokePaths.get(comment.id).getAttribute("aria-hidden")).toBe(view.commentsVisible ? null : "true");
+      expect(view.engine.strokeInteractionFilter(comment)).toBe(view.commentsVisible);
+      expect(view.engine.eraseTargetFilter(comment)).toBe(view.commentsVisible);
+      expect(glyph.style.opacity).toBe("0.5");
+      expect(control.slash.style.strokeDashoffset).toBe(view.commentsVisible ? "1" : "0");
+      expect(mixed.commentBatches[0].group.classList.contains("is-comment-hidden")).toBe(!view.commentsVisible);
+    }
+    expect(rasterizations).toBe(0); expect(mixed.commentDebug.size).toBe(2); expect(text.commentDebug.size).toBe(2);
+    expect(view.nodeGroup.children).toHaveLength(2); expect(view.debugGroup.children).toHaveLength(2);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(history);
+    expect(control.slash.getAttribute("pathLength")).toBe("1"); expect(control.slash.getAttribute("stroke-dasharray")).toBe("1 1");
+    expect(control.slash.style.display).toBeUndefined();
+  });
+  test("comment runs share fade surfaces, settle offscreen ink immediately and preserve stroke order through history", () => {
+    const { view, add } = setup();
+    const first = add("first", 40), second = add("second", 70);
+    const ordinary = view.engine.addStroke([{ x: 110, y: 60 }, { x: 130, y: 80 }], { id: "ordinary", preserveInk: true });
+    const last = add("last", 160);
+    const separator = view.engine.addStroke([{ x: 210, y: 60 }, { x: 230, y: 80 }], { id: "separator", preserveInk: true });
+    const offscreen = add("offscreen", 20000);
+    view.renderAll(); view.refreshCommentVisibility();
+    expect(view.wetCommentBatches).toHaveLength(3);
+    expect(view.strokePaths.get(first.id).parentNode).toBe(view.strokePaths.get(second.id).parentNode);
+    expect(view.strokePaths.get(ordinary.id).parentNode).toBe(view.wetGroup);
+    expect(view.strokePaths.get(last.id).parentNode).not.toBe(view.strokePaths.get(first.id).parentNode);
+    view.toggleComments();
+    expect(view.strokePaths.get(offscreen.id).commentBatch.group.classList.contains("graphite-comment-motion")).toBe(false);
+    expect(view.strokePaths.get(first.id).commentBatch.group.classList.contains("graphite-comment-motion")).toBe(true);
+    for (const stroke of [first, second, last, offscreen]) {
+      const path = view.strokePaths.get(stroke.id); expect(path.style.opacity).toBe("0.5");
+      expect(path.classList.contains("graphite-comment-motion")).toBe(false);
+    }
+    const order = () => {
+      const ids = new Map([...view.strokePaths].map(([id, path]) => [path, id]));
+      const walk = parent => parent.children.flatMap(path => ids.has(path) ? [ids.get(path)] : walk(path));
+      return walk(view.wetGroup);
+    };
+    expect(order()).toEqual([first.id, second.id, ordinary.id, last.id, separator.id, offscreen.id]);
+    view.engine.undo(); view.renderAll(); view.engine.redo(); view.renderAll();
+    expect(order()).toEqual([first.id, second.id, ordinary.id, last.id, separator.id, offscreen.id]);
+    view.clear(); expect(view.wetGroup.children).toHaveLength(0); expect(view.wetCommentBatches).toBeNull();
+  });
+  test("callouts reuse their geometry and hidden tagged ink cannot leave a stale backdrop after a visibility change", () => {
+    const { view } = setup();
+    const owner = view.engine.addStroke([[20, 20], [220, 20], [220, 160], [20, 160], [20, 20]].map(([x, y]) => ({ x, y })), { comment: true });
+    view.engine.setCallout(owner.id, { color: "#13579b" }); view.engine.tags.add([owner.id], "#comment"); view.renderAll(); view.refreshCommentVisibility();
+    const layer = view.calloutLayer, polygon = view.commentCallouts[0]; expect(polygon).toBeDefined();
+    expect(polygon.classList.contains("is-comment-hidden")).toBe(true);
+    view.toggleComments(); const backdrop = view.tagBackdrops;
+    expect(view.calloutLayer).toBe(layer); expect(view.commentCallouts[0]).toBe(polygon); expect(polygon.classList.contains("is-comment-hidden")).toBe(false);
+    expect(backdrop).toBeDefined(); view.toggleComments(); expect(backdrop.classList.contains("is-comment-hidden")).toBe(true);
+    view.toggleComments(); expect(view.tagBackdrops).toBe(backdrop); expect(view.tagBackdropVariants.size).toBe(2);
+  });
+  test("a shared preference change waits for the current stroke and also flushes after cancellation", () => {
+    const { view, event, add } = setup(); add(); view.file = { path: "A.gph" }; let visible = false;
+    view.plugin.commentPreferences = { get: () => visible }; view.refreshCommentVisibility();
+    view.onPointerDown(event(200, 200, "pointerdown")); visible = true; view.refreshCommentVisibility();
+    expect(view.pendingCommentVisibility).toBe(true); expect(view.commentsVisible).toBe(false);
+    view.onPointerEnd(event(220, 210, "pointerup")); expect(view.pendingCommentVisibility).toBe(false); expect(view.commentsVisible).toBe(true);
+    view.onPointerDown(event(300, 200, "pointerdown")); visible = false; view.refreshCommentVisibility(); view.abortActiveStroke();
+    expect(view.pendingCommentVisibility).toBe(false); expect(view.commentsVisible).toBe(false);
+  });
+  test("HUD presence counts offscreen and compiled ink, excludes reserves, and follows delete/Undo", () => {
+    const { view, control, add } = setup(); const comment = add("comment", 100000); view.renderAll(); expect(control.button.hidden).toBe(false);
+    view.engine.compileWetStrokes(); view.renderAll(); expect(control.button.hidden).toBe(false);
+    view.engine.eraseTargetFilter = () => true;
+    const before = view.engine.document.captureHistoryState(); view.engine.document.removeStrokes([comment.id]);
+    view.engine.history.record({ label: "erase", before, after: view.engine.document.captureHistoryState() }); view.renderAll(); expect(control.button.hidden).toBe(true);
+    view.engine.undo(); view.renderAll(); expect(control.button.hidden).toBe(false);
+    view.engine.document.removeStrokes([comment.id]); view.engine.document.contentReserves = [{ wetStrokes: [comment], nodes: [] }];
+    control.sync(); expect(control.button.hidden).toBe(true);
+  });
+  test("hidden mixed link/tag scopes shrink hits and menus; a hidden target remains distinct from a deleted target", () => {
+    const { view, add, event } = setup();
+    const source = view.engine.addStroke([{ x: 20, y: 20 }, { x: 40, y: 40 }], { id: "source", preserveInk: true });
+    const hidden = add("hidden", 300), target = add("target", 500);
+    const link = view.engine.links.create([source.id, hidden.id], [target.id]); view.engine.tags.add([source.id, hidden.id], "#mixed"); view.renderAll();
+    expect(view.strokeLinks.hit(event(310, 70))).toBeNull(); expect(view.strokeLinks.hit(event(30, 30)).id).toBe(link.id);
+    expect(view.strokeLinks.editScopes.every(scope => !scope.ids.includes(hidden.id))).toBe(true);
+    view.strokeLinks.preview.open(link, { left: 0, right: 40, top: 20, bottom: 40 });
+    expect(view.strokeLinks.preview.element.children.at(-1).textContent).toContain("Цель скрыта");
+    expect(view.strokeLinks.preview.element.classList.contains("is-broken")).toBe(false);
+    view.toggleComments(); expect(view.strokeLinks.hit(event(310, 70)).id).toBe(link.id);
+  });
+  test("hiding a comment frame keeps closed-card answers concealed and disables owner contacts", () => {
+    const { view, attachFlashcards, event } = setup(), cards = attachFlashcards();
+    const frame = view.engine.addStroke([[20, 20], [220, 20], [220, 160], [20, 160], [20, 20]].map(([x, y]) => ({ x, y })), { comment: true });
+    const answer = view.engine.addStroke([{ x: 60, y: 60 }, { x: 160, y: 80 }], { preserveInk: true });
+    const record = view.engine.flashcards.create(frame.id); view.renderAll();
+    expect(cards.cards.some(card => card.id === record.id)).toBe(true);
+    expect(cards.concealedPolygons()).toHaveLength(1); expect(cards.exposed(answer)).toBeNull(); expect(cards.protects(answer)).toBe(true);
+    expect(cards.begin(event(100, 90, "pointerdown"))).toBe(false); expect(cards.isOpen(record.id)).toBe(false);
+    const guard = cards.renderer.guards.get(record.id); expect(guard.frame.classList.contains("is-comment-hidden")).toBe(true);
+    view.toggleComments(); expect(cards.exposed(answer)).toBeNull(); expect(cards.isOpen(record.id)).toBe(false);
+    expect(cards.renderer.guards.get(record.id).frame.style.opacity).toBe("0.5");
+  });
+  test("comment tooltip uses delayed mouse/pen hover, immediate focus, hoverable gap and Escape dismissal", () => {
+    const { view, control, add, emit, advance } = setup(); add(); view.renderAll(); const button = control.button;
+    expect(button.getAttribute("title")).toBeNull(); expect(button.disabled).toBeUndefined();
+    emit(button, "pointerenter"); advance(449); expect(control.tooltip).toBeNull(); advance(1);
+    expect(control.tooltip.textContent).toBe("Показать комментарии"); expect(button.getAttribute("aria-describedby")).toBe(control.id);
+    emit(button, "pointerleave"); control.tooltip.onpointerenter(); advance(140); expect(control.tooltip).not.toBeNull();
+    control.tooltip.onpointerleave(); advance(140); expect(control.tooltip).toBeNull();
+    emit(button, "focus"); expect(control.tooltip).not.toBeNull();
+    const escape = { code: "Escape", preventDefault() {}, stopPropagation() {} }; expect(control.keyDown(escape)).toBe(true); expect(control.tooltip).toBeNull();
+    emit(button, "blur"); emit(button, "pointerenter", { pointerType: "pen" }); advance(450); expect(control.tooltip).not.toBeNull();
+    expect(parseFloat(control.tooltip.style.left)).toBeGreaterThanOrEqual(8); expect(parseFloat(control.tooltip.style.top)).toBeGreaterThanOrEqual(8);
+    view.contentEl.getBoundingClientRect = () => ({ left: 500, right: 780, top: 100, bottom: 500 });
+    control.button.getBoundingClientRect = () => ({ left: 680, right: 710, top: 454, bottom: 484 });
+    view.onViewportResize(); expect(parseFloat(control.tooltip.style.left)).toBeGreaterThanOrEqual(508); expect(parseFloat(control.tooltip.style.top)).toBeGreaterThanOrEqual(108);
+  });
+  test("HUD accepts keyboard and taps, rejects drag/cancel/busy/forced activation, and destroys all listeners and timers", () => {
+    const { view, control, add, emit, advance, document: doc, timers } = setup(); add(); view.renderAll(); const button = control.button;
+    emit(button, "click", { detail: 0 }); expect(view.commentsVisible).toBe(true);
+    const press = () => emit(button, "pointerdown", { buttons: 1 });
+    press(); emit(doc, "pointermove", { clientX: 120 }); emit(button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(true);
+    press(); emit(doc, "pointercancel"); emit(button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(true);
+    press(); emit(doc, "pointerup"); emit(doc, "lostpointercapture"); emit(button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(false);
+    press(); emit(doc, "lostpointercapture"); emit(button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(false);
+    press(); emit(doc, "pointerrawupdate", { getCoalescedEvents: () => [{ clientX: 120, clientY: 968 }] });
+    emit(doc, "pointerup"); emit(button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(false);
+    press(); emit(doc, "pointercancel", { pointerId: 4 }); emit(doc, "pointerup"); emit(button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(true);
+    emit(button, "click", { detail: 0 }); expect(view.commentsVisible).toBe(false);
+    view.selectPen("comment-pen"); expect(button.getAttribute("aria-disabled")).toBe("true"); emit(button, "focus");
+    expect(control.tooltip.textContent).toContain("на время работы пером"); emit(button, "click", { detail: 0 }); expect(view.commentVisibility).toBe(false);
+    view.selectPen("primary-pen"); view.drawing = true; emit(button, "click", { detail: 0 }); expect(view.commentsVisible).toBe(false); view.drawing = false;
+    const key = { target: button, code: "Space", preventDefault() {}, stopPropagation() {} }; expect(control.keyDown(key)).toBe(true); expect(view.spaceHeld).toBe(false);
+    emit(button, "pointerenter"); control.destroy(); advance(1000); expect(control.tooltip).toBeNull(); expect(button.parentNode).toBeNull(); expect(timers.size).toBe(0);
+    expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
+    expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
+  });
+  test("moving a live view to a popout rebinds tooltip, keyboard and pointer cleanup to its new document", () => {
+    const { view, control, add, emit, document: oldDoc, timers } = setup(); add(); view.renderAll();
+    emit(control.button, "focus"); const oldTooltip = control.tooltip;
+    const doc = { ...oldDoc, body: new Element(), events: {}, defaultView: { ...oldDoc.defaultView, events: {} } };
+    for (const target of [doc, doc.defaultView]) {
+      target.addEventListener = (name, fn) => { (target.events[name] ||= new Set()).add(fn); };
+      target.removeEventListener = (name, fn) => target.events[name]?.delete(fn);
+    }
+    doc.createElement = tag => { const el = oldDoc.createElement(tag); el.ownerDocument = doc; return el; };
+    doc.body.ownerDocument = doc; control.button.ownerDocument = doc; view.contentEl.ownerDocument = doc;
+    control.sync(); expect(oldTooltip.parentNode).toBeNull(); expect(control.doc).toBe(doc); expect(control.win).toBe(doc.defaultView);
+    expect(Object.values(oldDoc.events).every(handlers => handlers.size === 0)).toBe(true);
+    expect(Object.values(oldDoc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
+    emit(control.button, "focus"); expect(control.tooltip.parentNode).toBe(doc.body);
+    emit(doc, "keydown", { target: control.button, code: "Escape" }); expect(control.tooltip).toBeNull();
+    emit(control.button, "pointerdown", { buttons: 1 }); emit(doc, "pointerup"); emit(doc, "lostpointercapture");
+    emit(control.button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(true);
+    control.destroy(); expect(timers.size).toBe(0); expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
+    expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
+  });
+  test("popout adoption rebinds canvas motion, keyboard, cursor and Pie without changing the selected pen", () => {
+    const { view, control, add, emit, event, tick, document: oldDoc } = setup(); add();
+    view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } }; view.selectPen("comment-pen");
+    view.canvasInputEvents = []; view.canvasInputDocument = oldDoc;
+    view.registerCanvasEvent("document", "pointermove", e => view.onPointerMove(e), { capture: true });
+    view.registerCanvasEvent("window", "keydown", e => view.onKeyDown(e), { capture: true });
+    const doc = { ...oldDoc, body: new Element(), events: {}, defaultView: { ...oldDoc.defaultView, events: {} } };
+    for (const target of [doc, doc.defaultView]) {
+      target.addEventListener = (name, fn) => { (target.events[name] ||= new Set()).add(fn); };
+      target.removeEventListener = (name, fn) => target.events[name]?.delete(fn);
+    }
+    for (const name of ["createElement", "createElementNS"]) doc[name] = (...args) => { const el = oldDoc[name](...args); el.ownerDocument = doc; return el; };
+    for (const el of [doc.body, view.contentEl, view.svg, view.scrollEl, control.button]) el.ownerDocument = doc;
+    const before = view.getViewData(); view.bindCanvasDocument();
+    expect(view.canvasInputDocument).toBe(doc); expect(view.pieMenu.doc).toBe(doc); expect(view.canvasCursor.doc).toBe(doc);
+    expect(Object.values(oldDoc.events).every(handlers => handlers.size === 0)).toBe(true);
+    expect(Object.values(oldDoc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
+    view.onPointerDown({ ...event(100, 200, "pointerdown"), target: view.svg, pointerType: "pen", buttons: 1 });
+    emit(doc, "pointermove", { target: view.svg, pointerId: 1, clientX: 140, clientY: 220, pointerType: "pen", buttons: 1, pressure: .5 }); tick();
+    expect(view.activePoints.length).toBeGreaterThan(1); expect(view.activePath.style.opacity).toBe("0.5");
+    view.abortActiveStroke(); expect(view.getViewData()).toBe(before);
+    emit(doc.defaultView, "keydown", { code: "Space", target: view.scrollEl }); expect(view.spaceHeld).toBe(true);
+    view.onKeyUp({ code: "Space", preventDefault() {}, stopPropagation() {} }); expect(view.penId).toBe("comment-pen");
+    for (const entry of view.canvasInputEvents) entry.target.removeEventListener(entry.type, entry.handler, entry.options);
+    view.canvasCursor.destroy(); view.pieMenu.destroy(); control.destroy();
+    expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
+    expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
+  });
+});
 
 describe("shared menu entrance lifecycle", () => {
   const { playMenuEntrance, finishMenuEntrance } = require("../src/menu-motion");
@@ -1293,6 +1667,33 @@ describe("shared color picker", () => {
 });
 
 describe("Markdown embeds on the canvas", () => {
+  test("comment-owned Markdown pages retire on hiding and reappear with half-opacity frames without changing document data", async () => {
+    const { view, frame, idle } = setup(); frame.comment = true;
+    const embed = view.engine.embeds.attach(frame.id, "Source");
+    view.engine.embeds.setFold(embed.id, { x: 140, y: 120, width: 160, height: 60 }, { x: 80, y: 80, width: 360, height: 240 });
+    view.renderAll(); await idle(); expect(view.markdownEmbeds.items.has(embed.id)).toBe(false);
+    const before = view.getViewData(), history = view.engine.history.undoCount;
+    view.toggleComments(); await idle(); const item = view.markdownEmbeds.items.get(embed.id);
+    expect(item.frame.style.opacity).toBe("0.5"); expect(view.markdownEmbeds.enterReading(embed.id)).toBe(true);
+    view.toggleComments(); await idle(); expect(view.markdownEmbeds.items.has(embed.id)).toBe(false); expect(item.group.parentNode).toBeNull();
+    view.toggleComments(); await idle(); expect(view.markdownEmbeds.items.get(embed.id).frame.style.opacity).toBe("0.5");
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(history);
+  });
+  test("archived comments stay out of the HUD until restoration and keep color and half-opacity in restoration previews", async () => {
+    const { view, frame, ink, idle } = setup(); ink.comment = true; ink.color = "#13579b";
+    const embed = view.engine.embeds.attach(frame.id, "Source"), reserve = view.engine.reserves.all[0]; view.renderAll(); await idle();
+    expect(view.engine.getContentStrokes().some(stroke => stroke.comment)).toBe(false);
+    const panel = view.reservePanel; panel.open({ reserveId: reserve.id });
+    const previewPaths = () => panel.previewLayer.children[1].children;
+    expect(previewPaths()).toHaveLength(0); panel.close(); view.toggleComments(); panel.open({ reserveId: reserve.id });
+    expect(previewPaths()).toHaveLength(1); expect(previewPaths()[0].getAttribute("opacity")).toBe("0.5");
+    expect(previewPaths()[0].getAttribute("stroke")).toBe("#13579b");
+    panel.action("restore"); expect(view.engine.embeds.get(embed.id)).toBeNull();
+    expect(view.engine.getContentStrokes().find(stroke => stroke.id === ink.id)).toMatchObject({ comment: true, color: "#13579b" });
+    expect(view.strokePaths.get(ink.id).style.opacity).toBe("0.5");
+    view.engine.undo(); view.renderAll(); expect(view.engine.getContentStrokes().some(stroke => stroke.comment)).toBe(false);
+    view.engine.redo(); view.renderAll(); expect(view.strokePaths.get(ink.id).style.opacity).toBe("0.5");
+  });
   test("initial menu cleanup tolerates controllers that have not been constructed", () => {
     const { view } = harness(); view.colorPicker = { close() { throw new Error("inactive panel closed"); } };
     expect(() => view.closeAlternativePanels()).not.toThrow();
@@ -5806,7 +6207,7 @@ describe("field tool view integration", () => {
       ["upper-right","scissors",null,56,-33,"Ножницы"],
       ["lower-right","paperclip",null,56,33,"Скрепка"],
       ["lower-left",null,"accent-pen",-56,33,"Акцентная ручка"],
-      ["upper-left",null,null,-56,-33,"[None]"],
+      ["upper-left",null,"comment-pen",-56,-33,"Перо комментариев"],
       ["bottom","spacing",null,0,65,"Раздвинуть"]
     ]){
       const {view,event,attachPie,advance,tick,attachSpacingUI}=harness(),pie=attachPie();attachSpacingUI();
@@ -5838,8 +6239,8 @@ describe("field tool view integration", () => {
       const group=pie.sectorEls.get("lower-left"),text=group.children[1];
       expect(text.children.map(span=>span.textContent).join(" ")).toBe(label);
       expect(group.getAttribute("data-pen")).toBe(penId);
-      expect(pie.sectorEls.get("upper-left").children[1].textContent).toBe("[None]");
-      expect([...pie.sectorEls.values()].filter(sector=>sector.hasAttribute("data-pen"))).toHaveLength(1);
+      expect(pie.sectorEls.get("upper-left").children[1].children.map(span=>span.textContent).join(" ")).toBe("Перо комментариев");
+      expect([...pie.sectorEls.values()].filter(sector=>sector.hasAttribute("data-pen"))).toHaveLength(2);
       view.onPointerMove(pen(144,233,"pointermove"));expect(pie.activeSector.penId).toBe(penId);
       view.onPointerEnd(pen(144,233,"pointerup"));expect(view.penId).toBe(penId);
       expect(view.toolHost.mode).toBeNull();expect(view.toolStatusEl.hidden).toBe(true);

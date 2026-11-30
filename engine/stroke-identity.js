@@ -18,6 +18,7 @@ function resolvesStroke(stroke, ids) {
 
 function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = [], colors = [], embeds = [], reserves = []) {
   if (strokes.length < 2) return true;
+  if (strokes.some(stroke => !require("./comment-ink").sameInkKind(stroke, strokes[0]))) return false;
   const { sameColor } = require("./color-values");
   if (strokes.some(stroke => !sameColor(stroke.color, strokes[0].color) || stroke.callout)) return false;
   if (!links.length && !tags.length && !flashcards.length && !widths.length && !files.length && !colors.length && !embeds.length && !reserves.length) return true;

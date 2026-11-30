@@ -21,7 +21,9 @@ function renderOverlay(host) {
     if (!overlay || overlay.session !== session || !overlay.fieldLayer.parentNode) {
       while (layer.firstChild) layer.removeChild(layer.firstChild);
       const fieldLayer = svg("g",{});
-      for (const node of host.transformPreview.nodes) if (node.vdb) {
+      for (const source of host.transformPreview.nodes) {
+        const node = view.engine.tools.resolver.interactionNode(source);
+        if (!node?.vdb) continue;
         for (const run of mergeCellRuns(pairsToCellSet(node.vdb.boundary))) fieldLayer.appendChild(svg("rect", {
           class:"graphite-tool-field", x:run.start * node.vdb.cellSize, y:run.cy * node.vdb.cellSize,
           width:(run.end - run.start + 1) * node.vdb.cellSize, height:node.vdb.cellSize
@@ -43,7 +45,8 @@ function renderOverlay(host) {
     return;
   }
   host.transformOverlay = null;
-  const nodes = host.selectedIds.map(id => view.engine.document.getNode(id)).filter(Boolean);
+  const nodes = host.selectedIds.map(id => view.engine.document.getNode(id)).filter(Boolean)
+    .map(node => view.engine.tools.resolver.interactionNode(node)).filter(Boolean);
   const fields = [host.mode, ...nodes.flatMap(node => [node.id, node.vdb])];
   const cached = host.overlayFields;
   let rectangles;

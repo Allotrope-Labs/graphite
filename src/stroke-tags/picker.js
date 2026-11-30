@@ -8,7 +8,7 @@ const RESIZE_MOTION = { duration: 250, easing: "cubic-bezier(.4,0,.2,1)" };
 const ROW_PX = 48;
 
 function ellipseSelection(view, shape) {
-  const visible = view.engine.links.visibleStrokes(), candidates = view.flashcards ? view.flashcards.selectable(visible) : visible;
+  const visible = view.engine.links.visibleStrokes(), candidates = require("../comments/visibility").selectableInk(view, visible);
   return ellipseTargets(shape.ellipseBase || shape.ellipse, candidates.filter(stroke =>
     stroke.id !== shape.id && !(shape.primitiveSources || []).some(source => source.id === stroke.id))).flatMap(strokeIdentityIds);
 }
