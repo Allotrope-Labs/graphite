@@ -25,6 +25,9 @@ function captureInputDiagnostics(view, onComplete) {
       x:event.clientX ?? null, y:event.clientY ?? null, pressure:event.pressure ?? null,
       cancelable:event.cancelable, defaultPrevented:event.defaultPrevented,
       drawing:view.drawing, activePointerId:view.activePointerId,
+      pressMode:view.pressMode ?? null, pieState:view.pieMenu?.stateName ?? null,
+      pieSection:view.pieMenu?.section ?? null, pieReleasePending:Boolean(view.pieMenu?.pendingRelease),
+      pieSpaceDown:Boolean(view.pieMenu?.sectionButton.spaceDown), pieBarrelDown:Boolean(view.pieMenu?.sectionButton.barrelDown),
       panPointerId:view.panState?.pointerId ?? null, panTarget:view.panState?.captureTarget ? targetName(view.panState.captureTarget) : null,
       scrollLeft:view.scrollEl.scrollLeft, scrollTop:view.scrollEl.scrollTop, zoom:view.zoom,
       spaceKey:spaceKey ? event.type : null, spaceHeld:view.spaceHeld,
@@ -33,16 +36,20 @@ function captureInputDiagnostics(view, onComplete) {
       scrollCapture:pointerId !== null && view.scrollEl.hasPointerCapture(pointerId) });
   };
   const types = ["pointerover", "pointerout", "pointerdown", "pointermove", "pointerrawupdate", "pointerup",
-    "pointercancel", "gotpointercapture", "lostpointercapture", "mousedown", "mousemove", "mouseup", "contextmenu", "keydown", "keyup"];
+    "pointercancel", "gotpointercapture", "lostpointercapture", "mousedown", "mousemove", "mouseup", "contextmenu"];
   for (const type of types) document.addEventListener(type, record, true);
+  // Canvas window-capture handlers consume mapped Space before document
+  // capture sees it. Observe keys at the same level, after the owning handler.
+  for (const type of ["keydown", "keyup"]) window.addEventListener(type, record, true);
   window.addEventListener("blur", record, true);
   const stop = (report = true) => {
     if (stopped) return;
     stopped = true;
     window.clearTimeout(timer);
     for (const type of types) document.removeEventListener(type, record, true);
+    for (const type of ["keydown", "keyup"]) window.removeEventListener(type, record, true);
     window.removeEventListener("blur", record, true);
-    onComplete(report ? { version:1, userAgent:window.navigator.userAgent,
+    onComplete(report ? { version:2, userAgent:window.navigator.userAgent,
       durationMs:Math.round(window.performance.now()-started), limit:2000, events } : null);
   };
   timer = window.setTimeout(stop, 15000);

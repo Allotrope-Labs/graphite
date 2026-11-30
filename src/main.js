@@ -386,6 +386,7 @@ class GraphiteView extends TextFileView {
     this.setMenuIcon = setIcon;
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
+      onRelease: result => this.finishPieRelease(result),
       getPenId: () => this.penId,
       settings: this.plugin?.debugSettings?.pieMenu,
       nativePressure: this.plugin?.getPenPressureSource?.()
@@ -451,19 +452,19 @@ class GraphiteView extends TextFileView {
     // Hovering pens cannot take pointer capture. Keep following an active drag
     // across the document even if its pointer leaves the canvas element.
     this.registerCanvasEvent("document", "pointermove", (event) => {
-      if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerMove(event);
+      if (this.widthSession || this.panState || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerMove(event);
     }, { capture:true });
     this.registerDomEvent(this.scrollEl, "pointerover", event => {
       if (!this.drawing && !this.canvasCursor?.hasRecentRawMotion(event)) this.strokeLinks?.hoverMove(event);
     }, { capture:true });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture", "pointerout"]) {
       this.registerCanvasEvent("document", type, (event) => {
-        if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy) this.onPointerEnd(event);
+        if (this.widthSession || this.panState || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy) this.onPointerEnd(event);
       }, { capture:true });
     }
     this.registerDomEvent(this.svg, "pointerdown", (event) => this.onPointerDown(event));
     this.registerCanvasEvent("document", "pointerrawupdate", (event) => {
-      if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerRawUpdate(event);
+      if (this.widthSession || this.panState || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerRawUpdate(event);
     }, { capture:true });
     this.registerDomEvent(this.svg, "pointerup", (event) => this.onPointerEnd(event));
     this.registerDomEvent(this.svg, "pointercancel", (event) => this.onPointerEnd(event));
@@ -520,6 +521,7 @@ class GraphiteView extends TextFileView {
     this.motionQuery = doc.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)");
     this.pieMenu?.destroy();
     this.pieMenu = new PressurePieMenu(this.contentEl, { onOpen: () => this.enterPieMode(), getPenId: () => this.penId,
+      onRelease: result => this.finishPieRelease(result),
       settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.plugin?.getPenPressureSource?.() });
     this.canvasCursor?.destroy();
     this.canvasCursor = new CanvasCursor(this.scrollEl, { isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
@@ -680,6 +682,12 @@ class GraphiteView extends TextFileView {
     const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     if (this.viewportSize?.width === width && this.viewportSize?.height === height) return;
+    if (this.pieMenu?.isOpen) {
+      // Pane resize must not move the six targets under a held contact.
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length) this.startTimer();
+    }
     this.alternativeMenu?.close();
     if (this.strokeLinks?.menu || this.flashcards?.menu) {
       this.strokeLinks?.clearPending(); this.strokeLinks?.hideHover(); this.strokeLinks?.navigation.clear();
@@ -1854,6 +1862,10 @@ class GraphiteView extends TextFileView {
   }
 
   handleAlternativePointer(event) {
+    if (this.handlePiePointer(event)) return true;
+    // Contact-end packets still belong to Pie; don't seed a second barrel
+    // owner while letting the ordinary pointer-end path close the contact.
+    if (this.pieMenu?.isOpen && event.pointerType === "pen") return false;
     if (this.colorPicker?.press || this.colorPicker?.element?.contains(event.target)) return false;
     if ((this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session || this.embedPicker?.session) && this.isPanPointer(event)) {
       this.embedPicker?.close();
@@ -2319,10 +2331,60 @@ class GraphiteView extends TextFileView {
   }
 
   applyPieSelection(selection) {
-    this.lastPieSelection = selection;
+    this.lastPieSelection = typeof selection === "string" ? selection : selection?.id;
     const sector = typeof selection === "string" ? pieSectorForPen(PIE_SECTORS.find(sector => sector.id === selection), this.penId) : selection;
     if (sector?.penId) this.selectPen(sector.penId);
     else if (sector?.toolId) this.activateTool(sector.toolId);
+  }
+
+  handlePiePointer(event) {
+    const menu = this.pieMenu;
+    if (!menu || event.pointerType !== "pen" || event.isPrimary === false) return false;
+    const releasePoint = event.type === "pointerup" && this.canvasCursor?.hasRecentRawMotion(event) ? this.canvasCursor.getPanAnchor(event) : event;
+    const consumed = menu.handleButtonPointer(event, releasePoint);
+    if (menu.isOpen && !menu.pendingRelease && event.type === "pointerdown" && event.pointerId === this.activePointerId) {
+      this.rememberInkPointer(event);
+      try { this.svg.setPointerCapture(event.pointerId); }
+      catch (error) { console.error("Graphite: Pie contact recapture failed", error); }
+    }
+    if (consumed) return true;
+    if (!menu.isOpen) return false;
+    // While Pie owns a contact, its barrel is a page selector, never pan. Keep
+    // raw motion and regular fallback consistent with the canvas crosshair.
+    if (event.pointerId !== this.activePointerId) return true;
+    if (event.type === "pointercancel" || event.type === "lostpointercapture") return false;
+    if (event.type === "pointerout") {
+      if (event.relatedTarget === null) {
+        this.abortActiveStroke();
+        this.updateHint();
+        if (this.engine.getWetStrokes().length) this.startTimer();
+      }
+      return true;
+    }
+    if (event.button === 5 || (event.buttons & 32) !== 0) {
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length) this.startTimer();
+      return true;
+    }
+    if ((event.type === "pointermove" || event.type === "pointerrawupdate") && menu.sectionButton.isTipUp(event)) {
+      // With a barrel still held, Pointer Events reports tip-up as a button
+      // change on pointermove. Require confirmed chorded contact and zero
+      // pressure, rather than treating the barrel's first packet as tip-up.
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length) this.startTimer();
+      return true;
+    }
+    if (event.type === "pointerup") return false;
+    event.preventDefault(); event.stopPropagation?.();
+    if (event.type === "pointermove" || event.type === "pointerrawupdate") {
+      if (event.type !== "pointermove" || !this.canvasCursor?.hasRecentRawMotion(event)) {
+        this.rememberInkPointer(event);
+        menu.move(event);
+      }
+    }
+    return true;
   }
 
   selectPen(id) {
@@ -2433,6 +2495,15 @@ class GraphiteView extends TextFileView {
     finally { if (this.pendingCommentVisibility) this.refreshCommentVisibility(); }
   }
 
+  finishPieRelease(result) {
+    this.resetPressState();
+    // A setting slot can share a direction with a tool, but never its action.
+    if (result?.selection) this.applyPieSelection(result.item || result.selection);
+    this.updateHint();
+    if (this.engine.getWetStrokes().length) this.startTimer();
+    if (this.pendingCommentVisibility) this.refreshCommentVisibility();
+  }
+
   handlePointerEnd(event) {
     if (this.markdownEmbeds?.canvasInput(event)) return;
     if (this.handleAlternativePointer(event)) return;
@@ -2477,15 +2548,13 @@ class GraphiteView extends TextFileView {
     }
 
     if (this.pressMode === "pie" || this.pieMenu?.isOpen) {
+      const point = this.canvasCursor?.hasRecentRawMotion(event) ? this.canvasCursor.getPanAnchor(event) : event;
       const result = this.pieMenu?.release({
-        clientX: event.clientX,
-        clientY: event.clientY,
+        clientX: point.clientX,
+        clientY: point.clientY,
         pressure: event.pressure
       });
-      this.resetPressState();
-      if (result?.selection) this.applyPieSelection(result.selection);
-      this.updateHint();
-      if (this.engine.getWetStrokes().length) this.startTimer();
+      this.finishPieRelease(result);
       return;
     }
 
@@ -2568,6 +2637,15 @@ class GraphiteView extends TextFileView {
       return;
     }
     if (event.isComposing) return;
+    if (this.pieMenu?.keyDown(event)) { this.resetSpaceTaps(); return; }
+    if (event.code === "Escape" && this.pieMenu?.isOpen) {
+      event.preventDefault(); event.stopPropagation?.();
+      this.resetSpaceTaps();
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length) this.startTimer();
+      return;
+    }
     if (this.commentControl?.keyDown(event)) return;
     const textInput=event.target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName||"");
     if (this.embedPicker?.keyDown(event) || this.reservePanel?.keyDown(event) || this.markdownEmbeds?.keyDown(event)) return;
@@ -2684,6 +2762,9 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyPress(event) {
+    if (this.pieMenu?.sectionButton.spaceDown && (event.code === "Space" || event.key === " ")) {
+      event.preventDefault(); event.stopPropagation(); return;
+    }
     // Tablet drivers can send a separate Space char after its cancelled keydown.
     // It belongs to the pan gesture, not the newly focused canvas's page scroll.
     if (!this.spaceHeld || this.app.workspace.activeLeaf !== this.leaf || event.code !== "Space" && event.key !== " " ||
@@ -2692,6 +2773,7 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyUp(event) {
+    if (this.pieMenu?.keyUp(event)) { this.resetSpaceTaps(); return; }
     if (this.alternativeMenu?.keyUp(event) || this.strokeLinks?.menu?.control?.keyUp(event)) return;
     if (event.code !== "Space" && event.key !== " ") return;
     if (!this.spaceHeld) { this.resetSpaceTaps(); return; }
@@ -2727,6 +2809,7 @@ class GraphiteView extends TextFileView {
     this.strokeLinks?.reset();
     this.stopSmoothNavigation();
     if (this.drawing) this.abortActiveStroke();
+    this.pieMenu?.sectionButton.reset({ preserveRelease: true });
     this.resetSpaceTaps();
     this.alternativeButton.cancel();
     this.alternativeMenu?.close();

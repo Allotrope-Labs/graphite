@@ -40,6 +40,8 @@ function createPieSettingsModal(Modal, Setting) {
     }
 
     onClose() {
+      this.removeTestInput?.();
+      this.removeTestInput = null;
       this.unsubscribeNativeStatus?.();
       this.unsubscribeNativeStatus = null;
       this.testPie?.destroy();
@@ -55,6 +57,8 @@ function createPieSettingsModal(Modal, Setting) {
     }
 
     display() {
+      this.removeTestInput?.();
+      this.removeTestInput = null;
       this.unsubscribeNativeStatus?.();
       this.unsubscribeNativeStatus = null;
       this.testPie?.destroy();
@@ -194,9 +198,10 @@ function createPieSettingsModal(Modal, Setting) {
       heading.id = "graphite-pie-test-label";
       panel.createEl("p", {
         cls: "graphite-pie-test-hint",
-        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже."
+        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. В открытом Pie нижняя кнопка / Space переключает раздел."
       });
       const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
+      pad.tabIndex = 0;
       // Obsidian turns aria-label into a hover tooltip. Reference the visible
       // heading instead so the pad stays named without obscuring pen debugging.
       pad.setAttribute("aria-labelledby", heading.id);
@@ -226,11 +231,13 @@ function createPieSettingsModal(Modal, Setting) {
       this.testPie = new PressurePieMenu(this.contentEl, {
         settings: this.settings,
         nativePressure,
+        onRelease: result => finishRelease(result),
         onPressure: (pressure, source) => {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
-        onOpen: () => this.setStatus("Меню открыто — выберите сектор.")
+        onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — настройки."),
+        onSectionChange: section => this.setStatus(section === "settings" ? "Настройки пера: 6 резервных слотов, пока без действий." : "Инструменты — выберите сектор.")
       });
       this.testPie.layer.style.zIndex = "10000";
 
@@ -243,13 +250,37 @@ function createPieSettingsModal(Modal, Setting) {
         return this.simulatedPressure;
       };
       const releasePointer = (event) => {
-        if (pad.hasPointerCapture(event.pointerId)) pad.releasePointerCapture(event.pointerId);
         this.testPointerId = null;
+        if (pad.hasPointerCapture(event.pointerId)) pad.releasePointerCapture(event.pointerId);
       };
+      const finishRelease = result => {
+        releasePointer({ pointerId: this.testPointerId });
+        if (result?.kind === "menu") {
+          this.setStatus(result.item?.reserved ? `${result.item.label}: зарезервирован для будущих настроек пера.` : result.selection
+            ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.`
+            : "Меню закрыто без выбора.");
+          return;
+        }
+        this.setStatus("Pie-menu не открылось.");
+      };
+      const cancelContact = event => {
+        this.testPie.cancel();
+        releasePointer(event);
+        this.setStatus("Меню отменено без выбора.");
+      };
+      const chordedTipUp = event => this.testPie.isOpen && this.testPie.sectionButton.isTipUp(event);
 
       pad.addEventListener("pointerdown", (event) => {
+        const consumed = this.testPie.handleButtonPointer(event);
+        if (this.testPie.isOpen && !this.testPie.pendingRelease && event.pointerId === this.testPointerId) {
+          event.preventDefault();
+          try { pad.setPointerCapture(event.pointerId); } catch (error) { console.error(error); }
+          return;
+        }
+        if (consumed) return;
         if (this.testPointerId !== null || !event.isPrimary || event.button !== 0) return;
         event.preventDefault();
+        pad.focus({ preventScroll: true });
         this.testPointerId = event.pointerId;
         try { pad.setPointerCapture(event.pointerId); } catch (error) { console.error(error); }
         const pressure = pressureFor(event);
@@ -260,6 +291,8 @@ function createPieSettingsModal(Modal, Setting) {
       });
       pad.addEventListener("pointermove", (event) => {
         if (event.pointerId !== this.testPointerId) return;
+        if (this.testPie.handleButtonPointer(event)) return;
+        if (chordedTipUp(event)) { cancelContact(event); return; }
         event.preventDefault();
         this.testPie.move(event.pointerType === "pen" ? event : {
           clientX: event.clientX, clientY: event.clientY, pressure: pressureFor(event)
@@ -270,26 +303,49 @@ function createPieSettingsModal(Modal, Setting) {
       pad.addEventListener("pointerrawupdate", (event) => {
         if (event.pointerId !== this.testPointerId) return;
         if (event.pointerType !== "pen") return;
+        if (this.testPie.handleButtonPointer(event)) return;
+        if (chordedTipUp(event)) { cancelContact(event); return; }
+        if (this.testPie.isOpen) { this.testPie.move(event); return; }
         this.testPie.updatePointerPressure(event);
         const pressure = this.testPie.pressure;
         this.setPressureStatus(pressure);
       });
       const end = (event) => {
+        if (this.testPie.handleButtonPointer(event)) return;
         if (event.pointerId !== this.testPointerId) return;
-        const pressure = pressureFor(event);
-        const result = this.testPie.release({ clientX: event.clientX, clientY: event.clientY, pressure });
-        releasePointer(event);
-        if (result?.kind === "menu") {
-          this.setStatus(result.selection
-            ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.`
-            : "Меню закрыто без выбора.");
+        if (event.type !== "pointerup") {
+          cancelContact(event);
           return;
         }
-        this.setStatus("Pie-menu не открылось.");
+        const pressure = pressureFor(event);
+        const result = this.testPie.release({ clientX: event.clientX, clientY: event.clientY, pressure });
+        finishRelease(result);
       };
       pad.addEventListener("pointerup", end);
       pad.addEventListener("pointercancel", end);
       pad.addEventListener("lostpointercapture", end);
+      pad.addEventListener("contextmenu", event => event.preventDefault());
+      const win = pad.ownerDocument.defaultView;
+      const keyDown = event => {
+        if (event.code === "Escape" && this.testPointerId !== null) {
+          event.preventDefault(); event.stopPropagation?.();
+          cancelContact({ pointerId: this.testPointerId });
+        } else this.testPie?.keyDown(event);
+      };
+      const keyUp = event => this.testPie?.keyUp(event);
+      const blur = () => {
+        this.testPie?.cancel();
+        this.testPie?.sectionButton.reset({ preserveRelease: true });
+        if (this.testPointerId !== null) releasePointer({ pointerId: this.testPointerId });
+      };
+      win.addEventListener("keydown", keyDown, true);
+      win.addEventListener("keyup", keyUp, true);
+      win.addEventListener("blur", blur);
+      this.removeTestInput = () => {
+        win.removeEventListener("keydown", keyDown, true);
+        win.removeEventListener("keyup", keyUp, true);
+        win.removeEventListener("blur", blur);
+      };
     }
 
     stateLabel() {

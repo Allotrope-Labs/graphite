@@ -1112,6 +1112,7 @@
 }
 
 .graphite-pie {
+  --graphite-pie-accent: var(--interactive-accent);
   position: absolute;
   left: 0;
   top: 0;
@@ -1140,6 +1141,14 @@
   overflow: visible;
 }
 
+.graphite-pie[data-section="settings"],
+.graphite-pie-page[data-section="settings"] {
+  --graphite-pie-accent: var(--color-cyan, #68c6c0);
+}
+
+.graphite-pie-page[data-section="tools"] { --graphite-pie-accent: var(--interactive-accent); }
+.graphite-pie-page { transform-origin: 0 0; }
+
 .graphite-pie-sector {
   opacity: 0;
   transition: opacity 100ms ease;
@@ -1164,8 +1173,12 @@
 .graphite-pie-sector.tone-3 path { fill: var(--graphite-pie-tone-3); }
 
 .graphite-pie-sector.is-active path {
-  fill: color-mix(in srgb, var(--interactive-accent) 14%, var(--graphite-pie-tone-1));
-  stroke: var(--interactive-accent);
+  fill: color-mix(in srgb, var(--graphite-pie-accent) 14%, var(--graphite-pie-tone-1));
+  stroke: var(--graphite-pie-accent);
+}
+
+.graphite-pie-page[data-section="settings"] .graphite-pie-sector:not(.is-active) path {
+  stroke: color-mix(in srgb, var(--graphite-pie-accent) 22%, var(--graphite-pie-edge));
 }
 
 .graphite-pie-label {
@@ -1189,6 +1202,8 @@
   opacity: 1;
 }
 
+.graphite-pie-label-detail { font-size: 8px; font-weight: 400; opacity: .55; }
+
 .graphite-pie-pointer {
   opacity: 0;
   transition: opacity 80ms ease;
@@ -1205,7 +1220,7 @@
 }
 
 .graphite-pie-pointer-dot {
-  fill: var(--interactive-accent);
+  fill: var(--graphite-pie-accent);
 }
 
 @media (prefers-reduced-motion: reduce) {

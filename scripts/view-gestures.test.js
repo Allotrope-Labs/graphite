@@ -49,7 +49,7 @@ class Element {
   hasPointerCapture(id) { return this.pointerId === id; }
   releasePointerCapture() { this.pointerId = null; }
   createEl(tag, options = {}) {
-    const element = new Element(); element.tagName = tag; element.textContent = options.text;
+    const element = new Element(); element.ownerDocument = this.ownerDocument; element.tagName = tag; element.textContent = options.text;
     if (options.cls) element.classList.add(...options.cls.split(" "));
     return this.appendChild(element);
   }
@@ -122,11 +122,12 @@ function harness(mode = "free-dots") {
     for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value); return el; },
     requestFrame: context.requestAnimationFrame, cancelFrame: context.cancelAnimationFrame });
   const attachPie = (options = {}) => {
-    const win = { ...context, requestAnimationFrame:callback=>context.requestAnimationFrame(()=>callback(now)) };
+    const win = { ...context, addEventListener() {}, removeEventListener() {}, requestAnimationFrame:callback=>context.requestAnimationFrame(()=>callback(now)) };
     const doc = { createElement:()=>new Element(), createElementNS:()=>new Element(), defaultView:win, body:new Element() };
     const container = new Element(); container.ownerDocument = doc;
     view.pieMenu = new (require("../src/pie-menu").PressurePieMenu)(container, {
-      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), getPenId:()=>view.penId, ...options
+      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), getPenId:()=>view.penId,
+      onRelease: result => view.finishPieRelease(result), ...options
     });
     return view.pieMenu;
   };
@@ -6250,6 +6251,458 @@ describe("field tool view integration", () => {
     }
   });
 
+  const pieReleaseGraceMs = require("../src/pie-menu").PIE_RELEASE_GRACE_MS;
+
+  function sectionHarness(mode = null) {
+    const h = harness(), { view, event, attachPie, advance, tick } = h, pie = attachPie();
+    view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
+    let time = 0;
+    const pen = (x = 200, y = 200, type = "pointermove", extra = {}) => ({ ...event(x, y, type), pointerType: "pen",
+      buttons: type === "pointerup" ? 0 : 1, pressure: type === "pointerup" ? 0 : 1, timeStamp: ++time, target: view.svg, stopPropagation() {}, ...extra });
+    const space = (extra = {}) => ({ code: "Space", key: " ", target: view.scrollEl, preventDefault() {}, stopPropagation() {}, ...extra });
+    if (mode) view.activateTool(mode);
+    const open = () => { view.onPointerDown(pen(200, 200, "pointerdown")); advance(0); tick(16); tick(32); expect(pie.isOpen).toBe(true); };
+    const tap = () => { view.onKeyDown(space()); view.onKeyUp(space()); };
+    open();
+    return { ...h, pie, pen, space, open, tap };
+  }
+
+  test("Pie tip-up before mapped Space resumes one contact across both driver edges", () => {
+    for (const spaceFirst of [false, true]) for (const releaseOrder of ["before-recontact", "before-up", "after-up"]) {
+      const { view, pie, pen, space, advance } = sectionHarness(), suspended = [];
+      const grace = require("../src/pie-menu").PIE_RELEASE_GRACE_MS;
+      view.canvasCursor = { hasRecentRawMotion: () => false, getPanAnchor: event => event, setSuspended: value => suspended.push(value) };
+      const data = view.getViewData(), origin = { ...pie.menuCenter }, pointer = pie.pointerEl;
+      if (spaceFirst) view.onKeyDown(space());
+      view.onPointerEnd(pen(200, 200, "pointerup", { timeStamp: 1000 }));
+      expect(pie.isOpen).toBe(true); expect(view.pressMode).toBe("pie");
+      advance(66); view.svg.releasePointerCapture(1);
+      view.onPointerEnd(pen(200, 200, "lostpointercapture", { button: -1, buttons: 0, pressure: 0, timeStamp: 1066 }));
+      advance(6); if (!spaceFirst) view.onKeyDown(space());
+      if (releaseOrder === "before-recontact") view.onKeyUp(space());
+      expect(pie.section).toBe("tools");
+      advance(12);
+      view.onPointerDown(pen(200, 200, "pointerdown", { pressure: 0.38, timeStamp: 1084 }));
+      expect(pie.isOpen).toBe(true); expect(view.svg.hasPointerCapture(1)).toBe(true);
+      expect(pie.section).toBe(releaseOrder === "before-recontact" ? "settings" : "tools");
+      advance(releaseOrder === "before-recontact" ? 100 : 148);
+      if (releaseOrder === "before-up") view.onKeyUp(space());
+      view.onPointerEnd(pen(200, 200, "pointerup", { timeStamp: 1232 }));
+      if (releaseOrder === "after-up") view.onKeyUp(space());
+      advance(18); view.svg.releasePointerCapture(1);
+      view.onPointerDown(pen(201, 200, "pointerdown", { pressure: 0.27, timeStamp: 1250 }));
+      advance(grace + 1);
+      expect(pie.section).toBe("settings"); expect(pie.pendingRelease).toBeNull();
+      expect(pie.menuCenter).toEqual(origin); expect(pie.pointerEl).toBe(pointer); expect(suspended).toEqual([]);
+      expect(view.drawing).toBe(true); expect(view.spaceHeld).toBe(false); expect(view.panState).toBeNull();
+      expect(view.alternativeButton.press).toBeNull(); expect(view.getViewData()).toBe(data);
+      expect(view.engine.history.undoCount).toBe(0); expect(view.engine.getContentStrokes()).toHaveLength(0);
+      view.onPointerMove(pen(200, 135, "pointerrawupdate", { timeStamp: 1450 }));
+      expect(pie.activeSector.settingId).toBe("pen-slot-1");
+      view.onPointerEnd(pen(200, 135, "pointerup", { timeStamp: 8610 }));
+      advance(grace);
+      expect(pie.isOpen).toBe(false); expect(view.drawing).toBe(false); expect(suspended).toEqual([false]);
+      expect(view.lastPieSelection).toBeUndefined(); expect(view.toolHost.mode).toBeNull();
+    }
+  });
+
+  test("Pie confirms a real lift once at its frozen endpoint and requires button evidence for recontact", () => {
+    for (const finish of ["hover", "tap-without-contact", "unrelated-contact", "unrelated-pointer", "distant-button-contact"]) {
+      const { view, pie, pen, space, advance } = sectionHarness();
+      const grace = require("../src/pie-menu").PIE_RELEASE_GRACE_MS;
+      let releases = 0; const onRelease = pie.onRelease; pie.onRelease = result => { releases++; onRelease(result); };
+      view.onPointerMove(pen(200, 135));
+      view.onPointerEnd(pen(200, 135, "pointerup"));
+      view.svg.releasePointerCapture(1);
+      view.onPointerEnd(pen(200, 135, "lostpointercapture", { button: -1, buttons: 0, pressure: 0 }));
+      const cancelled = finish === "tap-without-contact" || finish === "distant-button-contact";
+      if (cancelled) { view.onKeyDown(space()); view.onKeyUp(space()); }
+      if (finish === "unrelated-pointer") view.onPointerDown(pen(200, 135, "pointerdown", { pointerId: 2 }));
+      view.onPointerRawUpdate(pen(200, 265, "pointerrawupdate", { buttons: 0, button: -1, pressure: 0 }));
+      expect(pie.activeSector.id).toBe("top"); expect(releases).toBe(0);
+      if (finish === "unrelated-contact") view.onPointerDown(pen(200, 200, "pointerdown"));
+      if (finish === "distant-button-contact") view.onPointerDown(pen(200, 265, "pointerdown"));
+      advance(grace);
+      expect(releases).toBe(1); expect(pie.section).toBe("tools");
+      expect(view.toolHost.mode).toBe(cancelled ? null : "transform");
+      expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.history.undoCount).toBe(0);
+      view.abortActiveStroke(); advance(grace); expect(releases).toBe(1);
+    }
+  });
+
+  test("pending Pie releases are discarded by cancellation, blur and destroy without a late action", () => {
+    for (const finish of ["pointercancel", "pointerout", "Escape", "blur", "destroy"]) {
+      const { view, pie, pen, space, advance } = sectionHarness();
+      let releases = 0; pie.onRelease = () => releases++;
+      view.onPointerMove(pen(200, 135)); view.onPointerEnd(pen(200, 135, "pointerup"));
+      view.onKeyDown(space()); view.onKeyUp(space());
+      if (finish === "Escape") view.onKeyDown({ code: "Escape", preventDefault() {}, stopPropagation() {} });
+      else if (finish === "blur") view.onWindowBlur();
+      else if (finish === "destroy") pie.destroy();
+      else view.onPointerEnd(pen(200, 135, finish, { relatedTarget: null }));
+      advance(1000);
+      expect(pie.isOpen).toBe(false); expect(pie.pendingRelease).toBeNull(); expect(releases).toBe(0);
+      expect(view.toolHost.mode).toBeNull(); expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("a mapped Pie button resumes from raw contact after lost capture arrives before pointerup", () => {
+    const { view, pie, pen, space, advance } = sectionHarness();
+    view.onKeyDown(space()); view.onKeyUp(space()); expect(pie.section).toBe("settings");
+    view.onPointerEnd(pen(200, 200, "lostpointercapture", { button: 0, buttons: 0, pressure: 0 }));
+    view.onPointerEnd(pen(200, 200, "pointerup"));
+    advance(19);
+    view.onPointerRawUpdate(pen(201, 200, "pointerrawupdate", { pressure: 0.25 }));
+    advance(pieReleaseGraceMs);
+    expect(pie.isOpen).toBe(true); expect(pie.section).toBe("settings");
+    expect(pie.pendingRelease).toBeNull(); expect(view.drawing).toBe(true); expect(view.panState).toBeNull();
+    view.abortActiveStroke();
+  });
+
+  test("Pie sections keep six directions and a stationary pointer; reserved slots never dispatch tools or pens", () => {
+    const { PIE_SETTINGS_SECTORS, PIE_SECTORS } = require("../src/pie-menu");
+    for (const sector of PIE_SETTINGS_SECTORS) {
+      const { view, pie, pen, tap, advance, open } = sectionHarness();
+      const data = view.getViewData(), pointer = pie.pointerEl, origin = { ...pie.menuCenter };
+      tap(); expect(pie.section).toBe("settings"); expect(pie.menuEl.getAttribute("data-section")).toBe("settings");
+      expect(pie.menuEl.children).toHaveLength(1);
+      expect(pie.sectorEls.size).toBe(6); expect(pie.menuCenter).toEqual(origin); expect(pie.pointerEl).toBe(pointer);
+      expect([...pie.sectorEls.values()].every(el => !el.hasAttribute("data-tool") && !el.hasAttribute("data-pen"))).toBe(true);
+      expect(PIE_SETTINGS_SECTORS.map(item => item.angle)).toEqual(PIE_SECTORS.map(item => item.angle));
+      const x = 200 + 65 * Math.cos(sector.angle * Math.PI / 180), y = 200 + 65 * Math.sin(sector.angle * Math.PI / 180);
+      view.onPointerMove(pen(x, y)); expect(pie.activeSector.settingId).toBe(sector.settingId);
+      view.onPointerEnd(pen(x, y, "pointerup"));
+      advance(pieReleaseGraceMs);
+      expect(view.lastPieSelection).toBeUndefined(); expect(view.toolHost.mode).toBeNull(); expect(view.penId).toBe("primary-pen");
+      expect(view.getViewData()).toBe(data); expect(view.engine.history.undoCount).toBe(0); expect(view.panState).toBeNull();
+      expect(view.drawing).toBe(false); expect(view.svg.hasPointerCapture(1)).toBe(false);
+      advance(220); open(); expect(pie.section).toBe("tools"); expect(pie.menuEl.getAttribute("data-section")).toBe("tools");
+      view.onPointerEnd(pen(200, 200, "pointerup"));
+    }
+  });
+
+  test("Pie Space repeats and native button copies are one tap, in either press/release order, without panning", () => {
+    for (const downOrder of ["native-first", "space-first"]) for (const upOrder of ["native-first", "space-first"]) {
+      const { view, pie, pen, space, tap } = sectionHarness();
+      const down = () => view.onPointerMove(pen(200, 200, "pointerrawupdate", { button: 2, buttons: 3 }));
+      const up = () => view.onPointerMove(pen(200, 200, "pointerrawupdate", { button: 2, buttons: 1 }));
+      if (downOrder === "native-first") { down(); view.onKeyDown(space()); } else { view.onKeyDown(space()); down(); }
+      down(); view.onKeyDown(space({ repeat: true })); expect(pie.section).toBe("tools");
+      view.onPointerMove(pen(240, 205, "pointerrawupdate", { buttons: 3, button: -1 }));
+      expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull(); expect(view.spaceHeld).toBe(false);
+      if (upOrder === "native-first") { up(); view.onKeyUp(space()); } else { view.onKeyUp(space()); up(); }
+      expect(pie.section).toBe("settings"); expect(pie.sectionButton.isHeld).toBe(false);
+      view.onKeyUp(space()); up(); expect(pie.section).toBe("settings");
+      tap(); expect(pie.section).toBe("tools");
+      view.onPointerEnd(pen(200, 200, "pointerup")); expect(view.toolHost.mode).toBeNull();
+    }
+  });
+
+  test("a delayed complete Space/native copy merges once while rapid same-source Pie taps remain independent", () => {
+    for (const first of ["space", "button"]) {
+      const { view, pie, pen, tap, advance } = sectionHarness();
+      const nativeTap = () => {
+        view.onPointerMove(pen(200, 200, "pointerrawupdate", { buttons: 3, button: 2 }));
+        view.onPointerMove(pen(200, 200, "pointerrawupdate", { buttons: 1, button: 2 }));
+      };
+      const a = first === "space" ? tap : nativeTap, b = first === "space" ? nativeTap : tap;
+      a(); expect(pie.section).toBe("settings"); advance(20); b(); expect(pie.section).toBe("settings");
+      a(); expect(pie.section).toBe("tools"); a(); expect(pie.section).toBe("settings");
+      advance(100); b(); expect(pie.section).toBe("tools");
+      view.onPointerEnd(pen(200, 200, "pointerup"));
+    }
+  });
+
+  test("stale regular barrel packets cannot undo newer raw edges or terminate a held Pie contact", () => {
+    const { view, pie, pen, advance } = sectionHarness();
+    view.onPointerRawUpdate(pen(200, 200, "pointerrawupdate", { buttons: 3, button: 2, timeStamp: 100 }));
+    view.onPointerMove(pen(200, 200, "pointermove", { buttons: 1, button: 2, timeStamp: 90 }));
+    view.onPointerEnd(pen(200, 200, "pointerup", { timeStamp: 90 }));
+    expect(pie.sectionButton.isHeld).toBe(true); expect(pie.section).toBe("tools"); expect(pie.isOpen).toBe(true);
+    expect(pie.cancelSelection).toBe(false);
+    view.onPointerRawUpdate(pen(200, 200, "pointerrawupdate", { buttons: 1, button: 2, timeStamp: 110 }));
+    expect(pie.section).toBe("settings"); expect(pie.sectionButton.isHeld).toBe(false);
+    view.onPointerMove(pen(200, 200, "pointermove", { buttons: 3, button: 2, timeStamp: 100 }));
+    expect(pie.sectionButton.isHeld).toBe(false); expect(view.panState).toBeNull();
+    view.onPointerEnd(pen(200, 200, "pointerup", { timeStamp: 120 })); advance(pieReleaseGraceMs); expect(view.drawing).toBe(false);
+  });
+
+  test("barrel-only driver packets and their pointerup/capture tail keep Pie open and its cursor suspended", () => {
+    for (const stream of ["pointermove", "pointerrawupdate"]) for (const mapping of ["native", "mixed"]) {
+      const { view, pie, pen, space, advance } = sectionHarness(), suspended = [];
+      view.canvasCursor = { hasRecentRawMotion: () => false, setSuspended: value => suspended.push(value) };
+      const move = event => stream === "pointerrawupdate" ? view.onPointerRawUpdate(event) : view.onPointerMove(event);
+      if (mapping === "mixed") view.onKeyDown(space());
+      // Some drivers replace tip+barrel (3) with barrel-only (2), even while
+      // pressure still proves contact. Their zero-force packets also need no
+      // invented tip-up on the first barrel edge.
+      move(pen(200, 200, stream, { button: 0, buttons: 2, pressure: 0 }));
+      expect(pie.isOpen).toBe(true); expect(view.drawing).toBe(true);
+      move(pen(200, 200, stream, { button: 0, buttons: 2, pressure: .7 }));
+      expect(pie.isOpen).toBe(true); expect(view.pressMode).toBe("pie");
+      expect(view.svg.hasPointerCapture(1)).toBe(true);
+      view.onPointerEnd(pen(200, 200, "pointerup", { button: 2, buttons: 0, pressure: 0 }));
+      expect(pie.isOpen).toBe(true); expect(pie.section).toBe(mapping === "native" ? "settings" : "tools");
+      // A barrel pointerup with no remaining DOM buttons implicitly releases
+      // capture; document routing must keep owning the same Pie contact.
+      view.svg.releasePointerCapture(1);
+      view.onPointerEnd(pen(200, 200, "lostpointercapture", { button: -1, buttons: 0, pressure: 0 }));
+      if (mapping === "mixed") view.onKeyUp(space());
+      expect(pie.isOpen).toBe(true); expect(pie.section).toBe("settings");
+      expect(suspended).toEqual([]); expect(view.scrollEl.classList.contains("is-pie")).toBe(true);
+      expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull(); expect(view.spaceHeld).toBe(false);
+      view.onPointerMove(pen(200, 135)); expect(pie.activeSector.settingId).toBe("pen-slot-1");
+      view.onPointerEnd(pen(200, 135, "pointerup"));
+      advance(pieReleaseGraceMs);
+      expect(view.drawing).toBe(false); expect(suspended).toEqual([false]);
+      expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("positive pressure with a temporarily missing tip bit cannot terminate a chorded Pie contact", () => {
+    for (const stream of ["pointermove", "pointerrawupdate"]) {
+      const { view, pie, pen, advance } = sectionHarness();
+      const move = event => stream === "pointerrawupdate" ? view.onPointerRawUpdate(event) : view.onPointerMove(event);
+      move(pen(200, 200, stream, { button: 2, buttons: 3 }));
+      move(pen(200, 200, stream, { button: 0, buttons: 2, pressure: .6 }));
+      expect(pie.isOpen).toBe(true); expect(view.svg.hasPointerCapture(1)).toBe(true);
+      move(pen(200, 200, stream, { button: 2, buttons: 1 }));
+      expect(pie.section).toBe("settings"); expect(pie.cancelSelection).toBe(false);
+      view.onPointerEnd(pen(200, 200, "pointerup"));
+      advance(pieReleaseGraceMs);
+      expect(view.drawing).toBe(false); expect(view.panState).toBeNull(); expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("a barrel capture tail does not suppress explicit cancellation or later unrelated capture loss", () => {
+    for (const finish of ["pointercancel", "lostpointercapture"]) {
+      const { view, pie, pen } = sectionHarness();
+      view.onPointerRawUpdate(pen(200, 200, "pointerrawupdate", { button: 2, buttons: 2, pressure: 0 }));
+      view.onPointerEnd(pen(200, 200, "pointerup", { button: 2 }));
+      expect(pie.isOpen).toBe(true);
+      if (finish === "lostpointercapture") view.onPointerMove(pen());
+      view.onPointerEnd(pen(200, 200, finish));
+      expect(pie.isOpen).toBe(false); expect(view.drawing).toBe(false); expect(view.svg.hasPointerCapture(1)).toBe(false);
+      expect(view.toolHost.mode).toBeNull(); expect(view.engine.getContentStrokes()).toHaveLength(0);
+    }
+  });
+
+  test("Pie tracks raw motion without regular-copy jumps and ignores other pointers and modified/text Space", () => {
+    const { view, pie, pen, space, tap, advance } = sectionHarness();
+    for (const extra of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { shiftKey: true }, { isComposing: true }, { target: { tagName: "INPUT" } }]) {
+      expect(pie.keyDown(space(extra))).toBe(false); expect(pie.sectionButton.isHeld).toBe(false);
+    }
+    view.onPointerMove(pen(200, 200, "pointerrawupdate", { pointerId: 2, button: 2, buttons: 3 }));
+    expect(pie.sectionButton.isHeld).toBe(false); expect(view.panState).toBeNull();
+    tap();
+    view.canvasCursor = { hasRecentRawMotion: () => true, getPanAnchor: () => ({ clientX: 256, clientY: 233 }), setSuspended() {} };
+    view.onPointerRawUpdate(pen(256, 233, "pointerrawupdate")); expect(pie.activeSector.id).toBe("lower-right");
+    const transform = pie.pointerEl.getAttribute("transform");
+    view.onPointerMove(pen(200, 135)); expect(pie.activeSector.id).toBe("lower-right"); expect(pie.pointerEl.getAttribute("transform")).toBe(transform);
+    view.onPointerEnd(pen(200, 135, "pointerup")); expect(view.lastPieSelection).toBeUndefined(); expect(view.toolHost.mode).toBeNull();
+    advance(pieReleaseGraceMs);
+    expect(view.drawing).toBe(false); expect(view.engine.getContentStrokes()).toHaveLength(0);
+  });
+
+  test("native-only Pie page taps survive barrel pointerup, and button-held tip lift cancels without selection or pan", () => {
+    for (const finish of ["normal", "tip-lift", "chorded-tip-lift", "simultaneous-release"]) {
+      const { view, pie, pen, advance } = sectionHarness();
+      view.onPointerMove(pen(200, 200, "pointerrawupdate", { buttons: 3, button: 2 }));
+      if (finish === "normal") {
+        view.onPointerEnd(pen(200, 200, "pointerup", { button: 2, buttons: 1, pressure: 1 }));
+        expect(pie.isOpen).toBe(true); expect(pie.section).toBe("settings"); expect(view.drawing).toBe(true);
+        view.onPointerEnd(pen(200, 135, "pointerup"));
+        advance(pieReleaseGraceMs);
+      } else {
+        view.onPointerMove(pen(200, 135, "pointermove", { buttons: 3, button: -1 }));
+        const type = finish === "chorded-tip-lift" ? "pointermove" : "pointerup";
+        const event = pen(200, 135, type, { button: 0, buttons: finish === "simultaneous-release" ? 0 : 2, pressure: 0 });
+        if (type === "pointermove") view.onPointerMove(event); else view.onPointerEnd(event);
+        advance(pieReleaseGraceMs);
+        expect(pie.isOpen).toBe(false); expect(pie.section).toBe("tools");
+      }
+      expect(view.lastPieSelection).toBeUndefined(); expect(view.toolHost.mode).toBeNull(); expect(view.panState).toBeNull();
+      expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.svg.hasPointerCapture(1)).toBe(false);
+      view.onPointerMove(pen(200, 135, "pointerrawupdate", { buttons: 0, button: 2, pressure: 0 }));
+      expect(view.panState).toBeNull(); expect(pie.sectionButton.isHeld).toBe(false);
+    }
+  });
+
+  test("switching Pie above a sector requires fresh motion, including on release and after returning to tools", () => {
+    for (const rearm of [false, true]) {
+      const { view, pie, pen, tap, advance } = sectionHarness();
+      view.onPointerMove(pen(200, 135)); expect(pie.activeSector.id).toBe("top");
+      const pointer = pie.pointerEl.getAttribute("transform"); tap();
+      expect(pie.activeSector).toBeNull(); expect(pie.pointerEl.getAttribute("transform")).toBe(pointer);
+      expect(pie.sectionGuard).toEqual({ x: 200, y: 135 });
+      view.onPointerMove(pen(202, 137)); expect(pie.activeSector).toBeNull();
+      tap(); expect(pie.section).toBe("tools"); expect(pie.activeSector).toBeNull();
+      if (rearm) view.onPointerMove(pen(200, 124));
+      view.onPointerEnd(pen(200, rearm ? 124 : 135, "pointerup"));
+      advance(pieReleaseGraceMs);
+      expect(view.toolHost.mode).toBe(rearm ? "transform" : null); expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("Pie selection resets through center and cancellation keeps the current field tool and selected pen", () => {
+    for (const finish of ["center", "Escape", "Escape+suggestion", "pointercancel", "lostpointercapture", "blur", "clear"]) {
+      const { view, pie, pen, tap, advance } = sectionHarness("scissors");
+      view.penId = "accent-pen"; view.onPointerMove(pen(200, 135)); tap();
+      view.onPointerMove(pen(200, 200)); expect(pie.sectionGuard).toBeNull();
+      if (finish === "center") view.onPointerEnd(pen(200, 200, "pointerup"));
+      else if (finish.startsWith("Escape")) {
+        if (finish === "Escape+suggestion") view.symbolSuggestion = { isAvailable: true, hide() {} };
+        view.onKeyDown({ code: "Escape", preventDefault() {}, stopPropagation() {} });
+      }
+      else if (finish === "blur") view.onWindowBlur();
+      else if (finish === "clear") view.clear();
+      else view.onPointerEnd(pen(200, 135, finish));
+      advance(pieReleaseGraceMs);
+      expect(pie.isOpen).toBe(false); expect(view.drawing).toBe(false); expect(view.svg.hasPointerCapture(1)).toBe(false);
+      expect(view.penId).toBe("accent-pen"); expect(view.toolHost.mode).toBe(finish === "clear" ? null : "scissors");
+      expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
+  test("Pie consumes a held Space tail after cancellation or tip-up without opening actions or starting a pan", () => {
+    for (const finish of ["tip-up", "Escape", "pointercancel", "lostpointercapture"]) {
+      const { view, pie, pen, space } = sectionHarness();
+      view.onKeyDown(space()); view.onPointerMove(pen(200, 135));
+      if (finish === "Escape") view.onKeyDown({ code: "Escape", preventDefault() {}, stopPropagation() {} });
+      else view.onPointerEnd(pen(200, 135, finish === "tip-up" ? "pointerup" : finish));
+      view.onKeyDown(space({ repeat: true })); view.onKeyUp(space());
+      expect(pie.section).toBe("tools"); expect(pie.sectionButton.isHeld).toBe(false); expect(view.spaceHeld).toBe(false);
+      expect(view.toolHost.mode).toBeNull(); expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull();
+      expect(view.engine.history.undoCount).toBe(0); expect(view.engine.getContentStrokes()).toHaveLength(0);
+    }
+  });
+
+  test("Pie page transitions have one live page, bounded interruption cleanup and reduced-motion support", () => {
+    for (const finish of ["retarget", "close", "destroy", "reduced-motion"]) {
+      const { pie, view, pen, tap, advance } = sectionHarness();
+      const listeners = new Set();
+      pie.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
+      const create = pie.doc.createElementNS; pie.doc.createElementNS = (...args) => { const el = create(...args); el.ownerDocument = pie.doc; return el; };
+      pie.menuEl.ownerDocument = pie.doc; pie.pageEl.ownerDocument = pie.doc;
+      const animations = [];
+      const animate = element => { element.animate = (keyframes, options) => { const animation = { element, keyframes, options, cancel() { this.cancelled = true; } };
+        animations.push(animation); return animation; }; };
+      const build = pie.buildPage.bind(pie); pie.buildPage = () => { const page = build(); animate(page); return page; }; animate(pie.pageEl);
+      const svg = pie.pointerEl.parentNode, original = pie.pageEl; tap();
+      expect(animations).toHaveLength(2); expect(animations[0].options.duration).toBe(220); expect(svg.children).toHaveLength(3);
+      expect(pie.pointerEl.parentNode).toBe(svg); expect(pie.sectorEls.size).toBe(6); expect(listeners.size).toBe(1);
+      if (finish === "retarget") { tap(); expect(animations[0].cancelled).toBe(true); expect(original.parentNode).toBeNull(); advance(220); }
+      else if (finish === "close") { view.onPointerEnd(pen(200, 200, "pointerup")); advance(pieReleaseGraceMs); }
+      else if (finish === "destroy") pie.destroy();
+      else { pie.motionQuery.matches = true; for (const listener of [...listeners]) listener(); }
+      expect(animations.every(animation => animation.cancelled)).toBe(true); expect(listeners.size).toBe(0);
+      if (finish !== "destroy") expect(svg.children).toHaveLength(2);
+      if (finish === "reduced-motion") { tap(); expect(animations).toHaveLength(2); expect(svg.children).toHaveLength(2); }
+    }
+  });
+
+  test("Pie cancels on leaving pen range and consumes its native release after the driver assigns a new pointer ID", () => {
+    const { view, pie, pen } = sectionHarness();
+    view.onPointerMove(pen(200, 200, "pointerrawupdate", { buttons: 3, button: 2 }));
+    view.onPointerEnd(pen(200, 200, "pointerout", { relatedTarget: null, buttons: 3 }));
+    expect(pie.isOpen).toBe(false); expect(view.drawing).toBe(false); expect(view.svg.hasPointerCapture(1)).toBe(false);
+    view.onPointerMove(pen(250, 220, "pointerrawupdate", { pointerId: 7, buttons: 0, button: 2 }));
+    expect(pie.sectionButton.isHeld).toBe(false); expect(view.panState).toBeNull(); expect(pie.section).toBe("tools");
+    expect(view.engine.history.undoCount).toBe(0);
+  });
+
+  test("blur clears Pie-held button state but still swallows a delayed native release after refocus", () => {
+    const { view, pie, pen } = sectionHarness();
+    view.onPointerRawUpdate(pen(200, 200, "pointerrawupdate", { button: 2, buttons: 3 }));
+    view.onWindowBlur(); expect(pie.sectionButton.isHeld).toBe(false); expect(view.drawing).toBe(false);
+    view.onPointerMove(pen(210, 210, "pointermove", { button: 2, buttons: 0, pointerId: 9 }));
+    expect(view.panState).toBeNull(); expect(view.toolHost.mode).toBeNull(); expect(pie.section).toBe("tools");
+    view.onPointerDown(pen(210, 210, "pointerdown", { pointerId: 9 }));
+    expect(pie.sectionButton.nativeSeen).toBe(false); expect(view.drawing).toBe(true);
+    view.abortActiveStroke(); expect(view.engine.getContentStrokes()).toHaveLength(0);
+  });
+
+  test("capture-loss tails after a button-held Pie tip-up cannot seed a tool pan or double-button exit", () => {
+    const { view, pie, pen } = sectionHarness("scissors");
+    view.onPointerRawUpdate(pen(200, 200, "pointerrawupdate", { buttons: 3, button: 2 }));
+    view.onPointerEnd(pen(200, 135, "pointerup", { buttons: 2, button: 0 }));
+    expect(pie.isOpen).toBe(false); expect(pie.sectionButton.isHeld).toBe(true);
+    view.onPointerEnd(pen(200, 135, "lostpointercapture", { buttons: 2, button: -1 }));
+    expect(view.alternativeButton.press).toBeNull(); expect(view.panState).toBeNull(); expect(view.toolHost.mode).toBe("scissors");
+    view.onPointerMove(pen(200, 135, "pointermove", { buttons: 0, button: 2 }));
+    expect(pie.sectionButton.isHeld).toBe(false); expect(view.panState).toBeNull(); expect(view.lastSpaceTap).toBeNull();
+  });
+
+  test("Pie fits all six targets at viewport corners and never selects merely because its opening center was inset", () => {
+    for (const [x, y] of [[3, 3], [317, 3], [3, 237], [317, 237]]) {
+      const { view, pie, pen, advance, tick } = sectionHarness();
+      view.abortActiveStroke(); pie.win.innerWidth = 320; pie.win.innerHeight = 240;
+      view.onPointerDown(pen(x, y, "pointerdown")); advance(0); tick(16); tick(32);
+      const center = { ...pie.menuCenter };
+      expect(center.x - 91).toBeGreaterThanOrEqual(8); expect(center.x + 91).toBeLessThanOrEqual(312);
+      expect(center.y - 91).toBeGreaterThanOrEqual(8); expect(center.y + 91).toBeLessThanOrEqual(232);
+      expect(pie.sectionGuard).toEqual({ x, y }); pie.toggleSection(); expect(pie.menuCenter).toEqual(center);
+      view.onPointerEnd(pen(x, y, "pointerup")); expect(view.lastPieSelection).toBeUndefined(); expect(view.toolHost.mode).toBeNull();
+      expect(view.engine.getContentStrokes()).toHaveLength(0);
+    }
+  });
+
+  test("the Pie settings test pad shares section input, reserved-slot feedback, cancel semantics and listener cleanup", () => {
+    const { pie: initial, advance, tick } = sectionHarness();
+    const doc = initial.doc, win = doc.defaultView, listeners = new Map(); initial.destroy();
+    win.addEventListener = (name, fn) => { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); };
+    win.removeEventListener = (name, fn) => listeners.get(name)?.delete(fn);
+    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
+    const modal = new Modal({}, { debugSettings: {}, updatePieSettings() {} }), panel = new Element();
+    panel.ownerDocument = doc; modal.contentEl = initial.container; modal.settings = { holdDelayMs: 0, fastMs: 20, maxPressure: .7 };
+    modal.buildTestPanel(panel);
+    const pad = panel.querySelectorAll(".graphite-pie-test-pad")[0];
+    let time = 0;
+    const pointer = (type, y = 200, extra = {}) => ({ type, pointerId: 3, pointerType: "mouse", isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1,
+      pressure: type === "pointerup" ? 0 : 1, timeStamp: ++time,
+      clientX: 200, clientY: y, preventDefault() {}, stopPropagation() {}, target: pad, ...extra });
+    const emit = (type, event) => { for (const fn of [...(listeners.get(type) || [])]) fn(event); };
+    const space = { code: "Space", key: " ", target: pad, preventDefault() {}, stopPropagation() {} };
+    const open = (extra = {}) => { pad.events.pointerdown(pointer("pointerdown", 200, extra)); advance(0); tick(16); tick(32); expect(modal.testPie.isOpen).toBe(true); };
+    doc.activeElement = { tagName: "INPUT" };
+    open(); expect(doc.activeElement).toBe(pad); emit("keydown", space); emit("keyup", space); expect(modal.testPie.section).toBe("settings");
+    pad.events.pointerup(pointer("pointerup", 135)); expect(modal.statusEl.textContent).toContain("зарезервирован");
+    open(); emit("keydown", space); emit("keyup", space);
+    pad.events.pointercancel(pointer("pointercancel", 135)); expect(modal.statusEl.textContent).toBe("Меню отменено без выбора.");
+    open(); emit("keydown", { code: "Escape", preventDefault() {}, stopPropagation() {} });
+    expect(modal.testPointerId).toBeNull(); expect(modal.testPie.isOpen).toBe(false); expect(pad.hasPointerCapture(3)).toBe(false);
+    for (const stream of ["pointermove", "pointerrawupdate"]) {
+      const pen = (type, y, extra = {}) => pointer(type, y, { pointerType: "pen", ...extra });
+      open({ pointerType: "pen" });
+      pad.events[stream](pen(stream, 200, { button: 0, buttons: 2, pressure: 0 }));
+      expect(modal.testPie.isOpen).toBe(true); expect(modal.testPointerId).toBe(3);
+      pad.events.pointerup(pen("pointerup", 200, { button: 2 }));
+      pad.releasePointerCapture(3); pad.events.lostpointercapture(pen("lostpointercapture", 200, { button: -1, buttons: 0, pressure: 0 }));
+      expect(modal.testPie.isOpen).toBe(true); expect(modal.testPie.section).toBe("settings");
+      pad.events.pointermove(pen("pointermove", 135)); pad.events.pointerup(pen("pointerup", 135));
+      advance(pieReleaseGraceMs);
+      expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
+    }
+    // The physical pen's Space mapping interrupts the DOM tip on both edges.
+    const pen = (type, extra = {}) => pointer(type, 200, { pointerType: "pen", ...extra });
+    open({ pointerType: "pen" });
+    pad.events.pointerup(pen("pointerup"));
+    advance(66); pad.releasePointerCapture(3);
+    pad.events.lostpointercapture(pen("lostpointercapture", { buttons: 0, button: -1, pressure: 0 }));
+    emit("keydown", space); advance(18);
+    pad.events.pointerdown(pen("pointerdown", { pressure: 0.38 }));
+    expect(modal.testPie.isOpen).toBe(true); expect(pad.hasPointerCapture(3)).toBe(true);
+    pad.events.pointerup(pen("pointerup")); emit("keyup", space);
+    advance(18); pad.events.pointerdown(pen("pointerdown", { pressure: 0.27 }));
+    advance(pieReleaseGraceMs);
+    expect(modal.testPie.section).toBe("settings"); expect(modal.testPointerId).toBe(3);
+    pad.events.pointermove(pointer("pointermove", 135, { pointerType: "pen" }));
+    pad.events.pointerup(pointer("pointerup", 135, { pointerType: "pen" })); advance(pieReleaseGraceMs);
+    expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
+    expect([...listeners.values()].reduce((sum, list) => sum + list.size, 0)).toBe(3);
+    modal.onClose(); expect([...listeners.values()].every(list => list.size === 0)).toBe(true);
+  });
+
   test("accent pen uses the ordinary ink path with theme-red preview, primitive recognition, history and reload", () => {
     const {view,event,attachColors,tick}=harness();attachColors();
     expect(view.selectPen("accent-pen")).toBe(true);
@@ -6468,6 +6921,7 @@ describe("field tool view integration", () => {
     const plugin = { getPenPressureSource: () => source, debugSettings: {}, updatePieSettings() {} };
     const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
     const modal = new Modal({}, plugin), panel = new Element(); modal.contentEl = pie.container;
+    panel.ownerDocument = pie.doc;
     modal.buildTestPanel(panel); pie.destroy();
     expect(modal.nativeStatusEl.textContent).toContain("запуск PowerShell");
     child.stdout.emit("data", '{"type":"ready","devices":3}\n');
@@ -6545,6 +6999,7 @@ describe("field tool view integration", () => {
     const plugin = { getPenPressureSource: () => source, debugSettings: {}, updatePieSettings() {} };
     const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
     const modal = new Modal({}, plugin), panel = new Element(); modal.contentEl = pie.container;
+    panel.ownerDocument = pie.doc;
     modal.buildTestPanel(panel); pie.destroy();
     const pad = panel.querySelectorAll(".graphite-pie-test-pad")[0];
     pad.events.pointerdown(pen(.2, "pointerdown", { timeStamp: 0 })); report(7400);
@@ -8120,17 +8575,22 @@ describe("canvas navigation", () => {
 
   test("diagnostics includes Space on the active canvas without recording other keys", () => {
     const {captureInputDiagnostics}=require("../src/input-diagnostics");
-    const {view}=zoomHarness(),listeners=new Map();let report;
+    const {view}=zoomHarness(),listeners=new Map(),windowListeners=new Map();let report;
     const document={addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener:type=>listeners.delete(type)};
-    document.defaultView={...document,performance:{now:()=>0},navigator:{userAgent:"test"},setTimeout:()=>1,clearTimeout(){}};
+    document.defaultView={addEventListener:(type,fn)=>windowListeners.set(type,fn),removeEventListener:type=>windowListeners.delete(type),
+      performance:{now:()=>0},navigator:{userAgent:"test"},setTimeout:()=>1,clearTimeout(){}};
     view.svg.ownerDocument=document;
     const trace=captureInputDiagnostics(view,value=>{report=value;});
-    const send=(type,code,key)=>listeners.get(type)({type,target:new Element(),code,key});
+    expect(listeners.has("keydown")).toBe(false);expect(windowListeners.has("keydown")).toBe(true);
+    const send=(type,code,key)=>windowListeners.get(type)({type,target:new Element(),code,key,defaultPrevented:true});
+    view.pressMode="pie";view.pieMenu={stateName:"open",section:"tools",pendingRelease:{},sectionButton:{spaceDown:true}};
     send("keydown","KeyA","a");send("keyup","KeyA","a");
     send("keydown","Space"," ");view.spaceHeld=true;send("keyup","Space"," ");
     view.app.workspace.activeLeaf={};send("keydown","Space"," ");
     trace.stop();expect(report.events).toHaveLength(2);
-    expect(report.events[0]).toMatchObject({type:"keydown",spaceKey:"keydown",spaceHeld:false});
+    expect(report.version).toBe(2);expect(listeners.size).toBe(0);expect(windowListeners.size).toBe(0);
+    expect(report.events[0]).toMatchObject({type:"keydown",spaceKey:"keydown",spaceHeld:false,defaultPrevented:true,
+      pressMode:"pie",pieState:"open",pieSection:"tools",pieReleasePending:true,pieSpaceDown:true,pieBarrelDown:false});
     expect(report.events[1]).toMatchObject({type:"keyup",spaceKey:"keyup",spaceHeld:true});
     expect(report.events.every(event=>!("key" in event))).toBe(true);
   });
@@ -8172,7 +8632,7 @@ describe("canvas navigation", () => {
     const {view,event,tick}=zoomHarness();view.engine.configure({scratchErase:false});view.scrollEl.scrollTop=800;
     const original=view.engine.addStroke([{x:20,y:20},{x:30,y:35}],{preserveInk:true});
     const history=view.engine.history.entries.length;
-    let cancelled=0,resumed=0;view.pieMenu={cancel(){cancelled++;},arm(){}};view.startTimer=()=>{resumed++;};
+    let cancelled=0,resumed=0;view.pieMenu={cancel(){cancelled++;},arm(){},handleButtonPointer(){return false;},keyDown(){return false;},keyUp(){return false;}};view.startTimer=()=>{resumed++;};
     const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
     view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerMove(pen(405,305,"pointermove"));tick();
     view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
@@ -8728,7 +9188,7 @@ describe("canvas navigation", () => {
       const original = view.engine.addStroke([{x:20,y:20},{x:30,y:30}],{preserveInk:true});
       view.scrollEl.scrollTop=800;
       let cancelled=0, armed=0, resumed=0;
-      view.pieMenu={cancel(){cancelled++;},arm(){armed++;}};
+      view.pieMenu={cancel(){cancelled++;},arm(){armed++;},handleButtonPointer(){return false;},keyDown(){return false;},keyUp(){return false;}};
       view.startTimer=()=>{resumed++;};
       const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
       view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerMove(pen(405,305));tick();

@@ -1,4 +1,6 @@
 const { PenPressureInput } = require("./pen-pressure");
+const { PieSectionButton } = require("./pie-section-button");
+const { playMenuPageTransition, finishMenuPageTransition } = require("./menu-motion");
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const PIE_DEFAULTS = Object.freeze({
@@ -18,6 +20,12 @@ const INNER_RADIUS = 30;
 const OUTER_RADIUS = 91;
 const LABEL_RADIUS = 61;
 const SECTOR_GAP_DEG = 5.5;
+const SECTION_REARM_PX = 8;
+// Windows tablet mappings can send tip-up, Space, then a new tip-down at the
+// same point. Confirm an all-buttons-up
+// release before discarding the contact; hover must not move its selection.
+const RELEASE_GRACE_MS = 140;
+const RECONTACT_PX = 12;
 
 const SECTORS = [
   { id: "top", label: "Трансформация", toolId: "transform", angle: -90, tone: 1 },
@@ -27,6 +35,11 @@ const SECTORS = [
   { id: "lower-left", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"], penId: "accent-pen", angle: 150, tone: 3 },
   { id: "upper-left", label: "Перо комментариев", labelLines: ["Перо", "комментариев"], penId: "comment-pen", angle: 210, tone: 2 }
 ];
+const SETTINGS_SECTORS = SECTORS.map((sector, index) => Object.freeze({
+  id: sector.id, angle: sector.angle, tone: sector.tone,
+  settingId: `pen-slot-${index + 1}`, label: `Слот ${index + 1}`,
+  labelLines: [`Слот ${index + 1}`, "Скоро"], reserved: true
+}));
 
 function pieSectorForPen(sector, penId) {
   return (sector?.penId === "accent-pen" && penId === "accent-pen") || (sector?.penId === "comment-pen" && penId === "comment-pen")
@@ -108,6 +121,13 @@ class PressurePieMenu {
     this.onOpen = typeof options.onOpen === "function" ? options.onOpen : () => {};
     this.onPressure = typeof options.onPressure === "function" ? options.onPressure : () => {};
     this.getPenId = typeof options.getPenId === "function" ? options.getPenId : () => "primary-pen";
+    this.onSectionChange = typeof options.onSectionChange === "function" ? options.onSectionChange : () => {};
+    this.onRelease = typeof options.onRelease === "function" ? options.onRelease : () => {};
+    this.motionQuery = this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
+    this.sectionButton = new PieSectionButton(() => {
+      if (this.pendingRelease) this.pendingRelease.taps++;
+      else this.toggleSection();
+    }, () => this.now());
     this.settings = normalizePieSettings(options.settings);
     this.pressureInput = new PenPressureInput(this.win, sample => {
       const result = this.moveSample(sample);
@@ -137,6 +157,13 @@ class PressurePieMenu {
     this.chargeRing = null;
     this.chargeLength = 0;
     this.menuEl = null;
+    this.pageEl = null;
+    this.section = "tools";
+    this.sectionGuard = null;
+    this.cancelSelection = false;
+    this.pointerId = null;
+    this.pendingRelease = null;
+    this.releaseTimer = null;
     this.sectorEls = new Map();
     this.pointerEl = null;
     this.activeSector = null;
@@ -178,12 +205,19 @@ class PressurePieMenu {
   }
 
   arm(sample) {
+    this.cancelPendingRelease();
+    this.finishSectionTransition();
+    if (!this.sectionButton.isHeld) this.sectionButton.reset();
     this.cancelClose();
     this.cancelTick();
     this.cancelComplete();
     this.cancelHoldTimer();
     this.hideCharge(true);
     this.state = "armed";
+    this.section = "tools";
+    this.sectionGuard = null;
+    this.cancelSelection = false;
+    this.pointerId = sample.pointerId ?? null;
     this.anchor = this.point(sample);
     this.position = { ...this.anchor };
     this.menuCenter = null;
@@ -296,12 +330,14 @@ class PressurePieMenu {
   }
 
   release(sample) {
+    this.cancelPendingRelease();
     this.pressureInput.stop();
     const point = sample ? this.point(sample) : this.position;
     if (this.state === "open") {
-      const sector = this.hitTest(point);
+      const sector = this.sectionButton.isHeld || this.cancelSelection ? null : this.hitTest(point);
+      const section = this.section;
       this.closeMenu(sector);
-      return { kind: "menu", selection: sector ? sector.id : null };
+      return { kind: "menu", section, selection: sector && !sector.reserved ? sector.id : null, item: sector };
     }
     if (this.state === "charging") {
       this.cancelTick();
@@ -322,6 +358,8 @@ class PressurePieMenu {
   }
 
   cancel() {
+    this.cancelPendingRelease();
+    this.sectionButton.cancel();
     this.pressureInput.stop();
     this.cancelTick();
     this.hideCharge();
@@ -334,6 +372,9 @@ class PressurePieMenu {
   }
 
   destroy() {
+    this.cancelPendingRelease();
+    this.finishSectionTransition();
+    this.sectionButton.reset();
     this.pressureInput.destroy();
     this.cancelTick();
     this.cancelComplete();
@@ -346,6 +387,7 @@ class PressurePieMenu {
     this.chargeEl = null;
     this.chargeRing = null;
     this.menuEl = null;
+    this.pageEl = null;
     this.pointerEl = null;
     this.sectorEls.clear();
     this.state = "idle";
@@ -468,12 +510,18 @@ class PressurePieMenu {
         this.chargeEl?.classList.remove("is-visible", "is-complete");
       }, 200);
     }
-    this.menuCenter = { ...this.position };
+    const inset = OUTER_RADIUS + 8;
+    const fit = (value, size) => Number.isFinite(size) ? Math.max(Math.min(inset, size / 2), Math.min(size - inset, value)) : value;
+    this.menuCenter = { x: fit(this.position.x, this.win.innerWidth), y: fit(this.position.y, this.win.innerHeight) };
+    this.sectionGuard = this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
     this.showMenu();
     this.onOpen();
   }
 
   resetPress() {
+    this.cancelPendingRelease();
+    this.sectionButton.cancel();
+    this.finishSectionTransition();
     this.pressureInput.stop();
     this.cancelTick();
     this.cancelHoldTimer();
@@ -487,6 +535,7 @@ class PressurePieMenu {
     this.progress = 0;
     this.belowSince = 0;
     this.setActiveSector(null);
+    this.sectionGuard = null;
   }
 
   cancelClose() {
@@ -548,20 +597,19 @@ class PressurePieMenu {
     }
   }
 
-  buildMenu() {
-    if (this.menuEl) return;
-    const el = this.doc.createElement("div");
-    el.className = "graphite-pie";
-    el.setAttribute("aria-hidden", "true");
-    const svg = createSvgElement(this.doc, "svg", { viewBox: "-112 -112 224 224", "aria-hidden": "true" });
-
-    SECTORS.forEach((definition) => {
-      const sector = pieSectorForPen(definition, this.getPenId());
+  buildPage() {
+    const page = createSvgElement(this.doc, "g", { class: "graphite-pie-page", "data-section": this.section });
+    this.sectorEls.clear();
+    const sectors = this.section === "settings" ? SETTINGS_SECTORS : SECTORS;
+    sectors.forEach((definition) => {
+      const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId()) : definition;
       const group = createSvgElement(this.doc, "g", {
         class: `graphite-pie-sector tone-${sector.tone}`,
         "data-sector": sector.id,
         ...(sector.toolId ? { "data-tool": sector.toolId } : {}),
-        ...(sector.penId ? { "data-pen": sector.penId } : {})
+        ...(sector.penId ? { "data-pen": sector.penId } : {}),
+        ...(sector.settingId ? { "data-setting": sector.settingId } : {}),
+        ...(sector.reserved ? { "data-reserved": "true", "aria-disabled": "true" } : {})
       });
       group.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS) }));
       const position = polar(sector.angle, LABEL_RADIUS);
@@ -572,17 +620,29 @@ class PressurePieMenu {
         ...(sector.id === "top" && sector.toolId ? { textLength: 68, lengthAdjust: "spacingAndGlyphs" } : {})
       });
       if (sector.labelLines) {
-        label.setAttribute("aria-label", sector.label);
+        label.setAttribute("aria-label", sector.reserved ? `${sector.label} — скоро` : sector.label);
         sector.labelLines.forEach((line, index) => {
           const span = createSvgElement(this.doc, "tspan", { x: position.x, y: position.y + (index - (sector.labelLines.length - 1) / 2) * 12 });
+          if (sector.reserved && index > 0) span.setAttribute("class", "graphite-pie-label-detail");
           span.textContent = line;
           label.appendChild(span);
         });
       } else label.textContent = sector.label;
       group.appendChild(label);
-      svg.appendChild(group);
+      page.appendChild(group);
       this.sectorEls.set(sector.id, group);
     });
+    return page;
+  }
+
+  buildMenu() {
+    if (this.menuEl) return;
+    const el = this.doc.createElement("div");
+    el.className = "graphite-pie";
+    el.setAttribute("aria-hidden", "true");
+    const svg = createSvgElement(this.doc, "svg", { viewBox: "-112 -112 224 224", "aria-hidden": "true" });
+    this.pageEl = this.buildPage();
+    svg.appendChild(this.pageEl);
 
     const pointer = createSvgElement(this.doc, "g", { class: "graphite-pie-pointer" });
     pointer.appendChild(createSvgElement(this.doc, "circle", { class: "graphite-pie-pointer-ring", r: 8 }));
@@ -597,14 +657,12 @@ class PressurePieMenu {
 
   showMenu() {
     this.buildMenu();
-    for (const definition of SECTORS) {
-      if (!definition.penId) continue;
-      const sector = pieSectorForPen(definition, this.getPenId()), group = this.sectorEls.get(sector.id);
-      group.setAttribute("data-pen", sector.penId);
-      const label = group.children[1];
-      label.setAttribute("aria-label", sector.label);
-      sector.labelLines.forEach((line, index) => { label.children[index].textContent = line; });
-    }
+    this.finishSectionTransition();
+    this.setActiveSector(null);
+    this.pageEl.remove();
+    this.pageEl = this.buildPage();
+    this.pointerEl.parentNode.insertBefore(this.pageEl, this.pointerEl);
+    this.menuEl.setAttribute("data-section", this.section);
     this.cancelClose();
     this.menuEl.style.left = `${this.menuCenter.x}px`;
     this.menuEl.style.top = `${this.menuCenter.y}px`;
@@ -612,10 +670,13 @@ class PressurePieMenu {
     void this.menuEl.offsetWidth;
     this.menuEl.classList.add("is-open");
     this.setActiveSector(null);
-    this.updatePointer(this.menuCenter);
+    this.updatePointer(this.position);
   }
 
   closeMenu(sector) {
+    this.cancelPendingRelease();
+    this.sectionButton.cancel();
+    this.finishSectionTransition();
     this.setActiveSector(sector);
     if (!this.menuEl) {
       this.state = "idle";
@@ -636,11 +697,127 @@ class PressurePieMenu {
     if (!this.menuCenter || !point) return null;
     const dx = point.x - this.menuCenter.x;
     const dy = point.y - this.menuCenter.y;
+    if (this.sectionGuard) {
+      if (Math.hypot(dx, dy) >= this.settings.menuDeadZonePx && this.distance(point, this.sectionGuard) < SECTION_REARM_PX) return null;
+      this.sectionGuard = null;
+    }
     if (Math.hypot(dx, dy) < this.settings.menuDeadZonePx) return null;
     let angle = Math.atan2(dy, dx) * 180 / Math.PI;
     if (angle < 0) angle += 360;
     const index = Math.floor(((angle + 120) % 360) / 60);
-    return pieSectorForPen(SECTORS[index], this.getPenId()) || null;
+    return this.section === "settings" ? SETTINGS_SECTORS[index] || null : pieSectorForPen(SECTORS[index], this.getPenId()) || null;
+  }
+
+  keyDown(event) {
+    const consumed = this.sectionButton.keyDown(event, this.isOpen);
+    if (consumed && this.pendingRelease) {
+      this.pendingRelease.button = true;
+      this.pendingRelease.cancelSelection = true;
+    }
+    return consumed;
+  }
+  keyUp(event) { return this.sectionButton.keyUp(event); }
+
+  cancelPendingRelease() {
+    if (this.releaseTimer !== null) this.win.clearTimeout(this.releaseTimer);
+    this.releaseTimer = null;
+    this.pendingRelease = null;
+  }
+
+  confirmRelease() {
+    const pending = this.pendingRelease;
+    if (!pending) return;
+    this.cancelPendingRelease();
+    this.cancelSelection ||= pending.cancelSelection;
+    // A queued Space tap without a renewed physical contact is a real lift,
+    // not a page change. Its trailing key-up still belongs to this button.
+    this.sectionButton.cancel();
+    this.onRelease(this.release(pending.sample));
+  }
+
+  handleReleasePointer(event, releasePoint) {
+    if (!this.isOpen || event.pointerType !== "pen") return false;
+    const button = this.sectionButton;
+    if (["pointerdown", "pointermove", "pointerrawupdate", "pointerup"].includes(event.type) &&
+        button.isStalePointer(event)) { button.consume(event); return true; }
+    const contactPacket = ["pointerdown", "pointermove", "pointerrawupdate"].includes(event.type);
+    const barrel = (event.buttons & 2) !== 0 || event.button === 2;
+    const pending = this.pendingRelease;
+    if (pending) {
+      if (event.type === "pointercancel" || (event.type === "pointerout" && event.relatedTarget === null) ||
+          event.button === 5 || (event.buttons & 32) !== 0) {
+        this.cancelPendingRelease();
+        return false;
+      }
+      if (barrel) pending.button = pending.cancelSelection = true;
+      if (contactPacket && event.pressure > 0) {
+        if (pending.button && this.distance(this.point(event), pending.point) <= RECONTACT_PX) {
+          const taps = pending.taps;
+          this.cancelPendingRelease();
+          for (let i = 0; i < taps; i++) this.toggleSection();
+          // The host consumes/re-captures this tip-down as the same Pie contact.
+          return false;
+        }
+        this.confirmRelease();
+        return false;
+      }
+      if (contactPacket || event.type === "pointerup" || event.type === "lostpointercapture") {
+        if (barrel) button.pointer(event, true);
+        button.rememberPointerTime(event);
+        button.consume(event);
+        return true;
+      }
+    }
+    const recent = button.lastCommit && this.now() - button.lastCommit.at <= RELEASE_GRACE_MS;
+    const lostAfterButton = event.type === "lostpointercapture" && !button.captureTail && (button.isHeld || recent);
+    if ((event.type === "pointerup" && event.button === 0 || lostAfterButton) &&
+        event.buttons === 0 && event.pressure === 0) {
+      const point = this.point(releasePoint);
+      this.pendingRelease = { point: this.point(event), sample: { clientX: point.x, clientY: point.y, pressure: 0 },
+        button: button.isHeld || Boolean(recent), taps: 0,
+        cancelSelection: this.cancelSelection || button.isHeld || event.type === "lostpointercapture" };
+      button.rememberPointerTime(event);
+      this.releaseTimer = this.win.setTimeout(() => this.confirmRelease(), RELEASE_GRACE_MS);
+      button.consume(event);
+      return true;
+    }
+    return false;
+  }
+
+  handleButtonPointer(event, releasePoint = event) {
+    if (event.pointerId !== this.pointerId) {
+      if (this.isOpen || (!this.sectionButton.isHeld && !this.sectionButton.nativeSeen) || event.pointerType !== "pen") return false;
+      this.pointerId = event.pointerId;
+    }
+    if (this.handleReleasePointer(event, releasePoint)) return true;
+    if (!this.isOpen && !this.sectionButton.isHeld && !this.sectionButton.nativeSeen) return false;
+    const held = this.sectionButton.isHeld;
+    const consumed = this.sectionButton.pointer(event, this.isOpen);
+    if (!consumed && this.isOpen && event.type === "pointerup" && this.sectionButton.isTipUp(event) && held) this.cancelSelection = true;
+    return consumed;
+  }
+
+  finishSectionTransition() { if (this.menuEl) finishMenuPageTransition(this.menuEl); }
+
+  toggleSection() {
+    if (!this.isOpen) return false;
+    this.finishSectionTransition();
+    this.setActiveSector(null);
+    const outgoing = this.pageEl, direction = this.section === "tools" ? 1 : -1;
+    this.section = this.section === "tools" ? "settings" : "tools";
+    this.sectionGuard = this.position && this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
+    this.pageEl = this.buildPage();
+    outgoing.parentNode.insertBefore(this.pageEl, this.pointerEl);
+    outgoing.setAttribute("aria-hidden", "true");
+    this.menuEl.setAttribute("data-section", this.section);
+    // The pointer and anchor never rotate. Retiring an interrupted page also
+    // retires its inert outgoing surface, using the selectors' shared timeline.
+    playMenuPageTransition(this, this.menuEl, [
+      { element: outgoing, keyframes: [{ opacity: 1, transform: "rotate(0deg) scale(1)" }, { opacity: 0, transform: `rotate(${-direction * 9}deg) scale(.94)` }] },
+      { element: this.pageEl, keyframes: [{ opacity: 0, transform: `rotate(${direction * 9}deg) scale(.94)` }, { opacity: 1, transform: "rotate(0deg) scale(1)" }] }
+    ], () => outgoing.remove());
+    this.onSectionChange(this.section);
+    return true;
   }
 
   setActiveSector(sector) {
@@ -668,6 +845,8 @@ module.exports = {
   PIE_DEFAULTS,
   normalizePieSettings,
   PIE_SECTORS: SECTORS,
+  PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,
+  PIE_RELEASE_GRACE_MS: RELEASE_GRACE_MS,
   pieSectorForPen,
   pieDurationForPressure: durationForPressure
 };

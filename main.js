@@ -12845,9 +12845,394 @@ var require_pen_pressure = __commonJS((exports2, module2) => {
   module2.exports = { PenPressureInput };
 });
 
+// src/pie-section-button.js
+var require_pie_section_button = __commonJS((exports2, module2) => {
+  var SOURCE_MERGE_MS = 80;
+
+  class PieSectionButton {
+    constructor(onTap, now = () => performance.now()) {
+      this.onTap = onTap;
+      this.now = now;
+      this.reset();
+    }
+    get isHeld() {
+      return this.spaceDown || this.barrelDown;
+    }
+    consume(event) {
+      event.preventDefault();
+      event.stopPropagation?.();
+    }
+    keyDown(event, enabled) {
+      if (event.code !== "Space" && event.key !== " ")
+        return false;
+      if (!enabled && !this.isHeld)
+        return false;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing || event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || ""))
+        return false;
+      this.consume(event);
+      if (event.repeat || this.spaceDown)
+        return true;
+      this.begin("space", enabled);
+      this.spaceDown = true;
+      return true;
+    }
+    keyUp(event) {
+      if (event.code !== "Space" && event.key !== " " || !this.spaceDown)
+        return false;
+      this.consume(event);
+      this.spaceDown = false;
+      this.commit();
+      return true;
+    }
+    isTipUp(event) {
+      if (event.button === 2 || (event.buttons & 1) !== 0)
+        return false;
+      if (event.type === "pointerup")
+        return true;
+      return this.chordedTip && event.pressure === 0 && event.button === 0 && (event.buttons & 2) !== 0 && (event.type === "pointermove" || event.type === "pointerrawupdate");
+    }
+    isStalePointer(event) {
+      return Number.isFinite(event.timeStamp) && (event.timeStamp < this.inputTime || event.type === "pointermove" && event.timeStamp <= this.rawTime);
+    }
+    rememberPointerTime(event) {
+      if (!Number.isFinite(event.timeStamp))
+        return;
+      this.inputTime = event.timeStamp;
+      if (event.type === "pointerrawupdate")
+        this.rawTime = event.timeStamp;
+    }
+    pointer(event, enabled) {
+      if (event.pointerType !== "pen" || event.isPrimary === false)
+        return false;
+      const down = (event.buttons & 2) !== 0 || event.type === "pointerdown" && event.button === 2;
+      if (!enabled && !this.isHeld) {
+        if (down || event.type === "pointerdown")
+          this.nativeSeen = false;
+        if (!this.nativeSeen || down || event.button !== 2)
+          return false;
+        this.consume(event);
+        return true;
+      }
+      if (event.type === "pointercancel" || event.type === "lostpointercapture") {
+        if (enabled && event.type === "lostpointercapture" && this.captureTail) {
+          this.consume(event);
+          return true;
+        }
+        this.cancel();
+        if (!enabled) {
+          this.consume(event);
+          return true;
+        }
+        return false;
+      }
+      if (event.type === "pointerout")
+        return false;
+      if (this.isStalePointer(event)) {
+        this.consume(event);
+        return true;
+      }
+      this.rememberPointerTime(event);
+      const wasDown = this.barrelDown;
+      const tipUp = this.isTipUp(event);
+      if (event.type === "pointerup" && !tipUp)
+        this.captureTail = true;
+      else if (event.type === "pointerdown" || (event.buttons & 1) !== 0 || event.pressure > 0)
+        this.captureTail = false;
+      if (tipUp)
+        this.cancel();
+      if (down && !wasDown)
+        this.begin("button", enabled && !tipUp);
+      if (down)
+        this.nativeSeen = true;
+      if (!down)
+        this.chordedTip = false;
+      else if ((event.buttons & 1) !== 0)
+        this.chordedTip = true;
+      this.barrelDown = down;
+      if (wasDown && !down && !this.spaceDown)
+        this.commit();
+      if (tipUp)
+        return false;
+      if (event.type === "pointerup") {
+        this.consume(event);
+        return true;
+      }
+      if (down || wasDown || this.spaceDown || event.button === 2) {
+        this.consume(event);
+        return event.type === "pointerdown" || !enabled;
+      }
+      return false;
+    }
+    commit() {
+      const pending = this.pending;
+      this.pending = false;
+      if (pending) {
+        this.lastCommit = { at: this.now(), sources: new Set(this.sources) };
+        this.onTap();
+      }
+    }
+    begin(source, enabled) {
+      if (this.isHeld) {
+        this.sources.add(source);
+        this.lastCommit?.sources.add(source);
+        return;
+      }
+      const previous = this.lastCommit;
+      const duplicate = previous && this.now() - previous.at <= SOURCE_MERGE_MS && !previous.sources.has(source);
+      if (duplicate)
+        previous.sources.add(source);
+      this.sources = new Set([source]);
+      this.pending = enabled && !duplicate;
+    }
+    cancel() {
+      this.pending = this.captureTail = false;
+    }
+    reset({ preserveRelease = false } = {}) {
+      const nativeTail = preserveRelease && (this.nativeSeen || this.barrelDown);
+      this.spaceDown = this.barrelDown = this.pending = false;
+      this.chordedTip = this.captureTail = false;
+      this.nativeSeen = nativeTail;
+      this.sources = new Set;
+      this.lastCommit = null;
+      this.inputTime = this.rawTime = -Infinity;
+    }
+  }
+  module2.exports = { PieSectionButton };
+});
+
+// src/menu-motion.js
+var require_menu_motion = __commonJS((exports2, module2) => {
+  var MENU_MOTION = { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" };
+  var MENU_EXIT_MOTION = { duration: 100, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" };
+  var MENU_PAGE_MOTION = { duration: 220, easing: "cubic-bezier(.2,.7,.2,1)", fill: "both" };
+  var entrances = new WeakMap;
+  var exits = new WeakMap;
+  var pages = new WeakMap;
+  function finishMenuEntrance(element) {
+    entrances.get(element)?.();
+  }
+  function finishMenuPageTransition(element) {
+    pages.get(element)?.();
+  }
+  function finishMenuMotion(element) {
+    finishMenuEntrance(element);
+    finishMenuPageTransition(element);
+  }
+  function cloneMenuSurface(element) {
+    const shell = element.cloneNode(true), scroll = [], win = element.ownerDocument.defaultView;
+    const copy = (source, target) => {
+      target.removeAttribute("id");
+      if (source.scrollTop || source.scrollLeft)
+        scroll.push({ target, top: source.scrollTop, left: source.scrollLeft });
+      for (const key of ["value", "checked", "indeterminate"])
+        if (key in source)
+          target[key] = source[key];
+      const animations = source.getAnimations?.().filter((animation) => animation.effect?.target === source) || [];
+      if (animations.length) {
+        const style = win.getComputedStyle(source);
+        for (const animation of animations)
+          for (const frame of animation.effect.getKeyframes()) {
+            for (const key of Object.keys(frame))
+              if (!["offset", "computedOffset", "easing", "composite"].includes(key)) {
+                if (key.startsWith("--"))
+                  target.style.setProperty(key, style.getPropertyValue(key));
+                else
+                  target.style[key] = style[key];
+              }
+          }
+      }
+      [...source.children].forEach((child, index) => copy(child, target.children[index]));
+    };
+    copy(element, shell);
+    shell.inert = true;
+    shell.setAttribute("aria-hidden", "true");
+    shell.removeAttribute("role");
+    shell.classList.add("graphite-menu-snapshot");
+    return { element: shell, restoreScroll: () => {
+      for (const { target, top, left } of scroll) {
+        target.scrollTop = top;
+        target.scrollLeft = left;
+      }
+    } };
+  }
+  function playMenuPageTransition(view, element, effects, cleanup) {
+    finishMenuPageTransition(element);
+    if (view.motionQuery?.matches || effects.some((effect) => !effect.element.animate)) {
+      cleanup();
+      return;
+    }
+    const doc = element.ownerDocument, win = doc.defaultView, preference = view.motionQuery;
+    const animations = effects.map((effect) => effect.element.animate(effect.keyframes, MENU_PAGE_MOTION));
+    let timer;
+    const finish = () => {
+      if (pages.get(element) !== finish)
+        return;
+      pages.delete(element);
+      win.clearTimeout(timer);
+      preference?.removeEventListener?.("change", onMotion);
+      for (const animation of animations) {
+        animation.onfinish = animation.oncancel = null;
+        animation.cancel();
+      }
+      cleanup();
+    };
+    const onMotion = () => {
+      if (preference.matches)
+        finish();
+    }, completed = new Set;
+    pages.set(element, finish);
+    for (const animation of animations) {
+      animation.oncancel = finish;
+      animation.onfinish = () => {
+        completed.add(animation);
+        if (completed.size === animations.length)
+          finish();
+      };
+    }
+    preference?.addEventListener?.("change", onMotion);
+    const settle = () => {
+      if (pages.get(element) !== finish)
+        return;
+      const running = animations.filter((animation) => animation.playState && animation.playState !== "finished");
+      if (doc.visibilityState === "hidden" || !running.length)
+        finish();
+      else
+        timer = win.setTimeout(settle, Math.max(16, ...running.map((animation) => MENU_PAGE_MOTION.duration - (animation.currentTime || 0))));
+    };
+    timer = win.setTimeout(settle, MENU_PAGE_MOTION.duration);
+    return finish;
+  }
+  function playMenuEntrance(view, element, { unfold = false } = {}) {
+    finishMenuEntrance(element);
+    if (!element?.animate || view?.motionQuery?.matches)
+      return;
+    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
+    const frames = unfold ? [{ opacity: 0, clipPath: "inset(-48px -48px 100% -48px)" }, { opacity: 1, clipPath: "inset(-48px -48px -48px -48px)" }] : [{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }];
+    const animation = element.animate(frames, MENU_MOTION);
+    let timer;
+    const finish = () => {
+      if (entrances.get(element) !== finish)
+        return;
+      entrances.delete(element);
+      win.clearTimeout(timer);
+      preference?.removeEventListener?.("change", onMotion);
+      animation.onfinish = animation.oncancel = null;
+      animation.cancel();
+    };
+    const onMotion = () => {
+      if (preference.matches)
+        finish();
+    };
+    entrances.set(element, finish);
+    animation.onfinish = animation.oncancel = finish;
+    preference?.addEventListener?.("change", onMotion);
+    const settle = () => {
+      if (entrances.get(element) !== finish)
+        return;
+      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
+        finish();
+      else
+        timer = win.setTimeout(settle, Math.max(16, MENU_MOTION.duration - (animation.currentTime || 0)));
+    };
+    timer = win.setTimeout(settle, MENU_MOTION.duration);
+  }
+  function finishMenuExits(view, owner) {
+    for (const exit of [...exits.get(view)?.values() || []])
+      if (!owner || exit.owner === owner)
+        exit.finish();
+  }
+  function playMenuExit(view, element, { owner = element } = {}) {
+    if (!element?.animate || view?.motionQuery?.matches)
+      return;
+    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
+    const style = win.getComputedStyle(element);
+    if (element.hidden || style.visibility === "hidden" || style.display === "none")
+      return;
+    const rect = element.getBoundingClientRect(), opacity = style.opacity || "1", clipPath = style.clipPath || "none";
+    const snapshot = cloneMenuSurface(element), shell = snapshot.element;
+    if (!shell.animate)
+      return;
+    finishMenuExits(view);
+    finishMenuMotion(element);
+    shell.classList.add("graphite-menu-exit");
+    shell.setAttribute("data-graphite-ui", "true");
+    Object.assign(shell.style, {
+      position: "fixed",
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      right: "auto",
+      bottom: "auto",
+      width: `${rect.width ?? rect.right - rect.left}px`,
+      height: `${rect.height ?? rect.bottom - rect.top}px`,
+      minWidth: "0",
+      minHeight: "0",
+      maxWidth: "none",
+      maxHeight: "none",
+      margin: "0",
+      boxSizing: "border-box",
+      transform: "none",
+      translate: "0 0",
+      opacity,
+      clipPath,
+      zIndex: "1003",
+      pointerEvents: "none"
+    });
+    doc.body.appendChild(shell);
+    snapshot.restoreScroll();
+    const animation = shell.animate([{ opacity }, { opacity: 0 }], MENU_EXIT_MOTION);
+    let active = exits.get(view), timer;
+    if (!active)
+      exits.set(view, active = new Map);
+    const finish = () => {
+      if (active.get(shell)?.finish !== finish)
+        return;
+      active.delete(shell);
+      if (!active.size)
+        exits.delete(view);
+      win.clearTimeout(timer);
+      preference?.removeEventListener?.("change", onMotion);
+      animation.onfinish = animation.oncancel = null;
+      shell.remove();
+      animation.cancel();
+    };
+    const onMotion = () => {
+      if (preference.matches)
+        finish();
+    };
+    active.set(shell, { owner, finish });
+    animation.onfinish = animation.oncancel = finish;
+    preference?.addEventListener?.("change", onMotion);
+    const settle = () => {
+      if (active.get(shell)?.finish !== finish)
+        return;
+      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
+        finish();
+      else
+        timer = win.setTimeout(settle, Math.max(16, MENU_EXIT_MOTION.duration - (animation.currentTime || 0)));
+    };
+    timer = win.setTimeout(settle, MENU_EXIT_MOTION.duration);
+    return shell;
+  }
+  module2.exports = {
+    MENU_MOTION,
+    MENU_EXIT_MOTION,
+    MENU_PAGE_MOTION,
+    playMenuEntrance,
+    finishMenuEntrance,
+    playMenuExit,
+    finishMenuExits,
+    cloneMenuSurface,
+    playMenuPageTransition,
+    finishMenuPageTransition,
+    finishMenuMotion
+  };
+});
+
 // src/pie-menu.js
 var require_pie_menu = __commonJS((exports2, module2) => {
   var { PenPressureInput } = require_pen_pressure();
+  var { PieSectionButton } = require_pie_section_button();
+  var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
   var SVG_NS = "http://www.w3.org/2000/svg";
   var PIE_DEFAULTS = Object.freeze({
     minPressure: 0.65,
@@ -12865,6 +13250,9 @@ var require_pie_menu = __commonJS((exports2, module2) => {
   var OUTER_RADIUS = 91;
   var LABEL_RADIUS = 61;
   var SECTOR_GAP_DEG = 5.5;
+  var SECTION_REARM_PX = 8;
+  var RELEASE_GRACE_MS = 140;
+  var RECONTACT_PX = 12;
   var SECTORS = [
     { id: "top", label: "Трансформация", toolId: "transform", angle: -90, tone: 1 },
     { id: "upper-right", label: "Ножницы", toolId: "scissors", angle: -30, tone: 2 },
@@ -12873,6 +13261,15 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     { id: "lower-left", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"], penId: "accent-pen", angle: 150, tone: 3 },
     { id: "upper-left", label: "Перо комментариев", labelLines: ["Перо", "комментариев"], penId: "comment-pen", angle: 210, tone: 2 }
   ];
+  var SETTINGS_SECTORS = SECTORS.map((sector, index) => Object.freeze({
+    id: sector.id,
+    angle: sector.angle,
+    tone: sector.tone,
+    settingId: `pen-slot-${index + 1}`,
+    label: `Слот ${index + 1}`,
+    labelLines: [`Слот ${index + 1}`, "Скоро"],
+    reserved: true
+  }));
   function pieSectorForPen(sector, penId) {
     return sector?.penId === "accent-pen" && penId === "accent-pen" || sector?.penId === "comment-pen" && penId === "comment-pen" ? { ...sector, label: "Основная ручка", labelLines: ["Основная", "ручка"], penId: "primary-pen" } : sector;
   }
@@ -12942,6 +13339,15 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.onOpen = typeof options.onOpen === "function" ? options.onOpen : () => {};
       this.onPressure = typeof options.onPressure === "function" ? options.onPressure : () => {};
       this.getPenId = typeof options.getPenId === "function" ? options.getPenId : () => "primary-pen";
+      this.onSectionChange = typeof options.onSectionChange === "function" ? options.onSectionChange : () => {};
+      this.onRelease = typeof options.onRelease === "function" ? options.onRelease : () => {};
+      this.motionQuery = this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
+      this.sectionButton = new PieSectionButton(() => {
+        if (this.pendingRelease)
+          this.pendingRelease.taps++;
+        else
+          this.toggleSection();
+      }, () => this.now());
       this.settings = normalizePieSettings(options.settings);
       this.pressureInput = new PenPressureInput(this.win, (sample) => {
         const result = this.moveSample(sample);
@@ -12969,6 +13375,13 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.chargeRing = null;
       this.chargeLength = 0;
       this.menuEl = null;
+      this.pageEl = null;
+      this.section = "tools";
+      this.sectionGuard = null;
+      this.cancelSelection = false;
+      this.pointerId = null;
+      this.pendingRelease = null;
+      this.releaseTimer = null;
       this.sectorEls = new Map;
       this.pointerEl = null;
       this.activeSector = null;
@@ -12999,12 +13412,20 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       return this.win.performance?.now?.() ?? Date.now();
     }
     arm(sample) {
+      this.cancelPendingRelease();
+      this.finishSectionTransition();
+      if (!this.sectionButton.isHeld)
+        this.sectionButton.reset();
       this.cancelClose();
       this.cancelTick();
       this.cancelComplete();
       this.cancelHoldTimer();
       this.hideCharge(true);
       this.state = "armed";
+      this.section = "tools";
+      this.sectionGuard = null;
+      this.cancelSelection = false;
+      this.pointerId = sample.pointerId ?? null;
       this.anchor = this.point(sample);
       this.position = { ...this.anchor };
       this.menuCenter = null;
@@ -13111,12 +13532,14 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       }
     }
     release(sample) {
+      this.cancelPendingRelease();
       this.pressureInput.stop();
       const point = sample ? this.point(sample) : this.position;
       if (this.state === "open") {
-        const sector = this.hitTest(point);
+        const sector = this.sectionButton.isHeld || this.cancelSelection ? null : this.hitTest(point);
+        const section = this.section;
         this.closeMenu(sector);
-        return { kind: "menu", selection: sector ? sector.id : null };
+        return { kind: "menu", section, selection: sector && !sector.reserved ? sector.id : null, item: sector };
       }
       if (this.state === "charging") {
         this.cancelTick();
@@ -13136,6 +13559,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       return { kind: "idle", selection: null };
     }
     cancel() {
+      this.cancelPendingRelease();
+      this.sectionButton.cancel();
       this.pressureInput.stop();
       this.cancelTick();
       this.hideCharge();
@@ -13147,6 +13572,9 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.resetPress();
     }
     destroy() {
+      this.cancelPendingRelease();
+      this.finishSectionTransition();
+      this.sectionButton.reset();
       this.pressureInput.destroy();
       this.cancelTick();
       this.cancelComplete();
@@ -13159,6 +13587,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.chargeEl = null;
       this.chargeRing = null;
       this.menuEl = null;
+      this.pageEl = null;
       this.pointerEl = null;
       this.sectorEls.clear();
       this.state = "idle";
@@ -13277,11 +13706,17 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           this.chargeEl?.classList.remove("is-visible", "is-complete");
         }, 200);
       }
-      this.menuCenter = { ...this.position };
+      const inset = OUTER_RADIUS + 8;
+      const fit = (value, size) => Number.isFinite(size) ? Math.max(Math.min(inset, size / 2), Math.min(size - inset, value)) : value;
+      this.menuCenter = { x: fit(this.position.x, this.win.innerWidth), y: fit(this.position.y, this.win.innerHeight) };
+      this.sectionGuard = this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
       this.showMenu();
       this.onOpen();
     }
     resetPress() {
+      this.cancelPendingRelease();
+      this.sectionButton.cancel();
+      this.finishSectionTransition();
       this.pressureInput.stop();
       this.cancelTick();
       this.cancelHoldTimer();
@@ -13295,6 +13730,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.progress = 0;
       this.belowSince = 0;
       this.setActiveSector(null);
+      this.sectionGuard = null;
     }
     cancelClose() {
       if (this.closeTimer !== null) {
@@ -13354,20 +13790,19 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         this.chargeEl.style.opacity = "";
       }
     }
-    buildMenu() {
-      if (this.menuEl)
-        return;
-      const el = this.doc.createElement("div");
-      el.className = "graphite-pie";
-      el.setAttribute("aria-hidden", "true");
-      const svg = createSvgElement(this.doc, "svg", { viewBox: "-112 -112 224 224", "aria-hidden": "true" });
-      SECTORS.forEach((definition) => {
-        const sector = pieSectorForPen(definition, this.getPenId());
+    buildPage() {
+      const page = createSvgElement(this.doc, "g", { class: "graphite-pie-page", "data-section": this.section });
+      this.sectorEls.clear();
+      const sectors = this.section === "settings" ? SETTINGS_SECTORS : SECTORS;
+      sectors.forEach((definition) => {
+        const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId()) : definition;
         const group = createSvgElement(this.doc, "g", {
           class: `graphite-pie-sector tone-${sector.tone}`,
           "data-sector": sector.id,
           ...sector.toolId ? { "data-tool": sector.toolId } : {},
-          ...sector.penId ? { "data-pen": sector.penId } : {}
+          ...sector.penId ? { "data-pen": sector.penId } : {},
+          ...sector.settingId ? { "data-setting": sector.settingId } : {},
+          ...sector.reserved ? { "data-reserved": "true", "aria-disabled": "true" } : {}
         });
         group.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS) }));
         const position = polar(sector.angle, LABEL_RADIUS);
@@ -13378,18 +13813,31 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           ...sector.id === "top" && sector.toolId ? { textLength: 68, lengthAdjust: "spacingAndGlyphs" } : {}
         });
         if (sector.labelLines) {
-          label.setAttribute("aria-label", sector.label);
+          label.setAttribute("aria-label", sector.reserved ? `${sector.label} — скоро` : sector.label);
           sector.labelLines.forEach((line, index) => {
             const span = createSvgElement(this.doc, "tspan", { x: position.x, y: position.y + (index - (sector.labelLines.length - 1) / 2) * 12 });
+            if (sector.reserved && index > 0)
+              span.setAttribute("class", "graphite-pie-label-detail");
             span.textContent = line;
             label.appendChild(span);
           });
         } else
           label.textContent = sector.label;
         group.appendChild(label);
-        svg.appendChild(group);
+        page.appendChild(group);
         this.sectorEls.set(sector.id, group);
       });
+      return page;
+    }
+    buildMenu() {
+      if (this.menuEl)
+        return;
+      const el = this.doc.createElement("div");
+      el.className = "graphite-pie";
+      el.setAttribute("aria-hidden", "true");
+      const svg = createSvgElement(this.doc, "svg", { viewBox: "-112 -112 224 224", "aria-hidden": "true" });
+      this.pageEl = this.buildPage();
+      svg.appendChild(this.pageEl);
       const pointer = createSvgElement(this.doc, "g", { class: "graphite-pie-pointer" });
       pointer.appendChild(createSvgElement(this.doc, "circle", { class: "graphite-pie-pointer-ring", r: 8 }));
       pointer.appendChild(createSvgElement(this.doc, "circle", { class: "graphite-pie-pointer-dot", r: 3 }));
@@ -13401,17 +13849,12 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     }
     showMenu() {
       this.buildMenu();
-      for (const definition of SECTORS) {
-        if (!definition.penId)
-          continue;
-        const sector = pieSectorForPen(definition, this.getPenId()), group = this.sectorEls.get(sector.id);
-        group.setAttribute("data-pen", sector.penId);
-        const label = group.children[1];
-        label.setAttribute("aria-label", sector.label);
-        sector.labelLines.forEach((line, index) => {
-          label.children[index].textContent = line;
-        });
-      }
+      this.finishSectionTransition();
+      this.setActiveSector(null);
+      this.pageEl.remove();
+      this.pageEl = this.buildPage();
+      this.pointerEl.parentNode.insertBefore(this.pageEl, this.pointerEl);
+      this.menuEl.setAttribute("data-section", this.section);
       this.cancelClose();
       this.menuEl.style.left = `${this.menuCenter.x}px`;
       this.menuEl.style.top = `${this.menuCenter.y}px`;
@@ -13419,9 +13862,12 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.menuEl.offsetWidth;
       this.menuEl.classList.add("is-open");
       this.setActiveSector(null);
-      this.updatePointer(this.menuCenter);
+      this.updatePointer(this.position);
     }
     closeMenu(sector) {
+      this.cancelPendingRelease();
+      this.sectionButton.cancel();
+      this.finishSectionTransition();
       this.setActiveSector(sector);
       if (!this.menuEl) {
         this.state = "idle";
@@ -13444,13 +13890,138 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         return null;
       const dx = point.x - this.menuCenter.x;
       const dy = point.y - this.menuCenter.y;
+      if (this.sectionGuard) {
+        if (Math.hypot(dx, dy) >= this.settings.menuDeadZonePx && this.distance(point, this.sectionGuard) < SECTION_REARM_PX)
+          return null;
+        this.sectionGuard = null;
+      }
       if (Math.hypot(dx, dy) < this.settings.menuDeadZonePx)
         return null;
       let angle = Math.atan2(dy, dx) * 180 / Math.PI;
       if (angle < 0)
         angle += 360;
       const index = Math.floor((angle + 120) % 360 / 60);
-      return pieSectorForPen(SECTORS[index], this.getPenId()) || null;
+      return this.section === "settings" ? SETTINGS_SECTORS[index] || null : pieSectorForPen(SECTORS[index], this.getPenId()) || null;
+    }
+    keyDown(event) {
+      const consumed = this.sectionButton.keyDown(event, this.isOpen);
+      if (consumed && this.pendingRelease) {
+        this.pendingRelease.button = true;
+        this.pendingRelease.cancelSelection = true;
+      }
+      return consumed;
+    }
+    keyUp(event) {
+      return this.sectionButton.keyUp(event);
+    }
+    cancelPendingRelease() {
+      if (this.releaseTimer !== null)
+        this.win.clearTimeout(this.releaseTimer);
+      this.releaseTimer = null;
+      this.pendingRelease = null;
+    }
+    confirmRelease() {
+      const pending = this.pendingRelease;
+      if (!pending)
+        return;
+      this.cancelPendingRelease();
+      this.cancelSelection ||= pending.cancelSelection;
+      this.sectionButton.cancel();
+      this.onRelease(this.release(pending.sample));
+    }
+    handleReleasePointer(event, releasePoint) {
+      if (!this.isOpen || event.pointerType !== "pen")
+        return false;
+      const button = this.sectionButton;
+      if (["pointerdown", "pointermove", "pointerrawupdate", "pointerup"].includes(event.type) && button.isStalePointer(event)) {
+        button.consume(event);
+        return true;
+      }
+      const contactPacket = ["pointerdown", "pointermove", "pointerrawupdate"].includes(event.type);
+      const barrel = (event.buttons & 2) !== 0 || event.button === 2;
+      const pending = this.pendingRelease;
+      if (pending) {
+        if (event.type === "pointercancel" || event.type === "pointerout" && event.relatedTarget === null || event.button === 5 || (event.buttons & 32) !== 0) {
+          this.cancelPendingRelease();
+          return false;
+        }
+        if (barrel)
+          pending.button = pending.cancelSelection = true;
+        if (contactPacket && event.pressure > 0) {
+          if (pending.button && this.distance(this.point(event), pending.point) <= RECONTACT_PX) {
+            const taps = pending.taps;
+            this.cancelPendingRelease();
+            for (let i = 0;i < taps; i++)
+              this.toggleSection();
+            return false;
+          }
+          this.confirmRelease();
+          return false;
+        }
+        if (contactPacket || event.type === "pointerup" || event.type === "lostpointercapture") {
+          if (barrel)
+            button.pointer(event, true);
+          button.rememberPointerTime(event);
+          button.consume(event);
+          return true;
+        }
+      }
+      const recent = button.lastCommit && this.now() - button.lastCommit.at <= RELEASE_GRACE_MS;
+      const lostAfterButton = event.type === "lostpointercapture" && !button.captureTail && (button.isHeld || recent);
+      if ((event.type === "pointerup" && event.button === 0 || lostAfterButton) && event.buttons === 0 && event.pressure === 0) {
+        const point = this.point(releasePoint);
+        this.pendingRelease = {
+          point: this.point(event),
+          sample: { clientX: point.x, clientY: point.y, pressure: 0 },
+          button: button.isHeld || Boolean(recent),
+          taps: 0,
+          cancelSelection: this.cancelSelection || button.isHeld || event.type === "lostpointercapture"
+        };
+        button.rememberPointerTime(event);
+        this.releaseTimer = this.win.setTimeout(() => this.confirmRelease(), RELEASE_GRACE_MS);
+        button.consume(event);
+        return true;
+      }
+      return false;
+    }
+    handleButtonPointer(event, releasePoint = event) {
+      if (event.pointerId !== this.pointerId) {
+        if (this.isOpen || !this.sectionButton.isHeld && !this.sectionButton.nativeSeen || event.pointerType !== "pen")
+          return false;
+        this.pointerId = event.pointerId;
+      }
+      if (this.handleReleasePointer(event, releasePoint))
+        return true;
+      if (!this.isOpen && !this.sectionButton.isHeld && !this.sectionButton.nativeSeen)
+        return false;
+      const held = this.sectionButton.isHeld;
+      const consumed = this.sectionButton.pointer(event, this.isOpen);
+      if (!consumed && this.isOpen && event.type === "pointerup" && this.sectionButton.isTipUp(event) && held)
+        this.cancelSelection = true;
+      return consumed;
+    }
+    finishSectionTransition() {
+      if (this.menuEl)
+        finishMenuPageTransition(this.menuEl);
+    }
+    toggleSection() {
+      if (!this.isOpen)
+        return false;
+      this.finishSectionTransition();
+      this.setActiveSector(null);
+      const outgoing = this.pageEl, direction = this.section === "tools" ? 1 : -1;
+      this.section = this.section === "tools" ? "settings" : "tools";
+      this.sectionGuard = this.position && this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
+      this.pageEl = this.buildPage();
+      outgoing.parentNode.insertBefore(this.pageEl, this.pointerEl);
+      outgoing.setAttribute("aria-hidden", "true");
+      this.menuEl.setAttribute("data-section", this.section);
+      playMenuPageTransition(this, this.menuEl, [
+        { element: outgoing, keyframes: [{ opacity: 1, transform: "rotate(0deg) scale(1)" }, { opacity: 0, transform: `rotate(${-direction * 9}deg) scale(.94)` }] },
+        { element: this.pageEl, keyframes: [{ opacity: 0, transform: `rotate(${direction * 9}deg) scale(.94)` }, { opacity: 1, transform: "rotate(0deg) scale(1)" }] }
+      ], () => outgoing.remove());
+      this.onSectionChange(this.section);
+      return true;
     }
     setActiveSector(sector) {
       if (this.activeSector === sector)
@@ -13479,6 +14050,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     PIE_DEFAULTS,
     normalizePieSettings,
     PIE_SECTORS: SECTORS,
+    PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,
+    PIE_RELEASE_GRACE_MS: RELEASE_GRACE_MS,
     pieSectorForPen,
     pieDurationForPressure: durationForPressure
   };
@@ -14053,234 +14626,6 @@ var require_stroke_link = __commonJS((exports2, module2) => {
     }
   }
   module2.exports = { StrokeLinkTool, STROKE_LINK_TOOL };
-});
-
-// src/menu-motion.js
-var require_menu_motion = __commonJS((exports2, module2) => {
-  var MENU_MOTION = { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" };
-  var MENU_EXIT_MOTION = { duration: 100, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" };
-  var MENU_PAGE_MOTION = { duration: 220, easing: "cubic-bezier(.2,.7,.2,1)", fill: "both" };
-  var entrances = new WeakMap;
-  var exits = new WeakMap;
-  var pages = new WeakMap;
-  function finishMenuEntrance(element) {
-    entrances.get(element)?.();
-  }
-  function finishMenuPageTransition(element) {
-    pages.get(element)?.();
-  }
-  function finishMenuMotion(element) {
-    finishMenuEntrance(element);
-    finishMenuPageTransition(element);
-  }
-  function cloneMenuSurface(element) {
-    const shell = element.cloneNode(true), scroll = [], win = element.ownerDocument.defaultView;
-    const copy = (source, target) => {
-      target.removeAttribute("id");
-      if (source.scrollTop || source.scrollLeft)
-        scroll.push({ target, top: source.scrollTop, left: source.scrollLeft });
-      for (const key of ["value", "checked", "indeterminate"])
-        if (key in source)
-          target[key] = source[key];
-      const animations = source.getAnimations?.().filter((animation) => animation.effect?.target === source) || [];
-      if (animations.length) {
-        const style = win.getComputedStyle(source);
-        for (const animation of animations)
-          for (const frame of animation.effect.getKeyframes()) {
-            for (const key of Object.keys(frame))
-              if (!["offset", "computedOffset", "easing", "composite"].includes(key)) {
-                if (key.startsWith("--"))
-                  target.style.setProperty(key, style.getPropertyValue(key));
-                else
-                  target.style[key] = style[key];
-              }
-          }
-      }
-      [...source.children].forEach((child, index) => copy(child, target.children[index]));
-    };
-    copy(element, shell);
-    shell.inert = true;
-    shell.setAttribute("aria-hidden", "true");
-    shell.removeAttribute("role");
-    shell.classList.add("graphite-menu-snapshot");
-    return { element: shell, restoreScroll: () => {
-      for (const { target, top, left } of scroll) {
-        target.scrollTop = top;
-        target.scrollLeft = left;
-      }
-    } };
-  }
-  function playMenuPageTransition(view, element, effects, cleanup) {
-    finishMenuPageTransition(element);
-    if (view.motionQuery?.matches || effects.some((effect) => !effect.element.animate)) {
-      cleanup();
-      return;
-    }
-    const doc = element.ownerDocument, win = doc.defaultView, preference = view.motionQuery;
-    const animations = effects.map((effect) => effect.element.animate(effect.keyframes, MENU_PAGE_MOTION));
-    let timer;
-    const finish = () => {
-      if (pages.get(element) !== finish)
-        return;
-      pages.delete(element);
-      win.clearTimeout(timer);
-      preference?.removeEventListener?.("change", onMotion);
-      for (const animation of animations) {
-        animation.onfinish = animation.oncancel = null;
-        animation.cancel();
-      }
-      cleanup();
-    };
-    const onMotion = () => {
-      if (preference.matches)
-        finish();
-    }, completed = new Set;
-    pages.set(element, finish);
-    for (const animation of animations) {
-      animation.oncancel = finish;
-      animation.onfinish = () => {
-        completed.add(animation);
-        if (completed.size === animations.length)
-          finish();
-      };
-    }
-    preference?.addEventListener?.("change", onMotion);
-    const settle = () => {
-      if (pages.get(element) !== finish)
-        return;
-      const running = animations.filter((animation) => animation.playState && animation.playState !== "finished");
-      if (doc.visibilityState === "hidden" || !running.length)
-        finish();
-      else
-        timer = win.setTimeout(settle, Math.max(16, ...running.map((animation) => MENU_PAGE_MOTION.duration - (animation.currentTime || 0))));
-    };
-    timer = win.setTimeout(settle, MENU_PAGE_MOTION.duration);
-    return finish;
-  }
-  function playMenuEntrance(view, element, { unfold = false } = {}) {
-    finishMenuEntrance(element);
-    if (!element?.animate || view?.motionQuery?.matches)
-      return;
-    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
-    const frames = unfold ? [{ opacity: 0, clipPath: "inset(-48px -48px 100% -48px)" }, { opacity: 1, clipPath: "inset(-48px -48px -48px -48px)" }] : [{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }];
-    const animation = element.animate(frames, MENU_MOTION);
-    let timer;
-    const finish = () => {
-      if (entrances.get(element) !== finish)
-        return;
-      entrances.delete(element);
-      win.clearTimeout(timer);
-      preference?.removeEventListener?.("change", onMotion);
-      animation.onfinish = animation.oncancel = null;
-      animation.cancel();
-    };
-    const onMotion = () => {
-      if (preference.matches)
-        finish();
-    };
-    entrances.set(element, finish);
-    animation.onfinish = animation.oncancel = finish;
-    preference?.addEventListener?.("change", onMotion);
-    const settle = () => {
-      if (entrances.get(element) !== finish)
-        return;
-      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
-        finish();
-      else
-        timer = win.setTimeout(settle, Math.max(16, MENU_MOTION.duration - (animation.currentTime || 0)));
-    };
-    timer = win.setTimeout(settle, MENU_MOTION.duration);
-  }
-  function finishMenuExits(view, owner) {
-    for (const exit of [...exits.get(view)?.values() || []])
-      if (!owner || exit.owner === owner)
-        exit.finish();
-  }
-  function playMenuExit(view, element, { owner = element } = {}) {
-    if (!element?.animate || view?.motionQuery?.matches)
-      return;
-    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
-    const style = win.getComputedStyle(element);
-    if (element.hidden || style.visibility === "hidden" || style.display === "none")
-      return;
-    const rect = element.getBoundingClientRect(), opacity = style.opacity || "1", clipPath = style.clipPath || "none";
-    const snapshot = cloneMenuSurface(element), shell = snapshot.element;
-    if (!shell.animate)
-      return;
-    finishMenuExits(view);
-    finishMenuMotion(element);
-    shell.classList.add("graphite-menu-exit");
-    shell.setAttribute("data-graphite-ui", "true");
-    Object.assign(shell.style, {
-      position: "fixed",
-      left: `${rect.left}px`,
-      top: `${rect.top}px`,
-      right: "auto",
-      bottom: "auto",
-      width: `${rect.width ?? rect.right - rect.left}px`,
-      height: `${rect.height ?? rect.bottom - rect.top}px`,
-      minWidth: "0",
-      minHeight: "0",
-      maxWidth: "none",
-      maxHeight: "none",
-      margin: "0",
-      boxSizing: "border-box",
-      transform: "none",
-      translate: "0 0",
-      opacity,
-      clipPath,
-      zIndex: "1003",
-      pointerEvents: "none"
-    });
-    doc.body.appendChild(shell);
-    snapshot.restoreScroll();
-    const animation = shell.animate([{ opacity }, { opacity: 0 }], MENU_EXIT_MOTION);
-    let active = exits.get(view), timer;
-    if (!active)
-      exits.set(view, active = new Map);
-    const finish = () => {
-      if (active.get(shell)?.finish !== finish)
-        return;
-      active.delete(shell);
-      if (!active.size)
-        exits.delete(view);
-      win.clearTimeout(timer);
-      preference?.removeEventListener?.("change", onMotion);
-      animation.onfinish = animation.oncancel = null;
-      shell.remove();
-      animation.cancel();
-    };
-    const onMotion = () => {
-      if (preference.matches)
-        finish();
-    };
-    active.set(shell, { owner, finish });
-    animation.onfinish = animation.oncancel = finish;
-    preference?.addEventListener?.("change", onMotion);
-    const settle = () => {
-      if (active.get(shell)?.finish !== finish)
-        return;
-      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
-        finish();
-      else
-        timer = win.setTimeout(settle, Math.max(16, MENU_EXIT_MOTION.duration - (animation.currentTime || 0)));
-    };
-    timer = win.setTimeout(settle, MENU_EXIT_MOTION.duration);
-    return shell;
-  }
-  module2.exports = {
-    MENU_MOTION,
-    MENU_EXIT_MOTION,
-    MENU_PAGE_MOTION,
-    playMenuEntrance,
-    finishMenuEntrance,
-    playMenuExit,
-    finishMenuExits,
-    cloneMenuSurface,
-    playMenuPageTransition,
-    finishMenuPageTransition,
-    finishMenuMotion
-  };
 });
 
 // src/stroke-tags/picker.js
@@ -16572,6 +16917,8 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         this.display();
       }
       onClose() {
+        this.removeTestInput?.();
+        this.removeTestInput = null;
         this.unsubscribeNativeStatus?.();
         this.unsubscribeNativeStatus = null;
         this.testPie?.destroy();
@@ -16587,6 +16934,8 @@ var require_pie_settings = __commonJS((exports2, module2) => {
           this.plugin.pieSettingsModal = null;
       }
       display() {
+        this.removeTestInput?.();
+        this.removeTestInput = null;
         this.unsubscribeNativeStatus?.();
         this.unsubscribeNativeStatus = null;
         this.testPie?.destroy();
@@ -16710,9 +17059,10 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         heading.id = "graphite-pie-test-label";
         panel.createEl("p", {
           cls: "graphite-pie-test-hint",
-          text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже."
+          text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. В открытом Pie нижняя кнопка / Space переключает раздел."
         });
         const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
+        pad.tabIndex = 0;
         pad.setAttribute("aria-labelledby", heading.id);
         this.statusEl = panel.createEl("p", {
           cls: "graphite-pie-test-status",
@@ -16739,11 +17089,13 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         this.testPie = new PressurePieMenu(this.contentEl, {
           settings: this.settings,
           nativePressure,
+          onRelease: (result) => finishRelease(result),
           onPressure: (pressure, source) => {
             this.pressureSource = source;
             this.setPressureStatus(pressure);
           },
-          onOpen: () => this.setStatus("Меню открыто — выберите сектор.")
+          onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — настройки."),
+          onSectionChange: (section) => this.setStatus(section === "settings" ? "Настройки пера: 6 резервных слотов, пока без действий." : "Инструменты — выберите сектор.")
         });
         this.testPie.layer.style.zIndex = "10000";
         const pressureFor = (event) => {
@@ -16756,14 +17108,41 @@ var require_pie_settings = __commonJS((exports2, module2) => {
           return this.simulatedPressure;
         };
         const releasePointer = (event) => {
+          this.testPointerId = null;
           if (pad.hasPointerCapture(event.pointerId))
             pad.releasePointerCapture(event.pointerId);
-          this.testPointerId = null;
         };
+        const finishRelease = (result) => {
+          releasePointer({ pointerId: this.testPointerId });
+          if (result?.kind === "menu") {
+            this.setStatus(result.item?.reserved ? `${result.item.label}: зарезервирован для будущих настроек пера.` : result.selection ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.` : "Меню закрыто без выбора.");
+            return;
+          }
+          this.setStatus("Pie-menu не открылось.");
+        };
+        const cancelContact = (event) => {
+          this.testPie.cancel();
+          releasePointer(event);
+          this.setStatus("Меню отменено без выбора.");
+        };
+        const chordedTipUp = (event) => this.testPie.isOpen && this.testPie.sectionButton.isTipUp(event);
         pad.addEventListener("pointerdown", (event) => {
+          const consumed = this.testPie.handleButtonPointer(event);
+          if (this.testPie.isOpen && !this.testPie.pendingRelease && event.pointerId === this.testPointerId) {
+            event.preventDefault();
+            try {
+              pad.setPointerCapture(event.pointerId);
+            } catch (error) {
+              console.error(error);
+            }
+            return;
+          }
+          if (consumed)
+            return;
           if (this.testPointerId !== null || !event.isPrimary || event.button !== 0)
             return;
           event.preventDefault();
+          pad.focus({ preventScroll: true });
           this.testPointerId = event.pointerId;
           try {
             pad.setPointerCapture(event.pointerId);
@@ -16785,6 +17164,12 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         pad.addEventListener("pointermove", (event) => {
           if (event.pointerId !== this.testPointerId)
             return;
+          if (this.testPie.handleButtonPointer(event))
+            return;
+          if (chordedTipUp(event)) {
+            cancelContact(event);
+            return;
+          }
           event.preventDefault();
           this.testPie.move(event.pointerType === "pen" ? event : {
             clientX: event.clientX,
@@ -16799,25 +17184,61 @@ var require_pie_settings = __commonJS((exports2, module2) => {
             return;
           if (event.pointerType !== "pen")
             return;
+          if (this.testPie.handleButtonPointer(event))
+            return;
+          if (chordedTipUp(event)) {
+            cancelContact(event);
+            return;
+          }
+          if (this.testPie.isOpen) {
+            this.testPie.move(event);
+            return;
+          }
           this.testPie.updatePointerPressure(event);
           const pressure = this.testPie.pressure;
           this.setPressureStatus(pressure);
         });
         const end = (event) => {
+          if (this.testPie.handleButtonPointer(event))
+            return;
           if (event.pointerId !== this.testPointerId)
             return;
-          const pressure = pressureFor(event);
-          const result = this.testPie.release({ clientX: event.clientX, clientY: event.clientY, pressure });
-          releasePointer(event);
-          if (result?.kind === "menu") {
-            this.setStatus(result.selection ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.` : "Меню закрыто без выбора.");
+          if (event.type !== "pointerup") {
+            cancelContact(event);
             return;
           }
-          this.setStatus("Pie-menu не открылось.");
+          const pressure = pressureFor(event);
+          const result = this.testPie.release({ clientX: event.clientX, clientY: event.clientY, pressure });
+          finishRelease(result);
         };
         pad.addEventListener("pointerup", end);
         pad.addEventListener("pointercancel", end);
         pad.addEventListener("lostpointercapture", end);
+        pad.addEventListener("contextmenu", (event) => event.preventDefault());
+        const win = pad.ownerDocument.defaultView;
+        const keyDown = (event) => {
+          if (event.code === "Escape" && this.testPointerId !== null) {
+            event.preventDefault();
+            event.stopPropagation?.();
+            cancelContact({ pointerId: this.testPointerId });
+          } else
+            this.testPie?.keyDown(event);
+        };
+        const keyUp = (event) => this.testPie?.keyUp(event);
+        const blur = () => {
+          this.testPie?.cancel();
+          this.testPie?.sectionButton.reset({ preserveRelease: true });
+          if (this.testPointerId !== null)
+            releasePointer({ pointerId: this.testPointerId });
+        };
+        win.addEventListener("keydown", keyDown, true);
+        win.addEventListener("keyup", keyUp, true);
+        win.addEventListener("blur", blur);
+        this.removeTestInput = () => {
+          win.removeEventListener("keydown", keyDown, true);
+          win.removeEventListener("keyup", keyUp, true);
+          win.removeEventListener("blur", blur);
+        };
       }
       stateLabel() {
         return STATE_LABELS[this.testPie?.stateName] || "ожидание";
@@ -17286,6 +17707,12 @@ var require_input_diagnostics = __commonJS((exports2, module2) => {
         defaultPrevented: event.defaultPrevented,
         drawing: view.drawing,
         activePointerId: view.activePointerId,
+        pressMode: view.pressMode ?? null,
+        pieState: view.pieMenu?.stateName ?? null,
+        pieSection: view.pieMenu?.section ?? null,
+        pieReleasePending: Boolean(view.pieMenu?.pendingRelease),
+        pieSpaceDown: Boolean(view.pieMenu?.sectionButton.spaceDown),
+        pieBarrelDown: Boolean(view.pieMenu?.sectionButton.barrelDown),
         panPointerId: view.panState?.pointerId ?? null,
         panTarget: view.panState?.captureTarget ? targetName(view.panState.captureTarget) : null,
         scrollLeft: view.scrollEl.scrollLeft,
@@ -17311,12 +17738,12 @@ var require_input_diagnostics = __commonJS((exports2, module2) => {
       "mousedown",
       "mousemove",
       "mouseup",
-      "contextmenu",
-      "keydown",
-      "keyup"
+      "contextmenu"
     ];
     for (const type of types)
       document2.addEventListener(type, record, true);
+    for (const type of ["keydown", "keyup"])
+      window2.addEventListener(type, record, true);
     window2.addEventListener("blur", record, true);
     const stop = (report = true) => {
       if (stopped)
@@ -17325,9 +17752,11 @@ var require_input_diagnostics = __commonJS((exports2, module2) => {
       window2.clearTimeout(timer);
       for (const type of types)
         document2.removeEventListener(type, record, true);
+      for (const type of ["keydown", "keyup"])
+        window2.removeEventListener(type, record, true);
       window2.removeEventListener("blur", record, true);
       onComplete(report ? {
-        version: 1,
+        version: 2,
         userAgent: window2.navigator.userAgent,
         durationMs: Math.round(window2.performance.now() - started),
         limit: 2000,
@@ -29432,6 +29861,7 @@ class GraphiteView extends TextFileView {
     this.setMenuIcon = setIcon;
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
+      onRelease: (result) => this.finishPieRelease(result),
       getPenId: () => this.penId,
       settings: this.plugin?.debugSettings?.pieMenu,
       nativePressure: this.plugin?.getPenPressureSource?.()
@@ -29517,7 +29947,7 @@ class GraphiteView extends TextFileView {
         this.onPointerDown(event);
     }, { capture: true });
     this.registerCanvasEvent("document", "pointermove", (event) => {
-      if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element)
+      if (this.widthSession || this.panState || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element)
         this.onPointerMove(event);
     }, { capture: true });
     this.registerDomEvent(this.scrollEl, "pointerover", (event) => {
@@ -29526,13 +29956,13 @@ class GraphiteView extends TextFileView {
     }, { capture: true });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture", "pointerout"]) {
       this.registerCanvasEvent("document", type, (event) => {
-        if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy)
+        if (this.widthSession || this.panState || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy)
           this.onPointerEnd(event);
       }, { capture: true });
     }
     this.registerDomEvent(this.svg, "pointerdown", (event) => this.onPointerDown(event));
     this.registerCanvasEvent("document", "pointerrawupdate", (event) => {
-      if (this.widthSession || this.panState || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element)
+      if (this.widthSession || this.panState || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element)
         this.onPointerRawUpdate(event);
     }, { capture: true });
     this.registerDomEvent(this.svg, "pointerup", (event) => this.onPointerEnd(event));
@@ -29598,6 +30028,7 @@ class GraphiteView extends TextFileView {
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
       getPenId: () => this.penId,
+      onRelease: (result) => this.finishPieRelease(result),
       settings: this.plugin?.debugSettings?.pieMenu,
       nativePressure: this.plugin?.getPenPressureSource?.()
     });
@@ -29759,6 +30190,12 @@ class GraphiteView extends TextFileView {
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     if (this.viewportSize?.width === width && this.viewportSize?.height === height)
       return;
+    if (this.pieMenu?.isOpen) {
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length)
+        this.startTimer();
+    }
     this.alternativeMenu?.close();
     if (this.strokeLinks?.menu || this.flashcards?.menu) {
       this.strokeLinks?.clearPending();
@@ -31036,6 +31473,10 @@ class GraphiteView extends TextFileView {
       this.startTimer();
   }
   handleAlternativePointer(event) {
+    if (this.handlePiePointer(event))
+      return true;
+    if (this.pieMenu?.isOpen && event.pointerType === "pen")
+      return false;
     if (this.colorPicker?.press || this.colorPicker?.element?.contains(event.target))
       return false;
     if ((this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session || this.embedPicker?.session) && this.isPanPointer(event)) {
@@ -31532,12 +31973,69 @@ class GraphiteView extends TextFileView {
     this.canvasCursor?.setSuspended(true);
   }
   applyPieSelection(selection) {
-    this.lastPieSelection = selection;
+    this.lastPieSelection = typeof selection === "string" ? selection : selection?.id;
     const sector = typeof selection === "string" ? pieSectorForPen(PIE_SECTORS.find((sector2) => sector2.id === selection), this.penId) : selection;
     if (sector?.penId)
       this.selectPen(sector.penId);
     else if (sector?.toolId)
       this.activateTool(sector.toolId);
+  }
+  handlePiePointer(event) {
+    const menu = this.pieMenu;
+    if (!menu || event.pointerType !== "pen" || event.isPrimary === false)
+      return false;
+    const releasePoint = event.type === "pointerup" && this.canvasCursor?.hasRecentRawMotion(event) ? this.canvasCursor.getPanAnchor(event) : event;
+    const consumed = menu.handleButtonPointer(event, releasePoint);
+    if (menu.isOpen && !menu.pendingRelease && event.type === "pointerdown" && event.pointerId === this.activePointerId) {
+      this.rememberInkPointer(event);
+      try {
+        this.svg.setPointerCapture(event.pointerId);
+      } catch (error) {
+        console.error("Graphite: Pie contact recapture failed", error);
+      }
+    }
+    if (consumed)
+      return true;
+    if (!menu.isOpen)
+      return false;
+    if (event.pointerId !== this.activePointerId)
+      return true;
+    if (event.type === "pointercancel" || event.type === "lostpointercapture")
+      return false;
+    if (event.type === "pointerout") {
+      if (event.relatedTarget === null) {
+        this.abortActiveStroke();
+        this.updateHint();
+        if (this.engine.getWetStrokes().length)
+          this.startTimer();
+      }
+      return true;
+    }
+    if (event.button === 5 || (event.buttons & 32) !== 0) {
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length)
+        this.startTimer();
+      return true;
+    }
+    if ((event.type === "pointermove" || event.type === "pointerrawupdate") && menu.sectionButton.isTipUp(event)) {
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length)
+        this.startTimer();
+      return true;
+    }
+    if (event.type === "pointerup")
+      return false;
+    event.preventDefault();
+    event.stopPropagation?.();
+    if (event.type === "pointermove" || event.type === "pointerrawupdate") {
+      if (event.type !== "pointermove" || !this.canvasCursor?.hasRecentRawMotion(event)) {
+        this.rememberInkPointer(event);
+        menu.move(event);
+      }
+    }
+    return true;
   }
   selectPen(id) {
     if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading || !["primary-pen", "accent-pen", "comment-pen"].includes(id))
@@ -31656,6 +32154,16 @@ class GraphiteView extends TextFileView {
         this.refreshCommentVisibility();
     }
   }
+  finishPieRelease(result) {
+    this.resetPressState();
+    if (result?.selection)
+      this.applyPieSelection(result.item || result.selection);
+    this.updateHint();
+    if (this.engine.getWetStrokes().length)
+      this.startTimer();
+    if (this.pendingCommentVisibility)
+      this.refreshCommentVisibility();
+  }
   handlePointerEnd(event) {
     if (this.markdownEmbeds?.canvasInput(event))
       return;
@@ -31706,17 +32214,13 @@ class GraphiteView extends TextFileView {
       return;
     }
     if (this.pressMode === "pie" || this.pieMenu?.isOpen) {
+      const point2 = this.canvasCursor?.hasRecentRawMotion(event) ? this.canvasCursor.getPanAnchor(event) : event;
       const result = this.pieMenu?.release({
-        clientX: event.clientX,
-        clientY: event.clientY,
+        clientX: point2.clientX,
+        clientY: point2.clientY,
         pressure: event.pressure
       });
-      this.resetPressState();
-      if (result?.selection)
-        this.applyPieSelection(result.selection);
-      this.updateHint();
-      if (this.engine.getWetStrokes().length)
-        this.startTimer();
+      this.finishPieRelease(result);
       return;
     }
     if (this.pieMenu?.isActive) {
@@ -31795,6 +32299,20 @@ class GraphiteView extends TextFileView {
     }
     if (event.isComposing)
       return;
+    if (this.pieMenu?.keyDown(event)) {
+      this.resetSpaceTaps();
+      return;
+    }
+    if (event.code === "Escape" && this.pieMenu?.isOpen) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      this.resetSpaceTaps();
+      this.abortActiveStroke();
+      this.updateHint();
+      if (this.engine.getWetStrokes().length)
+        this.startTimer();
+      return;
+    }
     if (this.commentControl?.keyDown(event))
       return;
     const textInput = event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "");
@@ -31942,12 +32460,21 @@ class GraphiteView extends TextFileView {
     }
   }
   onKeyPress(event) {
+    if (this.pieMenu?.sectionButton.spaceDown && (event.code === "Space" || event.key === " ")) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (!this.spaceHeld || this.app.workspace.activeLeaf !== this.leaf || event.code !== "Space" && event.key !== " " || event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || ""))
       return;
     event.preventDefault();
     event.stopPropagation();
   }
   onKeyUp(event) {
+    if (this.pieMenu?.keyUp(event)) {
+      this.resetSpaceTaps();
+      return;
+    }
     if (this.alternativeMenu?.keyUp(event) || this.strokeLinks?.menu?.control?.keyUp(event))
       return;
     if (event.code !== "Space" && event.key !== " ")
@@ -31995,6 +32522,7 @@ class GraphiteView extends TextFileView {
     this.stopSmoothNavigation();
     if (this.drawing)
       this.abortActiveStroke();
+    this.pieMenu?.sectionButton.reset({ preserveRelease: true });
     this.resetSpaceTaps();
     this.alternativeButton.cancel();
     this.alternativeMenu?.close();
