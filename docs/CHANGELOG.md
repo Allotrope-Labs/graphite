@@ -1,6 +1,35 @@
 # Changelog
 
-## Unreleased
+## [0.16.6] - 2026-11-30
+
+Switch between Pie tools and a dedicated pen-settings page, with resilient
+handling of mapped pen buttons and clearer input diagnostics.
+The published 0.16.6 package also includes the spacing tool and comment pen
+described under 0.16.5 below; the previous published package was 0.16.0.
+
+### Added
+
+- An alternate **pen settings** Pie section with six reserved slots and a cyan
+  theme accent. Tap the lower pen button / `Space` to switch sections and tap
+  again to return; each new opening starts with tools.
+- A stationary pointer and interruptible 220 ms page transition
+  using the selectors' shared motion lifecycle, including reduced-motion support.
+- Protection against accidental selection after a page change, mixed native/Space
+  button events, repeat keys and button-held tip lift. Reserved slots preserve
+  the selected pen, field tool, drawing and Undo history; the settings test pad
+  supports the same controls. Pie sectors fit viewport edges.
+
+### Fixed
+
+- Keep Pie open when a pen driver reports barrel-only button packets or a barrel
+  `pointerup` with no tip bit. Its implicit capture-loss tail no longer restores
+  the ordinary cursor during a section switch; real tip-up still ends the menu.
+- Preserve Pie through a Space-mapped pen button's synthetic tip-up/recontact
+  sequence on both button edges. A 140 ms release confirmation keeps the original
+  selection endpoint and only rejoins nearby contact with button evidence.
+- Record consumed Space events at window capture in pen diagnostics, with Pie
+  section, button and pending-release state in version 2 reports.
+- Remove the text caption and switching hints below Pie.
 
 ## [0.16.5] - 2026-11-30
 
@@ -322,7 +351,8 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
-[0.16.5]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...master
+[0.16.6]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...0.16.6
+[0.16.5]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...c00152db99b772d5505c72bb0de1fdcd9714cf1d
 [0.16.0]: https://github.com/DM-13-Prod/graphite/compare/0.15.5...0.16.0
 [0.15.5]: https://github.com/DM-13-Prod/graphite/compare/0.15.2...0.15.5
 [0.15.2]: https://github.com/DM-13-Prod/graphite/compare/0.15.0...0.15.2

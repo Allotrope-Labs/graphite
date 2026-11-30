@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.16.5 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.16.6 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -27,7 +27,7 @@ and document metadata, rather than flattened images.
 
 | Feature | Details |
 | --- | --- |
-| **Pen-first writing** | Pressure-aware ink, pen gestures and a configurable pressure-activated pie menu. |
+| **Pen-first writing** | Pressure-aware ink, pen gestures and a configurable pressure-activated pie menu with tools and a cyan pen-settings page. |
 | **From ink to geometry** | Lines, corners, rectangles, ellipses, waves and arrows, with structural snapping. |
 | **Personal symbols** | Calibrated symbol recognition with automatic, suggestion-only and off modes; original ink can be restored. |
 | **Structured ink fields** | Sparse VDB occupancy grids group strokes into editable fields; transform, scale, separate and merge them. |
@@ -46,7 +46,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.16.5**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.16.6**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -94,6 +94,10 @@ The separate **backup ZIP** contains the source, tests and documentation. Use th
   process ink into geometry and fields.
 - Use the pressure pie menu or Obsidian commands **Режим трансформации**,
   **Ножницы** and **Скрепка** to move/scale, separate or merge fields.
+- With Pie open, tap and release the **lower pen button / `Space`** to switch to
+  the cyan **pen settings** page; tap again to return to tools. Its six reserved
+  slots do not change pen settings yet. See the [Pie-Menu guide](docs/PIE_MENU.md) for
+  selection, cancellation and pen-driver recovery rules.
 - Choose **Раздвинуть** (“Make room”) in the bottom pie sector or commands to shift
   content in four directions. Releasing applies the result and returns to writing.
 - Hold `Space` or the pen's mapped side button while dragging to pan. A stationary
