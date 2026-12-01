@@ -98,7 +98,9 @@ function harness(mode = "free-dots") {
       : nativeRequire(name)
   };
   vm.runInNewContext(fs.readFileSync(sourcePath,"utf8") + "\nmodule.exports.GraphiteView = GraphiteView;",context);
-  const view = new context.module.exports.GraphiteView({}, {debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
+  // Legacy geometry/recognition fixtures intentionally exercise the 0% bypass.
+  // The pen smoothing integration group below tests the real 50% default.
+  const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
   if (mode) view.engine.setCanvas({mode});
   view.ready = true;
   for (const key of ["svg","scrollEl","surfaceEl","debugGroup","nodeGroup","wetGroup","activeGroup","hintEl","toolGroup","toolStatusEl"]) view[key] = new Element();
@@ -127,7 +129,8 @@ function harness(mode = "free-dots") {
     const container = new Element(); container.ownerDocument = doc;
     view.pieMenu = new (require("../src/pie-menu").PressurePieMenu)(container, {
       settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), getPenId:()=>view.penId,
-      onRelease: result => view.finishPieRelease(result), ...options
+      onRelease: result => view.finishPieRelease(result), getPenSettings: () => view.plugin.penSettings,
+      onSettingPreview: (sector, center) => view.smoothingPanel?.preview(sector, center), ...options
     });
     return view.pieMenu;
   };
@@ -211,6 +214,182 @@ function harness(mode = "free-dots") {
   return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, document:context.document,
     clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
+
+describe("pen smoothing integration", () => {
+  const { PenSmoothing } = require("../src/pen-smoothing");
+  function setup() {
+    const h = harness(); h.attachColors(); const { view, document: doc, event } = h;
+    view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
+    doc.defaultView.innerWidth = 800; doc.defaultView.innerHeight = 1000;
+    delete view.plugin.penSettings;
+    const writes = [];
+    view.plugin.updatePenSettings = async partial => { writes.push(partial); view.plugin.penSettings = partial; view.refreshPenSettings(); };
+    view.createSmoothingPanel();
+    const pie = h.attachPie({ getPenSettings: () => view.plugin.penSettings });
+    let t = 0;
+    const pen = (x, y, type = "pointermove", extra = {}) => ({ ...event(x, y, type), timeStamp: t += 8.25, pointerType: "pen",
+      buttons: type === "pointerup" ? 0 : 1, pressure: type === "pointerup" ? 0 : .5, target: view.svg, stopPropagation() {}, stopImmediatePropagation() {}, ...extra });
+    const key = code => ({ code, key: code === "Space" ? " " : code, target: doc.activeElement || view.scrollEl, preventDefault() {}, stopPropagation() {} });
+    const open = () => {
+      view.onPointerDown(pen(300, 300, "pointerdown", { pressure: 1 })); h.advance(0); h.tick(16); h.tick(32);
+      expect(pie.isOpen).toBe(true); view.onKeyDown(key("Space")); view.onKeyUp(key("Space"));
+      view.onPointerMove(pen(356, 267)); expect(view.smoothingPanel.state).toBe("preview");
+    };
+    const pin = () => { open(); view.onPointerEnd(pen(356, 267, "pointerup")); h.advance(require("../src/pie-menu").PIE_RELEASE_GRACE_MS); expect(view.smoothingPanel.state).toBe("pinned"); };
+    const rail = () => { const control = view.smoothingPanel.control; control.rail.getBoundingClientRect = () => ({ left: 400, right: 600, width: 200 }); return control; };
+    return { ...h, doc, pie, pen, key, writes, open, pin, rail };
+  }
+  test("real default 50% filters every coalesced sample once, excludes rawupdate and persists the displayed geometry", () => {
+    for (const penId of ["primary-pen", "accent-pen", "comment-pen"]) {
+      const { view, event, tick } = harness(); view.selectPen(penId); delete view.plugin.penSettings;
+      view.engine.configure({ scratchErase: false, arrowGestures: false });
+      const sample = (i, type = "pointermove") => ({ ...event(100 + i * 2, 100 + Math.sin(i * .6) * 4, type), timeStamp: i * 8.125, pressure: .5 });
+      view.onPointerDown(sample(0, "pointerdown")); const reference = new PenSmoothing(); reference.update(view.getPoint(sample(0)));
+      const expected = [view.getPoint(sample(0))];
+      const packet = { ...sample(4), getCoalescedEvents: () => [1, 2, 3, 4].map(i => sample(i)) };
+      for (let i = 1; i <= 4; i++) expected.push(reference.update(view.getPoint(sample(i))));
+      view.onPointerMove(packet); tick();
+      expect(view.activePoints).toEqual(expected);
+      view.onPointerRawUpdate({ ...sample(4, "pointerrawupdate"), clientX: 999, clientY: 999 });
+      expect(view.activePoints).toEqual(expected);
+      view.onPointerEnd(sample(5, "pointerup")); expected.push(reference.update(view.getPoint(sample(5))));
+      const stroke = view.engine.getContentStrokes()[0];
+      expect(stroke.points).toEqual(expected); expect(stroke.points.at(-1).x).not.toBe(sample(5).clientX);
+      expect(view.createStrokePath(stroke).getAttribute("d")).toBe(view.pathData(expected, true));
+      const loaded = new (require("../engine").GraphiteEngine)(); loaded.load(view.getViewData());
+      expect(loaded.getContentStrokes()[0].points).toEqual(expected);
+      expect(view.activeSmoothing).toBeNull(); expect(view.activeErasePoints).toBeNull();
+    }
+  });
+  test("sample batching, envelope copies and pre-distance filtering produce identical ink", () => {
+    const outputs = [];
+    for (const batched of [false, true]) {
+      const { view, event } = harness(); delete view.plugin.penSettings; view.engine.configure({ scratchErase: false });
+      const point = i => ({ ...event(80 + i * .18, 60 + Math.sin(i * .5) * .3), timeStamp: i * 8.25 });
+      view.onPointerDown({ ...point(0), type: "pointerdown" });
+      if (batched) view.onPointerMove({ ...point(20), getCoalescedEvents: () => Array.from({ length: 20 }, (_, i) => point(i + 1)) });
+      else for (let i = 1; i <= 20; i++) view.onPointerMove(point(i));
+      outputs.push(view.activePoints.map(p => ({ ...p }))); expect(view.activeSmoothing.time).toBe(165);
+      const count = view.activePoints.length; view.onPointerMove(point(20)); expect(view.activePoints).toHaveLength(count);
+    }
+    expect(outputs[0]).toEqual(outputs[1]); expect(outputs[0].length).toBeLessThan(10);
+  });
+  test("settings are snapshotted per contact; zero/capture bypass and cancellation release all state", () => {
+    const { view, event } = harness(); delete view.plugin.penSettings;
+    view.onPointerDown({ ...event(50, 50, "pointerdown"), timeStamp: .25 });
+    expect(view.activeSmoothing.influence).toBe(.5); view.plugin.penSettings = { smoothing: 100 }; view.refreshPenSettings();
+    expect(view.activeSmoothing.influence).toBe(.5); view.abortActiveStroke(); expect(view.activeSmoothing).toBeNull();
+    for (const capture of [false, true]) {
+      view.plugin.penSettings = { smoothing: capture ? 100 : 0 }; view.engine.document.captureInk = capture;
+      view.onPointerDown({ ...event(50, 50, "pointerdown"), timeStamp: .25 });
+      view.onPointerMove({ ...event(60, 70), timeStamp: 8.5 });
+      expect(view.activePoints.at(-1)).toMatchObject({ x: 60, y: 70, t: 8.5 });
+      expect(view.activeSmoothing.influence).toBe(0); view.abortActiveStroke();
+      expect(view.activeErasePoints).toBeNull(); expect(view.activeSmoothing).toBeNull();
+    }
+  });
+  test("scratch erase preview and pen-up use the same temporary raw trajectory at 0/50/100%", () => {
+    for (const smoothing of [0, 50, 100]) {
+      const { view, event, tick } = harness(); view.plugin.penSettings = { smoothing };
+      const target = view.engine.addStroke([{ x: 0, y: 50 }, { x: 96, y: 50 }], { preserveInk: true }); view.renderAll();
+      const path = view.strokePaths.get(target.id), scratch = [[0, 32], [12, 68], [24, 32], [36, 68], [48, 32], [60, 68], [72, 32], [84, 68], [96, 32]];
+      const p = (i, type) => ({ ...event(...scratch[i], type), timeStamp: i * 12.25 });
+      view.onPointerDown(p(0, "pointerdown"));
+      for (let i = 1; i < scratch.length; i++) view.onPointerMove(p(i)); tick();
+      expect(path.classList.contains("graphite-erase-target")).toBe(true);
+      expect(view.activeErasePoints.map(({ x, y }) => [x, y])).toEqual(scratch);
+      const raw = view.activeErasePoints;
+      view.onPointerEnd(p(8, "pointerup"));
+      expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.activeErasePoints).toBeNull();
+      expect(view.getViewData()).not.toContain("erasePoints"); expect(raw).toHaveLength(9);
+      view.engine.undo(); expect(view.engine.getContentStrokes()[0].id).toBe(target.id);
+    }
+  });
+  test("preview cannot edit; real release pins the same surface and separate contact commits once", async () => {
+    const { view, pie, pen, open, rail, writes, advance, tick } = setup();
+    const before = view.getViewData(), origin = { x: 300, y: 300 }; open(); tick(200);
+    const panel = view.smoothingPanel, element = panel.element, control = rail(), position = [element.style.left, element.style.top];
+    expect(element.inert).toBe(true); expect(control.readout.textContent).toBe("50%"); expect(control.slider.tabIndex).toBe(-1);
+    view.onPointerMove(pen(600, 150, "pointermove", { target: control.slider })); expect(control.readout.textContent).toBe("50%"); expect(writes).toHaveLength(0);
+    view.onPointerEnd(pen(356, 267, "pointerup")); advance(require("../src/pie-menu").PIE_RELEASE_GRACE_MS);
+    expect(panel.element).toBe(element); expect([element.style.left, element.style.top]).toEqual(position); expect(pie.menuCenter).toEqual(origin);
+    expect(element.inert).toBe(false); expect(control.header.getAttribute("aria-hidden")).toBe("false");
+    expect(control.slider.getAttribute("role")).toBe("slider"); expect(control.slider.getAttribute("aria-valuenow")).toBe("50");
+    view.onPointerDown(pen(550, 240, "pointerdown", { target: control.slider }));
+    expect(control.readout.textContent).toBe("75%"); expect(writes).toHaveLength(0); expect(panel.state).toBe("adjusting");
+    view.onPointerEnd(pen(600, 240, "pointerup", { target: control.slider })); await Promise.resolve();
+    expect(writes).toEqual([{ smoothing: 100 }]); expect(panel.state).toBe("hidden"); expect(view.plugin.penSettings.smoothing).toBe(100);
+    expect(view.toolHost.mode).toBeNull(); expect(view.penId).toBe("primary-pen"); expect(view.drawing).toBe(false);
+    expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(0); expect(control.slider.hasPointerCapture(1)).toBe(false);
+  });
+  test("leaving the sector/page retires preview and stationary page changes require rearming", () => {
+    const { view, pie, pen, open, key, tick } = setup(); open(); const old = view.smoothingPanel.element;
+    view.onKeyDown(key("Space")); view.onKeyUp(key("Space")); expect(view.smoothingPanel.state).toBe("hidden"); expect(old.parentNode).toBeNull();
+    view.onKeyDown(key("Space")); view.onKeyUp(key("Space"));
+    view.onPointerMove(pen(356, 267)); expect(view.smoothingPanel.state).toBe("hidden");
+    view.onPointerMove(pen(370, 258)); expect(view.smoothingPanel.state).toBe("preview");
+    view.onPointerMove(pen(300, 300)); expect(view.smoothingPanel.state).toBe("hidden"); tick(300); expect(pie.menuCenter).toEqual({ x: 300, y: 300 });
+  });
+  test("Escape, cancel, capture loss, blur, resize, file reload, clear and destroy cancel drafts and frames", () => {
+    for (const ending of ["Escape", "pointercancel", "lostpointercapture", "blur", "resize", "reload", "clear", "destroy"]) {
+      const { view, pen, key, pin, rail, writes, tick } = setup(); pin(); const control = rail();
+      view.onPointerDown(pen(570, 240, "pointerdown", { target: control.slider })); expect(control.readout.textContent).toBe("85%");
+      if (ending === "Escape") view.onKeyDown(key("Escape"));
+      else if (ending === "blur") view.onWindowBlur();
+      else if (ending === "resize") view.onViewportResize();
+      else if (ending === "reload") view.setViewData(view.getViewData());
+      else if (ending === "clear") view.clear();
+      else if (ending === "destroy") view.smoothingPanel.destroy();
+      else view.onPointerEnd(pen(570, 240, ending, { target: control.slider }));
+      tick(300); expect(writes).toHaveLength(0); expect(view.smoothingPanel.state).toBe("hidden");
+      expect(control.slider.hasPointerCapture(1)).toBe(false); expect(control.frame).toBeNull(); expect(control.expansionFrame).toBeNull();
+      expect(view.activeSmoothing).toBeNull(); expect(view.engine.getContentStrokes()).toHaveLength(0);
+    }
+  });
+  test("outside dismissal owns the entire contact; a second pointer cannot steal a drag", async () => {
+    const { view, pen, pin, rail, writes } = setup(); pin();
+    view.onPointerDown(pen(50, 600, "pointerdown")); expect(view.smoothingPanel.state).toBe("hidden"); expect(view.svg.hasPointerCapture(1)).toBe(true);
+    view.onPointerMove(pen(70, 620)); view.onPointerEnd(pen(70, 620, "pointerup")); expect(view.drawing).toBe(false); expect(view.engine.getContentStrokes()).toHaveLength(0);
+    pin(); const control = rail(); view.onPointerDown(pen(550, 240, "pointerdown", { target: control.slider }));
+    view.onPointerDown(pen(400, 240, "pointerdown", { target: control.slider, pointerId: 2 }));
+    view.onPointerEnd(pen(400, 240, "pointerup", { target: control.slider, pointerId: 2 }));
+    expect(control.pointer.id).toBe(1); expect(control.readout.textContent).toBe("75%");
+    view.onPointerEnd(pen(550, 240, "pointerup", { target: control.slider })); await Promise.resolve(); expect(writes).toEqual([{ smoothing: 75 }]);
+  });
+  test("keyboard supports draft detents, Home/End, Enter commit and blur/Escape rollback", async () => {
+    const { view, pin, rail, key, writes } = setup(); pin(); let control = rail();
+    for (const code of ["ArrowRight", "ArrowRight", "Home", "End", "ArrowLeft"]) { view.onKeyDown(key(code)); view.onKeyUp(key(code)); }
+    expect(control.readout.textContent).toBe("95%"); expect(writes).toHaveLength(0);
+    view.onKeyDown(key("Enter")); await Promise.resolve(); expect(writes).toEqual([{ smoothing: 95 }]);
+    for (const finish of ["Escape", "blur"]) {
+      pin(); control = rail(); view.onKeyDown(key("Home"));
+      if (finish === "blur") control.onBlur(); else view.onKeyDown(key("Escape"));
+      expect(writes).toHaveLength(1); expect(view.plugin.penSettings.smoothing).toBe(95); expect(view.smoothingPanel.state).toBe("hidden");
+    }
+  });
+  test("Space and the lower pen button cancel adjustment and hand off to existing pan", () => {
+    for (const source of ["Space", "button"]) {
+      const { view, pen, pin, rail, key, writes } = setup(); pin(); const control = rail();
+      view.onPointerDown(pen(550, 240, "pointerdown", { target: control.slider }));
+      if (source === "Space") view.onKeyDown(key("Space"));
+      else view.onPointerRawUpdate(pen(550, 240, "pointerrawupdate", { button: 2, buttons: 3, target: control.slider }));
+      expect(view.smoothingPanel.state).toBe("hidden"); expect(control.pointer).toBeNull(); expect(writes).toHaveLength(0);
+      view.onPointerMove(pen(550, 280, "pointermove", { button: -1, buttons: source === "Space" ? 0 : 2 }));
+      expect(view.panState).not.toBeNull(); expect(view.drawing).toBe(false);
+    }
+  });
+  test("position clamps to narrow panes, stays fixed during adjustment and reduced motion schedules no slider frames", () => {
+    const { view, pin, rail, pen, tick, frames } = setup();
+    view.scrollEl.getBoundingClientRect = () => ({ left: 540, right: 790, top: 600, bottom: 990 });
+    view.motionQuery = { matches: true }; pin(); const control = rail(), element = view.smoothingPanel.element;
+    expect(parseFloat(element.style.left)).toBeGreaterThanOrEqual(548);
+    expect(parseFloat(element.style.left) + parseFloat(element.style.width)).toBeLessThanOrEqual(782);
+    expect(parseFloat(element.style.top)).toBeGreaterThanOrEqual(608);
+    const position = [element.style.left, element.style.top]; view.onPointerDown(pen(550, 240, "pointerdown", { target: control.slider })); tick(200);
+    expect([element.style.left, element.style.top]).toEqual(position); expect(control.frame).toBeNull(); expect(control.expansionFrame).toBeNull();
+    view.smoothingPanel.reset(); tick(300); expect(frames.size).toBe(0);
+  });
+});
 
 describe("comment pen and view visibility", () => {
   const keyboard = (view, code) => view.onKeyDown({ code, key: code, preventDefault() {}, stopPropagation() {}, target: view.scrollEl });
@@ -6359,7 +6538,7 @@ describe("field tool view integration", () => {
     view.abortActiveStroke();
   });
 
-  test("Pie sections keep six directions and a stationary pointer; reserved slots never dispatch tools or pens", () => {
+   test("Pie sections keep six directions and a stationary pointer; settings never dispatch tools or pens", () => {
     const { PIE_SETTINGS_SECTORS, PIE_SECTORS } = require("../src/pie-menu");
     for (const sector of PIE_SETTINGS_SECTORS) {
       const { view, pie, pen, tap, advance, open } = sectionHarness();
@@ -6647,13 +6826,16 @@ describe("field tool view integration", () => {
     }
   });
 
-  test("the Pie settings test pad shares section input, reserved-slot feedback, cancel semantics and listener cleanup", () => {
+  test("the Pie settings test pad shares section input, smoothing edits, reserved feedback and cleanup", async () => {
     const { pie: initial, advance, tick } = sectionHarness();
     const doc = initial.doc, win = doc.defaultView, listeners = new Map(); initial.destroy();
     win.addEventListener = (name, fn) => { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); };
     win.removeEventListener = (name, fn) => listeners.get(name)?.delete(fn);
     const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
-    const modal = new Modal({}, { debugSettings: {}, updatePieSettings() {} }), panel = new Element();
+    let writes = 0;
+    const plugin = { debugSettings: {}, penSettings: { smoothing: 50 }, updatePieSettings() {},
+      async updatePenSettings(partial) { writes++; this.penSettings = partial; } };
+    const modal = new Modal({}, plugin), panel = new Element();
     panel.ownerDocument = doc; modal.contentEl = initial.container; modal.settings = { holdDelayMs: 0, fastMs: 20, maxPressure: .7 };
     modal.buildTestPanel(panel);
     const pad = panel.querySelectorAll(".graphite-pie-test-pad")[0];
@@ -6699,7 +6881,22 @@ describe("field tool view integration", () => {
     pad.events.pointermove(pointer("pointermove", 135, { pointerType: "pen" }));
     pad.events.pointerup(pointer("pointerup", 135, { pointerType: "pen" })); advance(pieReleaseGraceMs);
     expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
-    expect([...listeners.values()].reduce((sum, list) => sum + list.size, 0)).toBe(3);
+    doc.createElement = tag => { const el = new Element(); el.ownerDocument = doc; el.tagName = tag.toUpperCase(); return el; };
+    doc.createElementNS = (_, tag) => doc.createElement(tag); doc.body.ownerDocument = doc;
+    // The same real setting is edited in the pad, without a document or tool.
+    open(); emit("keydown", space); emit("keyup", space);
+    pad.events.pointermove(pointer("pointermove", 167, { clientX: 256 })); const element = modal.smoothingPanel.element;
+    expect(element.inert).toBe(true); expect(modal.smoothingPanel.control.readout.textContent).toBe("50%");
+    pad.events.pointerup(pointer("pointerup", 167, { clientX: 256 }));
+    expect(modal.smoothingPanel.state).toBe("pinned"); expect(modal.smoothingPanel.element).toBe(element);
+    const control = modal.smoothingPanel.control;
+    control.rail.getBoundingClientRect = () => ({ left: 400, right: 600, width: 200 });
+    modal.smoothingPanel.handlePointer(pointer("pointerdown", 170, { clientX: 400, target: control.slider }));
+    modal.smoothingPanel.handlePointer(pointer("pointerup", 170, { clientX: 400, target: control.slider }));
+    await Promise.resolve(); await Promise.resolve();
+    expect(plugin.penSettings.smoothing).toBe(0); expect(writes).toBe(1); expect(modal.statusEl.textContent).toContain("Сглаживание: 0%");
+    expect(modal.testPie.sectorEls.get("upper-right").children[1].children[1].textContent).toBe("0%");
+    expect([...listeners.values()].reduce((sum, list) => sum + list.size, 0)).toBe(4);
     modal.onClose(); expect([...listeners.values()].every(list => list.size === 0)).toBe(true);
   });
 
@@ -7892,6 +8089,37 @@ describe("gesture view feedback", () => {
     view.prepareVdbPreview(); tick();
     expect(view.previewJob).toBeNull();
     expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
+  });
+
+  test("even small preview and compile jobs use the desktop worker instead of the UI frame", async () => {
+    const { view } = harness();
+    view.plugin.getPluginDirectory = () => "plugin";
+    view.engine.document.addWetStroke(view.engine.document.createStroke([{ x: 10, y: 20 }, { x: 210, y: 20 }]));
+    const calls = [];
+    view.backgroundEngine = { cancel() {}, run(operation) { calls.push(operation); return Promise.resolve({ changed: 0 }); } };
+    view.engine.warmPrimitiveCache = () => { throw new Error("inline fit on UI thread"); };
+    view.engine.preparePrimitiveStrokes = () => { throw new Error("inline recognition on UI thread"); };
+    for (const options of [{ writingOnly: true, symbols: false }, { symbols: false }, {}]) await view.prepareVdbPreview(options);
+    expect(calls).toEqual(["writing-preview", "primitive-preview", "preview"]);
+    expect(view.previewJob).toBeNull();
+    expect(await view.runBackground("compile")).toEqual({ changed: 0 });
+    expect(calls.at(-1)).toBe("compile");
+  });
+
+  test("dense filtered pen-up saves immediately and defers recognition without adding a redraw loop", () => {
+    const { view, event, tick, frames } = harness();
+    view.plugin.penSettings = { smoothing: 50 }; view.engine.configure({ scratchErase: false, arrowGestures: false });
+    const sample = (i, type = "pointermove") => ({ ...event(50 + i, 100 + 3 * Math.sin(i * .2), type), timeStamp: i * 4.125 });
+    view.onPointerDown(sample(0, "pointerdown"));
+    view.onPointerMove({ ...sample(400), getCoalescedEvents: () => Array.from({ length: 400 }, (_, i) => sample(i + 1)) });
+    expect(frames.size).toBe(1);
+    const expected = view.activePoints.slice();
+    view.onPointerEnd(sample(400, "pointerup"));
+    const stroke = view.engine.getWetStrokes()[0];
+    expect(stroke.points).toEqual(expected); expect(stroke.pendingPrimitive).toBe(true);
+    expect(stroke.primitive).toBeUndefined(); expect(view.engine.history.undoCount).toBe(1);
+    expect(view.dirty).toBe(true); tick(); expect(frames.size).toBe(0);
+    expect(JSON.parse(view.getViewData()).wetStrokes[0].points).toHaveLength(expected.length);
   });
 
   test("primitive preview waits 650ms after pen-up, bypasses symbols and cancels on resumed input", () => {

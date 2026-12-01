@@ -523,12 +523,12 @@ class GraphiteEngine {
     const record = label => {
       // Include enclosure growth in the stroke's own history entry and redraw
       // saved ellipses at pen-up, without waiting for a cancellable preview.
-      if (label !== "erase") this.adaptEllipses();
+      if (label !== "erase" && !meta.deferRecognition) this.adaptEllipses();
       inheritWaveColor(stroke, { strokes: this.getContentStrokes(), cellSize: this.document.cellSize });
       if(!meta.deferLinkPruning)pruneStrokeLinks(this.document);
       if (before) this.history.record({label,before,after:this.document.captureHistoryState()});
     };
-    const eraseTargets = meta.skipErase ? [] : this.previewErase(stroke.points, meta.eraseState);
+    const eraseTargets = meta.skipErase ? [] : this.previewErase(meta.erasePoints || stroke.points, meta.eraseState);
     if (eraseTargets.length) {
       this.lastStrokeChange.nodesChanged = true;
       this.document.removeStrokes(eraseTargets.map((item) => item.id));
@@ -561,6 +561,15 @@ class GraphiteEngine {
       return stroke;
     };
     if((flow.text&&flow.peers.some(peer=>peer.writingText))||stroke.writingText)return keepWriting();
+    // A dense contact can make the shape/arrow fit exceed an entire UI frame.
+    // Store its exact ink and history now; the ordinary worker preview replays
+    // pending ink with resolvePrimitives, retaining all geometry and metadata.
+    if (deferLines && meta.deferRecognition && !meta.resolvePrimitives) {
+      stroke.pendingPrimitive = true;
+      this.document.addWetStroke(stroke);
+      record("stroke");
+      return stroke;
+    }
     const rawStroke = { ...stroke, startedAt, points: stroke.points.map((point) => ({ ...point })) };
     // Keep the shaft while a recently finished wing is eligible, even when
     // drawing that wing took longer than the gap allowed between strokes.

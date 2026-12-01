@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.16.7] - 2026-12-01
+
+Adjust pen smoothing from Pie.
+
+### Added
+
+- **Pen smoothing** in the upper-right sector of the cyan pen-settings page.
+  Preview the slider while selecting, lift to pin it, then use a separate contact
+  to adjust and commit. The same control is available in the Pie settings test pad.
+- A shared **0–100%** smoothing preference in **5%** steps, defaulting to **50%**,
+  for primary, accent and comment pens across drawings and restarts. Keyboard
+  controls, cancellation, reduced motion and save-failure recovery are supported.
+- Adaptive **1€ Filter** input smoothing with consistent screen-space behavior
+  across rotation, zoom and sample rates. It affects new strokes only; 0% bypasses
+  the input filter, and symbol-calibration capture retains unfiltered input.
+- Numerical, persistence,
+  interaction and deferred-processing regression coverage.
+
+### Changed
+
+- Keep the desktop worker alive between contacts and coalesce pending requests
+  to the latest state. Deferred preview and compilation use it even for small jobs.
+- Store dense strokes with more than 192 points before deferred recognition,
+  retaining their exact geometry, metadata and one input Undo entry.
+- Reuse scratch-erasing contact checks for appended segments and reject ordinary
+  writing before nearest-segment searches. Scratch erasing uses a separate
+  temporary raw path so smoothing does not change the gesture.
+- Round display-only SVG coordinates to three decimal places to reduce path
+  strings without rounding saved geometry. Thickness and smoothing share the
+  same slider interaction and animation infrastructure.
+
+### Fixed
+
+- Process coalesced samples and final contact samples through the input filter
+  without duplicating raw-input events, while preserving fractional timestamps.
+- Synchronize pen preferences between open views and recover the last confirmed
+  value after a failed save without overwriting newer changes.
+- Release smoothing-panel drafts, pointer capture and listeners on cancellation,
+  resize, file changes, popout rebinding and plugin unload.
+
+### Known issues
+
+- Handwritten text may trigger false arrow or bullet substitutions and slow recognition. Suggestion-only
+  mode prevents automatic catalog-symbol substitutions but does not remove the
+  recognition cost.
+
 ## [0.16.6] - 2026-11-30
 
 Switch between Pie tools and a dedicated pen-settings page, with resilient
@@ -351,6 +397,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.16.7]: https://github.com/DM-13-Prod/graphite/compare/0.16.6...0.16.7
 [0.16.6]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...0.16.6
 [0.16.5]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...c00152db99b772d5505c72bb0de1fdcd9714cf1d
 [0.16.0]: https://github.com/DM-13-Prod/graphite/compare/0.15.5...0.16.0

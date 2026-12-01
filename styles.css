@@ -345,6 +345,11 @@
 .graphite-width-control.is-mixed .graphite-width-thumb { border-style: dashed; }
 .graphite-width-control.is-mixed .graphite-width-fill { opacity: .35; }
 @media (prefers-reduced-motion: reduce) { .graphite-width-thumb { transition: none; } }
+.graphite-smoothing-panel {
+  --interactive-accent: var(--color-cyan, #68c6c0);
+  position: fixed; z-index: 10001; box-shadow: 0 6px 24px rgb(0 0 0 / 22%);
+}
+.graphite-smoothing-panel[inert] { pointer-events: none; }
 .graphite-scope-chooser { width: 100%; min-height: 30px; background: var(--graphite-pie-tone-2); color: var(--graphite-pie-ink); border: 1px solid var(--graphite-pie-edge); font-size: 12px; }
 .graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui],
 .graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui] * { cursor: default !important; }
@@ -831,6 +836,7 @@
 .graphite-link-preview,
 .graphite-comment-tooltip,
 .graphite-color-picker,
+.graphite-smoothing-panel,
 .graphite-menu-exit,
 .graphite-pen-panel,
 .graphite-markdown-exit,

@@ -7,12 +7,16 @@ let primitiveCache = new WeakMap();
 let optionsKey = null;
 let symbolMatcher = null;
 let currentOptions = null;
+let settingsKey = null;
 
 parentPort.on("message", ({ id, operation, options, packed }) => {
   try {
-    if (options) currentOptions = options;
+    if (options) {
+      currentOptions = options;
+      settingsKey = JSON.stringify(options);
+    }
     options = currentOptions || {};
-    const nextKey = JSON.stringify([options, packed.canvas]);
+    const nextKey = `${settingsKey}:${JSON.stringify(packed.canvas)}`;
     if (optionsKey !== nextKey) {
       optionsKey = nextKey;
       primitiveCache = new WeakMap();

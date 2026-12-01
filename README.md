@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.16.6 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.16.7 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -46,7 +46,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.16.6**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.16.7**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -95,9 +95,15 @@ The separate **backup ZIP** contains the source, tests and documentation. Use th
 - Use the pressure pie menu or Obsidian commands **Режим трансформации**,
   **Ножницы** and **Скрепка** to move/scale, separate or merge fields.
 - With Pie open, tap and release the **lower pen button / `Space`** to switch to
-  the cyan **pen settings** page; tap again to return to tools. Its six reserved
-  slots do not change pen settings yet. See the [Pie-Menu guide](docs/PIE_MENU.md) for
-  selection, cancellation and pen-driver recovery rules.
+  the cyan **pen settings** page; tap again to return to tools. The upper-right
+  **Сглаживание** (“Smoothing”) sector previews a slider. Lift to pin it, then
+  adjust with a separate contact; releasing commits and closes the panel.
+  **1€ Filter smoothing defaults to 50%**, ranges from 0–100% in 5% steps,
+  and is shared by all three pens and drawings across restarts. It affects new
+  strokes only; 0% bypasses the input filter. See the [Pie-Menu guide](docs/PIE_MENU.md)
+  for keyboard controls, cancellation and pen-driver recovery rules.
+  The filter also suppresses hand tremor during movement. Deferred recognition
+  runs in a persistent desktop worker to keep it out of UI frames.
 - Choose **Раздвинуть** (“Make room”) in the bottom pie sector or commands to shift
   content in four directions. Releasing applies the result and returns to writing.
 - Hold `Space` or the pen's mapped side button while dragging to pan. A stationary

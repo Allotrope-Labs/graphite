@@ -1,5 +1,11 @@
-// Display-only smoothing. Keep raw samples intact for recognition, erasing and
-// persistence; quadratic curves stay inside their local sample triangle.
+// Display-only rounding, after input-time pen smoothing. Never mutates the
+// supplied geometry used for recognition and persistence; quadratic curves stay
+// inside their local sample triangle. Scratch erasing has its own raw buffer.
+// Filtered coordinates have ~16 decimal digits. SVG needs at most 3 here
+// (<0.003 screen px error at 400%); keep exact numbers in the document, while
+// avoiding multi-megabyte path parsing/flattening on every live frame.
+const svgNumber = value => Math.round(value * 1000) / 1000;
+
 class InkPath {
   constructor(points = []) {
     this.prefix = "";
@@ -9,13 +15,13 @@ class InkPath {
 
   add(point) {
     if(point.move && this.count) {
-      this.prefix=this.data()+` M ${point.x} ${point.y}`;
+      this.prefix=this.data()+` M ${svgNumber(point.x)} ${svgNumber(point.y)}`;
       this.before=null;this.last=point;this.count=1;return;
     }
     if (!this.count) {
-      this.prefix = `M ${point.x} ${point.y}`;
+      this.prefix = `M ${svgNumber(point.x)} ${svgNumber(point.y)}`;
     } else if (this.count === 1) {
-      this.prefix += ` L ${(this.last.x + point.x) / 2} ${(this.last.y + point.y) / 2}`;
+      this.prefix += ` L ${svgNumber((this.last.x + point.x) / 2)} ${svgNumber((this.last.y + point.y) / 2)}`;
     } else {
       const a = this.before, b = this.last, c = point;
       const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
@@ -26,9 +32,9 @@ class InkPath {
       const dot = ux * vx + uy * vy;
       const smoothTurn = dot >= lengthA * lengthB * 0.5 || (dot >= 0 && Math.max(lengthA, lengthB) <= 2);
       if (smoothTurn && deviation <= 0.75) {
-        this.prefix += ` Q ${b.x} ${b.y} ${(b.x + c.x) / 2} ${(b.y + c.y) / 2}`;
+        this.prefix += ` Q ${svgNumber(b.x)} ${svgNumber(b.y)} ${svgNumber((b.x + c.x) / 2)} ${svgNumber((b.y + c.y) / 2)}`;
       } else {
-        this.prefix += ` L ${b.x} ${b.y} L ${(b.x + c.x) / 2} ${(b.y + c.y) / 2}`;
+        this.prefix += ` L ${svgNumber(b.x)} ${svgNumber(b.y)} L ${svgNumber((b.x + c.x) / 2)} ${svgNumber((b.y + c.y) / 2)}`;
       }
     }
     this.before = this.last;
@@ -39,7 +45,7 @@ class InkPath {
   data() {
     if (!this.count) return "";
     const { x, y } = this.last;
-    return `${this.prefix} L ${this.count === 1 ? x + 0.01 : x} ${y}`;
+    return `${this.prefix} L ${svgNumber(this.count === 1 ? x + 0.01 : x)} ${svgNumber(y)}`;
   }
 }
 

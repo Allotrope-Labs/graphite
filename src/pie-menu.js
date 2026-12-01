@@ -1,6 +1,7 @@
 const { PenPressureInput } = require("./pen-pressure");
 const { PieSectionButton } = require("./pie-section-button");
 const { playMenuPageTransition, finishMenuPageTransition } = require("./menu-motion");
+const { normalizePenSettings } = require("./pen-settings");
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const PIE_DEFAULTS = Object.freeze({
@@ -37,8 +38,10 @@ const SECTORS = [
 ];
 const SETTINGS_SECTORS = SECTORS.map((sector, index) => Object.freeze({
   id: sector.id, angle: sector.angle, tone: sector.tone,
-  settingId: `pen-slot-${index + 1}`, label: `Слот ${index + 1}`,
-  labelLines: [`Слот ${index + 1}`, "Скоро"], reserved: true
+  ...(sector.id === "upper-right" ? { settingId: "smoothing", label: "Сглаживание" } : {
+    settingId: `pen-slot-${index + 1}`, label: `Слот ${index + 1}`,
+    labelLines: [`Слот ${index + 1}`, "Скоро"], reserved: true
+  })
 }));
 
 function pieSectorForPen(sector, penId) {
@@ -123,6 +126,8 @@ class PressurePieMenu {
     this.getPenId = typeof options.getPenId === "function" ? options.getPenId : () => "primary-pen";
     this.onSectionChange = typeof options.onSectionChange === "function" ? options.onSectionChange : () => {};
     this.onRelease = typeof options.onRelease === "function" ? options.onRelease : () => {};
+    this.getPenSettings = options.getPenSettings || (() => null);
+    this.onSettingPreview = options.onSettingPreview || (() => {});
     this.motionQuery = this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
     this.sectionButton = new PieSectionButton(() => {
       if (this.pendingRelease) this.pendingRelease.taps++;
@@ -337,7 +342,8 @@ class PressurePieMenu {
       const sector = this.sectionButton.isHeld || this.cancelSelection ? null : this.hitTest(point);
       const section = this.section;
       this.closeMenu(sector);
-      return { kind: "menu", section, selection: sector && !sector.reserved ? sector.id : null, item: sector };
+      return { kind: "menu", section, selection: sector && !sector.reserved && !sector.settingId ? sector.id : null,
+        settingId: sector && !sector.reserved ? sector.settingId || null : null, item: sector };
     }
     if (this.state === "charging") {
       this.cancelTick();
@@ -358,6 +364,7 @@ class PressurePieMenu {
   }
 
   cancel() {
+    this.onSettingPreview(null);
     this.cancelPendingRelease();
     this.sectionButton.cancel();
     this.pressureInput.stop();
@@ -372,6 +379,7 @@ class PressurePieMenu {
   }
 
   destroy() {
+    this.onSettingPreview(null);
     this.cancelPendingRelease();
     this.finishSectionTransition();
     this.sectionButton.reset();
@@ -602,7 +610,8 @@ class PressurePieMenu {
     this.sectorEls.clear();
     const sectors = this.section === "settings" ? SETTINGS_SECTORS : SECTORS;
     sectors.forEach((definition) => {
-      const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId()) : definition;
+      const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId()) : definition.settingId === "smoothing"
+        ? { ...definition, labelLines: [definition.label, `${normalizePenSettings(this.getPenSettings()).smoothing}%`] } : definition;
       const group = createSvgElement(this.doc, "g", {
         class: `graphite-pie-sector tone-${sector.tone}`,
         "data-sector": sector.id,
@@ -825,6 +834,12 @@ class PressurePieMenu {
     if (this.activeSector) this.sectorEls.get(this.activeSector.id)?.classList.remove("is-active");
     this.activeSector = sector;
     if (sector) this.sectorEls.get(sector.id)?.classList.add("is-active");
+    this.onSettingPreview(this.section === "settings" && this.state === "open" ? sector : null, this.menuCenter);
+  }
+
+  refreshPenSettings() {
+    const label = this.section === "settings" && this.sectorEls.get("upper-right")?.children[1];
+    if (label?.children[1]) label.children[1].textContent = `${normalizePenSettings(this.getPenSettings()).smoothing}%`;
   }
 
   updatePointer(point) {

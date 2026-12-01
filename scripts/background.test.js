@@ -189,11 +189,30 @@ test("cancelled background jobs settle without applying stale work and can resta
     const engine=new GraphiteEngine(options);
     engine.addStroke([{x:0,y:0},{x:300,y:0}]);
     const pending=background.run("compile",engine.options,state(engine));
+    const worker = background.worker;
     background.cancel();
     expect(await pending).toBeNull();
+    expect(background.worker).toBe(worker);
     expect(engine.getWetStrokes()).toHaveLength(1);
     const next=await background.run("compile",engine.options,state(engine));
+    expect(background.worker).toBe(worker);
     expect(next.state.nodes[0].primitive).toBe("line");
+  } finally { background.close(); }
+});
+
+test("obsolete preview jobs coalesce without packing queued ink or restarting the worker", async () => {
+  const background = new BackgroundEngine(workerPath);
+  try {
+    const engine = new GraphiteEngine(options);
+    engine.addStroke([{ x: 0, y: 0 }, { x: 300, y: 0 }]);
+    const first = background.run("compile", engine.options, state(engine)), worker = background.worker;
+    let reads = 0;
+    const superseded = { get wetStrokes() { reads++; throw new Error("obsolete queued state was packed"); }, nodes: [] };
+    const second = background.run("preview", engine.options, superseded);
+    const third = background.run("compile", engine.options, state(engine));
+    expect(await first).toBeNull(); expect(await second).toBeNull(); expect(reads).toBe(0);
+    expect((await third).state.nodes[0].primitive).toBe("line");
+    expect(background.worker).toBe(worker); expect(background.pending).toBeNull(); expect(background.running).toBeNull();
   } finally { background.close(); }
 });
 

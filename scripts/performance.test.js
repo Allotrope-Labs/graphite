@@ -18,6 +18,70 @@ test("flashcard dust work is bounded by viewport and budget rather than document
 });
 
 describe("long writing regressions", () => {
+  test("dense pen-up keeps exact ink and one history entry, then replay matches immediate recognition", () => {
+    const config = { cellSize: 16, smoothingCells: 0, blockingMaxGapCells: 0, scratchErase: false, deferPrimitives: true };
+    const deferred = new GraphiteEngine(config), direct = new GraphiteEngine(config);
+    const vertices = [[10, 20], [240, 20], [212, 0], [240, 20], [212, 40]];
+    const points = vertices.slice(1).flatMap(([x, y], side) => Array.from({ length: 90 }, (_, i) => {
+      const a = vertices[side], u = i / 90;
+      return { x: a[0] + (x - a[0]) * u, y: a[1] + (y - a[1]) * u, t: (side * 90 + i) * 4.125, pressure: .6 };
+    })).concat({ x: 212, y: 40, t: 1485, pressure: .6 });
+    const meta = { id: "dense-arrow", createdAt: 2000, startedAt: 500, color: "#e05252", comment: true };
+    const stroke = deferred.addStroke(points, { ...meta, deferRecognition: true });
+    direct.addStroke(points, meta);
+    expect(stroke.points).toEqual(points); expect(stroke.pendingPrimitive).toBe(true); expect(stroke.primitive).toBeUndefined();
+    expect(deferred.history.undoCount).toBe(1);
+    deferred.preparePrimitiveStrokes({ symbols: false }); direct.preparePrimitiveStrokes({ symbols: false });
+    expect(deferred.getContentStrokes()).toEqual(direct.getContentStrokes());
+    expect(deferred.getContentStrokes()[0].primitive).toBe("arrow");
+    expect(deferred.history.undoCount).toBe(1); expect(deferred.undo()).toBe("stroke");
+    expect(deferred.getContentStrokes()).toHaveLength(0);
+    deferred.redo(); deferred.preparePrimitiveStrokes({ symbols: false });
+    expect(deferred.getContentStrokes()).toEqual(direct.getContentStrokes());
+  });
+
+  test("scratch contact checks only appended segments and invalidates replaced targets and changed widths", () => {
+    const { findEraseTargets } = require("../engine/erase-gesture");
+    let reads = 0;
+    const point = (x, y) => ({ get x() { reads++; return x; }, get y() { reads++; return y; } });
+    const points = Array.from({ length: 3000 }, (_, i) => point(i * .1, 0));
+    const target = createStroke([{ x: 500, y: -10 }, { x: 500, y: 10 }]);
+    const state = { active: true };
+    expect(findEraseTargets(points, [target], state)).toEqual([]);
+    reads = 0; findEraseTargets(points, [target], state);
+    expect(reads).toBe(0);
+    points.push(point(510, 0));
+    expect(findEraseTargets(points, [target], state)).toEqual([target]);
+    expect(reads).toBeLessThan(100);
+    target.points = [{ x: 500, y: 30 }, { x: 500, y: 40 }]; target.bbox = require("../engine/geometry").computeBBox(target.points);
+    expect(findEraseTargets(points, [target], state)).toEqual([]);
+    expect(findEraseTargets(points, [target], state, () => 70)).toEqual([target]);
+    expect(findEraseTargets(points, [target], state)).toEqual([]);
+    expect(findEraseTargets([{ x: 0, y: 0 }, { x: 10, y: 0 }], [target], state)).toEqual([]);
+  });
+
+  test("ordinary ink rejects scratch erasing before any document segment search", () => {
+    const { findEraseTargets } = require("../engine/erase-gesture");
+    const points = Array.from({ length: 1600 }, (_, i) => ({ x: i * .1, y: i * .02 }));
+    const target = { get bbox() { throw new Error("ordinary writing must not search target geometry"); } };
+    expect(findEraseTargets(points, [target], { active: false })).toEqual([]);
+  });
+
+  test("SVG ink stays compact at subpixel precision without rounding the saved samples", () => {
+    const { PenSmoothing } = require("../src/pen-smoothing"), { InkPath } = require("../src/stroke-path");
+    const filter = new PenSmoothing(50), path = new InkPath();
+    const points = Array.from({ length: 1000 }, (_, i) => filter.update({ x: i * .91, y: 100 + 3 * Math.sin(i * .12), t: i * 4.125 }));
+    const saved = JSON.stringify(points);
+    for (const p of points) path.add(p);
+    const data = path.data();
+    expect(data.length).toBeLessThan(36000);
+    expect(data).not.toMatch(/\d+\.\d{4}/);
+    const numbers = data.match(/-?\d+(?:\.\d+)?/g).map(Number), end = points.at(-1);
+    expect(Math.abs(numbers.at(-2) - end.x) * 4).toBeLessThan(.0021);
+    expect(Math.abs(numbers.at(-1) - end.y) * 4).toBeLessThan(.0021);
+    expect(JSON.stringify(points)).toBe(saved);
+  });
+
   test("undo snapshots share unchanged geometry and stay isolated from preview, restore and later edits", () => {
     const engine = makeEngine();
     const first = engine.addStroke(handwriting());

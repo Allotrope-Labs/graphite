@@ -8193,6 +8193,34 @@ var require_snapping = __commonJS((exports2, module2) => {
 var require_erase_gesture = __commonJS((exports2, module2) => {
   var { computeBBox, strokeLength, strokeSeparation } = require_geometry();
   var { simplifyPoints } = require_primitives();
+  var contactCaches = new WeakMap;
+  function contactCache(points, state) {
+    if (!state || typeof state !== "object")
+      return null;
+    let cache = contactCaches.get(state);
+    if (!cache || cache.points !== points || cache.length > points.length || cache.first !== points[0] || cache.last !== points[cache.length - 1]) {
+      cache = {
+        points,
+        length: 0,
+        first: points[0],
+        bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
+        targets: new WeakMap,
+        prefixes: new Map,
+        analyzed: -1
+      };
+      contactCaches.set(state, cache);
+    }
+    for (let index = cache.length;index < points.length; index++) {
+      const { x, y } = points[index], box = cache.bbox;
+      box.minX = Math.min(box.minX, x);
+      box.maxX = Math.max(box.maxX, x);
+      box.minY = Math.min(box.minY, y);
+      box.maxY = Math.max(box.maxY, y);
+    }
+    cache.length = points.length;
+    cache.last = points.at(-1);
+    return cache;
+  }
   function convexHull(points) {
     const sorted = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
     const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -8213,13 +8241,13 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
       return (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) >= -margin * Math.hypot(b.x - a.x, b.y - a.y);
     });
   }
-  function analyzeEraseGesture(points) {
+  function analyzeEraseGesture(points, simplified) {
     if (!Array.isArray(points) || points.length < 6)
       return null;
     const bbox = computeBBox(points);
     if (Math.max(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18)
       return null;
-    const simplified = simplifyPoints(points, 2);
+    simplified ||= simplifyPoints(points, 2);
     let turns = 0;
     let sharp = 0;
     let previousSign = 0;
@@ -8283,29 +8311,70 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     return length > 0 ? covered / length : Number(insideHull(stroke.points[0], gesture.hull));
   }
   function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
-    if (!Array.isArray(points) || points.length < 2)
+    if (!Array.isArray(points) || points.length < 2 || !strokes.length)
       return [];
-    const bboxOfGesture = computeBBox(points);
-    const gestureStroke = { points: points.slice() };
+    const cache = contactCache(points, state);
+    const bboxOfGesture = cache?.bbox || computeBBox(points);
+    let gestures;
+    if (!state?.active) {
+      if (points.length < 6 || Math.max(bboxOfGesture.maxX - bboxOfGesture.minX, bboxOfGesture.maxY - bboxOfGesture.minY) < 18)
+        return [];
+      if (cache?.analyzed === points.length)
+        gestures = cache.gestures;
+      else {
+        const corners = simplifyPoints(points, 2), gesture = analyzeEraseGesture(points, corners);
+        gestures = gesture ? [gesture] : [];
+        if (!gesture) {
+          let end = 0;
+          for (let index = 4;index < corners.length - 1; index++) {
+            while (points[end] !== corners[index])
+              end++;
+            let prefix;
+            if (cache?.prefixes.has(end))
+              prefix = cache.prefixes.get(end);
+            else {
+              const result = analyzeEraseGesture(points.slice(0, end + 1));
+              prefix = result ? { hull: result.hull } : null;
+              if (cache) {
+                cache.prefixes.set(end, prefix);
+                if (cache.prefixes.size > 64)
+                  cache.prefixes.delete(cache.prefixes.keys().next().value);
+              }
+            }
+            if (prefix)
+              gestures.push(prefix);
+          }
+        }
+        if (cache) {
+          cache.analyzed = points.length;
+          cache.gestures = gestures;
+        }
+      }
+      if (!gestures.length)
+        return [];
+    }
+    const tails = new Map;
     const touching = strokes.filter((stroke) => {
       const bbox = stroke.bbox || computeBBox(stroke.points);
       const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
-      if (bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance || bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)
-        return false;
-      return strokeSeparation(gestureStroke, stroke).distance <= tolerance;
+      const previous = cache?.targets.get(stroke);
+      const reusable = previous?.points === stroke.points && previous.tolerance === tolerance;
+      if (reusable && (previous.touching || previous.count === points.length))
+        return previous.touching;
+      let touching2 = false;
+      if (!(bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance || bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)) {
+        const start = reusable ? Math.max(0, previous.count - 1) : 0;
+        if (!tails.has(start))
+          tails.set(start, { points: points.slice(start) });
+        touching2 = strokeSeparation(tails.get(start), stroke).distance <= tolerance;
+      }
+      cache?.targets.set(stroke, { points: stroke.points, tolerance, count: points.length, touching: touching2 });
+      return touching2;
     });
     if (!touching.length)
       return [];
     if (!state?.active) {
-      const activates = (gesture2) => gesture2 && touching.some((stroke) => gestureCoverage(stroke, gesture2) >= 0.85);
-      const gesture = analyzeEraseGesture(points);
-      let active = activates(gesture);
-      if (!active && !gesture) {
-        const corners = simplifyPoints(points, 2);
-        for (let index = 4;!active && index < corners.length - 1; index += 1) {
-          active = activates(analyzeEraseGesture(points.slice(0, points.indexOf(corners[index]) + 1)));
-        }
-      }
+      const active = gestures.some((gesture) => touching.some((stroke) => gestureCoverage(stroke, gesture) >= 0.85));
       if (!active)
         return [];
       if (state)
@@ -11475,7 +11544,7 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       const before = meta.recordHistory === false ? null : this.document.captureHistoryState();
       const record = (label) => {
-        if (label !== "erase")
+        if (label !== "erase" && !meta.deferRecognition)
           this.adaptEllipses();
         inheritWaveColor(stroke, { strokes: this.getContentStrokes(), cellSize: this.document.cellSize });
         if (!meta.deferLinkPruning)
@@ -11483,7 +11552,7 @@ var require_engine = __commonJS((exports2, module2) => {
         if (before)
           this.history.record({ label, before, after: this.document.captureHistoryState() });
       };
-      const eraseTargets = meta.skipErase ? [] : this.previewErase(stroke.points, meta.eraseState);
+      const eraseTargets = meta.skipErase ? [] : this.previewErase(meta.erasePoints || stroke.points, meta.eraseState);
       if (eraseTargets.length) {
         this.lastStrokeChange.nodesChanged = true;
         this.document.removeStrokes(eraseTargets.map((item) => item.id));
@@ -11516,6 +11585,12 @@ var require_engine = __commonJS((exports2, module2) => {
       };
       if (flow.text && flow.peers.some((peer) => peer.writingText) || stroke.writingText)
         return keepWriting();
+      if (deferLines && meta.deferRecognition && !meta.resolvePrimitives) {
+        stroke.pendingPrimitive = true;
+        this.document.addWetStroke(stroke);
+        record("stroke");
+        return stroke;
+      }
       const rawStroke = { ...stroke, startedAt, points: stroke.points.map((point) => ({ ...point })) };
       this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => sameInkKind(stroke, item));
       const windowStart = this.recentGestureStrokes.reduce((earliest, item) => {
@@ -11992,12 +12067,15 @@ var primitiveCache = new WeakMap;
 var optionsKey = null;
 var symbolMatcher = null;
 var currentOptions = null;
+var settingsKey = null;
 parentPort.on("message", ({ id, operation, options, packed }) => {
   try {
-    if (options)
+    if (options) {
       currentOptions = options;
+      settingsKey = JSON.stringify(options);
+    }
     options = currentOptions || {};
-    const nextKey = JSON.stringify([options, packed.canvas]);
+    const nextKey = `${settingsKey}:${JSON.stringify(packed.canvas)}`;
     if (optionsKey !== nextKey) {
       optionsKey = nextKey;
       primitiveCache = new WeakMap;

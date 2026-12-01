@@ -67,14 +67,14 @@ function playMenuPageTransition(view, element, effects, cleanup) {
 
 // Animate only the visual surface. Layout, pointer ownership and existing
 // transforms (bottom anchoring and the width slider) stay with their owners.
-function playMenuEntrance(view, element, { unfold = false } = {}) {
+function playMenuEntrance(view, element, { unfold = false, from = "0 7px" } = {}) {
   finishMenuEntrance(element);
   if (!element?.animate || view?.motionQuery?.matches) return;
   const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
   // Reveal the shadow's paint overflow too (24 px blur + 6 px drop). A final
   // border-box clip hides it until cancellation, causing a visible shadow pop.
   const frames = unfold ? [{ opacity: 0, clipPath: "inset(-48px -48px 100% -48px)" }, { opacity: 1, clipPath: "inset(-48px -48px -48px -48px)" }] :
-    [{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }];
+    [{ opacity: 0, translate: from }, { opacity: 1, translate: "0 0" }];
   const animation = element.animate(frames, MENU_MOTION);
   let timer;
   const finish = () => {

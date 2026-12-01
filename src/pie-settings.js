@@ -1,4 +1,5 @@
 const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings } = require("./pie-menu");
+const { PenSmoothingPanel } = require("./pen-smoothing-panel");
 
 const STATE_LABELS = {
   idle: "ожидание",
@@ -40,6 +41,7 @@ function createPieSettingsModal(Modal, Setting) {
     }
 
     onClose() {
+      this.smoothingPanel?.destroy(); this.smoothingPanel = null;
       this.removeTestInput?.();
       this.removeTestInput = null;
       this.unsubscribeNativeStatus?.();
@@ -57,6 +59,7 @@ function createPieSettingsModal(Modal, Setting) {
     }
 
     display() {
+      this.smoothingPanel?.destroy(); this.smoothingPanel = null;
       this.removeTestInput?.();
       this.removeTestInput = null;
       this.unsubscribeNativeStatus?.();
@@ -198,7 +201,7 @@ function createPieSettingsModal(Modal, Setting) {
       heading.id = "graphite-pie-test-label";
       panel.createEl("p", {
         cls: "graphite-pie-test-hint",
-        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. В открытом Pie нижняя кнопка / Space переключает раздел."
+        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. Нижняя кнопка / Space переключает раздел. На странице настроек выберите «Сглаживание», оторвите перо и отрегулируйте отдельным касанием. Значение общее для всех рисунков."
       });
       const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
       pad.tabIndex = 0;
@@ -228,16 +231,28 @@ function createPieSettingsModal(Modal, Setting) {
       const nativePressure = this.plugin?.getPenPressureSource?.();
       this.unsubscribeNativeStatus = nativePressure?.subscribeStatus?.(diagnostics => this.setNativeStatus(diagnostics));
       if (!nativePressure) this.setNativeStatus(null);
+      const doc = pad.ownerDocument, win = doc.defaultView;
+      this.smoothingPanel = new PenSmoothingPanel({ svg: pad, scrollEl: panel, motionQuery: win.matchMedia?.("(prefers-reduced-motion: reduce)"),
+        isPanPointer: event => (event.buttons & 2) !== 0 || event.button === 2 }, {
+        getSettings: () => this.plugin?.penSettings,
+        commit: async partial => {
+          await this.plugin.updatePenSettings(partial);
+          this.refreshPenSettings(); this.setStatus(`Сглаживание: ${this.plugin.penSettings.smoothing}%. Применяется к новым штрихам во всех рисунках.`);
+        },
+        onError: () => this.setStatus("Не удалось сохранить сглаживание. Восстановлено сохранённое значение.")
+      });
       this.testPie = new PressurePieMenu(this.contentEl, {
         settings: this.settings,
         nativePressure,
         onRelease: result => finishRelease(result),
+        getPenSettings: () => this.plugin?.penSettings,
+        onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
         onPressure: (pressure, source) => {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
         onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — настройки."),
-        onSectionChange: section => this.setStatus(section === "settings" ? "Настройки пера: 6 резервных слотов, пока без действий." : "Инструменты — выберите сектор.")
+        onSectionChange: section => this.setStatus(section === "settings" ? "Настройки пера: справа вверх — сглаживание. Отрыв закрепляет ползунок; новое касание регулирует." : "Инструменты — выберите сектор.")
       });
       this.testPie.layer.style.zIndex = "10000";
 
@@ -256,6 +271,9 @@ function createPieSettingsModal(Modal, Setting) {
       const finishRelease = result => {
         releasePointer({ pointerId: this.testPointerId });
         if (result?.kind === "menu") {
+          if (result.settingId === "smoothing") {
+            this.smoothingPanel.pin(this.testPie.menuCenter); this.setStatus("Сглаживание: новое касание регулирует, отпускание подтверждает. Esc отменяет."); return;
+          }
           this.setStatus(result.item?.reserved ? `${result.item.label}: зарезервирован для будущих настроек пера.` : result.selection
             ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.`
             : "Меню закрыто без выбора.");
@@ -271,6 +289,7 @@ function createPieSettingsModal(Modal, Setting) {
       const chordedTipUp = event => this.testPie.isOpen && this.testPie.sectionButton.isTipUp(event);
 
       pad.addEventListener("pointerdown", (event) => {
+        if (this.smoothingPanel.handlePointer(event)) return;
         const consumed = this.testPie.handleButtonPointer(event);
         if (this.testPie.isOpen && !this.testPie.pendingRelease && event.pointerId === this.testPointerId) {
           event.preventDefault();
@@ -325,15 +344,16 @@ function createPieSettingsModal(Modal, Setting) {
       pad.addEventListener("pointercancel", end);
       pad.addEventListener("lostpointercapture", end);
       pad.addEventListener("contextmenu", event => event.preventDefault());
-      const win = pad.ownerDocument.defaultView;
       const keyDown = event => {
+        if (this.smoothingPanel?.keyDown(event)) return;
         if (event.code === "Escape" && this.testPointerId !== null) {
           event.preventDefault(); event.stopPropagation?.();
           cancelContact({ pointerId: this.testPointerId });
         } else this.testPie?.keyDown(event);
       };
-      const keyUp = event => this.testPie?.keyUp(event);
+      const keyUp = event => this.smoothingPanel?.keyUp(event) || this.testPie?.keyUp(event);
       const blur = () => {
+        this.smoothingPanel?.reset();
         this.testPie?.cancel();
         this.testPie?.sectionButton.reset({ preserveRelease: true });
         if (this.testPointerId !== null) releasePointer({ pointerId: this.testPointerId });
@@ -341,12 +361,21 @@ function createPieSettingsModal(Modal, Setting) {
       win.addEventListener("keydown", keyDown, true);
       win.addEventListener("keyup", keyUp, true);
       win.addEventListener("blur", blur);
+      const resize = () => { this.smoothingPanel?.reset(); this.testPie?.cancel(); if (this.testPointerId !== null) releasePointer({ pointerId: this.testPointerId }); };
+      win.addEventListener("resize", resize);
+      const pointerEvents = ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"];
+      const pointer = event => this.smoothingPanel?.handlePointer(event);
+      for (const type of pointerEvents) doc.addEventListener?.(type, pointer, true);
       this.removeTestInput = () => {
         win.removeEventListener("keydown", keyDown, true);
         win.removeEventListener("keyup", keyUp, true);
         win.removeEventListener("blur", blur);
+        win.removeEventListener("resize", resize);
+        for (const type of pointerEvents) doc.removeEventListener?.(type, pointer, true);
       };
     }
+
+    refreshPenSettings() { this.testPie?.refreshPenSettings(); this.smoothingPanel?.refresh(); }
 
     stateLabel() {
       return STATE_LABELS[this.testPie?.stateName] || "ожидание";

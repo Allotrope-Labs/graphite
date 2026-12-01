@@ -97,7 +97,7 @@ windowsTest("lifetime protection and compiler errors exit the host without waiti
   ]) {
     const state = helper(options, transform);
     try {
-      await until(() => state.closed && !alive(state.child.pid), "failed host exit");
+      await until(() => state.closed && !alive(state.child.pid), `failed host exit (${diagnostic})`);
       expect(state.code).toBe(1); expect(state.stderr).toContain(diagnostic);
       expect(state.packets.some(packet => packet.type === "ready")).toBe(false);
     } finally { await cleanup(state.child.pid); }

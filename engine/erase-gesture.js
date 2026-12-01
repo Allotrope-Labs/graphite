@@ -1,5 +1,24 @@
 const { computeBBox, strokeLength, strokeSeparation } = require("./geometry");
 const { simplifyPoints } = require("./primitives");
+const contactCaches = new WeakMap();
+
+function contactCache(points, state) {
+  if (!state || typeof state !== "object") return null;
+  let cache = contactCaches.get(state);
+  if (!cache || cache.points !== points || cache.length > points.length ||
+    cache.first !== points[0] || cache.last !== points[cache.length - 1]) {
+    cache = { points, length: 0, first: points[0], bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
+      targets: new WeakMap(), prefixes: new Map(), analyzed: -1 };
+    contactCaches.set(state, cache);
+  }
+  for (let index = cache.length; index < points.length; index++) {
+    const { x, y } = points[index], box = cache.bbox;
+    box.minX = Math.min(box.minX, x); box.maxX = Math.max(box.maxX, x);
+    box.minY = Math.min(box.minY, y); box.maxY = Math.max(box.maxY, y);
+  }
+  cache.length = points.length; cache.last = points.at(-1);
+  return cache;
+}
 
 function convexHull(points) {
   const sorted = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
@@ -22,11 +41,11 @@ function insideHull(point, hull, margin = 2) {
   });
 }
 
-function analyzeEraseGesture(points) {
+function analyzeEraseGesture(points, simplified) {
   if (!Array.isArray(points) || points.length < 6) return null;
   const bbox = computeBBox(points);
   if (Math.max(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18) return null;
-  const simplified = simplifyPoints(points, 2);
+  simplified ||= simplifyPoints(points, 2);
   let turns = 0;
   let sharp = 0;
   let previousSign = 0;
@@ -87,35 +106,66 @@ function gestureCoverage(stroke, gesture) {
 }
 
 function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
-  if (!Array.isArray(points) || points.length < 2) return [];
-  const bboxOfGesture = computeBBox(points);
-  // Live input appends samples in place; geometry caches require an immutable
-  // point-array version for each preview, shared by all contact checks.
-  const gestureStroke = { points: points.slice() };
+  if (!Array.isArray(points) || points.length < 2 || !strokes.length) return [];
+  const cache = contactCache(points, state);
+  const bboxOfGesture = cache?.bbox || computeBBox(points);
+  let gestures;
+  if (!state?.active) {
+    if (points.length < 6 || Math.max(bboxOfGesture.maxX - bboxOfGesture.minX, bboxOfGesture.maxY - bboxOfGesture.minY) < 18) return [];
+    if (cache?.analyzed === points.length) gestures = cache.gestures;
+    else {
+      const corners = simplifyPoints(points, 2), gesture = analyzeEraseGesture(points, corners);
+      gestures = gesture ? [gesture] : [];
+      // A lift can precede preview. Retain the original prefix activation rule,
+      // but never re-simplify the same fixed prefix on every animation frame.
+      if (!gesture) {
+        let end = 0;
+        for (let index = 4; index < corners.length - 1; index++) {
+          while (points[end] !== corners[index]) end++;
+          let prefix;
+          if (cache?.prefixes.has(end)) prefix = cache.prefixes.get(end);
+          else {
+            const result = analyzeEraseGesture(points.slice(0, end + 1));
+            // Coverage only needs the hull; do not retain copies of raw paths.
+            prefix = result ? { hull: result.hull } : null;
+            if (cache) {
+              cache.prefixes.set(end, prefix);
+              if (cache.prefixes.size > 64) cache.prefixes.delete(cache.prefixes.keys().next().value);
+            }
+          }
+          if (prefix) gestures.push(prefix);
+        }
+      }
+      if (cache) { cache.analyzed = points.length; cache.gestures = gestures; }
+    }
+    // Ordinary writing must not perform nearest-segment searches against the
+    // document before it even has enough turns to be an erasing gesture.
+    if (!gestures.length) return [];
+  }
+  const tails = new Map();
   const touching = strokes.filter((stroke) => {
     const bbox = stroke.bbox || computeBBox(stroke.points);
     const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
-    if (bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance ||
-      bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance) return false;
-    return strokeSeparation(gestureStroke, stroke).distance <= tolerance;
+    const previous = cache?.targets.get(stroke);
+    const reusable = previous?.points === stroke.points && previous.tolerance === tolerance;
+    if (reusable && (previous.touching || previous.count === points.length)) return previous.touching;
+    let touching = false;
+    if (!(bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance ||
+      bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)) {
+      const start = reusable ? Math.max(0, previous.count - 1) : 0;
+      // Only new segments can add contact. Share one immutable tail across all
+      // targets with this checked offset, including the segment at the seam.
+      if (!tails.has(start)) tails.set(start, { points: points.slice(start) });
+      touching = strokeSeparation(tails.get(start), stroke).distance <= tolerance;
+    }
+    cache?.targets.set(stroke, { points: stroke.points, tolerance, count: points.length, touching });
+    return touching;
   });
   if (!touching.length) return [];
   if (!state?.active) {
     // Coverage activates the eraser once per pen-down. After activation the
     // actual pen path, not its convex hull, determines every victim by touch.
-    const activates = (gesture) => gesture && touching.some((stroke) => gestureCoverage(stroke, gesture) >= 0.85);
-    const gesture = analyzeEraseGesture(points);
-    let active = activates(gesture);
-    if (!active && !gesture) {
-      // Pointer-up may precede the next animation frame. Also inspect earlier
-      // corners so a long continuation cannot undo a valid activation.
-      // A valid full gesture already has the hull of every earlier prefix;
-      // repeating coverage checks cannot help when it covers too little ink.
-      const corners = simplifyPoints(points, 2);
-      for (let index = 4; !active && index < corners.length - 1; index += 1) {
-        active = activates(analyzeEraseGesture(points.slice(0, points.indexOf(corners[index]) + 1)));
-      }
-    }
+    const active = gestures.some(gesture => touching.some(stroke => gestureCoverage(stroke, gesture) >= 0.85));
     if (!active) return [];
     if (state) state.active = true;
   }

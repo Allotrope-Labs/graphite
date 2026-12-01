@@ -8511,6 +8511,34 @@ var require_snapping = __commonJS((exports2, module2) => {
 var require_erase_gesture = __commonJS((exports2, module2) => {
   var { computeBBox, strokeLength, strokeSeparation } = require_geometry();
   var { simplifyPoints } = require_primitives();
+  var contactCaches = new WeakMap;
+  function contactCache(points, state) {
+    if (!state || typeof state !== "object")
+      return null;
+    let cache = contactCaches.get(state);
+    if (!cache || cache.points !== points || cache.length > points.length || cache.first !== points[0] || cache.last !== points[cache.length - 1]) {
+      cache = {
+        points,
+        length: 0,
+        first: points[0],
+        bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
+        targets: new WeakMap,
+        prefixes: new Map,
+        analyzed: -1
+      };
+      contactCaches.set(state, cache);
+    }
+    for (let index = cache.length;index < points.length; index++) {
+      const { x, y } = points[index], box = cache.bbox;
+      box.minX = Math.min(box.minX, x);
+      box.maxX = Math.max(box.maxX, x);
+      box.minY = Math.min(box.minY, y);
+      box.maxY = Math.max(box.maxY, y);
+    }
+    cache.length = points.length;
+    cache.last = points.at(-1);
+    return cache;
+  }
   function convexHull(points) {
     const sorted = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
     const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -8531,13 +8559,13 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
       return (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) >= -margin * Math.hypot(b.x - a.x, b.y - a.y);
     });
   }
-  function analyzeEraseGesture(points) {
+  function analyzeEraseGesture(points, simplified) {
     if (!Array.isArray(points) || points.length < 6)
       return null;
     const bbox = computeBBox(points);
     if (Math.max(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18)
       return null;
-    const simplified = simplifyPoints(points, 2);
+    simplified ||= simplifyPoints(points, 2);
     let turns = 0;
     let sharp = 0;
     let previousSign = 0;
@@ -8601,29 +8629,70 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     return length > 0 ? covered / length : Number(insideHull(stroke.points[0], gesture.hull));
   }
   function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
-    if (!Array.isArray(points) || points.length < 2)
+    if (!Array.isArray(points) || points.length < 2 || !strokes.length)
       return [];
-    const bboxOfGesture = computeBBox(points);
-    const gestureStroke = { points: points.slice() };
+    const cache = contactCache(points, state);
+    const bboxOfGesture = cache?.bbox || computeBBox(points);
+    let gestures;
+    if (!state?.active) {
+      if (points.length < 6 || Math.max(bboxOfGesture.maxX - bboxOfGesture.minX, bboxOfGesture.maxY - bboxOfGesture.minY) < 18)
+        return [];
+      if (cache?.analyzed === points.length)
+        gestures = cache.gestures;
+      else {
+        const corners = simplifyPoints(points, 2), gesture = analyzeEraseGesture(points, corners);
+        gestures = gesture ? [gesture] : [];
+        if (!gesture) {
+          let end = 0;
+          for (let index = 4;index < corners.length - 1; index++) {
+            while (points[end] !== corners[index])
+              end++;
+            let prefix;
+            if (cache?.prefixes.has(end))
+              prefix = cache.prefixes.get(end);
+            else {
+              const result = analyzeEraseGesture(points.slice(0, end + 1));
+              prefix = result ? { hull: result.hull } : null;
+              if (cache) {
+                cache.prefixes.set(end, prefix);
+                if (cache.prefixes.size > 64)
+                  cache.prefixes.delete(cache.prefixes.keys().next().value);
+              }
+            }
+            if (prefix)
+              gestures.push(prefix);
+          }
+        }
+        if (cache) {
+          cache.analyzed = points.length;
+          cache.gestures = gestures;
+        }
+      }
+      if (!gestures.length)
+        return [];
+    }
+    const tails = new Map;
     const touching = strokes.filter((stroke) => {
       const bbox = stroke.bbox || computeBBox(stroke.points);
       const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
-      if (bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance || bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)
-        return false;
-      return strokeSeparation(gestureStroke, stroke).distance <= tolerance;
+      const previous = cache?.targets.get(stroke);
+      const reusable = previous?.points === stroke.points && previous.tolerance === tolerance;
+      if (reusable && (previous.touching || previous.count === points.length))
+        return previous.touching;
+      let touching2 = false;
+      if (!(bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance || bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)) {
+        const start = reusable ? Math.max(0, previous.count - 1) : 0;
+        if (!tails.has(start))
+          tails.set(start, { points: points.slice(start) });
+        touching2 = strokeSeparation(tails.get(start), stroke).distance <= tolerance;
+      }
+      cache?.targets.set(stroke, { points: stroke.points, tolerance, count: points.length, touching: touching2 });
+      return touching2;
     });
     if (!touching.length)
       return [];
     if (!state?.active) {
-      const activates = (gesture2) => gesture2 && touching.some((stroke) => gestureCoverage(stroke, gesture2) >= 0.85);
-      const gesture = analyzeEraseGesture(points);
-      let active = activates(gesture);
-      if (!active && !gesture) {
-        const corners = simplifyPoints(points, 2);
-        for (let index = 4;!active && index < corners.length - 1; index += 1) {
-          active = activates(analyzeEraseGesture(points.slice(0, points.indexOf(corners[index]) + 1)));
-        }
-      }
+      const active = gestures.some((gesture) => touching.some((stroke) => gestureCoverage(stroke, gesture) >= 0.85));
       if (!active)
         return [];
       if (state)
@@ -11793,7 +11862,7 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       const before = meta.recordHistory === false ? null : this.document.captureHistoryState();
       const record = (label) => {
-        if (label !== "erase")
+        if (label !== "erase" && !meta.deferRecognition)
           this.adaptEllipses();
         inheritWaveColor(stroke, { strokes: this.getContentStrokes(), cellSize: this.document.cellSize });
         if (!meta.deferLinkPruning)
@@ -11801,7 +11870,7 @@ var require_engine = __commonJS((exports2, module2) => {
         if (before)
           this.history.record({ label, before, after: this.document.captureHistoryState() });
       };
-      const eraseTargets = meta.skipErase ? [] : this.previewErase(stroke.points, meta.eraseState);
+      const eraseTargets = meta.skipErase ? [] : this.previewErase(meta.erasePoints || stroke.points, meta.eraseState);
       if (eraseTargets.length) {
         this.lastStrokeChange.nodesChanged = true;
         this.document.removeStrokes(eraseTargets.map((item) => item.id));
@@ -11834,6 +11903,12 @@ var require_engine = __commonJS((exports2, module2) => {
       };
       if (flow.text && flow.peers.some((peer) => peer.writingText) || stroke.writingText)
         return keepWriting();
+      if (deferLines && meta.deferRecognition && !meta.resolvePrimitives) {
+        stroke.pendingPrimitive = true;
+        this.document.addWetStroke(stroke);
+        record("stroke");
+        return stroke;
+      }
       const rawStroke = { ...stroke, startedAt, points: stroke.points.map((point) => ({ ...point })) };
       this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => sameInkKind(stroke, item));
       const windowStart = this.recentGestureStrokes.reduce((earliest, item) => {
@@ -12309,6 +12384,7 @@ var require_background = __commonJS((exports2, module2) => {
       this.workerPath = workerPath;
       this.worker = null;
       this.pending = null;
+      this.running = null;
       this.nextId = 0;
       this.versions = { points: new WeakMap, next: 0 };
       this.sentOptions = null;
@@ -12321,19 +12397,24 @@ var require_background = __commonJS((exports2, module2) => {
         this.worker = worker;
         this.sentOptions = null;
         worker.on("message", (result) => {
-          if (this.worker !== worker || this.pending?.id !== result.id)
+          if (this.worker !== worker || this.running !== result.id)
             return;
-          const pending = this.pending;
-          this.pending = null;
-          if (result.error)
-            pending.reject(new Error(result.error));
-          else
-            pending.resolve(result);
+          this.running = null;
+          if (this.pending?.id === result.id) {
+            const pending = this.pending;
+            this.pending = null;
+            if (result.error)
+              pending.reject(new Error(result.error));
+            else
+              pending.resolve(result);
+          }
+          this.dispatch();
         });
         worker.on("error", (error) => {
           if (this.worker !== worker)
             return;
           this.worker = null;
+          this.running = null;
           const pending = this.pending;
           this.pending = null;
           pending?.reject(error);
@@ -12342,6 +12423,7 @@ var require_background = __commonJS((exports2, module2) => {
           if (this.worker !== worker)
             return;
           this.worker = null;
+          this.running = null;
           const pending = this.pending;
           this.pending = null;
           pending?.reject(new Error(`Graphite background worker exited (${code})`));
@@ -12349,30 +12431,37 @@ var require_background = __commonJS((exports2, module2) => {
       }
       const id = ++this.nextId;
       return new Promise((resolve, reject) => {
-        this.pending = { id, resolve, reject };
-        try {
-          const packed = packState(state, this.versions);
-          const keys = Object.keys(options);
-          const unchanged = this.sentOptions && keys.length === Object.keys(this.sentOptions).length && keys.every((key) => this.sentOptions[key] === options[key]);
-          this.worker.postMessage({ id, operation, options: unchanged ? undefined : options, packed }, [packed.samples.buffer]);
-          if (!unchanged)
-            this.sentOptions = { ...options };
-        } catch (error) {
-          this.pending = null;
-          reject(error);
-        }
+        this.pending = { id, operation, options, state, resolve, reject };
+        this.dispatch();
       });
+    }
+    dispatch() {
+      if (!this.worker || this.running !== null || !this.pending)
+        return;
+      const { id, operation, options, state, reject } = this.pending;
+      try {
+        const packed = packState(state, this.versions);
+        const keys = Object.keys(options);
+        const unchanged = this.sentOptions && keys.length === Object.keys(this.sentOptions).length && keys.every((key) => this.sentOptions[key] === options[key]);
+        this.worker.postMessage({ id, operation, options: unchanged ? undefined : options, packed }, [packed.samples.buffer]);
+        this.running = id;
+        if (!unchanged)
+          this.sentOptions = { ...options };
+      } catch (error) {
+        this.pending = null;
+        reject(error);
+      }
     }
     cancel() {
       if (!this.pending)
         return;
       this.pending.resolve(null);
       this.pending = null;
-      this.close();
     }
     close() {
       const worker = this.worker;
       this.worker = null;
+      this.running = null;
       if (this.pending)
         this.pending.resolve(null);
       this.pending = null;
@@ -12385,6 +12474,8 @@ var require_background = __commonJS((exports2, module2) => {
 
 // src/stroke-path.js
 var require_stroke_path = __commonJS((exports2, module2) => {
+  var svgNumber = (value) => Math.round(value * 1000) / 1000;
+
   class InkPath {
     constructor(points = []) {
       this.prefix = "";
@@ -12394,16 +12485,16 @@ var require_stroke_path = __commonJS((exports2, module2) => {
     }
     add(point) {
       if (point.move && this.count) {
-        this.prefix = this.data() + ` M ${point.x} ${point.y}`;
+        this.prefix = this.data() + ` M ${svgNumber(point.x)} ${svgNumber(point.y)}`;
         this.before = null;
         this.last = point;
         this.count = 1;
         return;
       }
       if (!this.count) {
-        this.prefix = `M ${point.x} ${point.y}`;
+        this.prefix = `M ${svgNumber(point.x)} ${svgNumber(point.y)}`;
       } else if (this.count === 1) {
-        this.prefix += ` L ${(this.last.x + point.x) / 2} ${(this.last.y + point.y) / 2}`;
+        this.prefix += ` L ${svgNumber((this.last.x + point.x) / 2)} ${svgNumber((this.last.y + point.y) / 2)}`;
       } else {
         const a = this.before, b = this.last, c = point;
         const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
@@ -12412,9 +12503,9 @@ var require_stroke_path = __commonJS((exports2, module2) => {
         const dot = ux * vx + uy * vy;
         const smoothTurn = dot >= lengthA * lengthB * 0.5 || dot >= 0 && Math.max(lengthA, lengthB) <= 2;
         if (smoothTurn && deviation <= 0.75) {
-          this.prefix += ` Q ${b.x} ${b.y} ${(b.x + c.x) / 2} ${(b.y + c.y) / 2}`;
+          this.prefix += ` Q ${svgNumber(b.x)} ${svgNumber(b.y)} ${svgNumber((b.x + c.x) / 2)} ${svgNumber((b.y + c.y) / 2)}`;
         } else {
-          this.prefix += ` L ${b.x} ${b.y} L ${(b.x + c.x) / 2} ${(b.y + c.y) / 2}`;
+          this.prefix += ` L ${svgNumber(b.x)} ${svgNumber(b.y)} L ${svgNumber((b.x + c.x) / 2)} ${svgNumber((b.y + c.y) / 2)}`;
         }
       }
       this.before = this.last;
@@ -12425,7 +12516,7 @@ var require_stroke_path = __commonJS((exports2, module2) => {
       if (!this.count)
         return "";
       const { x, y } = this.last;
-      return `${this.prefix} L ${this.count === 1 ? x + 0.01 : x} ${y}`;
+      return `${this.prefix} L ${svgNumber(this.count === 1 ? x + 0.01 : x)} ${svgNumber(y)}`;
     }
   }
   function strokePathData(points, smooth = false) {
@@ -12686,6 +12777,912 @@ var require_smooth_value = __commonJS((exports2, module2) => {
     }
   }
   module2.exports = { SmoothValue };
+});
+
+// src/pen-settings.js
+var require_pen_settings = __commonJS((exports2, module2) => {
+  var PEN_DEFAULTS = Object.freeze({ smoothing: 50 });
+  var SMOOTHING_STEP = 5;
+  function normalizePenSettings(raw) {
+    const value = raw?.smoothing;
+    return { smoothing: typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : PEN_DEFAULTS.smoothing };
+  }
+  module2.exports = { PEN_DEFAULTS, SMOOTHING_STEP, normalizePenSettings };
+});
+
+// src/pen-smoothing.js
+var require_pen_smoothing = __commonJS((exports2, module2) => {
+  var { normalizePenSettings } = require_pen_settings();
+  var FILTER_PROFILE = Object.freeze({ minCutoff: 0.8, beta: 0.016, derivativeCutoff: 2 });
+  var GAP_MS = 250;
+  var alpha = (seconds, cutoff) => 1 / (1 + 1 / (2 * Math.PI * cutoff * seconds));
+
+  class PenSmoothing {
+    constructor(smoothing = 50, options = {}) {
+      this.influence = normalizePenSettings({ smoothing }).smoothing / 100;
+      this.profile = { ...FILTER_PROFILE, ...options };
+      for (const key of ["minCutoff", "derivativeCutoff"])
+        if (!(this.profile[key] > 0) || !Number.isFinite(this.profile[key]))
+          this.profile[key] = FILTER_PROFILE[key];
+      if (!(this.profile.beta >= 0) || !Number.isFinite(this.profile.beta))
+        this.profile.beta = FILTER_PROFILE.beta;
+      this.reset();
+    }
+    reset() {
+      this.initialized = false;
+      this.time = null;
+      this.period = 1000 / 120;
+      this.dx = this.dy = 0;
+    }
+    update(point, time = point?.t, zoom = 1) {
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y))
+        return null;
+      const timed = Number.isFinite(time);
+      if (point.move)
+        this.reset();
+      if (this.initialized && timed && this.time !== null && time < this.time)
+        return null;
+      if (this.initialized && (!timed || time === this.time) && point.x === this.rawX && point.y === this.rawY)
+        return null;
+      const elapsed = timed && this.time !== null ? time - this.time : 0;
+      if (!this.initialized || elapsed > GAP_MS) {
+        this.x = point.x;
+        this.y = point.y;
+        this.dx = this.dy = 0;
+        this.initialized = true;
+      } else if (this.influence) {
+        const dt = Math.max(0.000001, (elapsed > 0 ? elapsed : this.period) / 1000);
+        const derivativeAlpha = alpha(dt, this.profile.derivativeCutoff);
+        const dx = this.dx + derivativeAlpha * ((point.x - this.rawX) / dt - this.dx);
+        const dy = this.dy + derivativeAlpha * ((point.y - this.rawY) / dt - this.dy);
+        if (!Number.isFinite(dx) || !Number.isFinite(dy))
+          return null;
+        this.dx = dx;
+        this.dy = dy;
+        const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+        const cutoff = this.profile.minCutoff + this.profile.beta * Math.hypot(this.dx, this.dy) * scale;
+        const positionAlpha = alpha(dt, cutoff);
+        this.x += positionAlpha * (point.x - this.x);
+        this.y += positionAlpha * (point.y - this.y);
+      } else {
+        this.x = point.x;
+        this.y = point.y;
+      }
+      if (elapsed > 0 && elapsed <= GAP_MS)
+        this.period = elapsed;
+      if (timed)
+        this.time = time;
+      this.rawX = point.x;
+      this.rawY = point.y;
+      if (!this.influence)
+        return point;
+      return {
+        ...point,
+        x: point.x + (this.x - point.x) * this.influence,
+        y: point.y + (this.y - point.y) * this.influence
+      };
+    }
+  }
+  module2.exports = { PenSmoothing, FILTER_PROFILE };
+});
+
+// src/slider-control.js
+var require_slider_control = __commonJS((exports2, module2) => {
+  var { SmoothValue } = require_smooth_value();
+  var EXPANSION_PX = 52;
+  var ADJUST_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
+  function ease(progress) {
+    if (progress <= 0 || progress >= 1)
+      return progress;
+    let low = 0, high = 1, t = progress;
+    for (let i = 0;i < 14; i++) {
+      t = (low + high) / 2;
+      const x = 0.75 * t * (1 - t) + t * t * t;
+      if (x < progress)
+        low = t;
+      else
+        high = t;
+    }
+    return 0.3 * t * (1 - t) * (1 - t) + 3 * t * t * (1 - t) + t * t * t;
+  }
+
+  class SliderControl {
+    constructor(view, session, options) {
+      this.view = view;
+      this.session = session;
+      this.doc = view.svg.ownerDocument;
+      this.win = this.doc.defaultView;
+      this.options = options;
+      this.steps = options.max / options.step;
+      this.frame = null;
+      this.expansionFrame = null;
+      this.expansion = 0;
+      this.pointer = null;
+      this.keyboard = false;
+      this.destroyed = false;
+      const el = this.element = this.doc.createElement("div");
+      el.className = "graphite-width-control";
+      el.setAttribute("data-graphite-ui", "true");
+      const header = this.header = this.doc.createElement("div");
+      header.className = "graphite-width-header";
+      const label = this.doc.createElement("span");
+      label.textContent = options.label;
+      this.readout = this.doc.createElement("span");
+      this.readout.className = "graphite-width-value";
+      header.append(label, this.readout);
+      this.slider = this.doc.createElement("div");
+      this.slider.className = "graphite-width-slider";
+      this.slider.tabIndex = 0;
+      for (const [key, value] of Object.entries({ role: "slider", "aria-label": options.label, "aria-valuemin": "0", "aria-valuemax": String(options.max), "aria-orientation": "horizontal" }))
+        this.slider.setAttribute(key, value);
+      this.rail = this.doc.createElement("div");
+      this.rail.className = "graphite-width-rail";
+      this.fill = this.doc.createElement("div");
+      this.fill.className = "graphite-width-fill";
+      this.rail.appendChild(this.fill);
+      for (let i = 0;i <= this.steps; i++) {
+        const tick = this.doc.createElement("span");
+        tick.className = `graphite-width-tick${i % (options.majorEvery || 5) === 0 ? " is-major" : ""}`;
+        tick.style.left = `${i / this.steps * 100}%`;
+        tick.setAttribute("aria-hidden", "true");
+        this.rail.appendChild(tick);
+      }
+      this.thumb = this.doc.createElement("div");
+      this.thumb.className = "graphite-width-thumb";
+      this.thumb.setAttribute("aria-hidden", "true");
+      const svg = this.doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+      for (const [name, value] of Object.entries({ viewBox: "0 0 20 20", width: "20", height: "20", "shape-rendering": "geometricPrecision" }))
+        svg.setAttribute(name, value);
+      for (const [d, width, opacity = "1"] of options.icon) {
+        const path = this.doc.createElementNS("http://www.w3.org/2000/svg", "path");
+        for (const [name, value] of Object.entries({ d, fill: "none", stroke: "currentColor", "stroke-width": width, "stroke-linecap": "round", "stroke-linejoin": "round", opacity }))
+          path.setAttribute(name, value);
+        svg.appendChild(path);
+      }
+      this.thumb.appendChild(svg);
+      this.thumbPosition = this.doc.createElement("div");
+      this.thumbPosition.className = "graphite-width-thumb-position";
+      this.thumbPosition.appendChild(this.thumb);
+      this.rail.appendChild(this.thumbPosition);
+      this.slider.appendChild(this.rail);
+      const ends = this.ends = this.doc.createElement("div");
+      ends.className = "graphite-width-ends";
+      ends.setAttribute("aria-hidden", "true");
+      for (const value of [options.format(0), options.format(options.max)]) {
+        const span = this.doc.createElement("span");
+        span.textContent = value;
+        ends.appendChild(span);
+      }
+      el.append(header, this.slider, ends);
+      this.onBlur = () => {
+        this.slider.classList.remove("is-pointer-input");
+        if (options.cancelOnBlur)
+          this.cancel();
+        else if (this.keyboard)
+          this.finish("blur");
+      };
+      this.slider.addEventListener("blur", this.onBlur);
+      this.motionChange = () => {
+        if (view.motionQuery?.matches) {
+          this.position(this.index, true);
+          this.setExpanded(this.expanded, true);
+        }
+      };
+      view.motionQuery?.addEventListener?.("change", this.motionChange);
+      this.refresh();
+      this.setExpanded(false, true);
+    }
+    now() {
+      return this.win.performance.now();
+    }
+    clamp(value) {
+      return Math.max(0, Math.min(this.steps, value));
+    }
+    get extraHeight() {
+      return this.expansion * EXPANSION_PX;
+    }
+    get expansionHeight() {
+      return EXPANSION_PX;
+    }
+    refresh() {
+      const state = this.session.state();
+      this.mixed = state.mixed;
+      this.index = state[this.options.valueKey || "value"] / this.options.step;
+      this.slider.setAttribute("aria-disabled", String(!state.count));
+      this.describe();
+      this.position(this.index, true);
+    }
+    describe() {
+      const value = Math.round(this.index * this.options.step);
+      this.readout.textContent = this.mixed ? "Разные" : this.options.format(value);
+      this.element.classList.toggle("is-mixed", this.mixed);
+      this.slider.setAttribute("aria-valuenow", String(value));
+      this.slider.setAttribute("aria-valuetext", this.options.describe(value, this.mixed));
+    }
+    setExpanded(expanded, immediate = false) {
+      expanded = Boolean(expanded);
+      if (this.expanded === expanded && !immediate)
+        return;
+      this.expanded = expanded;
+      this.element.classList.toggle("is-adjusting", expanded);
+      this.header.setAttribute("aria-hidden", String(!expanded && !this.options.alwaysExpanded));
+      const now = this.now(), target = expanded || this.options.alwaysExpanded ? 1 : 0;
+      if (this.expansionFrame !== null)
+        this.win.cancelAnimationFrame(this.expansionFrame);
+      this.expansionFrame = null;
+      if (immediate || this.view.motionQuery?.matches) {
+        this.paintExpansion(target);
+        return;
+      }
+      const from = this.expansion;
+      const step = () => {
+        this.expansionFrame = null;
+        if (this.destroyed)
+          return;
+        const p = Math.min(1, (this.now() - now) / 180), eased = ease(p);
+        this.paintExpansion(from + (target - from) * eased);
+        if (p < 1)
+          this.expansionFrame = this.win.requestAnimationFrame(step);
+      };
+      this.expansionFrame = this.win.requestAnimationFrame(step);
+    }
+    paintExpansion(value) {
+      const extra = Math.round(value * EXPANSION_PX * 32) / 32;
+      this.expansion = extra / EXPANSION_PX;
+      this.element.classList.toggle("has-revealed-labels", value > 0);
+      this.element.style.setProperty("--graphite-width-extra", `${extra}px`);
+      this.element.style.setProperty("--graphite-width-label-opacity", String(value));
+      if (this.options.onExpansion) {
+        this.options.onExpansion(this);
+        return;
+      }
+      const contextual = this.element.closest?.(".graphite-context-menu")?.graphiteMenu;
+      if (contextual)
+        contextual.updateControlExpansion(this);
+      else
+        this.element.parentNode?.style.setProperty("--graphite-width-menu-offset", `${-extra / 2}px`);
+    }
+    paint(value) {
+      this.thumbPosition.style.left = `${this.clamp(value) / this.steps * 100}%`;
+      this.fill.style.transform = `scaleX(${this.clamp(value) / this.steps})`;
+    }
+    position(index, immediate = false) {
+      const now = this.now();
+      if (immediate || this.view.motionQuery?.matches) {
+        if (this.frame !== null)
+          this.win.cancelAnimationFrame(this.frame);
+        this.frame = null;
+        this.motion = new SmoothValue(index, now, { decayMs: 18, precision: 0.006 });
+        this.paint(index);
+        return;
+      }
+      const current = this.motion.sample(now);
+      if (current.done && current.value === index) {
+        this.paint(index);
+        return;
+      }
+      if ((index - current.value) * current.velocity < 0)
+        this.motion.velocity = 0;
+      this.motion.retarget(index, now);
+      this.settleAt = now + 140;
+      if ((index - current.value) * this.motion.velocity < 0)
+        this.motion.velocity = 0;
+      if (this.frame !== null)
+        return;
+      const step = () => {
+        this.frame = null;
+        if (this.destroyed)
+          return;
+        const time = this.now(), sample = this.motion.sample(time), done = sample.done || time >= this.settleAt;
+        this.paint(done ? this.motion.target : sample.value);
+        if (done)
+          this.motion = new SmoothValue(this.motion.target, time, { decayMs: 18, precision: 0.006 });
+        if (!done)
+          this.frame = this.win.requestAnimationFrame(step);
+      };
+      this.frame = this.win.requestAnimationFrame(step);
+    }
+    choose(index) {
+      index = this.clamp(Math.round(index));
+      if (!this.mixed && index === this.index)
+        return;
+      this.index = index;
+      this.mixed = false;
+      this.describe();
+      this.position(index);
+      this.session.update(index * this.options.step);
+    }
+    coordinate(event, initial = false) {
+      const rect = this.rail.getBoundingClientRect(), width = rect.width || rect.right - rect.left;
+      if (!(width > 0))
+        return;
+      const value = this.clamp(this.pointer?.onThumb ? this.pointer.startIndex + (event.clientX - this.pointer.startX) / width * this.steps : (event.clientX - rect.left) / width * this.steps);
+      const next = Math.round(value), hysteresis = Math.min(0.12, 2 / width * this.steps);
+      if (initial || Math.abs(value - this.index) >= 0.5 + hysteresis)
+        this.choose(next);
+    }
+    consume(event) {
+      event.preventDefault();
+      event.stopPropagation?.();
+    }
+    handlePointer(event) {
+      if (this.pointer) {
+        this.consume(event);
+        if (event.pointerId !== this.pointer.id)
+          return true;
+        if (event.type === "pointermove" || event.type === "pointerrawupdate")
+          this.coordinate(event);
+        if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
+          if (event.type === "pointerup")
+            this.coordinate(event);
+          const pointer = this.pointer;
+          this.pointer = null;
+          if (event.type === "pointerup")
+            this.finish("pointer");
+          else
+            this.cancel();
+          if (pointer.capture?.hasPointerCapture?.(pointer.id))
+            pointer.capture.releasePointerCapture(pointer.id);
+        }
+        return true;
+      }
+      if (event.type !== "pointerdown" || !this.element.contains(event.target))
+        return false;
+      this.consume(event);
+      if (event.button !== 0 || event.isPrimary === false || !this.session.valid)
+        return true;
+      if (!this.slider.contains(event.target))
+        return true;
+      if (this.keyboard) {
+        if (this.options.explicitKeyboardCommit)
+          this.keyboard = false;
+        else
+          this.finish("pointer-start");
+      }
+      this.slider.classList.add("is-pointer-input");
+      this.slider.focus?.({ preventScroll: true });
+      const onThumb = this.thumb.contains(event.target);
+      this.pointer = { id: event.pointerId, onThumb, startX: event.clientX, startIndex: this.index, capture: this.slider };
+      this.setExpanded(true);
+      try {
+        this.slider.setPointerCapture(event.pointerId);
+      } catch {}
+      if (!onThumb)
+        this.coordinate(event, true);
+      return true;
+    }
+    keyDown(event) {
+      if (this.doc.activeElement !== this.slider && !this.element.contains(event.target))
+        return false;
+      if (event.ctrlKey || event.metaKey || event.altKey)
+        return false;
+      this.slider.classList.remove("is-pointer-input");
+      if (event.code === "Escape" && (this.keyboard || this.pointer)) {
+        this.consume(event);
+        this.cancel();
+        return true;
+      }
+      if (event.code === "Enter") {
+        this.consume(event);
+        this.finish("enter");
+        return true;
+      }
+      if (event.code === "Tab") {
+        if (this.keyboard)
+          this.finish("tab");
+        return false;
+      }
+      if (!ADJUST_KEYS.has(event.code))
+        return false;
+      this.consume(event);
+      this.keyboard = true;
+      this.setExpanded(true);
+      const forward = ["ArrowRight", "ArrowUp"].includes(event.code);
+      this.choose(event.code === "Home" ? 0 : event.code === "End" ? this.steps : forward ? Math.floor(this.index) + 1 : Math.ceil(this.index) - 1);
+      return true;
+    }
+    keyUp(event) {
+      if (!this.keyboard || !ADJUST_KEYS.has(event.code))
+        return false;
+      this.consume(event);
+      if (!this.options.explicitKeyboardCommit)
+        this.finish("keyboard");
+      return true;
+    }
+    finish(reason) {
+      this.keyboard = false;
+      if (this.session.preview !== null)
+        this.session.commit(Math.round(this.index * this.options.step));
+      this.refreshAfterEdit();
+      this.setExpanded(false);
+      this.options.onFinish?.(reason);
+    }
+    refreshAfterEdit() {
+      const state = this.session.state();
+      this.index = state[this.options.valueKey || "value"] / this.options.step;
+      this.mixed = state.mixed;
+      this.describe();
+      this.position(this.index);
+    }
+    cancel() {
+      const pointer = this.pointer;
+      this.pointer = null;
+      this.keyboard = false;
+      this.session.cancel();
+      this.refresh();
+      this.setExpanded(false);
+      if (pointer?.capture?.hasPointerCapture?.(pointer.id))
+        pointer.capture.releasePointerCapture(pointer.id);
+      this.options.onCancel?.();
+    }
+    destroy() {
+      if (this.destroyed)
+        return;
+      this.cancel();
+      this.destroyed = true;
+      if (this.frame !== null)
+        this.win.cancelAnimationFrame(this.frame);
+      this.frame = null;
+      if (this.expansionFrame !== null)
+        this.win.cancelAnimationFrame(this.expansionFrame);
+      this.expansionFrame = null;
+      this.paintExpansion(0);
+      this.slider.removeEventListener("blur", this.onBlur);
+      this.view.motionQuery?.removeEventListener?.("change", this.motionChange);
+      this.element.remove();
+    }
+  }
+  module2.exports = { SliderControl };
+});
+
+// src/menu-motion.js
+var require_menu_motion = __commonJS((exports2, module2) => {
+  var MENU_MOTION = { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" };
+  var MENU_EXIT_MOTION = { duration: 100, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" };
+  var MENU_PAGE_MOTION = { duration: 220, easing: "cubic-bezier(.2,.7,.2,1)", fill: "both" };
+  var entrances = new WeakMap;
+  var exits = new WeakMap;
+  var pages = new WeakMap;
+  function finishMenuEntrance(element) {
+    entrances.get(element)?.();
+  }
+  function finishMenuPageTransition(element) {
+    pages.get(element)?.();
+  }
+  function finishMenuMotion(element) {
+    finishMenuEntrance(element);
+    finishMenuPageTransition(element);
+  }
+  function cloneMenuSurface(element) {
+    const shell = element.cloneNode(true), scroll = [], win = element.ownerDocument.defaultView;
+    const copy = (source, target) => {
+      target.removeAttribute("id");
+      if (source.scrollTop || source.scrollLeft)
+        scroll.push({ target, top: source.scrollTop, left: source.scrollLeft });
+      for (const key of ["value", "checked", "indeterminate"])
+        if (key in source)
+          target[key] = source[key];
+      const animations = source.getAnimations?.().filter((animation) => animation.effect?.target === source) || [];
+      if (animations.length) {
+        const style = win.getComputedStyle(source);
+        for (const animation of animations)
+          for (const frame of animation.effect.getKeyframes()) {
+            for (const key of Object.keys(frame))
+              if (!["offset", "computedOffset", "easing", "composite"].includes(key)) {
+                if (key.startsWith("--"))
+                  target.style.setProperty(key, style.getPropertyValue(key));
+                else
+                  target.style[key] = style[key];
+              }
+          }
+      }
+      [...source.children].forEach((child, index) => copy(child, target.children[index]));
+    };
+    copy(element, shell);
+    shell.inert = true;
+    shell.setAttribute("aria-hidden", "true");
+    shell.removeAttribute("role");
+    shell.classList.add("graphite-menu-snapshot");
+    return { element: shell, restoreScroll: () => {
+      for (const { target, top, left } of scroll) {
+        target.scrollTop = top;
+        target.scrollLeft = left;
+      }
+    } };
+  }
+  function playMenuPageTransition(view, element, effects, cleanup) {
+    finishMenuPageTransition(element);
+    if (view.motionQuery?.matches || effects.some((effect) => !effect.element.animate)) {
+      cleanup();
+      return;
+    }
+    const doc = element.ownerDocument, win = doc.defaultView, preference = view.motionQuery;
+    const animations = effects.map((effect) => effect.element.animate(effect.keyframes, MENU_PAGE_MOTION));
+    let timer;
+    const finish = () => {
+      if (pages.get(element) !== finish)
+        return;
+      pages.delete(element);
+      win.clearTimeout(timer);
+      preference?.removeEventListener?.("change", onMotion);
+      for (const animation of animations) {
+        animation.onfinish = animation.oncancel = null;
+        animation.cancel();
+      }
+      cleanup();
+    };
+    const onMotion = () => {
+      if (preference.matches)
+        finish();
+    }, completed = new Set;
+    pages.set(element, finish);
+    for (const animation of animations) {
+      animation.oncancel = finish;
+      animation.onfinish = () => {
+        completed.add(animation);
+        if (completed.size === animations.length)
+          finish();
+      };
+    }
+    preference?.addEventListener?.("change", onMotion);
+    const settle = () => {
+      if (pages.get(element) !== finish)
+        return;
+      const running = animations.filter((animation) => animation.playState && animation.playState !== "finished");
+      if (doc.visibilityState === "hidden" || !running.length)
+        finish();
+      else
+        timer = win.setTimeout(settle, Math.max(16, ...running.map((animation) => MENU_PAGE_MOTION.duration - (animation.currentTime || 0))));
+    };
+    timer = win.setTimeout(settle, MENU_PAGE_MOTION.duration);
+    return finish;
+  }
+  function playMenuEntrance(view, element, { unfold = false, from = "0 7px" } = {}) {
+    finishMenuEntrance(element);
+    if (!element?.animate || view?.motionQuery?.matches)
+      return;
+    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
+    const frames = unfold ? [{ opacity: 0, clipPath: "inset(-48px -48px 100% -48px)" }, { opacity: 1, clipPath: "inset(-48px -48px -48px -48px)" }] : [{ opacity: 0, translate: from }, { opacity: 1, translate: "0 0" }];
+    const animation = element.animate(frames, MENU_MOTION);
+    let timer;
+    const finish = () => {
+      if (entrances.get(element) !== finish)
+        return;
+      entrances.delete(element);
+      win.clearTimeout(timer);
+      preference?.removeEventListener?.("change", onMotion);
+      animation.onfinish = animation.oncancel = null;
+      animation.cancel();
+    };
+    const onMotion = () => {
+      if (preference.matches)
+        finish();
+    };
+    entrances.set(element, finish);
+    animation.onfinish = animation.oncancel = finish;
+    preference?.addEventListener?.("change", onMotion);
+    const settle = () => {
+      if (entrances.get(element) !== finish)
+        return;
+      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
+        finish();
+      else
+        timer = win.setTimeout(settle, Math.max(16, MENU_MOTION.duration - (animation.currentTime || 0)));
+    };
+    timer = win.setTimeout(settle, MENU_MOTION.duration);
+  }
+  function finishMenuExits(view, owner) {
+    for (const exit of [...exits.get(view)?.values() || []])
+      if (!owner || exit.owner === owner)
+        exit.finish();
+  }
+  function playMenuExit(view, element, { owner = element } = {}) {
+    if (!element?.animate || view?.motionQuery?.matches)
+      return;
+    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
+    const style = win.getComputedStyle(element);
+    if (element.hidden || style.visibility === "hidden" || style.display === "none")
+      return;
+    const rect = element.getBoundingClientRect(), opacity = style.opacity || "1", clipPath = style.clipPath || "none";
+    const snapshot = cloneMenuSurface(element), shell = snapshot.element;
+    if (!shell.animate)
+      return;
+    finishMenuExits(view);
+    finishMenuMotion(element);
+    shell.classList.add("graphite-menu-exit");
+    shell.setAttribute("data-graphite-ui", "true");
+    Object.assign(shell.style, {
+      position: "fixed",
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      right: "auto",
+      bottom: "auto",
+      width: `${rect.width ?? rect.right - rect.left}px`,
+      height: `${rect.height ?? rect.bottom - rect.top}px`,
+      minWidth: "0",
+      minHeight: "0",
+      maxWidth: "none",
+      maxHeight: "none",
+      margin: "0",
+      boxSizing: "border-box",
+      transform: "none",
+      translate: "0 0",
+      opacity,
+      clipPath,
+      zIndex: "1003",
+      pointerEvents: "none"
+    });
+    doc.body.appendChild(shell);
+    snapshot.restoreScroll();
+    const animation = shell.animate([{ opacity }, { opacity: 0 }], MENU_EXIT_MOTION);
+    let active = exits.get(view), timer;
+    if (!active)
+      exits.set(view, active = new Map);
+    const finish = () => {
+      if (active.get(shell)?.finish !== finish)
+        return;
+      active.delete(shell);
+      if (!active.size)
+        exits.delete(view);
+      win.clearTimeout(timer);
+      preference?.removeEventListener?.("change", onMotion);
+      animation.onfinish = animation.oncancel = null;
+      shell.remove();
+      animation.cancel();
+    };
+    const onMotion = () => {
+      if (preference.matches)
+        finish();
+    };
+    active.set(shell, { owner, finish });
+    animation.onfinish = animation.oncancel = finish;
+    preference?.addEventListener?.("change", onMotion);
+    const settle = () => {
+      if (active.get(shell)?.finish !== finish)
+        return;
+      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
+        finish();
+      else
+        timer = win.setTimeout(settle, Math.max(16, MENU_EXIT_MOTION.duration - (animation.currentTime || 0)));
+    };
+    timer = win.setTimeout(settle, MENU_EXIT_MOTION.duration);
+    return shell;
+  }
+  module2.exports = {
+    MENU_MOTION,
+    MENU_EXIT_MOTION,
+    MENU_PAGE_MOTION,
+    playMenuEntrance,
+    finishMenuEntrance,
+    playMenuExit,
+    finishMenuExits,
+    cloneMenuSurface,
+    playMenuPageTransition,
+    finishMenuPageTransition,
+    finishMenuMotion
+  };
+});
+
+// src/pen-smoothing-panel.js
+var require_pen_smoothing_panel = __commonJS((exports2, module2) => {
+  var { SliderControl } = require_slider_control();
+  var { normalizePenSettings, SMOOTHING_STEP } = require_pen_settings();
+  var { playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits } = require_menu_motion();
+
+  class PenSmoothingPanel {
+    constructor(view, { getSettings, commit, onError = () => {} }) {
+      this.view = view;
+      this.doc = view.svg.ownerDocument;
+      this.win = this.doc.defaultView;
+      this.getSettings = getSettings;
+      this.commit = commit;
+      this.onError = onError;
+      this.state = "hidden";
+      this.draft = null;
+      this.blocked = new Map;
+    }
+    get pinned() {
+      return this.state === "pinned" || this.state === "adjusting";
+    }
+    preview(sector, center) {
+      if (this.pinned)
+        return;
+      if (sector?.settingId !== "smoothing" || !center) {
+        this.close();
+        return;
+      }
+      if (this.state === "preview")
+        return;
+      finishMenuExits(this.view, this);
+      const session = {
+        valid: true,
+        preview: null,
+        state: () => ({ count: 1, value: this.draft ?? normalizePenSettings(this.getSettings()).smoothing }),
+        update: (value) => {
+          this.draft = session.preview = value;
+          this.state = "adjusting";
+        },
+        cancel: () => {
+          this.draft = session.preview = null;
+        },
+        commit: (value) => {
+          this.draft = session.preview = value;
+          try {
+            Promise.resolve(this.commit({ smoothing: value })).catch(this.onError);
+          } catch (error) {
+            this.onError(error);
+          }
+        }
+      };
+      this.control = new SliderControl(this.view, session, {
+        label: "Сглаживание",
+        max: 100,
+        step: SMOOTHING_STEP,
+        majorEvery: 5,
+        format: (value) => `${value}%`,
+        describe: (value) => `Сглаживание ${value} процентов`,
+        icon: [["M2 12L4 6L6 14L8 8", "1.3"], ["M8 8C11 1 12 19 18 6", "1.8"]],
+        explicitKeyboardCommit: true,
+        cancelOnBlur: true,
+        onExpansion: (control) => {
+          if (this.top !== undefined)
+            control.element.style.top = `${this.top + (control.expansionHeight - control.extraHeight) / 2}px`;
+        },
+        onFinish: (reason) => {
+          if (reason !== "pointer-start") {
+            this.close();
+            this.view.scrollEl.focus?.({ preventScroll: true });
+          }
+        },
+        onCancel: () => this.close()
+      });
+      const element = this.element = this.control.element;
+      element.classList.add("graphite-smoothing-panel");
+      element.inert = true;
+      element.setAttribute("aria-hidden", "true");
+      this.control.slider.tabIndex = -1;
+      this.doc.body.appendChild(element);
+      this.state = "preview";
+      this.position(center);
+      this.control.setExpanded(true);
+      playMenuEntrance(this.view, element, { from: "-7px 7px" });
+    }
+    position(center) {
+      const rect = this.view.scrollEl.getBoundingClientRect(), inset = 8;
+      const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+      const right = Math.min(rect.right, this.win.innerWidth || rect.right), bottom = Math.min(rect.bottom, this.win.innerHeight || rect.bottom);
+      const width = Math.min(272, Math.max(0, right - left - 2 * inset)), height = 82;
+      const preferred = center.x + 91 + 8;
+      const x = preferred + width <= right - inset ? preferred : center.x - 91 - 8 - width;
+      this.top = Math.max(top + inset, Math.min(bottom - height - inset, center.y - 82));
+      Object.assign(this.element.style, { width: `${width}px`, left: `${Math.max(left + inset, Math.min(right - width - inset, x))}px`, top: `${this.top}px` });
+      this.control.paintExpansion(this.control.expansion);
+    }
+    pin(center) {
+      if (this.state !== "preview")
+        this.preview({ settingId: "smoothing" }, center);
+      if (!this.element)
+        return;
+      this.state = "pinned";
+      this.control.setExpanded(true, true);
+      this.element.inert = false;
+      this.element.removeAttribute("aria-hidden");
+      this.element.setAttribute("role", "dialog");
+      this.element.setAttribute("aria-label", "Сглаживание пера");
+      this.control.slider.tabIndex = 0;
+      this.control.slider.focus?.({ preventScroll: true });
+    }
+    refresh() {
+      if (this.control && this.draft === null && !this.control.pointer && !this.control.keyboard)
+        this.control.refresh();
+    }
+    consume(event) {
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
+      event.stopPropagation?.();
+    }
+    swallow(event) {
+      const capture = this.view.svg;
+      this.blocked.set(event.pointerId, capture);
+      try {
+        capture?.setPointerCapture(event.pointerId);
+      } catch {}
+    }
+    handlePointer(event) {
+      if (this.blocked.has(event.pointerId)) {
+        this.consume(event);
+        if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
+          const capture = this.blocked.get(event.pointerId);
+          this.blocked.delete(event.pointerId);
+          if (capture?.hasPointerCapture?.(event.pointerId))
+            capture.releasePointerCapture(event.pointerId);
+        }
+        return true;
+      }
+      if (!this.pinned)
+        return false;
+      const pointer = this.control.pointer;
+      if (pointer && event.pointerId !== pointer.id) {
+        this.consume(event);
+        if (event.type === "pointerdown")
+          this.swallow(event);
+        return true;
+      }
+      if (this.view.isPanPointer?.(event)) {
+        this.close();
+        this.view.scrollEl.focus?.({ preventScroll: true });
+        return false;
+      }
+      if (pointer) {
+        this.consume(event);
+        return this.control.handlePointer(event);
+      }
+      if (event.type !== "pointerdown")
+        return false;
+      this.consume(event);
+      if (event.button !== 0 || event.isPrimary === false) {
+        this.swallow(event);
+        return true;
+      }
+      if (!this.element.contains(event.target)) {
+        this.swallow(event);
+        this.close();
+        return true;
+      }
+      finishMenuEntrance(this.element);
+      if (this.control.handlePointer(event) && this.control.pointer)
+        this.state = "adjusting";
+      return true;
+    }
+    keyDown(event) {
+      if (!this.pinned || event.isComposing)
+        return false;
+      if (event.code === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        this.close();
+        this.view.scrollEl.focus?.({ preventScroll: true });
+        return false;
+      }
+      if (event.code === "Escape") {
+        this.consume(event);
+        this.close();
+        return true;
+      }
+      if (event.code === "Tab") {
+        this.close();
+        return false;
+      }
+      const control = this.control, consumed = control.keyDown(event);
+      return consumed;
+    }
+    keyUp(event) {
+      return this.pinned ? this.control.keyUp(event) : false;
+    }
+    close(immediate = false) {
+      if (!this.element)
+        return;
+      const element = this.element, control = this.control;
+      this.state = "hidden";
+      this.element = this.control = null;
+      this.draft = null;
+      this.top = undefined;
+      if (!immediate)
+        playMenuExit(this.view, element, { owner: this });
+      finishMenuEntrance(element);
+      control.destroy();
+    }
+    reset() {
+      this.close(true);
+      finishMenuExits(this.view, this);
+      for (const [id, capture] of this.blocked)
+        if (capture?.hasPointerCapture?.(id))
+          capture.releasePointerCapture(id);
+      this.blocked.clear();
+    }
+    destroy() {
+      this.reset();
+    }
+  }
+  module2.exports = { PenSmoothingPanel };
 });
 
 // src/pen-pressure.js
@@ -13000,239 +13997,12 @@ var require_pie_section_button = __commonJS((exports2, module2) => {
   module2.exports = { PieSectionButton };
 });
 
-// src/menu-motion.js
-var require_menu_motion = __commonJS((exports2, module2) => {
-  var MENU_MOTION = { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" };
-  var MENU_EXIT_MOTION = { duration: 100, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" };
-  var MENU_PAGE_MOTION = { duration: 220, easing: "cubic-bezier(.2,.7,.2,1)", fill: "both" };
-  var entrances = new WeakMap;
-  var exits = new WeakMap;
-  var pages = new WeakMap;
-  function finishMenuEntrance(element) {
-    entrances.get(element)?.();
-  }
-  function finishMenuPageTransition(element) {
-    pages.get(element)?.();
-  }
-  function finishMenuMotion(element) {
-    finishMenuEntrance(element);
-    finishMenuPageTransition(element);
-  }
-  function cloneMenuSurface(element) {
-    const shell = element.cloneNode(true), scroll = [], win = element.ownerDocument.defaultView;
-    const copy = (source, target) => {
-      target.removeAttribute("id");
-      if (source.scrollTop || source.scrollLeft)
-        scroll.push({ target, top: source.scrollTop, left: source.scrollLeft });
-      for (const key of ["value", "checked", "indeterminate"])
-        if (key in source)
-          target[key] = source[key];
-      const animations = source.getAnimations?.().filter((animation) => animation.effect?.target === source) || [];
-      if (animations.length) {
-        const style = win.getComputedStyle(source);
-        for (const animation of animations)
-          for (const frame of animation.effect.getKeyframes()) {
-            for (const key of Object.keys(frame))
-              if (!["offset", "computedOffset", "easing", "composite"].includes(key)) {
-                if (key.startsWith("--"))
-                  target.style.setProperty(key, style.getPropertyValue(key));
-                else
-                  target.style[key] = style[key];
-              }
-          }
-      }
-      [...source.children].forEach((child, index) => copy(child, target.children[index]));
-    };
-    copy(element, shell);
-    shell.inert = true;
-    shell.setAttribute("aria-hidden", "true");
-    shell.removeAttribute("role");
-    shell.classList.add("graphite-menu-snapshot");
-    return { element: shell, restoreScroll: () => {
-      for (const { target, top, left } of scroll) {
-        target.scrollTop = top;
-        target.scrollLeft = left;
-      }
-    } };
-  }
-  function playMenuPageTransition(view, element, effects, cleanup) {
-    finishMenuPageTransition(element);
-    if (view.motionQuery?.matches || effects.some((effect) => !effect.element.animate)) {
-      cleanup();
-      return;
-    }
-    const doc = element.ownerDocument, win = doc.defaultView, preference = view.motionQuery;
-    const animations = effects.map((effect) => effect.element.animate(effect.keyframes, MENU_PAGE_MOTION));
-    let timer;
-    const finish = () => {
-      if (pages.get(element) !== finish)
-        return;
-      pages.delete(element);
-      win.clearTimeout(timer);
-      preference?.removeEventListener?.("change", onMotion);
-      for (const animation of animations) {
-        animation.onfinish = animation.oncancel = null;
-        animation.cancel();
-      }
-      cleanup();
-    };
-    const onMotion = () => {
-      if (preference.matches)
-        finish();
-    }, completed = new Set;
-    pages.set(element, finish);
-    for (const animation of animations) {
-      animation.oncancel = finish;
-      animation.onfinish = () => {
-        completed.add(animation);
-        if (completed.size === animations.length)
-          finish();
-      };
-    }
-    preference?.addEventListener?.("change", onMotion);
-    const settle = () => {
-      if (pages.get(element) !== finish)
-        return;
-      const running = animations.filter((animation) => animation.playState && animation.playState !== "finished");
-      if (doc.visibilityState === "hidden" || !running.length)
-        finish();
-      else
-        timer = win.setTimeout(settle, Math.max(16, ...running.map((animation) => MENU_PAGE_MOTION.duration - (animation.currentTime || 0))));
-    };
-    timer = win.setTimeout(settle, MENU_PAGE_MOTION.duration);
-    return finish;
-  }
-  function playMenuEntrance(view, element, { unfold = false } = {}) {
-    finishMenuEntrance(element);
-    if (!element?.animate || view?.motionQuery?.matches)
-      return;
-    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
-    const frames = unfold ? [{ opacity: 0, clipPath: "inset(-48px -48px 100% -48px)" }, { opacity: 1, clipPath: "inset(-48px -48px -48px -48px)" }] : [{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }];
-    const animation = element.animate(frames, MENU_MOTION);
-    let timer;
-    const finish = () => {
-      if (entrances.get(element) !== finish)
-        return;
-      entrances.delete(element);
-      win.clearTimeout(timer);
-      preference?.removeEventListener?.("change", onMotion);
-      animation.onfinish = animation.oncancel = null;
-      animation.cancel();
-    };
-    const onMotion = () => {
-      if (preference.matches)
-        finish();
-    };
-    entrances.set(element, finish);
-    animation.onfinish = animation.oncancel = finish;
-    preference?.addEventListener?.("change", onMotion);
-    const settle = () => {
-      if (entrances.get(element) !== finish)
-        return;
-      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
-        finish();
-      else
-        timer = win.setTimeout(settle, Math.max(16, MENU_MOTION.duration - (animation.currentTime || 0)));
-    };
-    timer = win.setTimeout(settle, MENU_MOTION.duration);
-  }
-  function finishMenuExits(view, owner) {
-    for (const exit of [...exits.get(view)?.values() || []])
-      if (!owner || exit.owner === owner)
-        exit.finish();
-  }
-  function playMenuExit(view, element, { owner = element } = {}) {
-    if (!element?.animate || view?.motionQuery?.matches)
-      return;
-    const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
-    const style = win.getComputedStyle(element);
-    if (element.hidden || style.visibility === "hidden" || style.display === "none")
-      return;
-    const rect = element.getBoundingClientRect(), opacity = style.opacity || "1", clipPath = style.clipPath || "none";
-    const snapshot = cloneMenuSurface(element), shell = snapshot.element;
-    if (!shell.animate)
-      return;
-    finishMenuExits(view);
-    finishMenuMotion(element);
-    shell.classList.add("graphite-menu-exit");
-    shell.setAttribute("data-graphite-ui", "true");
-    Object.assign(shell.style, {
-      position: "fixed",
-      left: `${rect.left}px`,
-      top: `${rect.top}px`,
-      right: "auto",
-      bottom: "auto",
-      width: `${rect.width ?? rect.right - rect.left}px`,
-      height: `${rect.height ?? rect.bottom - rect.top}px`,
-      minWidth: "0",
-      minHeight: "0",
-      maxWidth: "none",
-      maxHeight: "none",
-      margin: "0",
-      boxSizing: "border-box",
-      transform: "none",
-      translate: "0 0",
-      opacity,
-      clipPath,
-      zIndex: "1003",
-      pointerEvents: "none"
-    });
-    doc.body.appendChild(shell);
-    snapshot.restoreScroll();
-    const animation = shell.animate([{ opacity }, { opacity: 0 }], MENU_EXIT_MOTION);
-    let active = exits.get(view), timer;
-    if (!active)
-      exits.set(view, active = new Map);
-    const finish = () => {
-      if (active.get(shell)?.finish !== finish)
-        return;
-      active.delete(shell);
-      if (!active.size)
-        exits.delete(view);
-      win.clearTimeout(timer);
-      preference?.removeEventListener?.("change", onMotion);
-      animation.onfinish = animation.oncancel = null;
-      shell.remove();
-      animation.cancel();
-    };
-    const onMotion = () => {
-      if (preference.matches)
-        finish();
-    };
-    active.set(shell, { owner, finish });
-    animation.onfinish = animation.oncancel = finish;
-    preference?.addEventListener?.("change", onMotion);
-    const settle = () => {
-      if (active.get(shell)?.finish !== finish)
-        return;
-      if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished")
-        finish();
-      else
-        timer = win.setTimeout(settle, Math.max(16, MENU_EXIT_MOTION.duration - (animation.currentTime || 0)));
-    };
-    timer = win.setTimeout(settle, MENU_EXIT_MOTION.duration);
-    return shell;
-  }
-  module2.exports = {
-    MENU_MOTION,
-    MENU_EXIT_MOTION,
-    MENU_PAGE_MOTION,
-    playMenuEntrance,
-    finishMenuEntrance,
-    playMenuExit,
-    finishMenuExits,
-    cloneMenuSurface,
-    playMenuPageTransition,
-    finishMenuPageTransition,
-    finishMenuMotion
-  };
-});
-
 // src/pie-menu.js
 var require_pie_menu = __commonJS((exports2, module2) => {
   var { PenPressureInput } = require_pen_pressure();
   var { PieSectionButton } = require_pie_section_button();
   var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
+  var { normalizePenSettings } = require_pen_settings();
   var SVG_NS = "http://www.w3.org/2000/svg";
   var PIE_DEFAULTS = Object.freeze({
     minPressure: 0.65,
@@ -13265,10 +14035,12 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     id: sector.id,
     angle: sector.angle,
     tone: sector.tone,
-    settingId: `pen-slot-${index + 1}`,
-    label: `Слот ${index + 1}`,
-    labelLines: [`Слот ${index + 1}`, "Скоро"],
-    reserved: true
+    ...sector.id === "upper-right" ? { settingId: "smoothing", label: "Сглаживание" } : {
+      settingId: `pen-slot-${index + 1}`,
+      label: `Слот ${index + 1}`,
+      labelLines: [`Слот ${index + 1}`, "Скоро"],
+      reserved: true
+    }
   }));
   function pieSectorForPen(sector, penId) {
     return sector?.penId === "accent-pen" && penId === "accent-pen" || sector?.penId === "comment-pen" && penId === "comment-pen" ? { ...sector, label: "Основная ручка", labelLines: ["Основная", "ручка"], penId: "primary-pen" } : sector;
@@ -13341,6 +14113,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.getPenId = typeof options.getPenId === "function" ? options.getPenId : () => "primary-pen";
       this.onSectionChange = typeof options.onSectionChange === "function" ? options.onSectionChange : () => {};
       this.onRelease = typeof options.onRelease === "function" ? options.onRelease : () => {};
+      this.getPenSettings = options.getPenSettings || (() => null);
+      this.onSettingPreview = options.onSettingPreview || (() => {});
       this.motionQuery = this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
       this.sectionButton = new PieSectionButton(() => {
         if (this.pendingRelease)
@@ -13539,7 +14313,13 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         const sector = this.sectionButton.isHeld || this.cancelSelection ? null : this.hitTest(point);
         const section = this.section;
         this.closeMenu(sector);
-        return { kind: "menu", section, selection: sector && !sector.reserved ? sector.id : null, item: sector };
+        return {
+          kind: "menu",
+          section,
+          selection: sector && !sector.reserved && !sector.settingId ? sector.id : null,
+          settingId: sector && !sector.reserved ? sector.settingId || null : null,
+          item: sector
+        };
       }
       if (this.state === "charging") {
         this.cancelTick();
@@ -13559,6 +14339,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       return { kind: "idle", selection: null };
     }
     cancel() {
+      this.onSettingPreview(null);
       this.cancelPendingRelease();
       this.sectionButton.cancel();
       this.pressureInput.stop();
@@ -13572,6 +14353,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.resetPress();
     }
     destroy() {
+      this.onSettingPreview(null);
       this.cancelPendingRelease();
       this.finishSectionTransition();
       this.sectionButton.reset();
@@ -13795,7 +14577,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.sectorEls.clear();
       const sectors = this.section === "settings" ? SETTINGS_SECTORS : SECTORS;
       sectors.forEach((definition) => {
-        const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId()) : definition;
+        const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId()) : definition.settingId === "smoothing" ? { ...definition, labelLines: [definition.label, `${normalizePenSettings(this.getPenSettings()).smoothing}%`] } : definition;
         const group = createSvgElement(this.doc, "g", {
           class: `graphite-pie-sector tone-${sector.tone}`,
           "data-sector": sector.id,
@@ -14031,6 +14813,12 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.activeSector = sector;
       if (sector)
         this.sectorEls.get(sector.id)?.classList.add("is-active");
+      this.onSettingPreview(this.section === "settings" && this.state === "open" ? sector : null, this.menuCenter);
+    }
+    refreshPenSettings() {
+      const label = this.section === "settings" && this.sectorEls.get("upper-right")?.children[1];
+      if (label?.children[1])
+        label.children[1].textContent = `${normalizePenSettings(this.getPenSettings()).smoothing}%`;
     }
     updatePointer(point) {
       if (!this.pointerEl || !this.menuCenter || !point)
@@ -15536,355 +16324,24 @@ var require_wave_edit_session = __commonJS((exports2, module2) => {
 
 // src/alternative-tools/stroke-width-control.js
 var require_stroke_width_control = __commonJS((exports2, module2) => {
-  var { SmoothValue } = require_smooth_value();
+  var { SliderControl } = require_slider_control();
   var { STROKE_WIDTH_MAX, STROKE_WIDTH_STEP } = require_stroke_width_modifiers();
-  var EXPANSION_PX = 52;
-  var clamp = (value) => Math.max(0, Math.min(10, value));
-  var ADJUST_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
-  function ease(progress) {
-    if (progress <= 0 || progress >= 1)
-      return progress;
-    let low = 0, high = 1, t = progress;
-    for (let i = 0;i < 14; i++) {
-      t = (low + high) / 2;
-      const x = 0.75 * t * (1 - t) + t * t * t;
-      if (x < progress)
-        low = t;
-      else
-        high = t;
-    }
-    return 0.3 * t * (1 - t) * (1 - t) + 3 * t * t * (1 - t) + t * t * t;
-  }
 
-  class StrokeWidthControl {
+  class StrokeWidthControl extends SliderControl {
     constructor(view, session) {
-      this.view = view;
-      this.session = session;
-      this.doc = view.svg.ownerDocument;
-      this.win = this.doc.defaultView;
-      this.frame = null;
-      this.expansionFrame = null;
-      this.expansion = 0;
-      this.pointer = null;
-      this.keyboard = false;
-      this.destroyed = false;
-      const el = this.element = this.doc.createElement("div");
-      el.className = "graphite-width-control";
-      el.setAttribute("data-graphite-ui", "true");
-      const header = this.header = this.doc.createElement("div");
-      header.className = "graphite-width-header";
-      const label = this.doc.createElement("span");
-      label.textContent = "Толщина штрихов";
-      this.readout = this.doc.createElement("span");
-      this.readout.className = "graphite-width-value";
-      header.append(label, this.readout);
-      this.slider = this.doc.createElement("div");
-      this.slider.className = "graphite-width-slider";
-      this.slider.tabIndex = 0;
-      for (const [key, value] of Object.entries({ role: "slider", "aria-label": "Толщина штрихов", "aria-valuemin": "0", "aria-valuemax": String(STROKE_WIDTH_MAX), "aria-orientation": "horizontal" }))
-        this.slider.setAttribute(key, value);
-      this.rail = this.doc.createElement("div");
-      this.rail.className = "graphite-width-rail";
-      this.fill = this.doc.createElement("div");
-      this.fill.className = "graphite-width-fill";
-      this.rail.appendChild(this.fill);
-      for (let i = 0;i <= 10; i++) {
-        const tick = this.doc.createElement("span");
-        tick.className = `graphite-width-tick${i % 5 === 0 ? " is-major" : ""}`;
-        tick.style.left = `${i * 10}%`;
-        tick.setAttribute("aria-hidden", "true");
-        this.rail.appendChild(tick);
-      }
-      this.thumb = this.doc.createElement("div");
-      this.thumb.className = "graphite-width-thumb";
-      this.thumb.setAttribute("aria-hidden", "true");
-      const svg = this.doc.createElementNS("http://www.w3.org/2000/svg", "svg");
-      for (const [name, value] of Object.entries({ viewBox: "0 0 20 20", width: "20", height: "20", "shape-rendering": "geometricPrecision" }))
-        svg.setAttribute(name, value);
-      for (const [d, width, opacity] of [
-        ["M2 12.91Q2.6 9.61 3.7 7.09Q4.67 6.07 6.39 6.01C7.38 6.16 8.8 9.04 10 11.02", "1.5", "1"],
-        ["M10 11.02C11.34 13.48 12.57 14.86 13.86 14.68Q14.93 14.68 16.2 12.91Q17.13 9.55 18 5.32", "3", "1"],
-        ["M10.5 3.5V16.5", "1", ".5"]
-      ]) {
-        const path = this.doc.createElementNS("http://www.w3.org/2000/svg", "path");
-        for (const [name, value] of Object.entries({ d, fill: "none", stroke: "currentColor", "stroke-width": width, "stroke-linecap": "round", "stroke-linejoin": "round", opacity }))
-          path.setAttribute(name, value);
-        svg.appendChild(path);
-      }
-      this.thumb.appendChild(svg);
-      this.thumbPosition = this.doc.createElement("div");
-      this.thumbPosition.className = "graphite-width-thumb-position";
-      this.thumbPosition.appendChild(this.thumb);
-      this.rail.appendChild(this.thumbPosition);
-      this.slider.appendChild(this.rail);
-      const ends = this.ends = this.doc.createElement("div");
-      ends.className = "graphite-width-ends";
-      ends.setAttribute("aria-hidden", "true");
-      for (const value of ["+0%", `+${STROKE_WIDTH_MAX}%`]) {
-        const span = this.doc.createElement("span");
-        span.textContent = value;
-        ends.appendChild(span);
-      }
-      el.append(header, this.slider, ends);
-      this.onBlur = () => {
-        this.slider.classList.remove("is-pointer-input");
-        if (this.keyboard)
-          this.finish();
-      };
-      this.slider.addEventListener("blur", this.onBlur);
-      this.motionChange = () => {
-        if (view.motionQuery?.matches) {
-          this.position(this.index, true);
-          this.setExpanded(this.expanded, true);
-        }
-      };
-      view.motionQuery?.addEventListener?.("change", this.motionChange);
-      this.refresh();
-      this.setExpanded(false, true);
-    }
-    now() {
-      return this.win.performance.now();
-    }
-    get extraHeight() {
-      return this.expansion * EXPANSION_PX;
-    }
-    get expansionHeight() {
-      return EXPANSION_PX;
-    }
-    refresh() {
-      const state = this.session.state();
-      this.mixed = state.mixed;
-      this.index = state.increase / STROKE_WIDTH_STEP;
-      this.slider.setAttribute("aria-disabled", String(!state.count));
-      this.describe();
-      this.position(this.index, true);
-    }
-    describe() {
-      const increase = Math.round(this.index * STROKE_WIDTH_STEP);
-      this.readout.textContent = this.mixed ? "Разные" : `+${increase}%`;
-      this.element.classList.toggle("is-mixed", this.mixed);
-      this.slider.setAttribute("aria-valuenow", String(increase));
-      this.slider.setAttribute("aria-valuetext", this.mixed ? "Разная толщина. Выберите общую толщину" : this.index ? `На ${increase} процентов толще исходного` : "Исходная толщина");
-    }
-    setExpanded(expanded, immediate = false) {
-      expanded = Boolean(expanded);
-      if (this.expanded === expanded && !immediate)
-        return;
-      this.expanded = expanded;
-      this.element.classList.toggle("is-adjusting", expanded);
-      this.header.setAttribute("aria-hidden", String(!expanded));
-      const now = this.now(), target = expanded ? 1 : 0;
-      if (this.expansionFrame !== null)
-        this.win.cancelAnimationFrame(this.expansionFrame);
-      this.expansionFrame = null;
-      if (immediate || this.view.motionQuery?.matches) {
-        this.paintExpansion(target);
-        return;
-      }
-      const from = this.expansion;
-      const step = () => {
-        this.expansionFrame = null;
-        if (this.destroyed)
-          return;
-        const p = Math.min(1, (this.now() - now) / 180), eased = ease(p);
-        this.paintExpansion(from + (target - from) * eased);
-        if (p < 1)
-          this.expansionFrame = this.win.requestAnimationFrame(step);
-      };
-      this.expansionFrame = this.win.requestAnimationFrame(step);
-    }
-    paintExpansion(value) {
-      const extra = Math.round(value * EXPANSION_PX * 32) / 32;
-      this.expansion = extra / EXPANSION_PX;
-      this.element.classList.toggle("has-revealed-labels", value > 0);
-      this.element.style.setProperty("--graphite-width-extra", `${extra}px`);
-      this.element.style.setProperty("--graphite-width-label-opacity", String(value));
-      const contextual = this.element.closest?.(".graphite-context-menu")?.graphiteMenu;
-      if (contextual)
-        contextual.updateControlExpansion(this);
-      else
-        this.element.parentNode?.style.setProperty("--graphite-width-menu-offset", `${-extra / 2}px`);
-    }
-    paint(value) {
-      this.thumbPosition.style.left = `${clamp(value) * 10}%`;
-      this.fill.style.transform = `scaleX(${clamp(value) / 10})`;
-    }
-    position(index, immediate = false) {
-      const now = this.now();
-      if (immediate || this.view.motionQuery?.matches) {
-        if (this.frame !== null)
-          this.win.cancelAnimationFrame(this.frame);
-        this.frame = null;
-        this.motion = new SmoothValue(index, now, { decayMs: 18, precision: 0.006 });
-        this.paint(index);
-        return;
-      }
-      const current = this.motion.sample(now);
-      if (current.done && current.value === index) {
-        this.paint(index);
-        return;
-      }
-      if ((index - current.value) * current.velocity < 0)
-        this.motion.velocity = 0;
-      this.motion.retarget(index, now);
-      this.settleAt = now + 140;
-      if ((index - current.value) * this.motion.velocity < 0)
-        this.motion.velocity = 0;
-      if (this.frame !== null)
-        return;
-      const step = () => {
-        this.frame = null;
-        if (this.destroyed)
-          return;
-        const time = this.now(), sample = this.motion.sample(time), done = sample.done || time >= this.settleAt;
-        this.paint(done ? this.motion.target : sample.value);
-        if (done)
-          this.motion = new SmoothValue(this.motion.target, time, { decayMs: 18, precision: 0.006 });
-        if (!done)
-          this.frame = this.win.requestAnimationFrame(step);
-      };
-      this.frame = this.win.requestAnimationFrame(step);
-    }
-    choose(index) {
-      index = clamp(Math.round(index));
-      if (!this.mixed && index === this.index)
-        return;
-      this.index = index;
-      this.mixed = false;
-      this.describe();
-      this.position(index);
-      this.session.update(index * STROKE_WIDTH_STEP);
-    }
-    coordinate(event, initial = false) {
-      const rect = this.rail.getBoundingClientRect(), width = rect.width || rect.right - rect.left;
-      if (!(width > 0))
-        return;
-      const value = clamp(this.pointer?.onThumb ? this.pointer.startIndex + (event.clientX - this.pointer.startX) / width * 10 : (event.clientX - rect.left) / width * 10);
-      const next = Math.round(value), hysteresis = Math.min(0.12, 2 / width * 10);
-      if (initial || Math.abs(value - this.index) >= 0.5 + hysteresis)
-        this.choose(next);
-    }
-    consume(event) {
-      event.preventDefault();
-      event.stopPropagation?.();
-    }
-    handlePointer(event) {
-      if (this.pointer) {
-        this.consume(event);
-        if (event.pointerId !== this.pointer.id)
-          return true;
-        if (event.type === "pointermove" || event.type === "pointerrawupdate")
-          this.coordinate(event);
-        if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
-          if (event.type === "pointerup")
-            this.coordinate(event);
-          const pointer = this.pointer;
-          this.pointer = null;
-          if (event.type === "pointerup")
-            this.finish();
-          else
-            this.cancel();
-          if (pointer.capture?.hasPointerCapture?.(pointer.id))
-            pointer.capture.releasePointerCapture(pointer.id);
-        }
-        return true;
-      }
-      if (event.type !== "pointerdown" || !this.element.contains(event.target))
-        return false;
-      this.consume(event);
-      if (event.button !== 0 || event.isPrimary === false || !this.session.valid)
-        return true;
-      if (!this.slider.contains(event.target))
-        return true;
-      if (this.keyboard)
-        this.finish();
-      this.slider.classList.add("is-pointer-input");
-      this.slider.focus?.({ preventScroll: true });
-      const onThumb = this.thumb.contains(event.target);
-      this.pointer = { id: event.pointerId, onThumb, startX: event.clientX, startIndex: this.index, capture: this.slider };
-      this.setExpanded(true);
-      try {
-        this.slider.setPointerCapture(event.pointerId);
-      } catch {}
-      if (!onThumb)
-        this.coordinate(event, true);
-      return true;
-    }
-    keyDown(event) {
-      if (this.doc.activeElement !== this.slider && !this.element.contains(event.target))
-        return false;
-      if (event.ctrlKey || event.metaKey || event.altKey)
-        return false;
-      this.slider.classList.remove("is-pointer-input");
-      if (event.code === "Escape" && (this.keyboard || this.pointer)) {
-        this.consume(event);
-        this.cancel();
-        return true;
-      }
-      if (event.code === "Enter") {
-        this.consume(event);
-        this.finish();
-        return true;
-      }
-      if (event.code === "Tab") {
-        if (this.keyboard)
-          this.finish();
-        return false;
-      }
-      if (!ADJUST_KEYS.has(event.code))
-        return false;
-      this.consume(event);
-      this.keyboard = true;
-      this.setExpanded(true);
-      const forward = ["ArrowRight", "ArrowUp"].includes(event.code);
-      this.choose(event.code === "Home" ? 0 : event.code === "End" ? 10 : forward ? Math.floor(this.index) + 1 : Math.ceil(this.index) - 1);
-      return true;
-    }
-    keyUp(event) {
-      if (!this.keyboard || !ADJUST_KEYS.has(event.code))
-        return false;
-      this.consume(event);
-      this.finish();
-      return true;
-    }
-    finish() {
-      this.keyboard = false;
-      if (this.session.preview !== null)
-        this.session.commit(Math.round(this.index * STROKE_WIDTH_STEP));
-      this.refreshAfterEdit();
-      this.setExpanded(false);
-    }
-    refreshAfterEdit() {
-      const state = this.session.state();
-      this.index = state.increase / STROKE_WIDTH_STEP;
-      this.mixed = state.mixed;
-      this.describe();
-      this.position(this.index);
-    }
-    cancel() {
-      const pointer = this.pointer;
-      this.pointer = null;
-      this.keyboard = false;
-      this.session.cancel();
-      this.refresh();
-      this.setExpanded(false);
-      if (pointer?.capture?.hasPointerCapture?.(pointer.id))
-        pointer.capture.releasePointerCapture(pointer.id);
-    }
-    destroy() {
-      if (this.destroyed)
-        return;
-      this.cancel();
-      this.destroyed = true;
-      if (this.frame !== null)
-        this.win.cancelAnimationFrame(this.frame);
-      this.frame = null;
-      if (this.expansionFrame !== null)
-        this.win.cancelAnimationFrame(this.expansionFrame);
-      this.expansionFrame = null;
-      this.paintExpansion(0);
-      this.view.motionQuery?.removeEventListener?.("change", this.motionChange);
-      this.element.remove();
+      super(view, session, {
+        label: "Толщина штрихов",
+        max: STROKE_WIDTH_MAX,
+        step: STROKE_WIDTH_STEP,
+        valueKey: "increase",
+        format: (value) => `+${value}%`,
+        describe: (value, mixed) => mixed ? "Разная толщина. Выберите общую толщину" : value ? `На ${value} процентов толще исходного` : "Исходная толщина",
+        icon: [
+          ["M2 12.91Q2.6 9.61 3.7 7.09Q4.67 6.07 6.39 6.01C7.38 6.16 8.8 9.04 10 11.02", "1.5"],
+          ["M10 11.02C11.34 13.48 12.57 14.86 13.86 14.68Q14.93 14.68 16.2 12.91Q17.13 9.55 18 5.32", "3"],
+          ["M10.5 3.5V16.5", "1", ".5"]
+        ]
+      });
     }
   }
   module2.exports = { StrokeWidthControl };
@@ -16881,6 +17338,7 @@ var require_symbol_suggestion = __commonJS((exports2, module2) => {
 // src/pie-settings.js
 var require_pie_settings = __commonJS((exports2, module2) => {
   var { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings } = require_pie_menu();
+  var { PenSmoothingPanel } = require_pen_smoothing_panel();
   var STATE_LABELS = {
     idle: "ожидание",
     armed: "ожидание",
@@ -16917,6 +17375,8 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         this.display();
       }
       onClose() {
+        this.smoothingPanel?.destroy();
+        this.smoothingPanel = null;
         this.removeTestInput?.();
         this.removeTestInput = null;
         this.unsubscribeNativeStatus?.();
@@ -16934,6 +17394,8 @@ var require_pie_settings = __commonJS((exports2, module2) => {
           this.plugin.pieSettingsModal = null;
       }
       display() {
+        this.smoothingPanel?.destroy();
+        this.smoothingPanel = null;
         this.removeTestInput?.();
         this.removeTestInput = null;
         this.unsubscribeNativeStatus?.();
@@ -17059,7 +17521,7 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         heading.id = "graphite-pie-test-label";
         panel.createEl("p", {
           cls: "graphite-pie-test-hint",
-          text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. В открытом Pie нижняя кнопка / Space переключает раздел."
+          text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. Нижняя кнопка / Space переключает раздел. На странице настроек выберите «Сглаживание», оторвите перо и отрегулируйте отдельным касанием. Значение общее для всех рисунков."
         });
         const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
         pad.tabIndex = 0;
@@ -17086,16 +17548,33 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         this.unsubscribeNativeStatus = nativePressure?.subscribeStatus?.((diagnostics) => this.setNativeStatus(diagnostics));
         if (!nativePressure)
           this.setNativeStatus(null);
+        const doc = pad.ownerDocument, win = doc.defaultView;
+        this.smoothingPanel = new PenSmoothingPanel({
+          svg: pad,
+          scrollEl: panel,
+          motionQuery: win.matchMedia?.("(prefers-reduced-motion: reduce)"),
+          isPanPointer: (event) => (event.buttons & 2) !== 0 || event.button === 2
+        }, {
+          getSettings: () => this.plugin?.penSettings,
+          commit: async (partial) => {
+            await this.plugin.updatePenSettings(partial);
+            this.refreshPenSettings();
+            this.setStatus(`Сглаживание: ${this.plugin.penSettings.smoothing}%. Применяется к новым штрихам во всех рисунках.`);
+          },
+          onError: () => this.setStatus("Не удалось сохранить сглаживание. Восстановлено сохранённое значение.")
+        });
         this.testPie = new PressurePieMenu(this.contentEl, {
           settings: this.settings,
           nativePressure,
           onRelease: (result) => finishRelease(result),
+          getPenSettings: () => this.plugin?.penSettings,
+          onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
           onPressure: (pressure, source) => {
             this.pressureSource = source;
             this.setPressureStatus(pressure);
           },
           onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — настройки."),
-          onSectionChange: (section) => this.setStatus(section === "settings" ? "Настройки пера: 6 резервных слотов, пока без действий." : "Инструменты — выберите сектор.")
+          onSectionChange: (section) => this.setStatus(section === "settings" ? "Настройки пера: справа вверх — сглаживание. Отрыв закрепляет ползунок; новое касание регулирует." : "Инструменты — выберите сектор.")
         });
         this.testPie.layer.style.zIndex = "10000";
         const pressureFor = (event) => {
@@ -17115,6 +17594,11 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         const finishRelease = (result) => {
           releasePointer({ pointerId: this.testPointerId });
           if (result?.kind === "menu") {
+            if (result.settingId === "smoothing") {
+              this.smoothingPanel.pin(this.testPie.menuCenter);
+              this.setStatus("Сглаживание: новое касание регулирует, отпускание подтверждает. Esc отменяет.");
+              return;
+            }
             this.setStatus(result.item?.reserved ? `${result.item.label}: зарезервирован для будущих настроек пера.` : result.selection ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.` : "Меню закрыто без выбора.");
             return;
           }
@@ -17127,6 +17611,8 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         };
         const chordedTipUp = (event) => this.testPie.isOpen && this.testPie.sectionButton.isTipUp(event);
         pad.addEventListener("pointerdown", (event) => {
+          if (this.smoothingPanel.handlePointer(event))
+            return;
           const consumed = this.testPie.handleButtonPointer(event);
           if (this.testPie.isOpen && !this.testPie.pendingRelease && event.pointerId === this.testPointerId) {
             event.preventDefault();
@@ -17215,8 +17701,9 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         pad.addEventListener("pointercancel", end);
         pad.addEventListener("lostpointercapture", end);
         pad.addEventListener("contextmenu", (event) => event.preventDefault());
-        const win = pad.ownerDocument.defaultView;
         const keyDown = (event) => {
+          if (this.smoothingPanel?.keyDown(event))
+            return;
           if (event.code === "Escape" && this.testPointerId !== null) {
             event.preventDefault();
             event.stopPropagation?.();
@@ -17224,8 +17711,9 @@ var require_pie_settings = __commonJS((exports2, module2) => {
           } else
             this.testPie?.keyDown(event);
         };
-        const keyUp = (event) => this.testPie?.keyUp(event);
+        const keyUp = (event) => this.smoothingPanel?.keyUp(event) || this.testPie?.keyUp(event);
         const blur = () => {
+          this.smoothingPanel?.reset();
           this.testPie?.cancel();
           this.testPie?.sectionButton.reset({ preserveRelease: true });
           if (this.testPointerId !== null)
@@ -17234,11 +17722,29 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         win.addEventListener("keydown", keyDown, true);
         win.addEventListener("keyup", keyUp, true);
         win.addEventListener("blur", blur);
+        const resize = () => {
+          this.smoothingPanel?.reset();
+          this.testPie?.cancel();
+          if (this.testPointerId !== null)
+            releasePointer({ pointerId: this.testPointerId });
+        };
+        win.addEventListener("resize", resize);
+        const pointerEvents = ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"];
+        const pointer = (event) => this.smoothingPanel?.handlePointer(event);
+        for (const type of pointerEvents)
+          doc.addEventListener?.(type, pointer, true);
         this.removeTestInput = () => {
           win.removeEventListener("keydown", keyDown, true);
           win.removeEventListener("keyup", keyUp, true);
           win.removeEventListener("blur", blur);
+          win.removeEventListener("resize", resize);
+          for (const type of pointerEvents)
+            doc.removeEventListener?.(type, pointer, true);
         };
+      }
+      refreshPenSettings() {
+        this.testPie?.refreshPenSettings();
+        this.smoothingPanel?.refresh();
       }
       stateLabel() {
         return STATE_LABELS[this.testPie?.stateName] || "ожидание";
@@ -29431,6 +29937,9 @@ var { bboxCenter, mergeCellRuns, pairsToCellSet } = require_geometry();
 var { InkPath, strokePathData } = require_stroke_path();
 var { CanvasCursor } = require_canvas_cursor();
 var { SmoothValue } = require_smooth_value();
+var { PenSmoothing } = require_pen_smoothing();
+var { normalizePenSettings } = require_pen_settings();
+var { PenSmoothingPanel } = require_pen_smoothing_panel();
 var { PressurePieMenu, normalizePieSettings, PIE_SECTORS, pieSectorForPen } = require_pie_menu();
 var { createPenPressureSource } = require_native_pen_pressure();
 var { createAlternativeActionRegistry } = require_alternative_actions();
@@ -29475,6 +29984,7 @@ var SVG_NS = "http://www.w3.org/2000/svg";
 var SAVE_DELAY_MS = 1e4;
 var VDB_PREVIEW_DELAY_MS = 1500;
 var PRIMITIVE_PREVIEW_DELAY_MS = 650;
+var INLINE_RECOGNITION_POINTS = 192;
 var { WRITING_SETTLE_MS } = require_writing_flow();
 var TIMER_RADIUS = 20;
 var TIMER_CIRCUMFERENCE = 2 * Math.PI * TIMER_RADIUS;
@@ -29583,6 +30093,8 @@ class GraphiteView extends TextFileView {
     this.engine.eraseTargetFilter = (stroke) => this.isStrokeVisible(stroke) && !this.flashcards?.protects(stroke);
     this.drawing = false;
     this.activePoints = null;
+    this.activeSmoothing = null;
+    this.activeErasePoints = null;
     this.activePath = null;
     this.activePointerId = null;
     this.surfaceHeight = MIN_SURFACE_HEIGHT;
@@ -29858,11 +30370,14 @@ class GraphiteView extends TextFileView {
     });
     this.buildCanvasChooser();
     this.buildTimer();
+    this.createSmoothingPanel();
     this.setMenuIcon = setIcon;
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
       onRelease: (result) => this.finishPieRelease(result),
       getPenId: () => this.penId,
+      getPenSettings: () => this.plugin?.penSettings,
+      onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu,
       nativePressure: this.plugin?.getPenPressureSource?.()
     });
@@ -29922,6 +30437,23 @@ class GraphiteView extends TextFileView {
       this.markdownEmbeds?.sync();
     });
     this.registerDomEvent(this.scrollEl, "wheel", (event) => this.onWheel(event), { passive: false, capture: true });
+    for (const type of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) {
+      this.registerCanvasEvent("document", type, (event) => {
+        const pinned = this.smoothingPanel?.pinned;
+        if (this.smoothingPanel?.handlePointer(event))
+          return;
+        if (pinned && !this.smoothingPanel.pinned && this.isPanPointer(event)) {
+          if (type === "pointerdown")
+            this.onPointerDown(event);
+          else if (type === "pointerrawupdate")
+            this.onPointerRawUpdate(event);
+          else
+            this.onPointerMove(event);
+          event.preventDefault();
+          event.stopImmediatePropagation?.();
+        }
+      }, { capture: true });
+    }
     this.registerCanvasEvent("document", "pointerdown", (event) => {
       if (this.widthSession && this.isPanPointer(event))
         this.handleAlternativePointer(event);
@@ -29979,7 +30511,10 @@ class GraphiteView extends TextFileView {
     });
     this.registerCanvasEvent("window", "blur", () => this.onWindowBlur());
     this.registerCanvasEvent("window", "focus", () => this.flashcards?.resume());
-    this.registerCanvasEvent("window", "resize", () => this.onViewportResize());
+    this.registerCanvasEvent("window", "resize", () => {
+      this.smoothingPanel?.reset();
+      this.onViewportResize();
+    });
     const ResizeObserver = this.scrollEl.ownerDocument.defaultView.ResizeObserver;
     if (ResizeObserver) {
       this.viewportSize = { width: this.scrollEl.offsetWidth, height: this.scrollEl.offsetHeight };
@@ -30006,6 +30541,21 @@ class GraphiteView extends TextFileView {
     target.addEventListener(type, handler, options);
     this.canvasInputEvents.push({ scope, type, handler, options, target });
   }
+  createSmoothingPanel() {
+    this.smoothingPanel?.destroy();
+    this.smoothingPanel = new PenSmoothingPanel(this, {
+      getSettings: () => this.plugin?.penSettings,
+      commit: (partial) => this.plugin.updatePenSettings(partial),
+      onError: (error) => {
+        console.error("Graphite: pen settings save failed", error);
+        new Notice("Не удалось сохранить сглаживание. Восстановлено сохранённое значение.");
+      }
+    });
+  }
+  refreshPenSettings() {
+    this.pieMenu?.refreshPenSettings();
+    this.smoothingPanel?.refresh();
+  }
   bindCanvasDocument() {
     const doc = this.svg?.ownerDocument;
     if (!this.ready || !doc)
@@ -30024,11 +30574,14 @@ class GraphiteView extends TextFileView {
       entry.target.addEventListener(entry.type, entry.handler, entry.options);
     }
     this.motionQuery = doc.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)");
+    this.createSmoothingPanel();
     this.pieMenu?.destroy();
     this.pieMenu = new PressurePieMenu(this.contentEl, {
       onOpen: () => this.enterPieMode(),
       getPenId: () => this.penId,
       onRelease: (result) => this.finishPieRelease(result),
+      getPenSettings: () => this.plugin?.penSettings,
+      onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu,
       nativePressure: this.plugin?.getPenPressureSource?.()
     });
@@ -30037,6 +30590,8 @@ class GraphiteView extends TextFileView {
     this.requestThemeRefresh();
   }
   async onClose() {
+    this.smoothingPanel?.destroy();
+    this.smoothingPanel = null;
     for (const entry of this.canvasInputEvents || [])
       entry.target.removeEventListener(entry.type, entry.handler, entry.options);
     this.canvasInputEvents = [];
@@ -30190,6 +30745,7 @@ class GraphiteView extends TextFileView {
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     if (this.viewportSize?.width === width && this.viewportSize?.height === height)
       return;
+    this.smoothingPanel?.reset();
     if (this.pieMenu?.isOpen) {
       this.abortActiveStroke();
       this.updateHint();
@@ -30645,7 +31201,7 @@ class GraphiteView extends TextFileView {
       x,
       y,
       pressure: Math.min(1, Math.max(0, pressure)),
-      t: Math.round(event.timeStamp)
+      t: Number.isFinite(event.timeStamp) ? event.timeStamp : 0
     };
   }
   pathData(points, smooth = false) {
@@ -30853,7 +31409,7 @@ class GraphiteView extends TextFileView {
       this.erasePreviewFrame = null;
       if (!this.drawing)
         return;
-      const ids = new Set(this.engine.previewErase(this.activePoints, this.activeEraseState).map((stroke) => stroke.id));
+      const ids = new Set(this.engine.previewErase(this.activeErasePoints || this.activePoints, this.activeEraseState).map((stroke) => stroke.id));
       for (const id of this.erasePreviewIds) {
         if (!ids.has(id))
           this.strokePaths.get(id)?.classList.remove("graphite-erase-target");
@@ -31296,6 +31852,8 @@ class GraphiteView extends TextFileView {
     }
   }
   onPointerDown(event) {
+    if (this.smoothingPanel?.handlePointer(event))
+      return;
     if (this.markdownEmbeds?.canvasInput(event))
       return;
     this.stopSmoothNavigation();
@@ -31342,6 +31900,9 @@ class GraphiteView extends TextFileView {
       return;
     }
     event.preventDefault();
+    const point = this.getPoint(event);
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y))
+      return;
     this.markdownEmbeds?.beginTap(event);
     if (!this.flashcards?.contact && !this.markdownEmbeds?.tapContact)
       this.strokeLinks?.begin(event);
@@ -31354,9 +31915,11 @@ class GraphiteView extends TextFileView {
       this.hintEl.classList.add("is-hidden");
     }
     this.svg.classList.add("is-drawing");
-    const point = this.getPoint(event);
     this.ensureHeightFor(point.y);
+    this.activeSmoothing = new PenSmoothing(this.engine.document.captureInk ? 0 : this.plugin?.penSettings?.smoothing);
+    this.activeSmoothing.update(point, event.timeStamp ?? null, this.zoom);
     this.activePoints = [point];
+    this.activeErasePoints = this.engine.options.scratchErase && !this.engine.document.captureInk ? [point] : null;
     this.activeStartedAt = Date.now();
     this.pressMode = "ink";
     this.startActivePath();
@@ -31474,6 +32037,8 @@ class GraphiteView extends TextFileView {
   }
   handleAlternativePointer(event) {
     if (this.handlePiePointer(event))
+      return true;
+    if (this.smoothingPanel?.handlePointer(event))
       return true;
     if (this.pieMenu?.isOpen && event.pointerType === "pen")
       return false;
@@ -31968,6 +32533,8 @@ class GraphiteView extends TextFileView {
     this.activeInkPath = null;
     this.activePoints = null;
     this.activeEraseState = { active: false };
+    this.activeSmoothing = null;
+    this.activeErasePoints = null;
     this.svg.classList.add("is-pie");
     this.scrollEl.classList.add("is-pie");
     this.canvasCursor?.setSuspended(true);
@@ -32133,18 +32700,32 @@ class GraphiteView extends TextFileView {
     this.scheduleActiveRender();
     this.scheduleErasePreview();
   }
-  appendActiveSamples(event) {
+  appendActiveSamples(event, ending = false) {
     const samples = typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : [];
     const rect = this.svg.getBoundingClientRect();
-    for (const sample of samples.length ? samples : [event]) {
-      const point = this.getPoint(sample, rect);
-      const last = this.activePoints[this.activePoints.length - 1];
-      if (Math.abs(point.x - last.x) * this.zoom < 0.5 && Math.abs(point.y - last.y) * this.zoom < 0.5)
-        continue;
+    const append = (sample) => {
+      const raw = this.getPoint(sample, rect);
+      const point = this.activeSmoothing ? this.activeSmoothing.update(raw, sample.timeStamp ?? null, this.zoom) : raw;
+      if (!point)
+        return;
+      if (this.activeErasePoints) {
+        const previous = this.activeErasePoints.at(-1);
+        if (Math.abs(raw.x - previous.x) * this.zoom >= 0.5 || Math.abs(raw.y - previous.y) * this.zoom >= 0.5)
+          this.activeErasePoints.push(raw);
+      }
+      const last2 = this.activePoints[this.activePoints.length - 1];
+      const small = ending ? Math.hypot(point.x - last2.x, point.y - last2.y) * this.zoom <= 0.5 : Math.abs(point.x - last2.x) * this.zoom < 0.5 && Math.abs(point.y - last2.y) * this.zoom < 0.5;
+      if (small)
+        return;
       this.activePoints.push(point);
       this.activeInkPath.add(point);
       this.ensureHeightFor(point.y);
-    }
+    };
+    for (const sample of samples.length ? samples : [event])
+      append(sample);
+    const last = samples.at(-1);
+    if (last && Number.isFinite(last.timeStamp) && event.timeStamp > last.timeStamp)
+      append(event);
   }
   onPointerEnd(event) {
     try {
@@ -32155,7 +32736,10 @@ class GraphiteView extends TextFileView {
     }
   }
   finishPieRelease(result) {
+    const center = this.pieMenu?.menuCenter;
     this.resetPressState();
+    if (result?.settingId === "smoothing")
+      this.smoothingPanel?.pin(center);
     if (result?.selection)
       this.applyPieSelection(result.item || result.selection);
     this.updateHint();
@@ -32214,10 +32798,10 @@ class GraphiteView extends TextFileView {
       return;
     }
     if (this.pressMode === "pie" || this.pieMenu?.isOpen) {
-      const point2 = this.canvasCursor?.hasRecentRawMotion(event) ? this.canvasCursor.getPanAnchor(event) : event;
+      const point = this.canvasCursor?.hasRecentRawMotion(event) ? this.canvasCursor.getPanAnchor(event) : event;
       const result = this.pieMenu?.release({
-        clientX: point2.clientX,
-        clientY: point2.clientY,
+        clientX: point.clientX,
+        clientY: point.clientY,
         pressure: event.pressure
       });
       this.finishPieRelease(result);
@@ -32234,10 +32818,7 @@ class GraphiteView extends TextFileView {
       this.resetPressState();
       return;
     }
-    const point = this.getPoint(event);
-    const last = this.activePoints[this.activePoints.length - 1];
-    if (Math.hypot(point.x - last.x, point.y - last.y) * this.zoom > 0.5)
-      this.activePoints.push(point);
+    this.appendActiveSamples(event, true);
     if (this.strokeLinks?.finishContact(event)) {
       this.resetPressState();
       this.updateHint();
@@ -32249,6 +32830,7 @@ class GraphiteView extends TextFileView {
   }
   finishStroke() {
     const eraseState = this.activeEraseState;
+    const erasePoints = this.activeErasePoints;
     this.activeEraseState = null;
     this.clearErasePreview();
     if (this.activeRenderFrame !== null)
@@ -32260,6 +32842,8 @@ class GraphiteView extends TextFileView {
     this.drawing = false;
     this.pressMode = null;
     this.activePoints = null;
+    this.activeSmoothing = null;
+    this.activeErasePoints = null;
     this.activeInkPath = null;
     this.activePath = null;
     this.activePointerId = null;
@@ -32275,7 +32859,14 @@ class GraphiteView extends TextFileView {
       if (points.length === 1) {
         points.push({ ...points[0], x: points[0].x + 0.01, t: points[0].t + 1 });
       }
-      const stroke = this.engine.addStroke(points, { startedAt: this.activeStartedAt, eraseState, color: this.inkColor, comment: this.commentInk });
+      const stroke = this.engine.addStroke(points, {
+        startedAt: this.activeStartedAt,
+        eraseState,
+        erasePoints,
+        color: this.inkColor,
+        comment: this.commentInk,
+        deferRecognition: points.length > INLINE_RECOGNITION_POINTS
+      });
       if (stroke) {
         this.alternativeMenu?.strokeCompleted(stroke);
         this.symbolSuggestion?.strokeCompleted(stroke);
@@ -32299,6 +32890,9 @@ class GraphiteView extends TextFileView {
     }
     if (event.isComposing)
       return;
+    const smoothingPan = this.smoothingPanel?.pinned && event.code === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    if (this.smoothingPanel?.keyDown(event))
+      return;
     if (this.pieMenu?.keyDown(event)) {
       this.resetSpaceTaps();
       return;
@@ -32320,7 +32914,7 @@ class GraphiteView extends TextFileView {
       return;
     if (this.colorPicker?.keyDown(event))
       return;
-    const semanticPan = event.code === "Space" && !textInput && !event.ctrlKey && !event.metaKey && !event.altKey && Boolean(this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session || this.embedPicker?.session || this.flashcards?.menu || this.flashcards?.controlsLayer.contains(event.target));
+    const semanticPan = event.code === "Space" && !textInput && !event.ctrlKey && !event.metaKey && !event.altKey && Boolean(smoothingPan || this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session || this.embedPicker?.session || this.flashcards?.menu || this.flashcards?.controlsLayer.contains(event.target));
     const spacingPan = event.code === "Space" && this.toolHost?.mode === "spacing" && this.toolHost.adapter.menu.element.contains(event.target);
     if (spacingPan)
       this.scrollEl.focus?.({ preventScroll: true });
@@ -32471,6 +33065,8 @@ class GraphiteView extends TextFileView {
     event.stopPropagation();
   }
   onKeyUp(event) {
+    if (this.smoothingPanel?.keyUp(event))
+      return;
     if (this.pieMenu?.keyUp(event)) {
       this.resetSpaceTaps();
       return;
@@ -32510,6 +33106,7 @@ class GraphiteView extends TextFileView {
       this.alternativeButton.press.toolTapInvalid = true;
   }
   onWindowBlur() {
+    this.smoothingPanel?.reset();
     this.commentControl?.reset();
     this.foldEditor?.close();
     this.markdownEmbeds?.suspendReading();
@@ -32725,10 +33322,6 @@ class GraphiteView extends TextFileView {
       return null;
     if (this.widthSession || this.colorPicker?.session || this.toolHost?.defersDocumentWork)
       return null;
-    const wet = this.engine.getWetStrokes();
-    const nodes = this.engine.getNodes();
-    if ((operation === "primitive-preview" || operation === "writing-preview" || !this.engine.symbolMatcher) && wet.length < 128 && nodes.reduce((total, node) => total + node.strokes.length, 0) < 256 && wet.reduce((total, stroke) => total + stroke.points.length, 0) < 12000)
-      return null;
     if (this.backgroundUnavailable || typeof this.plugin.getPluginDirectory !== "function")
       return null;
     if (!this.backgroundEngine) {
@@ -32737,6 +33330,8 @@ class GraphiteView extends TextFileView {
         return null;
       this.backgroundEngine = new BackgroundEngine(require("path").join(directory, "engine-worker.js"));
     }
+    const wet = this.engine.getWetStrokes();
+    const nodes = this.engine.getNodes();
     const job = { operation, version: this.changeVersion, document: this.engine.document };
     this.backgroundJob = job;
     return this.backgroundEngine.run(operation, this.engine.options, {
@@ -32987,6 +33582,7 @@ class GraphiteView extends TextFileView {
     this.flashcards?.resume();
   }
   setViewData(data, clear) {
+    this.smoothingPanel?.reset();
     if (this.drawing || this.toolHost?.busy) {
       return;
     }
@@ -33048,6 +33644,7 @@ class GraphiteView extends TextFileView {
     return data;
   }
   clear() {
+    this.smoothingPanel?.reset();
     this.commentControl?.reset();
     this.calloutLayer?.remove();
     this.calloutLayer = null;
@@ -33094,6 +33691,8 @@ class GraphiteView extends TextFileView {
     this.pressMode = null;
     this.activePoints = null;
     this.activeInkPath = null;
+    this.activeSmoothing = null;
+    this.activeErasePoints = null;
     if (this.activePath && this.activePath.parentNode) {
       this.activePath.parentNode.removeChild(this.activePath);
     }
@@ -33140,6 +33739,9 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     this.getPenPressureSource();
     const saved = await this.loadData();
     this.savedData = saved || {};
+    this.penSettings = normalizePenSettings(saved?.penSettings);
+    this.confirmedPenSettings = this.penSettings;
+    this.penSettingsRevision = 0;
     this.commentPreferences = new CommentPreferences(this, saved?.commentVisibility);
     if (this.app.vault.on) {
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.commentPreferences.rename(oldPath, file.path)));
@@ -33366,9 +33968,36 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       leaf.view?.applyDebugSettings?.(this.debugSettings);
   }
   persistSettings() {
-    const data = { ...this.savedData, ...this.debugSettings, symbols: this.symbolSettings, commentVisibility: { ...this.commentPreferences?.values } };
-    this.settingsSave = (this.settingsSave || Promise.resolve()).catch(() => {}).then(() => this.saveData(data));
+    const data = { ...this.savedData, ...this.debugSettings, penSettings: this.penSettings, symbols: this.symbolSettings, commentVisibility: { ...this.commentPreferences?.values } };
+    this.settingsSave = (this.settingsSave || Promise.resolve()).catch(() => {}).then(async () => {
+      const penSettings = this.penSettings;
+      await this.saveData({ ...data, penSettings });
+      this.confirmedPenSettings = penSettings;
+    });
     return this.settingsSave;
+  }
+  refreshPenSettings() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE))
+      leaf.view?.refreshPenSettings?.();
+    this.pieSettingsModal?.refreshPenSettings?.();
+  }
+  async updatePenSettings(partial) {
+    const next = normalizePenSettings({ ...this.penSettings, ...partial });
+    if (next.smoothing === this.penSettings.smoothing)
+      return false;
+    const revision = ++this.penSettingsRevision;
+    this.penSettings = next;
+    this.refreshPenSettings();
+    try {
+      await this.persistSettings();
+    } catch (error) {
+      if (revision === this.penSettingsRevision) {
+        this.penSettings = this.confirmedPenSettings;
+        this.refreshPenSettings();
+      }
+      throw error;
+    }
+    return true;
   }
   async createGraphiteFile(context) {
     const folder = context instanceof TFolder ? context : context?.parent || this.app.vault.getRoot();
@@ -33457,6 +34086,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         console.error(`Graphite Files: failed to close ${key}`, error);
       }
     }
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE))
+      leaf.view?.smoothingPanel?.reset();
     if (this.debugApplyTimer) {
       clearTimeout(this.debugApplyTimer);
       this.debugApplyTimer = null;
