@@ -29,7 +29,12 @@ class CompilePipeline {
   }
 
   run() {
-    this.prepareSymbols?.();
+    return require("./cooperative").drain(this.steps());
+  }
+
+  *steps({prepare=true} = {}) {
+    if(prepare)this.prepareSymbols?.();
+    yield;
     const wetStrokes = this.document.getWetStrokes().filter(stroke=>!this.deferStroke?.(stroke));
     if (wetStrokes.length === 0) {
       return null;
@@ -54,6 +59,7 @@ class CompilePipeline {
       : [];
     const ellipseContent = ellipseGroups.flatMap((group) => group.strokes);
     for (const item of primitive.shapes) {
+      yield;
       if (item.shape.kind !== "ellipse" || !item.shape.ellipse) {
         continue;
       }
@@ -86,6 +92,7 @@ class CompilePipeline {
 
     const barrierCells = new Set(this.document.barrierCells);
     for (const item of primitive.lines.concat(primitive.shapes)) {
+      yield;
       if (item.stroke.symbol) continue;
       for (const key of rasterizeStroke(item.stroke.points, this.document.cellSize)) {
         barrierCells.add(key);
@@ -152,7 +159,8 @@ class CompilePipeline {
         ? this.document.createBakeRecord(textDescriptors, {
             paddingCells: this.paddingCells
           })
-        : EMPTY_RECORD;
+         : EMPTY_RECORD;
+    yield;
     if (textRecord.nodes.length > 0) {
       this.document.applyBake(textRecord);
     }

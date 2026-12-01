@@ -2,6 +2,13 @@ const { computeBBox, strokeLength } = require("./geometry");
 const { continuousArrow } = require("./arrows");
 const { magnetizeStroke, magnetizeLineEnd } = require("./paper");
 const { numericStroke } = require("./ink-guard");
+const analysisGeometry=new WeakMap();
+function analysisStroke(stroke){
+  if(stroke.points.length<=1024)return stroke;
+  let points=analysisGeometry.get(stroke.points);
+  if(!points){points=resamplePath(stroke.points,1024);analysisGeometry.set(stroke.points,points);}
+  return {...stroke,points};
+}
 
 const PRIMITIVE_DEFAULTS = {
   lineMinVoxels: 12,
@@ -130,6 +137,8 @@ function detectLine(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 2) {
     return null;
   }
+  if(stroke.points.some(p=>p.move))return null;
+  stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const minVoxels = Number.isFinite(options.lineMinVoxels)
     ? options.lineMinVoxels
@@ -541,6 +550,8 @@ function detectWave(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
     return null;
   }
+  if(stroke.points.some(p=>p.move))return null;
+  stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const length = strokeLength(stroke);
   if (length <= cellSize * PRIMITIVE_DEFAULTS.waveMinLengthCells) {
@@ -1076,6 +1087,8 @@ function detectShape(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 3) {
     return null;
   }
+  if(stroke.points.some(p=>p.move))return null;
+  stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const sensitivity = speedSensitivity(stroke, options);
   const rawBBox = computeBBox(stroke.points);
@@ -1330,6 +1343,8 @@ function detectEllipse(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
     return null;
   }
+  if(stroke.points.some(p=>p.move))return null;
+  stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const points = stroke.points;
   const first = points[0];
@@ -1586,6 +1601,7 @@ function straightenEllipseStroke(stroke, options = {}) {
       points: shape.points,
       bbox: shape.bbox,
       primitive: "ellipse",
+      originalStrokes:require("./ink-sources").inkSources([stroke]),
       barrier: true,
       ellipse: shape.ellipse,
       ellipseBase: shape.ellipse
@@ -1604,6 +1620,7 @@ function straightenShapeStroke(stroke, options = {}) {
       points: shape.points,
       bbox: shape.bbox,
       primitive: shape.kind,
+      originalStrokes:require("./ink-sources").inkSources([stroke]),
       primitiveDraft: ["angle", "open-rectangle"].includes(shape.kind) ? true : undefined,
       primitiveSources: stroke.primitiveSources || (["angle", "open-rectangle"].includes(shape.kind) ? [{ ...stroke }] : undefined),
       barrier: true
@@ -1622,6 +1639,7 @@ function straightenLineStroke(stroke, options = {}) {
       points: line.points,
       bbox: line.bbox,
       primitive: "line",
+      originalStrokes:require("./ink-sources").inkSources([stroke]),
       primitiveDraft: true,
       primitiveSources: stroke.primitiveSources || [{ ...stroke }],
       anchorStart: line.anchorStart,
@@ -1642,6 +1660,7 @@ function straightenWaveStroke(stroke, options = {}) {
       points: wave.points,
       bbox: wave.bbox,
       primitive: "wave",
+      originalStrokes:require("./ink-sources").inkSources([stroke]),
       angle: wave.angle,
       wave: wave.wave,
       barrier: true
@@ -1673,6 +1692,7 @@ function extractPrimitives(strokes, options = {}, cache = null) {
     const arrow = options.arrowGestures !== false ? detectArrow(stroke) : null;
     if (arrow) {
       const result = { stroke: { ...stroke, points: arrow.points, bbox: arrow.bbox,
+        originalStrokes:require("./ink-sources").inkSources([stroke]),
         primitive: "arrow", barrier: true, angle: arrow.angle, arrow: arrow.arrow }, shape: arrow };
       remember(result);
       shapes.push(result);

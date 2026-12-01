@@ -113,6 +113,7 @@ function harness(mode = "free-dots") {
     for (const point of gesture.slice(1)) view.onPointerMove(event(...point));
     tick();
   };
+  const settle = async () => { await view.fallbackTask; await Promise.resolve(); };
   const advance = ms => {
     now += ms;
     for (const [id,timer] of [...timers].sort((a,b) => a[1].at-b[1].at)) {
@@ -211,7 +212,7 @@ function harness(mode = "free-dots") {
     doc.addEventListener ||= () => {}; doc.removeEventListener ||= () => {};
     view.saveNow = () => {};
   };
-  return { view, tick, event, draw, frames, advance, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, document:context.document,
+  return { view, tick, event, draw, frames, advance, settle, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, document:context.document,
     clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
 
@@ -8076,7 +8077,7 @@ describe("gesture view feedback", () => {
     expect(view.strokePaths.get(existing.id)).toBe(previous);
   });
 
-  test("deferred recognition is cancelled when writing resumes and can run again", () => {
+  test("deferred recognition is cancelled when writing resumes and can run again", async () => {
     const {view,event,tick,frames} = harness();
     view.engine.addStroke([{x:0,y:50},{x:200,y:50}]);
     view.renderAll();
@@ -8086,7 +8087,7 @@ describe("gesture view feedback", () => {
     expect(view.previewJob).toBeNull();
     expect(frames.size).toBe(0);
     view.abortActiveStroke();
-    view.prepareVdbPreview(); tick();
+    await view.prepareVdbPreview(); tick();
     expect(view.previewJob).toBeNull();
     expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
   });
@@ -8122,17 +8123,17 @@ describe("gesture view feedback", () => {
     expect(JSON.parse(view.getViewData()).wetStrokes[0].points).toHaveLength(expected.length);
   });
 
-  test("primitive preview waits 650ms after pen-up, bypasses symbols and cancels on resumed input", () => {
-    const {view,tick,advance,timers,event}=harness();
+  test("primitive preview waits 650ms after pen-up, bypasses symbols and cancels on resumed input", async () => {
+    const {view,tick,advance,settle,timers,event}=harness();
     view.engine.configure({symbols:{enabled:true}});
     view.engine.addStroke([{x:200,y:200},{x:420,y:201}]);view.renderAll();
-    let calls=0;const recognize=view.engine.prepareSymbolStrokes.bind(view.engine);
-    view.engine.prepareSymbolStrokes=(...args)=>{calls++;return recognize(...args);};
+    let calls=0;const recognize=view.runFallback.bind(view);
+    view.runFallback=(operation)=>{if(operation==="preview")calls++;return recognize(operation);};
     view.scheduleVdbPreview();
     advance(649);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
-    advance(1);tick();expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
+    advance(1);tick();await settle();expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
     expect(calls).toBe(0);
-    advance(850);tick();expect(calls).toBeGreaterThan(0);
+    advance(850);tick();await settle();expect(calls).toBeGreaterThan(0);
     view.scheduleVdbPreview();
     // Use the real cancellation method rather than the harness's lightweight stub.
     Object.getPrototypeOf(view).cancelTimer.call(view);
@@ -8142,9 +8143,9 @@ describe("gesture view feedback", () => {
     view.abortActiveStroke();
   });
 
-  test("uncertain letter-scale geometry settles at 350ms and pen-down cancels it before a long next letter", () => {
+  test("uncertain letter-scale geometry settles at 350ms and pen-down cancels it before a long next letter", async () => {
     for(const resume of [false,true]){
-      const {view,event,tick,advance,timers}=harness();
+      const {view,event,tick,advance,settle,timers}=harness();
       view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
       view.startTimer=()=>view.scheduleVdbPreview();
       view.engine.configure({scratchErase:false,arrowGestures:false});
@@ -8153,14 +8154,14 @@ describe("gesture view feedback", () => {
       expect(view.engine.getWetStrokes()[0].writingPending).toBe(true);
       advance(349);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
       if(!resume){
-        advance(1);tick();expect(view.engine.getWetStrokes()[0].primitive).toBe("angle");
+        advance(1);tick();await settle();expect(view.engine.getWetStrokes()[0].primitive).toBe("angle");
       }else{
         view.onPointerDown(event(242,100,"pointerdown"));
         expect(timers.size).toBe(0);
         advance(900);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
         view.onPointerMove(event(247,140));view.onPointerMove(event(255,100));
         view.onPointerEnd(event(265,140,"pointerup"));
-        advance(1500);tick();
+        advance(1500);tick();await settle();
         expect(view.engine.getWetStrokes().every(s=>s.writingText&&!s.primitive)).toBe(true);
         view.engine.compileWetStrokes();
         expect(view.engine.getContentStrokes().every(s=>s.writingText&&!s.primitive)).toBe(true);
@@ -8195,7 +8196,7 @@ describe("gesture view feedback", () => {
 
   test("a list marker waits for later text through both preview timers and a save-length pause",async()=>{
     for(const mode of ["free-dots","a4-grid"]){
-      const {view,event,tick,advance}=harness(mode);
+      const {view,event,tick,advance,settle}=harness(mode);
       view.engine.configure({symbols:{enabled:true},scratchErase:false,arrowGestures:false});
       view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
       view.startTimer=()=>view.scheduleVdbPreview();view.saveNow=async()=>{};
@@ -8204,7 +8205,7 @@ describe("gesture view feedback", () => {
       for(const p of circle.slice(1,-1))view.onPointerMove(event(...p));
       view.onPointerEnd(event(...circle.at(-1),"pointerup"));
       const marker=view.engine.getWetStrokes()[0],original=marker.points;
-      advance(650);tick();advance(850);tick();
+      advance(650);tick();await settle();advance(850);tick();await settle();
       expect(view.engine.getContentStrokes()[0].symbol).toBeUndefined();
       advance(10000);await view.compileAndSave();
       expect(view.engine.getNodes()).toHaveLength(0);expect(view.engine.getWetStrokes()[0].points).toEqual(original);
@@ -8212,7 +8213,7 @@ describe("gesture view feedback", () => {
       for(const p of [[40,108],[50,92],[60,108],[70,92]])view.onPointerMove(event(...p));
       view.onPointerEnd(event(80,108,"pointerup"));
       advance(649);tick();expect(view.engine.getContentStrokes().find(s=>s.id===marker.id).symbol).toBeUndefined();
-      advance(1);tick();advance(850);tick();
+      advance(1);tick();await settle();advance(850);tick();await settle();
       const clean=view.engine.getContentStrokes().find(s=>s.id===marker.id);
       expect(clean.symbol?.value).toBe("◦");
       expect(view.strokePaths.get(clean.id).attributes.d).toBe(view.pathData(clean.points));
@@ -8220,8 +8221,8 @@ describe("gesture view feedback", () => {
     }
   });
 
-  test("another standalone line restarts the full pause while finished figures render immediately", () => {
-    const {view,event,tick,advance}=harness();
+  test("another standalone line restarts the full pause while finished figures render immediately", async () => {
+    const {view,event,tick,advance,settle}=harness();
     view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
     view.startTimer=()=>view.scheduleVdbPreview();
     view.engine.configure({scratchErase:false,lineMinVoxels:4});
@@ -8231,7 +8232,7 @@ describe("gesture view feedback", () => {
     expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
     view.onPointerEnd(event(240,220,"pointerup"));
     advance(649);tick();expect(view.engine.getWetStrokes().every(s=>!s.primitive)).toBe(true);
-    advance(1);tick();expect(view.engine.getWetStrokes().map(s=>s.primitive)).toEqual(["line","line"]);
+    advance(1);tick();await settle();expect(view.engine.getWetStrokes().map(s=>s.primitive)).toEqual(["line","line"]);
 
     for(const [kind,vertices] of [
       ["angle",[[20,100],[84,100],[84,148]]],
@@ -8313,6 +8314,16 @@ describe("gesture view feedback", () => {
     expect(view.dirty).toBe(false);
   });
 
+  test("save preparation does not occupy Obsidian TextFileView's disk-write promise", async () => {
+    const {view}=harness();view.file={};view.savePromise=null;
+    view.save=async()=>{
+      expect(view.savePromise).toBeNull();
+      view.savePromise=Promise.resolve();await view.savePromise;view.savePromise=null;
+    };
+    view.markDirty();await view.saveNow();
+    expect(view.saveTask).toBeNull();expect(view.savePromise).toBeNull();expect(view.dirty).toBe(false);
+  });
+
   test("resuming input cancels background work and rejects its late result", async () => {
     const {view,event} = harness();
     for (let index=0;index<128;index+=1) {
@@ -8329,6 +8340,62 @@ describe("gesture view feedback", () => {
     expect(cancelled).toBe(1);
     expect(view.engine.getWetStrokes()).toHaveLength(128);
     view.abortActiveStroke();
+  });
+
+  test("a contact resumed between compile application and rendering flushes the compiled layer on release or cancel",async()=>{
+    for(const abort of [false,true]){
+      const {view,event}=harness();view.engine.addStroke([{x:10,y:20},{x:110,y:20}],{preserveInk:true});view.renderAll();
+      view.runBackground=()=>Promise.resolve({compiled:true});
+      view.engine.applyBackgroundResult=()=>{view.engine.compileWetStrokes();return true;};
+      const pending=view.compileAndSave();await Promise.resolve();
+      expect(view.pendingCompileRender).toBe(view.engine.document);
+      view.onPointerDown(event(300,300,"pointerdown"));await pending;
+      expect(view.dirty).toBe(true);expect(view.pendingCompileRender).toBe(view.engine.document);
+      if(abort)view.abortActiveStroke();else view.onPointerEnd(event(320,310,"pointerup"));
+      expect(view.pendingCompileRender).toBeNull();expect(view.renderedNodes.size).toBe(view.engine.getNodes().length);
+      expect(view.nodeGroup.children.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("fallback isolates cancelled multi-session work, retries and resets after reload", async () => {
+    const {view,event}=harness();
+    const {fixture,reconstruct,writingSession,engineFor}=require("./fixtures/page");
+    view.engine=engineFor(writingSession(reconstruct(fixture().page)));
+    const before=view.engine.serialize(), pending=view.runFallback("compile");
+    view.onPointerDown(event(400,400,"pointerdown"));
+    expect(await pending).toBeNull(); expect(view.engine.serialize()).toBe(before);
+    view.abortActiveStroke();
+    const result=await view.runFallback("compile");
+    expect(result.error).toBeUndefined(); view.engine.applyBackgroundResult(result,"compile");
+    expect(view.engine.getContentStrokes().some(stroke=>stroke.symbol)).toBe(false);
+    const saved=view.engine.serialize();view.setViewData(saved+" ");
+    expect(view.fallbackProcessor).toBeNull();
+    const next=await view.runFallback("preview");expect(next.diagnostics.matcherGeneration).toBe(1);
+  },30000);
+
+  test("worker failures use fallback and permit a subsequent healthy retry", async () => {
+    const {view,advance}=harness();let calls=0,closed=0;
+    view.engine.addStroke([{x:0,y:0},{x:300,y:0}],{id:"retry"});
+    view.plugin.getPluginDirectory=()=>"plugin";
+    view.backgroundEngine={run:async()=>{if(++calls===1)throw new Error("injected worker failure");return {changed:0};},
+      close:()=>closed++,cancel(){}};
+    const logged=console.error;console.error=()=>{};
+    try { await view.prepareVdbPreview(); } finally {console.error=logged;}
+    expect(closed).toBe(1);expect(view.backgroundUnavailable).toBe(true);
+    expect(view.engine.getContentStrokes()[0].primitive).toBe("line");
+    expect(view.runBackground("preview")).toBeNull();advance(1001);
+    expect(await view.runBackground("preview")).toEqual({changed:0});expect(calls).toBe(2);
+  });
+
+  test("fallback processor failures discard advanced transport versions before retrying",async()=>{
+    const {view}=harness();view.engine.addStroke([{x:0,y:0},{x:300,y:0}],{id:"fallback-retry"});
+    view.fallbackMatcher=view.engine.symbolMatcher;
+    view.fallbackProcessor=async()=>({error:"injected fallback processor failure"});
+    view.fallbackVersions={points:new WeakMap(),next:0,sent:new Map()};
+    await expect(view.runFallback("preview")).rejects.toThrow("injected fallback processor failure");
+    expect(view.fallbackProcessor).toBeNull();expect(view.fallbackVersions).toBeNull();
+    const result=await view.runFallback("compile");
+    expect(result.diagnostics.transferredPoints).toBeGreaterThan(0);expect(result.state.nodes[0].primitive).toBe("line");
   });
 });
 
@@ -8435,7 +8502,7 @@ function zoomHarness(mode = "a4-grid") {
   return result;
 }
 
-function cursorHarness(options) {
+function cursorHarness(options = {}) {
   const {CanvasCursor} = require("../src/canvas-cursor");
   const container = new Element(), child = container.appendChild(new Element());
   const frames = new Map(), listeners = new Map();
@@ -8463,6 +8530,9 @@ function cursorHarness(options) {
     const event = {type, target:child, pointerType:"pen", pointerId:11, isPrimary:true,
       clientX:x, clientY:y, timeStamp:now, pressure:0, buttons:0, preventDefault(){}, stopPropagation(){}, ...extra};
     for (const handler of listeners.get(`${type === "blur" ? "window" : "document"}:${type}`) || []) handler(event);
+    // Most recovery cases describe successive painted positions. Batched-input
+    // cases explicitly hold the frame to test multiple packets before paint.
+    if(options.autoFrame!==false&&!cursor.recovery){const pending=[...frames.values()];frames.clear();pending.forEach(fn=>fn(now));}
     return event;
   };
   const tick = elapsed => {
@@ -8487,13 +8557,15 @@ describe("canvas cursor recovery", () => {
     cursor.destroy();expect(frames.size).toBe(0);
   });
 
-  test("coalesced hover samples are processed in order but update the cursor DOM only once per packet", () => {
-    const {cursor,send,frames}=cursorHarness();let writes=0;
+  test("coalesced hover samples keep exact latest coordinates and paint only once per frame", () => {
+    const {cursor,send,tick,frames}=cursorHarness({autoFrame:false});let writes=0;
     cursor.element.style=new Proxy(cursor.element.style,{set(target,key,value){if(key==="transform")writes++;target[key]=value;return true;}});
     send("pointerrawupdate",100,100);
-    const before=writes;
+    tick(0);const before=writes;
     send("pointerrawupdate",200,200,{getCoalescedEvents:()=>Array.from({length:50},(_,i)=>({clientX:102+i*2,clientY:102+i*2,timeStamp:i}))});
-    expect(writes-before).toBe(1);expect(cursor.position).toEqual({x:200,y:200});expect(frames.size).toBe(0);
+    for(let i=0;i<1000;i++)send("pointerrawupdate",201+i*.3,200,{timeStamp:50+i});
+    expect(writes-before).toBe(0);expect(cursor.target).toEqual({x:500.7,y:200});expect(frames.size).toBe(1);
+    tick(16);expect(writes-before).toBe(1);expect(cursor.position).toEqual({x:500.7,y:200});expect(frames.size).toBe(0);
     cursor.destroy();
   });
 

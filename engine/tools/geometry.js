@@ -115,6 +115,7 @@ function transformStroke(stroke, transform) {
   if (stroke.symbol) result.symbol = { ...stroke.symbol, paths: (stroke.symbol.paths || []).map(path => path.map(p)),
     originalStrokes: (stroke.symbol.originalStrokes || []).map(original => transformStroke(original, transform)) };
   if (stroke.primitiveSources) result.primitiveSources = stroke.primitiveSources.map(source => transformStroke(source, transform));
+  if (stroke.originalStrokes) result.originalStrokes = stroke.originalStrokes.map(source => transformStroke(source, transform));
   return result;
 }
 

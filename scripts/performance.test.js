@@ -164,6 +164,20 @@ describe("field tool performance and equivalence", () => {
     expect(snapshot()).toEqual(cached);
   }
 
+  test("a long vertical column queries local bridge boxes rather than every node pair",()=>{
+    const engine=makeEngine(),document=engine.document;
+    document.nodes=Array.from({length:800},(_,i)=>{
+      const stroke=createStroke([{x:20,y:i*200},{x:35,y:i*200+10}],{id:`column-ink-${i}`,createdAt:i*100});
+      return {id:`column-${i}`,kind:"text",strokes:[stroke],bbox:stroke.bbox};
+    });
+    document.rebuildIndexesAndGrid();
+    let reads=0;
+    for(const node of document.nodes){const box=node.bbox;Object.defineProperty(node,"bbox",{get(){reads++;return box;}});}
+    const result=document.mergeContentNodesByFieldOverlap();
+    expect(result.merged).toBe(0);expect(document.nodes).toHaveLength(800);
+    expect(reads).toBeLessThan(800*20);
+  });
+
   test("local transforms reuse stationary VDB and match cold rebuilds through clipping, topology, settings and history", () => {
     const engine = new GraphiteEngine({cellSize:16,smoothingCells:2,blockingMaxGapCells:16,scratchErase:false});
     engine.setCanvas({mode:"a4-grid"});

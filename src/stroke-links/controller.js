@@ -65,6 +65,7 @@ class StrokeLinkController {
     this.editScopes=[...byMembers.values()];
   }
   editCandidates(event) {
+    if(!this.editScopes.length)return [];
     const point=this.view.getPoint(event);if(this.view.flashcards?.occludes(point))return [];
     const pad=(event.pointerType==='touch'?10:6)/this.view.zoom;
     return this.editScopes.flatMap(scope=>{
@@ -89,6 +90,7 @@ class StrokeLinkController {
   hit(event,extra=0) {return this.boxHit(event,HIT_PX+extra);}
   hoverHit(event,extra=0) {return this.boxHit(event,3+extra);}
   boxHit(event,padding) {
+    if(!this.sourceBoxes.length)return null;
     const point=this.view.getPoint(event),pad=padding/this.view.zoom;
     if (this.view.flashcards?.occludes(point)) return null;
     let best=null,distance=Infinity;

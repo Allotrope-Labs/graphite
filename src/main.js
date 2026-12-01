@@ -172,7 +172,7 @@ class GraphiteView extends TextFileView {
     this.lastSerializedData = null;
     this.dirty = false;
     this.changeVersion = 0;
-    this.savePromise = null;
+    this.saveTask = null;
     this.previewJob = null;
     this.timerFrame = null;
     this.saveTimeout = null;
@@ -1655,6 +1655,7 @@ class GraphiteView extends TextFileView {
     if (!this.ready) {
       return;
     }
+    this.pendingCompileRender=null;
     this.clearErasePreview();
     this.toolHost?.clearTransformPreview();
     this.strokePaths.clear();
@@ -1700,9 +1701,11 @@ class GraphiteView extends TextFileView {
   }
 
   renderWetVdbPreview() {
+    const preview = this.engine.getWetVdbPreview(stroke => this.isStrokeVisible(stroke));
+    if(this.wetPreviewData===preview&&(!this.wetPreviewLayer||this.wetPreviewLayer.parentNode===this.debugGroup))return;
+    this.wetPreviewData=preview;
     if (this.wetPreviewLayer?.parentNode) this.wetPreviewLayer.parentNode.removeChild(this.wetPreviewLayer);
     this.wetPreviewLayer = null;
-    const preview = this.engine.getWetVdbPreview(stroke => this.isStrokeVisible(stroke));
     if (!preview || !Array.isArray(preview.boundary) || preview.boundary.length === 0) {
       return;
     }
@@ -2677,7 +2680,7 @@ class GraphiteView extends TextFileView {
       if (stroke) {
         this.alternativeMenu?.strokeCompleted(stroke);
         this.symbolSuggestion?.strokeCompleted(stroke);
-        if (this.engine.lastStrokeChange.nodesChanged) this.renderAll();
+        if (this.engine.lastStrokeChange.nodesChanged || this.pendingCompileRender===this.engine.document) this.renderAll();
         else {
           this.syncWetPaths();
         }
@@ -3008,40 +3011,61 @@ class GraphiteView extends TextFileView {
         if (result.changed > 0) {
           this.engine.applyBackgroundResult(result, "preview");
           if (this.engine.getNodes().length) this.renderAll();
-          else this.syncWetPaths();
+          else {this.syncWetPaths();this.renderWetVdbPreview();}
           this.markDirty();
         }
         this.syncAlternativeMenu();
-        this.renderWetVdbPreview();
+        if(!result.changed)this.renderWetVdbPreview();
         return;
       }
     }
     if (!this.ready || this.drawing || this.widthSession || this.colorPicker?.session || this.toolHost?.busy) return;
-    const job = { strokes: options.writingOnly ? [] : this.engine.getWetStrokes().slice(), index: 0, frame: null };
-    this.previewJob = job;
-    const step = () => {
-      job.frame = null;
-      if (this.previewJob !== job || !this.ready || this.drawing || this.widthSession || this.colorPicker?.session || this.toolHost?.busy) return;
-      const deadline = performance.now() + 4;
-      while (job.index < job.strokes.length && performance.now() < deadline) {
-        this.engine.warmPrimitiveCache(job.strokes[job.index++]);
-      }
-      if (job.index < job.strokes.length) {
-        job.frame = requestAnimationFrame(step);
-        return;
-      }
-      this.previewJob = null;
-      const before = !primitiveOnly && this.engine.symbolMatcher ? this.engine.document.captureHistoryState() : null;
-      const changed = this.engine.preparePrimitiveStrokes({ symbols: !primitiveOnly, writingOnly: options.writingOnly });
-      if (this.engine.lastSymbolChange) this.engine.history.record({
-        label: "symbols", before, after: this.engine.document.captureHistoryState()
-      });
-      if (changed > 0 && this.engine.getNodes().length) this.renderAll();
-      else this.syncWetPaths();
-      this.renderWetVdbPreview();
-      if (changed > 0) this.markDirty();
-    };
-    job.frame = requestAnimationFrame(step);
+    const result=await this.runFallback(options.writingOnly?"writing-preview":primitiveOnly?"primitive-preview":"preview");
+    if(!result)return;
+    this.engine.applyBackgroundResult(result,"preview");
+    if(result.changed>0){
+      if(this.engine.getNodes().length)this.renderAll();
+      else {this.syncWetPaths();this.renderWetVdbPreview();}
+      this.markDirty();
+    }else this.renderWetVdbPreview();
+    this.syncAlternativeMenu();
+  }
+
+  async runFallback(operation) {
+    const job={version:this.changeVersion,document:this.engine.document};this.previewJob=job;
+    // Snapshot/commit isolation is identical to the worker; cancellation never
+    // publishes partially recognized geometry or consumes the caller's ink.
+    if(!this.fallbackProcessor||this.fallbackMatcher!==this.engine.symbolMatcher){
+      this.fallbackProcessor=require("../engine/background-processor").createBackgroundProcessor({
+        symbolMatcher:this.engine.symbolMatcher,
+        yieldTask:()=>new Promise(resolve=>require("timers").setTimeout(resolve,0))});
+      this.fallbackMatcher=this.engine.symbolMatcher;
+      this.fallbackVersions={points:new WeakMap(),next:0,sent:new Map()};
+    }
+    const clone=value=>require("v8").deserialize(require("v8").serialize(value));
+    let packed;
+    try{packed=clone(require("../engine/background-state").packState({
+      ...this.engine.document, symbolSuggestions:this.engine.getSymbolSuggestions().map(({points,...item})=>item)
+    },this.fallbackVersions));}
+    catch(error){this.fallbackProcessor=null;this.fallbackVersions=null;this.previewJob=null;throw error;}
+    const valid=()=>this.previewJob===job&&this.ready&&!this.drawing&&!this.widthSession&&!this.colorPicker?.session&&
+      !this.toolHost?.busy&&!this.toolHost?.defersDocumentWork&&job.version===this.changeVersion&&job.document===this.engine.document;
+    // Serialize fallback executions just like the one-running/one-latest RPC.
+    const previous=this.fallbackTask;
+    const processor=this.fallbackProcessor,options=this.engine.options;
+    const task=(async()=>{
+      if(previous)await previous.catch(()=>{});
+      return processor({operation,options,packed,isCancelled:()=>!valid()});
+    })();
+    this.fallbackTask=task;
+    const result=await task;
+    if(!valid()||result.cancelled)return null;
+    this.previewJob=null;
+    if(result.error){
+      if(this.fallbackProcessor===processor){this.fallbackProcessor=null;this.fallbackVersions=null;}
+      throw new Error(result.error);
+    }
+    return clone(result);
   }
 
   cancelPreviewWork() {
@@ -3056,7 +3080,8 @@ class GraphiteView extends TextFileView {
   runBackground(operation) {
     if (this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session || this.markdownEmbeds?.reading) return null;
     if(this.widthSession || this.colorPicker?.session || this.toolHost?.defersDocumentWork)return null;
-    if (this.backgroundUnavailable || typeof this.plugin.getPluginDirectory !== "function") return null;
+    if (this.backgroundUnavailable && performance.now() < (this.backgroundRetryAt||0) || typeof this.plugin.getPluginDirectory !== "function") return null;
+    this.backgroundUnavailable=false;
     if (!this.backgroundEngine) {
       const directory = this.plugin.getPluginDirectory();
       if (!directory) return null;
@@ -3077,6 +3102,7 @@ class GraphiteView extends TextFileView {
       if (this.backgroundJob !== job) return null;
       this.backgroundJob = null;
       this.backgroundUnavailable = true;
+      this.backgroundRetryAt=performance.now()+1000;
       this.backgroundEngine.close();
       console.error("Graphite Files: background processing unavailable", error);
       return undefined;
@@ -3135,10 +3161,17 @@ class GraphiteView extends TextFileView {
       const background = this.engine.getWetStrokes().length ? this.runBackground("compile") : null;
       const result = background ? await background : undefined;
       if (result === null) return;
-      const record = result ? this.engine.applyBackgroundResult(result, "compile") : this.engine.compileWetStrokes();
+      const fallback=!result&&this.engine.getWetStrokes().length?await this.runFallback("compile"):null;
+      const record = result||fallback ? this.engine.applyBackgroundResult(result||fallback, "compile") : null;
       if (record) {
-        this.renderAll();
         this.markDirty();
+        // Applying a page and recording undo must not share a single browser
+        // task with SVG/layout work. A resumed contact cancels the stale render.
+        const version=this.changeVersion,document=this.engine.document;
+        this.pendingCompileRender=document;
+        await new Promise(resolve=>require("timers").setTimeout(resolve,0));
+        if(this.drawing||document!==this.engine.document||version!==this.changeVersion)return;
+        this.renderAll();
       }
     } catch (error) {
       console.error("Graphite Files: compilation failed", error);
@@ -3202,18 +3235,38 @@ class GraphiteView extends TextFileView {
   }
 
   async saveNow() {
-    if (this.savePromise) {
+    if (this.saveTask) {
       this.saveRequested = true;
-      return this.savePromise;
+      return this.saveTask;
     }
     if (!this.file || !this.dirty || this.failedLoadData != null) {
       return;
     }
-    this.savePromise = (async () => {
+    // TextFileView owns savePromise for its disk write. Keeping our outer
+    // serialization queue there would make save() await the task calling it.
+    this.saveTask = (async () => {
       do {
         this.saveRequested = false;
         const version = this.changeVersion;
         try {
+          if (this.drawing) return;
+          const document = this.engine.document;
+          const points = this.engine.getContentStrokes().reduce((sum,stroke)=>sum+stroke.points.length,0);
+          if (points > 4096 && !this.toolHost?.defersDocumentWork) {
+            const height = this.canvasHeight();
+            this.engine.setCanvasHeight(height);
+            try {
+              const { cooperate } = require("../engine/cooperative");
+              const data = await cooperate(document.serializeSteps(), {
+                cancelled:()=>this.drawing||this.changeVersion!==version||this.engine.document!==document,
+                yieldTask:()=>new Promise(resolve=>require("timers").setTimeout(resolve,0))
+              });
+              this.preparedSerialized = {document,version,height,data};
+            } catch(error) {
+              if(error instanceof require("../engine/cooperative").Cancelled)return;
+              throw error;
+            }
+          }
           await this.save(false);
           if (this.plugin.tagIndex && this.file) await this.plugin.tagIndex.read(this.file);
         } catch (error) {
@@ -3225,9 +3278,10 @@ class GraphiteView extends TextFileView {
       } while (this.saveRequested && this.dirty);
     })();
     try {
-      await this.savePromise;
+      await this.saveTask;
     } finally {
-      this.savePromise = null;
+      this.saveTask = null;
+      this.preparedSerialized = null;
     }
   }
 
@@ -3314,6 +3368,9 @@ class GraphiteView extends TextFileView {
     this.flashcards?.reset();
     this.cancelPreviewWork();
     this.embedPicker?.close(); this.reservePanel?.close(); this.markdownEmbeds?.reset();
+    this.backgroundUnavailable=false;this.backgroundRetryAt=0;
+    this.fallbackProcessor=null;this.fallbackVersions=null;
+    this.pendingCompileRender=null;
     this.stopSmoothNavigation();
     this.stopPanInertia();
     this.alternativeButton.cancel();
@@ -3340,7 +3397,9 @@ class GraphiteView extends TextFileView {
 
   getViewData() {
     if (this.failedLoadData != null) return this.failedLoadData;
-    const serialized = this.engine.serialize(this.canvasHeight());
+    const cached = this.preparedSerialized, height = this.canvasHeight();
+    const serialized = cached && cached.document===this.engine.document && cached.version===this.changeVersion && cached.height===height
+      ? cached.data : this.engine.serialize(height);
     const data = this.toolHost?.stableData(serialized) || serialized;
     this.lastSerializedData = data;
     this.serializedVersion = this.changeVersion;
@@ -3419,6 +3478,7 @@ class GraphiteView extends TextFileView {
     this.stopPanning(false);
     this.pieMenu?.cancel();
     this.resetPressState();
+    if(this.pendingCompileRender===this.engine.document)this.renderAll();
     if (this.pendingCommentVisibility) this.refreshCommentVisibility();
   }
 }

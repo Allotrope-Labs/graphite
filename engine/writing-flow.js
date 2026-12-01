@@ -34,6 +34,14 @@ function writingContext(stroke, content, options = {}) {
     const overlap=Math.min(a.maxY,b.maxY)-Math.max(a.minY,b.minY);
     const sameLine=overlap>Math.min(height,h)*.35&&Math.abs(a.maxY-b.maxY)<Math.max(cell*.7,Math.max(height,h)*.6);
     const dx=Math.max(0,a.minX-b.maxX,b.minX-a.maxX);
+    if(!stroke.writingText&&!other.writingText){
+      const overlapX=Math.min(a.maxX,b.maxX)-Math.max(a.minX,b.minX);
+      // Crossing/overlaid pen paths belong to a possible diagram glyph, not
+      // evidence of horizontal writing progression. Existing words still
+      // protect their later stems, dots and crossbars.
+      if(overlapX>Math.min(a.maxX-a.minX,b.maxX-b.minX)*.3)continue;
+      if(options.symbolPair?.(stroke,other))continue;
+    }
     const advance=Math.abs((a.minX+a.maxX-b.minX-b.maxX)/2);
     const inline=sameLine&&dx<=Math.max(cell*.8,Math.min(height,h)*.7)&&
       advance>Math.max(cell*.25,Math.min(size,s)*.28);

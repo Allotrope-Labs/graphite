@@ -2,7 +2,7 @@
 // Originals remain addressable after restoring a symbol's handwritten paths.
 function strokeIdentityIds(stroke) {
   const ids = new Set([stroke.id, ...(stroke.originIds || [])]);
-  for (const source of [...(stroke.primitiveSources || []), ...(stroke.symbol?.originalStrokes || [])]) {
+  for (const source of [...(stroke.primitiveSources || []), ...(stroke.originalStrokes || []), ...(stroke.symbol?.originalStrokes || [])]) {
     for (const id of strokeIdentityIds(source)) ids.add(id);
   }
   return [...ids].filter(id => typeof id === "string" && id);

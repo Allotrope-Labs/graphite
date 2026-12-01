@@ -14,7 +14,7 @@ function normalizeSymbol(raw) {
       ...(normalizeColor(stroke.color) ? { color: normalizeColor(stroke.color) } : {}),
       ...(stroke.comment === true ? { comment: true } : {}),
       ...(Number.isFinite(stroke.startedAt) ? { startedAt: stroke.startedAt } : {}),
-      points: (Array.isArray(stroke.points) ? stroke.points : []).slice(0, 8192)
+      points: (Array.isArray(stroke.points) ? stroke.points : [])
         .filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)).map((p) => ({ ...p }))
     })).filter((stroke) => stroke.points.length) : [] };
 }

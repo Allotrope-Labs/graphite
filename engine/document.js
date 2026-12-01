@@ -634,11 +634,15 @@ class GraphiteDocument {
   }
 
   getWetVdbPreview(filter) {
+    const included=this.wetStrokes.filter(stroke=>!filter||filter(stroke));
+    const refs=[this.cellSize,this.paddingCells,this.canvas.mode,this.canvas.widthCells,this.barrierCells,
+      ...included.flatMap(stroke=>[stroke.id,stroke.points,stroke.barrier,stroke.primitive])];
+    const cached=this.wetFieldCache;
+    if(cached&&refs.length===cached.refs.length&&refs.every((v,i)=>v===cached.refs[i]))return cached.value;
     const contentCells = new Set();
     const marginCells = new Set();
     const barrierCells = new Set();
-    for (const stroke of this.wetStrokes) {
-      if (filter && !filter(stroke)) continue;
+    for (const stroke of included) {
       const target =
         stroke.barrier === true || stroke.primitive === "line"
           ? barrierCells
@@ -671,7 +675,7 @@ class GraphiteDocument {
       contentField.delete(key);
       marginField.delete(key);
     }
-    return {
+    const value = {
       cellSize: this.cellSize,
       paddingCells,
       boundary: cellPairs(new Set([...extractBoundary(contentField), ...extractBoundary(marginField)])),
@@ -679,6 +683,7 @@ class GraphiteDocument {
         extractBoundary(dilateCellSet(barrierCells, paddingCells))
       )
     };
+    this.wetFieldCache={refs,value};return value;
   }
 
   mergeContentNodesByFieldOverlap(options = this.mergeOptions) {
@@ -745,8 +750,28 @@ class GraphiteDocument {
       }
     }
 
-    for (let i = 0; i < contentNodes.length; i += 1) {
-      for (let j = i + 1; j < contentNodes.length; j += 1) {
+    // Query both axes: an X-only sweep still compares every pair in a long
+    // column of handwriting. Large boxes use a bounded overflow list.
+    const radiusX=Math.max(clusterOptions.xRadiusFast,clusterOptions.xRadiusSlow),radiusY=clusterOptions.yRadius;
+    const bucketX=Math.max(this.cellSize*4,radiusX),bucketY=Math.max(this.cellSize*4,radiusY);
+    const range=(box,dx=0,dy=0)=>[Math.floor((box.minX-dx)/bucketX),Math.floor((box.minY-dy)/bucketY),
+      Math.floor((box.maxX+dx)/bucketX),Math.floor((box.maxY+dy)/bucketY)];
+    const area=([x,y,right,bottom])=>(right-x+1)*(bottom-y+1),buckets=new Map(),large=[];
+    for(const [i,node] of contentNodes.entries()){
+      const box=range(node.bbox);
+      if(area(box)>2048){large.push(i);continue;}
+      for(let x=box[0];x<=box[2];x++)for(let y=box[1];y<=box[3];y++){
+        const key=`${x},${y}`;if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(i);
+      }
+    }
+    for (let i=0;i<contentNodes.length;i++) {
+      const left=contentNodes[i],box=range(left.bbox,radiusX,radiusY),candidates=new Set(large);
+      if(area(box)>16384)for(let j=i+1;j<contentNodes.length;j++)candidates.add(j);
+      else for(let x=box[0];x<=box[2];x++)for(let y=box[1];y<=box[3];y++)
+        for(const j of buckets.get(`${x},${y}`)||[])candidates.add(j);
+      for (const j of [...candidates].filter(j=>j>i).sort((a,b)=>a-b)) {
+        const right=contentNodes[j];
+        if(bboxGapX(left.bbox,right.bbox)>radiusX||bboxGapY(left.bbox,right.bbox)>radiusY)continue;
         if (find(i) === find(j)) continue;
         if (shouldBridgeTextNodes(contentNodes[i], contentNodes[j], clusterOptions)) {
           union(i, j);
@@ -956,7 +981,7 @@ class GraphiteDocument {
     this.nodes.push(node);
     this.nodeIndex.set(node.id, node);
     this.grid.registerCells(node.id, cells);
-    if (isBarrierNode(node)) {
+    if (isBarrierNode(node)&&!this.batchingBarriers) {
       this.rebuildIndexesAndGrid();
     }
     return node;
@@ -1109,9 +1134,10 @@ class GraphiteDocument {
     for (const stroke of record.strokes) {
       this.removeWetStroke(stroke.id);
     }
-    for (const node of record.nodes) {
-      this.addNode(node);
-    }
+    this.batchingBarriers=true;
+    try{for (const node of record.nodes)this.addNode(node);}
+    finally{this.batchingBarriers=false;}
+    if(record.nodes.some(isBarrierNode))this.rebuildIndexesAndGrid();
   }
 
   revertBake(record) {
@@ -1215,8 +1241,8 @@ class GraphiteDocument {
     return node;
   }
 
-  serialize() {
-    return JSON.stringify({
+  serializationData() {
+    return {
       ...this.extraData,
       format: DOCUMENT_FORMAT,
       version: DOCUMENT_VERSION,
@@ -1233,7 +1259,45 @@ class GraphiteDocument {
       ...(this.flashcards.length ? { flashcards: this.flashcards } : {}),
       ...(this.markdownEmbeds.length ? { markdownEmbeds: this.markdownEmbeds } : {}),
       ...(this.contentReserves.length ? { contentReserves: this.contentReserves } : {})
-    });
+    };
+  }
+
+  serialize() {
+    return JSON.stringify(this.serializationData());
+  }
+
+  *serializeSteps() {
+    // Chunk dense point arrays as well as strokes. Produces the same JSON as
+    // serialize(), without one whole-page stringify in an input/paint task.
+    const chunks = [];
+    function* append(value) {
+      if (Array.isArray(value)) {
+        chunks.push("[");
+        if (value.length && value.every(item => item && typeof item.x === "number" && typeof item.y === "number")) {
+          for (let i=0;i<value.length;i+=256) {
+            if(i)chunks.push(",");
+            chunks.push(JSON.stringify(value.slice(i,i+256)).slice(1,-1));
+            yield;
+          }
+        } else {
+          for(let i=0;i<value.length;i++) {
+            if(i)chunks.push(",");
+            yield* append(value[i] === undefined ? null : value[i]);
+          }
+        }
+        chunks.push("]");
+      } else if (value && typeof value === "object") {
+        chunks.push("{"); let first=true;
+        for(const [key,item] of Object.entries(value)) {
+          if(item===undefined||typeof item==="function"||typeof item==="symbol")continue;
+          if(!first)chunks.push(",");first=false;
+          chunks.push(JSON.stringify(key),":");yield* append(item);
+        }
+        chunks.push("}");
+      } else chunks.push(JSON.stringify(value));
+    }
+    yield* append(this.serializationData());
+    return chunks.join("");
   }
 
   static fromJSON(raw, options = {}) {

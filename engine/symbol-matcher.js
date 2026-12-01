@@ -6,6 +6,8 @@ const handwriting=require("./handwriting-profiles.json");
 const { GestureGrammar, gestureStructure }=require("./gesture-grammar");
 const { bulletMotion }=require("./bullet-guard");
 const { strokeDistance }=require("./geometry");
+const { BoundedCache } = require("./bounded-cache");
+const { replacementAllowed, doubleArrowStructure } = require("./symbol-admissibility");
 let preparedHandwriting;
 let preparedBraceReferences;
 const BRACES = ["{", "}"];
@@ -218,6 +220,7 @@ function continuousAsterisk(paths,box) {
 }
 
 function topologyCompatible(symbol, paths, box) {
+  if (["⇒", "⇔"].includes(symbol)) return doubleArrowStructure(symbol, paths);
   if(["◦","•"].includes(symbol))return bulletMotion(paths).loop;
   if(symbol==="≈")return approximationPair(paths,box);
   if(["√","∞"].includes(symbol))return gestureStructure(symbol,paths);
@@ -570,7 +573,10 @@ class SymbolMatcher {
     const personal = (settings.samples || []).filter(sample=>this.enabled.has(sample.symbol)).reverse().filter((sample) => {
       const count = counts.get(sample.symbol) || 0; counts.set(sample.symbol, count + 1); return count < 30;
     }).reverse();
-    this.groupCache = new Map();
+    this.groupCache = new BoundedCache();
+    this.featureCache = new BoundedCache(8192, 48 * 1024 * 1024);
+    this.rankingCache = new BoundedCache(8192, 24 * 1024 * 1024);
+    this.stats = { rankings: 0, features: 0 };
     this.pointIds = new WeakMap();
     this.nextPointId = 0;
     this.calibratedMaxSize = Math.max(0, ...personal.map((sample) => Math.min(320, metrics(pathsOf(sample.strokes)).size * 1.3)));
@@ -628,7 +634,7 @@ class SymbolMatcher {
     });
     const key=`profile:${ids.join(",")}`;
     if(this.groupCache.has(key))return this.groupCache.get(key);
-    const candidate=prepare(strokes);
+    const candidate=this.features(strokes).prepared;
     if(!candidate)return null;
     const shortlists={positive:[],negative:[]},box=candidate.box;
     const topology=new Map(),paths=pathsOf(strokes);
@@ -658,7 +664,6 @@ class SymbolMatcher {
     ranked.sort((a,b)=>a.distance-b.distance);
     const positive=ranked.find(s=>!s.negative),negative=ranked.find(s=>s.negative);
     const result={positive,negative,ranked};
-    if(this.groupCache.size>4000)this.groupCache.clear();
     this.groupCache.set(key,result);return result;
   }
 
@@ -669,7 +674,7 @@ class SymbolMatcher {
     });
     const key=`personal:${symbol}:${ids.join(",")}`;
     if(this.groupCache.has(key))return this.groupCache.get(key);
-    const candidate=prepare(strokes);
+    const candidate=this.features(strokes).prepared;
     if(!candidate||!profileTopology(symbol,pathsOf(strokes),candidate.box))return null;
     // A personal legacy winner has already passed size, structure, ambiguity
     // and ordinary-ink cloud guards. Compare ALL its recordings in the same
@@ -681,14 +686,13 @@ class SymbolMatcher {
         label:symbol,distance:score,id:reference.id,personal:true
       };
     }
-    if(this.groupCache.size>4000)this.groupCache.clear();
     this.groupCache.set(key,best);return best;
   }
 
   isPendingGroup(strokes, match) {
     if (match.source === "geometry") return false;
     if (match.distance < .003 && match.source === "personal") return false;
-    const candidate = prepare(strokes);
+    const candidate = this.features(strokes).prepared;
     return this.partialGroups.some(({symbol, prepared: reference}) => {
       if (reference.paths.length !== candidate.paths.length) return false;
       if (symbol === match.symbol && match.distance < .003) return false;
@@ -749,10 +753,9 @@ class SymbolMatcher {
       if (!this.pointIds.has(points)) this.pointIds.set(points, ++this.nextPointId);
       return this.pointIds.get(points);
     });
-    const key = `${ids.join(",")}:${options.cellSize}:${options.inWord}:${options.bulletLead}:${options.inferredBullet}:${options.isolated}:${options.bulletOnly}:${options.standaloneBullet}:${!!options.nearThreshold}`;
+    const key = `${ids.join(",")}:${strokes.map(s=>!!s.writingText)}:${options.cellSize}:${options.inWord}:${options.groupWriting}:${options.bulletIntent}:${options.bulletLead}:${options.inferredBullet}:${options.isolated}:${options.bulletOnly}:${options.standaloneBullet}:${!!options.nearThreshold}`;
     if (this.groupCache.has(key)) return this.groupCache.get(key);
     const result = this.recognize(strokes, options);
-    if (this.groupCache.size > 4000) this.groupCache.clear();
     this.groupCache.set(key, result);
     return result;
   }
@@ -787,8 +790,24 @@ class SymbolMatcher {
       BRACES.some(symbol=>this.enabled.has(symbol)&&topologyCompatible(symbol,paths,box));
   }
 
+  isSymbolPair(a,b) {
+    const pa=pathsOf([a]),pb=pathsOf([b]),ba=metrics(pa),bb=metrics(pb);
+    if(pa.length!==1||pb.length!==1)return false;
+    const straight=(p,box)=>distance(p[0],p.at(-1))>=box.length*.94;
+    if(straight(pa[0],ba)&&straight(pb[0],bb))return true;
+    if(["{","}"].some(symbol=>topologyCompatible(symbol,pa,ba)&&topologyCompatible(symbol,pb,bb)))return true;
+    const integral=(paths,box)=>{
+      if(!topologyCompatible("∫",paths,box))return false;
+      const middle=resample(paths[0],33).filter(p=>p.y>box.minY+box.height*.25&&p.y<box.minY+box.height*.75);
+      return middle.length>3&&Math.max(...middle.map(p=>p.x))-Math.min(...middle.map(p=>p.x))<box.width*.5;
+    };
+    return integral(pa,ba)&&integral(pb,bb);
+  }
+
   recognize(strokes, options = {}) {
     const match=this.recognizeShape(strokes,options);
+    if (!replacementAllowed(strokes, match, options)) return null;
+    if (match && !["◦", "•"].includes(match.symbol) && !topologyCompatible(match.symbol, pathsOf(strokes), metrics(pathsOf(strokes)))) return null;
     // Apply the floor to every route, including exact/canonical legacy matches
     // and profile fallback, so a tiny letter fragment cannot bypass it.
     if(match&&BRACES.includes(match.symbol)&&metrics(pathsOf(strokes)).size<
@@ -957,7 +976,7 @@ class SymbolMatcher {
     }
     if(options.geometryOnly)return null;
     if (box.size < cellSize * 0.18 || box.size > Math.max(cellSize * 5, this.calibratedMaxSize)) return null;
-    const candidate = prepare(strokes);
+    const candidate = this.features(strokes).prepared;
     if (!candidate) return null;
     if (isPlainLine(originalPaths, box)) return null;
     if (simpleLoop && box.size > maxCircleSize) return null;
@@ -969,6 +988,43 @@ class SymbolMatcher {
       originalPaths[0].length >= 8 && require("./primitives").detectWave(strokes[0].points ? strokes[0] : {
         points: originalPaths[0], bbox: { minX: box.minX, minY: box.minY, maxX: box.maxX, maxY: box.maxY }
       }, { cellSize })) return null;
+    const ranked = this.rankLegacy(strokes, options, candidate, originalPaths, box, maxCircleSize);
+    const best = ranked[0];
+    if (options.diagnostics) return { candidates: ranked.slice(0, 3) };
+    const limit=(best?.source === "personal" ? 0.095 : 0.075) * this.sensitivity;
+    if (!best || best.rawDistance > (options.nearThreshold ? suggestionLimit(limit) : limit)) return null;
+    if (best.symbol === "□" && box.size > Math.max(cellSize * 2.5, (this.personalMaxSize.get("□") || 0) * 1.3)) return null;
+    const margin = (best.source === "personal" ? Math.max(0.002, best.distance * 0.1) : 0.012) / this.sensitivity;
+    if (ranked[1] && ranked[1].distance - best.distance < margin && best.distance > 0.006) return null;
+    const referenceCloud=prepareCloud(strokes);
+    const cloudBest=matchCloud(referenceCloud,this.cloudTemplates.filter(s=>s.symbol===best.symbol),4)[0];
+    if(!["!", "?"].includes(best.symbol) && rejectsSymbol(strokes,cloudBest?.distance??best.distance,best.source==="personal"))return null;
+    return { ...best, confidence: clamp(1 - best.distance * 4, 0, 1),
+      ...(best.rawDistance>limit?{nearThreshold:true}:{}) };
+  }
+
+  geometryKey(strokes) {
+    return strokes.map(stroke => { const points = stroke.points || stroke;
+      if (!this.pointIds.has(points)) this.pointIds.set(points, ++this.nextPointId);
+      return this.pointIds.get(points);
+    }).join(",");
+  }
+
+  features(strokes) {
+    const key = this.geometryKey(strokes);
+    if (this.featureCache.has(key)) return this.featureCache.get(key);
+    this.stats.features++;
+    const paths = pathsOf(strokes), prepared = prepare(paths);
+    const value = { paths, prepared };
+    this.featureCache.set(key, value, 256 + paths.reduce((n, path) => n + path.length * 24, 0) + 8192);
+    return value;
+  }
+
+  rankLegacy(strokes, options, candidate, originalPaths, box, maxCircleSize) {
+    const cellSize = options.cellSize || 32;
+    const key = `${this.geometryKey(strokes)}:${options.cellSize || 32}:${!!options.bulletOnly}:${!!options.inWord}:${maxCircleSize}`;
+    if (this.rankingCache.has(key)) return this.rankingCache.get(key);
+    this.stats.rankings++;
     const rotations = [0, -Math.PI / 12, Math.PI / 12].map((angle) => candidate.cloud.map((point) => rotate(point, angle)));
     const shortlist = [];
     const punctuation = hasPunctuationDot(originalPaths, box);
@@ -1031,18 +1087,9 @@ class SymbolMatcher {
         symbol: template.symbol, distance: weighted, rawDistance: score, source: template.personal ? "personal" : "default"
       });
     }
-    const ranked = [...bestBySymbol.values()].sort((a, b) => a.distance - b.distance), best = ranked[0];
-    if (options.diagnostics) return { candidates: ranked.slice(0, 3) };
-    const limit=(best?.source === "personal" ? 0.095 : 0.075) * this.sensitivity;
-    if (!best || best.rawDistance > (options.nearThreshold ? suggestionLimit(limit) : limit)) return null;
-    if (best.symbol === "□" && box.size > Math.max(cellSize * 2.5, (this.personalMaxSize.get("□") || 0) * 1.3)) return null;
-    const margin = (best.source === "personal" ? Math.max(0.002, best.distance * 0.1) : 0.012) / this.sensitivity;
-    if (ranked[1] && ranked[1].distance - best.distance < margin && best.distance > 0.006) return null;
-    const referenceCloud=prepareCloud(strokes);
-    const cloudBest=matchCloud(referenceCloud,this.cloudTemplates.filter(s=>s.symbol===best.symbol),4)[0];
-    if(!["!", "?"].includes(best.symbol) && rejectsSymbol(strokes,cloudBest?.distance??best.distance,best.source==="personal"))return null;
-    return { ...best, confidence: clamp(1 - best.distance * 4, 0, 1),
-      ...(best.rawDistance>limit?{nearThreshold:true}:{}) };
+    const ranked = [...bestBySymbol.values()].sort((a, b) => a.distance - b.distance);
+    this.rankingCache.set(key, ranked, 128 + ranked.length * 160);
+    return ranked;
   }
 }
 

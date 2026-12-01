@@ -131,6 +131,7 @@ class FlashcardController {
   concealedPolygons() { return this.cards.filter(card => !this.isOpen(card.id)).map(card => card.polygon); }
   exposed(stroke) {
     if (this.view.isStrokeVisible?.(stroke) === false) return null;
+    if(!this.cards.length)return stroke;
     const ink = visualInk(stroke), polygons = this.cards.filter(card => !this.isOpen(card.id) && card.owner.id !== stroke.id && overlaps(card.box, ink.bbox)).map(card => card.polygon);
     if (!polygons.length) return stroke;
     const points = fragments(ink.points, polygons, true);
@@ -138,6 +139,7 @@ class FlashcardController {
   }
   selectable(strokes) { return strokes.map(stroke => this.exposed(stroke)).filter(Boolean); }
   protects(stroke) {
+    if(!this.cards.length)return false;
     const ink = visualInk(stroke);
     return this.cards.some(card => !this.isOpen(card.id) && card.owner.id !== stroke.id && overlaps(card.box, ink.bbox) && fragments(ink.points, [card.polygon]).length);
   }

@@ -126,6 +126,11 @@ function normalizeStroke(raw) {
     }).filter(Boolean);
     if (sources.length) stroke.primitiveSources = sources;
   }
+  if(Array.isArray(raw.originalStrokes))stroke.originalStrokes=raw.originalStrokes.filter(source=>source&&Array.isArray(source.points)).map(source=>{
+    const original=createStroke(source.points,source);
+    if(original&&Number.isFinite(source.startedAt))original.startedAt=source.startedAt;
+    return original;
+  }).filter(Boolean);
   const symbol = normalizeSymbol(raw.symbol);
   if (symbol) stroke.symbol = symbol;
   if (raw.preserveInk === true) stroke.preserveInk = true;

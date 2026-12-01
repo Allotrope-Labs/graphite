@@ -21,6 +21,7 @@ function pruneStrokeColorGroups(document) {
 function paint(stroke, color) {
   if (color) stroke.color = normalizeColor(color); else delete stroke.color;
   if (stroke.primitiveSources) stroke.primitiveSources = stroke.primitiveSources.map(source => { const next = { ...source }; paint(next, color); return next; });
+  if (stroke.originalStrokes) stroke.originalStrokes = stroke.originalStrokes.map(source => { const next = { ...source }; paint(next, color); return next; });
   if (stroke.symbol) stroke.symbol = { ...stroke.symbol, originalStrokes: (stroke.symbol.originalStrokes || []).map(source => { const next = { ...source }; paint(next, color); return next; }) };
 }
 class StrokeColorGroups {

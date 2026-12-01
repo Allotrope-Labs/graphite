@@ -106,7 +106,7 @@ function gestureCoverage(stroke, gesture) {
 }
 
 function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
-  if (!Array.isArray(points) || points.length < 2 || !strokes.length) return [];
+  if (!Array.isArray(points) || points.length < 2) return [];
   const cache = contactCache(points, state);
   const bboxOfGesture = cache?.bbox || computeBBox(points);
   let gestures;
@@ -142,6 +142,8 @@ function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
     // document before it even has enough turns to be an erasing gesture.
     if (!gestures.length) return [];
   }
+  if(typeof strokes==="function")strokes=strokes();
+  if(!strokes.length)return [];
   const tails = new Map();
   const touching = strokes.filter((stroke) => {
     const bbox = stroke.bbox || computeBBox(stroke.points);

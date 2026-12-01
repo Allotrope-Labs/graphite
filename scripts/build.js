@@ -28,6 +28,8 @@ async function build() {
     { entrypoints: [resolve(root, "src/main.js")], naming: "main.js", external: ["obsidian"],
       banner: noticeBanner + sourceBanner("GRAPHITE_PEN_PRESSURE_LIFETIME_SOURCE", lifetime) + sourceBanner("GRAPHITE_PEN_PRESSURE_SOURCE", source) }
   ]) {
+    if (config.naming === "main.js") config.banner +=
+      `const GRAPHITE_ENGINE_WORKER_SOURCE = ${JSON.stringify(readFileSync(resolve(root,"engine-worker.js"),"utf8"))};\n`;
     const result = await Bun.build({ ...shared, ...config });
     for (const message of result.logs) console.error(message);
     if (!result.success) throw new Error(`Failed to build ${config.naming}`);

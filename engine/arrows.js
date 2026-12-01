@@ -119,6 +119,7 @@ function makeArrow(stroke, shaft, a, b) {
   const points = all.map((point, index) => ({ ...point, pressure: 0.5, t: firstTime + (lastTime - firstTime) * index / (all.length - 1) }));
   const degrees = ((angle * 180 / Math.PI) % 360 + 360) % 360;
   return { ...stroke, points, bbox: computeBBox(points), primitive: "arrow", barrier: true, angle: degrees,
+    originalStrokes:require("./ink-sources").inkSources([stroke]),
     arrow: { angle: degrees, curvature: bend, headLength, shaft: shaftPoints, head } };
 }
 
@@ -136,6 +137,8 @@ function shaftCandidates(stroke) {
 
 function continuousArrow(stroke) {
   if (stroke.preserveInk || stroke.primitive) return null;
+  if(stroke.points.some(p=>p.move))return null;
+  if(stroke.points.length>1024)stroke={...stroke,originalStrokes:require("./ink-sources").inkSources([stroke]),points:samplePath(stroke.points,1024)};
   const box = stroke.bbox || computeBBox(stroke.points);
   const extent = Math.max(box.maxX - box.minX, box.maxY - box.minY);
   // Closed/near-closed handwriting (0, 8, infinity) has no tail distinct from
@@ -172,10 +175,11 @@ function continuousArrow(stroke) {
 }
 
 function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
-  if (stroke.primitive || stroke.preserveInk) return null;
+  if (stroke.primitive || stroke.preserveInk || stroke.points.some(point=>point.move)) return null;
   const continuous = continuousArrow(stroke);
   if (continuous) return { stroke: continuous, consumed: [] };
-  const candidates = recent.filter((item) => require("./comment-ink").sameInkKind(stroke, item) && !item.primitive && !item.preserveInk && item.createdAt <= startedAt);
+  const candidates = recent.filter((item) => require("./comment-ink").sameInkKind(stroke, item) && !item.primitive && !item.preserveInk &&
+    !item.points.some(point=>point.move) && item.createdAt <= startedAt);
   let pending = false;
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const candidate = candidates[index];
@@ -188,7 +192,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
         const a = fitWing(stroke.points.slice(0,apexIndex+1), shaft), b = fitWing(stroke.points.slice(apexIndex), shaft);
         if (a && b) {
           const arrow = makeArrow(stroke, shaft, a, b);
-          if (arrow && !numericStroke(stroke)) return { stroke: arrow, consumed: [candidate.id] };
+          if (arrow && !numericStroke(stroke)) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,stroke]);return { stroke: arrow, consumed: [candidate.id] };}
         }
       }
       const wing = fitWing(stroke.points, shaft);
@@ -199,7 +203,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
         const previousWing = fitWing(other.points, shaft);
         if (!previousWing) continue;
         const arrow = makeArrow(stroke, shaft, previousWing, wing);
-        if (arrow) return { stroke: arrow, consumed: [candidate.id, other.id] };
+        if (arrow) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,other,stroke]);return { stroke: arrow, consumed: [candidate.id, other.id] };}
       }
       if (startedAt - candidate.createdAt <= ARROW_GAP_MS) pending = true;
     }
@@ -209,7 +213,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
       const a=fitWing(candidate.points.slice(tipIndex),shaft), b=fitWing(stroke.points,shaft);
       if (!a || !b) continue;
       const arrow=makeArrow(stroke,shaft,a,b);
-      if (arrow) return {stroke:arrow,consumed:[candidate.id]};
+      if (arrow) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,stroke]);return {stroke:arrow,consumed:[candidate.id]};}
     }
   }
   return pending ? { pending: true } : null;

@@ -211,6 +211,29 @@ test("cloud matching survives different stroke order, reverse pen direction and 
   expect(matcher.recognize(ink("→", 0.5, Math.PI / 2), { cellSize: 32 })?.symbol).toBe("↓");
 });
 
+test("intentional => and <=> compositions survive mandatory structure gates while exact mislabeled word groups do not",()=>{
+  for(const [label,symbol] of [["=>","⇒"],["<=>","⇔"]]){
+    const paths=[[[0,-10],[60,-10]],[[0,10],[60,10]],[[40,-30],[70,0],[40,30]],
+      ...(symbol==="⇔"?[[[20,-30],[-10,0],[20,30]]]:[])];
+    const samples=[cleanSample({symbol,strokes:paths.map(vertices=>negativeInk.points(vertices))})];
+    const symbols={enabled:true,sensitivity:.75,samples};
+    for(const scale of [.5,1])for(const reverse of [false,true]){
+      const strokes=paths.map(vertices=>negativeInk.points(vertices,scale));
+      if(reverse){strokes.reverse();strokes.forEach(points=>points.reverse());}
+      expect(new SymbolMatcher(symbols).recognize(strokes,{cellSize:16})?.symbol,label).toBe(symbol);
+      const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols});
+      for(const [i,points] of strokes.entries())engine.addStroke(points,{createdAt:1000+i*300});
+      engine.preparePrimitiveStrokes();engine.compileWetStrokes();
+      expect(engine.getContentStrokes().map(stroke=>stroke.symbol?.value),label).toEqual([symbol]);
+    }
+  }
+  for(const symbol of ["⇒","⇔"]){
+    const strokes=Array.from({length:symbol==="⇒" ? 4 : 6},(_,i)=>({points:negativeInk.points([[i*12,0],[i*12+5,18],[i*12+11,2]])}));
+    const matcher=new SymbolMatcher({sensitivity:1,samples:[cleanSample({symbol,strokes:strokes.map(stroke=>stroke.points)})]});
+    expect(matcher.recognize(strokes,{cellSize:16,final:true})?.symbol).not.toBe(symbol);
+  }
+});
+
 test("removed symbols stay excluded even when legacy samples and pack selections exist", () => {
   const text=[[[0,0],[20,18],[40,0]],[[0,24],[20,42],[40,24]],[[0,48],[20,66],[40,48]]];
   const legacy=require("../engine/symbol-vectors.json").templates.filter(t=>["≡","!","?","∏","λ","↪"].includes(t.symbol));

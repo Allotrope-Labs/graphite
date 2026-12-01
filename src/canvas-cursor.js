@@ -100,7 +100,7 @@ class CanvasCursor {
     // A busy frame may batch a fast, perfectly continuous sweep. Inspect the
     // real samples rather than mistaking its endpoint for a digitizer jump.
     for (const sample of samples.length ? samples : [event]) this.update(sample, event.pointerId, event.pointerType, snap, false);
-    this.paint(this.win.performance.now());
+    this.schedulePaint();
   }
 
   update(sample, pointerId, pointerType, snap, paint = true) {
@@ -115,21 +115,35 @@ class CanvasCursor {
       Math.hypot(sample.clientX - last.x, sample.clientY - last.y) >= CURSOR_JUMP_PX;
     if (snap || !samePen || this.motionQuery?.matches) this.cancelRecovery();
     else if (jumped && this.position) {
-      this.paint(now);
+      this.updatePosition(now);
       this.recovery = { x:this.position.x - sample.clientX, y:this.position.y - sample.clientY, started:now };
     }
     this.outOfRange = false;
     this.last = { x:sample.clientX, y:sample.clientY, t:time, pointerId, pointerType };
     this.target = { x:sample.clientX, y:sample.clientY };
-    if (paint) this.paint(now);
+    this.updatePosition(now);
+    if (paint) this.schedulePaint();
   }
 
-  paint(now) {
+  updatePosition(now) {
     if (!this.target) return;
     const recovery = this.recovery;
     const remaining = recovery ? Math.max(0, 1 - (now - recovery.started) / CURSOR_LERP_MS) : 0;
     this.position = { x:this.target.x + (recovery?.x || 0) * remaining,
       y:this.target.y + (recovery?.y || 0) * remaining };
+    return remaining;
+  }
+
+  schedulePaint() {
+    if(this.frame!==null)return;
+    this.frame=this.win.requestAnimationFrame(()=>{
+      this.frame=null;this.paint(this.win.performance.now());
+    });
+  }
+
+  paint(now) {
+    if(!this.target)return;
+    const remaining=this.updatePosition(now);
     // Align the thin cross to physical pixels so high-DPI fractional movement
     // doesn't blur its arms or change their apparent width between updates.
     const scale = this.win.devicePixelRatio || 1;
@@ -141,12 +155,7 @@ class CanvasCursor {
     }
     if (this.element.hidden !== this.suspended) this.element.hidden = this.suspended;
     if (!remaining) this.cancelRecovery();
-    else if (this.frame === null) {
-      this.frame = this.win.requestAnimationFrame(() => {
-        this.frame = null;
-        this.paint(this.win.performance.now());
-      });
-    }
+    else this.schedulePaint();
   }
 
   leave(event) {
