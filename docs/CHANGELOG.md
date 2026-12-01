@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.17.0] - 2026-12-01
+
+Protect handwriting from false symbol substitutions and reuse recognition work
+across previews. This release implements the recognition, cache and preview
+improvements audited in 0.16.7, with measured latency limits documented below.
+
+### Fixed
+
+- Preserve words and letter groups instead of replacing them with arrows or
+  bullets. All recognition routes, including exact matches to calibrated symbols, now
+  respect writing ownership and mandatory structure/intent checks. Intentional
+  `⇒`, `⇔`, `=>`, `<=>` and list markers retain regression coverage.
+- Avoid repeated expensive recognition by replacing whole-cache clearing with
+  bounded LRU caches, sharing features/rankings and scanning dirty neighborhoods.
+- Run the desktop worker in Electron renderers through an embedded Chromium
+  worker, including three-file installations. Cancel stale processing, isolate
+  speculative changes and recover through cooperative fallback and worker retry.
+- Transfer only changed geometry and preserve unchanged metadata/VDB/layer state.
+  Batch cursor DOM updates per frame and remove unnecessary hover, scratch and
+  duplicate preview work.
+- Resolve a save deadlock caused by sharing Obsidian's disk-save promise. Prepare
+  large JSON saves cooperatively and separate compiled-state application from
+  rendering, including when pen input resumes between those stages.
+- Retain complete original samples and all pen contacts behind automatic geometry,
+  without truncating dense symbol originals or joining pen lifts. Restoration,
+  transforms, recoloring and undo/redo preserve the retained ink.
+
+### Changed
+
+- Use two-dimensional local queries for node bridging, batch barrier rebuilds and
+  bound history retention by estimated bytes as well as entry count.
+- Cover recognition, background processing and restoration on generated drawings.
+
+### Remaining limits
+
+- The 4 ms cooperative budget is a scheduling target, not a maximum task/frame
+  guarantee. Cold fallback compilation still produced an 82.7 ms frame gap in
+  the isolated renderer; large history recording and dense merge remain
+  synchronous. History's 64 MiB budget estimates retained cost, not actual heap.
+- Scripted hover probes do not validate physical pen drivers or initial view load.
+
 ## [0.16.7] - 2026-12-01
 
 Adjust pen smoothing from Pie.
@@ -397,6 +438,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.17.0]: https://github.com/DM-13-Prod/graphite/compare/0.16.7...0.17.0
 [0.16.7]: https://github.com/DM-13-Prod/graphite/compare/0.16.6...0.16.7
 [0.16.6]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...0.16.6
 [0.16.5]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...c00152db99b772d5505c72bb0de1fdcd9714cf1d

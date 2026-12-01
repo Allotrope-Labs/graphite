@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.16.7 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.17.0 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -46,14 +46,19 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.16.7**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.17.0**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
 - Much of the current plugin interface and command names are in Russian.
-- The current build targets desktop Obsidian (`isDesktopOnly: true`). The
-  background worker uses desktop APIs; macOS and Linux use standard Pointer
-  Events for pen input, while Windows can also use Raw Input.
+- The current build targets desktop Obsidian (`isDesktopOnly: true`). Electron
+  uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
+  for pen input, while Windows can also use Raw Input.
+
+Version 0.17.0 protects handwriting from false arrow/bullet substitutions
+and reuses recognition across previews. The build passed 1,068 tests and isolated
+Obsidian worker/fallback/save checks. Strict frame-budget goals remain partially
+met.
 
 ## Install a development copy
 
@@ -73,6 +78,9 @@ This private repository contains the development version.
 The repository includes the built `main.js` and `engine-worker.js`, `manifest.json`,
 `styles.css`, and symbol templates. A fresh clone
 can use these checked-in assets without rebuilding.
+The current build embeds its renderer worker in `main.js`, so a standard
+three-file install (`main.js`, `manifest.json`, `styles.css`) also supports background
+processing. `engine-worker.js` remains available for standalone engine checks.
 
 ### Install or update from a release
 
