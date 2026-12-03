@@ -1,12 +1,13 @@
 const { parseFileLink } = require("../../engine/file-links");
 const { isGraphite, tagProjection } = require("../obsidian-tags/vault-index");
+const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("../../engine/document-format");
 
 // Update structured destinations by stable IDs. Projected search offsets are
 // intentionally never passed to a JSON text replacement operation.
 function updateJSON(raw, changes) {
   const data = JSON.parse(raw);
-  if (!data || Array.isArray(data) || typeof data !== "object" || (data.version != null && data.version > 4) ||
-      (data.format && data.format !== "graphite")) throw new Error("Неподдерживаемый документ Graphite");
+  if (!data || Array.isArray(data) || typeof data !== "object" || (data.version != null && data.version > DOCUMENT_VERSION) ||
+      (data.format && data.format !== DOCUMENT_FORMAT)) throw new Error("Неподдерживаемый документ Graphite");
   let changed = false;
   for (const group of data.fileLinks || []) for (const target of group.targets || []) {
     const change = changes.find(item => item.groupId === group.id && item.targetId === target.id &&

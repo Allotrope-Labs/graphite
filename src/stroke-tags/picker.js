@@ -476,7 +476,7 @@ class StrokeTagPicker {
       this.animate(element, [{ opacity, translate }, { opacity: 0, translate: "0 5px" }], () => element.remove(), { ...MENU_MOTION, duration: 120 });
     }
     if (!closeParent) this.view.strokeLinks?.positionMenu();
-    if (session) { this.view.refreshLinkStyles(); if (this.view.ready && this.view.engine.getWetStrokes().length) this.view.startTimer(); }
+    if (session) { this.view.refreshLinkStyles(); if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer(); }
   }
   destroy() {
     this.destroying = true; this.motionPreference?.removeEventListener?.("change", this.motionChanged);

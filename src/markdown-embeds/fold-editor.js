@@ -159,7 +159,7 @@ class FoldEditor {
     this.view.scrollEl.classList.remove("is-fold-editing"); this.view.svg.style.cursor = "";
     this.layer?.remove(); this.controls?.remove(); this.layer = this.controls = null;
     this.renderer.setFoldPreview(null); this.view.scrollEl.focus?.({ preventScroll: true });
-    if (this.view.ready && this.view.engine.getWetStrokes().length) this.view.startTimer();
+    if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer();
   }
   destroy() {
     this.close();

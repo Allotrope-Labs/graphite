@@ -118,9 +118,9 @@ function makeArrow(stroke, shaft, a, b) {
   const firstTime = stroke.points[0].t || 0, lastTime = stroke.points[stroke.points.length - 1].t || firstTime;
   const points = all.map((point, index) => ({ ...point, pressure: 0.5, t: firstTime + (lastTime - firstTime) * index / (all.length - 1) }));
   const degrees = ((angle * 180 / Math.PI) % 360 + 360) % 360;
-  return { ...stroke, points, bbox: computeBBox(points), primitive: "arrow", barrier: true, angle: degrees,
+  return require("./ink-style").inheritCanonicalInk({ ...stroke, points, bbox: computeBBox(points), primitive: "arrow", barrier: true, angle: degrees,
     originalStrokes:require("./ink-sources").inkSources([stroke]),
-    arrow: { angle: degrees, curvature: bend, headLength, shaft: shaftPoints, head } };
+    arrow: { angle: degrees, curvature: bend, headLength, shaft: shaftPoints, head } }, [stroke]);
 }
 
 function shaftCandidates(stroke) {
@@ -192,7 +192,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
         const a = fitWing(stroke.points.slice(0,apexIndex+1), shaft), b = fitWing(stroke.points.slice(apexIndex), shaft);
         if (a && b) {
           const arrow = makeArrow(stroke, shaft, a, b);
-          if (arrow && !numericStroke(stroke)) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,stroke]);return { stroke: arrow, consumed: [candidate.id] };}
+          if (arrow && !numericStroke(stroke)) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,stroke]);return { stroke: require("./ink-style").inheritCanonicalInk(arrow, [candidate,stroke]), consumed: [candidate.id] };}
         }
       }
       const wing = fitWing(stroke.points, shaft);
@@ -203,7 +203,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
         const previousWing = fitWing(other.points, shaft);
         if (!previousWing) continue;
         const arrow = makeArrow(stroke, shaft, previousWing, wing);
-        if (arrow) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,other,stroke]);return { stroke: arrow, consumed: [candidate.id, other.id] };}
+        if (arrow) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,other,stroke]);return { stroke: require("./ink-style").inheritCanonicalInk(arrow, [candidate,other,stroke]), consumed: [candidate.id, other.id] };}
       }
       if (startedAt - candidate.createdAt <= ARROW_GAP_MS) pending = true;
     }
@@ -213,7 +213,7 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
       const a=fitWing(candidate.points.slice(tipIndex),shaft), b=fitWing(stroke.points,shaft);
       if (!a || !b) continue;
       const arrow=makeArrow(stroke,shaft,a,b);
-      if (arrow) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,stroke]);return {stroke:arrow,consumed:[candidate.id]};}
+      if (arrow) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,stroke]);return {stroke:require("./ink-style").inheritCanonicalInk(arrow, [candidate,stroke]),consumed:[candidate.id]};}
     }
   }
   return pending ? { pending: true } : null;

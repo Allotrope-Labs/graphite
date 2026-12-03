@@ -181,7 +181,7 @@ test("pen smoothing defaults to 50%, preserves zero across restart and shares up
   let modalRefreshes = 0, saves = 0; plugin.pieSettingsModal = { refreshPenSettings() { modalRefreshes++; }, close() {} };
   const save = plugin.saveData.bind(plugin); plugin.saveData = data => { saves++; save(data); };
   expect(await plugin.updatePenSettings({ smoothing: 0 })).toBe(true);
-  expect(plugin.saved.penSettings).toEqual({ smoothing: 0 }); expect(refreshed).toEqual([1, 1]); expect(modalRefreshes).toBe(1); expect(saves).toBe(1);
+  expect(plugin.saved.penSettings).toEqual({ smoothing: 0, width: 2, color: null, penType: "standard" }); expect(refreshed).toEqual([1, 1]); expect(modalRefreshes).toBe(1); expect(saves).toBe(1);
   expect(await plugin.updatePenSettings({ smoothing: 0 })).toBe(false); expect(saves).toBe(1);
   const reloaded = harness(plugin.saved); await reloaded.plugin.onload(); expect(reloaded.plugin.penSettings.smoothing).toBe(0);
   expect(plugin.saved.customSetting).toEqual({ keep: true });
@@ -222,6 +222,42 @@ test("a queued unrelated save cannot resurrect a failed pen preference and confi
   await change; await plugin.settingsSave;
   expect(plugin.penSettings.smoothing).toBe(50); expect(plugin.saved.penSettings.smoothing).toBe(50); expect(plugin.saved.lineSensitivity).toBe(1.4);
   expect(plugin.confirmedPenSettings.smoothing).toBe(50); plugin.onunload();
+});
+
+test("failed width and color writes rebase newer pen fields across views and unrelated saves", async () => {
+  const { plugin } = harness({ customSetting: { keep: true } }); await plugin.onload();
+  const visible = [null, null];
+  plugin.app.workspace.getLeavesOfType = () => visible.map((_, i) => ({ view: {
+    refreshPenSettings() { visible[i] = { ...plugin.penSettings }; },
+    applyDebugSettings() {}
+  } }));
+  const writes = [], pending = [];
+  plugin.saveData = data => new Promise((resolve, reject) => {
+    writes.push(data); pending.push({ resolve: () => { plugin.saved = data; resolve(); }, reject });
+  });
+  const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+  const failedWidth = plugin.updatePenSettings({ width: 5 }).catch(error => error); await flush();
+  const color = plugin.updatePenSettings({ color: "#2255aa" });
+  const type = plugin.updatePenSettings({ penType: "handwriting" });
+  plugin.setDebugSettings({ lineSensitivity: 1.4 });
+  expect(plugin.penSettings).toMatchObject({ width: 5, color: "#2255aa", penType: "handwriting" });
+  pending[0].reject(new Error("width failed")); await flush();
+  expect((await failedWidth).message).toBe("width failed");
+  expect(writes[1].penSettings).toEqual({ smoothing: 50, width: 2, color: null, penType: "standard" });
+  pending[1].resolve(); await flush();
+  expect(writes[2].penSettings).toEqual({ smoothing: 50, width: 2, color: "#2255aa", penType: "standard" });
+  pending[2].resolve(); await color; await flush();
+  pending[3].resolve(); await type;
+  expect(plugin.saved.penSettings).toEqual({ smoothing: 50, width: 2, color: "#2255aa", penType: "handwriting" });
+  expect(plugin.saved.customSetting).toEqual({ keep: true }); expect(plugin.saved.lineSensitivity).toBe(1.4);
+  const failedColor = plugin.updatePenSettings({ color: "#aa5533" }).catch(error => error); await flush();
+  const width = plugin.updatePenSettings({ width: 4.25 });
+  pending[4].reject(new Error("color failed")); await flush();
+  expect((await failedColor).message).toBe("color failed");
+  expect(writes[5].penSettings).toEqual({ smoothing: 50, width: 4.25, color: "#2255aa", penType: "handwriting" });
+  pending[5].resolve(); await width;
+  expect(plugin.confirmedPenSettings).toEqual(plugin.saved.penSettings);
+  expect(visible).toEqual([plugin.saved.penSettings, plugin.saved.penSettings]); plugin.onunload();
 });
 
 test("gesture verification mode defaults to veto and persists through settings and runtime",async()=>{

@@ -1,8 +1,8 @@
 const { createId, bboxOfStrokes } = require("./geometry");
 const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
 const { visualInk } = require("./stroke-selection");
+const { BASE_STROKE_WIDTH, baseStrokeWidth } = require("./ink-style");
 
-const BASE_STROKE_WIDTH = 2;
 const STROKE_WIDTH_MAX = 150;
 const STROKE_WIDTH_STEP = 15;
 const uniqueIds = values => [...new Set((Array.isArray(values) ? values : []).filter(id => typeof id === "string" && id))];
@@ -33,7 +33,7 @@ function pruneStrokeWidthModifiers(document) {
   });
 }
 
-function paintedBounds(strokes, widthFor = () => BASE_STROKE_WIDTH) {
+function paintedBounds(strokes, widthFor = baseStrokeWidth) {
   return bboxOfStrokes(strokes.map(stroke => {
     const box = visualInk(stroke).bbox, radius = widthFor(stroke) / 2;
     return { bbox: { minX: box.minX - radius, minY: box.minY - radius, maxX: box.maxX + radius, maxY: box.maxY + radius } };
@@ -54,7 +54,7 @@ class StrokeWidthModifiers {
     return null;
   }
   increase(stroke) { return this.group(stroke)?.increase || 0; }
-  width(stroke) { return BASE_STROKE_WIDTH * (1 + this.increase(stroke) / 100); }
+  width(stroke) { return baseStrokeWidth(stroke) * (1 + this.increase(stroke) / 100); }
   bounds(strokes) { return paintedBounds(strokes, stroke => this.width(stroke)); }
   selection(ids) {
     const strokes = this.resolve(ids), values = strokes.map(stroke => this.increase(stroke)).sort((a, b) => a - b);

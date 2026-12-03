@@ -1,11 +1,8 @@
 const { PenPanel } = require("../pen-panel");
-const { strokePathData } = require("../stroke-path");
-const { visualInk } = require("../../engine/stroke-selection");
 const { bounds } = require("../../engine/flashcard-geometry");
 const { resolvesStroke } = require("../../engine/stroke-identity");
-const { isComment, commentColor, COMMENT_OPACITY } = require("../../engine/comment-ink");
-const { themeCSS } = require("../colors/theme-palette");
-let serial = 0;
+const { previewStroke, previewInkBounds, mergeBounds, highlightCoverage, renderHighlightCoverage,
+  concealmentMask, highlightFilter } = require("../preview-ink");
 
 class ContentReservePanel extends PenPanel {
   open({ strokeId, reserveId, parent } = {}) {
@@ -38,27 +35,56 @@ class ContentReservePanel extends PenPanel {
     this.drawPreview(preview);
   }
   drawPreview(preview) {
-    const doc = this.doc, create = (tag, attrs) => { const element = doc.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value)); return element; };
+    const doc = this.doc, create = (tag, attrs = {}) => { const element = doc.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value)); return element; };
     const layer = this.previewLayer = create("g", { class: "graphite-reserve-preview", "pointer-events": "none", "aria-hidden": "true" });
     this.view.toolGroup.parentNode.insertBefore(layer, this.view.toolGroup);
-    const maskId = `graphite-reserve-preview-${++serial}`, mask = create("mask", { id: maskId, maskUnits: "userSpaceOnUse", x: -1000000, y: -1000000, width: 2000000, height: 2000000 });
-    mask.appendChild(create("rect", { x:-1000000,y:-1000000,width:2000000,height:2000000,fill:"white" }));
+    const strokes = preview.wetStrokes.concat(preview.nodes.flatMap(node => node.strokes));
     // Reserved answers must remain concealed even in a restoration preview.
-    const hidden = this.view.engine.document.flashcards.filter(card => preview.wetStrokes.concat(preview.nodes.flatMap(node => node.strokes)).some(stroke => resolvesStroke(stroke, new Set(card.ownerStrokeIds))));
+    const hidden = this.view.engine.document.flashcards.filter(card => strokes.some(stroke => resolvesStroke(stroke, new Set(card.ownerStrokeIds))));
     const { rectanglePolygon } = require("../../engine/flashcard-geometry");
-    const polygons = hidden.map(card => rectanglePolygon(preview.wetStrokes.concat(preview.nodes.flatMap(node => node.strokes)).find(stroke => resolvesStroke(stroke, new Set(card.ownerStrokeIds))))).filter(Boolean);
+    const polygons = hidden.map(card => rectanglePolygon(strokes.find(stroke => resolvesStroke(stroke, new Set(card.ownerStrokeIds))))).filter(Boolean);
     polygons.push(...(this.view.flashcards?.concealedPolygons() || []));
-    for (const polygon of polygons) mask.appendChild(create("polygon", { points: polygon.map(p=>`${p.x},${p.y}`).join(" "), fill:"black" }));
-    const defs = create("defs", {}); defs.appendChild(mask); layer.appendChild(defs);
-    const ink = create("g", { mask: `url(#${maskId})` }); layer.appendChild(ink);
-    for (const stroke of preview.wetStrokes.concat(preview.nodes.flatMap(node => node.strokes))) {
+    const mask = concealmentMask(layer, polygons, create);
+    if (!mask) layer.appendChild(create("defs"));
+    const ink = create("g", mask ? { mask } : {}); layer.appendChild(ink);
+    const inkBounds = [];
+    for (const stroke of strokes) {
       if (this.view.isStrokeVisible?.(stroke) === false) continue;
-      ink.appendChild(create("path", { d: strokePathData(visualInk(stroke).points), fill:"none",stroke:isComment(stroke) ? themeCSS(this.view.contentEl, commentColor(stroke)) : "var(--graphite-accent, #8ec07c)","stroke-width":this.view.engine.widths.width(stroke),opacity:isComment(stroke) ? COMMENT_OPACITY : .8 }));
+      const width = this.view.engine.widths.width(stroke), box = previewInkBounds(stroke, width, polygons);
+      if (!box) continue;
+      inkBounds.push(box);
+      ink.appendChild(create("path", previewStroke(stroke, width, this.view.contentEl, {
+        tagged: this.view.engine.tags?.tags(stroke).length > 0,
+        linked: this.view.engine.links?.all.concat(this.view.engine.files?.all || []).some(group => resolvesStroke(stroke, new Set(group.sourceStrokeIds)))
+      })));
+    }
+    const marks = this.view.engine.document.highlights || [], fragments = new Set((preview.highlights || []).flatMap(item => item.fragments.map(fragment => fragment.id)));
+    const semanticFilter = highlightFilter(this.view.engine.getContentStrokes().concat(strokes), { isStrokeVisible: stroke => this.view.isStrokeVisible?.(stroke) !== false });
+    const activeFilter = this.view.isHighlightFragmentVisible?.bind(this.view) || this.view.engine.highlightVisibilityFilter;
+    const reserved = fragment => fragment.placement.kind === "reserve" && fragment.placement.reserveId === preview.reserve.id;
+    const restoredCoverage = highlightCoverage(marks, { reserveId: preview.reserve.id, fragmentIds: fragments, transform: preview.transform,
+      concealed: polygons, isFragmentVisible: semanticFilter });
+    // Saved active marks and restoring reserve pieces share ONE opacity pass.
+    // A second translucent path over the active layer would darken intersections.
+    const original = this.view.highlightRenderer?.path;
+    const coverage = highlightCoverage(marks, { includeReserves: true, fragmentIds: fragments, transform: preview.transform, concealed: polygons,
+      isFragmentVisible: (fragment, mark) => semanticFilter(fragment, mark) && (reserved(fragment) || !!original && fragment.placement.kind === "active" && activeFilter?.(fragment, mark) !== false) });
+    if (coverage.d) {
+      const highlightLayer = this.previewHighlights = create("g", { class: "graphite-reserve-highlight-preview", "pointer-events": "none", "aria-hidden": "true" });
+      const parent = original?.parentNode || this.view.highlightGroup;
+      if (parent) parent.appendChild(highlightLayer);
+      else this.view.nodeGroup.parentNode.insertBefore(highlightLayer, this.view.nodeGroup);
+      renderHighlightCoverage(highlightLayer, coverage, create);
+      if (original) { this.originalHighlights = { path: original, visibility: original.style.visibility }; original.style.visibility = "hidden"; }
     }
     layer.appendChild(create("polygon", { points:preview.polygon.map(p=>`${p.x},${p.y}`).join(" "),fill:"none",stroke:"var(--graphite-accent, #8ec07c)","stroke-dasharray":"6 4" }));
-    const box = bounds(preview.polygon); this.view.strokeLinks?.navigation.reserve(box);
+    const box = mergeBounds(bounds(preview.polygon), ...inkBounds, restoredCoverage.bounds); this.view.strokeLinks?.navigation.reserve(box);
   }
-  clearPreview() { this.previewLayer?.remove(); this.previewLayer = null; }
+  clearPreview() {
+    this.previewLayer?.remove(); this.previewLayer = null;
+    this.previewHighlights?.remove(); this.previewHighlights = null;
+    if (this.originalHighlights) { this.originalHighlights.path.style.visibility = this.originalHighlights.visibility; this.originalHighlights = null; }
+  }
   action(action) {
     if (action === "back" || action === "close") { this.close(action === "close"); return; }
     if (action === "list") { this.renderList(); return; }

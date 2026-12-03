@@ -32,7 +32,13 @@ function normalizeReserves(raw) {
     seen.add(value.id);
     // Archive payloads are already normalized document objects. Keep the full
     // descriptors rather than reconstructing them with lossy active mutators.
-    const normalizeStroke = raw => { const stroke = copy(raw); if (!isValidBBox(stroke.bbox)) stroke.bbox = computeBBox(stroke.points); return stroke; };
+    const normalizeStroke = raw => {
+      const stroke = copy(raw), {normalizeInk,normalizeInkDynamics} = require("./ink-style");
+      const ink = normalizeInk(stroke.ink), dynamics = normalizeInkDynamics(stroke.inkDynamics,stroke.points.length);
+      if (ink) stroke.ink = ink; else delete stroke.ink;
+      if (dynamics) stroke.inkDynamics = dynamics; else delete stroke.inkDynamics;
+      if (!isValidBBox(stroke.bbox)) stroke.bbox = computeBBox(stroke.points); return stroke;
+    };
     return { id: value.id, ownerStrokeIds: ids(value.ownerStrokeIds), createdAt: Number.isFinite(value.createdAt) ? value.createdAt : 0,
       placement: { polygon: polygon.map(({ x, y }) => ({ x, y })) }, wetStrokes: wetStrokes.map(normalizeStroke), nodes: nodes.map(raw => {
         const node = copy(raw); node.strokes = node.strokes.map(normalizeStroke);
@@ -131,6 +137,7 @@ class ContentReserves {
     document.wetStrokes = document.wetStrokes.filter(stroke => !wet.has(stroke));
     document.nodes = document.nodes.filter(node => !nodes.has(node));
     document.contentReserves = [...this.all, reserve];
+    this.engine.highlights.reconcile();
     document.rebuildIndexesAndGrid();
     return reserve;
   }
@@ -148,7 +155,9 @@ class ContentReserves {
     const { overlaps } = require("./flashcard-geometry");
     const collisions = this.engine.getContentStrokes().filter(stroke => !resolvesStroke(stroke, new Set(reserve.ownerStrokeIds)) &&
       strokes.some(item => overlaps(visualInk(stroke).bbox, visualInk(item).bbox)));
-    return { reserve, mode, transform, wetStrokes, nodes, collisions, polygon: transformPolygon(reserve.placement.polygon, transform) };
+    const highlights = this.engine.highlights.all.map(mark => ({mark,fragments:mark.fragments.filter(fragment =>
+      fragment.placement.kind === "reserve" && fragment.placement.reserveId === reserve.id)})).filter(item => item.fragments.length);
+    return { reserve, mode, transform, wetStrokes, nodes, highlights, collisions, polygon: transformPolygon(reserve.placement.polygon, transform) };
   }
   restore(id, options = {}) {
     const preview = this.preview(id, options); if (!preview) return false;
@@ -165,12 +174,14 @@ class ContentReserves {
     document.wetStrokes = document.wetStrokes.concat(preview.wetStrokes);
     document.nodes = document.nodes.concat(preview.nodes);
     document.contentReserves = this.all.filter(item => item.id !== id);
+    this.engine.highlights.reconcile();
     document.rebuildIndexesAndGrid(); this.record("content-reserve-restore", before); return true;
   }
   delete(id) {
     const reserve = this.get(id); if (!reserve) return false;
     const document = this.engine.document, before = document.captureHistoryState();
     document.contentReserves = this.all.filter(reserve => reserve.id !== id);
+    this.engine.highlights.reconcile();
     const retained = require("./retained-content").retainedNodes(document), remaining = new Set(retained.map(node => node.id));
     const removed = new Set(reserve.nodes.filter(node => !remaining.has(node.id)).map(node => node.id));
     require("./retained-content").editNodeReferences(retained, node => {
@@ -182,7 +193,7 @@ class ContentReserves {
     require("./stroke-links").pruneStrokeLinks(document);
     this.record("content-reserve-delete", before); return true;
   }
-  transformOwned(selectedIds, transform, source = this.all) {
+  transformOwned(selectedIds, transform, source = this.all, {highlights = true} = {}) {
     const selected = new Set(selectedIds), moved = new Set();
     let changed = true;
     while (changed) { changed = false; for (const reserve of source) if (!moved.has(reserve.id) && reserve.ownerStrokeIds.some(id => selected.has(id))) {
@@ -192,6 +203,7 @@ class ContentReserves {
     this.engine.document.contentReserves = source.map(reserve => moved.has(reserve.id) ? { ...reserve,
       placement: { polygon: transformPolygon(reserve.placement.polygon, transform) },
       wetStrokes: reserve.wetStrokes.map(stroke => transformStroke(stroke, transform)), nodes: reserve.nodes.map(node => transformNode(node, transform)) } : reserve);
+    if (highlights) this.engine.highlights.transformOwned(selectedIds,transform);
     return moved;
   }
 }

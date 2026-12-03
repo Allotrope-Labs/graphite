@@ -328,7 +328,9 @@
 .graphite-width-fill { position: absolute; top: 0; left: 0; width: 100%; height: 2px; transform-origin: left center; background: var(--interactive-accent); pointer-events: none; }
 .graphite-width-tick { position: absolute; top: -2px; width: 1px; height: 6px; background: color-mix(in srgb, var(--graphite-pie-ink) 35%, transparent); pointer-events: none; }
 .graphite-width-tick.is-major { top: -3px; height: 8px; }
-.graphite-width-thumb-position { position: absolute; left: 0; top: -12px; width: 0; height: 26px; pointer-events: none; }
+.graphite-width-tick.is-default { z-index: 1; top: -5px; height: 12px; width: 3px; margin-left: -1px; border-radius: 1px; background: var(--interactive-accent); }
+.graphite-width-default-label { position: absolute; transform: translateX(-22%); color: var(--interactive-accent); white-space: nowrap; font-size: 9px; }
+.graphite-width-thumb-position { position: absolute; z-index: 2; left: 0; top: -12px; width: 0; height: 26px; pointer-events: none; }
 .graphite-width-thumb {
   position: absolute; left: 0; top: 0; width: 26px; height: 26px; box-sizing: border-box;
   transform: translateX(-50%); border: 1px solid var(--graphite-pie-edge);
@@ -350,6 +352,40 @@
   position: fixed; z-index: 10001; box-shadow: 0 6px 24px rgb(0 0 0 / 22%);
 }
 .graphite-smoothing-panel[inert] { pointer-events: none; }
+.graphite-color-picker.graphite-pen-settings-color { --interactive-accent: var(--color-cyan, #68c6c0); z-index: 10001; }
+.graphite-pen-settings-color[inert] { pointer-events: none; }
+.graphite-pen-type-control {
+  min-width: 0;
+}
+.graphite-pen-type-label { display: block; padding-inline: 10px; font-size: 11px; line-height: 16px; color: var(--graphite-text-muted); }
+.graphite-pen-type-control .graphite-pen-type-button, .graphite-pen-type-list .graphite-pen-type-option {
+  display: grid; grid-template-columns: minmax(0, 1fr) 18px; grid-template-rows: 18px 32px;
+  align-items: center; column-gap: 9px;
+}
+.graphite-pen-type-control .graphite-pen-type-button { appearance: none; background-image: none; }
+.graphite-pen-type-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graphite-pen-type-preview { display: block; grid-column: 1 / -1; justify-self: center; width: min(164px, 100%); height: 32px; margin-inline: auto; pointer-events: none; }
+.graphite-pen-type-chevron { display: block; width: 18px; height: 18px; color: var(--graphite-text-muted); pointer-events: none; }
+.graphite-pen-type-button[aria-expanded="true"] .graphite-pen-type-chevron { transform: rotate(180deg); }
+.graphite-pen-type-list {
+  position: absolute; left: -1px; right: -1px; top: calc(100% + 6px); z-index: 1;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  scrollbar-color: var(--graphite-text-muted) transparent; overflow-anchor: none;
+}
+.graphite-pen-type-panel.is-list-above .graphite-pen-type-list { top: auto; bottom: calc(100% + 6px); }
+.graphite-pen-type-check { text-align: center; color: var(--graphite-accent); visibility: hidden; }
+.graphite-pen-type-option[aria-selected="true"] .graphite-pen-type-check { visibility: visible; }
+.graphite-pen-type-control :focus-visible { outline: 2px solid var(--graphite-focus); outline-offset: -2px; }
+.graphite-pen-type-control [hidden] { display: none !important; }
+.graphite-pen-menu-motion { isolation: isolate; contain: layout style; background: transparent !important; border-color: transparent !important; box-shadow: none !important; padding: 0 !important; }
+.graphite-pen-menu-motion[hidden] { display: none !important; }
+.graphite-pen-menu-chrome { position: absolute; inset: 0; z-index: -1; pointer-events: none; border: 1px solid var(--graphite-pie-edge); border-radius: 8px; background: var(--graphite-pie-tone-1); box-shadow: inset 0 1px 0 #ffffff0a, 0 6px 24px #0006; will-change: transform, opacity; }
+.graphite-pen-menu-content { position: relative; height: 100%; min-height: 0; box-sizing: border-box; will-change: transform, opacity; }
+.graphite-width-control.graphite-pen-menu-motion > .graphite-pen-menu-chrome { background: var(--graphite-pie-tone-2); border-radius: 4px; }
+.graphite-pen-type-control.graphite-pen-menu-motion > .graphite-pen-menu-content { padding: 7px; }
+.graphite-pen-type-list.graphite-pen-menu-motion { overflow: visible; }
+.graphite-pen-type-list.graphite-pen-menu-motion > .graphite-pen-menu-content { height: auto; max-height: inherit; overflow-y: auto; overscroll-behavior: contain; padding: 7px; }
+.graphite-pen-settings-color.graphite-pen-menu-motion .graphite-color-surface { background: transparent; box-shadow: none; border-color: transparent; }
 .graphite-scope-chooser { width: 100%; min-height: 30px; background: var(--graphite-pie-tone-2); color: var(--graphite-pie-ink); border: 1px solid var(--graphite-pie-edge); font-size: 12px; }
 .graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui],
 .graphite-scroll.has-graphite-canvas-cursor [data-graphite-ui] * { cursor: default !important; }
@@ -837,6 +873,7 @@
 .graphite-comment-tooltip,
 .graphite-color-picker,
 .graphite-smoothing-panel,
+.graphite-pen-type-control,
 .graphite-menu-exit,
 .graphite-pen-panel,
 .graphite-markdown-exit,
@@ -861,8 +898,9 @@
 }
 
 /* Saved-object editors share one quiet, pen-friendly navigation surface. */
-.graphite-context-menu { position: fixed; z-index: 1003; display: flex; flex-direction: column; box-sizing: border-box; padding: 7px; border: 1px solid var(--graphite-border); border-radius: 8px; background: var(--graphite-surface); color: var(--graphite-text); box-shadow: inset 0 1px 0 #ffffff0a, 0 6px 24px #0006; font-size: 13px; color-scheme: dark; user-select: none; touch-action: none; overflow: hidden; transform: translateY(var(--graphite-width-menu-offset, 0px)); }
-.graphite-context-menu *, .graphite-picker-heading * { box-sizing: border-box; }
+.graphite-context-menu, .graphite-pen-type-control, .graphite-pen-type-list { box-sizing: border-box; padding: 7px; border: 1px solid var(--graphite-border); border-radius: 8px; background: var(--graphite-surface); color: var(--graphite-text); box-shadow: inset 0 1px 0 #ffffff0a, 0 6px 24px #0006; font-size: 13px; color-scheme: dark; user-select: none; touch-action: none; }
+.graphite-context-menu { position: fixed; z-index: 1003; display: flex; flex-direction: column; overflow: hidden; transform: translateY(var(--graphite-width-menu-offset, 0px)); }
+.graphite-context-menu *, .graphite-picker-heading *, .graphite-pen-type-control * { box-sizing: border-box; }
 .graphite-context-viewport { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; width: 100%; overflow: hidden; }
 .graphite-context-surface { position: relative; z-index: 1; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; width: 100%; background: var(--graphite-surface); }
 .graphite-menu-snapshot, .graphite-menu-snapshot * { pointer-events: none !important; animation: none !important; transition: none !important; }
@@ -878,7 +916,8 @@
 .graphite-context-section { padding-block: 3px; flex: none; }
 .graphite-context-section.is-separated { border-top: 1px solid var(--graphite-border); margin-top: 5px; padding-top: 7px; }
 .graphite-context-section-title { padding: 6px 10px 4px; font-size: 10px; font-weight: 600; line-height: 14px; letter-spacing: .055em; text-transform: uppercase; color: var(--graphite-text-muted); overflow-wrap: anywhere; }
-.graphite-context-menu .graphite-context-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; height: auto; margin: 0; padding: 7px 9px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--graphite-text); box-shadow: none; font: 12px/18px var(--font-interface); text-align: left; white-space: normal; cursor: default; }
+.graphite-context-menu .graphite-context-row, .graphite-pen-type-control .graphite-pen-type-button, .graphite-pen-type-list .graphite-pen-type-option { width: 100%; min-height: 36px; height: auto; margin: 0; padding: 7px 9px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--graphite-text); box-shadow: none; font: 12px/18px var(--font-interface); text-align: left; white-space: normal; cursor: default; }
+.graphite-context-menu .graphite-context-row { display: flex; align-items: center; gap: 9px; }
 .graphite-context-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .graphite-context-row-label { overflow-wrap: anywhere; }
 .graphite-context-row-description { color: var(--graphite-text-muted); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
@@ -886,7 +925,8 @@
 .graphite-context-icon { color: var(--graphite-text-muted); }
 .graphite-context-next { font-size: 20px; color: var(--graphite-text-muted); }
 .graphite-context-swatch { width: 15px; height: 15px; border: 1px solid #ffffff40; border-radius: 2px; flex: none; }
-.graphite-context-menu button:hover:not(:disabled), .graphite-picker-heading button:hover { border-color: var(--graphite-border); background: color-mix(in srgb, var(--graphite-accent) 12%, var(--graphite-surface-raised)); }
+.graphite-context-menu button:hover:not(:disabled), .graphite-picker-heading button:hover, .graphite-pen-type-control .graphite-pen-type-button:hover, .graphite-pen-type-control.is-open .graphite-pen-type-button, .graphite-pen-type-list .graphite-pen-type-option:hover, .graphite-pen-type-list .graphite-pen-type-option.is-focused { border-color: var(--graphite-border); background: color-mix(in srgb, var(--graphite-accent) 12%, var(--graphite-surface-raised)); }
+.graphite-pen-type-list .graphite-pen-type-option[aria-selected="true"] { border-color: color-mix(in srgb, var(--graphite-accent) 45%, var(--graphite-border)); }
 .graphite-context-menu :focus-visible:not(.graphite-width-slider), .graphite-picker-heading button:focus-visible { outline: 2px solid var(--graphite-focus); outline-offset: -2px; }
 .graphite-context-menu:focus { outline: none; }
 .graphite-context-menu button:disabled { opacity: .45; cursor: default; }
@@ -1007,6 +1047,30 @@
 
 .graphite-stroke.graphite-own-color { stroke: var(--graphite-stroke-color); }
 .graphite-stroke.graphite-own-color.graphite-symbol-filled { fill: var(--graphite-stroke-color); }
+
+/* Handwriting paths are filled compound outlines. Keep their visual color
+   aligned with the ordinary centerline states while overriding the base
+   .graphite-stroke { fill: none; stroke: ... } rule. The extra class
+   specificity also wins over the symbol/link/tag state rules above. */
+.graphite-stroke.graphite-ink-outline {
+  fill: var(--graphite-stroke-color, var(--text-normal));
+  stroke: none;
+}
+.graphite-stroke.graphite-ink-outline.graphite-stroke-active {
+  fill: var(--interactive-accent);
+}
+.graphite-stroke.graphite-ink-outline:is(.graphite-stroke-link, .graphite-link-gesture) {
+  fill: var(--graphite-link-color);
+}
+.graphite-stroke.graphite-ink-outline.graphite-stroke-tag {
+  fill: var(--tag-color, var(--text-accent));
+}
+.graphite-stroke.graphite-ink-outline.graphite-own-color {
+  fill: var(--graphite-stroke-color);
+}
+.graphite-stroke.graphite-ink-outline:is(.graphite-erase-target, .graphite-erase-active) {
+  fill: color-mix(in srgb, var(--color-red, #ea6962) 76%, var(--text-muted));
+}
 .graphite-color-picker { position: fixed; z-index: 1010; width: 280px; transform: translateY(-100%); color: var(--graphite-text); font-size: 12px; font-family: var(--font-interface); color-scheme: dark; user-select: none; touch-action: none; cursor: default; }
 .graphite-menu-exit, .graphite-menu-exit * { pointer-events: none !important; animation: none !important; transition: none !important; }
 .graphite-color-picker, .graphite-color-picker * { box-sizing: border-box; }

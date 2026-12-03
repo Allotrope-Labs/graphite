@@ -1,5 +1,8 @@
 const { staticPreview } = require("../obsidian-files/static-preview");
 const { visibleInk } = require("../comments/visibility");
+const { strokeIdentityIds, resolvesStroke } = require("../../engine/stroke-identity");
+const { previewStroke, previewInkBounds, mergeBounds, highlightCoverage, renderHighlightCoverage,
+  concealmentMask, highlightFilter } = require("../preview-ink");
 
 function markdownSnippet(raw, linkText, cache) {
   const subpath = linkText.slice(linkText.indexOf("#") + 1);
@@ -19,7 +22,9 @@ class StrokeLinkPreview {
   constructor(controller) {this.controller=controller;this.view=controller.view;this.element=null;}
   open(link,sourceBox) {
     this.close();
-    const view=this.view,doc=view.svg.ownerDocument,allTargets=link.tagOnly||link.fileOnly?[]:view.engine.links.targets(link),targets=visibleInk(view,allTargets);
+    const view=this.view,doc=view.svg.ownerDocument,allTargets=link.tagOnly||link.fileOnly?[]:view.engine.links.targets(link),concealed=view.flashcards?.concealedPolygons() || [];
+    const targets=visibleInk(view,allTargets).map(stroke=>({stroke,width:view.strokeWidth?.(stroke) ?? view.engine.widths.width(stroke)}))
+      .map(item=>({...item,box:previewInkBounds(item.stroke,item.width,concealed)})).filter(item=>item.box);
     const element=doc.createElement("div");element.className="graphite-link-preview";
     element.setAttribute("role","tooltip");element.setAttribute("aria-label","Предпросмотр ссылки");
     const tags=view.engine.tags?.selection(link.sourceStrokeIds)||[];
@@ -62,16 +67,27 @@ class StrokeLinkPreview {
     const viewport=view.scrollEl.getBoundingClientRect();
     const maxWidth=Math.max(80,Math.min(480,viewport.right-viewport.left-40)),maxHeight=Math.max(60,Math.min(320,(viewport.bottom-viewport.top)*.55));
     if(targets.length) {
-      const box=view.engine.widths.bounds(targets),pad=6/view.zoom;
+      const selectedIds=targets.flatMap(item=>strokeIdentityIds(item.stroke)),semantic=highlightFilter(view.engine.getContentStrokes(),{sourceIds:selectedIds,isStrokeVisible:stroke=>view.isStrokeVisible?.(stroke)!==false});
+      const filter=view.isHighlightFragmentVisible?.bind(view)||view.engine.highlightVisibilityFilter;
+      const coverage=highlightCoverage(view.engine.document.highlights||[],{concealed,isFragmentVisible:(fragment,mark)=>semantic(fragment,mark)&&filter?.(fragment,mark)!==false});
+      const box=mergeBounds(...targets.map(item=>item.box),coverage.bounds),pad=6/view.zoom;
       const width=Math.max(1,box.maxX-box.minX+pad*2),height=Math.max(1,box.maxY-box.minY+pad*2);
       // Shrink uniformly, then scroll very large targets instead of making ink illegible.
       const scale=Math.max(view.zoom*.35,Math.min(view.zoom,maxWidth/width,maxHeight/height));
       const svg=doc.createElementNS("http://www.w3.org/2000/svg","svg");
       svg.setAttribute("viewBox",`${box.minX-pad} ${box.minY-pad} ${width} ${height}`);
       svg.setAttribute("width",String(Math.max(16,width*scale)));svg.setAttribute("height",String(Math.max(16,height*scale)));
-      view.renderCallouts?.(svg,targets);
-      view.renderTagBackdrops?.(svg,targets);
-      for(const stroke of targets)svg.appendChild(view.createStrokePath(stroke,true));
+      const create=(tag,attributes={})=>{const element=doc.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attributes))element.setAttribute(key,String(value));return element;};
+      const strokes=targets.map(item=>item.stroke);
+      view.renderCallouts?.(svg,strokes,{concealed,box});
+      view.renderTagBackdrops?.(svg,strokes);
+      renderHighlightCoverage(svg,coverage,create);
+      const mask=concealmentMask(svg,concealed,create,{minX:box.minX-pad,minY:box.minY-pad,maxX:box.maxX+pad,maxY:box.maxY+pad});
+      for(const {stroke,width}of targets) {
+        const path=create("path",previewStroke(stroke,width,view.contentEl,{tagged:view.engine.tags?.tags(stroke).length>0,
+          linked:!!view.linkVisualIds?.has(stroke.id)||view.engine.links.all.concat(view.engine.files?.all||[]).some(group=>resolvesStroke(stroke,new Set(group.sourceStrokeIds))),override:view.colorPicker?.colorFor(stroke)}));
+        if(mask)path.setAttribute("mask",mask);svg.appendChild(path);
+      }
       view.flashcards?.renderer.renderDetached(svg,box);
       content.appendChild(svg);
     } else if(!link.tagOnly&&!link.fileOnly) {

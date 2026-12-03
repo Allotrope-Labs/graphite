@@ -887,10 +887,125 @@ var require_color_values = __commonJS((exports2, module2) => {
   module2.exports = { THEME_ROLES, normalizeColor, colorKey, sameColor, colorCSS, colorLabel };
 });
 
+// engine/comment-ink.js
+var require_comment_ink = __commonJS((exports2, module2) => {
+  var COMMENT_COLOR = Object.freeze({ kind: "theme", role: "muted" });
+  var COMMENT_OPACITY = 0.5;
+  var isComment = (stroke) => stroke?.comment === true;
+  var sameInkKind = (a, b) => isComment(a) === isComment(b);
+  var commentColor = (stroke) => stroke.color || (isComment(stroke) ? COMMENT_COLOR : null);
+  module2.exports = { COMMENT_COLOR, COMMENT_OPACITY, isComment, sameInkKind, commentColor };
+});
+
+// engine/ink-style.js
+var require_ink_style = __commonJS((exports2, module2) => {
+  var { normalizeColor } = require_color_values();
+  var { COMMENT_COLOR } = require_comment_ink();
+  var INK_VERSION = 1;
+  var BASE_STROKE_WIDTH = 2;
+  var PEN_WIDTH_MIN = 0.5;
+  var PEN_WIDTH_MAX = 6;
+  var PEN_WIDTH_STEP = 0.25;
+  function normalizeInk(raw) {
+    if (!raw || typeof raw !== "object" || raw.version !== INK_VERSION)
+      return null;
+    return {
+      version: INK_VERSION,
+      penType: raw.penType === "handwriting" ? "handwriting" : "standard",
+      width: typeof raw.width === "number" && Number.isFinite(raw.width) ? Math.max(PEN_WIDTH_MIN, Math.min(PEN_WIDTH_MAX, raw.width)) : BASE_STROKE_WIDTH,
+      color: normalizeColor(raw.color)
+    };
+  }
+  function normalizeInkDynamics(raw, pointCount) {
+    if (!raw || raw.version !== 1 || raw.profile !== "handwriting-v1" || !["pressure", "velocity"].includes(raw.source) || !Array.isArray(raw.factors) || !Number.isInteger(pointCount) || pointCount < 1 || raw.factors.length !== pointCount || !raw.factors.every((value) => typeof value === "number" && Number.isFinite(value)))
+      return null;
+    const min = raw.source === "pressure" ? 0.15 : 0.25;
+    return {
+      version: 1,
+      profile: "handwriting-v1",
+      source: raw.source,
+      factors: raw.factors.map((value) => Math.max(min, Math.min(1, value)))
+    };
+  }
+  function baseStrokeWidth(stroke) {
+    const ink = stroke?.ink;
+    return ink?.version === INK_VERSION && typeof ink.width === "number" && Number.isFinite(ink.width) ? Math.max(PEN_WIDTH_MIN, Math.min(PEN_WIDTH_MAX, ink.width)) : BASE_STROKE_WIDTH;
+  }
+  function baseStrokeColor(stroke) {
+    return stroke?.ink?.version === INK_VERSION ? normalizeColor(stroke.ink.color) : null;
+  }
+  function effectiveStrokeColor(stroke, override = undefined) {
+    return normalizeColor(override === undefined ? stroke?.color : override) || baseStrokeColor(stroke) || (stroke?.comment === true ? COMMENT_COLOR : null);
+  }
+  function isHandwriting(stroke) {
+    return stroke?.ink?.version === 1 && stroke.ink.penType === "handwriting" && !stroke.primitive && !stroke.symbol && !stroke.arrow && !stroke.ellipse && !stroke.wave;
+  }
+  function inheritCanonicalInk(result, sources) {
+    const leaves = [], visited = new Set;
+    const visit = (stroke) => {
+      if (!stroke || visited.has(stroke))
+        return;
+      visited.add(stroke);
+      const originals = stroke.originalStrokes || stroke.symbol?.originalStrokes || stroke.primitiveSources;
+      if (originals?.length)
+        for (const source of originals)
+          visit(source);
+      else
+        leaves.push(stroke);
+    };
+    for (const stroke of sources || [])
+      visit(stroke);
+    leaves.sort((a, b) => (Number.isFinite(a.createdAt) ? a.createdAt : 0) - (Number.isFinite(b.createdAt) ? b.createdAt : 0) || (String(a.id || "") < String(b.id || "") ? -1 : String(a.id || "") > String(b.id || "") ? 1 : 0));
+    const ink = normalizeInk(leaves[0]?.ink);
+    const next = { ...result };
+    if (ink)
+      next.ink = { ...ink, penType: "standard" };
+    else
+      delete next.ink;
+    delete next.inkDynamics;
+    return next;
+  }
+  module2.exports = {
+    INK_VERSION,
+    BASE_STROKE_WIDTH,
+    PEN_WIDTH_MIN,
+    PEN_WIDTH_MAX,
+    PEN_WIDTH_STEP,
+    normalizeInk,
+    normalizeInkDynamics,
+    baseStrokeWidth,
+    baseStrokeColor,
+    effectiveStrokeColor,
+    isHandwriting,
+    inheritCanonicalInk
+  };
+});
+
 // engine/symbol-data.js
 var require_symbol_data = __commonJS((exports2, module2) => {
   var { CATALOG } = require_symbol_catalog();
   var { normalizeColor } = require_color_values();
+  var { normalizeInk, normalizeInkDynamics } = require_ink_style();
+  function normalizeOriginal(stroke) {
+    if (!stroke || typeof stroke !== "object")
+      return null;
+    const rawPoints = Array.isArray(stroke.points) ? stroke.points : [];
+    const accepted = rawPoints.flatMap((point, index) => point && Number.isFinite(point.x) && Number.isFinite(point.y) ? [index] : []);
+    if (!accepted.length)
+      return null;
+    const ink = normalizeInk(stroke.ink), dynamics = normalizeInkDynamics(stroke.inkDynamics, rawPoints.length);
+    return {
+      id: typeof stroke.id === "string" ? stroke.id : "original",
+      createdAt: stroke.createdAt,
+      ...Array.isArray(stroke.originIds) ? { originIds: [...new Set(stroke.originIds.filter((id) => typeof id === "string" && id))] } : {},
+      ...normalizeColor(stroke.color) ? { color: normalizeColor(stroke.color) } : {},
+      ...stroke.comment === true ? { comment: true } : {},
+      ...Number.isFinite(stroke.startedAt) ? { startedAt: stroke.startedAt } : {},
+      ...ink ? { ink } : {},
+      ...ink?.penType === "handwriting" && dynamics ? { inkDynamics: { ...dynamics, factors: accepted.map((index) => dynamics.factors[index]) } } : {},
+      points: accepted.map((index) => ({ ...rawPoints[index] }))
+    };
+  }
   function normalizeSymbol(raw) {
     if (!raw || !CATALOG.has(raw.value) || !Array.isArray(raw.paths))
       return null;
@@ -902,15 +1017,7 @@ var require_symbol_data = __commonJS((exports2, module2) => {
       paths,
       confidence: Number.isFinite(raw.confidence) ? raw.confidence : 0,
       source: typeof raw.source === "string" ? raw.source : "default",
-      originalStrokes: Array.isArray(raw.originalStrokes) ? raw.originalStrokes.slice(0, 12).filter((stroke) => stroke && typeof stroke === "object").map((stroke) => ({
-        id: typeof stroke.id === "string" ? stroke.id : "original",
-        createdAt: stroke.createdAt,
-        ...Array.isArray(stroke.originIds) ? { originIds: [...new Set(stroke.originIds.filter((id) => typeof id === "string" && id))] } : {},
-        ...normalizeColor(stroke.color) ? { color: normalizeColor(stroke.color) } : {},
-        ...stroke.comment === true ? { comment: true } : {},
-        ...Number.isFinite(stroke.startedAt) ? { startedAt: stroke.startedAt } : {},
-        points: (Array.isArray(stroke.points) ? stroke.points : []).filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)).map((p) => ({ ...p }))
-      })).filter((stroke) => stroke.points.length) : []
+      originalStrokes: Array.isArray(raw.originalStrokes) ? raw.originalStrokes.slice(0, 12).map(normalizeOriginal).filter(Boolean) : []
     };
   }
   module2.exports = { normalizeSymbol };
@@ -1053,6 +1160,7 @@ var require_geometry = __commonJS((exports2, module2) => {
   var { normalizeSymbol } = require_symbol_data();
   var { normalizeColor } = require_color_values();
   var { normalizeCallout } = require_callouts();
+  var { normalizeInk, normalizeInkDynamics } = require_ink_style();
   var idCounter = 0;
   function createId(prefix = "id") {
     idCounter += 1;
@@ -1116,10 +1224,14 @@ var require_geometry = __commonJS((exports2, module2) => {
   function createStroke(rawPoints, options = {}) {
     const points = [];
     const source = Array.isArray(rawPoints) ? rawPoints : [];
-    for (const raw of source) {
+    const ink = normalizeInk(options.ink), dynamics = ink?.penType === "handwriting" ? normalizeInkDynamics(options.inkDynamics, source.length) : null;
+    const accepted = dynamics ? [] : null;
+    for (const [index, raw] of source.entries()) {
       const point = normalizePoint(raw);
       if (point) {
         points.push(point);
+        if (accepted)
+          accepted.push(index);
       }
     }
     if (points.length === 0) {
@@ -1133,7 +1245,9 @@ var require_geometry = __commonJS((exports2, module2) => {
       createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
       ...options.comment === true ? { comment: true } : {},
       ...Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter((id) => typeof id === "string" && id))] } : {},
-      ...normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {}
+      ...normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {},
+      ...ink ? { ink } : {},
+      ...dynamics ? { inkDynamics: accepted.length === source.length ? dynamics : { ...dynamics, factors: accepted.map((index) => dynamics.factors[index]) } } : {}
     };
   }
   function normalizeStroke(raw) {
@@ -1148,9 +1262,13 @@ var require_geometry = __commonJS((exports2, module2) => {
       createdAt: raw.createdAt,
       bbox: raw.bbox,
       color: raw.color,
+      ink: raw.ink,
+      inkDynamics: raw.inkDynamics,
       comment: raw.comment,
       originIds: raw.originIds
     });
+    if (!stroke)
+      return null;
     if (typeof raw.primitive === "string") {
       stroke.primitive = raw.primitive;
     }
@@ -1235,6 +1353,11 @@ var require_geometry = __commonJS((exports2, module2) => {
         residual: Number.isFinite(raw.wave.residual) ? raw.wave.residual : 0,
         peakSpread: Number.isFinite(raw.wave.peakSpread) ? raw.wave.peakSpread : 0
       };
+    }
+    if (stroke.primitive) {
+      if (stroke.ink)
+        stroke.ink = { ...stroke.ink, penType: "standard" };
+      delete stroke.inkDynamics;
     }
     return stroke;
   }
@@ -2492,24 +2615,25 @@ var require_ink_sources = __commonJS((exports2, module2) => {
           visit(source);
         return;
       }
-      const { id, createdAt, startedAt, points, bbox, color, comment, originIds } = stroke;
-      byId.set(id, { id, createdAt, startedAt, points, bbox, ...color ? { color } : {}, ...comment ? { comment: true } : {}, ...originIds ? { originIds } : {} });
+      const { id, createdAt, startedAt, points, bbox, color, comment, originIds, ink, inkDynamics } = stroke;
+      byId.set(id, {
+        id,
+        createdAt,
+        startedAt,
+        points,
+        bbox,
+        ...color ? { color } : {},
+        ...comment ? { comment: true } : {},
+        ...originIds ? { originIds } : {},
+        ...ink ? { ink } : {},
+        ...inkDynamics ? { inkDynamics } : {}
+      });
     };
     for (const stroke of strokes)
       visit(stroke);
     return [...byId.values()].sort((a, b) => a.createdAt - b.createdAt);
   }
   module2.exports = { inkSources };
-});
-
-// engine/comment-ink.js
-var require_comment_ink = __commonJS((exports2, module2) => {
-  var COMMENT_COLOR = Object.freeze({ kind: "theme", role: "muted" });
-  var COMMENT_OPACITY = 0.5;
-  var isComment = (stroke) => stroke?.comment === true;
-  var sameInkKind = (a, b) => isComment(a) === isComment(b);
-  var commentColor = (stroke) => stroke.color || (isComment(stroke) ? COMMENT_COLOR : null);
-  module2.exports = { COMMENT_COLOR, COMMENT_OPACITY, isComment, sameInkKind, commentColor };
 });
 
 // engine/arrows.js
@@ -2641,7 +2765,7 @@ var require_arrows = __commonJS((exports2, module2) => {
     const firstTime = stroke.points[0].t || 0, lastTime = stroke.points[stroke.points.length - 1].t || firstTime;
     const points = all.map((point, index) => ({ ...point, pressure: 0.5, t: firstTime + (lastTime - firstTime) * index / (all.length - 1) }));
     const degrees = (angle * 180 / Math.PI % 360 + 360) % 360;
-    return {
+    return require_ink_style().inheritCanonicalInk({
       ...stroke,
       points,
       bbox: computeBBox(points),
@@ -2650,7 +2774,7 @@ var require_arrows = __commonJS((exports2, module2) => {
       angle: degrees,
       originalStrokes: require_ink_sources().inkSources([stroke]),
       arrow: { angle: degrees, curvature: bend, headLength, shaft: shaftPoints, head }
-    };
+    }, [stroke]);
   }
   function shaftCandidates(stroke) {
     const vertices = require_primitives().simplifyPoints(stroke.points, 3);
@@ -2733,7 +2857,7 @@ var require_arrows = __commonJS((exports2, module2) => {
               const arrow = makeArrow(stroke, shaft, a, b);
               if (arrow && !numericStroke(stroke)) {
                 arrow.originalStrokes = require_ink_sources().inkSources([candidate, stroke]);
-                return { stroke: arrow, consumed: [candidate.id] };
+                return { stroke: require_ink_style().inheritCanonicalInk(arrow, [candidate, stroke]), consumed: [candidate.id] };
               }
             }
           }
@@ -2750,7 +2874,7 @@ var require_arrows = __commonJS((exports2, module2) => {
           const arrow = makeArrow(stroke, shaft, previousWing, wing);
           if (arrow) {
             arrow.originalStrokes = require_ink_sources().inkSources([candidate, other, stroke]);
-            return { stroke: arrow, consumed: [candidate.id, other.id] };
+            return { stroke: require_ink_style().inheritCanonicalInk(arrow, [candidate, other, stroke]), consumed: [candidate.id, other.id] };
           }
         }
         if (startedAt - candidate.createdAt <= ARROW_GAP_MS)
@@ -2764,7 +2888,7 @@ var require_arrows = __commonJS((exports2, module2) => {
           const arrow = makeArrow(stroke, shaft, a, b);
           if (arrow) {
             arrow.originalStrokes = require_ink_sources().inkSources([candidate, stroke]);
-            return { stroke: arrow, consumed: [candidate.id] };
+            return { stroke: require_ink_style().inheritCanonicalInk(arrow, [candidate, stroke]), consumed: [candidate.id] };
           }
         }
     }
@@ -4227,7 +4351,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       return null;
     }
     return {
-      stroke: {
+      stroke: require_ink_style().inheritCanonicalInk({
         ...stroke,
         points: shape.points,
         bbox: shape.bbox,
@@ -4236,7 +4360,7 @@ var require_primitives = __commonJS((exports2, module2) => {
         barrier: true,
         ellipse: shape.ellipse,
         ellipseBase: shape.ellipse
-      },
+      }, [stroke]),
       shape
     };
   }
@@ -4246,7 +4370,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       return null;
     }
     return {
-      stroke: {
+      stroke: require_ink_style().inheritCanonicalInk({
         ...stroke,
         points: shape.points,
         bbox: shape.bbox,
@@ -4255,7 +4379,7 @@ var require_primitives = __commonJS((exports2, module2) => {
         primitiveDraft: ["angle", "open-rectangle"].includes(shape.kind) ? true : undefined,
         primitiveSources: stroke.primitiveSources || (["angle", "open-rectangle"].includes(shape.kind) ? [{ ...stroke }] : undefined),
         barrier: true
-      },
+      }, [stroke]),
       shape
     };
   }
@@ -4265,7 +4389,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       return null;
     }
     return {
-      stroke: {
+      stroke: require_ink_style().inheritCanonicalInk({
         ...stroke,
         points: line.points,
         bbox: line.bbox,
@@ -4276,7 +4400,7 @@ var require_primitives = __commonJS((exports2, module2) => {
         anchorStart: line.anchorStart,
         angle: line.angle,
         barrier: true
-      },
+      }, [stroke]),
       line
     };
   }
@@ -4286,7 +4410,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       return null;
     }
     return {
-      stroke: {
+      stroke: require_ink_style().inheritCanonicalInk({
         ...stroke,
         points: wave.points,
         bbox: wave.bbox,
@@ -4295,7 +4419,7 @@ var require_primitives = __commonJS((exports2, module2) => {
         angle: wave.angle,
         wave: wave.wave,
         barrier: true
-      },
+      }, [stroke]),
       shape: wave
     };
   }
@@ -4329,7 +4453,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       const remember = (result) => cache?.set(stroke, { points: stroke.points, result });
       const arrow = options.arrowGestures !== false ? detectArrow(stroke) : null;
       if (arrow) {
-        const result = { stroke: {
+        const result = { stroke: require_ink_style().inheritCanonicalInk({
           ...stroke,
           points: arrow.points,
           bbox: arrow.bbox,
@@ -4338,7 +4462,7 @@ var require_primitives = __commonJS((exports2, module2) => {
           barrier: true,
           angle: arrow.angle,
           arrow: arrow.arrow
-        }, shape: arrow };
+        }, [stroke]), shape: arrow };
         remember(result);
         shapes.push(result);
         continue;
@@ -4914,7 +5038,7 @@ var require_stroke_width_modifiers = __commonJS((exports2, module2) => {
   var { createId, bboxOfStrokes } = require_geometry();
   var { strokeIdentityIds, resolvesStroke } = require_stroke_identity();
   var { visualInk } = require_stroke_selection();
-  var BASE_STROKE_WIDTH = 2;
+  var { BASE_STROKE_WIDTH, baseStrokeWidth } = require_ink_style();
   var STROKE_WIDTH_MAX = 150;
   var STROKE_WIDTH_STEP = 15;
   var uniqueIds = (values) => [...new Set((Array.isArray(values) ? values : []).filter((id) => typeof id === "string" && id))];
@@ -4942,7 +5066,7 @@ var require_stroke_width_modifiers = __commonJS((exports2, module2) => {
       return strokeIds.length ? [{ ...group, strokeIds }] : [];
     });
   }
-  function paintedBounds(strokes, widthFor = () => BASE_STROKE_WIDTH) {
+  function paintedBounds(strokes, widthFor = baseStrokeWidth) {
     return bboxOfStrokes(strokes.map((stroke) => {
       const box = visualInk(stroke).bbox, radius = widthFor(stroke) / 2;
       return { bbox: { minX: box.minX - radius, minY: box.minY - radius, maxX: box.maxX + radius, maxY: box.maxY + radius } };
@@ -4983,7 +5107,7 @@ var require_stroke_width_modifiers = __commonJS((exports2, module2) => {
       return this.group(stroke)?.increase || 0;
     }
     width(stroke) {
-      return BASE_STROKE_WIDTH * (1 + this.increase(stroke) / 100);
+      return baseStrokeWidth(stroke) * (1 + this.increase(stroke) / 100);
     }
     bounds(strokes) {
       return paintedBounds(strokes, (stroke) => this.width(stroke));
@@ -6027,7 +6151,16 @@ var require_content_reserves = __commonJS((exports2, module2) => {
         invalid();
       seen.add(value.id);
       const normalizeStroke = (raw2) => {
-        const stroke = copy(raw2);
+        const stroke = copy(raw2), { normalizeInk, normalizeInkDynamics } = require_ink_style();
+        const ink = normalizeInk(stroke.ink), dynamics = normalizeInkDynamics(stroke.inkDynamics, stroke.points.length);
+        if (ink)
+          stroke.ink = ink;
+        else
+          delete stroke.ink;
+        if (dynamics)
+          stroke.inkDynamics = dynamics;
+        else
+          delete stroke.inkDynamics;
         if (!isValidBBox(stroke.bbox))
           stroke.bbox = computeBBox(stroke.points);
         return stroke;
@@ -6191,6 +6324,7 @@ var require_content_reserves = __commonJS((exports2, module2) => {
       document.wetStrokes = document.wetStrokes.filter((stroke) => !wet.has(stroke));
       document.nodes = document.nodes.filter((node) => !nodes.has(node));
       document.contentReserves = [...this.all, reserve];
+      this.engine.highlights.reconcile();
       document.rebuildIndexesAndGrid();
       return reserve;
     }
@@ -6211,7 +6345,8 @@ var require_content_reserves = __commonJS((exports2, module2) => {
       const strokes = wetStrokes.concat(nodes.flatMap((node) => node.strokes));
       const { overlaps } = require_flashcard_geometry();
       const collisions = this.engine.getContentStrokes().filter((stroke) => !resolvesStroke(stroke, new Set(reserve.ownerStrokeIds)) && strokes.some((item) => overlaps(visualInk(stroke).bbox, visualInk(item).bbox)));
-      return { reserve, mode, transform, wetStrokes, nodes, collisions, polygon: transformPolygon(reserve.placement.polygon, transform) };
+      const highlights = this.engine.highlights.all.map((mark) => ({ mark, fragments: mark.fragments.filter((fragment) => fragment.placement.kind === "reserve" && fragment.placement.reserveId === reserve.id) })).filter((item) => item.fragments.length);
+      return { reserve, mode, transform, wetStrokes, nodes, highlights, collisions, polygon: transformPolygon(reserve.placement.polygon, transform) };
     }
     restore(id, options = {}) {
       const preview = this.preview(id, options);
@@ -6232,6 +6367,7 @@ var require_content_reserves = __commonJS((exports2, module2) => {
       document.wetStrokes = document.wetStrokes.concat(preview.wetStrokes);
       document.nodes = document.nodes.concat(preview.nodes);
       document.contentReserves = this.all.filter((item) => item.id !== id);
+      this.engine.highlights.reconcile();
       document.rebuildIndexesAndGrid();
       this.record("content-reserve-restore", before);
       return true;
@@ -6242,6 +6378,7 @@ var require_content_reserves = __commonJS((exports2, module2) => {
         return false;
       const document = this.engine.document, before = document.captureHistoryState();
       document.contentReserves = this.all.filter((reserve2) => reserve2.id !== id);
+      this.engine.highlights.reconcile();
       const retained = require_retained_content().retainedNodes(document), remaining = new Set(retained.map((node) => node.id));
       const removed = new Set(reserve.nodes.filter((node) => !remaining.has(node.id)).map((node) => node.id));
       require_retained_content().editNodeReferences(retained, (node) => {
@@ -6259,7 +6396,7 @@ var require_content_reserves = __commonJS((exports2, module2) => {
       this.record("content-reserve-delete", before);
       return true;
     }
-    transformOwned(selectedIds, transform, source = this.all) {
+    transformOwned(selectedIds, transform, source = this.all, { highlights = true } = {}) {
       const selected = new Set(selectedIds), moved = new Set;
       let changed = true;
       while (changed) {
@@ -6279,10 +6416,760 @@ var require_content_reserves = __commonJS((exports2, module2) => {
         wetStrokes: reserve.wetStrokes.map((stroke) => transformStroke(stroke, transform)),
         nodes: reserve.nodes.map((node) => transformNode(node, transform))
       } : reserve);
+      if (highlights)
+        this.engine.highlights.transformOwned(selectedIds, transform);
       return moved;
     }
   }
   module2.exports = { ContentReserves, normalizeReserves, transformNode };
+});
+
+// engine/highlight-geometry.js
+var require_highlight_geometry = __commonJS((exports2, module2) => {
+  var HIGHLIGHT_COLOR = "#5b8def";
+  var HIGHLIGHT_OPACITY = 0.25;
+  var HIGHLIGHT_NIB = Object.freeze({ width: 18, height: 4, angle: 75 });
+  var IDENTITY = Object.freeze([1, 0, 0, 1, 0, 0]);
+  var EPSILON = 0.000000001;
+  function normalizeNib(raw = {}) {
+    return {
+      width: Number.isFinite(raw.width) && raw.width > 0 ? raw.width : HIGHLIGHT_NIB.width,
+      height: Number.isFinite(raw.height) && raw.height > 0 ? raw.height : HIGHLIGHT_NIB.height,
+      angle: Number.isFinite(raw.angle) ? raw.angle : HIGHLIGHT_NIB.angle
+    };
+  }
+  function highlightSnapshot() {
+    return Object.freeze({ version: 1, color: HIGHLIGHT_COLOR, opacity: HIGHLIGHT_OPACITY, nib: HIGHLIGHT_NIB });
+  }
+  function normalizePoints(raw) {
+    return (Array.isArray(raw) ? raw : []).filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)).map((p) => ({ x: p.x, y: p.y, ...Number.isFinite(p.t) ? { t: p.t } : {}, ...p.move ? { move: true } : {} }));
+  }
+  function matrixOf(value = {}) {
+    if (Array.isArray(value))
+      return value.length === 6 && value.every(Number.isFinite) ? value.slice() : IDENTITY.slice();
+    const { scale = 1, dx = 0, dy = 0, origin = { x: 0, y: 0 } } = value;
+    return [scale, 0, 0, scale, dx + origin.x * (1 - scale), dy + origin.y * (1 - scale)];
+  }
+  function multiplyMatrices(left, right) {
+    const [a, b, c, d, e, f] = matrixOf(left), [g, h, i, j, k, l] = matrixOf(right);
+    return [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f];
+  }
+  function transformPoint(p, matrix) {
+    const [a, b, c, d, e, f] = matrix;
+    return { x: a * p.x + c * p.y + e, y: b * p.x + d * p.y + f };
+  }
+  function signedArea(polygon) {
+    let area = 0;
+    for (let i = 0;i < polygon.length; i++) {
+      const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+      area += a.x * b.y - b.x * a.y;
+    }
+    return area / 2;
+  }
+  function sameWinding(polygon) {
+    return signedArea(polygon) < 0 ? polygon.slice().reverse() : polygon;
+  }
+  function convexHull(points) {
+    const sorted = points.slice().sort((a, b) => a.x - b.x || a.y - b.y).filter((p, i, a) => !i || p.x !== a[i - 1].x || p.y !== a[i - 1].y);
+    if (sorted.length < 3)
+      return sorted;
+    const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    const half = (list) => {
+      const hull = [];
+      for (const p of list) {
+        while (hull.length > 1 && cross(hull.at(-2), hull.at(-1), p) <= 0)
+          hull.pop();
+        hull.push(p);
+      }
+      return hull.slice(0, -1);
+    };
+    return half(sorted).concat(half(sorted.slice().reverse()));
+  }
+  function nibPolygon(point, nib = HIGHLIGHT_NIB) {
+    const { width, height, angle } = normalizeNib(nib), radians = angle * Math.PI / 180;
+    const c = Math.cos(radians), s = Math.sin(radians);
+    return [[-width / 2, -height / 2], [width / 2, -height / 2], [width / 2, height / 2], [-width / 2, height / 2]].map(([x, y]) => ({ x: point.x + x * c - y * s, y: point.y + x * s + y * c }));
+  }
+  function sweepPolygon(a, b, nib = HIGHLIGHT_NIB) {
+    return convexHull(nibPolygon(a, nib).concat(nibPolygon(b, nib)));
+  }
+  function pointAt(points, at) {
+    const last = points.length - 1, index = Math.min(last, Math.max(0, Math.floor(at))), next = Math.min(last, index + 1);
+    const u = Math.min(1, Math.max(0, at - index)), a = points[index], b = points[next];
+    if (!a)
+      return null;
+    return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+  }
+  function sweepPolygons(points, nib = HIGHLIGHT_NIB, interval = [0, points.length - 1], matrix = IDENTITY) {
+    if (!points.length)
+      return [];
+    const from = Math.max(0, Math.min(points.length - 1, interval[0])), to = Math.max(from, Math.min(points.length - 1, interval[1]));
+    const polygons = [];
+    if (from === to)
+      polygons.push(nibPolygon(pointAt(points, from), nib));
+    else
+      for (let i = Math.floor(from);i < Math.ceil(to); i++) {
+        const start = Math.max(from, i), end = Math.min(to, i + 1);
+        if (end <= start || !points[i + 1])
+          continue;
+        if (points[i + 1].move) {
+          if (start === i && (!i || points[i].move))
+            polygons.push(nibPolygon(points[i], nib));
+          if (end === to && end === i + 1 && (i + 1 === points.length - 1 || points[i + 2]?.move))
+            polygons.push(nibPolygon(points[i + 1], nib));
+        } else
+          polygons.push(sweepPolygon(pointAt(points, start), pointAt(points, end), nib));
+      }
+    const m = matrixOf(matrix);
+    return polygons.map((polygon) => sameWinding(polygon.map((p) => transformPoint(p, m))));
+  }
+  function fragmentPolygons(mark, fragment, transform) {
+    const matrix = transform ? multiplyMatrices(matrixOf(transform), fragment.transform || IDENTITY) : matrixOf(fragment.transform || IDENTITY);
+    return sweepPolygons(mark.points, mark.nib, fragment.interval, matrix);
+  }
+  function polygonsBounds(polygons) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const polygon of polygons)
+      for (const p of polygon) {
+        minX = Math.min(minX, p.x);
+        minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x);
+        maxY = Math.max(maxY, p.y);
+      }
+    return minX === Infinity ? null : { minX, minY, maxX, maxY };
+  }
+  function containsPoint(p, polygon, radius = 0) {
+    return polygon.length >= 3 && polygon.every((a, i) => {
+      const b = polygon[(i + 1) % polygon.length];
+      return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= -EPSILON - radius * Math.hypot(b.x - a.x, b.y - a.y);
+    });
+  }
+  function clipSegment(a, b, polygon) {
+    let lo = 0, hi = 1;
+    for (let i = 0;i < polygon.length; i++) {
+      const p = polygon[i], q = polygon[(i + 1) % polygon.length], dx = q.x - p.x, dy = q.y - p.y;
+      const value = dx * (a.y - p.y) - dy * (a.x - p.x), slope = dx * (b.y - a.y) - dy * (b.x - a.x);
+      if (Math.abs(slope) <= EPSILON) {
+        if (value < -EPSILON)
+          return null;
+        continue;
+      }
+      const t = -value / slope;
+      if (slope > 0)
+        lo = Math.max(lo, t);
+      else
+        hi = Math.min(hi, t);
+      if (lo > hi + EPSILON)
+        return null;
+    }
+    return [Math.max(0, lo), Math.min(1, hi)];
+  }
+  function pathTouchesPolygons(points, polygons) {
+    for (let i = 0;i < points.length; i++) {
+      const a = points[i], b = points[i + 1] && !points[i + 1].move ? points[i + 1] : a;
+      if (polygons.some((polygon) => clipSegment(a, b, polygon)))
+        return true;
+    }
+    return false;
+  }
+  function polygonsIntersect(a, b) {
+    return a.some((p) => containsPoint(p, b)) || b.some((p) => containsPoint(p, a)) || a.some((p, i) => clipSegment(p, a[(i + 1) % a.length], b));
+  }
+  function polygonPath(polygon) {
+    if (polygon.length < 3)
+      return "";
+    const wound = sameWinding(polygon);
+    let start = 0;
+    for (let i = 1;i < wound.length; i++)
+      if (wound[i].x < wound[start].x || wound[i].x === wound[start].x && wound[i].y < wound[start].y)
+        start = i;
+    return wound.slice(start).concat(wound.slice(0, start)).map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join("") + "Z";
+  }
+  function compoundPath(polygons) {
+    const paths = new Set;
+    for (const polygon of polygons)
+      paths.add(polygonPath(polygon));
+    return [...paths].join("");
+  }
+  module2.exports = {
+    HIGHLIGHT_COLOR,
+    HIGHLIGHT_OPACITY,
+    HIGHLIGHT_NIB,
+    IDENTITY,
+    highlightSnapshot,
+    normalizeNib,
+    normalizePoints,
+    matrixOf,
+    multiplyMatrices,
+    transformPoint,
+    signedArea,
+    sameWinding,
+    convexHull,
+    nibPolygon,
+    sweepPolygon,
+    pointAt,
+    sweepPolygons,
+    fragmentPolygons,
+    polygonsBounds,
+    containsPoint,
+    clipSegment,
+    pathTouchesPolygons,
+    polygonsIntersect,
+    polygonPath,
+    compoundPath
+  };
+});
+
+// engine/cooperative.js
+var require_cooperative = __commonJS((exports2, module2) => {
+  class Cancelled extends Error {
+  }
+  function drain(iterator) {
+    let step;
+    do {
+      step = iterator.next();
+    } while (!step.done);
+    return step.value;
+  }
+  async function cooperate(iterator, {
+    cancelled = () => false,
+    budgetMs = 4,
+    yieldTask = () => new Promise((resolve) => setTimeout(resolve, 0))
+  } = {}) {
+    let deadline = performance.now() + budgetMs;
+    try {
+      for (;; ) {
+        if (cancelled())
+          throw new Cancelled;
+        const step = iterator.next();
+        if (step.done)
+          return step.value;
+        if (performance.now() >= deadline) {
+          await yieldTask();
+          deadline = performance.now() + budgetMs;
+        }
+      }
+    } finally {
+      iterator.return?.();
+    }
+  }
+  function equalValue(a, b) {
+    if (a === b)
+      return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object")
+      return false;
+    if (a instanceof Set && b instanceof Set)
+      return a.size === b.size && [...a].every((x) => b.has(x));
+    if (a instanceof Map && b instanceof Map)
+      return a.size === b.size && [...a].every(([k, v]) => equalValue(v, b.get(k)));
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && equalValue(a[k], b[k]));
+  }
+  module2.exports = { Cancelled, drain, cooperate, equalValue };
+});
+
+// engine/highlight-anchors.js
+var require_highlight_anchors = __commonJS((exports2, module2) => {
+  var { createId } = require_geometry();
+  var { inkSources } = require_ink_sources();
+  var { strokeIdentityIds } = require_stroke_identity();
+  var { distanceToPath } = require_geometry2();
+  var { HIGHLIGHT_NIB, IDENTITY, nibPolygon, pointAt, polygonsBounds, polygonsIntersect } = require_highlight_geometry();
+  function sourceIndex(document) {
+    const byId = new Map;
+    const add = (stroke, placement, node = null) => {
+      for (const id of strokeIdentityIds(stroke)) {
+        const owners = byId.get(id) || [];
+        owners.push({ stroke, node, placement });
+        byId.set(id, owners);
+      }
+    };
+    for (const stroke of document.wetStrokes)
+      add(stroke, { kind: "active" });
+    for (const node of document.nodes)
+      for (const stroke of node.strokes)
+        add(stroke, { kind: "active" }, node);
+    for (const reserve of document.contentReserves || []) {
+      const placement = { kind: "reserve", reserveId: reserve.id };
+      for (const stroke of reserve.wetStrokes)
+        add(stroke, placement);
+      for (const node of reserve.nodes)
+        for (const stroke of node.strokes)
+          add(stroke, placement, node);
+    }
+    return byId;
+  }
+  function resolveAnchor(fragment, index) {
+    if (!fragment.anchor)
+      return [];
+    return [...new Set(fragment.anchor.strokeIds.flatMap((id) => index.get(id) || []))];
+  }
+  function reconcileHighlights(document) {
+    if (!document.highlights?.length)
+      return false;
+    const index = sourceIndex(document);
+    let changed = false;
+    const next = document.highlights.map((mark) => {
+      let markChanged = false;
+      const fragments = mark.fragments.map((fragment) => {
+        if (!fragment.anchor)
+          return fragment;
+        const owners = resolveAnchor(fragment, index);
+        const placement = owners.find((owner) => owner.placement.kind === "active")?.placement || owners[0]?.placement;
+        if (placement && placement.kind === fragment.placement.kind && placement.reserveId === fragment.placement.reserveId)
+          return fragment;
+        changed = markChanged = true;
+        return Object.freeze({
+          ...fragment,
+          anchor: placement ? fragment.anchor : null,
+          placement: Object.freeze(placement || { kind: "active" })
+        });
+      });
+      return markChanged ? Object.freeze({ ...mark, fragments: Object.freeze(fragments) }) : mark;
+    });
+    if (changed) {
+      document.highlights = next;
+      document.highlightRevision = (document.highlightRevision || 0) + 1;
+    }
+    return changed;
+  }
+  function ownershipFields(document) {
+    const fields = document.nodes.map((node) => ({
+      node,
+      strokes: node.strokes,
+      bbox: node.bbox,
+      cells: node.vdb?.cells,
+      size: node.vdb?.cellSize,
+      primitive: node.primitive,
+      ellipse: node.ellipse
+    })).concat(document.wetStrokes.map((stroke) => ({ strokes: [stroke], bbox: stroke.bbox, primitive: stroke.primitive, ellipse: stroke.ellipse })));
+    return fields.map((field) => {
+      let box = field.bbox && { ...field.bbox };
+      for (const [x, y] of field.cells || []) {
+        if (!box)
+          box = { minX: x * field.size, minY: y * field.size, maxX: (x + 1) * field.size, maxY: (y + 1) * field.size };
+        else {
+          box.minX = Math.min(box.minX, x * field.size);
+          box.minY = Math.min(box.minY, y * field.size);
+          box.maxX = Math.max(box.maxX, (x + 1) * field.size);
+          box.maxY = Math.max(box.maxY, (y + 1) * field.size);
+        }
+      }
+      return { ...field, coverageBox: box, leaves: inkSources(field.strokes) };
+    });
+  }
+  function footprintTouchesField(polygon, field) {
+    const box = polygonsBounds([polygon]), target = field.coverageBox || field.bbox;
+    if (target && (box.maxX < target.minX || box.minX > target.maxX || box.maxY < target.minY || box.minY > target.maxY))
+      return false;
+    if (["rectangle", "ellipse"].includes(field.primitive)) {
+      const { containsStroke } = require_geometry2();
+      if (containsStroke(field, { points: polygon }))
+        return true;
+    }
+    if (field.cells?.length) {
+      const size = field.size;
+      for (const [x, y] of field.cells) {
+        const left = x * size, top = y * size;
+        if (left > box.maxX || left + size < box.minX || top > box.maxY || top + size < box.minY)
+          continue;
+        if (polygonsIntersect(polygon, [{ x: left, y: top }, { x: left + size, y: top }, { x: left + size, y: top + size }, { x: left, y: top + size }]))
+          return true;
+      }
+      return false;
+    }
+    const { pathTouchesPolygons } = require_highlight_geometry();
+    return field.strokes.some((stroke) => pathTouchesPolygons(stroke.points, [polygon]));
+  }
+  function anchorAt(point, nib, fields) {
+    const polygon = nibPolygon(point, nib);
+    let closest = null;
+    for (const field of typeof fields.query === "function" ? fields.query(polygonsBounds([polygon])) : fields) {
+      if (!footprintTouchesField(polygon, field))
+        continue;
+      for (const leaf of field.leaves) {
+        const distance = distanceToPath(point, leaf.points);
+        if (!closest || distance < closest.distance || distance === closest.distance && leaf.id < closest.leaf.id)
+          closest = { leaf, distance };
+      }
+    }
+    return closest ? Object.freeze({ kind: "source", strokeIds: Object.freeze(strokeIdentityIds(closest.leaf)) }) : null;
+  }
+  function fragmentHighlight(points, document, nib = HIGHLIGHT_NIB) {
+    return require_cooperative().drain(fragmentHighlightSteps(points, document, nib));
+  }
+  function* fragmentHighlightSteps(points, document, nib = HIGHLIGHT_NIB) {
+    const fields = ownershipFields(document), runs = [];
+    const size = Math.max(64, document.cellSize * 4), buckets = new Map, overflow = [];
+    const range = (box) => [Math.floor(box.minX / size), Math.floor(box.minY / size), Math.floor(box.maxX / size), Math.floor(box.maxY / size)];
+    for (const field of fields) {
+      const box = field.coverageBox;
+      if (!box)
+        continue;
+      const [x, y, right, bottom] = range(box);
+      if ((right - x + 1) * (bottom - y + 1) > 2048) {
+        overflow.push(field);
+        continue;
+      }
+      for (let cx = x;cx <= right; cx++)
+        for (let cy = y;cy <= bottom; cy++) {
+          const key2 = `${cx},${cy}`;
+          if (!buckets.has(key2))
+            buckets.set(key2, []);
+          buckets.get(key2).push(field);
+        }
+      yield;
+    }
+    fields.query = (box) => {
+      const found = new Set(overflow), [x, y, right, bottom] = range(box);
+      for (let cx = x;cx <= right; cx++)
+        for (let cy = y;cy <= bottom; cy++)
+          for (const field of buckets.get(`${cx},${cy}`) || [])
+            found.add(field);
+      return found;
+    };
+    const key = (anchor) => anchor?.strokeIds.join("\x00") || "";
+    const append = (from, to, anchor) => {
+      const previous = runs.at(-1);
+      if (previous && previous.interval[1] === from && key(previous.anchor) === key(anchor))
+        previous.interval[1] = to;
+      else
+        runs.push({ interval: [from, to], anchor });
+    };
+    if (!fields.length)
+      return [Object.freeze({
+        id: createId("highlight-fragment"),
+        interval: Object.freeze([0, points.length - 1]),
+        anchor: null,
+        transform: IDENTITY,
+        placement: Object.freeze({ kind: "active" })
+      })];
+    let work = 0;
+    for (let i = 0;i < points.length; i++) {
+      const a = points[i], b = points[i + 1];
+      if (!b || b.move) {
+        if (!i || a.move)
+          append(i, i, anchorAt(a, nib, fields));
+        continue;
+      }
+      const count = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / Math.max(1, Math.min(nib.width, nib.height) / 2)));
+      for (let step = 0;step < count; step++) {
+        append(i + step / count, i + (step + 1) / count, anchorAt(pointAt(points, i + (step + 0.5) / count), nib, fields));
+        if (++work % 64 === 0)
+          yield;
+      }
+    }
+    return runs.map((run) => Object.freeze({
+      id: createId("highlight-fragment"),
+      interval: Object.freeze(run.interval),
+      anchor: run.anchor,
+      transform: IDENTITY,
+      placement: Object.freeze({ kind: "active" })
+    }));
+  }
+  function ownedFragmentIds(highlights, selectedIds, index) {
+    const selected = new Set(selectedIds), result = new Set;
+    for (const mark of highlights)
+      for (const fragment of mark.fragments) {
+        if (!fragment.anchor)
+          continue;
+        const matches = fragment.anchor.strokeIds.some((id) => selected.has(id)) || index && resolveAnchor(fragment, index).some((owner) => strokeIdentityIds(owner.stroke).some((id) => selected.has(id)));
+        if (matches)
+          result.add(fragment.id);
+      }
+    return result;
+  }
+  module2.exports = { sourceIndex, resolveAnchor, reconcileHighlights, fragmentHighlight, fragmentHighlightSteps, ownedFragmentIds, anchorAt, footprintTouchesField };
+});
+
+// engine/highlights.js
+var require_highlights = __commonJS((exports2, module2) => {
+  var { createId } = require_geometry();
+  var { strokeIdentityIds } = require_stroke_identity();
+  var { fragmentHighlightSteps, ownedFragmentIds, sourceIndex, reconcileHighlights } = require_highlight_anchors();
+  var {
+    HIGHLIGHT_COLOR,
+    HIGHLIGHT_OPACITY,
+    IDENTITY,
+    highlightSnapshot,
+    normalizePoints,
+    normalizeNib,
+    matrixOf,
+    multiplyMatrices,
+    fragmentPolygons,
+    polygonsBounds,
+    containsPoint
+  } = require_highlight_geometry();
+  var HIGHLIGHT_LAYER = Object.freeze({ version: 1, color: HIGHLIGHT_COLOR, opacity: HIGHLIGHT_OPACITY });
+  var freeze = (value) => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+      for (const child of Object.values(value))
+        freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  function normalizeHighlights(raw) {
+    if (raw === undefined)
+      return [];
+    const invalid = () => {
+      throw new Error("Повреждена подсветка Graphite: исходный файл не изменён");
+    };
+    if (!Array.isArray(raw))
+      invalid();
+    const markIds = new Set, fragmentIds = new Set;
+    return raw.map((value) => {
+      if (!value || typeof value.id !== "string" || !value.id || markIds.has(value.id) || value.geometryVersion !== 1 || !Array.isArray(value.points) || !value.points.length || value.points.some((p) => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y)))
+        invalid();
+      markIds.add(value.id);
+      if (!value.nib || ![value.nib.width, value.nib.height, value.nib.angle].every(Number.isFinite) || value.nib.width <= 0 || value.nib.height <= 0)
+        invalid();
+      if (!Array.isArray(value.fragments) || !value.fragments.length)
+        invalid();
+      const points = normalizePoints(value.points);
+      const fragments = value.fragments.map((fragment) => {
+        if (!fragment || typeof fragment.id !== "string" || !fragment.id || fragmentIds.has(fragment.id) || !Array.isArray(fragment.interval) || fragment.interval.length !== 2 || !fragment.interval.every(Number.isFinite) || fragment.interval[0] < 0 || fragment.interval[1] < fragment.interval[0] || fragment.interval[1] > points.length - 1 || !Array.isArray(fragment.transform) || fragment.transform.length !== 6 || !fragment.transform.every(Number.isFinite) || Math.abs(fragment.transform[0] * fragment.transform[3] - fragment.transform[1] * fragment.transform[2]) < 0.000000000001)
+          invalid();
+        const anchor = fragment.anchor;
+        if (anchor !== null && (!anchor || anchor.kind !== "source" || !Array.isArray(anchor.strokeIds) || !anchor.strokeIds.length || anchor.strokeIds.some((id) => typeof id !== "string" || !id)))
+          invalid();
+        if (!fragment.placement || !["active", "reserve"].includes(fragment.placement.kind) || fragment.placement.kind === "reserve" && (typeof fragment.placement.reserveId !== "string" || !fragment.placement.reserveId))
+          invalid();
+        fragmentIds.add(fragment.id);
+        return {
+          id: fragment.id,
+          interval: fragment.interval.slice(),
+          transform: fragment.transform.slice(),
+          anchor: anchor ? { kind: "source", strokeIds: [...new Set(anchor.strokeIds)] } : null,
+          placement: fragment.placement.kind === "reserve" ? { kind: "reserve", reserveId: fragment.placement.reserveId } : { kind: "active" }
+        };
+      });
+      return freeze({
+        id: value.id,
+        markId: value.id,
+        geometryVersion: 1,
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : 0,
+        points,
+        nib: normalizeNib(value.nib),
+        fragments
+      });
+    });
+  }
+  function transformHighlights(marks, fragmentIds, transform) {
+    const ids = fragmentIds instanceof Set ? fragmentIds : new Set(fragmentIds), matrix = matrixOf(transform);
+    return marks.map((mark) => {
+      if (!mark.fragments.some((fragment) => ids.has(fragment.id)))
+        return mark;
+      return freeze({ ...mark, fragments: mark.fragments.map((fragment) => ids.has(fragment.id) ? { ...fragment, transform: multiplyMatrices(matrix, fragment.transform) } : fragment) });
+    });
+  }
+  function fragmentVisible(fragment, { reserveId = null, includeReserves = false } = {}) {
+    return includeReserves || (reserveId ? fragment.placement.kind === "reserve" && fragment.placement.reserveId === reserveId : fragment.placement.kind === "active");
+  }
+
+  class HighlightTransformSession {
+    constructor(highlights, ids, options = {}) {
+      this.highlights = highlights;
+      this.engine = highlights.engine;
+      this.document = this.engine.document;
+      this.highlightOriginals = this.document.highlights;
+      this.before = this.document.captureHistoryState();
+      this.history = this.engine.history;
+      this.historyIndex = this.history.index;
+      this.historyHead = this.history.entries.at(-1);
+      this.highlightIds = [...new Set(ids)].filter((id) => highlights.get(id));
+      if (!this.highlightIds.length)
+        throw new Error("Нет пометок для трансформации");
+      if (this.highlightIds.some((id) => !highlights.canTransform(highlights.get(id))))
+        throw new Error("Пометка защищена от трансформации");
+      const selected = new Set(this.highlightIds);
+      this.highlightFragmentIds = new Set(this.highlightOriginals.filter((mark) => selected.has(mark.id)).flatMap((mark) => mark.fragments.map((fragment) => fragment.id)));
+      this.selection = { kind: "highlight", highlightIds: this.highlightIds, nodeIds: [], strokeIds: [], bbox: highlights.bounds(this.highlightIds) };
+      this.originals = [];
+      this.wetOriginals = [];
+      this.nodeIds = [];
+      this.deferred = options.deferred === true;
+      this.closed = false;
+      this.changed = false;
+      this.applied = false;
+      this.transform = { scale: 1, dx: 0, dy: 0, origin: { x: 0, y: 0 } };
+    }
+    update(transform = {}) {
+      if (this.closed)
+        return false;
+      const { scale = 1, dx = 0, dy = 0, origin = { x: 0, y: 0 } } = transform;
+      if (![scale, dx, dy, origin.x, origin.y].every(Number.isFinite) || scale < 0.01 || scale > 100)
+        return false;
+      this.transform = { scale, dx, dy, origin: { ...origin } };
+      this.changed = Math.abs(scale - 1) > 0.00000001 || Math.abs(dx) > 0.00000001 || Math.abs(dy) > 0.00000001;
+      if (!this.deferred)
+        this.apply();
+      return true;
+    }
+    apply() {
+      this.document.highlights = transformHighlights(this.highlightOriginals, this.highlightFragmentIds, this.transform);
+      this.document.highlightRevision++;
+      this.applied = true;
+    }
+    commit() {
+      if (this.closed)
+        return false;
+      this.closed = true;
+      if (!this.changed) {
+        if (this.applied)
+          this.document.restoreState(this.before);
+        return false;
+      }
+      if (this.engine.document !== this.document || this.deferred && (this.document.highlights !== this.highlightOriginals || this.engine.history !== this.history || this.history.index !== this.historyIndex || this.history.entries.at(-1) !== this.historyHead))
+        return false;
+      if (this.highlightIds.some((id) => !this.highlights.canTransform(this.highlights.get(id)))) {
+        if (this.applied)
+          this.document.restoreState(this.before);
+        return false;
+      }
+      if (this.deferred)
+        this.apply();
+      this.engine.history.record({ label: "highlight-transform", before: this.before, after: this.document.captureHistoryState() });
+      return true;
+    }
+    cancel() {
+      if (this.closed)
+        return;
+      this.closed = true;
+      if (this.applied)
+        this.document.restoreState(this.before);
+    }
+  }
+
+  class Highlights {
+    constructor(engine) {
+      this.engine = engine;
+    }
+    get all() {
+      return this.engine.document.highlights;
+    }
+    get revision() {
+      return this.engine.document.highlightRevision;
+    }
+    get(id) {
+      return this.all.find((mark) => mark.id === id) || null;
+    }
+    add(rawPoints, options = {}) {
+      return require_cooperative().drain(this.addSteps(rawPoints, options));
+    }
+    *addSteps(rawPoints, options = {}) {
+      const input = Array.isArray(rawPoints) ? rawPoints.slice() : [];
+      if (!input.length)
+        return null;
+      const document = this.engine.document, before = options.recordHistory === false ? null : document.captureHistoryState();
+      const history = this.engine.history, historyIndex = history.index, historyHead = history.entries.at(-1);
+      const id = typeof options.id === "string" && options.id ? options.id : createId("highlight");
+      if (this.get(id))
+        return null;
+      const ordinary = document.getContentStrokes(), references = ordinary.map((stroke) => stroke.points), revision = document.highlightRevision;
+      const points = [];
+      for (let i = 0;i < input.length; i += 256) {
+        for (const point of normalizePoints(input.slice(i, i + 256)))
+          points.push(Object.freeze(point));
+        yield;
+      }
+      if (!points.length)
+        return null;
+      Object.freeze(points);
+      const snapshot = highlightSnapshot(), nib = normalizeNib(options.snapshot?.nib || snapshot.nib);
+      const fragments = yield* fragmentHighlightSteps(points, document, nib);
+      const current = document.getContentStrokes();
+      if (this.engine.document !== document || document.highlightRevision !== revision || this.engine.history !== history || history.index !== historyIndex || history.entries.at(-1) !== historyHead || ordinary.length !== current.length || ordinary.some((stroke, i) => stroke !== current[i] || references[i] !== current[i].points))
+        return null;
+      const mark = freeze({
+        id,
+        markId: id,
+        geometryVersion: 1,
+        createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
+        points,
+        nib,
+        fragments
+      });
+      document.highlights = [...document.highlights, mark];
+      document.highlightRevision++;
+      if (before)
+        this.engine.history.record({ label: "highlight", before, after: document.captureHistoryState() });
+      return mark;
+    }
+    delete(ids, options = {}) {
+      const selected = new Set(Array.isArray(ids) ? ids : [ids]);
+      const document = this.engine.document, next = this.all.filter((mark) => !selected.has(mark.id));
+      if (next.length === this.all.length)
+        return false;
+      const before = options.recordHistory === false ? null : document.captureHistoryState();
+      document.highlights = next;
+      document.highlightRevision++;
+      if (before)
+        this.engine.history.record({ label: "highlight-delete", before, after: document.captureHistoryState() });
+      return true;
+    }
+    visibleFragments(mark, options = {}) {
+      const filters = [this.engine.highlightVisibilityFilter, options.isFragmentVisible];
+      if (options.interactive)
+        filters.push(this.engine.highlightInteractionFilter, options.isFragmentInteractive);
+      return mark.fragments.filter((fragment) => fragmentVisible(fragment, options) && filters.every((filter) => !filter || filter(fragment, mark) !== false));
+    }
+    polygons(mark, options = {}) {
+      return this.visibleFragments(mark, options).flatMap((fragment) => fragmentPolygons(mark, fragment, options.transform));
+    }
+    bounds(ids = null, options = {}) {
+      const selected = ids && new Set(Array.isArray(ids) ? ids : [ids]);
+      return polygonsBounds(this.all.filter((mark) => !selected || selected.has(mark.id)).flatMap((mark) => this.polygons(mark, options)));
+    }
+    canTransform(mark, options = {}) {
+      if (!mark)
+        return false;
+      const visible = this.visibleFragments(mark, options);
+      return visible.length > 0 && visible.every((fragment) => this.engine.highlightInteractionFilter?.(fragment, mark) !== false && options.isFragmentInteractive?.(fragment, mark) !== false);
+    }
+    at(point, radius = 0, options = {}) {
+      return this.all.filter((mark) => (!options.transformableOnly || this.canTransform(mark, options)) && this.polygons(mark, { ...options, interactive: true }).some((polygon) => containsPoint(point, polygon, radius))).slice().reverse().map((mark) => ({ kind: "highlight", id: mark.id }));
+    }
+    fragmentIdsForStrokes(ids, { source = this.all, reserves = this.engine.document.contentReserves } = {}) {
+      const selected = new Set(ids), moved = new Set;
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const reserve of reserves)
+          if (!moved.has(reserve.id) && reserve.ownerStrokeIds.some((id) => selected.has(id))) {
+            moved.add(reserve.id);
+            changed = true;
+            for (const stroke of reserve.wetStrokes.concat(reserve.nodes.flatMap((node) => node.strokes)))
+              for (const id of strokeIdentityIds(stroke))
+                selected.add(id);
+          }
+      }
+      return ownedFragmentIds(source, selected, sourceIndex(this.engine.document));
+    }
+    transformOwned(ids, transform, source = this.all) {
+      const fragments = this.fragmentIdsForStrokes(ids, { source });
+      if (!fragments.size)
+        return false;
+      this.engine.document.highlights = transformHighlights(source, fragments, transform);
+      this.engine.document.highlightRevision++;
+      return true;
+    }
+    reconcile() {
+      return reconcileHighlights(this.engine.document);
+    }
+    beginTransform(ids, options) {
+      return new HighlightTransformSession(this, Array.isArray(ids) ? ids : [ids], options);
+    }
+  }
+  module2.exports = { Highlights, HighlightTransformSession, HIGHLIGHT_LAYER, normalizeHighlights, transformHighlights, fragmentVisible, highlightSnapshot };
+});
+
+// engine/document-format.js
+var require_document_format = __commonJS((exports2, module2) => {
+  var DOCUMENT_FORMAT = "graphite";
+  var DOCUMENT_VERSION = 5;
+  var DOCUMENT_FORMAT_VERSION = DOCUMENT_VERSION;
+  module2.exports = { DOCUMENT_FORMAT, DOCUMENT_VERSION, DOCUMENT_FORMAT_VERSION };
 });
 
 // engine/tools/field-topology.js
@@ -6504,6 +7391,9 @@ var require_document = __commonJS((exports2, module2) => {
   var { normalizeStrokeColorGroups } = require_stroke_color_groups();
   var { normalizeMarkdownEmbeds } = require_markdown_embeds();
   var { normalizeReserves } = require_content_reserves();
+  var { HIGHLIGHT_LAYER, normalizeHighlights } = require_highlights();
+  var { reconcileHighlights } = require_highlight_anchors();
+  var { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require_document_format();
   var { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require_field_topology();
   var {
     bboxGapX,
@@ -6523,8 +7413,6 @@ var require_document = __commonJS((exports2, module2) => {
     parseCellKey,
     rasterizeStroke
   } = require_geometry();
-  var DOCUMENT_FORMAT = "graphite";
-  var DOCUMENT_VERSION = 4;
   var DEFAULT_CELL_SIZE = 32;
   var DEFAULT_PADDING_CELLS = 0;
   var DEFAULT_SMOOTHING_CELLS = 2;
@@ -6694,6 +7582,9 @@ var require_document = __commonJS((exports2, module2) => {
       this.strokeColorGroups = [];
       this.markdownEmbeds = [];
       this.contentReserves = [];
+      this.highlightLayer = HIGHLIGHT_LAYER;
+      this.highlights = [];
+      this.highlightRevision = 0;
       this.retainedStrokeIds = [];
       this.wetIndex = new Map;
       this.nodeIndex = new Map;
@@ -6803,7 +7694,9 @@ var require_document = __commonJS((exports2, module2) => {
         strokeColorGroups: cloneValue(this.strokeColorGroups),
         flashcards: cloneValue(this.flashcards),
         markdownEmbeds: cloneValue(this.markdownEmbeds),
-        contentReserves: cloneValue(this.contentReserves)
+        contentReserves: cloneValue(this.contentReserves),
+        highlightLayer: this.highlightLayer,
+        highlights: cloneValue(this.highlights)
       };
     }
     captureHistoryState() {
@@ -6844,7 +7737,9 @@ var require_document = __commonJS((exports2, module2) => {
           ...cloneValue({ ...reserve, wetStrokes: [], nodes: [] }),
           wetStrokes: reserve.wetStrokes.map(copyStroke),
           nodes: reserve.nodes.map(copyNode)
-        }))
+        })),
+        highlightLayer: this.highlightLayer,
+        highlights: this.highlights.slice()
       };
     }
     restoreState(state) {
@@ -6862,8 +7757,12 @@ var require_document = __commonJS((exports2, module2) => {
       this.strokeColorGroups = normalizeStrokeColorGroups(state.strokeColorGroups);
       this.markdownEmbeds = normalizeMarkdownEmbeds(state.markdownEmbeds);
       this.contentReserves = normalizeReserves(state.contentReserves);
+      this.highlightLayer = HIGHLIGHT_LAYER;
+      this.highlights = normalizeHighlights(state.highlights);
+      this.highlightRevision++;
       this.rebuildIndexesAndGrid();
       this.mergeContentNodesByFieldOverlap();
+      reconcileHighlights(this);
     }
     rebuildIndexesAndGrid() {
       this.wetIndex.clear();
@@ -7333,7 +8232,7 @@ var require_document = __commonJS((exports2, module2) => {
       this.grid.registerStroke(stroke.id, stroke.points);
       return stroke;
     }
-    removeWetStroke(id) {
+    removeWetStroke(id, { preserveHighlights = false } = {}) {
       const stroke = this.wetIndex.get(id);
       if (!stroke) {
         return null;
@@ -7344,6 +8243,8 @@ var require_document = __commonJS((exports2, module2) => {
       }
       this.wetIndex.delete(id);
       this.grid.unregisterOwner(id);
+      if (!preserveHighlights)
+        reconcileHighlights(this);
       return stroke;
     }
     addNode(node) {
@@ -7373,7 +8274,7 @@ var require_document = __commonJS((exports2, module2) => {
       }
       return node;
     }
-    removeNode(id) {
+    removeNode(id, { preserveHighlights = false } = {}) {
       const node = this.nodeIndex.get(id);
       if (!node) {
         return null;
@@ -7387,6 +8288,8 @@ var require_document = __commonJS((exports2, module2) => {
       if (isBarrierNode(node)) {
         this.rebuildIndexesAndGrid();
       }
+      if (!preserveHighlights)
+        reconcileHighlights(this);
       return node;
     }
     removeStrokes(ids, replacement = null, { preserveLinks = false } = {}) {
@@ -7453,6 +8356,8 @@ var require_document = __commonJS((exports2, module2) => {
       this.rebuildIndexesAndGrid();
       if (!preserveLinks && !replacement)
         pruneStrokeLinks(this);
+      if (!preserveLinks && !replacement)
+        reconcileHighlights(this);
       return replacementNode;
     }
     createBakeRecord(clusters, options = {}) {
@@ -7508,7 +8413,7 @@ var require_document = __commonJS((exports2, module2) => {
         return;
       }
       for (const stroke of record.strokes) {
-        this.removeWetStroke(stroke.id);
+        this.removeWetStroke(stroke.id, { preserveHighlights: true });
       }
       this.batchingBarriers = true;
       try {
@@ -7525,7 +8430,7 @@ var require_document = __commonJS((exports2, module2) => {
         return;
       }
       for (const node of record.nodes) {
-        this.removeNode(node.id);
+        this.removeNode(node.id, { preserveHighlights: true });
       }
       for (const stroke of record.strokes) {
         this.addWetStroke(stroke);
@@ -7632,7 +8537,8 @@ var require_document = __commonJS((exports2, module2) => {
         ...this.strokeColorGroups.length ? { strokeColorGroups: this.strokeColorGroups } : {},
         ...this.flashcards.length ? { flashcards: this.flashcards } : {},
         ...this.markdownEmbeds.length ? { markdownEmbeds: this.markdownEmbeds } : {},
-        ...this.contentReserves.length ? { contentReserves: this.contentReserves } : {}
+        ...this.contentReserves.length ? { contentReserves: this.contentReserves } : {},
+        ...this.highlights.length ? { highlightLayer: this.highlightLayer, highlights: this.highlights } : {}
       };
     }
     serialize() {
@@ -7643,7 +8549,7 @@ var require_document = __commonJS((exports2, module2) => {
       function* append(value) {
         if (Array.isArray(value)) {
           chunks.push("[");
-          if (value.length && value.every((item) => item && typeof item.x === "number" && typeof item.y === "number")) {
+          if (value.length && (value.every((item) => item && typeof item.x === "number" && typeof item.y === "number") || value.every((item) => typeof item === "number"))) {
             for (let i = 0;i < value.length; i += 256) {
               if (i)
                 chunks.push(",");
@@ -7702,7 +8608,7 @@ var require_document = __commonJS((exports2, module2) => {
       }
       if (data.format && data.format !== DOCUMENT_FORMAT || data.version != null && data.version > DOCUMENT_VERSION)
         throw new Error("Эта версия документа Graphite пока не поддерживается");
-      const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves"]);
+      const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
       document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
       document.captureInk = data.captureInk === true;
       document.separations = normalizeSeparations(data.separations);
@@ -7714,6 +8620,7 @@ var require_document = __commonJS((exports2, module2) => {
       document.strokeColorGroups = normalizeStrokeColorGroups(data.strokeColorGroups);
       document.markdownEmbeds = normalizeMarkdownEmbeds(data.markdownEmbeds);
       document.contentReserves = normalizeReserves(data.contentReserves);
+      document.highlights = normalizeHighlights(data.highlights);
       document.canvas = normalizeCanvas(data.canvas, document.cellSize);
       if (Number.isFinite(data.canvas?.height))
         document.canvasHeight = document.canvas.height;
@@ -7748,6 +8655,7 @@ var require_document = __commonJS((exports2, module2) => {
         }
       }
       pruneStrokeLinks(document);
+      reconcileHighlights(document);
       return document;
     }
   }
@@ -7904,54 +8812,6 @@ var require_alternative_targets = __commonJS((exports2, module2) => {
     return true;
   }
   module2.exports = { rectangleHasTargets, ellipseHasTargets, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
-});
-
-// engine/cooperative.js
-var require_cooperative = __commonJS((exports2, module2) => {
-  class Cancelled extends Error {
-  }
-  function drain(iterator) {
-    let step;
-    do {
-      step = iterator.next();
-    } while (!step.done);
-    return step.value;
-  }
-  async function cooperate(iterator, {
-    cancelled = () => false,
-    budgetMs = 4,
-    yieldTask = () => new Promise((resolve) => setTimeout(resolve, 0))
-  } = {}) {
-    let deadline = performance.now() + budgetMs;
-    try {
-      for (;; ) {
-        if (cancelled())
-          throw new Cancelled;
-        const step = iterator.next();
-        if (step.done)
-          return step.value;
-        if (performance.now() >= deadline) {
-          await yieldTask();
-          deadline = performance.now() + budgetMs;
-        }
-      }
-    } finally {
-      iterator.return?.();
-    }
-  }
-  function equalValue(a, b) {
-    if (a === b)
-      return true;
-    if (!a || !b || typeof a !== "object" || typeof b !== "object")
-      return false;
-    if (a instanceof Set && b instanceof Set)
-      return a.size === b.size && [...a].every((x) => b.has(x));
-    if (a instanceof Map && b instanceof Map)
-      return a.size === b.size && [...a].every(([k, v]) => equalValue(v, b.get(k)));
-    const keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && equalValue(a[k], b[k]));
-  }
-  module2.exports = { Cancelled, drain, cooperate, equalValue };
 });
 
 // engine/pipeline.js
@@ -8360,14 +9220,14 @@ var require_snapping = __commonJS((exports2, module2) => {
       }
     }
     const sources = [...new Set(targets.flatMap((target) => target.stroke.primitiveSources || [target.stroke]).concat(stroke.primitiveSources || [stroke]))].sort((a2, b2) => a2.createdAt - b2.createdAt);
-    const combined = {
+    const combined = require_ink_style().inheritCanonicalInk({
       ...stroke,
       originIds: originIds(sources),
       points: joined,
       bbox: computeBBox(joined),
       primitiveSources: sources,
       originalStrokes: require_ink_sources().inkSources(sources)
-    };
+    }, sources);
     const shape = straightenShapeStroke(combined, options);
     if (shape) {
       delete shape.stroke.anchorStart;
@@ -8651,7 +9511,81 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     }
     return touching;
   }
-  module2.exports = { analyzeEraseGesture, findEraseTargets };
+  function analyzeHighlightScratch(points) {
+    if (!Array.isArray(points) || points.length < 9 || points.some((point) => point.move))
+      return null;
+    const corners = simplifyPoints(points, 0.5), gesture = analyzeEraseGesture(points, corners);
+    if (!gesture?.sharp)
+      return null;
+    const box = gesture.bbox;
+    const extent = Math.max(box.maxX - box.minX, box.maxY - box.minY), length = strokeLength({ points });
+    if (extent < 18 || length < 100 || length < extent * 5.5)
+      return null;
+    if (Math.hypot(points.at(-1).x - points[0].x, points.at(-1).y - points[0].y) > extent * 0.65)
+      return null;
+    const farthest = (origin) => corners.reduce((best, point) => Math.hypot(point.x - origin.x, point.y - origin.y) > best.distance ? { point, distance: Math.hypot(point.x - origin.x, point.y - origin.y) } : best, { point: origin, distance: 0 });
+    const start = farthest(corners[0]).point, end = farthest(start), longest = end.distance;
+    const vector = longest ? { x: (end.point.x - start.x) / longest, y: (end.point.y - start.y) / longest } : null;
+    if (!vector)
+      return null;
+    let previous = 0, reversals = 0, travel = 0, sharp = 0;
+    for (let i = 1;i < corners.length; i++) {
+      const a = corners[i - 1], b = corners[i], dx = b.x - a.x, dy = b.y - a.y, projected = dx * vector.x + dy * vector.y;
+      if (Math.abs(projected) < longest * 0.45)
+        continue;
+      const sign = Math.sign(projected);
+      travel += Math.abs(projected);
+      if (previous && previous !== sign)
+        reversals++;
+      previous = sign;
+      if (i + 1 < corners.length) {
+        const c = corners[i + 1], vx = c.x - b.x, vy = c.y - b.y;
+        if (Math.abs(Math.atan2(dx * vy - dy * vx, dx * vx + dy * vy)) >= Math.PI * 0.68)
+          sharp++;
+      }
+    }
+    if (reversals < 5 || sharp < 5 || travel < longest * 5)
+      return null;
+    return { ...gesture, length, reversals };
+  }
+  function footprintPathLength(points, polygons) {
+    const { clipSegment } = require_highlight_geometry();
+    let covered = 0, length = 0;
+    for (let i = 1;i < points.length; i++) {
+      if (points[i].move)
+        continue;
+      const a = points[i - 1], b = points[i], size = Math.hypot(b.x - a.x, b.y - a.y);
+      length += size;
+      const intervals = polygons.map((polygon) => clipSegment(a, b, polygon)).filter(Boolean).sort((a2, b2) => a2[0] - b2[0]);
+      let from = 0, to = 0;
+      for (const interval of intervals) {
+        if (interval[0] > to) {
+          covered += Math.max(0, to - from) * size;
+          [from, to] = interval;
+        } else
+          to = Math.max(to, interval[1]);
+      }
+      covered += Math.max(0, to - from) * size;
+    }
+    return length > 0 ? covered / length : 0;
+  }
+  function findHighlightEraseTargets(points, highlights, state = null, { final = false, inkActive = false, isFragmentVisible } = {}) {
+    if (!Array.isArray(points) || points.length < 2 || !highlights.all.length)
+      return [];
+    const { pathTouchesPolygons } = require_highlight_geometry();
+    if (inkActive)
+      return highlights.all.filter((mark) => pathTouchesPolygons(points, highlights.polygons(mark, { isFragmentVisible }))).map((mark) => mark.id);
+    if (!final)
+      return [];
+    const scratch = analyzeHighlightScratch(points);
+    if (!scratch)
+      return [];
+    const ids = highlights.all.filter((mark) => footprintPathLength(points, highlights.polygons(mark, { isFragmentVisible })) >= 0.8).map((mark) => mark.id);
+    if (ids.length && state)
+      state.highlightActive = true;
+    return ids;
+  }
+  module2.exports = { analyzeEraseGesture, findEraseTargets, analyzeHighlightScratch, findHighlightEraseTargets, footprintPathLength };
 });
 
 // engine/handwriting-profiles.json
@@ -10399,16 +11333,18 @@ var require_symbols = __commonJS((exports2, module2) => {
       t: 0,
       ...pathIndex && !index ? { move: true } : {}
     })));
-    const originals = strokes.map((stroke) => ({
+    const originals = require_ink_sources().inkSources(strokes).map((stroke) => ({
       id: stroke.id,
       createdAt: stroke.createdAt,
       ...stroke.originIds ? { originIds: stroke.originIds } : {},
       ...stroke.color ? { color: stroke.color } : {},
+      ...stroke.ink ? { ink: stroke.ink } : {},
+      ...stroke.inkDynamics ? { inkDynamics: stroke.inkDynamics } : {},
       ...isComment(stroke) ? { comment: true } : {},
       startedAt: stroke.startedAt ?? stroke.createdAt - Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0)),
       points: stroke.points.map((point) => ({ ...point }))
     }));
-    return {
+    return require_ink_style().inheritCanonicalInk({
       id: strokes[0].id,
       originIds: originIds(strokes),
       createdAt: strokes.at(-1).createdAt,
@@ -10424,7 +11360,7 @@ var require_symbols = __commonJS((exports2, module2) => {
         confidence: match.confidence,
         source: match.source
       }
-    };
+    }, strokes);
   }
   function recognizeSymbolStrokes(document, matcher, options = {}) {
     return require_cooperative().drain(recognizeSymbolSteps(document, matcher, options));
@@ -10656,7 +11592,7 @@ var require_symbols = __commonJS((exports2, module2) => {
       const replacement = symbolReplacement(best.strokes, best.match, best.box, cellSize);
       const ids = best.strokes.map((stroke) => stroke.id);
       for (const id of ids) {
-        document.removeWetStroke(id);
+        document.removeWetStroke(id, { preserveHighlights: true });
         options.deferredBulletIds?.delete(id);
       }
       document.addWetStroke(replacement);
@@ -10982,7 +11918,8 @@ var require_spacing = __commonJS((exports2, module2) => {
           sourceNodes: this.sourceNodes,
           sourceWet: this.sourceWet,
           separations: this.before.separations,
-          reserves: this.before.contentReserves
+          reserves: this.before.contentReserves,
+          highlights: this.document.highlights
         });
         session.label = "spacing";
       }
@@ -11023,6 +11960,13 @@ var require_spacing = __commonJS((exports2, module2) => {
             }
           }
       }
+      if (session?.highlightFragmentIds.size) {
+        const { fragmentPolygons, polygonsBounds } = require_highlight_geometry();
+        for (const mark of session.highlightOriginals)
+          for (const fragment of mark.fragments)
+            if (session.highlightFragmentIds.has(fragment.id))
+              extend(polygonsBounds(fragmentPolygons(mark, fragment)));
+      }
       const result = { session, selection, bounds };
       this.cache.set(direction, result);
       return result;
@@ -11046,6 +11990,8 @@ var require_spacing = __commonJS((exports2, module2) => {
       this.wetOriginals = this.current?.wetOriginals || [];
       this.draftNodes = this.current?.draftNodes;
       this.previewKey = next;
+      this.highlightOriginals = this.current?.highlightOriginals || this.document.highlights;
+      this.highlightFragmentIds = this.current?.highlightFragmentIds || new Set;
       this.transform = { scale: 1, dx: axis === "x" ? sign * amount : 0, dy: axis === "y" ? sign * amount : 0 };
       this.changed = amount > 0.00000001;
       this.current?.update(this.transform);
@@ -11142,6 +12088,10 @@ var require_tools = __commonJS((exports2, module2) => {
     constructor(tools, nodeIds, options = {}) {
       this.tools = tools;
       this.engine = tools.engine;
+      this.document = this.engine.document;
+      this.history = this.engine.history;
+      this.historyIndex = this.history.index;
+      this.historyHead = this.history.entries.at(-1);
       this.before = options.before || this.engine.document.captureHistoryState();
       this.selection = options.selection || tools.resolver.selection(nodeIds);
       if (!this.selection.strokeIds.length)
@@ -11199,6 +12149,8 @@ var require_tools = __commonJS((exports2, module2) => {
       this.originals = copy(next.filter((node) => node.strokes.some((stroke) => ids.has(stroke.id))));
       this.wetOriginals = copy((options.sourceWet || document.wetStrokes).filter((stroke) => ids.has(stroke.id)));
       this.reserveOriginals = (options.reserves || document.contentReserves).slice();
+      this.highlightOriginals = options.highlights || document.highlights;
+      this.highlightFragmentIds = this.engine.highlights.fragmentIdsForStrokes(this.originals.flatMap((node) => node.strokes).concat(this.wetOriginals).flatMap(require_stroke_identity().strokeIdentityIds), { source: this.highlightOriginals, reserves: this.reserveOriginals });
       this.nodeIds = this.originals.map((node) => node.id);
       this.changed = false;
       this.closed = false;
@@ -11263,7 +12215,11 @@ var require_tools = __commonJS((exports2, module2) => {
         const wet = new Map(this.wetOriginals.map((stroke) => [stroke.id, transformStroke(stroke, this.transform)]));
         this.engine.document.wetStrokes = this.engine.document.wetStrokes.map((stroke) => wet.get(stroke.id) || stroke);
       }
-      this.engine.reserves.transformOwned(this.originals.flatMap((node) => node.strokes).concat(this.wetOriginals).flatMap(require_stroke_identity().strokeIdentityIds), this.transform, this.reserveOriginals);
+      this.engine.reserves.transformOwned(this.originals.flatMap((node) => node.strokes).concat(this.wetOriginals).flatMap(require_stroke_identity().strokeIdentityIds), this.transform, this.reserveOriginals, { highlights: false });
+      if (this.highlightFragmentIds.size) {
+        this.engine.document.highlights = require_highlights().transformHighlights(this.highlightOriginals, this.highlightFragmentIds, this.transform);
+        this.engine.document.highlightRevision++;
+      }
       if (this.nextSeparations)
         this.engine.document.separations = this.nextSeparations;
       if (this.remapSplits && this.splitNodeIds.size)
@@ -11274,6 +12230,10 @@ var require_tools = __commonJS((exports2, module2) => {
     commit() {
       if (this.closed)
         return false;
+      if (this.deferred && (this.engine.document !== this.document || this.engine.document.highlights !== this.highlightOriginals || this.engine.history !== this.history || this.history.index !== this.historyIndex || this.history.entries.at(-1) !== this.historyHead)) {
+        this.closed = true;
+        return false;
+      }
       if (!this.changed) {
         if (this.applied || !this.deferred && this.partitioned)
           this.engine.document.restoreState(this.before);
@@ -11308,6 +12268,12 @@ var require_tools = __commonJS((exports2, module2) => {
     }
     beginTransform(nodeIds, options) {
       return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options);
+    }
+    candidatesAt(point, radius = 0) {
+      return this.resolver.at(point, radius).map((node) => ({ kind: "field", id: node.id })).concat(this.engine.highlights.at(point, radius, { transformableOnly: true }));
+    }
+    beginTargetTransform(target, options) {
+      return target?.kind === "highlight" ? this.engine.highlights.beginTransform(target.id, options) : this.beginTransform(target?.id || target, options);
     }
     beginSpacing(point, options) {
       return new (require_spacing()).SpacingSession(this, point, options);
@@ -11559,7 +12525,8 @@ var require_engine = __commonJS((exports2, module2) => {
   } = require_primitives();
   var { computeBBox, createId } = require_geometry();
   var { snapPrimitiveStroke } = require_snapping();
-  var { findEraseTargets } = require_erase_gesture();
+  var { findEraseTargets, findHighlightEraseTargets } = require_erase_gesture();
+  var { Highlights } = require_highlights();
   var { recognizeArrow, ARROW_GAP_MS } = require_arrows();
   var { normalizeCanvas, magnetizeStroke } = require_paper();
   var { SymbolMatcher, recognizeSymbolStrokes, symbolReplacement } = require_symbols();
@@ -11643,6 +12610,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.colors = new StrokeColorGroups(this);
       this.embeds = new MarkdownEmbeds(this);
       this.reserves = new ContentReserves(this);
+      this.highlights = new Highlights(this);
     }
     getMergeOptions() {
       return {
@@ -11760,7 +12728,8 @@ var require_engine = __commonJS((exports2, module2) => {
         canvas: this.document.canvas,
         canvasModeStored: this.document.canvasModeStored,
         wetStrokes: this.document.wetStrokes.length,
-        nodes: this.document.nodes.length
+        nodes: this.document.nodes.length,
+        highlights: this.document.highlights.length
       };
     }
     enableInkCapture() {
@@ -11879,7 +12848,7 @@ var require_engine = __commonJS((exports2, module2) => {
       if (!pending.length)
         return 0;
       for (const stroke of pending)
-        this.document.removeWetStroke(stroke.id);
+        this.document.removeWetStroke(stroke.id, { preserveHighlights: true });
       for (const stroke of pending) {
         yield;
         const result = this.addStroke(stroke.points, {
@@ -11903,6 +12872,7 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       this.document.rebuildIndexesAndGrid();
       pruneStrokeLinks(this.document);
+      this.highlights.reconcile();
       return pending.length;
     }
     warmPrimitiveCache(stroke) {
@@ -11992,6 +12962,7 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       this.document.rebuildIndexesAndGrid();
       pruneStrokeLinks(this.document);
+      this.highlights.reconcile();
       this.history.record({ label, before, after: this.document.captureHistoryState() });
       return strokes.length;
     }
@@ -12057,6 +13028,7 @@ var require_engine = __commonJS((exports2, module2) => {
         document.barrierCells = result.grid.barriers;
       if (result.symbolSuggestions)
         this.setSymbolSuggestions(result.symbolSuggestions);
+      this.highlights.reconcile();
       if (operation === "compile") {
         this.history.record({ label: "compile", before, after: document.captureHistoryState() });
       } else if (result.symbolChanged) {
@@ -12101,18 +13073,22 @@ var require_engine = __commonJS((exports2, module2) => {
         if (label !== "erase" && !meta.deferRecognition)
           this.adaptEllipses();
         inheritWaveColor(stroke, { strokes: this.getContentStrokes(), cellSize: this.document.cellSize });
-        if (!meta.deferLinkPruning)
+        if (!meta.deferLinkPruning) {
           pruneStrokeLinks(this.document);
+          this.highlights.reconcile();
+        }
         if (before)
           this.history.record({ label, before, after: this.document.captureHistoryState() });
       };
-      const eraseTargets = meta.skipErase ? [] : this.previewErase(meta.erasePoints || stroke.points, meta.eraseState);
-      if (eraseTargets.length) {
+      const eraseTargets = meta.skipErase ? { strokeIds: [], highlightIds: [] } : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState, { final: true });
+      if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
         this.lastStrokeChange.nodesChanged = true;
-        this.document.removeStrokes(eraseTargets.map((item) => item.id));
+        if (eraseTargets.strokeIds.length)
+          this.document.removeStrokes(eraseTargets.strokeIds);
+        this.highlights.delete(eraseTargets.highlightIds, { recordHistory: false });
         this.recentGestureStrokes = [];
         record("erase");
-        return { gesture: "erase", erasedStrokeIds: eraseTargets.map((item) => item.id) };
+        return { gesture: "erase", erasedStrokeIds: eraseTargets.strokeIds, erasedHighlightIds: eraseTargets.highlightIds };
       }
       stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
       this.bindStrokeToEllipse(stroke, meta);
@@ -12223,7 +13199,7 @@ var require_engine = __commonJS((exports2, module2) => {
         stroke = magnetizeStroke(snapped.stroke, this.document.canvas);
         for (const target of snapped.targets) {
           if (!target.node)
-            this.document.removeWetStroke(target.stroke.id);
+            this.document.removeWetStroke(target.stroke.id, { preserveHighlights: true });
         }
       }
       if (deferLines && !snapped && !arrow?.pending) {
@@ -12285,6 +13261,29 @@ var require_engine = __commonJS((exports2, module2) => {
     previewErase(points, state = null) {
       return this.options.scratchErase ? findEraseTargets(points, () => this.getContentStrokes().filter((stroke) => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, (stroke) => this.widths.width(stroke)) : [];
     }
+    previewEraseTargets(points, state = null, { final = false } = {}) {
+      const result = { strokeIds: [], highlightIds: [], revision: this.highlights.revision };
+      if (!this.options.scratchErase)
+        return result;
+      result.strokeIds = this.previewErase(points, state).map((stroke) => stroke.id);
+      if (state)
+        state.inkActive = state.active === true;
+      result.highlightIds = findHighlightEraseTargets(points, this.highlights, state, {
+        final,
+        inkActive: result.strokeIds.length > 0 || state?.active === true,
+        isFragmentVisible: (fragment, mark) => this.highlightInteractionFilter?.(fragment, mark) !== false && this.highlightEraseFilter?.(fragment, mark) !== false
+      });
+      return result;
+    }
+    addHighlight(points, options) {
+      return this.highlights.add(points, options);
+    }
+    addHighlightSteps(points, options) {
+      return this.highlights.addSteps(points, options);
+    }
+    deleteHighlight(id, options) {
+      return this.highlights.delete(id, options);
+    }
     reprocessArrows() {
       this.resolvePendingPrimitives();
       const before = this.document.captureHistoryState();
@@ -12335,6 +13334,7 @@ var require_engine = __commonJS((exports2, module2) => {
         this.recentGestureStrokes = [];
         this.primitiveCache = new WeakMap;
         this.pipeline = this.createPipeline();
+        this.highlights.reconcile();
         this.history.record({ label: "arrows", before, after: this.document.captureHistoryState() });
       }
       return count;
@@ -12348,6 +13348,7 @@ var require_engine = __commonJS((exports2, module2) => {
         this.document.restoreState(before);
         return null;
       }
+      this.highlights.reconcile();
       this.history.record({
         label: "compile",
         before,
@@ -12475,6 +13476,12 @@ var require_engine = __commonJS((exports2, module2) => {
     getContentStrokes() {
       return this.document.getContentStrokes();
     }
+    getHighlights() {
+      return this.document.highlights;
+    }
+    hasContent() {
+      return this.getContentStrokes().length > 0 || this.document.highlights.length > 0 || this.document.contentReserves.length > 0;
+    }
     queryNearPoint(x, y, radius) {
       return this.document.grid.queryNearPoint(x, y, radius);
     }
@@ -12485,7 +13492,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.document.setCanvasHeight(height);
     }
     setCanvas(options) {
-      if (this.getContentStrokes().length)
+      if (this.hasContent())
         return false;
       this.history.clear();
       this.recentGestureStrokes = [];
@@ -12608,7 +13615,7 @@ var require_background_state = __commonJS((exports2, module2) => {
         byId.set(stroke.id, { ...metadata2, points: points2 });
         continue;
       }
-      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && cached.stroke.comment === stroke.comment && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform && Boolean(cached.stroke.primitiveSources) === Boolean(stroke.primitiveSources)) {
+      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && cached.stroke.comment === stroke.comment && equalValue(cached.stroke.ink, stroke.ink) && equalValue(cached.stroke.inkDynamics, stroke.inkDynamics) && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform && equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) && equalValue(cached.stroke.originalStrokes, stroke.originalStrokes) && equalValue(cached.stroke.symbol, stroke.symbol) && equalValue(cached.stroke.arrow, stroke.arrow)) {
         byId.set(stroke.id, cached.stroke);
         continue;
       }

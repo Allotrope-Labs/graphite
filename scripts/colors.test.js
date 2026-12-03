@@ -192,4 +192,18 @@ describe("HSV palette geometry", () => {
       }
     }
   });
+  test("cached hue ring agrees with HSV and each wheel reuses its raster image", () => {
+    let image, allocations = 0, rasters = 0;
+    const ctx = new Proxy({ createImageData: (w, h) => { allocations++; return { data: new Uint8ClampedArray(w * h * 4) }; }, putImageData: value => { image = value; rasters++; } }, { get: (target, key) => target[key] || (() => {}) });
+    const doc = { createElement: () => ({ setAttribute() {}, getContext: () => ctx }) }, wheel = new ColorWheel(doc);
+    wheel.draw({ h: 17, s: .5, v: .7 }); const first = image;
+    for (let y = 0; y < 432; y += 7) for (let x = 0; x < 432; x += 7) {
+      const dx = (x + .5) / 2 - 108, dy = (y + .5) / 2 - 108, r = Math.hypot(dx, dy);
+      if (r < 88 || r > 108) continue;
+      const i = (y * 432 + x) * 4, rgb = hsvToRGB((Math.atan2(dy, dx) * 180 / Math.PI + 450) % 360, 1, 1);
+      expect([...image.data.slice(i, i + 4)]).toEqual([...rgb, 255]);
+    }
+    wheel.draw({ h: 17, s: .8, v: .9 }); expect(rasters).toBe(1);
+    wheel.draw({ h: 133, s: .8, v: .9 }); expect(image).toBe(first); expect(allocations).toBe(1); expect(rasters).toBe(2);
+  });
 });

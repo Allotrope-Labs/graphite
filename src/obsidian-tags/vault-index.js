@@ -3,6 +3,7 @@ const { normalizeStrokeTags } = require("../../engine/stroke-tags");
 const { normalizeFileLinks } = require("../../engine/file-links");
 const { normalizeMarkdownEmbeds } = require("../../engine/markdown-embeds");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
+const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("../../engine/document-format");
 const EXTENSIONS = new Set(["gph", "graphite"]);
 
 function isGraphite(file) { return !!file && EXTENSIONS.has(file.extension?.toLowerCase()); }
@@ -10,7 +11,8 @@ function isGraphite(file) { return !!file && EXTENSIONS.has(file.extension?.toLo
 function tagProjection(raw) {
   let data;
   try { data = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return { text: "", cache: {}, groups: [], fileLinks: [], valid: false }; }
-  if (!data || typeof data !== "object" || (data.version != null && data.version > 4)) return { text: "", cache: {}, groups: [], fileLinks: [], valid: false };
+  if (!data || typeof data !== "object" || (data.format && data.format !== DOCUMENT_FORMAT) ||
+      (data.version != null && data.version > DOCUMENT_VERSION)) return { text: "", cache: {}, groups: [], fileLinks: [], valid: false };
   const strokes = [...(Array.isArray(data?.wetStrokes) ? data.wetStrokes : []),
     ...(Array.isArray(data?.nodes) ? data.nodes.flatMap(node => Array.isArray(node?.strokes) ? node.strokes : []) : [])];
   const available = new Set(strokes.filter(stroke => stroke && typeof stroke.id === "string").flatMap(strokeIdentityIds));

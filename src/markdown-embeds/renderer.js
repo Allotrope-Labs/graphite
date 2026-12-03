@@ -247,6 +247,7 @@ class MarkdownEmbedRenderer {
     if (this.pendingRefresh) this.sync();
   }
   syncVisibility(refreshReading = true) {
+    if (this.reading) this.maskReadingInk();
     // A viewport update can replace every visible page, including during
     // compositor-only coast. Render newcomers before retiring the old readers.
     if (refreshReading && this.reading && !this.doc.hidden && !this.view.drawing && (!this.hasContact || this.canvasPointer)) { this.sync(); return; }
@@ -364,6 +365,36 @@ class MarkdownEmbedRenderer {
     if (press?.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
     if (nativeCapture?.hasPointerCapture?.(nativePointer)) nativeCapture.releasePointerCapture(nativePointer);
   }
+  maskReadingInk() {
+    this.masked ||= [];
+    const groups = [this.view.highlightGroup, this.view.nodeGroup, this.view.wetGroup, this.view.activeGroup].filter(Boolean);
+    for (const group of new Set(groups)) {
+      if (this.masked.some(entry => entry.group === group)) continue;
+      const mask = group.getAttribute("mask"), parent = group.parentNode;
+      if (mask && mask !== "none" && parent) {
+        // Multiplying masks on separate ancestors preserves the live coverage
+        // mask. Its owner may update it while the Markdown reader is open.
+        const wrapper = this.svg("g", { class: "graphite-reading-ink", mask: `url(#${this.maskId})` });
+        parent.insertBefore(wrapper, group); wrapper.appendChild(group);
+        this.masked.push({ group, wrapper });
+      } else {
+        this.masked.push({ group, mask }); group.setAttribute("mask", `url(#${this.maskId})`);
+      }
+    }
+  }
+  restoreReadingInk() {
+    for (const { group, mask, wrapper } of this.masked || []) {
+      if (wrapper) {
+        if (group.parentNode === wrapper) {
+          if (wrapper.parentNode) wrapper.parentNode.insertBefore(group, wrapper); else wrapper.removeChild(group);
+        }
+        wrapper.remove();
+      } else if (group.getAttribute("mask") === `url(#${this.maskId})`) {
+        mask == null ? group.removeAttribute("mask") : group.setAttribute("mask", mask);
+      }
+    }
+    this.masked = null;
+  }
   enterReading(id) {
     const item = this.items.get(id); if (!item || item.host.getAttribute("aria-hidden") === "true") return false;
     if (this.view.foldEditor?.session) return false;
@@ -373,8 +404,7 @@ class MarkdownEmbedRenderer {
     this.view.flashcards?.cancelContact(); this.view.flashcards?.closeMenu(); this.view.strokeLinks?.reset();
     this.reading = { id, pages: new Map() };
     for (const entry of this.items.values()) this.readingObserver?.observe(entry.foreign);
-    this.masked = [this.view.nodeGroup, this.view.wetGroup, this.view.activeGroup].map(group => ({ group, mask: group.getAttribute("mask") }));
-    for (const { group } of this.masked) group.setAttribute("mask", `url(#${this.maskId})`);
+    this.maskReadingInk();
     this.exitButton = this.doc.createElement("button"); this.exitButton.className = "graphite-markdown-exit"; this.exitButton.textContent = "К письму";
     this.exitButton.setAttribute("data-graphite-ui", "true"); this.exitButton.addEventListener("click", () => this.exitReading()); this.view.contentEl.appendChild(this.exitButton);
     this.view.scrollEl.focus?.({ preventScroll: true }); this.syncVisibility();
@@ -404,8 +434,8 @@ class MarkdownEmbedRenderer {
     this.reading = null;
     if (press?.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
     if (nativeCapture?.hasPointerCapture?.(nativePointer)) nativeCapture.releasePointerCapture(nativePointer);
-    for (const { group, mask } of this.masked || []) mask == null ? group.removeAttribute("mask") : group.setAttribute("mask", mask);
-    this.masked = null; this.exitButton?.remove(); this.exitButton = null; this.view.scrollEl.focus?.({ preventScroll: true });
+    this.restoreReadingInk();
+    this.exitButton?.remove(); this.exitButton = null; this.view.scrollEl.focus?.({ preventScroll: true });
     if (flush) this.flush();
   }
   suspendReading() {

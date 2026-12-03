@@ -153,8 +153,8 @@ function mergePaths(stroke, points, start, end, options) {
   }
   const sources = [...new Set(targets.flatMap(target => target.stroke.primitiveSources || [target.stroke])
     .concat(stroke.primitiveSources || [stroke]))].sort((a, b) => a.createdAt - b.createdAt);
-  const combined = { ...stroke, originIds:originIds(sources), points: joined, bbox: computeBBox(joined), primitiveSources: sources,
-    originalStrokes:require("./ink-sources").inkSources(sources) };
+  const combined = require("./ink-style").inheritCanonicalInk({ ...stroke, originIds:originIds(sources), points: joined, bbox: computeBBox(joined), primitiveSources: sources,
+    originalStrokes:require("./ink-sources").inkSources(sources) }, sources);
   const shape = straightenShapeStroke(combined, options);
   if (shape) {
     delete shape.stroke.anchorStart;

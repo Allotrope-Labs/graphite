@@ -1,6 +1,7 @@
 const { normalizeSymbol } = require("./symbol-data");
 const { normalizeColor } = require("./color-values");
 const { normalizeCallout } = require("./callouts");
+const { normalizeInk, normalizeInkDynamics } = require("./ink-style");
 let idCounter = 0;
 
 function createId(prefix = "id") {
@@ -75,10 +76,13 @@ function normalizeBBox(bbox) {
 function createStroke(rawPoints, options = {}) {
   const points = [];
   const source = Array.isArray(rawPoints) ? rawPoints : [];
-  for (const raw of source) {
+  const ink = normalizeInk(options.ink), dynamics = ink?.penType === "handwriting" ? normalizeInkDynamics(options.inkDynamics, source.length) : null;
+  const accepted = dynamics ? [] : null;
+  for (const [index, raw] of source.entries()) {
     const point = normalizePoint(raw);
     if (point) {
       points.push(point);
+      if (accepted) accepted.push(index);
     }
   }
   if (points.length === 0) {
@@ -92,7 +96,9 @@ function createStroke(rawPoints, options = {}) {
     createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
     ...(options.comment === true ? { comment: true } : {}),
     ...(Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter(id => typeof id === "string" && id))] } : {}),
-    ...(normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {})
+    ...(normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {}),
+    ...(ink ? { ink } : {}),
+    ...(dynamics ? { inkDynamics: accepted.length === source.length ? dynamics : { ...dynamics, factors: accepted.map(index => dynamics.factors[index]) } } : {})
   };
 }
 
@@ -108,9 +114,12 @@ function normalizeStroke(raw) {
     createdAt: raw.createdAt,
     bbox: raw.bbox,
     color: raw.color,
+    ink: raw.ink,
+    inkDynamics: raw.inkDynamics,
     comment: raw.comment,
     originIds: raw.originIds
   });
+  if (!stroke) return null;
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
   }
@@ -201,6 +210,10 @@ function normalizeStroke(raw) {
       residual: Number.isFinite(raw.wave.residual) ? raw.wave.residual : 0,
       peakSpread: Number.isFinite(raw.wave.peakSpread) ? raw.wave.peakSpread : 0
     };
+  }
+  if (stroke.primitive) {
+    if (stroke.ink) stroke.ink = { ...stroke.ink, penType: "standard" };
+    delete stroke.inkDynamics;
   }
   return stroke;
 }

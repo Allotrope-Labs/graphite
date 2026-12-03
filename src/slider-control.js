@@ -18,7 +18,8 @@ function ease(progress) {
 class SliderControl {
   constructor(view, session, options) {
     this.view = view; this.session = session; this.doc = view.svg.ownerDocument; this.win = this.doc.defaultView;
-    this.options = options; this.steps = options.max / options.step;
+    this.options = options; this.min = Number.isFinite(options.min) ? options.min : 0;
+    this.steps = (options.max - this.min) / options.step;
     this.frame = null; this.expansionFrame = null; this.expansion = 0;
     this.pointer = null; this.keyboard = false; this.destroyed = false;
     const el = this.element = this.doc.createElement("div"); el.className = "graphite-width-control";
@@ -27,17 +28,27 @@ class SliderControl {
     const label = this.doc.createElement("span"); label.textContent = options.label;
     this.readout = this.doc.createElement("span"); this.readout.className = "graphite-width-value"; header.append(label, this.readout);
     this.slider = this.doc.createElement("div"); this.slider.className = "graphite-width-slider"; this.slider.tabIndex = 0;
-    for (const [key, value] of Object.entries({ role: "slider", "aria-label": options.label, "aria-valuemin": "0", "aria-valuemax": String(options.max), "aria-orientation": "horizontal" })) this.slider.setAttribute(key, value);
+    for (const [key, value] of Object.entries({ role: "slider", "aria-label": options.label, "aria-valuemin": String(this.min), "aria-valuemax": String(options.max), "aria-orientation": "horizontal" })) this.slider.setAttribute(key, value);
     this.rail = this.doc.createElement("div"); this.rail.className = "graphite-width-rail";
     this.fill = this.doc.createElement("div"); this.fill.className = "graphite-width-fill"; this.rail.appendChild(this.fill);
-    for (let i = 0; i <= this.steps; i++) {
-      const tick = this.doc.createElement("span"); tick.className = `graphite-width-tick${i % (options.majorEvery || 5) === 0 ? " is-major" : ""}`;
-      tick.style.left = `${i / this.steps * 100}%`; tick.setAttribute("aria-hidden", "true"); this.rail.appendChild(tick);
+    const ticks = options.ticks || Array.from({ length: Math.floor(this.steps) + 1 }, (_, i) => ({ value: this.valueAt(i), major: i % (options.majorEvery || 5) === 0 }));
+    const marked = new Set();
+    for (const item of ticks) {
+      const value = typeof item === "number" ? item : item.value;
+      if (!Number.isFinite(value) || value < this.min || value > options.max || marked.has(value)) continue;
+      marked.add(value);
+      const tick = this.doc.createElement("span"); tick.className = `graphite-width-tick${typeof item === "number" || item.major ? " is-major" : ""}`;
+      tick.style.left = `${(value - this.min) / (options.max - this.min) * 100}%`; tick.setAttribute("aria-hidden", "true"); this.rail.appendChild(tick);
+    }
+    if (Number.isFinite(options.defaultValue) && options.defaultValue >= this.min && options.defaultValue <= options.max) {
+      const tick = this.defaultTick = this.doc.createElement("span"); tick.className = "graphite-width-tick is-default";
+      tick.style.left = `${(options.defaultValue - this.min) / (options.max - this.min) * 100}%`;
+      tick.setAttribute("aria-hidden", "true"); this.rail.appendChild(tick);
     }
     this.thumb = this.doc.createElement("div"); this.thumb.className = "graphite-width-thumb"; this.thumb.setAttribute("aria-hidden", "true");
     const svg = this.doc.createElementNS("http://www.w3.org/2000/svg", "svg");
     for (const [name, value] of Object.entries({ viewBox: "0 0 20 20", width: "20", height: "20", "shape-rendering": "geometricPrecision" })) svg.setAttribute(name, value);
-    for (const [d, width, opacity = "1"] of options.icon) {
+    for (const [d, width, opacity = "1"] of options.icon || []) {
       const path = this.doc.createElementNS("http://www.w3.org/2000/svg", "path");
       for (const [name, value] of Object.entries({ d, fill: "none", stroke: "currentColor", "stroke-width": width, "stroke-linecap": "round", "stroke-linejoin": "round", opacity })) path.setAttribute(name, value);
       svg.appendChild(path);
@@ -46,9 +57,15 @@ class SliderControl {
     this.thumbPosition = this.doc.createElement("div"); this.thumbPosition.className = "graphite-width-thumb-position";
     this.thumbPosition.appendChild(this.thumb); this.rail.appendChild(this.thumbPosition); this.slider.appendChild(this.rail);
     const ends = this.ends = this.doc.createElement("div"); ends.className = "graphite-width-ends"; ends.setAttribute("aria-hidden", "true");
-    for (const value of [options.format(0), options.format(options.max)]) { const span = this.doc.createElement("span"); span.textContent = value; ends.appendChild(span); }
+    for (const value of [options.format(this.min), options.format(options.max)]) { const span = this.doc.createElement("span"); span.textContent = value; ends.appendChild(span); }
+    if (this.defaultTick) {
+      const label = this.defaultLabel = this.doc.createElement("span"); label.className = "graphite-width-default-label";
+      label.textContent = options.defaultLabel || `${options.format(options.defaultValue)} · по умолчанию`;
+      label.style.left = `${(options.defaultValue - this.min) / (options.max - this.min) * 100}%`; ends.appendChild(label);
+    }
     el.append(header, this.slider, ends);
     this.onBlur = () => {
+      if (this.suspended) return;
       this.slider.classList.remove("is-pointer-input");
       if (options.cancelOnBlur) this.cancel(); else if (this.keyboard) this.finish("blur");
     };
@@ -59,15 +76,16 @@ class SliderControl {
   }
   now() { return this.win.performance.now(); }
   clamp(value) { return Math.max(0, Math.min(this.steps, value)); }
+  valueAt(index) { return Number((this.min + this.clamp(index) * this.options.step).toFixed(10)); }
   get extraHeight() { return this.expansion * EXPANSION_PX; }
   get expansionHeight() { return EXPANSION_PX; }
   refresh() {
-    const state = this.session.state(); this.mixed = state.mixed; this.index = state[this.options.valueKey || "value"] / this.options.step;
+    const state = this.session.state(); this.mixed = state.mixed; this.index = this.clamp((state[this.options.valueKey || "value"] - this.min) / this.options.step);
     this.slider.setAttribute("aria-disabled", String(!state.count));
     this.describe(); this.position(this.index, true);
   }
   describe() {
-    const value = Math.round(this.index * this.options.step);
+    const value = this.valueAt(this.index);
     this.readout.textContent = this.mixed ? "Разные" : this.options.format(value);
     this.element.classList.toggle("is-mixed", this.mixed);
     this.slider.setAttribute("aria-valuenow", String(value));
@@ -137,7 +155,7 @@ class SliderControl {
   choose(index) {
     index = this.clamp(Math.round(index));
     if (!this.mixed && index === this.index) return;
-    this.index = index; this.mixed = false; this.describe(); this.position(index); this.session.update(index * this.options.step);
+    this.index = index; this.mixed = false; this.describe(); this.position(index); this.session.update(this.valueAt(index));
   }
   coordinate(event, initial = false) {
     const rect = this.rail.getBoundingClientRect(), width = rect.width || rect.right - rect.left;
@@ -192,15 +210,22 @@ class SliderControl {
   }
   finish(reason) {
     this.keyboard = false;
-    if (this.session.preview !== null) this.session.commit(Math.round(this.index * this.options.step));
+    if (this.session.preview !== null) this.session.commit(this.valueAt(this.index));
     this.refreshAfterEdit(); this.setExpanded(false); this.options.onFinish?.(reason);
   }
-  refreshAfterEdit() { const state = this.session.state(); this.index = state[this.options.valueKey || "value"] / this.options.step; this.mixed = state.mixed; this.describe(); this.position(this.index); }
+  refreshAfterEdit() { const state = this.session.state(); this.index = this.clamp((state[this.options.valueKey || "value"] - this.min) / this.options.step); this.mixed = state.mixed; this.describe(); this.position(this.index); }
   cancel() {
     const pointer = this.pointer; this.pointer = null; this.keyboard = false; this.session.cancel(); this.refresh(); this.setExpanded(false);
     if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
     this.options.onCancel?.();
   }
+  suspend() {
+    this.suspended = true;
+    const pointer = this.pointer; this.pointer = null; this.keyboard = false; this.session.cancel();
+    if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
+    for (const key of ["frame", "expansionFrame"]) { if (this[key] !== null) this.win.cancelAnimationFrame(this[key]); this[key] = null; }
+  }
+  resume() { this.suspended = false; this.refresh(); this.setExpanded(true, true); }
   destroy() {
     if (this.destroyed) return; this.cancel(); this.destroyed = true;
     if (this.frame !== null) this.win.cancelAnimationFrame(this.frame); this.frame = null;

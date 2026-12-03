@@ -2,6 +2,7 @@ const { bboxOfStrokes, pointInBBox, cellPairs, extractBoundary } = require("../.
 const { renderOverlay, corners } = require("./overlay");
 const { StrokeLinkTool, STROKE_LINK_TOOL } = require("./stroke-link");
 const { SpacingTool, SPACING_TOOL } = require("./spacing");
+const { prepareStrokePath,handwritingStroke } = require("../ink-outline");
 const TRANSFORM_TAP_DRIFT_PX = 4;
 
 const TOOL_DEFINITIONS = Object.freeze([
@@ -15,6 +16,7 @@ class ToolHost {
   constructor(view, { svg, requestFrame, cancelFrame }) {
     this.view = view; this.svg = svg; this.requestFrame = requestFrame; this.cancelFrame = cancelFrame;
     this.mode = null; this.selectedIds = []; this.bbox = null; this.gesture = null; this.frame = null;
+    this.selectedHighlightIds = [];
   }
 
   get busy() { return Boolean(this.gesture); }
@@ -22,8 +24,9 @@ class ToolHost {
 
   get livePreview() {
     const session = this.gesture?.session;
-    return session?.deferred && session.selection.strokeIds.length
-      ? { movingIds: new Set(session.selection.strokeIds), transform: session.transform || {} } : null;
+    return session?.deferred && (session.selection.strokeIds.length || session.highlightFragmentIds?.size)
+      ? { movingIds: new Set(session.selection.strokeIds), fragmentIds:session.highlightFragmentIds,
+        highlightIds:session.selection.highlightIds, transform: session.transform || {} } : null;
   }
 
   activate(id, context) {
@@ -35,7 +38,7 @@ class ToolHost {
     this.view.resetSpaceTaps();
     this.cancelGesture(); this.view.abortActiveStroke(); this.view.cancelTimer();
     this.adapter?.destroy();this.adapter=null;
-    this.mode = id; this.selectedIds = []; this.bbox = null;
+    this.mode = id; this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
     if(id==="stroke-link")this.adapter=new StrokeLinkTool(this,context);
     if(id==="spacing")this.adapter=new SpacingTool(this);
     this.view.strokeLinks?.reset({ preserveMenuExit: true });
@@ -48,7 +51,7 @@ class ToolHost {
   deactivate() {
     this.view.resetSpaceTaps();
     if (this.view.pressMode === "tool" || (this.mode && this.view.pressMode === "pie")) this.view.abortActiveStroke();
-    this.cancelGesture(); this.mode = null; this.selectedIds = []; this.bbox = null;
+    this.cancelGesture(); this.mode = null; this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
     this.adapter?.destroy();this.adapter=null;
     this.view.refreshLinkStyles?.();
     this.view.scrollEl.classList.remove("has-field-tool"); this.status(); this.render();
@@ -75,10 +78,26 @@ class ToolHost {
         maxY:origin.y + (box.maxY - origin.y) * scale + dy };
       return;
     }
+    if (this.selectedHighlightIds.length) {
+      this.selectedHighlightIds = this.selectedHighlightIds.filter(id => this.view.engine.highlights.get(id) && this.view.engine.highlights.bounds(id));
+      this.bbox = this.view.engine.highlights.bounds(this.selectedHighlightIds); return;
+    }
     const nodes = this.selectedIds.map(id => this.view.engine.document.getNode(id)).filter(Boolean);
     this.selectedIds = nodes.map(node => node.id);
     const visible = nodes.map(node => this.view.engine.tools.resolver.interactionNode(node)).filter(Boolean);
     this.bbox = visible.length ? bboxOfStrokes(visible.flatMap(node => node.strokes)) : null;
+  }
+
+  get selectedTargets() { return this.selectedIds.map(id => ({kind:"field",id})).concat(this.selectedHighlightIds.map(id => ({kind:"highlight",id}))); }
+
+  selectTarget(target) {
+    this.selectedIds = target?.kind === "field" ? [target.id] : [];
+    this.selectedHighlightIds = target?.kind === "highlight" ? [target.id] : [];
+  }
+
+  restoreSelection(session) {
+    this.selectedIds = session.selection.nodeIds || [];
+    this.selectedHighlightIds = session.selection.highlightIds || [];
   }
 
   pointerDown(event) {
@@ -90,24 +109,26 @@ class ToolHost {
     const p = this.view.getPoint(event), radius = 14 / this.view.zoom, tools = this.view.engine.tools;
     let handle = -1;
     if (this.mode === "transform" && this.bbox) handle = corners(this.bbox).findIndex(q => Math.hypot(q.x - p.x, q.y - p.y) <= radius);
-    const overlaps = this.mode === "transform" && handle < 0 ? tools.resolver.at(p, 0) : [];
-    const candidates = overlaps.length ? overlaps : tools.resolver.at(p, radius);
+    const overlaps = this.mode === "transform" && handle < 0 ? tools.candidatesAt(p, 0) : [];
+    const candidates = overlaps.length ? overlaps : this.mode === "transform" ? tools.candidatesAt(p,radius) : tools.resolver.at(p, radius);
     if (this.mode === "transform") {
       // A nearby field is selectable, but only actual shared field coverage
       // needs tap/drag arbitration. Scale handles always transform immediately.
       const tapIds = overlaps.length > 1 ? overlaps.map(node => node.id) : null;
-      const tapIndex = tapIds ? tapIds.findIndex(id => this.selectedIds.includes(id)) : -1;
-      if (handle < 0 && (tapIds || !this.bbox || !pointInBBox(p.x, p.y, this.bbox))) {
+      const tapTargets = tapIds ? overlaps : null;
+      const tapIndex = tapTargets ? tapTargets.findIndex(target => this.selectedTargets.some(selected => selected.kind === target.kind && selected.id === target.id)) : -1;
+      if (handle < 0 && (tapIds || !this.bbox || !pointInBBox(p.x, p.y, this.bbox) ||
+        this.selectedHighlightIds.length && !candidates.some(target=>target.kind === "highlight" && this.selectedHighlightIds.includes(target.id)))) {
         const node = tapIds ? overlaps[Math.max(0, tapIndex)] : candidates[0];
-        this.selectedIds = node ? [node.id] : [];
+        this.selectTarget(node);
       }
-      if (!this.selectedIds.length) { this.bbox = null; this.render(); this.resumeTimer(); return true; }
+      if (!this.selectedTargets.length) { this.bbox = null; this.render(); this.resumeTimer(); return true; }
       if (this.view.engine.getNodes().some(node => !this.view.renderedNodes.has(node.id))) this.view.renderAll();
-      const session = tools.beginTransform(this.selectedIds, { deferred:true });
+      const session = this.selectedHighlightIds.length ? tools.beginTargetTransform(this.selectedTargets[0],{deferred:true}) : tools.beginTransform(this.selectedIds, { deferred:true });
       this.selectedIds = session.nodeIds;
-      this.bbox = bboxOfStrokes(session.originals.flatMap(node => node.strokes).filter(stroke => this.view.isStrokeVisible(stroke)));
+      this.bbox = session.selection.kind === "highlight" ? session.selection.bbox : bboxOfStrokes(session.originals.flatMap(node => node.strokes).filter(stroke => this.view.isStrokeVisible(stroke)));
       const boxCorners = corners(this.bbox), anchor = handle >= 0 ? boxCorners[(handle + 2) % 4] : null;
-      this.gesture = { pointerId: event.pointerId, start: p, session, anchor, tapIds, tapIndex,
+      this.gesture = { pointerId: event.pointerId, start: p, session, anchor, tapIds, tapTargets, tapIndex,
         selectionBBox: this.bbox,
         handlePoint: handle >= 0 ? boxCorners[handle] : null };
     } else {
@@ -185,7 +206,7 @@ class ToolHost {
       preview = { key, nodes:[], layers:[], temporary:[], placements:[], hidden:[], widthPaths:[], transforms:[] };
       for (const stroke of session.wetOriginals || []) {
         const path = this.view.strokePaths.get(stroke.id);
-        if (path) { preview.layers.push(path); preview.widthPaths.push({ path, width:this.view.strokeWidth(stroke) }); }
+        if (path) { preview.layers.push(path); preview.widthPaths.push({ path, stroke, width:this.view.strokeWidth(stroke) }); }
       }
       for (const original of session.originals) {
         const source = sourceByStroke.get(original.strokes[0].id), rendered = this.view.renderedNodes.get(source.id);
@@ -195,7 +216,7 @@ class ToolHost {
           preview.layers.push(rendered.nodeLayer, rendered.debugLayer);
           for (const stroke of original.strokes) {
             const path = this.view.strokePaths.get(stroke.id);
-            if (path) preview.widthPaths.push({ path, width: this.view.strokeWidth(stroke) });
+            if (path) preview.widthPaths.push({ path, stroke, width: this.view.strokeWidth(stroke) });
           }
         } else {
           // A container may own only some strokes of a text node. Stage its
@@ -217,7 +238,8 @@ class ToolHost {
             if (moving) {
               preview.nodes.push(visual); preview.layers.push(fragment.nodeLayer,fragment.debugLayer);
               const paths = [...fragment.nodeLayer.children].filter(path => (path.getAttribute("class") || "").split(/\s+/).includes("graphite-stroke"));
-              for (let i = 0; i < visual.strokes.length; i++) preview.widthPaths.push({ path: paths[i], width: this.view.strokeWidth(visual.strokes[i]) });
+              for (let i = 0; i < visual.strokes.length; i++) if (paths[i])
+                preview.widthPaths.push({ path:paths[i], stroke:visual.strokes[i], width:this.view.strokeWidth(visual.strokes[i]) });
             }
           }
         }
@@ -230,12 +252,16 @@ class ToolHost {
     const matrix = `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`;
     for (const layer of preview.layers) layer.setAttribute("transform",matrix);
     // Geometry scales, visual pen width does not. Match the committed transform.
-    for (const { path, width } of preview.widthPaths) path.style.setProperty("--graphite-stroke-width", String(width / scale));
+    for (const { path, stroke, width } of preview.widthPaths) {
+      path.style.setProperty("--graphite-stroke-width",String(width / scale));
+      if (handwritingStroke(stroke)) path.setAttribute("d",prepareStrokePath(stroke,width,{transform:session.transform || {}}).d);
+    }
     const moving = { movingIds:new Set(session.selection.strokeIds), transform:session.transform || {} };
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops(moving);
     this.view.flashcards?.sync(moving);
     this.view.syncCallouts?.(moving);
     this.view.markdownEmbeds?.sync(moving);
+    this.view.highlightRenderer?.sync({moving:session});
     return matrix;
   }
 
@@ -243,7 +269,10 @@ class ToolHost {
     for (const { layer, transform } of preview.transforms) {
       if (transform === null) layer.removeAttribute("transform"); else layer.setAttribute("transform",transform);
     }
-    for (const { path, width } of preview.widthPaths) path.style.setProperty("--graphite-stroke-width", String(width));
+    for (const { path, stroke, width } of preview.widthPaths) {
+      path.style.setProperty("--graphite-stroke-width",String(width));
+      if (handwritingStroke(stroke)) path.setAttribute("d",prepareStrokePath(stroke,width).d);
+    }
     for (const layer of preview.temporary) layer.parentNode?.removeChild(layer);
     for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
   }
@@ -258,6 +287,7 @@ class ToolHost {
     this.view.syncCallouts?.();
     this.view.flashcards?.sync();
     this.view.markdownEmbeds?.sync(null);
+    this.view.highlightRenderer?.sync();
   }
 
   pointerUp(event) {
@@ -275,10 +305,10 @@ class ToolHost {
       if (gesture.session) {
         if (gesture.tapIds && !gesture.moved) {
           gesture.session.cancel();
-          this.selectedIds = [gesture.tapIds[(gesture.tapIndex + 1) % gesture.tapIds.length]];
+          this.selectTarget(gesture.tapTargets[(gesture.tapIndex + 1) % gesture.tapTargets.length]);
         } else {
           changed = gesture.session.commit();
-          if (!changed) this.selectedIds = gesture.session.selection.nodeIds;
+          if (!changed) this.restoreSelection(gesture.session);
         }
       }
       else if (this.mode === "scissors") {
@@ -294,7 +324,7 @@ class ToolHost {
       }
     } catch (error) {
       gesture.session?.cancel();
-      if (gesture.session) this.selectedIds = gesture.session.selection.nodeIds;
+      if (gesture.session) this.restoreSelection(gesture.session);
       this.status("Не удалось применить инструмент");
       console.error("Graphite: field tool failed", error);
     } finally {
@@ -320,17 +350,58 @@ class ToolHost {
     if (!gesture) return;
     gesture.session?.cancel(); this.clearTransformPreview();
     if (releasePointer) this.release(gesture.pointerId);
-    if (gesture.session) this.selectedIds = gesture.session.selection.nodeIds;
+    if (gesture.session) this.restoreSelection(gesture.session);
     this.updateBBox(); this.render();
     this.resumeTimer();
   }
 
   keyDown(event) {
     if (this.adapter?.keyDown?.(event)) return true;
+    if (this.mode === "transform" && !this.busy && this.selectedHighlightIds.length && !event.isComposing &&
+      ["Delete","Backspace"].includes(event.code || event.key) && !event.metaKey && !event.ctrlKey && !event.altKey &&
+      !event.target?.isContentEditable && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "") &&
+      !event.target?.closest?.('input,textarea,select,[contenteditable="true"],[role="textbox"]') &&
+      (!event.target || event.target === this.view.svg || this.view.scrollEl.contains?.(event.target))) {
+      event.preventDefault(); event.stopPropagation(); return this.deleteSelectedHighlights();
+    }
     if (!this.mode || event.code !== "Escape") return false;
     event.preventDefault(); event.stopPropagation();
     if (this.busy) { this.cancelGesture(); this.resumeTimer(); } else this.deactivate();
     return true;
+  }
+
+  deleteSelectedHighlights() {
+    if (this.mode !== "transform" || this.busy || !this.selectedHighlightIds.length) return false;
+    this.view.cancelPreviewWork?.();
+    const changed = this.view.engine.highlights.delete(this.selectedHighlightIds);
+    if (!changed) return false;
+    this.selectedHighlightIds = []; this.bbox = null; this.view.renderAll();
+    this.view.markDirty(); this.view.adjustHeightToContent(); this.view.saveNow(); this.render(); return true;
+  }
+
+  renderHighlightDelete(layer,box) {
+    if (!this.selectedHighlightIds.length || this.busy || !box) return;
+    const size = 28/this.view.zoom, x = box.maxX+10/this.view.zoom, y = box.minY-size-8/this.view.zoom;
+    const button = this.svg("g",{role:"button",tabindex:0,"aria-label":"Удалить пометку","data-highlight-delete":"true","pointer-events":"all"});
+    button.style?.setProperty("pointer-events","all");
+    button.style?.setProperty("touch-action","none");
+    button.appendChild(this.svg("rect",{x,y,width:size,height:size,rx:5/this.view.zoom,
+      fill:"var(--graphite-surface, white)",stroke:"var(--graphite-text, #333)","stroke-width":1/this.view.zoom}));
+    const text = this.svg("text",{x:x+size/2,y:y+size*.72,"text-anchor":"middle",fill:"var(--graphite-text, #333)","font-size":22/this.view.zoom});
+    text.textContent = "×"; button.appendChild(text);
+    let pointer = null;
+    const consume = event => { event.preventDefault(); event.stopPropagation(); };
+    button.addEventListener?.("pointerdown",event => {
+      consume(event); if (event.isPrimary && event.button === 0) { pointer = event.pointerId; button.setPointerCapture?.(pointer); }
+    });
+    button.addEventListener?.("pointerup",event => { consume(event); if (pointer === event.pointerId) { pointer = null; this.deleteSelectedHighlights(); } });
+    for (const type of ["pointercancel","lostpointercapture"]) button.addEventListener?.(type,event => { consume(event); pointer = null; });
+    button.addEventListener?.("click",event => { consume(event); if (event.detail === 0) this.deleteSelectedHighlights(); });
+    button.addEventListener?.("keydown",event => {
+      if (event.code === "Space") { this.view.scrollEl.focus?.({preventScroll:true}); return; }
+      if (["Enter","Delete","Backspace"].includes(event.code)) { consume(event); this.deleteSelectedHighlights(); }
+    });
+    layer.appendChild(button);
   }
 
   stableData(data) {
@@ -339,7 +410,7 @@ class ToolHost {
     return JSON.stringify({ ...JSON.parse(data), ...state });
   }
 
-  resumeTimer() { if (this.view.ready && this.view.engine.getWetStrokes().length) this.view.startTimer(); }
+  resumeTimer() { if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer(); }
   render() { if(this.view.foldEditor?.session){this.view.foldEditor.refresh();return;}if(this.adapter){this.adapter.render();return;}this.renderTransformPreview(); renderOverlay(this); }
   destroy() { this.deactivate(); }
 }

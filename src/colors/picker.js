@@ -1,18 +1,26 @@
-const { sameColor, colorLabel } = require("../../engine/color-values");
+const { normalizeColor, sameColor, colorLabel } = require("../../engine/color-values");
 const { CALLOUT_OPACITY } = require("../../engine/callouts");
 const { resolvesStroke } = require("../../engine/stroke-identity");
 const { WaveEditSession } = require("../alternative-tools/wave-edit-session");
 const { themePalette, resolveColor, themeCSS } = require("./theme-palette");
 const { ColorWheel, parseHex, hsvToRGB, rgbToHex, hexToHSV } = require("./wheel");
 const { colorIcon } = require("./icons");
-const { playMenuEntrance, finishMenuEntrance, finishMenuMotion } = require("../menu-motion");
+const { playMenuEntrance, finishMenuEntrance, finishMenuMotion, MENU_POPOUT_EXIT_MOTION } = require("../menu-motion");
+const { PenMenuMotion } = require("../pen-menu-motion");
 const CALLOUT_PERCENT = `${Math.round(CALLOUT_OPACITY * 100)}%`;
 const EXIT_MOTION = { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)" };
+const SURFACE_FIELDS = ["element", "upper", "lower", "wheel", "back", "modeLabel", "switch", "work", "roles", "scrollTrack", "scrollThumb", "fields", "oldSample", "newSample", "inputs", "fix", "error", "readout", "resetButton"];
+
+function createPreferenceColorTarget({ getValue, commit, isValid = () => true, preview = () => {}, cancel = () => {}, onError = () => {} }) {
+  return { getValue: () => normalizeColor(getValue()), isValid, preview, cancel, onError,
+    commit: value => commit(normalizeColor(value)) };
+}
 
 class ColorPicker {
   constructor(view) {
     this.view = view; this.doc = view.svg.ownerDocument; this.win = this.doc.defaultView;
     this.exits = new Map(); this.motionPreference = view.motionQuery;
+    this.blocked = new Map(); this.interactive = true;
     this.onMotion = () => { if (this.view.motionQuery?.matches) { this.stopInertia(); this.clearExits(); } };
     this.motionPreference?.addEventListener?.("change", this.onMotion);
     this.onPointer = event => this.pointer(event);
@@ -20,7 +28,7 @@ class ColorPicker {
     this.onBlur = () => this.close(false);
     this.win.addEventListener("blur", this.onBlur);
     this.onWheel = event => {
-      if (!this.session || !this.element.contains(event.target)) return;
+      if (!this.session || !this.interactive || !this.element.contains(event.target)) return;
       event.preventDefault(); event.stopImmediatePropagation(); this.stopInertia();
       const list = this.scroller(event.target);
       list.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? list.clientHeight : 1);
@@ -54,18 +62,78 @@ class ColorPicker {
     if (this.session?.strokeId === strokeId) { this.close(); return true; }
     return this.open({ strokeId, parent, points: owner.points });
   }
+  openTarget(target, { anchor, viewport, entranceOrigin, entranceDirection, preview = false, reuse = false, label = "Цвет основной ручки", onClose } = {}) {
+    if (!target || typeof target.getValue !== "function" || typeof target.commit !== "function" || target.isValid?.() === false) return false;
+    // Keep a numeric copy. Neither a mutable Pie center nor DOM replacement can
+    // move the pinned palette between preview and the first editing contact.
+    const rect = anchor && Object.freeze({ left: anchor.left ?? anchor.x, right: anchor.right ?? anchor.x,
+      top: anchor.top ?? anchor.y, bottom: anchor.bottom ?? anchor.y, width: anchor.width ?? 0, height: anchor.height ?? 0 });
+    const origin = entranceOrigin && Object.freeze({ x: entranceOrigin.x, y: entranceOrigin.y });
+    const direction = entranceDirection && Object.freeze({ x: entranceDirection.x, y: entranceDirection.y });
+    return this.open({ target, anchor: rect, viewport, entranceOrigin: origin, entranceDirection: direction, preview, reuse, label, onClose });
+  }
+  setInteractive(value) {
+    this.interactive = Boolean(value);
+    if (!this.element) return;
+    this.element.inert = !this.interactive;
+    if (this.interactive) { this.element.removeAttribute("aria-hidden"); this.switch.focus?.({ preventScroll: true }); }
+    else this.element.setAttribute("aria-hidden", "true");
+  }
   open(context) {
     finishMenuMotion(context.parent);
-    this.close(false); this.view.tagPicker?.close(false); this.view.filePicker?.close(false); this.view.embedPicker?.close(false);
-    this.view.cancelPreviewWork(); this.view.cancelTimer(); this.view.strokeLinks?.hideHover();
-    this.session = { ...context, document: this.view.engine.document };
-    if (context.parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
+    this.close(false, { preserveExits: Boolean(context.entranceOrigin) }); this.view.tagPicker?.close(false); this.view.filePicker?.close(false); this.view.embedPicker?.close(false);
+    if (!context.target) { this.view.cancelPreviewWork(); this.view.cancelTimer(); this.view.strokeLinks?.hideHover(); }
+    this.session = { ...context, document: this.view.engine?.document };
+    this.interactive = !context.preview;
+    if (context.parent && context.parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     this.selected = new Set(context.sourceIds || []);
     const state = this.state(); this.value = state.color; this.mixed = state.mixed; this.before = state.color;
     this.draft = undefined; this.fieldDirty = false; this.hsv = hexToHSV(resolveColor(this.view.contentEl, state.color), this.hsv?.h || 0);
+    const reusable = context.reuse && this.preferenceSurface;
+    if (reusable) {
+      this.exits.delete(reusable.element); Object.assign(this, reusable.fields); this.element.hidden = false;
+    } else {
+      this.createSurface(context);
+      if (context.reuse) this.retainPreferenceSurface();
+    }
+    const element = this.element;
+    if (reusable && !reusable.contentKey) {
+      this.error.textContent = ""; for (const input of Object.values(this.inputs)) input.removeAttribute("aria-invalid");
+    }
+    if (!element.parentNode) this.doc.body.appendChild(element);
+    const mode = this.view.plugin?.colorEditorMode || "theme";
+    this.renderRoles();
+    const surface = context.reuse && this.preferenceSurface, contentKey = JSON.stringify([mode, this.value, this.hsv, this.roles.paletteKey]);
+    if (!surface || surface.contentKey !== contentKey) { this.setMode(mode); this.updateFields(); if (surface) surface.contentKey = contentKey; }
+    else this.mode = mode;
+    this.alignToParent();
+    if (context.reuse) this.preferenceSurface.motion.open({ rect: this.preferenceSurface.rect, origin: context.entranceOrigin, direction: context.entranceDirection, baseTransform: "translateY(-100%)" });
+    else playMenuEntrance(this.view, element, { origin: context.entranceOrigin, direction: context.entranceDirection, popout: Boolean(context.entranceOrigin) });
+    this.setInteractive(!context.preview); return true;
+  }
+  retainPreferenceSurface() {
+    this.element.classList.add("graphite-pen-settings-color");
+    const motion = new PenMenuMotion(this.view, this.element); this.element.penMenuMotion = motion;
+    const fields = {}; for (const key of SURFACE_FIELDS) fields[key] = this[key];
+    this.preferenceSurface = { element: this.element, fields, motion };
+  }
+  preparePreferenceSurface(value) {
+    if (this.preferenceSurface || this.session) return;
+    this.createSurface({ label: "Цвет основной ручки" }); this.retainPreferenceSurface();
+    this.element.hidden = true; this.element.inert = true; this.element.setAttribute("aria-hidden", "true"); this.doc.body.appendChild(this.element);
+    this.session = { reuse: true }; this.value = this.before = normalizeColor(value); this.mixed = false; this.draft = undefined;
+    this.hsv = hexToHSV(resolveColor(this.view.contentEl, value));
+    this.renderRoles(); this.setMode(this.view.plugin?.colorEditorMode || "theme"); this.updateFields();
+    if (this.drawFrame) this.win.cancelAnimationFrame(this.drawFrame); this.drawFrame = null;
+    if (this.mode === "hex") this.wheel.draw(this.hsv);
+    this.preferenceSurface.contentKey = JSON.stringify([this.mode, this.value, this.hsv, this.roles.paletteKey]);
+    this.session = null; this.element = null;
+  }
+  createSurface(context) {
     const element = this.element = this.el("div", "graphite-color-picker");
     element.tabIndex = -1;
-    element.setAttribute("role", "dialog"); element.setAttribute("aria-label", context.strokeId ? "Заливка" : "Цвет штрихов"); element.setAttribute("data-graphite-ui", "true");
+    const label = context.label || (context.strokeId ? "Заливка" : "Цвет штрихов");
+    element.setAttribute("role", "dialog"); element.setAttribute("aria-label", label); element.setAttribute("data-graphite-ui", "true");
     const surface = this.el("div", "graphite-color-surface", null, element);
     const upper = this.upper = this.el("div", "graphite-color-upper", null, surface);
     this.wheel = new ColorWheel(this.doc); upper.appendChild(this.wheel.canvas);
@@ -74,7 +142,7 @@ class ColorPicker {
     const lower = this.lower = this.el("div", "graphite-color-lower", null, surface);
     const heading = this.el("div", "graphite-color-heading", null, lower);
     this.back = this.button("←", "back", heading); this.back.setAttribute("aria-label", "Назад"); this.back.hidden = !context.parent;
-    this.el("strong", "", context.strokeId ? "Заливка" : "Цвет штрихов", heading);
+    this.el("strong", "", label, heading);
     this.button("×", "close", heading).setAttribute("aria-label", "Закрыть редактор цвета");
     const modes = this.el("div", "graphite-color-modes", null, lower);
     this.modeLabel = this.el("span", "graphite-color-mode-label", null, modes);
@@ -107,25 +175,29 @@ class ColorPicker {
     this.error = this.el("small", "graphite-color-error", null, this.fields); this.error.setAttribute("aria-live", "polite");
     this.readout = this.el("div", "graphite-color-readout", null, lower); this.readout.setAttribute("aria-live", "polite");
     this.resetButton = this.button(context.strokeId ? "Убрать заливку" : "Вернуть обычный цвет", "reset", lower);
-    this.doc.body.appendChild(element); this.renderRoles(); this.updateFields(); this.setMode(this.view.plugin.colorEditorMode || "theme"); this.alignToParent();
-    playMenuEntrance(this.view, element);
-    this.switch.focus?.({ preventScroll: true });
     element.addEventListener("click", event => event.stopPropagation());
-    return true;
+    element.addEventListener("focusout", () => {
+      if (!this.session?.target || !this.interactive) return;
+      const session = this.session;
+      this.win.queueMicrotask(() => { if (this.session === session && !this.element.contains(this.doc.activeElement)) this.close(Boolean(session.entranceOrigin)); });
+    });
   }
   state() {
+    if (this.session.target) return { color: normalizeColor(this.session.target.getValue()), mixed: false };
     if (this.session.strokeId) return { color: this.owner()?.callout?.color || null, mixed: false };
     return this.view.engine.colors.selection(this.session.sourceIds);
   }
   owner() { return this.view.engine.getContentStrokes().find(stroke => stroke.id === this.session?.strokeId); }
-  get valid() { return !!this.session && this.session.document === this.view.engine.document && (this.session.strokeId ? this.owner()?.points === this.session.points : this.session.edit.valid); }
-  colorFor(stroke) { return this.session && !this.session.strokeId && this.draft !== undefined && resolvesStroke(stroke, this.selected) ? this.draft : undefined; }
+  get valid() { return !!this.session && (this.session.target ? this.session.target.isValid?.() !== false : this.session.document === this.view.engine.document && (this.session.strokeId ? this.owner()?.points === this.session.points : this.session.edit.valid)); }
+  colorFor(stroke) { return this.session && !this.session.target && !this.session.strokeId && this.draft !== undefined && resolvesStroke(stroke, this.selected) ? this.draft : undefined; }
   calloutColorFor(stroke) { return this.session?.strokeId === stroke.id && this.draft !== undefined ? this.draft : undefined; }
   renderRoles() {
     if (!this.session) return;
     const scrollTop = this.roles.scrollTop;
-    this.roles.replaceChildren();
-    for (const item of themePalette(this.view.contentEl)) {
+    const palette = themePalette(this.view.contentEl), key = JSON.stringify([palette.map(item => [item.hex, item.missing]), this.value, this.mixed, Boolean(this.session.strokeId)]);
+    if (this.roles.paletteKey === key) return;
+    this.roles.paletteKey = key; this.roles.replaceChildren();
+    for (const item of palette) {
       const button = this.button(item.label, `role:${item.role}`, this.roles, "graphite-color-role");
       const chosen = !this.mixed && sameColor(item.value, this.value);
       button.setAttribute("aria-pressed", String(chosen)); button.dataset.state = chosen ? "full" : "none";
@@ -137,7 +209,7 @@ class ColorPicker {
     this.roles.scrollTop = scrollTop; this.updateScrollIndicator(); this.describe();
   }
   describe() {
-    const current = this.draft ?? this.value;
+    const current = this.draft === undefined ? this.value : this.draft;
     this.readout.textContent = this.mixed && this.draft === undefined ? "Разные цвета" : `${colorLabel(current)}${current?.kind === "theme" ? " · Связан с темой" : ""}`;
     const hex = resolveColor(this.view.contentEl, this.draft ?? this.value);
     this.oldSample.style.backgroundColor = themeCSS(this.view.contentEl, this.before) || "var(--text-normal)"; this.newSample.style.backgroundColor = hex;
@@ -152,9 +224,11 @@ class ColorPicker {
   }
   setMode(mode) {
     const focused = this.doc.activeElement;
-    this.mode = mode; this.view.plugin.colorEditorMode = mode;
+    this.mode = mode; if (this.view.plugin) this.view.plugin.colorEditorMode = mode;
+    if (this.session?.reuse && this.preferenceSurface) this.preferenceSurface.contentKey = null;
     this.stopInertia();
     const hex = mode === "hex"; this.element.classList.toggle("is-hex", hex); this.roles.hidden = hex; this.roles.inert = hex;
+    if (!hex && this.drawFrame) { this.win.cancelAnimationFrame(this.drawFrame); this.drawFrame = null; }
     this.fields.hidden = !hex; this.fields.inert = !hex; this.upper.inert = !hex; this.upper.setAttribute("aria-hidden", String(!hex));
     this.modeLabel.textContent = hex ? "Точный HEX" : "Цвета темы"; this.describe();
     this.updateScrollIndicator();
@@ -164,12 +238,22 @@ class ColorPicker {
   alignToParent() {
     if (!this.session || !this.element) return;
     if (!this.valid) { this.close(false); return; }
-    const viewport = this.view.scrollEl.getBoundingClientRect(), parent = this.session.parent, rect = parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
+    const bounds = this.session.viewport || this.view.scrollEl.getBoundingClientRect();
+    const surface = this.session.reuse && this.preferenceSurface;
+    const placementKey = surface && JSON.stringify([bounds.left, bounds.top, bounds.right, bounds.bottom, this.win.innerWidth, this.win.innerHeight, this.session.anchor, this.mode, this.roles.paletteKey]);
+    if (surface && surface.placementKey === placementKey) return;
+    // Content/theme/viewport changes can change the lower block's height. Read
+    // its real layout once, without a previous entrance/exit scaling the rect.
+    if (surface) surface.motion.finish();
+    const viewport = { left: Math.max(0, bounds.left), top: Math.max(0, bounds.top),
+      right: Math.min(bounds.right, this.win.innerWidth || bounds.right), bottom: Math.min(bounds.bottom, this.win.innerHeight || bounds.bottom) };
+    const parent = this.session.parent, rect = this.session.anchor || parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
     const compact = viewport.right - viewport.left < (rect.width || 216) + 302;
     if (parent) parent.style.visibility = compact ? "hidden" : "";
     this.back.hidden = !parent;
-    const width = Math.min(280, viewport.right - viewport.left - 16), height = 364;
-    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, compact ? rect.left || viewport.left + 8 : rect.right + 6));
+    const width = Math.max(0, Math.min(280, viewport.right - viewport.left - 16)), height = 364;
+    const preferred = this.session.anchor ? rect.right + 8 + width <= viewport.right - 8 ? rect.right + 8 : rect.left - width - 8 : compact ? rect.left || viewport.left + 8 : rect.right + 6;
+    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, preferred));
     // Reserve the upper block once. Its growth never moves the lower controls.
     const top = Math.max(viewport.top + Math.min(234, Math.max(0, viewport.bottom - viewport.top - height - 16)) + 8,
       Math.min(viewport.bottom - height - 8, rect.top));
@@ -183,6 +267,7 @@ class ColorPicker {
     const lower = this.lower.getBoundingClientRect();
     this.element.style.top = `${Math.min(viewport.bottom - 8, top + (lower.height ?? lower.bottom - lower.top) + 16)}px`;
     this.updateScrollIndicator();
+    if (surface) { surface.placementKey = placementKey; surface.rect = this.element.getBoundingClientRect(); }
   }
   updateFields(skip) {
     const rgb = hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v), values = { hex: rgbToHex(rgb).toUpperCase(), r: rgb[0], g: rgb[1], b: rgb[2], h: Math.floor(this.hsv.h) % 360, s: Math.round(this.hsv.s * 100), v: Math.round(this.hsv.v * 100) };
@@ -190,10 +275,12 @@ class ColorPicker {
     this.drawWheel(); this.describe();
   }
   drawWheel() {
+    if (this.mode !== "hex") return;
     if (this.drawFrame) return;
-    this.drawFrame = this.win.requestAnimationFrame(() => { this.drawFrame = null; if (this.session) this.wheel.draw(this.hsv); });
+    this.drawFrame = this.win.requestAnimationFrame(() => { this.drawFrame = null; if (this.session && this.mode === "hex") this.wheel.draw(this.hsv); });
   }
   input(name) {
+    if (!this.interactive || !this.valid) return;
     this.fieldDirty = true; this.fieldName = name;
     let hex;
     if (name === "hex") hex = parseHex(this.inputs.hex.value);
@@ -209,17 +296,24 @@ class ColorPicker {
     }
     this.fieldValid = !!hex; this.inputs[name].setAttribute("aria-invalid", String(!hex));
     this.error.textContent = hex ? "" : "Введите HEX, RGB 0–255 или HSV 0–359 / 0–100%. Без альфа-канала.";
-    if (!hex) { this.draft = undefined; this.view.refreshColors(); return; }
+    if (!hex) { this.draft = undefined; this.refreshPreview(); return; }
     if (name === "hex" || !"hsv".includes(name)) this.hsv = hexToHSV(hex, this.hsv.h);
     this.preview(hex); this.updateFields(name);
   }
   preview(color) {
+    if (!this.interactive || !this.valid) return;
     this.draft = color;
-    if (!this.previewFrame) this.previewFrame = this.win.requestAnimationFrame(() => { this.previewFrame = null; if (this.session) this.view.refreshColors(); });
+    if (!this.previewFrame) this.previewFrame = this.win.requestAnimationFrame(() => { this.previewFrame = null; if (this.session) this.refreshPreview(); });
+  }
+  refreshPreview() {
+    if (this.session?.target) this.session.target.preview?.(this.draft);
+    else this.view.refreshColors?.();
   }
   commitField() { if (this.fieldDirty && this.fieldValid) this.commit(this.draft); }
   commit(value) {
+    if (!this.interactive) return false;
     if (!this.valid) { this.close(false); return false; }
+    if (this.session.target) return this.commitTarget(value);
     this.view.cancelPreviewWork();
     this.draft = undefined; this.fieldDirty = false; this.error.textContent = "";
     if (this.previewFrame) this.win.cancelAnimationFrame(this.previewFrame); this.previewFrame = null;
@@ -242,14 +336,47 @@ class ColorPicker {
     this.view.alternativeMenu?.refreshLabels();
     this.view.flashcards?.refreshMenuActions(); this.view.strokeLinks?.refreshMenu(); return changed;
   }
+  commitTarget(value) {
+    const target = this.session.target, next = normalizeColor(value), changed = !sameColor(this.value, next);
+    this.draft = undefined; this.fieldDirty = false; this.error.textContent = "";
+    if (this.previewFrame) this.win.cancelAnimationFrame(this.previewFrame); this.previewFrame = null;
+    target.cancel?.();
+    this.value = next; this.mixed = false;
+    const update = () => {
+      if (this.session?.target !== target) return;
+      const focusedRole = this.doc.activeElement?.dataset?.colorAction;
+      this.hsv = hexToHSV(resolveColor(this.view.contentEl, this.value), this.hsv.h);
+      for (const input of Object.values(this.inputs)) input.removeAttribute("aria-invalid");
+      this.updateFields(); this.renderRoles();
+      if (focusedRole?.startsWith("role:")) [...this.roles.children].find(button => button.dataset.colorAction === focusedRole)?.focus?.({ preventScroll: true });
+    };
+    update();
+    if (changed) {
+      const sequence = this.targetSequence = (this.targetSequence || 0) + 1;
+      const failed = error => {
+        target.onError?.(error);
+        if (this.session?.target === target && this.targetSequence === sequence) { this.value = normalizeColor(target.getValue()); update(); }
+      };
+      try { Promise.resolve(target.commit(next)).then(() => {
+        if (this.session?.target === target && this.targetSequence === sequence) { this.value = normalizeColor(target.getValue()); update(); }
+      }, failed); } catch (error) { failed(error); }
+    }
+    return changed;
+  }
+  refreshTarget() {
+    if (!this.session?.target || !this.valid) return;
+    if (this.draft !== undefined || this.fieldDirty || this.press) return;
+    const state = this.state(); this.value = state.color; this.mixed = false;
+    this.hsv = hexToHSV(resolveColor(this.view.contentEl, this.value), this.hsv.h); this.updateFields(); this.renderRoles();
+  }
   cancel() {
     this.draft = undefined; this.fieldDirty = false; this.error.textContent = "";
     this.hsv = hexToHSV(resolveColor(this.view.contentEl, this.value), this.hsv.h);
     for (const input of Object.values(this.inputs)) input.removeAttribute("aria-invalid");
-    this.updateFields(); this.view.refreshColors();
+    this.updateFields(); if (this.session?.target) this.session.target.cancel?.(); else this.view.refreshColors();
   }
   action(action) {
-    if (!this.session) return;
+    if (!this.session || !this.interactive || !this.valid) return;
     if (action.startsWith("mode:") || action === "switch") { this.setMode(action === "switch" ? this.mode === "hex" ? "theme" : "hex" : action.slice(5)); return; }
     if (action.startsWith("role:")) { this.commit({ kind: "theme", role: action.slice(5) }); this.hsv = hexToHSV(resolveColor(this.view.contentEl, this.value), this.hsv.h); this.updateFields(); }
     if (action === "fix") this.commit(rgbToHex(hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v)));
@@ -258,13 +385,34 @@ class ColorPicker {
     if (action === "close" || action === "back") { this.commitField(); this.close(); }
   }
   pointer(event) {
+    this.pointerResults ||= new WeakMap();
+    if (this.pointerResults.has(event)) return this.pointerResults.get(event);
+    const handled = this.pointerEvent(event); this.pointerResults.set(event, handled); return handled;
+  }
+  pointerEvent(event) {
+    if (this.blocked.has(event.pointerId)) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
+        const capture = this.blocked.get(event.pointerId); this.blocked.delete(event.pointerId);
+        if (capture?.hasPointerCapture?.(event.pointerId)) capture.releasePointerCapture(event.pointerId);
+      }
+      return true;
+    }
+    if (!this.interactive) return false;
+    if (this.fieldPointer) {
+      const pointer = this.fieldPointer;
+      if (event.pointerId !== pointer.id) { event.preventDefault(); event.stopImmediatePropagation(); if (event.type === "pointerdown") this.swallow(event); return true; }
+      event.stopImmediatePropagation();
+      if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) { this.fieldPointer = null; if (event.type !== "pointerup" && this.session) this.cancel(); }
+      return true;
+    }
     if (this.press) {
       const press = this.press;
-      if (press.id !== event.pointerId) { press.invalid = true; event.preventDefault(); event.stopImmediatePropagation(); return true; }
+      if (press.id !== event.pointerId) { if (!this.session?.target) press.invalid = true; event.preventDefault(); event.stopImmediatePropagation(); if (this.session?.target && event.type === "pointerdown") this.swallow(event); return true; }
       event.preventDefault(); event.stopImmediatePropagation();
       const samples = [...(event.getCoalescedEvents?.() || []), event], now = this.win.performance.now();
       for (const sample of samples) if (Math.hypot(sample.clientX - press.x, sample.clientY - press.y) > 5) press.moved = true;
-      if (this.view.isPanPointer(event)) { this.release(); this.close(false); this.view.onPointerDown(event); return true; }
+      if (this.view.isPanPointer?.(event)) { const preference = this.session?.target; this.release(); this.close(Boolean(this.session?.entranceOrigin)); if (!preference) this.view.onPointerDown(event); return !preference; }
       if (press.scroll && press.moved && ["pointermove", "pointerrawupdate"].includes(event.type) && event.clientY !== press.lastY) {
         const old = press.scroll.scrollTop; press.scroll.scrollTop -= event.clientY - press.lastY;
         press.samples.push({ time: now, position: press.scroll.scrollTop }); press.samples = press.samples.filter(sample => now - sample.time <= 80);
@@ -292,18 +440,20 @@ class ColorPicker {
     }
     if (!this.session || event.type !== "pointerdown") return false;
     if (!this.valid) { this.close(false); return false; }
-    if (this.view.isPanPointer(event)) { this.close(false); return false; }
+    if (this.view.isPanPointer?.(event)) { this.close(Boolean(this.session.entranceOrigin)); return false; }
     if (this.session.parent?.contains(event.target)) {
       if (event.target.closest?.(".graphite-width-control")) this.close(false); else this.cancel();
       return false;
     }
     const inside = this.element.contains(event.target);
+    if (inside) { if (this.element.penMenuMotion) this.element.penMenuMotion.finish(); else finishMenuEntrance(this.element); }
+    if (this.session.target && !inside) { event.preventDefault(); event.stopImmediatePropagation(); this.swallow(event); this.close(Boolean(this.session.entranceOrigin)); return true; }
     if (event.button !== 0 || event.isPrimary === false) { if (inside) { event.preventDefault(); event.stopImmediatePropagation(); } return inside; }
     this.stopInertia();
-    if (inside && /^(INPUT|SELECT)$/.test(event.target.tagName)) { event.stopImmediatePropagation(); return true; }
+    if (inside && /^(INPUT|SELECT)$/.test(event.target.tagName)) { if (this.session.target) this.fieldPointer = { id: event.pointerId }; event.stopImmediatePropagation(); return true; }
     const action = inside ? event.target.closest?.("[data-color-action]")?.dataset.colorAction : null;
     this.suppressBlur = !!action; this.win.queueMicrotask(() => { this.suppressBlur = false; });
-    const kind = event.target === this.wheel.canvas ? this.wheel.hit(event) : null;
+    const kind = event.target === this.wheel.canvas && this.mode === "hex" ? this.wheel.hit(event) : null;
     const scroll = inside && !kind ? this.scroller(event.target) : null;
     if (inside && !action && !kind && !scroll) { event.stopImmediatePropagation(); return true; }
     event.preventDefault(); event.stopImmediatePropagation();
@@ -316,6 +466,15 @@ class ColorPicker {
     try { this.element.setPointerCapture(event.pointerId); this.press.capture = this.element; } catch {}
     if (kind) { this.hsv = this.wheel.update(event, this.hsv, kind); this.preview(rgbToHex(hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v))); this.updateFields(); }
     return true;
+  }
+  swallow(event) {
+    const capture = this.view.svg;
+    this.blocked.set(event.pointerId, capture);
+    try { capture?.setPointerCapture?.(event.pointerId); } catch {}
+  }
+  releaseBlocked() {
+    for (const [id, capture] of this.blocked) if (capture?.hasPointerCapture?.(id)) capture.releasePointerCapture(id);
+    this.blocked.clear();
   }
   scroller(target) { return this.lower.scrollHeight > this.lower.clientHeight ? this.lower : this.mode === "theme" && this.roles.contains(target) ? this.roles : this.lower; }
   updateScrollIndicator() {
@@ -339,11 +498,11 @@ class ColorPicker {
   }
   stopInertia() { if (this.scrollFrame != null) this.win.cancelAnimationFrame(this.scrollFrame); this.scrollFrame = null; }
   keyDown(event) {
-    if (!this.session) return false;
+    if (!this.session || !this.interactive) return false;
     if (event.isComposing) return true;
     if ((event.ctrlKey || event.metaKey) && ["KeyZ", "KeyY"].includes(event.code) && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName || "")) { this.close(false); return false; }
     if (event.code === "Escape") { event.preventDefault(); event.stopPropagation(); if (this.press || this.draft !== undefined || this.fieldDirty) { this.release(); this.cancel(); } else this.close(); return true; }
-    if (event.code === "Space" && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName || "")) { this.close(false); return false; }
+    if (event.code === "Space" && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName || "")) { this.close(Boolean(this.session.entranceOrigin)); return false; }
     if (this.element.contains(event.target)) {
       if (event.target === this.wheel.canvas && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.code)) {
         event.preventDefault(); const step = ["ArrowLeft", "ArrowDown"].includes(event.code) ? -1 : 1;
@@ -377,18 +536,20 @@ class ColorPicker {
       const upper = this.win.getComputedStyle(this.upper);
       this.upper.style.height = upper.height; this.upper.style.opacity = upper.opacity;
     }
-    return { element: shell, rect, opacity: style.opacity || "1", picker: !clone };
+    return { element: shell, rect, opacity: style.opacity || "1", clipPath: style.clipPath || "none", picker: !clone, popout: !clone && Boolean(this.session?.entranceOrigin) };
   }
-  playExit({ element, rect, opacity, picker }) {
+  playExit({ element, rect, opacity, clipPath, picker, popout }) {
     element.inert = true; element.setAttribute("aria-hidden", "true"); element.removeAttribute("role");
     element.classList.add("graphite-menu-exit"); element.setAttribute("data-graphite-ui", "true");
     // Bake the viewport rectangle into the shell, including ancestor/anchor
     // transforms. Logical menus and their width controls can now be destroyed.
     Object.assign(element.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, right: "auto", bottom: "auto",
       width: `${rect.width ?? rect.right - rect.left}px`, height: `${rect.height ?? rect.bottom - rect.top}px`,
-      maxWidth: "none", maxHeight: "none", margin: "0", transform: "none", translate: "0 0", boxSizing: "border-box", zIndex: picker ? "1010" : "1009" });
+      maxWidth: "none", maxHeight: "none", margin: "0", transform: "none", transformOrigin: "50% 50%", translate: "0 0", scale: "1", clipPath, boxSizing: "border-box", zIndex: popout ? "10001" : picker ? "1010" : "1009" });
     this.doc.body.appendChild(element);
-    const animation = element.animate([{ opacity, translate: "0 0" }, { opacity: 0, translate: "0 5px" }], { ...EXIT_MOTION, fill: "forwards" });
+    const motion = popout ? MENU_POPOUT_EXIT_MOTION : { ...EXIT_MOTION, fill: "forwards" };
+    const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity, translate: "0 0" }, { opacity: 0, translate: "0 5px" }];
+    const animation = element.animate(frames, motion);
     let timer;
     const finish = () => {
       if (this.exits.get(element) !== finish) return;
@@ -400,26 +561,32 @@ class ColorPicker {
       // Hidden Electron windows may suspend finish events. Visible windows keep
       // their full animation timeline even when a wall-clock timeout fires first.
       if (this.doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished") finish();
-      else timer = this.win.setTimeout(settle, Math.max(16, EXIT_MOTION.duration - (animation.currentTime || 0)));
+      else timer = this.win.setTimeout(settle, Math.max(16, motion.duration - (animation.currentTime || 0)));
     };
-    timer = this.win.setTimeout(settle, EXIT_MOTION.duration);
+    timer = this.win.setTimeout(settle, motion.duration);
   }
   clearExits() { for (const finish of [...this.exits.values()]) finish(); }
-  close(resume = true, { parents = false } = {}) {
-    this.clearExits();
+  close(resume = true, { parents = false, preserveExits = false } = {}) {
+    if (!preserveExits && !(resume && this.session?.entranceOrigin)) this.clearExits();
     if (!this.session) return;
-    const { parent, edit } = this.session, view = this.view;
+    const { parent, edit, target, onClose, reuse } = this.session, view = this.view;
+    const surface = reuse && this.preferenceSurface;
+    if (surface && (this.fieldDirty || this.draft !== undefined || this.error.textContent)) surface.contentKey = null;
     const alternative = parent && parent === view.alternativeMenu?.menuEl;
     const links = parent && parent === view.strokeLinks?.menu?.element;
     const frame = parent && parent === view.flashcards?.menu?.element;
-    const exits = resume ? [this.captureExit(this.element), parents && (alternative || links || frame) && this.captureExit(parent, true)].filter(Boolean) : [];
+    const exits = resume && !surface ? [this.captureExit(this.element), parents && (alternative || links || frame) && this.captureExit(parent, true)].filter(Boolean) : [];
     finishMenuEntrance(this.element);
-    this.session = null; this.draft = undefined; this.fieldDirty = false;
+    this.session = null; this.draft = undefined; this.fieldDirty = false; this.fieldPointer = null;
     this.stopInertia();
     this.release(); if (parent) parent.style.visibility = "";
     if (this.drawFrame) this.win.cancelAnimationFrame(this.drawFrame); this.drawFrame = null;
     if (this.previewFrame) this.win.cancelAnimationFrame(this.previewFrame); this.previewFrame = null;
-    this.element?.remove(); this.element = null; this.view.refreshColors();
+    if (surface) {
+      const finish = () => { this.exits.delete(surface.element); surface.motion.hide(); };
+      if (resume) { this.exits.set(surface.element, finish); surface.motion.close(finish); } else finish();
+    } else this.element?.remove();
+    this.element = null; target?.cancel?.(); if (!target) this.view.refreshColors?.();
     if (parents) {
       // Clear child ownership before invoking parents' onClose callbacks.
       // This picker already captured the parent before restoring compact-mode
@@ -431,14 +598,23 @@ class ColorPicker {
     } else if (parent?.graphiteMenu) parent.graphiteMenu.restoreLauncher();
     else parent?.querySelector?.("button")?.focus?.({ preventScroll: true });
     for (const exit of exits) this.playExit(exit);
-    if (resume && !view.widthSession && !edit?.closed && view.ready && view.engine.getWetStrokes().length) view.startTimer();
+    onClose?.();
+    if (!target && resume && !view.widthSession && !edit?.closed && view.ready && (view.dirty || view.engine.getWetStrokes().length)) view.startTimer();
   }
   destroy() {
     this.close(false);
+    this.releasePreferenceSurface();
+    this.releaseBlocked();
     this.motionPreference?.removeEventListener?.("change", this.onMotion);
     for (const name of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) this.doc.removeEventListener(name, this.onPointer, true);
     this.win.removeEventListener("blur", this.onBlur);
     this.doc.removeEventListener("wheel", this.onWheel, true);
   }
+  releasePreferenceSurface() {
+    const surface = this.preferenceSurface; if (!surface) return;
+    if (this.session?.reuse) this.close(false);
+    this.exits.get(surface.element)?.(); surface.motion.destroy(); surface.element.remove(); this.preferenceSurface = null;
+    for (const key of SURFACE_FIELDS) if (this[key] === surface.fields[key]) this[key] = null;
+  }
 }
-module.exports = { ColorPicker };
+module.exports = { ColorPicker, createPreferenceColorTarget };

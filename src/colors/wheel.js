@@ -41,6 +41,23 @@ function svPoint(s, v, vertices) {
   const fractions = [s * v, (1 - s) * v, 1 - v];
   return { x: vertices.reduce((n, p, i) => n + p.x * fractions[i], 0), y: vertices.reduce((n, p, i) => n + p.y * fractions[i], 0) };
 }
+let hueRing;
+function ringPixels() {
+  if (hueRing) return hueRing;
+  const pixels = hueRing = new Uint8ClampedArray(432 * 432 * 4);
+  for (let y = 0; y < 432; y++) for (let x = 0; x < 432; x++) {
+    const dx = (x + .5) / 2 - 108, dy = (y + .5) / 2 - 108, d2 = dx * dx + dy * dy;
+    if (d2 < 88 * 88 || d2 > 108 * 108) continue;
+    const h = ((Math.atan2(dy, dx) * 180 / Math.PI + 450) % 360) / 60;
+    const c = 255 * (1 - Math.abs(h % 2 - 1)), i = (y * 432 + x) * 4;
+    // No per-pixel HSV arrays/maps, and one ring is shared by all pickers.
+    pixels[i] = h < 1 || h >= 5 ? 255 : h < 2 || h >= 4 ? c : 0;
+    pixels[i + 1] = h >= 1 && h < 3 ? 255 : h < 1 || h < 4 && h >= 3 ? c : 0;
+    pixels[i + 2] = h >= 3 && h < 5 ? 255 : h >= 2 && h < 3 || h >= 5 ? c : 0;
+    pixels[i + 3] = 255;
+  }
+  return pixels;
+}
 class ColorWheel {
   constructor(doc) {
     this.canvas = doc.createElement("canvas"); this.canvas.width = this.canvas.height = 432;
@@ -59,17 +76,8 @@ class ColorWheel {
     const ctx = this.canvas.getContext("2d"); if (!ctx) return;
     if (this.lastH !== hsv.h) {
       this.lastH = hsv.h;
-      const cache = this.cache.getContext("2d"), image = cache.createImageData(432, 432), vertices = triangle();
-      if (!this.ring) {
-        this.ring = new Uint8ClampedArray(image.data.length);
-        for (let y = 0; y < 432; y++) for (let x = 0; x < 432; x++) {
-          const dx = (x + .5) / 2 - 108, dy = (y + .5) / 2 - 108, d = Math.hypot(dx, dy);
-          if (d < 88 || d > 108) continue;
-          const rgb = hsvToRGB((Math.atan2(dy, dx) * 180 / Math.PI + 450) % 360, 1, 1), i = (y * 432 + x) * 4;
-          this.ring[i] = rgb[0]; this.ring[i + 1] = rgb[1]; this.ring[i + 2] = rgb[2]; this.ring[i + 3] = 255;
-        }
-      }
-      image.data.set(this.ring);
+      const cache = this.cache.getContext("2d"), image = this.image ||= cache.createImageData(432, 432), vertices = triangle();
+      image.data.set(ringPixels());
       const [a, b, c] = vertices, den = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y), pure = hsvChannels(hsv.h, 1, 1);
       const minX = Math.max(0, Math.floor(Math.min(a.x, b.x, c.x) * 2)), maxX = Math.min(431, Math.ceil(Math.max(a.x, b.x, c.x) * 2));
       const minY = Math.max(0, Math.floor(Math.min(a.y, b.y, c.y) * 2)), maxY = Math.min(431, Math.ceil(Math.max(a.y, b.y, c.y) * 2));
@@ -78,7 +86,10 @@ class ColorWheel {
         const p = ((b.y - c.y) * dx + (c.x - b.x) * dy) / den, w = ((c.y - a.y) * dx + (a.x - c.x) * dy) / den;
         if (p < 0 || w < 0 || p + w > 1) continue;
         const i = (y * 432 + x) * 4;
-        for (let channel = 0; channel < 3; channel++) image.data[i + channel] = Math.round(pure[channel] * p + 255 * w);
+        const white = 255 * w;
+        image.data[i] = Math.round(pure[0] * p + white);
+        image.data[i + 1] = Math.round(pure[1] * p + white);
+        image.data[i + 2] = Math.round(pure[2] * p + white);
         image.data[i + 3] = 255;
       }
       cache.putImageData(image, 0, 0);

@@ -13,7 +13,7 @@ function setup() {
   return { engine, frame, stroke, add };
 }
 
-describe("persistent content reserves and Markdown document v4", () => {
+describe("persistent content reserves and Markdown document v5", () => {
   test("attach archives whole objects and metadata in one undo, survives restart, and restores once", () => {
     const { engine, add, stroke } = setup(), ink = add("ink", [[20,20],[35,30]]);
     ink.originIds = ["original"]; ink.color = { type: "custom", value: "#ff0000" };
@@ -27,7 +27,7 @@ describe("persistent content reserves and Markdown document v4", () => {
     expect(engine.getContentStrokes().map(s=>s.id)).toEqual(["frame"]); expect(engine.reserves.all[0].nodes[0].recognition.candidates).toEqual(["A"]);
     expect(engine.history.undoCount).toBe(count+1); pruneStrokeLinks(engine.document);
     expect(engine.document.fileLinks).toEqual(links); expect(engine.document.strokeTags).toEqual(tags);
-    const json = engine.serialize(); expect(JSON.parse(json).version).toBe(4);
+    const json = engine.serialize(); expect(JSON.parse(json).version).toBe(5);
     engine.undo(); expect(engine.reserves.all).toHaveLength(0); expect(engine.getContentStrokes().map(s=>s.id).sort()).toEqual(["compiled","frame","ink"]);
     engine.redo(); expect(engine.reserves.all).toHaveLength(1);
     const restart = new GraphiteEngine({cellSize:16,smoothingCells:0,blockingMaxGapCells:0}); restart.load(json);

@@ -8,7 +8,8 @@ const {
 } = require("./primitives");
 const { computeBBox, createId } = require("./geometry");
 const { snapPrimitiveStroke } = require("./snapping");
-const { findEraseTargets } = require("./erase-gesture");
+const { findEraseTargets, findHighlightEraseTargets } = require("./erase-gesture");
+const { Highlights } = require("./highlights");
 const { recognizeArrow, ARROW_GAP_MS } = require("./arrows");
 const { normalizeCanvas, magnetizeStroke } = require("./paper");
 const { SymbolMatcher, recognizeSymbolStrokes, symbolReplacement } = require("./symbols");
@@ -121,6 +122,7 @@ class GraphiteEngine {
     this.colors = new StrokeColorGroups(this);
     this.embeds = new MarkdownEmbeds(this);
     this.reserves = new ContentReserves(this);
+    this.highlights = new Highlights(this);
   }
 
   getMergeOptions() {
@@ -243,7 +245,8 @@ class GraphiteEngine {
       canvas: this.document.canvas,
       canvasModeStored: this.document.canvasModeStored,
       wetStrokes: this.document.wetStrokes.length,
-      nodes: this.document.nodes.length
+      nodes: this.document.nodes.length,
+      highlights: this.document.highlights.length
     };
   }
 
@@ -354,7 +357,7 @@ class GraphiteEngine {
       (!options.writingOnly||stroke.writingPending))
       .sort((a,b)=>a.createdAt-b.createdAt);
     if (!pending.length) return 0;
-    for (const stroke of pending) this.document.removeWetStroke(stroke.id);
+    for (const stroke of pending) this.document.removeWetStroke(stroke.id,{preserveHighlights:true});
     for (const stroke of pending) {
       yield;
       const result=this.addStroke(stroke.points, {
@@ -371,6 +374,7 @@ class GraphiteEngine {
     }
     this.document.rebuildIndexesAndGrid();
     pruneStrokeLinks(this.document);
+    this.highlights.reconcile();
     return pending.length;
   }
 
@@ -461,6 +465,7 @@ class GraphiteEngine {
     }
     this.document.rebuildIndexesAndGrid();
     pruneStrokeLinks(this.document);
+    this.highlights.reconcile();
     this.history.record({ label, before, after: this.document.captureHistoryState() });
     return strokes.length;
   }
@@ -512,6 +517,9 @@ class GraphiteEngine {
     }
     if(result.grid.barriers&&!equalValue(document.barrierCells,result.grid.barriers))document.barrierCells = result.grid.barriers;
     if (result.symbolSuggestions) this.setSymbolSuggestions(result.symbolSuggestions);
+    // Worker packets contain ordinary ink only. Resolve saved source addresses
+    // locally; never replace local markers with a stale worker snapshot.
+    this.highlights.reconcile();
     if (operation === "compile") {
       this.history.record({ label: "compile", before, after: document.captureHistoryState() });
     } else if (result.symbolChanged) {
@@ -562,16 +570,19 @@ class GraphiteEngine {
       // saved ellipses at pen-up, without waiting for a cancellable preview.
       if (label !== "erase" && !meta.deferRecognition) this.adaptEllipses();
       inheritWaveColor(stroke, { strokes: this.getContentStrokes(), cellSize: this.document.cellSize });
-      if(!meta.deferLinkPruning)pruneStrokeLinks(this.document);
+      // A pending-ink replay temporarily removes every source in the batch.
+      // Resolve lineage only when all replacements exist, just like links.
+      if(!meta.deferLinkPruning){pruneStrokeLinks(this.document);this.highlights.reconcile();}
       if (before) this.history.record({label,before,after:this.document.captureHistoryState()});
     };
-    const eraseTargets = meta.skipErase ? [] : this.previewErase(meta.erasePoints || stroke.points, meta.eraseState);
-    if (eraseTargets.length) {
+    const eraseTargets = meta.skipErase ? {strokeIds:[],highlightIds:[]} : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState, {final:true});
+    if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
       this.lastStrokeChange.nodesChanged = true;
-      this.document.removeStrokes(eraseTargets.map((item) => item.id));
+      if (eraseTargets.strokeIds.length) this.document.removeStrokes(eraseTargets.strokeIds);
+      this.highlights.delete(eraseTargets.highlightIds,{recordHistory:false});
       this.recentGestureStrokes = [];
       record("erase");
-      return { gesture: "erase", erasedStrokeIds: eraseTargets.map((item) => item.id) };
+      return { gesture: "erase", erasedStrokeIds: eraseTargets.strokeIds, erasedHighlightIds:eraseTargets.highlightIds };
     }
     stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
     this.bindStrokeToEllipse(stroke, meta);
@@ -677,7 +688,7 @@ class GraphiteEngine {
     if (snapped) {
       stroke = magnetizeStroke(snapped.stroke, this.document.canvas);
       for (const target of snapped.targets) {
-        if (!target.node) this.document.removeWetStroke(target.stroke.id);
+        if (!target.node) this.document.removeWetStroke(target.stroke.id,{preserveHighlights:true});
       }
     }
     if (deferLines && !snapped && !arrow?.pending) {
@@ -731,6 +742,26 @@ class GraphiteEngine {
     return this.options.scratchErase ? findEraseTargets(points, () => this.getContentStrokes().filter(stroke => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, stroke => this.widths.width(stroke)) : [];
   }
 
+  previewEraseTargets(points,state = null,{final = false} = {}) {
+    const result = {strokeIds:[],highlightIds:[],revision:this.highlights.revision};
+    if (!this.options.scratchErase) return result;
+    // Keep the legacy ink latch (state.active), including its 85% activation.
+    // A marker-only latch is independent and can never activate ordinary ink.
+    result.strokeIds = this.previewErase(points,state).map(stroke => stroke.id);
+    if (state) state.inkActive = state.active === true;
+    result.highlightIds = findHighlightEraseTargets(points,this.highlights,state,{final,
+      inkActive:result.strokeIds.length > 0 || state?.active === true,
+      // Painting and protection are independent. An explicit erase filter must
+      // never override hidden comments or closed-answer interaction protection.
+      isFragmentVisible:(fragment,mark) => this.highlightInteractionFilter?.(fragment,mark) !== false &&
+        this.highlightEraseFilter?.(fragment,mark) !== false});
+    return result;
+  }
+
+  addHighlight(points,options) { return this.highlights.add(points,options); }
+  addHighlightSteps(points,options) { return this.highlights.addSteps(points,options); }
+  deleteHighlight(id,options) { return this.highlights.delete(id,options); }
+
   reprocessArrows() {
     this.resolvePendingPrimitives();
     const before = this.document.captureHistoryState();
@@ -772,6 +803,7 @@ class GraphiteEngine {
       this.recentGestureStrokes = [];
       this.primitiveCache = new WeakMap();
       this.pipeline = this.createPipeline();
+      this.highlights.reconcile();
       this.history.record({ label: "arrows", before, after: this.document.captureHistoryState() });
     }
     return count;
@@ -785,6 +817,7 @@ class GraphiteEngine {
       this.document.restoreState(before);
       return null;
     }
+    this.highlights.reconcile();
     this.history.record({
       label: "compile",
       before,
@@ -926,6 +959,10 @@ class GraphiteEngine {
     return this.document.getContentStrokes();
   }
 
+  getHighlights() { return this.document.highlights; }
+
+  hasContent() { return this.getContentStrokes().length > 0 || this.document.highlights.length > 0 || this.document.contentReserves.length > 0; }
+
   queryNearPoint(x, y, radius) {
     return this.document.grid.queryNearPoint(x, y, radius);
   }
@@ -939,7 +976,7 @@ class GraphiteEngine {
   }
 
   setCanvas(options) {
-    if (this.getContentStrokes().length) return false;
+    if (this.hasContent()) return false;
     this.history.clear();
     this.recentGestureStrokes = [];
     this.document.canvas = normalizeCanvas({ ...this.document.canvas, ...options }, this.options.cellSize);

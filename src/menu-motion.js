@@ -1,5 +1,7 @@
 const MENU_MOTION = { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" };
+const MENU_POPOUT_MOTION = { duration: 260, easing: "cubic-bezier(.18,.72,.22,1)", fill: "both" };
 const MENU_EXIT_MOTION = { duration: 100, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" };
+const MENU_POPOUT_EXIT_MOTION = { duration: 180, easing: "cubic-bezier(.4,0,.6,1)", fill: "forwards" };
 const MENU_PAGE_MOTION = { duration: 220, easing: "cubic-bezier(.2,.7,.2,1)", fill: "both" };
 const entrances = new WeakMap();
 const exits = new WeakMap();
@@ -67,15 +69,42 @@ function playMenuPageTransition(view, element, effects, cleanup) {
 
 // Animate only the visual surface. Layout, pointer ownership and existing
 // transforms (bottom anchoring and the width slider) stay with their owners.
-function playMenuEntrance(view, element, { unfold = false, from = "0 7px" } = {}) {
+function playMenuEntrance(view, element, { unfold = false, from = "0 7px", origin, direction, popout = false, distance = popout ? 32 : 7 } = {}) {
   finishMenuEntrance(element);
   if (!element?.animate || view?.motionQuery?.matches) return;
   const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
+  let growthX = .5, growthY = .5;
+  if (origin) {
+    const rect = element.getBoundingClientRect(), dx = origin.x - (rect.left + rect.right) / 2, dy = origin.y - (rect.top + rect.bottom) / 2;
+    let x = direction?.x ?? -dx, y = direction?.y ?? -dy;
+    // Keep the selected sector's bearing; reflect only the components whose
+    // placement flipped at a viewport edge.
+    if (x * dx > 0) x = -x;
+    if (y * dy > 0) y = -y;
+    const length = Math.hypot(x, y);
+    // Start nearer the launcher and travel outwards, including flipped/clamped
+    // popovers. Individual translate leaves each owner's layout transform intact.
+    from = length ? `${Number((-x / length * distance).toFixed(3))}px ${Number((-y / length * distance).toFixed(3))}px` : "0 0";
+    const fraction = (value, min, max) => max > min ? Math.max(0, Math.min(1, (value - min) / (max - min))) : .5;
+    growthX = fraction(origin.x, rect.left, rect.right); growthY = fraction(origin.y, rect.top, rect.bottom);
+  }
+  const growthOrigin = `${growthX * 100}% ${growthY * 100}%`;
   // Reveal the shadow's paint overflow too (24 px blur + 6 px drop). A final
   // border-box clip hides it until cancellation, causing a visible shadow pop.
-  const frames = unfold ? [{ opacity: 0, clipPath: "inset(-48px -48px 100% -48px)" }, { opacity: 1, clipPath: "inset(-48px -48px -48px -48px)" }] :
+  const baseTransform = popout ? win.getComputedStyle(element).transform || "none" : "none";
+  // Scale after the layout transform. The individual `scale` property would
+  // also scale a bottom anchor's translateY(-100%), pulling the palette down.
+  const smallTransform = `${baseTransform === "none" ? "" : `${baseTransform} `}scale(.96)`;
+  // Open a small window at the launcher-facing edge/corner, then expand its
+  // boundaries. Content keeps its layout size instead of stretching with it.
+  const percent = value => `${Number((value * 100).toFixed(3))}%`;
+  const folded = `inset(${[growthY * .84, (1 - growthX) * .84, (1 - growthY) * .84, growthX * .84].map(percent).join(" ")} round 8px)`;
+  const frames = unfold ? [{ opacity: 0, clipPath: "inset(-48px -48px 100% -48px)" }, { opacity: 1, clipPath: "inset(-48px -48px -48px -48px)" }] : popout ?
+    [{ opacity: 0, translate: from, transform: smallTransform, transformOrigin: growthOrigin, clipPath: folded }, { opacity: 1, offset: .4 },
+      { opacity: 1, translate: "0 0", transform: baseTransform, transformOrigin: growthOrigin, clipPath: "inset(-48px -48px -48px -48px round 8px)" }] :
     [{ opacity: 0, translate: from }, { opacity: 1, translate: "0 0" }];
-  const animation = element.animate(frames, MENU_MOTION);
+  const motion = popout && !unfold ? MENU_POPOUT_MOTION : MENU_MOTION;
+  const animation = element.animate(frames, motion);
   let timer;
   const finish = () => {
     if (entrances.get(element) !== finish) return;
@@ -89,9 +118,9 @@ function playMenuEntrance(view, element, { unfold = false, from = "0 7px" } = {}
   const settle = () => {
     if (entrances.get(element) !== finish) return;
     if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished") finish();
-    else timer = win.setTimeout(settle, Math.max(16, MENU_MOTION.duration - (animation.currentTime || 0)));
+    else timer = win.setTimeout(settle, Math.max(16, motion.duration - (animation.currentTime || 0)));
   };
-  timer = win.setTimeout(settle, MENU_MOTION.duration);
+  timer = win.setTimeout(settle, motion.duration);
 }
 
 function finishMenuExits(view, owner) {
@@ -100,22 +129,28 @@ function finishMenuExits(view, owner) {
 
 // The live menu is retired synchronously. Only an inert screen-space snapshot
 // fades, so the next writing contact never waits for the visual animation.
-function playMenuExit(view, element, { owner = element } = {}) {
+function playMenuExit(view, element, { owner = element, popout = false, zIndex = popout ? "10001" : "1003" } = {}) {
   if (!element?.animate || view?.motionQuery?.matches) return;
   const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
   const style = win.getComputedStyle(element);
   if (element.hidden || style.visibility === "hidden" || style.display === "none") return;
   const rect = element.getBoundingClientRect(), opacity = style.opacity || "1", clipPath = style.clipPath || "none";
   const snapshot = cloneMenuSurface(element), shell = snapshot.element; if (!shell.animate) return;
-  finishMenuExits(view); finishMenuMotion(element);
+  // A new Pie preview may arrive before several old ones have faded. Their
+  // inert snapshots finish independently; ordinary root menus still retarget.
+  if (!popout) finishMenuExits(view);
+  finishMenuMotion(element);
   shell.classList.add("graphite-menu-exit"); shell.setAttribute("data-graphite-ui", "true");
   Object.assign(shell.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, right: "auto", bottom: "auto",
     width: `${rect.width ?? rect.right - rect.left}px`, height: `${rect.height ?? rect.bottom - rect.top}px`,
     minWidth: "0", minHeight: "0", maxWidth: "none", maxHeight: "none", margin: "0", boxSizing: "border-box",
-    transform: "none", translate: "0 0", opacity, clipPath, zIndex: "1003", pointerEvents: "none" });
+    transform: "none", transformOrigin: "50% 50%", translate: "0 0", scale: "1", opacity, clipPath, zIndex, pointerEvents: "none" });
+  if (popout) shell.style.setProperty("--interactive-accent", style.getPropertyValue("--interactive-accent"));
   doc.body.appendChild(shell);
   snapshot.restoreScroll();
-  const animation = shell.animate([{ opacity }, { opacity: 0 }], MENU_EXIT_MOTION);
+  const motion = popout ? MENU_POPOUT_EXIT_MOTION : MENU_EXIT_MOTION;
+  const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity }, { opacity: 0 }];
+  const animation = shell.animate(frames, motion);
   let active = exits.get(view), timer;
   if (!active) exits.set(view, active = new Map());
   const finish = () => {
@@ -130,11 +165,11 @@ function playMenuExit(view, element, { owner = element } = {}) {
   const settle = () => {
     if (active.get(shell)?.finish !== finish) return;
     if (doc.visibilityState === "hidden" || !animation.playState || animation.playState === "finished") finish();
-    else timer = win.setTimeout(settle, Math.max(16, MENU_EXIT_MOTION.duration - (animation.currentTime || 0)));
+    else timer = win.setTimeout(settle, Math.max(16, motion.duration - (animation.currentTime || 0)));
   };
-  timer = win.setTimeout(settle, MENU_EXIT_MOTION.duration);
+  timer = win.setTimeout(settle, motion.duration);
   return shell;
 }
 
-module.exports = { MENU_MOTION, MENU_EXIT_MOTION, MENU_PAGE_MOTION, playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits,
+module.exports = { MENU_MOTION, MENU_POPOUT_MOTION, MENU_EXIT_MOTION, MENU_POPOUT_EXIT_MOTION, MENU_PAGE_MOTION, playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits,
   cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition, finishMenuMotion };

@@ -29,17 +29,19 @@ function symbolReplacement(strokes, match, box, cellSize) {
   const points = paths.flatMap((path, pathIndex) => path.map((point, index) => ({
     ...point, pressure: .5, t: 0, ...(pathIndex && !index ? { move: true } : {})
   })));
-  const originals = strokes.map(stroke => ({ id: stroke.id, createdAt: stroke.createdAt,
+  const originals = require("./ink-sources").inkSources(strokes).map(stroke => ({ id: stroke.id, createdAt: stroke.createdAt,
     ...(stroke.originIds ? { originIds:stroke.originIds } : {}),
     ...(stroke.color ? { color: stroke.color } : {}),
+    ...(stroke.ink ? { ink: stroke.ink } : {}),
+    ...(stroke.inkDynamics ? { inkDynamics: stroke.inkDynamics } : {}),
     ...(isComment(stroke) ? { comment: true } : {}),
     startedAt: stroke.startedAt ?? stroke.createdAt - Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0)),
     points: stroke.points.map(point => ({ ...point })) }));
-  return { id: strokes[0].id, originIds:originIds(strokes), createdAt: strokes.at(-1).createdAt, points, bbox: computeBBox(points),
+  return require("./ink-style").inheritCanonicalInk({ id: strokes[0].id, originIds:originIds(strokes), createdAt: strokes.at(-1).createdAt, points, bbox: computeBBox(points),
     ...(strokes[0].color ? { color: strokes[0].color } : {}),
     ...(isComment(strokes[0]) ? { comment: true } : {}),
     primitive: "symbol", symbol: { value: match.symbol, paths, originalStrokes: originals,
-      confidence: match.confidence, source: match.source } };
+      confidence: match.confidence, source: match.source } }, strokes);
 }
 
 function recognizeSymbolStrokes(document, matcher, options = {}) {
@@ -242,7 +244,7 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
     }
     const replacement = symbolReplacement(best.strokes, best.match, best.box, cellSize);
     const ids = best.strokes.map((stroke) => stroke.id);
-    for (const id of ids) {document.removeWetStroke(id);options.deferredBulletIds?.delete(id);}
+    for (const id of ids) {document.removeWetStroke(id, { preserveHighlights: true });options.deferredBulletIds?.delete(id);}
     document.addWetStroke(replacement);
     for (const stroke of best.strokes) consumed.add(stroke.id);
     changed += 1;

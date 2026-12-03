@@ -58,6 +58,8 @@ class TransformSession {
   constructor(tools, nodeIds, options = {}) {
     this.tools = tools;
     this.engine = tools.engine;
+    this.document = this.engine.document; this.history = this.engine.history;
+    this.historyIndex = this.history.index; this.historyHead = this.history.entries.at(-1);
     this.before = options.before || this.engine.document.captureHistoryState();
     this.selection = options.selection || tools.resolver.selection(nodeIds);
     if (!this.selection.strokeIds.length) throw new Error("Нет штрихов для трансформации");
@@ -107,6 +109,10 @@ class TransformSession {
     this.originals = copy(next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
     this.wetOriginals = copy((options.sourceWet || document.wetStrokes).filter(stroke => ids.has(stroke.id)));
     this.reserveOriginals = (options.reserves || document.contentReserves).slice();
+    this.highlightOriginals = options.highlights || document.highlights;
+    this.highlightFragmentIds = this.engine.highlights.fragmentIdsForStrokes(
+      this.originals.flatMap(node => node.strokes).concat(this.wetOriginals).flatMap(require("../stroke-identity").strokeIdentityIds),
+      {source:this.highlightOriginals,reserves:this.reserveOriginals});
     this.nodeIds = this.originals.map(node => node.id);
     this.changed = false;
     this.closed = false;
@@ -163,7 +169,11 @@ class TransformSession {
       const wet = new Map(this.wetOriginals.map(stroke => [stroke.id, transformStroke(stroke, this.transform)]));
       this.engine.document.wetStrokes = this.engine.document.wetStrokes.map(stroke => wet.get(stroke.id) || stroke);
     }
-    this.engine.reserves.transformOwned(this.originals.flatMap(node => node.strokes).concat(this.wetOriginals).flatMap(require("../stroke-identity").strokeIdentityIds), this.transform, this.reserveOriginals);
+    this.engine.reserves.transformOwned(this.originals.flatMap(node => node.strokes).concat(this.wetOriginals).flatMap(require("../stroke-identity").strokeIdentityIds), this.transform, this.reserveOriginals, {highlights:false});
+    if (this.highlightFragmentIds.size) {
+      this.engine.document.highlights = require("../highlights").transformHighlights(this.highlightOriginals,this.highlightFragmentIds,this.transform);
+      this.engine.document.highlightRevision++;
+    }
     if (this.nextSeparations) this.engine.document.separations = this.nextSeparations;
     if (this.remapSplits && this.splitNodeIds.size) require("./field-topology").remapSplitReferences(this.engine.document, this.splitNodeIds);
     this.engine.document.rebuildIndexesAndGrid();
@@ -172,6 +182,10 @@ class TransformSession {
 
   commit() {
     if (this.closed) return false;
+    if (this.deferred && (this.engine.document !== this.document || this.engine.document.highlights !== this.highlightOriginals ||
+      this.engine.history !== this.history || this.history.index !== this.historyIndex || this.history.entries.at(-1) !== this.historyHead)) {
+      this.closed = true; return false;
+    }
     if (!this.changed) {
       if (this.applied || !this.deferred && this.partitioned) this.engine.document.restoreState(this.before);
       this.closed = true; return false;
@@ -200,6 +214,18 @@ class FieldTools {
   }
 
   beginTransform(nodeIds, options) { return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options); }
+
+  // Typed candidates extend the existing tap cycle without inventing VDB nodes
+  // for highlights. Legacy field-only callers keep resolver.at/beginTransform.
+  candidatesAt(point,radius = 0) {
+    return this.resolver.at(point,radius).map(node => ({kind:"field",id:node.id}))
+      .concat(this.engine.highlights.at(point,radius,{transformableOnly:true}));
+  }
+
+  beginTargetTransform(target,options) {
+    return target?.kind === "highlight" ? this.engine.highlights.beginTransform(target.id,options)
+      : this.beginTransform(target?.id || target,options);
+  }
 
   beginSpacing(point, options) { return new (require("./spacing").SpacingSession)(this, point, options); }
 

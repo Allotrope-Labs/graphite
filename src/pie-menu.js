@@ -2,6 +2,7 @@ const { PenPressureInput } = require("./pen-pressure");
 const { PieSectionButton } = require("./pie-section-button");
 const { playMenuPageTransition, finishMenuPageTransition } = require("./menu-motion");
 const { normalizePenSettings } = require("./pen-settings");
+const { colorLabel } = require("../engine/color-values");
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const PIE_DEFAULTS = Object.freeze({
@@ -33,21 +34,42 @@ const SECTORS = [
   { id: "upper-right", label: "Ножницы", toolId: "scissors", angle: -30, tone: 2 },
   { id: "lower-right", label: "Скрепка", toolId: "paperclip", angle: 30, tone: 3 },
   { id: "bottom", label: "Раздвинуть", toolId: "spacing", angle: 90, tone: 1 },
-  { id: "lower-left", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"], penId: "accent-pen", angle: 150, tone: 3 },
+  { id: "lower-left", label: "Текстовыделитель", labelLines: ["Тексто-", "выделитель"], penId: "highlighter-pen", angle: 150, tone: 3 },
   { id: "upper-left", label: "Перо комментариев", labelLines: ["Перо", "комментариев"], penId: "comment-pen", angle: 210, tone: 2 }
 ];
-const SETTINGS_SECTORS = SECTORS.map((sector, index) => Object.freeze({
+const SETTINGS_ITEMS = {
+  top: { settingId: "width", label: "Ширина" },
+  "upper-right": { settingId: "smoothing", label: "Сглаживание" },
+  "lower-right": { settingId: "color", label: "Цвет" },
+  bottom: { settingId: "penType", label: "Вид пера" },
+  "upper-left": { penId: "accent-pen", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"] },
+  "lower-left": { settingId: "pen-slot-5", label: "Резерв", labelLines: ["Резерв", "Скоро"], reserved: true }
+};
+const SETTINGS_SECTORS = SECTORS.map(sector => Object.freeze({
   id: sector.id, angle: sector.angle, tone: sector.tone,
-  ...(sector.id === "upper-right" ? { settingId: "smoothing", label: "Сглаживание" } : {
-    settingId: `pen-slot-${index + 1}`, label: `Слот ${index + 1}`,
-    labelLines: [`Слот ${index + 1}`, "Скоро"], reserved: true
-  })
+  ...SETTINGS_ITEMS[sector.id]
 }));
 
 function pieSectorForPen(sector, penId) {
-  return (sector?.penId === "accent-pen" && penId === "accent-pen") || (sector?.penId === "comment-pen" && penId === "comment-pen")
+  return (sector?.penId === "accent-pen" && penId === "accent-pen") || (sector?.penId === "comment-pen" && penId === "comment-pen") || (sector?.penId === "highlighter-pen" && penId === "highlighter-pen")
     ? { ...sector, label: "Основная ручка", labelLines: ["Основная", "ручка"], penId: "primary-pen" }
     : sector;
+}
+
+function pieAction(sector) {
+  if (!sector || sector.reserved) return null;
+  if (sector.penId) return { kind: "pen", penId: sector.penId, id: sector.penId };
+  if (sector.settingId) return { kind: "setting", settingId: sector.settingId, id: sector.settingId };
+  if (sector.toolId) return { kind: "tool", toolId: sector.toolId, id: sector.toolId };
+  return null;
+}
+
+function settingSectorLabel(definition, settings) {
+  const normalized = normalizePenSettings(settings);
+  const detail = definition.settingId === "width" ? `${normalized.width} px` : definition.settingId === "smoothing" ? `${normalized.smoothing}%`
+    : definition.settingId === "penType" ? normalized.penType === "handwriting" ? "Рукописное" : "Стандартное"
+    : definition.settingId === "color" ? normalized.color ? colorLabel(normalized.color).replace(/ темы$/, "") : "Основной" : null;
+  return detail ? { ...definition, labelLines: [definition.label, detail] } : definition;
 }
 
 function clamp01(value) {
@@ -343,7 +365,8 @@ class PressurePieMenu {
       const section = this.section;
       this.closeMenu(sector);
       return { kind: "menu", section, selection: sector && !sector.reserved && !sector.settingId ? sector.id : null,
-        settingId: sector && !sector.reserved ? sector.settingId || null : null, item: sector };
+        settingId: sector && !sector.reserved ? sector.settingId || null : null,
+        penId: sector && !sector.reserved ? sector.penId || null : null, action: pieAction(sector), item: sector };
     }
     if (this.state === "charging") {
       this.cancelTick();
@@ -610,8 +633,8 @@ class PressurePieMenu {
     this.sectorEls.clear();
     const sectors = this.section === "settings" ? SETTINGS_SECTORS : SECTORS;
     sectors.forEach((definition) => {
-      const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId()) : definition.settingId === "smoothing"
-        ? { ...definition, labelLines: [definition.label, `${normalizePenSettings(this.getPenSettings()).smoothing}%`] } : definition;
+      const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId())
+        : settingSectorLabel(pieSectorForPen(definition, this.getPenId()), this.getPenSettings());
       const group = createSvgElement(this.doc, "g", {
         class: `graphite-pie-sector tone-${sector.tone}`,
         "data-sector": sector.id,
@@ -714,7 +737,7 @@ class PressurePieMenu {
     let angle = Math.atan2(dy, dx) * 180 / Math.PI;
     if (angle < 0) angle += 360;
     const index = Math.floor(((angle + 120) % 360) / 60);
-    return this.section === "settings" ? SETTINGS_SECTORS[index] || null : pieSectorForPen(SECTORS[index], this.getPenId()) || null;
+    return pieSectorForPen((this.section === "settings" ? SETTINGS_SECTORS : SECTORS)[index], this.getPenId()) || null;
   }
 
   keyDown(event) {
@@ -838,8 +861,11 @@ class PressurePieMenu {
   }
 
   refreshPenSettings() {
-    const label = this.section === "settings" && this.sectorEls.get("upper-right")?.children[1];
-    if (label?.children[1]) label.children[1].textContent = `${normalizePenSettings(this.getPenSettings()).smoothing}%`;
+    if (this.section !== "settings") return;
+    for (const definition of SETTINGS_SECTORS) {
+      const sector = settingSectorLabel(definition, this.getPenSettings()), label = this.sectorEls.get(definition.id)?.children[1];
+      if (label?.children[1] && sector.labelLines) label.children[1].textContent = sector.labelLines[1];
+    }
   }
 
   updatePointer(point) {
@@ -861,6 +887,7 @@ module.exports = {
   normalizePieSettings,
   PIE_SECTORS: SECTORS,
   PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,
+  pieAction,
   PIE_RELEASE_GRACE_MS: RELEASE_GRACE_MS,
   pieSectorForPen,
   pieDurationForPressure: durationForPressure

@@ -12,16 +12,25 @@ function corners(bbox) {
     { x: bbox.maxX, y: bbox.maxY }, { x: bbox.minX, y: bbox.maxY }];
 }
 
+function highlightOutline(view,mark) {
+  const { highlightPath } = require("../highlights/renderer");
+  const isFragmentVisible = view.isHighlightFragmentVisible?.bind(view) || view.engine.highlightVisibilityFilter;
+  return highlightPath(mark,{isFragmentVisible});
+}
+
 function renderOverlay(host) {
   const { view, svg } = host, layer = view.toolGroup;
   if (!layer) return;
+  // The layer normally contains only decoration. A selected marker exposes a
+  // real focusable delete control, so its ancestor must leave the hidden tree.
+  layer.setAttribute("aria-hidden",host.mode === "transform" && host.selectedHighlightIds?.length && !host.busy ? "false" : "true");
   const session = host.gesture?.session;
   if (session?.deferred) {
     let overlay = host.transformOverlay;
     if (!overlay || overlay.session !== session || !overlay.fieldLayer.parentNode) {
       while (layer.firstChild) layer.removeChild(layer.firstChild);
       const fieldLayer = svg("g",{});
-      for (const source of host.transformPreview.nodes) {
+      for (const source of host.transformPreview?.nodes || []) {
         const node = view.engine.tools.resolver.interactionNode(source);
         if (!node?.vdb) continue;
         for (const run of mergeCellRuns(pairsToCellSet(node.vdb.boundary))) fieldLayer.appendChild(svg("rect", {
@@ -30,6 +39,12 @@ function renderOverlay(host) {
         }));
       }
       layer.appendChild(fieldLayer);
+      if (session.selection.kind === "highlight") {
+        for (const id of session.selection.highlightIds) {
+          const mark = view.engine.highlights.get(id);
+          if (mark) fieldLayer.appendChild(svg("path",{d:highlightOutline(view,mark),fill:"none",stroke:"#5b8def","stroke-width":1/view.zoom,"vector-effect":"non-scaling-stroke"}));
+        }
+      }
       const frame = svg("rect",{ class:"graphite-tool-frame" });layer.appendChild(frame);
       const handles = corners(host.bbox).map(() => { const handle = svg("rect",{class:"graphite-tool-handle"});layer.appendChild(handle);return handle; });
       overlay = host.transformOverlay = { session,fieldLayer,frame,handles };
@@ -73,6 +88,13 @@ function renderOverlay(host) {
     const size = 9 / view.zoom;
     for (const point of corners(box)) layer.appendChild(svg("rect", { class: "graphite-tool-handle",
       x: point.x - size / 2, y: point.y - size / 2, width: size, height: size }));
+    if (host.selectedHighlightIds?.length) {
+      for (const id of host.selectedHighlightIds) {
+        const mark = view.engine.highlights.get(id);
+        if (mark) layer.appendChild(svg("path",{d:highlightOutline(view,mark),fill:"none",stroke:"#5b8def","stroke-width":1/view.zoom,"pointer-events":"none"}));
+      }
+      host.renderHighlightDelete(layer,box);
+    }
   }
   const points = host.gesture?.points;
   if (points?.length) layer.appendChild(svg("path", { class: `graphite-tool-gesture is-${host.mode}`,

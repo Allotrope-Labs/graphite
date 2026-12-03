@@ -112,7 +112,8 @@ class SpacingSession {
     if (strokes.length) {
       const { TransformSession } = require("./index");
       session = new TransformSession(this.tools, [], { deferred: true, before: this.before, selection, remapSplits:true,
-        sourceNodes:this.sourceNodes, sourceWet:this.sourceWet, separations:this.before.separations, reserves:this.before.contentReserves });
+        sourceNodes:this.sourceNodes, sourceWet:this.sourceWet, separations:this.before.separations, reserves:this.before.contentReserves,
+        highlights:this.document.highlights });
       session.label = "spacing";
     }
     // Clamp the complete moving group, including attached archived descendants.
@@ -133,6 +134,13 @@ class SpacingSession {
         extendStroke(stroke); strokeIdentityIds(stroke).forEach(id => ids.add(id));
       }
     } }
+    // Marker area participates in paper clamping only after ordinary side and
+    // membership selection have been frozen above.
+    if (session?.highlightFragmentIds.size) {
+      const {fragmentPolygons,polygonsBounds} = require("../highlight-geometry");
+      for (const mark of session.highlightOriginals) for (const fragment of mark.fragments) if (session.highlightFragmentIds.has(fragment.id))
+        extend(polygonsBounds(fragmentPolygons(mark,fragment)));
+    }
     const result = { session, selection, bounds }; this.cache.set(direction, result); return result;
   }
 
@@ -149,6 +157,8 @@ class SpacingSession {
     this.direction = direction; this.selection = next.selection; this.current = next.session;
     this.originals = this.current?.originals || []; this.wetOriginals = this.current?.wetOriginals || [];
     this.draftNodes = this.current?.draftNodes; this.previewKey = next;
+    this.highlightOriginals = this.current?.highlightOriginals || this.document.highlights;
+    this.highlightFragmentIds = this.current?.highlightFragmentIds || new Set();
     this.transform = { scale: 1, dx: axis === "x" ? sign * amount : 0, dy: axis === "y" ? sign * amount : 0 };
     this.changed = amount > 1e-8; this.current?.update(this.transform); return true;
   }

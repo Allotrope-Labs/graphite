@@ -6,6 +6,9 @@ const { createStroke } = require("../engine/geometry");
 const { staticPreview } = require("../src/obsidian-files/static-preview");
 const { BacklinksAdapter } = require("../src/obsidian-files/backlinks-adapter");
 const { markdownSnippet } = require("../src/stroke-links/preview");
+const { prepareStrokePath } = require("../src/ink-outline");
+const { highlightCoverage } = require("../src/preview-ink");
+const { HIGHLIGHT_COLOR, HIGHLIGHT_OPACITY } = require("../engine/highlight-geometry");
 const raw = linkText => ({ format: "graphite", version: 3, wetStrokes: [{ id: "ink" }], nodes: [],
   fileLinks: [{ id: "group", sourceStrokeIds: ["ink"], targets: [{ id: "target", linkText, alias: "Label" }] }], unknown: { untouched: true } });
 
@@ -120,8 +123,8 @@ test("reserved backlink thumbnails use archived ink without exposing it in whole
   expect(staticPreview(doc, raw, ["inner"]).children).toEqual([]); expect(staticPreview(doc, raw, ["inner"], { reserveId }).children).toHaveLength(1);
 });
 function previewDocument() {
-  const doc = { createElement: () => element(), createElementNS: () => element() };
-  const element = () => ({ ownerDocument: doc, children: [], attributes: {}, classList: { add() {} },
+  const doc = { createElement: tag => element(tag), createElementNS: (_, tag) => element(tag) };
+  const element = tag => ({ tagName: tag, ownerDocument: doc, children: [], attributes: {}, classList: { add() {} },
     setAttribute(name, value) { this.attributes[name] = value; }, appendChild(child) { this.children.push(child);child.parent = this;return child; },
     append(...children) { children.forEach(child => this.appendChild(child)); }, replaceChildren() { this.children = []; },
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); } });
@@ -137,7 +140,10 @@ test("static source previews clip concealed flashcard ink, including sparse cros
   const doc = previewDocument();
   expect(staticPreview(doc, engine.serialize(), ["logical-secret"]).children).toEqual([]);
   const crossing = staticPreview(doc, engine.serialize(), ["crossing"]);
-  expect(crossing.children[0].attributes.d).toBe("M -20 50 L 0 50 M 100 50 L 120 50");
+  const path = crossing.children.find(child => child.tagName === "path"), mask = crossing.children.find(child => child.tagName === "defs").children[0];
+  expect(path.attributes.d).toBe(prepareStrokePath(engine.document.getWetStroke("crossing")).d);
+  expect(path.attributes.mask).toBe(`url(#${mask.attributes.id})`);
+  expect(mask.children[1].attributes).toMatchObject({ points: "0,0 100,0 100,100 0,100", fill: "black" });
   expect(staticPreview(doc, engine.serialize(), ["missing"]).children).toEqual([]);
 });
 test("static comment previews obey per-file visibility and half-opacity without exposing a hidden owner's closed answer", () => {
@@ -170,7 +176,75 @@ test("whole-file previews crop the A4 top and absolute free-canvas origin indepe
   expect(Number(top.attributes.width)/Number(top.attributes.height)).toBeCloseTo(16/9);
   const free=JSON.parse(engine.serialize());free.canvas.mode="free-dots";const center=staticPreview(doc,JSON.stringify(free));
   expect(center.attributes.viewBox).toBe("-320 -180 640 360");expect(center.children).toHaveLength(1);
-  const source=staticPreview(doc,engine.serialize(),["far"]);expect(source.attributes.viewBox).toBe("9994 19994 32 22");
+  const source=staticPreview(doc,engine.serialize(),["far"]);expect(source.attributes.viewBox).toBe("9993 19993 34 24");
+});
+test("v5 references and tags survive closed rename with ink, dynamics, marks and reserves untouched", () => {
+  const data = raw("Old"); data.version = 5;
+  Object.assign(data.wetStrokes[0], { points: [{ x: 1, y: 2 }], ink: { version: 1, penType: "handwriting", width: 3.25, color: "#123456" },
+    inkDynamics: { version: 1, profile: "handwriting-v1", source: "pressure", factors: [.6] } });
+  data.strokeTags = [{ id: "tag", strokeIds: ["ink"], tags: ["#kept"] }];
+  data.highlights = [{ arbitrary: "preserved byte values" }]; data.highlightLayer = { version: 1, color: HIGHLIGHT_COLOR, opacity: HIGHLIGHT_OPACITY };
+  data.contentReserves = [{ id: "reserve", wetStrokes: [{ id: "archived" }], nodes: [] }];
+  const before = structuredClone(data), projection = tagProjection(JSON.stringify(data));
+  expect(projection.valid).toBe(true); expect(projection.cache.tags[0].tag).toBe("#kept"); expect(projection.cache.links[0].link).toBe("Old");
+  const updated = JSON.parse(updateJSON(JSON.stringify(data), [{ groupId: "group", targetId: "target", linkText: "New" }]));
+  before.fileLinks[0].targets[0].linkText = "New"; expect(updated).toEqual(before);
+  expect(tagProjection({ ...data, format: "foreign" }).valid).toBe(false);
+  expect(() => staticPreview(previewDocument(), { ...data, version: 6 })).toThrow();
+});
+test("static styles keep saved base width, modifier factors, semantic colors and the actual handwriting outline", () => {
+  const doc = previewDocument(), stroke = (id, x, extra = {}) => createStroke([{ x, y: 10 }, { x: x + 20, y: 20 }], { id, ...extra });
+  const standard = stroke("base", 10, { ink: { version: 1, width: 3.25, color: "#224466" } });
+  const handwriting = stroke("hand", 50, { ink: { version: 1, penType: "handwriting", width: 4, color: "#335577" }, inkDynamics: { version: 1, profile: "handwriting-v1", source: "pressure", factors: [.15, 1] } });
+  const accent = stroke("accent", 90, { color: "#ff2222", ink: { version: 1, width: 2.5, color: "#000000" } });
+  const comment = stroke("comment", 130, { comment: true });
+  const tagged = stroke("tagged", 170), linked = stroke("linked", 210);
+  const data = { version: 5, wetStrokes: [standard, handwriting, accent, comment, tagged, linked], strokeWidthModifiers: [{ id: "width", strokeIds: ["base"], increase: 50 }],
+    strokeTags: [{ id: "tags", strokeIds: ["tagged", "base"], tags: ["#x"] }], fileLinks: [{ id: "files", sourceStrokeIds: ["linked", "base"], targets: [{ id: "target", linkText: "Note" }] }] };
+  const paths = staticPreview(doc, data, ["base", "hand", "accent", "comment", "tagged", "linked"], { commentsVisible: true }).children;
+  expect(paths[0].attributes).toMatchObject({ "stroke-width": "4.875", stroke: "#224466" });
+  expect(paths[1].attributes).toMatchObject({ d: prepareStrokePath(handwriting, 4).d, fill: "#335577", stroke: "none", "fill-rule": "nonzero" });
+  expect(paths[2].attributes).toMatchObject({ stroke: "#ff2222", "stroke-width": "2.5" });
+  expect(paths[3].attributes).toMatchObject({ stroke: "var(--text-muted, var(--text-normal))", opacity: "0.5" });
+  expect(paths[4].attributes.stroke).toBe("var(--tag-color, var(--text-accent))");
+  expect(paths[5].attributes.stroke).toBe("var(--graphite-link-color, var(--link-color, var(--text-accent)))");
+});
+test("highlighter-only static files render one compound fill and source bounds include the whole transformed nib", () => {
+  const engine = new GraphiteEngine({ symbols: { enabled: false } });
+  const mark = engine.addHighlight([{ x: 12.5, y: 20.25 }, { x: 90.5, y: 20.25 }]);
+  const data = JSON.parse(engine.serialize()), doc = previewDocument();
+  data.highlights.push({ ...structuredClone(mark), id: "repeat", fragments: mark.fragments.map(fragment => ({ ...fragment, id: `repeat-${fragment.id}` })) });
+  const preview = staticPreview(doc, data), path = preview.children[0];
+  expect(preview.children).toHaveLength(1);
+  expect(path.attributes).toMatchObject({ fill: HIGHLIGHT_COLOR, opacity: String(HIGHLIGHT_OPACITY), stroke: "none", "fill-rule": "nonzero" });
+  expect(path.attributes.d).toBe(highlightCoverage([mark]).d);
+  const ink = createStroke([{ x: 20, y: 20 }, { x: 30, y: 20 }], { id: "owner" }); data.wetStrokes = [ink];
+  for (const value of data.highlights) for (const fragment of value.fragments) { fragment.anchor = { kind: "source", strokeIds: ["owner"] }; fragment.transform = [2, 0, 0, 2, 300, 100]; }
+  const framed = staticPreview(doc, data, ["owner"]), [x, y, width, height] = framed.attributes.viewBox.split(" ").map(Number), box = highlightCoverage(data.highlights).bounds;
+  expect(x).toBeLessThanOrEqual(box.minX); expect(y).toBeLessThanOrEqual(box.minY); expect(x + width).toBeGreaterThanOrEqual(box.maxX); expect(y + height).toBeGreaterThanOrEqual(box.maxY);
+});
+test("static marker coverage respects reserve placements, hidden comments and closed flashcard footprints", () => {
+  const engine = new GraphiteEngine({ symbols: { enabled: false }, cellSize: 16, smoothingCells: 0, blockingMaxGapCells: 0 });
+  const frame = createStroke([[0,0],[100,0],[100,100],[0,100],[0,0]].map(([x,y]) => ({ x,y })), { id: "frame" }); frame.primitive = "rectangle";
+  engine.document.addWetStroke(frame);
+  const owner = createStroke([{ x: 20, y: 20 }, { x: 80, y: 20 }], { id: "owner", comment: true }); engine.document.addWetStroke(owner);
+  const mark = engine.addHighlight([{ x: 20, y: 20 }, { x: 80, y: 20 }]);
+  const data = JSON.parse(engine.serialize());
+  for (const fragment of data.highlights[0].fragments) fragment.anchor = { kind: "source", strokeIds: ["owner"] };
+  expect(staticPreview(previewDocument(), data, ["owner"]).children).toEqual([]);
+  expect(staticPreview(previewDocument(), data, ["owner"], { commentsVisible: true }).children[0].attributes.fill).toBe(HIGHLIGHT_COLOR);
+  data.flashcards = [{ id: "card", ownerStrokeIds: ["frame"] }];
+  expect(staticPreview(previewDocument(), data, ["owner"], { commentsVisible: true }).children).toEqual([]);
+  delete data.flashcards; data.wetStrokes = [frame]; data.contentReserves = [{ id: "r", wetStrokes: [owner], nodes: [] }];
+  for (const fragment of data.highlights[0].fragments) fragment.placement = { kind: "reserve", reserveId: "r" };
+  expect(staticPreview(previewDocument(), data, ["owner"], { commentsVisible: true }).children).toEqual([]);
+  const reserved = staticPreview(previewDocument(), data, ["owner"], { reserveId: "r", commentsVisible: true });
+  expect(reserved.children[0].attributes.d).toBe(highlightCoverage([mark]).d);
+  expect(staticPreview(previewDocument(), data, ["owner"], { reserveId: "missing", commentsVisible: true }).children).toEqual([]);
+});
+test("loading the static reader does not import editable engine or document modules", () => {
+  const result = Bun.spawnSync([process.execPath, "-e", `require('./src/obsidian-files/static-preview'); const forbidden=Object.keys(require.cache).filter(p=>/[\\\\/]engine[\\\\/](index|document)\\.js$/.test(p)); if(forbidden.length)throw Error(forbidden.join(','));`], { cwd: require("path").resolve(__dirname, ".."), stdout: "pipe", stderr: "pipe" });
+  expect(result.exitCode).toBe(0);
 });
 test("closing backlinks panes restores native methods and releases their retained DOM", () => {
   const doc = previewDocument(), contentEl = doc.createElement("div"), original = () => 42;

@@ -1,5 +1,6 @@
 const { waveTargets } = require("../../engine/alternative-targets");
 const { strokeIdentityIds, resolvesStroke } = require("../../engine/stroke-identity");
+const { baseStrokeWidth } = require("../../engine/ink-style");
 
 // Shared by the wave popover and semantic re-editing. The document never contains
 // preview values, and consuming a gesture does not invalidate the frozen scope.
@@ -29,7 +30,7 @@ class WaveEditSession {
   get targets() { return this.view.engine.widths.resolve(this.sourceIds); }
   state() { return this.view.engine.widths.selection(this.sourceIds); }
   width(stroke) {
-    return this.preview !== null && resolvesStroke(stroke, this.selected) ? 2 * (1 + this.preview / 100) : this.view.engine.widths.width(stroke);
+    return this.preview !== null && resolvesStroke(stroke, this.selected) ? baseStrokeWidth(stroke) * (1 + this.preview / 100) : this.view.engine.widths.width(stroke);
   }
   update(increase) {
     if (!this.valid) return false;
@@ -51,7 +52,7 @@ class WaveEditSession {
     this.closed = true; this.cancel();
     if (this.view.widthSession === this) { this.view.widthSession = null; this.view.engine.editingInkIds = []; }
     if (this.view.ready && this.view.engine.document === this.document && this.view.engine.getNodes().some(node => node.renderMode === "text")) this.view.renderAll();
-    if (resume && this.view.ready && !this.view.drawing && this.view.engine.getWetStrokes().length) this.view.startTimer();
+    if (resume && this.view.ready && !this.view.drawing && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer();
   }
 }
 

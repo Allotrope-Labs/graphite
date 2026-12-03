@@ -1,6 +1,6 @@
 const { describe, test, expect } = require("bun:test");
 const { PenSmoothing, FILTER_PROFILE } = require("../src/pen-smoothing");
-const { normalizePenSettings } = require("../src/pen-settings");
+const { normalizePenSettings, PEN_DEFAULTS } = require("../src/pen-settings");
 
 const alpha = (dt, cutoff) => 2 * Math.PI * dt * cutoff / (1 + 2 * Math.PI * dt * cutoff);
 const points = Array.from({ length: 241 }, (_, i) => ({ x: i * 2, y: Math.sin(i * .31) * 9, t: i * 1000 / 120, pressure: .2 + i / 400 }));
@@ -8,8 +8,8 @@ const run = (value, input = points, zoom = 1) => { const filter = new PenSmoothi
 
 describe("pen smoothing", () => {
   test("normalization preserves zero, clamps numbers and defaults invalid saved data to 50%", () => {
-    for (const value of [undefined, null, "0", NaN, Infinity, {}, true]) expect(normalizePenSettings({ smoothing: value })).toEqual({ smoothing: 50 });
-    expect(normalizePenSettings()).toEqual({ smoothing: 50 });
+    for (const value of [undefined, null, "0", NaN, Infinity, {}, true]) expect(normalizePenSettings({ smoothing: value })).toEqual(PEN_DEFAULTS);
+    expect(normalizePenSettings()).toEqual(PEN_DEFAULTS);
     for (const [value, expected] of [[0, 0], [-10, 0], [50, 50], [100, 100], [200, 100]]) expect(normalizePenSettings({ smoothing: value }).smoothing).toBe(expected);
   });
   test("matches an independent equation-based vector reference and mixes only the output", () => {

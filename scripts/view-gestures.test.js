@@ -216,6 +216,148 @@ function harness(mode = "free-dots") {
     clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
 
+describe("saved pen appearance and marker input", () => {
+  function setup(settings = {}) {
+    const h = harness(); h.attachColors();
+    const { view, document: doc, event } = h;
+    view.plugin.penSettings = { smoothing: 0, width: 3.25, color: "#4477aa", penType: "handwriting", ...settings };
+    view.createInkPressure();
+    view.highlightGroup = doc.createElementNS("http://www.w3.org/2000/svg", "g");
+    view.svg.insertBefore(view.highlightGroup, view.nodeGroup);
+    view.highlightRenderer = new (require("../src/highlights/renderer").HighlightRenderer)(view);
+    let time = 0;
+    const pointer = (x, y, type = "pointermove", extra = {}) => ({ ...event(x, y, type),
+      pointerType: "pen", buttons: type === "pointerup" ? 0 : 1, pressure: type === "pointerup" ? 0 : .5,
+      timeStamp: time += 16, ...extra });
+    return { ...h, pointer };
+  }
+  test("one contact freezes appearance and factors while settings change in another view", () => {
+    const { view, pointer, tick } = setup();
+    view.onPointerDown(pointer(20, 20, "pointerdown", { pressure: 0 }));
+    expect(view.activePath.classList.contains("graphite-ink-outline")).toBe(true);
+    expect(view.activePath.style["--graphite-stroke-width"]).toBe("3.25");
+    expect(view.activePath.style["--graphite-stroke-color"]).toBe("#4477aa");
+    view.plugin.penSettings = { smoothing: 100, width: 6, color: "#ffffff", penType: "standard" };
+    view.onPointerMove(pointer(40, 40, "pointermove", { pressure: .32 }));
+    view.onPointerMove(pointer(65, 22, "pointermove", { pressure: .65 }));
+    view.onPointerMove(pointer(90, 45, "pointermove", { pressure: 1 })); tick();
+    const live = view.activePath.attributes.d;
+    view.onPointerEnd(pointer(90, 45, "pointerup"));
+    const stroke = view.engine.getWetStrokes()[0];
+    expect(stroke.ink).toEqual({ version: 1, penType: "handwriting", width: 3.25, color: "#4477aa" });
+    expect(stroke.inkDynamics.factors).toEqual([.30, .43, .92, 1]);
+    expect(stroke.color).toBeUndefined(); expect(view.engine.colors.group(stroke)).toBeNull();
+    expect(view.strokePaths.get(stroke.id).attributes.d).toBe(live);
+    view.refreshStrokeWidths(); expect(view.strokePaths.get(stroke.id).attributes.d).toBe(live);
+    const loaded = new (require("../engine").GraphiteEngine)(); loaded.load(view.getViewData());
+    expect(loaded.getWetStrokes()[0].inkDynamics).toEqual(stroke.inkDynamics);
+    view.inkPressure.destroy();
+  });
+  test("standard and handwriting admit identical coalesced geometry and preserve role colors", () => {
+    const draw = penType => {
+      const h = setup({ penType, smoothing: 50 }); h.view.penId = "accent-pen";
+      h.view.onPointerDown(h.pointer(20, 20, "pointerdown"));
+      h.view.onPointerMove(h.pointer(80, 45, "pointermove", { getCoalescedEvents: () => [
+        h.pointer(40, 40, "pointermove", { timeStamp: 20, pressure: .32 }),
+        h.pointer(60, 22, "pointermove", { timeStamp: 24, pressure: .65 })], timeStamp: 30 }));
+      h.view.onPointerEnd(h.pointer(100, 50, "pointerup", { timeStamp: 50 }));
+      h.view.inkPressure.destroy(); return h.view.engine.getWetStrokes()[0];
+    };
+    const standard = draw("standard"), handwriting = draw("handwriting");
+    expect(handwriting.points).toEqual(standard.points);
+    expect(handwriting.ink.color).toBeNull(); expect(handwriting.color).toEqual({ kind: "theme", role: "red" });
+    expect(handwriting.inkDynamics.factors.length).toBe(handwriting.points.length);
+  });
+  test("highlighter-only input has one compositor, one Undo, roundtrips, and cancels without ink", async () => {
+    const { view, pointer, tick } = setup(); expect(view.selectPen("highlighter-pen")).toBe(true);
+    view.onPointerDown(pointer(30, 40, "pointerdown"));
+    expect(view.activePath).toBeNull(); expect(view.activeErasePoints).toBeNull();
+    view.onPointerMove(pointer(220, 40)); tick();
+    const live = view.highlightRenderer.d;
+    await view.onPointerEnd(pointer(220, 40, "pointerup"));
+    expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.getHighlights()).toHaveLength(1);
+    expect(view.engine.history.undoCount).toBe(1); expect(view.highlightRenderer.d).toBe(live);
+    expect(view.highlightGroup.children).toHaveLength(1); expect(view.dirty).toBe(true);
+    const saved = view.getViewData(), loaded = new (require("../engine").GraphiteEngine)(); loaded.load(saved);
+    expect(loaded.getHighlights()).toEqual(view.engine.getHighlights()); expect(loaded.hasContent()).toBe(true);
+    await view.undo(); expect(view.highlightRenderer.d).toBe("");
+    await view.redo(); expect(view.highlightRenderer.d).toBe(live);
+    view.onPointerDown(pointer(60, 60, "pointerdown")); view.onPointerMove(pointer(200, 80)); tick();
+    view.onPointerEnd(pointer(200, 80, "pointercancel"));
+    expect(view.highlightRenderer.d).toBe(live); expect(view.engine.getHighlights()).toHaveLength(1);
+    expect(view.engine.history.undoCount).toBe(1); view.inkPressure.destroy();
+  });
+  test("a rapid next contact flushes a completed marker before opening an ordinary transaction", async () => {
+    const { view, pointer } = setup({ penType: "standard" }); view.selectPen("highlighter-pen");
+    view.onPointerDown(pointer(30, 40, "pointerdown")); view.onPointerMove(pointer(100, 40));
+    const pending = view.onPointerEnd(pointer(100, 40, "pointerup"));
+    view.selectPen("primary-pen"); view.onPointerDown(pointer(300, 200, "pointerdown"));
+    expect(view.engine.getHighlights()).toHaveLength(1);
+    view.onPointerEnd(pointer(330, 225, "pointerup")); await pending;
+    expect(view.engine.history.undoCount).toBe(2); await view.undo(); expect(view.engine.getHighlights()).toHaveLength(1);
+    await view.undo(); expect(view.engine.hasContent()).toBe(false); view.inkPressure.destroy();
+  });
+  test("document replacement and clear synchronously abandon pending marker coverage", () => {
+    for (const action of ["load", "clear"]) {
+      const { view } = setup(); let abandoned = false;
+      const iterator = (function* () { try { yield; throw new Error("Abandoned marker must not advance"); } finally { abandoned = true; } })();
+      iterator.next();
+      view.pendingHighlight = { document: view.engine.document, points: [{ x: 20, y: 30 }, { x: 100, y: 30 }], iterator };
+      view.syncHighlights(); expect(view.highlightRenderer.d.length).toBeGreaterThan(0);
+      if (action === "load") view.setViewData(new (require("../engine").GraphiteEngine)().serialize());
+      else view.clear();
+      expect(abandoned).toBe(true); expect(view.pendingHighlight).toBeNull();
+      expect(view.highlightRenderer.d).toBe(""); expect(view.engine.getHighlights()).toHaveLength(0);
+      expect(view.engine.history.undoCount).toBe(0); view.inkPressure.destroy();
+    }
+  });
+  test("clearing view coverage removes settled marks without mutating the document and redraw restores it", async () => {
+    const { view, pointer } = setup(); view.selectPen("highlighter-pen");
+    view.onPointerDown(pointer(30, 40, "pointerdown"));
+    await view.onPointerEnd(pointer(100, 40, "pointerup"));
+    const coverage = view.highlightRenderer.d, saved = view.engine.serialize();
+    expect(coverage.length).toBeGreaterThan(0); view.clear();
+    expect(view.highlightRenderer.d).toBe(""); expect(view.highlightRenderer.path.getAttribute("d")).toBe("");
+    expect(view.engine.serialize()).toBe(saved); expect(view.engine.history.undoCount).toBe(1);
+    view.renderAll(); expect(view.highlightRenderer.d).toBe(coverage); view.inkPressure.destroy();
+  });
+  test("marker-only unsaved documents resume autosave after navigation, tools and a cancelled contact", async () => {
+    const { view, pointer } = setup(); view.selectPen("highlighter-pen");
+    view.onPointerDown(pointer(30, 40, "pointerdown"));
+    await view.onPointerEnd(pointer(100, 40, "pointerup"));
+    expect(view.engine.getWetStrokes()).toHaveLength(0); expect(view.needsSaveTimer).toBe(true);
+    let resumed = 0; view.startTimer = () => { resumed++; };
+    view.timerFrame = 42;
+    view.startPanning({ ...pointer(200, 200, "pointerdown", { buttons: 2, button: 2 }), stopPropagation() {} });
+    expect(view.panState.resumeTimer).toBe(true); view.stopPanning(); expect(resumed).toBe(1);
+    view.navigationResumeTimer = true; view.resumeNavigationWork(); expect(resumed).toBe(2);
+    view.panInertiaResumeTimer = true; view.stopPanInertia(); expect(resumed).toBe(3);
+    view.alternativeResumeTimer = true; view.resumeAfterAlternativePress(); expect(resumed).toBe(4);
+    view.activateTool("transform"); expect(resumed).toBe(5);
+    view.toolHost.deactivate(); expect(resumed).toBe(6);
+    view.onPointerDown(pointer(40, 60, "pointerdown"));
+    view.onPointerEnd(pointer(60, 80, "pointercancel")); expect(resumed).toBe(7);
+    expect(view.engine.history.undoCount).toBe(1); view.inkPressure.destroy();
+  });
+  test("a marker-only save timer interrupted by pan reaches save without recognition", async () => {
+    const { view, pointer, advance, document: doc } = setup();
+    for (const key of ["timerEl", "timerRing", "timerText"]) view[key] = doc.createElement("div");
+    const prototype = Object.getPrototypeOf(view);
+    view.startTimer = prototype.startTimer.bind(view); view.cancelTimer = prototype.cancelTimer.bind(view);
+    let saved = null; view.saveNow = () => { saved = view.getViewData(); view.dirty = false; };
+    view.selectPen("highlighter-pen");
+    view.onPointerDown(pointer(30, 40, "pointerdown"));
+    await view.onPointerEnd(pointer(100, 40, "pointerup"));
+    expect(view.saveTimeout).not.toBeNull();
+    view.startPanning({ ...pointer(200, 200, "pointerdown", { buttons: 2, button: 2 }), stopPropagation() {} });
+    expect(view.saveTimeout).toBeNull(); view.stopPanning(); expect(view.saveTimeout).not.toBeNull();
+    advance(10051);
+    expect(JSON.parse(saved).highlights).toHaveLength(1); expect(view.dirty).toBe(false);
+    expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.history.undoCount).toBe(1);
+    view.cancelTimer(); view.inkPressure.destroy();
+  });
+});
+
 describe("pen smoothing integration", () => {
   const { PenSmoothing } = require("../src/pen-smoothing");
   function setup() {
@@ -325,7 +467,7 @@ describe("pen smoothing integration", () => {
   });
   test("leaving the sector/page retires preview and stationary page changes require rearming", () => {
     const { view, pie, pen, open, key, tick } = setup(); open(); const old = view.smoothingPanel.element;
-    view.onKeyDown(key("Space")); view.onKeyUp(key("Space")); expect(view.smoothingPanel.state).toBe("hidden"); expect(old.parentNode).toBeNull();
+    view.onKeyDown(key("Space")); view.onKeyUp(key("Space")); expect(view.smoothingPanel.state).toBe("hidden"); expect(old.hidden).toBe(true); expect(old.inert).toBe(true);
     view.onKeyDown(key("Space")); view.onKeyUp(key("Space"));
     view.onPointerMove(pen(356, 267)); expect(view.smoothingPanel.state).toBe("hidden");
     view.onPointerMove(pen(370, 258)); expect(view.smoothingPanel.state).toBe("preview");
@@ -435,10 +577,12 @@ describe("comment pen and view visibility", () => {
   });
   test("all Pie transitions and field-tool exits preserve the specified pen independently from manual visibility", () => {
     const { view } = setup(); view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
+    const { PIE_SETTINGS_SECTORS, pieSectorForPen } = require("../src/pie-menu"), accent = PIE_SETTINGS_SECTORS.find(sector => sector.penId === "accent-pen");
     for (const [initial, sector, expected] of [["primary-pen", "upper-left", "comment-pen"], ["accent-pen", "upper-left", "comment-pen"],
-      ["comment-pen", "upper-left", "primary-pen"], ["primary-pen", "lower-left", "accent-pen"],
-      ["accent-pen", "lower-left", "primary-pen"], ["comment-pen", "lower-left", "accent-pen"]]) {
-      view.selectPen(initial); view.applyPieSelection(sector); expect(view.penId).toBe(expected);
+      ["comment-pen", "upper-left", "primary-pen"], ["primary-pen", accent, "accent-pen"],
+      ["accent-pen", accent, "primary-pen"], ["comment-pen", accent, "accent-pen"],
+      ["primary-pen", "lower-left", "highlighter-pen"], ["highlighter-pen", "lower-left", "primary-pen"]]) {
+      view.selectPen(initial); view.applyPieSelection(typeof sector === "string" ? sector : pieSectorForPen(sector, initial)); expect(view.penId).toBe(expected);
     }
     view.selectPen("comment-pen");
     for (const id of ["transform", "scissors", "paperclip", "spacing"]) {
@@ -760,7 +904,7 @@ describe("comment pen and view visibility", () => {
     emit(doc.defaultView, "keydown", { code: "Space", target: view.scrollEl }); expect(view.spaceHeld).toBe(true);
     view.onKeyUp({ code: "Space", preventDefault() {}, stopPropagation() {} }); expect(view.penId).toBe("comment-pen");
     for (const entry of view.canvasInputEvents) entry.target.removeEventListener(entry.type, entry.handler, entry.options);
-    view.canvasCursor.destroy(); view.pieMenu.destroy(); control.destroy();
+    view.canvasCursor.destroy(); view.pieMenu.destroy(); view.inkPressure.destroy(); view.smoothingPanel.destroy(); control.destroy();
     expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
   });
@@ -768,6 +912,53 @@ describe("comment pen and view visibility", () => {
 
 describe("shared menu entrance lifecycle", () => {
   const { playMenuEntrance, finishMenuEntrance } = require("../src/menu-motion");
+  test("launcher-based entrances travel outward from actual transformed rectangles", () => {
+    const { view, document, timers, attachColors } = harness(); attachColors();
+    const animations = recordAnimations(document, "createElement"), element = document.createElement("div");
+    element.style.transform = "translateY(-100%)";
+    for (const [rect, expected] of [
+      [{ left: 300, right: 500, top: 100, bottom: 200 }, "0px 7px"],
+      [{ left: 300, right: 500, top: 600, bottom: 700 }, "0px -7px"],
+      [{ left: 600, right: 800, top: 350, bottom: 450 }, "-7px 0px"],
+      [{ left: 0, right: 200, top: 350, bottom: 450 }, "7px 0px"],
+      [{ left: 300, right: 500, top: 350, bottom: 450 }, "0 0"]
+    ]) {
+      element.getBoundingClientRect = () => rect;
+      playMenuEntrance(view, element, { origin: { x: 400, y: 400 } });
+      expect(animations.at(-1).keyframes[0].translate).toBe(expected); expect(element.style.transform).toBe("translateY(-100%)");
+    }
+    finishMenuEntrance(element); expect(timers.size).toBe(0);
+  });
+  test("popouts grow from the launcher-facing edge and settle without changing anchored layout transforms", () => {
+    const { view, document, timers, attachColors } = harness(); attachColors();
+    const animations = recordAnimations(document, "createElement"), element = document.createElement("div");
+    element.style.transform = "translateY(-100%)";
+    element.getBoundingClientRect = () => ({ left: 500, right: 780, top: 300, bottom: 664 });
+    const computed = document.defaultView.getComputedStyle;
+    document.defaultView.getComputedStyle = target => ({ ...computed(target), transform: "matrix(1, 0, 0, 1, 0, -364)" });
+    playMenuEntrance(view, element, { origin: { x: 400, y: 250 }, direction: { x: Math.sqrt(3) / 2, y: .5 }, popout: true });
+    const entrance = animations[0];
+    expect(entrance.keyframes[0]).toEqual({ opacity: 0, translate: "-27.713px -16px", transform: "matrix(1, 0, 0, 1, 0, -364) scale(.96)", transformOrigin: "0% 0%", clipPath: "inset(0% 84% 84% 0% round 8px)" });
+    expect(entrance.keyframes.at(-1)).toEqual({ opacity: 1, translate: "0 0", transform: "matrix(1, 0, 0, 1, 0, -364)", transformOrigin: "0% 0%", clipPath: "inset(-48px -48px -48px -48px round 8px)" });
+    expect(entrance.options.duration).toBe(260); expect(entrance.options.fill).toBe("both");
+    expect(element.style.transform).toBe("translateY(-100%)");
+    finishMenuEntrance(element); expect(entrance.cancelled).toBe(true); expect(timers.size).toBe(0);
+  });
+  test("unfolding boundaries stay anchored to whichever side or corner faces the launcher", () => {
+    const { view, document, timers, attachColors } = harness(); attachColors();
+    const animations = recordAnimations(document, "createElement"), element = document.createElement("div");
+    element.getBoundingClientRect = () => ({ left: 300, right: 500, top: 300, bottom: 400 });
+    for (const [origin, folded] of [
+      [{ x: 400, y: 200 }, "inset(0% 42% 84% 42% round 8px)"],
+      [{ x: 400, y: 500 }, "inset(84% 42% 0% 42% round 8px)"],
+      [{ x: 200, y: 350 }, "inset(42% 84% 42% 0% round 8px)"],
+      [{ x: 600, y: 350 }, "inset(42% 0% 42% 84% round 8px)"],
+      [{ x: 200, y: 500 }, "inset(84% 84% 0% 0% round 8px)"]
+    ]) {
+      playMenuEntrance(view, element, { origin, popout: true }); expect(animations.at(-1).keyframes[0].clipPath).toBe(folded);
+    }
+    finishMenuEntrance(element); expect(animations.every(animation => animation.cancelled)).toBe(true); expect(timers.size).toBe(0);
+  });
   test("retargeting retires only the previous entrance and preserves positioning transforms", () => {
     const { view, document, advance, timers, attachColors } = harness(); attachColors();
     const animations = recordAnimations(document, "createElement"), element = document.createElement("div");
@@ -4159,8 +4350,8 @@ describe("flashcards on the canvas",()=>{
     const source=createStroke([{x:500,y:180},{x:530,y:200}],{id:"source"});view.engine.document.addWetStroke(source);
     const link=view.engine.links.create([source.id],[answer.id]);view.renderAll();
     view.strokeLinks.preview.open(link,{left:500,right:530,top:180,bottom:200});
-    const svg=view.strokeLinks.preview.element.children.at(-1).firstChild;
-    expect(svg.children.at(-1).children[0].attributes.fill).toBeDefined();
+    const content=view.strokeLinks.preview.element.children.at(-1);
+    expect(content.firstChild).toBeUndefined(); expect(content.textContent).toContain("Цель скрыта");
     tap();view.strokeLinks.begin(pen(510,190,"pointerdown"));view.strokeLinks.finishContact(pen(510,190,"pointerup"));
     expect(view.strokeLinks.pending).not.toBeNull();cards.hide(card.id,false);expect(view.strokeLinks.pending).toBeNull();
     let navigated=0;view.strokeLinks.navigation.navigate=()=>navigated++;advance(400);expect(navigated).toBe(0);
@@ -5285,7 +5476,7 @@ describe("stroke link interactions",()=>{
     const huge=ink("huge",[[100,100],[10100,10100]]);huge.color="#e05252";view.engine.links.append(link.id,[huge.id]);view.renderAll();
     links.preview.open(view.engine.links.get(link.id),links.sourceBox(link.id));
     const content=links.preview.element.firstChild,svg=content.firstChild;
-    expect(svg.children).toHaveLength(2);expect(svg.children[1].style["--graphite-stroke-color"]).toBe("#e05252");
+    expect(svg.children).toHaveLength(2);expect(svg.children[1].attributes.stroke).toBe("#e05252");
     expect(parseFloat(svg.attributes.width)).toBeGreaterThan(parseFloat(content.style.maxWidth));
     view.engine.document.removeStrokes(["b","huge"]);view.renderAll();
     links.preview.open(view.engine.links.get(link.id),links.sourceBox(link.id));expect(links.preview.element.firstChild.textContent).toContain("Цель удалена");
@@ -6387,7 +6578,7 @@ describe("field tool view integration", () => {
       ["top","transform",null,0,-65,"Трансформация"],
       ["upper-right","scissors",null,56,-33,"Ножницы"],
       ["lower-right","paperclip",null,56,33,"Скрепка"],
-      ["lower-left",null,"accent-pen",-56,33,"Акцентная ручка"],
+      ["lower-left",null,"highlighter-pen",-56,33,"Текстовыделитель"],
       ["upper-left",null,"comment-pen",-56,-33,"Перо комментариев"],
       ["bottom","spacing",null,0,65,"Раздвинуть"]
     ]){
@@ -6400,7 +6591,7 @@ describe("field tool view integration", () => {
       const sector=PIE_SECTORS.find(sector=>sector.id===sectorId);
       expect(sector.toolId||null).toBe(toolId);expect(sector.penId||null).toBe(penId);expect(sector.label).toBe(label);
       const text=pie.sectorEls.get(sectorId).children[1];
-      expect(sector.labelLines ? text.children.map(span=>span.textContent).join(" ") : text.textContent).toBe(label);
+      expect(sector.labelLines ? text.children.map(span=>span.textContent).join(" ") : text.textContent).toBe(sector.labelLines?.join(" ") || label);
       view.onPointerMove(pen(200+dx,200+dy,"pointermove"));
       expect(pie.activeSector.id).toBe(sectorId);
       view.onPointerEnd(pen(200+dx,200+dy,"pointerup"));
@@ -6414,7 +6605,7 @@ describe("field tool view integration", () => {
   test("the same lower-left Pie button alternates its label, color role and selected pen across repeated openings", () => {
     const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
     const pen=(x,y,type)=>({...event(x,y,type),pointerType:"pen",pressure:1});
-    for(const [penId,label] of [["accent-pen","Акцентная ручка"],["primary-pen","Основная ручка"],["accent-pen","Акцентная ручка"]]){
+    for(const [penId,label] of [["highlighter-pen","Тексто- выделитель"],["primary-pen","Основная ручка"],["highlighter-pen","Тексто- выделитель"]]){
       view.onPointerDown(pen(200,200,"pointerdown"));advance(0);tick(16);tick(32);
       expect(pie.isOpen).toBe(true);
       const group=pie.sectorEls.get("lower-left"),text=group.children[1];
@@ -6478,7 +6669,7 @@ describe("field tool view integration", () => {
       expect(view.alternativeButton.press).toBeNull(); expect(view.getViewData()).toBe(data);
       expect(view.engine.history.undoCount).toBe(0); expect(view.engine.getContentStrokes()).toHaveLength(0);
       view.onPointerMove(pen(200, 135, "pointerrawupdate", { timeStamp: 1450 }));
-      expect(pie.activeSector.settingId).toBe("pen-slot-1");
+      expect(pie.activeSector.settingId).toBe("width");
       view.onPointerEnd(pen(200, 135, "pointerup", { timeStamp: 8610 }));
       advance(grace);
       expect(pie.isOpen).toBe(false); expect(view.drawing).toBe(false); expect(suspended).toEqual([false]);
@@ -6539,7 +6730,7 @@ describe("field tool view integration", () => {
     view.abortActiveStroke();
   });
 
-   test("Pie sections keep six directions and a stationary pointer; settings never dispatch tools or pens", () => {
+   test("Pie sections keep six directions and a stationary pointer; settings dispatch only explicit actions", () => {
     const { PIE_SETTINGS_SECTORS, PIE_SECTORS } = require("../src/pie-menu");
     for (const sector of PIE_SETTINGS_SECTORS) {
       const { view, pie, pen, tap, advance, open } = sectionHarness();
@@ -6547,13 +6738,14 @@ describe("field tool view integration", () => {
       tap(); expect(pie.section).toBe("settings"); expect(pie.menuEl.getAttribute("data-section")).toBe("settings");
       expect(pie.menuEl.children).toHaveLength(1);
       expect(pie.sectorEls.size).toBe(6); expect(pie.menuCenter).toEqual(origin); expect(pie.pointerEl).toBe(pointer);
-      expect([...pie.sectorEls.values()].every(el => !el.hasAttribute("data-tool") && !el.hasAttribute("data-pen"))).toBe(true);
+      expect([...pie.sectorEls.values()].every(el => !el.hasAttribute("data-tool"))).toBe(true);
+      expect([...pie.sectorEls.values()].filter(el => el.hasAttribute("data-pen"))).toHaveLength(1);
       expect(PIE_SETTINGS_SECTORS.map(item => item.angle)).toEqual(PIE_SECTORS.map(item => item.angle));
       const x = 200 + 65 * Math.cos(sector.angle * Math.PI / 180), y = 200 + 65 * Math.sin(sector.angle * Math.PI / 180);
       view.onPointerMove(pen(x, y)); expect(pie.activeSector.settingId).toBe(sector.settingId);
       view.onPointerEnd(pen(x, y, "pointerup"));
       advance(pieReleaseGraceMs);
-      expect(view.lastPieSelection).toBeUndefined(); expect(view.toolHost.mode).toBeNull(); expect(view.penId).toBe("primary-pen");
+      expect(view.lastPieSelection).toBe(sector.penId ? sector.id : undefined); expect(view.toolHost.mode).toBeNull(); expect(view.penId).toBe(sector.penId || "primary-pen");
       expect(view.getViewData()).toBe(data); expect(view.engine.history.undoCount).toBe(0); expect(view.panState).toBeNull();
       expect(view.drawing).toBe(false); expect(view.svg.hasPointerCapture(1)).toBe(false);
       advance(220); open(); expect(pie.section).toBe("tools"); expect(pie.menuEl.getAttribute("data-section")).toBe("tools");
@@ -6631,7 +6823,7 @@ describe("field tool view integration", () => {
       expect(pie.isOpen).toBe(true); expect(pie.section).toBe("settings");
       expect(suspended).toEqual([]); expect(view.scrollEl.classList.contains("is-pie")).toBe(true);
       expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull(); expect(view.spaceHeld).toBe(false);
-      view.onPointerMove(pen(200, 135)); expect(pie.activeSector.settingId).toBe("pen-slot-1");
+      view.onPointerMove(pen(200, 135)); expect(pie.activeSector.settingId).toBe("width");
       view.onPointerEnd(pen(200, 135, "pointerup"));
       advance(pieReleaseGraceMs);
       expect(view.drawing).toBe(false); expect(suspended).toEqual([false]);
@@ -6849,7 +7041,7 @@ describe("field tool view integration", () => {
     const open = (extra = {}) => { pad.events.pointerdown(pointer("pointerdown", 200, extra)); advance(0); tick(16); tick(32); expect(modal.testPie.isOpen).toBe(true); };
     doc.activeElement = { tagName: "INPUT" };
     open(); expect(doc.activeElement).toBe(pad); emit("keydown", space); emit("keyup", space); expect(modal.testPie.section).toBe("settings");
-    pad.events.pointerup(pointer("pointerup", 135)); expect(modal.statusEl.textContent).toContain("зарезервирован");
+    pad.events.pointerup(pointer("pointerup", 233, { clientX: 144 })); expect(modal.statusEl.textContent).toContain("зарезервирован");
     open(); emit("keydown", space); emit("keyup", space);
     pad.events.pointercancel(pointer("pointercancel", 135)); expect(modal.statusEl.textContent).toBe("Меню отменено без выбора.");
     open(); emit("keydown", { code: "Escape", preventDefault() {}, stopPropagation() {} });
@@ -6862,7 +7054,7 @@ describe("field tool view integration", () => {
       pad.events.pointerup(pen("pointerup", 200, { button: 2 }));
       pad.releasePointerCapture(3); pad.events.lostpointercapture(pen("lostpointercapture", 200, { button: -1, buttons: 0, pressure: 0 }));
       expect(modal.testPie.isOpen).toBe(true); expect(modal.testPie.section).toBe("settings");
-      pad.events.pointermove(pen("pointermove", 135)); pad.events.pointerup(pen("pointerup", 135));
+      pad.events.pointermove(pen("pointermove", 233, { clientX: 144 })); pad.events.pointerup(pen("pointerup", 233, { clientX: 144 }));
       advance(pieReleaseGraceMs);
       expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
     }
@@ -6879,8 +7071,8 @@ describe("field tool view integration", () => {
     advance(18); pad.events.pointerdown(pen("pointerdown", { pressure: 0.27 }));
     advance(pieReleaseGraceMs);
     expect(modal.testPie.section).toBe("settings"); expect(modal.testPointerId).toBe(3);
-    pad.events.pointermove(pointer("pointermove", 135, { pointerType: "pen" }));
-    pad.events.pointerup(pointer("pointerup", 135, { pointerType: "pen" })); advance(pieReleaseGraceMs);
+    pad.events.pointermove(pointer("pointermove", 233, { pointerType: "pen", clientX: 144 }));
+    pad.events.pointerup(pointer("pointerup", 233, { pointerType: "pen", clientX: 144 })); advance(pieReleaseGraceMs);
     expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
     doc.createElement = tag => { const el = new Element(); el.ownerDocument = doc; el.tagName = tag.toUpperCase(); return el; };
     doc.createElementNS = (_, tag) => doc.createElement(tag); doc.body.ownerDocument = doc;
@@ -6895,9 +7087,9 @@ describe("field tool view integration", () => {
     modal.smoothingPanel.handlePointer(pointer("pointerdown", 170, { clientX: 400, target: control.slider }));
     modal.smoothingPanel.handlePointer(pointer("pointerup", 170, { clientX: 400, target: control.slider }));
     await Promise.resolve(); await Promise.resolve();
-    expect(plugin.penSettings.smoothing).toBe(0); expect(writes).toBe(1); expect(modal.statusEl.textContent).toContain("Сглаживание: 0%");
+    expect(plugin.penSettings.smoothing).toBe(0); expect(writes).toBe(1); expect(modal.statusEl.textContent).toContain("сглаживание 0%");
     expect(modal.testPie.sectorEls.get("upper-right").children[1].children[1].textContent).toBe("0%");
-    expect([...listeners.values()].reduce((sum, list) => sum + list.size, 0)).toBe(4);
+    expect([...listeners.values()].reduce((sum, list) => sum + list.size, 0)).toBe(5);
     modal.onClose(); expect([...listeners.values()].every(list => list.size === 0)).toBe(true);
   });
 
@@ -6920,7 +7112,8 @@ describe("field tool view integration", () => {
     expect(stroke.primitive).toBe("line");expect(stroke.color).toEqual({kind:"theme",role:"red"});
     const loaded=new (require("../engine").GraphiteEngine)();loaded.load(view.getViewData());
     expect(loaded.getContentStrokes()[0].color).toEqual({kind:"theme",role:"red"});
-    view.applyPieSelection("lower-left");expect(view.penId).toBe("primary-pen");
+    const { PIE_SETTINGS_SECTORS, pieSectorForPen } = require("../src/pie-menu");
+    view.applyPieSelection(pieSectorForPen(PIE_SETTINGS_SECTORS.find(sector => sector.penId === "accent-pen"), view.penId));expect(view.penId).toBe("primary-pen");
     view.onPointerDown(event(40,190,"pointerdown"));
     expect(view.activePath.classList.contains("graphite-own-color")).toBe(false);
     view.onPointerEnd(event(80,210,"pointerup"));
@@ -6949,11 +7142,12 @@ describe("field tool view integration", () => {
   });
 
   test("pen choice survives double lower-button taps and field-tool exits until another pen is selected in Pie", () => {
+    const { PIE_SETTINGS_SECTORS, pieSectorForPen } = require("../src/pie-menu"), accent = PIE_SETTINGS_SECTORS.find(sector => sector.penId === "accent-pen");
     for(const source of ["space","button"]){
       const {view,event,advance}=zoomHarness("a4-grid");
       const pen=buttons=>({...event(400,300),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
       const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
-      view.applyPieSelection("lower-left");expect(view.penId).toBe("accent-pen");
+      view.applyPieSelection(pieSectorForPen(accent, view.penId));expect(view.penId).toBe("accent-pen");
       for(let i=0;i<2;i++){
         view.onPointerMove(pen(0));
         if(source==="space")view.onKeyDown(space);else view.onPointerMove(pen(2));
@@ -6965,11 +7159,11 @@ describe("field tool view integration", () => {
       for(const tool of ["transform","scissors","paperclip"]){
         view.activateTool(tool);keyboard(view,"Escape");
         expect(view.penId).toBe("accent-pen");expect(view.toolHost.mode).toBeNull();
-        view.activateTool(tool);view.applyPieSelection("lower-left");
+        view.activateTool(tool);view.applyPieSelection(pieSectorForPen(accent, view.penId));
         expect(view.penId).toBe("primary-pen");expect(view.toolHost.mode).toBeNull();expect(view.toolStatusEl.hidden).toBe(true);
-        view.applyPieSelection("lower-left");expect(view.penId).toBe("accent-pen");
+        view.applyPieSelection(pieSectorForPen(accent, view.penId));expect(view.penId).toBe("accent-pen");
       }
-      view.applyPieSelection("lower-left");expect(view.penId).toBe("primary-pen");
+      view.applyPieSelection(pieSectorForPen(accent, view.penId));expect(view.penId).toBe("primary-pen");
       expect(view.inkColor).toBeNull();expect(view.engine.history.undoCount).toBe(0);
     }
   });

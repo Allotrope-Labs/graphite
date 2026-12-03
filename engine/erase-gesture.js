@@ -174,4 +174,70 @@ function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
   return touching;
 }
 
-module.exports = { analyzeEraseGesture, findEraseTargets };
+// Marker-only activation deliberately uses the complete contact, not the ink
+// detector's prefix latch. Letters (m/w), waves and formula zigzags progress
+// across the page; an intentional scrub repeatedly traverses the same corridor.
+function analyzeHighlightScratch(points) {
+  if (!Array.isArray(points) || points.length < 9 || points.some(point => point.move)) return null;
+  const corners = simplifyPoints(points,.5), gesture = analyzeEraseGesture(points,corners);
+  if (!gesture?.sharp) return null;
+  const box = gesture.bbox;
+  const extent = Math.max(box.maxX-box.minX,box.maxY-box.minY), length = strokeLength({points});
+  if (extent < 18 || length < 100 || length < extent*5.5) return null;
+  if (Math.hypot(points.at(-1).x-points[0].x,points.at(-1).y-points[0].y) > extent*.65) return null;
+  // Use a long chord, so a diagonal scrub has the same rules as a
+  // horizontal one without introducing orientation-sensitive bbox heuristics.
+  const farthest = origin => corners.reduce((best,point) => Math.hypot(point.x-origin.x,point.y-origin.y) > best.distance
+    ? {point,distance:Math.hypot(point.x-origin.x,point.y-origin.y)} : best,{point:origin,distance:0});
+  const start = farthest(corners[0]).point, end = farthest(start), longest = end.distance;
+  const vector = longest ? {x:(end.point.x-start.x)/longest,y:(end.point.y-start.y)/longest} : null;
+  if (!vector) return null;
+  let previous = 0, reversals = 0, travel = 0, sharp = 0;
+  for (let i = 1; i < corners.length; i++) {
+    const a = corners[i-1], b = corners[i], dx = b.x-a.x, dy = b.y-a.y, projected = dx*vector.x+dy*vector.y;
+    if (Math.abs(projected) < longest*.45) continue;
+    const sign = Math.sign(projected); travel += Math.abs(projected);
+    if (previous && previous !== sign) reversals++;
+    previous = sign;
+    if (i+1 < corners.length) {
+      const c = corners[i+1], vx = c.x-b.x, vy = c.y-b.y;
+      if (Math.abs(Math.atan2(dx*vy-dy*vx,dx*vx+dy*vy)) >= Math.PI*.68) sharp++;
+    }
+  }
+  if (reversals < 5 || sharp < 5 || travel < longest*5) return null;
+  return { ...gesture,length,reversals };
+}
+
+function footprintPathLength(points,polygons) {
+  const { clipSegment } = require("./highlight-geometry");
+  let covered = 0, length = 0;
+  for (let i = 1; i < points.length; i++) {
+    if (points[i].move) continue;
+    const a = points[i-1], b = points[i], size = Math.hypot(b.x-a.x,b.y-a.y);
+    length += size;
+    const intervals = polygons.map(polygon => clipSegment(a,b,polygon)).filter(Boolean).sort((a,b) => a[0]-b[0]);
+    let from = 0, to = 0;
+    for (const interval of intervals) {
+      if (interval[0] > to) { covered += Math.max(0,to-from)*size; [from,to] = interval; }
+      else to = Math.max(to,interval[1]);
+    }
+    covered += Math.max(0,to-from)*size;
+  }
+  return length > 0 ? covered/length : 0;
+}
+
+function findHighlightEraseTargets(points,highlights,state = null,{final = false,inkActive = false,isFragmentVisible} = {}) {
+  if (!Array.isArray(points) || points.length < 2 || !highlights.all.length) return [];
+  const { pathTouchesPolygons } = require("./highlight-geometry");
+  // Ordinary erase activation may delete markers in the same shared operation.
+  // The reverse relationship is intentionally absent.
+  if (inkActive) return highlights.all.filter(mark => pathTouchesPolygons(points,highlights.polygons(mark,{isFragmentVisible}))).map(mark => mark.id);
+  if (!final) return [];
+  const scratch = analyzeHighlightScratch(points);
+  if (!scratch) return [];
+  const ids = highlights.all.filter(mark => footprintPathLength(points,highlights.polygons(mark,{isFragmentVisible})) >= .8).map(mark => mark.id);
+  if (ids.length && state) state.highlightActive = true;
+  return ids;
+}
+
+module.exports = { analyzeEraseGesture,findEraseTargets,analyzeHighlightScratch,findHighlightEraseTargets,footprintPathLength };

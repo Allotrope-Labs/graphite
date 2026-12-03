@@ -241,7 +241,7 @@ class FlashcardController {
       }
       else this.frameTap = { id: contact.id, at: this.win.performance.now(), x: event.clientX, y: event.clientY };
     }
-    if (this.view.engine.getWetStrokes().length) this.view.startTimer();
+    if (this.view.dirty || this.view.engine.getWetStrokes().length) this.view.startTimer();
     return true;
   }
   cancelContact() { this.contact = null; this.frameTap = null; }

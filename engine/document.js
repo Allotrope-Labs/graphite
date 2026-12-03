@@ -11,6 +11,9 @@ const { normalizeFlashcards } = require("./flashcards");
 const { normalizeStrokeColorGroups } = require("./stroke-color-groups");
 const { normalizeMarkdownEmbeds } = require("./markdown-embeds");
 const { normalizeReserves } = require("./content-reserves");
+const { HIGHLIGHT_LAYER, normalizeHighlights } = require("./highlights");
+const { reconcileHighlights } = require("./highlight-anchors");
+const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("./document-format");
 const { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require("./tools/field-topology");
 const {
   bboxGapX,
@@ -31,8 +34,6 @@ const {
   rasterizeStroke
 } = require("./geometry");
 
-const DOCUMENT_FORMAT = "graphite";
-const DOCUMENT_VERSION = 4;
 const DEFAULT_CELL_SIZE = 32;
 const DEFAULT_PADDING_CELLS = 0;
 const DEFAULT_SMOOTHING_CELLS = 2;
@@ -246,6 +247,9 @@ class GraphiteDocument {
     this.strokeColorGroups = [];
     this.markdownEmbeds = [];
     this.contentReserves = [];
+    this.highlightLayer = HIGHLIGHT_LAYER;
+    this.highlights = [];
+    this.highlightRevision = 0;
     this.retainedStrokeIds = [];
     this.wetIndex = new Map();
     this.nodeIndex = new Map();
@@ -392,7 +396,8 @@ class GraphiteDocument {
       strokeColorGroups: cloneValue(this.strokeColorGroups),
       flashcards: cloneValue(this.flashcards),
       markdownEmbeds: cloneValue(this.markdownEmbeds),
-      contentReserves: cloneValue(this.contentReserves)
+      contentReserves: cloneValue(this.contentReserves),
+      highlightLayer: this.highlightLayer, highlights: cloneValue(this.highlights)
     };
   }
 
@@ -425,7 +430,8 @@ class GraphiteDocument {
     return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
       separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), strokeColorGroups: cloneValue(this.strokeColorGroups), flashcards: cloneValue(this.flashcards),
       markdownEmbeds: cloneValue(this.markdownEmbeds), contentReserves: this.contentReserves.map(reserve => ({ ...cloneValue({ ...reserve, wetStrokes: [], nodes: [] }),
-        wetStrokes: reserve.wetStrokes.map(copyStroke), nodes: reserve.nodes.map(copyNode) })) };
+        wetStrokes: reserve.wetStrokes.map(copyStroke), nodes: reserve.nodes.map(copyNode) })),
+      highlightLayer: this.highlightLayer, highlights: this.highlights.slice() };
   }
 
   restoreState(state) {
@@ -443,8 +449,12 @@ class GraphiteDocument {
     this.strokeColorGroups = normalizeStrokeColorGroups(state.strokeColorGroups);
     this.markdownEmbeds = normalizeMarkdownEmbeds(state.markdownEmbeds);
     this.contentReserves = normalizeReserves(state.contentReserves);
+    this.highlightLayer = HIGHLIGHT_LAYER;
+    this.highlights = normalizeHighlights(state.highlights);
+    this.highlightRevision++;
     this.rebuildIndexesAndGrid();
     this.mergeContentNodesByFieldOverlap();
+    reconcileHighlights(this);
   }
 
   rebuildIndexesAndGrid() {
@@ -940,7 +950,7 @@ class GraphiteDocument {
     return stroke;
   }
 
-  removeWetStroke(id) {
+  removeWetStroke(id, { preserveHighlights = false } = {}) {
     const stroke = this.wetIndex.get(id);
     if (!stroke) {
       return null;
@@ -951,6 +961,7 @@ class GraphiteDocument {
     }
     this.wetIndex.delete(id);
     this.grid.unregisterOwner(id);
+    if (!preserveHighlights) reconcileHighlights(this);
     return stroke;
   }
 
@@ -987,7 +998,7 @@ class GraphiteDocument {
     return node;
   }
 
-  removeNode(id) {
+  removeNode(id, { preserveHighlights = false } = {}) {
     const node = this.nodeIndex.get(id);
     if (!node) {
       return null;
@@ -1001,6 +1012,7 @@ class GraphiteDocument {
     if (isBarrierNode(node)) {
       this.rebuildIndexesAndGrid();
     }
+    if (!preserveHighlights) reconcileHighlights(this);
     return node;
   }
 
@@ -1063,6 +1075,7 @@ class GraphiteDocument {
     });
     this.rebuildIndexesAndGrid();
     if (!preserveLinks && !replacement) pruneStrokeLinks(this);
+    if (!preserveLinks && !replacement) reconcileHighlights(this);
     return replacementNode;
   }
 
@@ -1132,7 +1145,7 @@ class GraphiteDocument {
       return;
     }
     for (const stroke of record.strokes) {
-      this.removeWetStroke(stroke.id);
+      this.removeWetStroke(stroke.id,{preserveHighlights:true});
     }
     this.batchingBarriers=true;
     try{for (const node of record.nodes)this.addNode(node);}
@@ -1145,7 +1158,7 @@ class GraphiteDocument {
       return;
     }
     for (const node of record.nodes) {
-      this.removeNode(node.id);
+      this.removeNode(node.id,{preserveHighlights:true});
     }
     for (const stroke of record.strokes) {
       this.addWetStroke(stroke);
@@ -1258,7 +1271,8 @@ class GraphiteDocument {
       ...(this.strokeColorGroups.length ? { strokeColorGroups: this.strokeColorGroups } : {}),
       ...(this.flashcards.length ? { flashcards: this.flashcards } : {}),
       ...(this.markdownEmbeds.length ? { markdownEmbeds: this.markdownEmbeds } : {}),
-      ...(this.contentReserves.length ? { contentReserves: this.contentReserves } : {})
+      ...(this.contentReserves.length ? { contentReserves: this.contentReserves } : {}),
+      ...(this.highlights.length ? { highlightLayer: this.highlightLayer, highlights: this.highlights } : {})
     };
   }
 
@@ -1273,7 +1287,8 @@ class GraphiteDocument {
     function* append(value) {
       if (Array.isArray(value)) {
         chunks.push("[");
-        if (value.length && value.every(item => item && typeof item.x === "number" && typeof item.y === "number")) {
+        if (value.length && (value.every(item => item && typeof item.x === "number" && typeof item.y === "number") ||
+          value.every(item => typeof item === "number"))) {
           for (let i=0;i<value.length;i+=256) {
             if(i)chunks.push(",");
             chunks.push(JSON.stringify(value.slice(i,i+256)).slice(1,-1));
@@ -1329,7 +1344,7 @@ class GraphiteDocument {
     if ((data.format && data.format !== DOCUMENT_FORMAT) || (data.version != null && data.version > DOCUMENT_VERSION))
       throw new Error("Эта версия документа Graphite пока не поддерживается");
 
-    const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves"]);
+    const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
     document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
     document.captureInk = data.captureInk === true;
     document.separations = normalizeSeparations(data.separations);
@@ -1341,6 +1356,7 @@ class GraphiteDocument {
     document.strokeColorGroups = normalizeStrokeColorGroups(data.strokeColorGroups);
     document.markdownEmbeds = normalizeMarkdownEmbeds(data.markdownEmbeds);
     document.contentReserves = normalizeReserves(data.contentReserves);
+    document.highlights = normalizeHighlights(data.highlights);
     document.canvas = normalizeCanvas(data.canvas, document.cellSize);
     if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
     if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
@@ -1377,6 +1393,7 @@ class GraphiteDocument {
     }
 
     pruneStrokeLinks(document);
+    reconcileHighlights(document);
     return document;
   }
 }

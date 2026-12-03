@@ -1596,7 +1596,7 @@ function straightenEllipseStroke(stroke, options = {}) {
     return null;
   }
   return {
-    stroke: {
+    stroke: require("./ink-style").inheritCanonicalInk({
       ...stroke,
       points: shape.points,
       bbox: shape.bbox,
@@ -1605,7 +1605,7 @@ function straightenEllipseStroke(stroke, options = {}) {
       barrier: true,
       ellipse: shape.ellipse,
       ellipseBase: shape.ellipse
-    },
+    }, [stroke]),
     shape
   };
 }
@@ -1615,7 +1615,7 @@ function straightenShapeStroke(stroke, options = {}) {
     return null;
   }
   return {
-    stroke: {
+    stroke: require("./ink-style").inheritCanonicalInk({
       ...stroke,
       points: shape.points,
       bbox: shape.bbox,
@@ -1624,7 +1624,7 @@ function straightenShapeStroke(stroke, options = {}) {
       primitiveDraft: ["angle", "open-rectangle"].includes(shape.kind) ? true : undefined,
       primitiveSources: stroke.primitiveSources || (["angle", "open-rectangle"].includes(shape.kind) ? [{ ...stroke }] : undefined),
       barrier: true
-    },
+    }, [stroke]),
     shape
   };
 }
@@ -1634,7 +1634,7 @@ function straightenLineStroke(stroke, options = {}) {
     return null;
   }
   return {
-    stroke: {
+    stroke: require("./ink-style").inheritCanonicalInk({
       ...stroke,
       points: line.points,
       bbox: line.bbox,
@@ -1645,7 +1645,7 @@ function straightenLineStroke(stroke, options = {}) {
       anchorStart: line.anchorStart,
       angle: line.angle,
       barrier: true
-    },
+    }, [stroke]),
     line
   };
 }
@@ -1655,7 +1655,7 @@ function straightenWaveStroke(stroke, options = {}) {
     return null;
   }
   return {
-    stroke: {
+    stroke: require("./ink-style").inheritCanonicalInk({
       ...stroke,
       points: wave.points,
       bbox: wave.bbox,
@@ -1664,7 +1664,7 @@ function straightenWaveStroke(stroke, options = {}) {
       angle: wave.angle,
       wave: wave.wave,
       barrier: true
-    },
+    }, [stroke]),
     shape: wave
   };
 }
@@ -1691,9 +1691,9 @@ function extractPrimitives(strokes, options = {}, cache = null) {
     const remember = (result) => cache?.set(stroke, { points: stroke.points, result });
     const arrow = options.arrowGestures !== false ? detectArrow(stroke) : null;
     if (arrow) {
-      const result = { stroke: { ...stroke, points: arrow.points, bbox: arrow.bbox,
+      const result = { stroke: require("./ink-style").inheritCanonicalInk({ ...stroke, points: arrow.points, bbox: arrow.bbox,
         originalStrokes:require("./ink-sources").inkSources([stroke]),
-        primitive: "arrow", barrier: true, angle: arrow.angle, arrow: arrow.arrow }, shape: arrow };
+        primitive: "arrow", barrier: true, angle: arrow.angle, arrow: arrow.arrow }, [stroke]), shape: arrow };
       remember(result);
       shapes.push(result);
       continue;

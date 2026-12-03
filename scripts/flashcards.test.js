@@ -323,3 +323,83 @@ test("source and bundled workers preserve card-only changes through compile and 
     } finally { background.close(); }
   }
 });
+
+function textureFixture({ raster = false } = {}) {
+  const { FlashcardRenderer } = require("../src/flashcards/renderer"), { prepareStrokePath } = require("../src/ink-outline");
+  const { engine, rectangle } = setup(), contexts = [], paths = [], colors = new Map();
+  const doc = { defaultView: {} };
+  const element = () => ({ style: {}, getAttribute: () => null, setAttribute() {}, ownerDocument: doc });
+  doc.createElement = tag => {
+    const canvas = { width: 0, height: 0, ownerDocument: doc };
+    const calls = [], ctx = { canvas, calls, save() {}, restore() {}, setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, clip() {},
+      fill(path) { calls.push(["fill", path]); paths.push(path.d); },
+      fillRect(...args) { calls.push(["fillRect", ...args]); }, createRadialGradient() { return { addColorStop() {} }; },
+      getImageData(x, y, width, height) { const data = new Uint8ClampedArray(width * height * 4); data[3] = 255; return { data }; } };
+    canvas.getContext = () => ctx; contexts.push(ctx); return canvas;
+  };
+  if (raster) doc.defaultView.Path2D = class { constructor(d) { this.d = d; } };
+  const svg = () => element(), view = { engine, svg: element(), toolGroup: element(), strokePaths: new Map(), renderedNodes: new Map(),
+    strokeWidth: stroke => engine.widths.width(stroke), nodeHasLinkedInk: () => false, isStrokeVisible: () => true };
+  const controller = { view, cards: [], transitions: new Map(), isOpen: () => false }, renderer = new FlashcardRenderer(controller, svg);
+  renderer.background = () => "#222222";
+  renderer.color = value => {
+    if (!colors.has(value)) colors.set(value, typeof value === "string" && /^#[\da-f]{6}$/i.test(value)
+      ? value.slice(1).match(/../g).map(channel => parseInt(channel, 16)) : [70, 70, 70]);
+    return colors.get(value);
+  };
+  const record = engine.flashcards.create(rectangle.id), basePolygon = rectanglePolygon(rectangle);
+  const card = { id: record.id, owner: rectangle, record, basePolygon, polygon: basePolygon, box: bounds(basePolygon) }; controller.cards = [card];
+  const add = (id, x, ink = { version: 1, penType: "handwriting", width: 6, color: "#d05040" }) => {
+    const stroke = createStroke([{ x, y: 20 }, { x: x + 30, y: 40 }], { id, preserveInk: true }); stroke.ink = ink;
+    stroke.inkDynamics = { version: 1, profile: "handwriting-v1", source: "pressure", factors: [.2, 1] };
+    engine.document.addWetStroke(stroke); renderer.content = null; return stroke;
+  };
+  const texture = () => { const entry = renderer.texture(card); renderer.cache.set(card.id, entry); return entry; };
+  return { renderer, view, engine, card, add, texture, contexts, paths, prepareStrokePath };
+}
+
+test("flashcard palettes sample filled handwriting with saved width and color without copying answer paths into the cover", () => {
+  const { renderer, add, texture, paths, prepareStrokePath } = textureFixture({ raster: true });
+  const stroke = add("saved-outline", 20), entry = texture();
+  expect(paths).toEqual([prepareStrokePath(stroke, 6).d]);
+  expect(entry.palette.dominant[0]).toBe("rgb(208,80,64)");
+  expect(renderer.sampleCanvas).not.toBe(entry.canvas);
+  expect(entry.canvas.getContext().calls.some(call => call[0] === "fill")).toBe(false);
+  expect(entry.canvas.getContext().calls.some(call => call[0] === "fillRect")).toBe(true);
+});
+
+test("flashcard sampling includes handwriting painted into a card from outside the centerline bounds", () => {
+  const { renderer, add, card, texture, paths, prepareStrokePath } = textureFixture({ raster: true });
+  const stroke = add("outside-centerline", -32); // Last center is x=-2; its round nib reaches x=1.
+  expect(renderer.candidates(card)).toContain(stroke);
+  texture(); expect(paths).toContain(prepareStrokePath(stroke, 6).d);
+});
+
+test("flashcard caches invalidate for saved ink, handwriting dynamics, highlights and theme", () => {
+  const { renderer, view, engine, add, texture } = textureFixture({ raster: true }), stroke = add("cached-outline", 20);
+  let previous = texture(); expect(texture()).toBe(previous);
+  for (const edit of [
+    () => { stroke.ink = { ...stroke.ink, width: 4, color: "#204080" }; },
+    () => { stroke.inkDynamics = { ...stroke.inkDynamics, factors: [1, .2] }; },
+    () => { engine.document.highlightRevision++; },
+    () => { view.colorThemeKey = "new-theme"; },
+    () => { renderer.themeRevision++; }
+  ]) {
+    edit(); const next = texture(); expect(next).not.toBe(previous); expect(texture()).toBe(next); previous = next;
+  }
+});
+
+test("flashcard highlighter sampling uses visible active coverage once before handwriting", () => {
+  const { highlightsPath } = require("../src/highlights/renderer"), { HIGHLIGHT_COLOR } = require("../engine/highlight-geometry");
+  const { renderer, view, engine, add, texture, paths, prepareStrokePath } = textureFixture({ raster: true }), stroke = add("over-highlight", 20);
+  const mark = engine.highlights.add([{ x: 10, y: 30 }, { x: 100, y: 30 }], { id: "visible-mark" });
+  engine.highlights.add([{ x: 20, y: 60 }, { x: 80, y: 60 }], { id: "hidden-mark" });
+  engine.document.highlights.push({ ...mark, id: "reserve-mark", fragments: mark.fragments.map(fragment => ({ ...fragment,
+    id: "reserved-" + fragment.id, placement: { kind: "reserve", reserveId: "archived" } })) });
+  view.isHighlightFragmentVisible = (fragment, owner) => owner.id !== "hidden-mark";
+  const entry = texture();
+  expect(paths).toEqual([highlightsPath([mark]), prepareStrokePath(stroke, 6).d]);
+  expect(entry.palette.accents.some(accent => accent.color === `rgb(${renderer.color(HIGHLIGHT_COLOR).join(",")})`)).toBe(true);
+  view.isHighlightFragmentVisible = () => false;
+  expect(texture()).not.toBe(entry);
+});

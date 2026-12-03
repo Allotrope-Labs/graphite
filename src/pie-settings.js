@@ -1,5 +1,7 @@
 const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings } = require("./pie-menu");
-const { PenSmoothingPanel } = require("./pen-smoothing-panel");
+const { PenSettingsPopover } = require("./pen-settings-popover");
+const { normalizePenSettings } = require("./pen-settings");
+const { colorLabel } = require("../engine/color-values");
 
 const STATE_LABELS = {
   idle: "ожидание",
@@ -201,7 +203,7 @@ function createPieSettingsModal(Modal, Setting) {
       heading.id = "graphite-pie-test-label";
       panel.createEl("p", {
         cls: "graphite-pie-test-hint",
-        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. Нижняя кнопка / Space переключает раздел. На странице настроек выберите «Сглаживание», оторвите перо и отрегулируйте отдельным касанием. Значение общее для всех рисунков."
+        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. Нижняя кнопка / Space переключает раздел. Выберите ширину, сглаживание, цвет или вид пера, оторвите перо и настройте отдельным касанием. Настройки общие для всех рисунков; текстовыделитель здесь только показывает выбор инструмента."
       });
       const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
       pad.tabIndex = 0;
@@ -232,27 +234,30 @@ function createPieSettingsModal(Modal, Setting) {
       this.unsubscribeNativeStatus = nativePressure?.subscribeStatus?.(diagnostics => this.setNativeStatus(diagnostics));
       if (!nativePressure) this.setNativeStatus(null);
       const doc = pad.ownerDocument, win = doc.defaultView;
-      this.smoothingPanel = new PenSmoothingPanel({ svg: pad, scrollEl: panel, motionQuery: win.matchMedia?.("(prefers-reduced-motion: reduce)"),
+      this.testPenId = "primary-pen";
+      this.smoothingPanel = new PenSettingsPopover({ svg: pad, scrollEl: panel, contentEl: panel, plugin: this.plugin, motionQuery: win.matchMedia?.("(prefers-reduced-motion: reduce)"),
         isPanPointer: event => (event.buttons & 2) !== 0 || event.button === 2 }, {
         getSettings: () => this.plugin?.penSettings,
         commit: async partial => {
           await this.plugin.updatePenSettings(partial);
-          this.refreshPenSettings(); this.setStatus(`Сглаживание: ${this.plugin.penSettings.smoothing}%. Применяется к новым штрихам во всех рисунках.`);
+          this.refreshPenSettings(); const settings = normalizePenSettings(this.plugin.penSettings);
+          this.setStatus(`Перо: ${settings.width} px · сглаживание ${settings.smoothing}% · ${settings.penType === "handwriting" ? "рукописное" : "стандартное"} · ${colorLabel(settings.color)}. Применяется к новым штрихам.`);
         },
-        onError: () => this.setStatus("Не удалось сохранить сглаживание. Восстановлено сохранённое значение.")
+        onError: () => this.setStatus("Не удалось сохранить настройку пера. Восстановлено сохранённое значение.")
       });
       this.testPie = new PressurePieMenu(this.contentEl, {
         settings: this.settings,
         nativePressure,
         onRelease: result => finishRelease(result),
         getPenSettings: () => this.plugin?.penSettings,
+        getPenId: () => this.testPenId,
         onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
         onPressure: (pressure, source) => {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
         onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — настройки."),
-        onSectionChange: section => this.setStatus(section === "settings" ? "Настройки пера: справа вверх — сглаживание. Отрыв закрепляет ползунок; новое касание регулирует." : "Инструменты — выберите сектор.")
+        onSectionChange: section => this.setStatus(section === "settings" ? "Настройки пера: сверху — ширина, справа вверх — сглаживание, справа вниз — цвет, снизу — вид пера; слева вверх — акцентная ручка. Отрыв закрепляет панель." : "Инструменты — выберите сектор.")
       });
       this.testPie.layer.style.zIndex = "10000";
 
@@ -271,8 +276,12 @@ function createPieSettingsModal(Modal, Setting) {
       const finishRelease = result => {
         releasePointer({ pointerId: this.testPointerId });
         if (result?.kind === "menu") {
-          if (result.settingId === "smoothing") {
-            this.smoothingPanel.pin(this.testPie.menuCenter); this.setStatus("Сглаживание: новое касание регулирует, отпускание подтверждает. Esc отменяет."); return;
+          if (["smoothing", "width", "color", "penType"].includes(result.settingId)) {
+            this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(`${result.item.label}: новое касание редактирует. Esc отменяет; Space возвращает к полю.`); return;
+          }
+          if (result.action?.kind === "pen") {
+            this.testPenId = result.action.penId;
+            this.setStatus(this.testPenId === "highlighter-pen" ? "Выбран текстовыделитель. На рисунке он создаёт отдельные синие пометки; тестовое поле не изменяет документ." : this.testPenId === "accent-pen" ? "Выбрана акцентная ручка. Тестовое поле не изменяет документ." : "Выбрана основная ручка. Тестовое поле не изменяет документ."); return;
           }
           this.setStatus(result.item?.reserved ? `${result.item.label}: зарезервирован для будущих настроек пера.` : result.selection
             ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.`

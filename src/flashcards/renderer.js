@@ -1,6 +1,12 @@
-const { bounds, overlaps, clipSegment } = require("../../engine/flashcard-geometry");
+const { bounds, overlaps, clipSegment, contains } = require("../../engine/flashcard-geometry");
 const { visualInk, StrokeSpatialIndex } = require("../../engine/stroke-selection");
 const { resolvesStroke } = require("../../engine/stroke-identity");
+const { baseStrokeWidth, effectiveStrokeColor } = require("../../engine/ink-style");
+const { sourceIndex, resolveAnchor } = require("../../engine/highlight-anchors");
+const { fragmentPolygons, polygonsBounds, compoundPath, HIGHLIGHT_COLOR, HIGHLIGHT_OPACITY } = require("../../engine/highlight-geometry");
+const { highlightPolygons } = require("../highlights/renderer");
+const { prepareStrokePath, inkPaintedBounds, handwritingStroke } = require("../ink-outline");
+const { resolveColor } = require("../colors/theme-palette");
 const { hash, particlesInRect, MAX_PARTICLES, ParticleCache } = require("./dust");
 const { progress, createRevealMask, revealContour, maskOpacity, dustMaskRadius, createMaskJob } = require("./reveal");
 const SVG_NS = "http://www.w3.org/2000/svg", XHTML_NS = "http://www.w3.org/1999/xhtml";
@@ -8,6 +14,10 @@ const MAX_CACHE = 24, MAX_PIXELS = 4 * 1024 * 1024, MAX_POOL_PIXELS = 512 * 1024
 
 function pathPolygon(ctx, polygon) {
   ctx.beginPath(); polygon.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](p.x, p.y)); ctx.closePath();
+}
+function polygonsOverlap(first, second) {
+  return first.some(point => contains(point, second)) || second.some(point => contains(point, first)) ||
+    first.some((point, i) => clipSegment(point, first[(i + 1) % first.length], second));
 }
 function mix(color, amount) { return color.map(n => Math.round(n + (255 - n) * amount)); }
 const rgb = color => `rgb(${color.join(",")})`;
@@ -42,32 +52,84 @@ class FlashcardRenderer {
     if (this.content) return this.content;
     const engine = this.view.engine, strokes = engine.getContentStrokes(), visible = engine.links.visibleStrokes().filter(stroke => this.view.isStrokeVisible?.(stroke) !== false);
     const order = new Map(strokes.map((stroke, i) => [stroke, i]));
-    return this.content = { index: new StrokeSpatialIndex(strokes), visible: new Set(visible), order, styles: new Map(),
+    let padding = 0;
+    for (const stroke of strokes) padding = Math.max(padding, this.strokeWidth(stroke) / 2);
+    return this.content = { index: new StrokeSpatialIndex(strokes), padding, visible: new Set(visible), order, styles: new Map(),
       nodes: engine.getNodes().filter(node => node.renderMode === "text") };
   }
+  strokeWidth(stroke) { return this.view.strokeWidth?.(stroke) ?? this.view.engine.widths?.width(stroke) ?? baseStrokeWidth(stroke); }
+  strokeColor(stroke, computed) {
+    if (computed && computed !== "none") return computed;
+    const value = effectiveStrokeColor(stroke);
+    return value && typeof value !== "string" && this.view.contentEl ? resolveColor(this.view.contentEl, value) : value;
+  }
   inkStyle(stroke) {
-    const styles = this.snapshot().styles;
-    if (!styles.has(stroke)) {
-      const style = this.style(this.view.strokePaths.get(stroke.id));
+    const styles = this.snapshot().styles, path = this.view.strokePaths.get(stroke.id), width = this.strokeWidth(stroke);
+    const previous = styles.get(stroke);
+    if (!previous || previous.path !== path || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
+      const style = this.style(path);
       // Palette weights describe settled ink, never an intermediate CSS fade.
-      styles.set(stroke, { stroke: style?.stroke, strokeWidth: style?.strokeWidth, opacity: stroke.comment === true ? .5 : parseFloat(style?.opacity) || 1 });
+      const outline = handwritingStroke(stroke), alpha = parseFloat(style?.opacity);
+      styles.set(stroke, { path, ink: stroke.ink, color: stroke.color, width, stroke: this.strokeColor(stroke, outline ? style?.fill : style?.stroke),
+        strokeWidth: outline ? width : parseFloat(style?.strokeWidth) || width,
+        opacity: stroke.comment === true ? .5 : Number.isFinite(alpha) ? alpha : 1 });
     }
     return styles.get(stroke);
   }
   candidates(card) {
     const snapshot = this.snapshot();
-    return snapshot.index.query(bounds(card.basePolygon)).sort((a, b) => snapshot.order.get(a) - snapshot.order.get(b));
+    return snapshot.index.query(bounds(card.basePolygon), snapshot.padding).sort((a, b) => snapshot.order.get(a) - snapshot.order.get(b));
+  }
+  highlightCoverage() {
+    this.highlightSamples ||= new WeakMap();
+    const visible = this.view.isHighlightFragmentVisible?.bind(this.view) || this.view.engine.highlightVisibilityFilter;
+    return (this.view.engine.document.highlights || []).flatMap(mark => {
+      const flags = mark.fragments.map(fragment => visible?.(fragment, mark) !== false);
+      const key = flags.join(","), previous = this.highlightSamples.get(mark);
+      if (previous?.flags === key) return previous.polygons.length ? [previous] : [];
+      const shown = new Set(mark.fragments.filter((fragment, i) => flags[i]));
+      const polygons = highlightPolygons(mark, { isFragmentVisible: fragment => shown.has(fragment) });
+      const entry = { mark, flags: key, polygons, box: polygonsBounds(polygons) }; this.highlightSamples.set(mark, entry);
+      return polygons.length ? [entry] : [];
+    });
+  }
+  fragmentProtected(fragment, mark) {
+    const cards = this.controller.cards.filter(card => !this.controller.isOpen(card.id) || this.controller.transitions.has(card.id));
+    if (!cards.length) return false;
+    // Lineage matters even when an attached fragment protrudes beyond its answer.
+    // Rebuild on demand: document transfers can retain the same stroke identities.
+    if (fragment.anchor && resolveAnchor(fragment, sourceIndex(this.view.engine.document)).some(owner => this.controller.protects(owner.stroke))) return true;
+    const polygons = fragmentPolygons(mark, fragment), box = polygonsBounds(polygons);
+    return !!box && cards.some(card => overlaps(card.box, box) && polygons.some(polygon => polygonsOverlap(polygon, card.polygon)));
+  }
+  sampleCoverage(ctx, card, box, add, paint, opacity, color) {
+    if (!ctx || !(opacity > 0)) return false;
+    const canvas = ctx.canvas, width = box.maxX - box.minX, height = box.maxY - box.minY;
+    const sx = canvas.width / Math.max(1, width), sy = canvas.height / Math.max(1, height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save(); ctx.setTransform(sx, 0, 0, sy, -box.minX * sx, -box.minY * sy);
+    pathPolygon(ctx, card.basePolygon); ctx.clip(); ctx.fillStyle = "white"; paint(ctx); ctx.restore();
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data, area = 1 / (sx * sy);
+    for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+      const alpha = pixels[(y * canvas.width + x) * 4 + 3] / 255;
+      if (alpha) add({ x: box.minX + (x + .5) / sx, y: box.minY + (y + .5) / sy }, alpha * opacity * area, color);
+    }
+    return true;
   }
   *signature(card, candidates) {
-    const signature = [card.owner.points, card.owner.color, this.themeRevision];
+    const signature = [card.owner.points, card.owner.color, card.owner.ink, card.owner.inkDynamics,
+      this.themeRevision, this.view.colorThemeKey, this.view.engine.document.highlightRevision];
     // A full render rebuilds strokePaths in stages. A palette sampled before
     // compiled paths exist must never be reused after the final paths attach.
     let work = 0;
     for (const stroke of candidates) {
       if (++work % 64 === 0) yield;
       const path = this.view.strokePaths.get(stroke.id), style = this.inkStyle(stroke);
-      signature.push(path, stroke, stroke.points, stroke.color, stroke.symbol, stroke.arrow, this.snapshot().visible.has(stroke), style?.stroke, style?.strokeWidth, style?.opacity);
+      signature.push(path, stroke, stroke.points, stroke.color, stroke.ink, stroke.inkDynamics, stroke.symbol, stroke.arrow,
+        this.snapshot().visible.has(stroke), style?.stroke, style?.strokeWidth, style?.opacity);
     }
+    const box = bounds(card.basePolygon);
+    for (const entry of this.highlightCoverage()) if (overlaps(entry.box, box)) signature.push(entry.mark, entry.flags);
     for (const node of this.snapshot().nodes) if (overlaps(node.bbox, card.box))
       signature.push(node, this.view.renderedNodes.get(node.id)?.nodeLayer, this.style(this.view.renderedNodes.get(node.id)?.nodeLayer?.firstChild)?.fill);
     return signature;
@@ -79,7 +141,6 @@ class FlashcardRenderer {
   }
   *textureTask(card, cached = this.items.get(card.id)?.texture || this.cache.get(card.id)) {
     if (cached?.placeholder) cached = null;
-    if (cached?.revision === this.contentRevision && cached.ownerPoints === card.owner.points) { this.metrics.textureHits++; return cached; }
     const candidates = this.candidates(card), signature = yield* this.signature(card, candidates);
     if (cached && signature.length === cached.signature.length && signature.every((value, i) => value === cached.signature[i])) {
       cached.revision = this.contentRevision; this.metrics.textureHits++; return cached;
@@ -89,7 +150,7 @@ class FlashcardRenderer {
     const canvas = this.doc.createElement("canvas"), scale = 256 / Math.max(width, height);
     canvas.width = Math.max(1, Math.ceil(width * scale)); canvas.height = Math.max(1, Math.ceil(height * scale));
     const ctx = canvas.getContext?.("2d");
-    const base = this.background(), fallback = this.color(this.style(this.view.strokePaths.get(card.owner.id))?.stroke || card.owner.color || "#ded8c4");
+    const base = this.background(), fallback = this.color(this.strokeColor(card.owner, this.style(this.view.strokePaths.get(card.owner.id))?.stroke) || "#ded8c4");
     const colors = [], cells = new Map(), grid = 16, cell = Math.max(width, height) / grid;
     const add = (point, weight, color) => {
       const x = Math.floor((point.x - box.minX) / cell), y = Math.floor((point.y - box.minY) / cell);
@@ -99,14 +160,40 @@ class FlashcardRenderer {
       let group = colors.find(group => group.color.reduce((sum, n, i) => sum + (n - color[i]) ** 2, 0) < 24 ** 2);
       if (!group) colors.push(group = { color, weight: 0 }); group.weight += weight;
     };
+    // Readable coverage lives only on this small, private sampling surface. The
+    // returned texture contains merged gradients, never the answer's paths.
+    const Path = this.win.Path2D;
+    let sample = null;
+    if (typeof Path === "function") {
+      this.sampleCanvas ||= this.doc.createElement("canvas");
+      if (this.sampleCanvas.width !== 128 || this.sampleCanvas.height !== 128) this.sampleCanvas.width = this.sampleCanvas.height = 128;
+      sample = this.sampleCanvas.getContext?.("2d", { willReadFrequently: true });
+    }
+    const highlights = this.highlightCoverage().filter(entry => overlaps(entry.box, box)).flatMap(entry => entry.polygons);
+    if (highlights.length) {
+      const color = this.color(HIGHLIGHT_COLOR);
+      if (sample) this.sampleCoverage(sample, card, box, add, context => context.fill(new Path(compoundPath(highlights))), HIGHLIGHT_OPACITY, color);
+      else {
+        // Sample the union once, bounded by the card even for huge imported marks.
+        const stride = Math.max(width, height) / 128;
+        for (let x = box.minX + stride / 2; x < box.maxX; x += stride) for (let y = box.minY + stride / 2; y < box.maxY; y += stride)
+          if (contains({ x, y }, card.basePolygon) && highlights.some(polygon => contains({ x, y }, polygon))) add({ x, y }, stride ** 2 * HIGHLIGHT_OPACITY, color);
+      }
+    }
     const owners = new Set(card.record.ownerStrokeIds);
     let work = 0;
     for (const stroke of candidates) {
-      if (!this.snapshot().visible.has(stroke) || !overlaps(visualInk(stroke).bbox, box) || resolvesStroke(stroke, owners)) continue;
       const style = this.inkStyle(stroke);
-      const color = this.color(style?.stroke || stroke.color || rgb(fallback));
-      const thickness = Math.max(.1, parseFloat(style?.strokeWidth) || this.view.strokeWidth(stroke));
+      const thickness = Math.max(.1, parseFloat(style?.strokeWidth) || this.strokeWidth(stroke));
+      if (!this.snapshot().visible.has(stroke) || !overlaps(inkPaintedBounds(stroke, thickness), box) || resolvesStroke(stroke, owners)) continue;
+      const color = this.color(style?.stroke || rgb(fallback));
       const opacity = Math.max(0, Math.min(1, Number(style?.opacity) || 0));
+      if (sample && handwritingStroke(stroke)) {
+        const prepared = prepareStrokePath(stroke, thickness);
+        this.sampleCoverage(sample, card, box, add, context => context.fill(new Path(prepared.d)), opacity, color);
+        if (++work % 8 === 0) yield;
+        continue;
+      }
       const points = visualInk(stroke).points;
       const segment = (a, b) => {
         const length = Math.hypot(b.x - a.x, b.y - a.y), steps = Math.max(1, Math.ceil(length / cell));
@@ -169,7 +256,7 @@ class FlashcardRenderer {
     return entry;
   }
   placeholder(card) {
-    const color = this.style(this.view.strokePaths.get(card.owner.id))?.stroke || card.owner.color || "#ded8c4";
+    const color = this.strokeColor(card.owner, this.style(this.view.strokePaths.get(card.owner.id))?.stroke) || "#ded8c4";
     return { placeholder: true, canvas: null, base: this.base || this.background(), palette: { dominant: [color, color, color], accents: [], light: [color, color, color] } };
   }
   prepareTextures() {
@@ -225,10 +312,12 @@ class FlashcardRenderer {
       style(guard.polygon, "display", keep.has(card.id) || this.controller.isOpen(card.id) ? "none" : "");
       const framePath = this.view.strokePaths.get(card.owner.id);
       const ownerWidth = this.view.strokeWidth(card.owner);
-      if (!guard.frame || guard.owner !== card.owner || guard.points !== card.owner.points || guard.path !== framePath || guard.color !== card.owner.color || guard.width !== ownerWidth) {
+      if (!guard.frame || guard.owner !== card.owner || guard.points !== card.owner.points || guard.path !== framePath || guard.color !== card.owner.color ||
+        guard.ink !== card.owner.ink || guard.inkDynamics !== card.owner.inkDynamics || guard.width !== ownerWidth) {
         guard.frame?.remove(); guard.frame = this.view.createStrokePath(card.owner, true);
         guard.frame.classList.remove("graphite-flashcard-owner"); guard.owner = card.owner; guard.group.appendChild(guard.frame);
         guard.points = card.owner.points; guard.path = framePath; guard.color = card.owner.color;
+        guard.ink = card.owner.ink; guard.inkDynamics = card.owner.inkDynamics;
         guard.width = ownerWidth;
       }
       const linked = !!this.view.linkVisualIds?.has(card.owner.id), tagged = !!this.view.tagVisualIds?.has(card.owner.id);
@@ -522,6 +611,8 @@ class FlashcardRenderer {
     this.suspend(); this.layer.remove();
     for (const item of [...this.items.values(), ...this.pool]) for (const canvas of [item.canvas, item.coverCanvas]) canvas.width = canvas.height = 1;
     this.items.clear(); this.pool.length = 0; this.guards.clear(); this.cache.clear(); this.colors.clear(); this.particles.clear(); this.uncachedParticles.clear(); this.content = null;
+    if (this.sampleCanvas) this.sampleCanvas.width = this.sampleCanvas.height = 1;
+    this.highlightSamples = null;
   }
 }
 module.exports = { FlashcardRenderer, pathPolygon };

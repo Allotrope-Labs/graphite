@@ -1,5 +1,6 @@
 const { THEME_ROLES, normalizeColor, colorCSS } = require("../../engine/color-values");
 let roleCache = new WeakMap();
+let resolvedCache = new WeakMap();
 function roleMissing(element, value) {
   if (value?.kind !== "theme" || !element?.ownerDocument) return false;
   let cached = roleCache.get(element);
@@ -12,10 +13,19 @@ function roleMissing(element, value) {
   return cached.get(value.role);
 }
 function themeCSS(element, value) { return roleMissing(element, value) ? "var(--text-normal)" : colorCSS(value); }
-function invalidateThemeColors() { roleCache = new WeakMap(); }
+function invalidateThemeColors() { roleCache = new WeakMap(); resolvedCache = new WeakMap(); }
 // Probe in the canvas's document/context. CSS variable aliases and style settings
 // are resolved by the browser, including popout windows and theme overrides.
 function resolveColor(element, value) {
+  value = normalizeColor(value);
+  if (typeof value === "string") return value;
+  let cached = resolvedCache.get(element);
+  if (!cached) { cached = new Map(); resolvedCache.set(element, cached); }
+  const key = value?.role || "default";
+  if (cached.has(key)) return cached.get(key);
+  const hex = resolveComputedColor(element, value); cached.set(key, hex); return hex;
+}
+function resolveComputedColor(element, value) {
   const doc = element.ownerDocument, win = doc.defaultView;
   const probe = doc.createElement("span");
   probe.style.position = "absolute"; probe.style.visibility = "hidden";
