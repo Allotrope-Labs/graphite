@@ -2,9 +2,10 @@ const { SliderControl } = require("./slider-control");
 const { PenTypeControl, PEN_TYPE_CONTROL_HEIGHT } = require("./pen-type-control");
 const { STROKE_WIDTH_ICON } = require("./stroke-width-icon");
 const { ColorPicker, createPreferenceColorTarget } = require("./colors/picker");
-const { normalizePenSettings, SMOOTHING_STEP } = require("./pen-settings");
+const { normalizePenSettings, PEN_DEFAULTS, PEN_RESET_FIELDS, SMOOTHING_STEP } = require("./pen-settings");
 const { PEN_WIDTH_MIN, PEN_WIDTH_MAX, PEN_WIDTH_STEP } = require("../engine/ink-style");
 const { PenMenuMotion } = require("./pen-menu-motion");
+const { PIE_RESET_PREVIEW_GAP } = require("./pie-menu");
 
 const SETTING_CONFIG = Object.freeze({
   smoothing: { label: "Сглаживание", min: 0, max: 100, step: SMOOTHING_STEP, majorEvery: 5,
@@ -37,6 +38,11 @@ class PenSettingsPopover {
   }
   get pinned() { return this.state === "pinned" || this.state === "adjusting"; }
   save(partial) { try { return Promise.resolve(this.commit(partial)).catch(error => { this.onError(error); throw error; }); } catch (error) { this.onError(error); return Promise.reject(error); } }
+  resetSetting(settingId) {
+    if (this.destroyed || !PEN_RESET_FIELDS.includes(settingId)) return Promise.resolve(false);
+    this.close();
+    return this.save({ [settingId]: PEN_DEFAULTS[settingId] });
+  }
   preview(sector, center) {
     if (this.destroyed || this.pinned) return;
     const settingId = sector?.settingId;
@@ -102,7 +108,8 @@ class PenSettingsPopover {
       commit: value => this.save({ color: value }), isValid: () => !this.destroyed && this.settingId === "color",
       onError: () => {}, preview: value => { this.draft = value === undefined ? null : value; }, cancel: () => { this.draft = null; } });
     this.colorTarget = target;
-    this.colorPicker.openTarget(target, { anchor: { left: this.center.x - 91, right: this.center.x + 91, top: this.center.y, bottom: this.center.y + 91 }, viewport: this.bounds, entranceOrigin: this.center, entranceDirection: this.entranceDirection(), preview: true, reuse: true,
+    const radius = this.previewGap() === PIE_RESET_PREVIEW_GAP ? PIE_RESET_PREVIEW_GAP : 91;
+    this.colorPicker.openTarget(target, { anchor: { left: this.center.x - radius, right: this.center.x + radius, top: this.center.y, bottom: this.center.y + 91 }, viewport: this.bounds, entranceOrigin: this.center, entranceDirection: this.entranceDirection(), preview: true, reuse: true,
       onClose: () => { if (this.colorTarget === target) { this.state = "hidden"; this.settingId = null; this.element = null; this.colorTarget = null; this.draft = null; } } });
     this.element = this.colorPicker.element; this.element?.classList.add("graphite-pen-settings-color");
   }
@@ -110,8 +117,12 @@ class PenSettingsPopover {
     const rect = this.view.scrollEl.getBoundingClientRect();
     return { left: Math.max(0, rect.left), top: Math.max(0, rect.top), right: Math.min(rect.right, this.win.innerWidth || rect.right), bottom: Math.min(rect.bottom, this.win.innerHeight || rect.bottom) };
   }
+  previewGap() {
+    const settings = normalizePenSettings(this.getSettings());
+    return PEN_RESET_FIELDS.includes(this.settingId) && settings[this.settingId] !== PEN_DEFAULTS[this.settingId] ? PIE_RESET_PREVIEW_GAP : 99;
+  }
   position(center) {
-    const rect = this.bounds, inset = 8, width = Math.min(272, Math.max(0, rect.right - rect.left - 2 * inset)), height = this.settingId === "penType" ? PEN_TYPE_CONTROL_HEIGHT : 82, gap = 99;
+    const rect = this.bounds, inset = 8, width = Math.min(272, Math.max(0, rect.right - rect.left - 2 * inset)), height = this.settingId === "penType" ? PEN_TYPE_CONTROL_HEIGHT : 82, gap = this.previewGap();
     let x, y;
     if (this.settingId === "width") { x = center.x - width / 2; y = center.y - gap - height; if (y < rect.top + inset) y = center.y + gap; }
     else if (this.settingId === "penType") { x = center.x - width / 2; y = center.y + gap; if (y + height > rect.bottom - inset) y = center.y - gap - height; }

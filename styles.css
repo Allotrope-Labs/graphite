@@ -1274,6 +1274,22 @@
 
 .graphite-pie-label-detail { font-size: 8px; font-weight: 400; opacity: .55; }
 
+.graphite-pie-reset { opacity: .75; pointer-events: none; }
+.graphite-pie-reset-shape {
+  fill: var(--graphite-pie-tone-2);
+  stroke: var(--graphite-pie-edge);
+  stroke-width: 1;
+  transition: d 140ms ease, fill 120ms ease, stroke 120ms ease;
+}
+.graphite-pie-reset.is-active .graphite-pie-reset-shape {
+  fill: color-mix(in srgb, var(--graphite-pie-accent) 14%, var(--graphite-pie-tone-1));
+  stroke: var(--graphite-pie-accent);
+}
+.graphite-pie-reset-cross { fill: none; stroke: var(--graphite-pie-ink); stroke-width: 1.5; stroke-linecap: round; transition: opacity 100ms ease; }
+.graphite-pie-reset-label { fill: var(--graphite-pie-ink); font-size: 9.5px; font-weight: 500; text-anchor: middle; dominant-baseline: middle; opacity: 0; transition: opacity 100ms ease; }
+.graphite-pie-reset.is-active .graphite-pie-reset-cross { opacity: 0; }
+.graphite-pie-reset.is-active .graphite-pie-reset-label { opacity: 1; }
+
 .graphite-pie-pointer {
   opacity: 0;
   transition: opacity 80ms ease;
@@ -1300,6 +1316,9 @@
   .graphite-pie-charge,
   .graphite-pie-sector,
   .graphite-pie-sector path,
+  .graphite-pie-reset-shape,
+  .graphite-pie-reset-cross,
+  .graphite-pie-reset-label,
   .graphite-pie-pointer {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;

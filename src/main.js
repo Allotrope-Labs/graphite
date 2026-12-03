@@ -2699,6 +2699,7 @@ class GraphiteView extends TextFileView {
     const center = this.pieMenu?.menuCenter;
     this.resetPressState();
     if (result?.settingId) this.smoothingPanel?.pin(center, result.settingId);
+    if (result?.resetId) void this.smoothingPanel?.resetSetting(result.resetId).catch(() => {});
     // A setting slot can share a direction with a tool, but never its action.
     if (result?.selection) this.applyPieSelection(result.item || result.selection);
     this.updateHint();

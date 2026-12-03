@@ -6638,6 +6638,424 @@ describe("field tool view integration", () => {
     return { ...h, pie, pen, space, open, tap };
   }
 
+  function resetHarness(section = "tools", settings = { width: 4, smoothing: 75, color: { kind: "theme", role: "blue" }, penType: "handwriting" }) {
+    const h = sectionHarness(); h.attachColors();
+    const { view, pie } = h, writes = [];
+    const { normalizePenSettings } = require("../src/pen-settings");
+    view.plugin.penSettings = normalizePenSettings(settings);
+    view.plugin.updatePenSettings = async partial => {
+      writes.push(partial); view.plugin.penSettings = normalizePenSettings({ ...view.plugin.penSettings, ...partial }); view.refreshPenSettings();
+    };
+    view.createSmoothingPanel(); view.abortActiveStroke(); h.open();
+    if (section === "settings") h.tap();
+    const point = (id, radius = 106, delta = 0) => {
+      const angle = (pie.resetBadgeEls.get(id).target.angle + delta) * Math.PI / 180;
+      return [pie.menuCenter.x + Math.cos(angle) * radius, pie.menuCenter.y + Math.sin(angle) * radius];
+    };
+    const move = (id, radius, delta) => view.onPointerMove(h.pen(...point(id, radius, delta)));
+    const release = (id, radius) => { view.onPointerEnd(h.pen(...point(id, radius), "pointerup")); h.advance(pieReleaseGraceMs); };
+    const pointer = () => {
+      const [x, y] = pie.pointerEl.getAttribute("transform").slice("translate(".length, -1).split(/\s+/).map(Number);
+      return { x, y, radius: Math.hypot(x, y) };
+    };
+    const cleanup = () => { view.smoothingPanel.destroy(); pie.destroy(); };
+    return { ...h, writes, point, move, release, pointer, cleanup };
+  }
+
+  test("Pie reset badges appear only for normalized non-default fields on both pages", () => {
+    const cases = [
+      [undefined, []], [{}, []], [{ width: 2.1, smoothing: Infinity, color: "invalid", penType: "handwriting" }, []],
+      [{ width: .5 }, ["width"]], [{ smoothing: 0 }, ["smoothing"]], [{ color: "#AABBCC" }, ["color"]],
+      [{ color: { kind: "theme", role: "text" } }, ["color"]],
+      [{ width: 6, smoothing: 100, color: { kind: "theme", role: "blue" } }, ["width", "smoothing", "color"]]
+    ];
+    for (const section of ["tools", "settings"]) for (const [settings, expected] of cases) {
+      const h = resetHarness(section, settings || {}), { pie } = h;
+      expect([...pie.resetBadgeEls.values()].filter(badge => badge.available).map(badge => badge.target.resetId)).toEqual(expected);
+      expect(pie.resetBadgeEls.size).toBe(3); expect(pie.sectorEls.size).toBe(6);
+      for (const [id, badge] of pie.resetBadgeEls) {
+        expect(badge.group.style.display).toBe(expected.includes(id) ? "" : "none");
+        expect(badge.group.getAttribute("aria-hidden")).toBe(String(!expected.includes(id)));
+      }
+      const geometry = [...pie.sectorEls.values()].map(group => group.children[0].getAttribute("d"));
+      h.view.plugin.penSettings = { width: 5, smoothing: 25, color: "#112233" }; pie.refreshPenSettings();
+      expect([...pie.sectorEls.values()].map(group => group.children[0].getAttribute("d"))).toEqual(geometry);
+      const badge = pie.resetBadgeEls.get("color"), shape = badge.shape;
+      h.view.plugin.penSettings.color = { kind: "theme", role: "blue" }; pie.refreshPenSettings();
+      h.view.plugin.penSettings.color = { kind: "theme", role: "blue" }; pie.refreshPenSettings();
+      expect(badge.shape).toBe(shape); expect(badge.available).toBe(true); h.cleanup();
+    }
+  });
+
+  test("only release on a hovered reset badge saves its field, without selecting a tool or pinning a panel", () => {
+    const { PEN_DEFAULTS } = require("../src/pen-settings");
+    for (const section of ["tools", "settings"]) for (const id of ["width", "smoothing", "color"]) {
+      const h = resetHarness(section), { pie, view } = h;
+      const original = { ...view.plugin.penSettings }, data = view.getViewData(), configuration = { ...view.engine.options };
+      const badge = pie.resetBadgeEls.get(id), compact = badge.shape.getAttribute("d");
+      h.move(id, 65); expect(pie.activeReset).toBeNull();
+      if (section === "settings") expect(view.smoothingPanel.state).toBe("preview");
+      h.move(id);
+      expect(pie.activeSector).toBeNull(); expect(pie.activeReset.resetId).toBe(id);
+      expect([...pie.sectorEls.values()].every(group => !group.classList.contains("is-active"))).toBe(true);
+      expect(badge.group.classList.contains("is-active")).toBe(true); expect(badge.shape.getAttribute("d")).not.toBe(compact);
+      expect(view.smoothingPanel.state).toBe("hidden"); expect(h.writes).toEqual([]);
+      h.move(id, 142); expect(pie.activeReset.resetId).toBe(id); expect(h.writes).toEqual([]);
+      h.release(id, 142);
+      expect(h.writes).toEqual([{ [id]: PEN_DEFAULTS[id] }]);
+      expect(view.plugin.penSettings).toEqual({ ...original, [id]: PEN_DEFAULTS[id] });
+      expect(view.smoothingPanel.state).toBe("hidden"); expect(view.toolHost.mode).toBeNull(); expect(view.lastPieSelection).toBeUndefined();
+      expect(view.penId).toBe("primary-pen"); expect(view.getViewData()).toBe(data); expect(view.engine.options).toEqual(configuration);
+      expect(view.engine.history.undoCount).toBe(0); expect(view.svg.hasPointerCapture(1)).toBe(false);
+      expect(pie.resetBadgeEls.get(id).available).toBe(false); h.cleanup();
+    }
+  });
+
+  test("returning from a reset badge to its original sector cancels reset and preserves the usual action", () => {
+    for (const section of ["tools", "settings"]) for (const [id, toolId] of [["width", "transform"], ["smoothing", "scissors"], ["color", "paperclip"]]) {
+      const h = resetHarness(section), { pie, view } = h, badge = pie.resetBadgeEls.get(id);
+      h.move(id); h.move(id, 65);
+      expect(pie.activeReset).toBeNull(); expect(badge.group.classList.contains("is-active")).toBe(false);
+      expect(badge.shape.getAttribute("d")).toBe(badge.target.compactPath);
+      h.release(id, 65); expect(h.writes).toEqual([]);
+      if (section === "settings") { expect(view.smoothingPanel.pinned).toBe(true); expect(view.smoothingPanel.settingId).toBe(id); expect(view.toolHost.mode).toBeNull(); }
+      else { expect(view.toolHost.mode).toBe(toolId); expect(view.smoothingPanel.state).toBe("hidden"); }
+      h.cleanup();
+    }
+  });
+
+  test("reset outer walls hold the hovered target and cursor when the pen moves beyond the badge", () => {
+    const { PEN_DEFAULTS } = require("../src/pen-settings");
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) for (const id of ["width", "smoothing", "color"]) {
+      const h = resetHarness(section), { pie, view } = h;
+      const move = radius => view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point(id, radius), stream));
+      move(106); move(142); const wall = h.pointer();
+      expect(wall.radius).toBeGreaterThan(120);
+      for (let radius = 143; radius <= 300; radius++) {
+        move(radius);
+        expect(pie.activeReset?.resetId).toBe(id); expect(pie.activeSector).toBeNull();
+        expect(h.pointer().x).toBeCloseTo(wall.x, 6); expect(h.pointer().y).toBeCloseTo(wall.y, 6);
+        expect(pie.resetBadgeEls.get(id).group.classList.contains("is-active")).toBe(true);
+      }
+      move(600); expect(h.pointer().radius).toBeCloseTo(wall.radius, 6); expect(h.writes).toEqual([]);
+      h.release(id, 600); expect(h.writes).toEqual([{ [id]: PEN_DEFAULTS[id] }]); h.cleanup();
+    }
+  });
+
+  test("radial motion between a selector and its reset stays continuous in both directions", () => {
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) for (const id of ["width", "smoothing", "color"]) {
+      const h = resetHarness(section), { pie, view } = h;
+      const move = radius => view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point(id, radius), stream));
+      move(78);
+      for (const direction of [1, -1]) {
+        let previous = h.pointer();
+        for (let step = 1; step <= 208; step++) {
+          move(direction === 1 ? 78 + step / 4 : 130 - step / 4);
+          const current = h.pointer();
+          expect(Math.hypot(current.x - previous.x, current.y - previous.y)).toBeLessThan(.26);
+          expect((current.radius - previous.radius) * direction).toBeGreaterThanOrEqual(-1e-8);
+          previous = current;
+        }
+        if (direction === 1) expect(pie.activeReset?.resetId).toBe(id);
+        else expect(pie.activeSector?.settingId || pie.activeSector?.toolId).toBe(section === "settings" ? id : { width: "transform", smoothing: "scissors", color: "paperclip" }[id]);
+      }
+      expect(h.writes).toEqual([]); h.cleanup();
+    }
+  });
+
+  test("first hovering a compact reset near its rim does not move the cursor outwards", () => {
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) for (const direction of [-1, 1]) {
+      const h = resetHarness(section, { smoothing: 75 }), { pie, view } = h;
+      const move = delta => view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point("smoothing", 118, delta * direction), stream));
+      move(60); let previous = h.pointer();
+      for (let step = 1; step <= 240; step++) {
+        move(60 - step / 4); const current = h.pointer();
+        expect(Math.hypot(current.x - previous.x, current.y - previous.y)).toBeLessThan(.8);
+        previous = current;
+      }
+      expect(pie.activeReset?.resetId).toBe("smoothing");
+      expect(h.pointer().radius * 220 / 224).toBeCloseTo(118, 6); expect(h.writes).toEqual([]); h.cleanup();
+    }
+  });
+
+  test("moving inward through a reset bevel does not switch cursor envelopes above the base wall", () => {
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) for (const delta of [-40, 40]) {
+      const h = resetHarness(section, { smoothing: 75 }), { pie, view } = h;
+      const move = radius => view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point("smoothing", radius, delta), stream));
+      h.move("smoothing"); move(160); let previous = h.pointer();
+      for (let step = 1; step <= 340; step++) {
+        move(160 - step / 4); const current = h.pointer();
+        expect(Math.hypot(current.x - previous.x, current.y - previous.y)).toBeLessThan(.26);
+        expect(current.radius).toBeLessThanOrEqual(previous.radius + 1e-8); previous = current;
+      }
+      expect(pie.resetNavigation).toBe(false); expect(pie.activeReset).toBeNull(); expect(h.writes).toEqual([]); h.cleanup();
+    }
+  });
+
+  test("invisible bevels guide the outer reset cursor to neighboring selectors without resets and back", () => {
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) {
+      for (const [id, value] of [["width", 4], ["smoothing", 75], ["color", "#123456"]]) for (const direction of [1, -1]) {
+        const h = resetHarness(section, { [id]: value }), { pie, view } = h;
+        const move = delta => view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point(id, 600, delta * direction), stream));
+        h.move(id, 106); move(0);
+        const outer = h.pointer().radius, path = [h.pointer()];
+        move(24.5); const start = h.pointer(); move(54.5); const end = h.pointer(); move(0);
+        expect(outer).toBeGreaterThan(120);
+        for (let delta = 1; delta <= 60; delta++) {
+          move(delta); const current = h.pointer(), previous = path.at(-1);
+          expect(Math.hypot(current.x - previous.x, current.y - previous.y)).toBeLessThan(5);
+          expect(current.radius).toBeLessThanOrEqual(previous.radius + 1e-8);
+          if (delta <= 24) expect(current.radius).toBeCloseTo(outer, 6);
+          if (delta === 40) { expect(current.radius).toBeGreaterThan(85); expect(current.radius).toBeLessThan(outer - 10); }
+          if (delta > 24.5 && delta < 54.5) {
+            const lineDistance = Math.abs((end.x - start.x) * (current.y - start.y) - (end.y - start.y) * (current.x - start.x)) / Math.hypot(end.x - start.x, end.y - start.y);
+            expect(lineDistance).toBeLessThan(1e-6);
+          }
+          path.push(current);
+        }
+        expect(h.pointer().radius).toBeCloseTo(85, 6); expect(pie.activeReset).toBeNull(); expect(pie.activeSector).not.toBeNull();
+        expect(pie.sectorEls.get(pie.activeSector.id).classList.contains("is-active")).toBe(true);
+        for (let delta = 59; delta >= 0; delta--) {
+          move(delta); expect(h.pointer().x).toBeCloseTo(path[delta].x, 6); expect(h.pointer().y).toBeCloseTo(path[delta].y, 6);
+        }
+        expect(pie.activeReset?.resetId).toBe(id); expect(h.writes).toEqual([]); h.cleanup();
+      }
+    }
+  });
+
+  test("outer reset traversal expands adjacent badges across angular gaps without snapping the pointer", () => {
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) for (const direction of [1, -1]) for (const distance of [142, 600]) {
+      const h = resetHarness(section), { pie, view } = h;
+      const move = (id, radius, delta = 0) => view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point(id, radius, delta), stream));
+      const first = direction === 1 ? "width" : "color", last = direction === 1 ? "color" : "width";
+      move(first, 106); move(first, distance); const radius = h.pointer().radius;
+      expect(radius).toBeGreaterThan(120);
+      // Cross both 11-degree visual gutters at the expanded outer edge. No
+      // intermediate packet may push the pointer back onto an inner selector.
+      for (let delta = 1; delta <= 120; delta++) {
+        move(first, distance, delta * direction);
+        expect(h.pointer().radius).toBeCloseTo(radius, 6);
+        expect([...pie.sectorEls.values()].filter(group => group.classList.contains("is-active"))).toHaveLength(0);
+        expect([...pie.resetBadgeEls.values()].filter(badge => badge.group.classList.contains("is-active")).length).toBeLessThanOrEqual(1);
+        if (delta === 60 || delta === 120) {
+          const id = delta === 60 ? "smoothing" : last, badge = pie.resetBadgeEls.get(id);
+          expect(pie.activeReset?.resetId).toBe(id); expect(badge.group.classList.contains("is-active")).toBe(true);
+          expect(badge.shape.getAttribute("d")).toBe(badge.target.expandedPath);
+        }
+      }
+      expect(h.writes).toEqual([]); expect(view.smoothingPanel.state).toBe("hidden");
+      h.release(last, distance); expect(h.writes).toEqual([{ [last]: direction === 1 ? null : 2 }]); h.cleanup();
+    }
+  });
+
+  test("direct outer reset jumps expand the destination immediately and returning inward ends the outer traversal", () => {
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) {
+      const h = resetHarness(section), { pie, view } = h;
+      const move = (id, radius) => view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point(id, radius), stream));
+      move("width", 106);
+      for (const id of ["smoothing", "color", "width", "color", "smoothing", "width"]) {
+        move(id, 142); expect(pie.activeReset?.resetId).toBe(id);
+        expect(pie.resetBadgeEls.get(id).group.classList.contains("is-active")).toBe(true); expect(h.writes).toEqual([]);
+      }
+      move("width", 65); expect(pie.activeSector?.id).toBe("top"); expect(pie.resetNavigation).toBe(false);
+      move("color", 142); expect(pie.activeReset).toBeNull(); expect(pie.resetNavigation).toBe(false);
+      move("color", 106); expect(pie.activeReset?.resetId).toBe("color");
+      h.tap(); expect(pie.activeReset).toBeNull(); expect(pie.resetNavigation).toBe(false);
+      move("width", 142); expect(pie.activeReset).toBeNull();
+      h.release("width", 142); expect(h.writes).toEqual([]); h.cleanup();
+    }
+  });
+
+  test("releasing in a gutter between outer reset badges cancels without choosing a selector", () => {
+    for (const section of ["tools", "settings"]) {
+      const h = resetHarness(section), { pie, view } = h;
+      h.move("width"); h.move("width", 142, 30);
+      expect(pie.activeReset).toBeNull(); expect(pie.activeSector).toBeNull();
+      expect(pie.resetNavigation).toBe(true);
+      view.onPointerEnd(h.pen(...h.point("width", 142, 30), "pointerup")); h.advance(pieReleaseGraceMs);
+      expect(h.writes).toEqual([]); expect(pie.resetNavigation).toBe(false); expect(view.toolHost.mode).toBeNull();
+      expect(view.smoothingPanel.pinned).toBe(false); h.cleanup();
+    }
+  });
+
+  test("outer reset traversal selects a neighboring normal sector on its first packet and releases the highlighted action", () => {
+    for (const section of ["tools", "settings"]) for (const stream of ["pointermove", "pointerrawupdate"]) {
+      for (const [from, delta, sectorId, settings] of [["width", 60, "upper-right", { width: 4 }], ["color", 60, "bottom"], ["width", -60, "upper-left"]]) {
+        const h = resetHarness(section, settings), { pie, view } = h;
+        h.move(from); h.move(from, 142);
+        view[stream === "pointerrawupdate" ? "onPointerRawUpdate" : "onPointerMove"](h.pen(...h.point(from, 142, delta), stream));
+        expect(pie.activeReset).toBeNull(); expect(pie.activeSector?.id).toBe(sectorId);
+        expect(pie.sectorEls.get(sectorId).classList.contains("is-active")).toBe(true);
+        expect([...pie.resetBadgeEls.values()].every(badge => !badge.group.classList.contains("is-active"))).toBe(true);
+        expect(pie.pointerEl.getAttribute("transform")).not.toBeNull(); expect(h.writes).toEqual([]);
+        const selected = pie.activeSector;
+        view.onPointerEnd(h.pen(...h.point(from, 142, delta), "pointerup")); h.advance(pieReleaseGraceMs);
+        expect(h.writes).toEqual([]);
+        if (selected.settingId) { expect(view.smoothingPanel.pinned).toBe(true); expect(view.smoothingPanel.settingId).toBe(selected.settingId); }
+        else if (selected.penId) expect(view.penId).toBe(selected.penId);
+        else expect(view.toolHost.mode).toBe(selected.toolId);
+        h.cleanup();
+      }
+    }
+  });
+
+  test("the enlarged compact reset badge is directly reachable while its expanded outer band requires a fresh hover", () => {
+    for (const section of ["tools", "settings"]) {
+      const h = resetHarness(section), { pie } = h;
+      h.move("width", 118); expect(pie.activeReset?.resetId).toBe("width");
+      h.move("width", 142); expect(pie.activeReset?.resetId).toBe("width");
+      h.move("width", 144); expect(pie.activeReset?.resetId).toBe("width");
+      h.move("width", 65); expect(pie.activeReset).toBeNull(); expect(pie.resetNavigation).toBe(false);
+      h.move("color", 142); expect(pie.activeReset).toBeNull();
+      h.release("color", 142); expect(h.writes).toEqual([]); h.cleanup();
+    }
+  });
+
+  test("reset hit targets exclude the gap, angular cutouts, hidden expansion and unhovered release", () => {
+    for (const section of ["tools", "settings"]) for (const id of ["width", "smoothing", "color"]) {
+      const h = resetHarness(section), { pie } = h;
+      h.move(id, 94); expect(pie.activeSector).toBeNull(); expect(pie.activeReset).toBeNull();
+      h.move(id, 135); expect(pie.activeReset).toBeNull();
+      h.move(id, 106, 27); expect(pie.activeReset).toBeNull();
+      h.move(id, 97 * 220 / 224 + .1); expect(pie.activeReset.resetId).toBe(id);
+      h.move(id, 94); expect(pie.activeReset).toBeNull();
+      h.move(id); expect(pie.activeReset.resetId).toBe(id);
+      h.move(id, 135); expect(pie.activeReset.resetId).toBe(id);
+      h.move(id, 165); expect(pie.activeSector).toBeNull(); expect(pie.activeReset?.resetId).toBe(id);
+      h.move(id, 65); expect(pie.activeReset).toBeNull();
+      h.release(id); expect(h.writes).toEqual([]); h.cleanup();
+      const other = resetHarness(section); other.move(id);
+      other.release(id === "color" ? "width" : "color"); expect(other.writes).toEqual([]); other.cleanup();
+    }
+  });
+
+  test("page switches disarm reset and require fresh motion before a new reset can be chosen", () => {
+    for (const section of ["tools", "settings"]) for (const rearm of [false, true]) {
+      const h = resetHarness(section), { pie } = h, center = pie.menuCenter;
+      h.move("width"); h.tap(); expect(pie.activeReset).toBeNull(); expect(pie.activeSector).toBeNull(); expect(pie.menuCenter).toBe(center);
+      if (rearm) { h.move("width", 0); h.move("width"); }
+      h.release("width"); expect(h.writes).toEqual(rearm ? [{ width: 2 }] : []); h.cleanup();
+    }
+  });
+
+  test("resetting preferences preserves the selected pen and an already-active field tool", () => {
+    for (const section of ["tools", "settings"]) for (const penId of ["accent-pen", "comment-pen", "highlighter-pen"]) {
+      const h = resetHarness(section), { view } = h;
+      view.abortActiveStroke(); view.selectPen(penId); view.activateTool("scissors"); h.open();
+      if (section === "settings") h.tap();
+      const data = view.getViewData(); h.move("color"); h.release("color");
+      expect(h.writes).toEqual([{ color: null }]); expect(view.penId).toBe(penId); expect(view.toolHost.mode).toBe("scissors");
+      expect(view.getViewData()).toBe(data); expect(view.engine.history.undoCount).toBe(0); h.cleanup();
+    }
+  });
+
+  test("cancelling a hovered or pending reset never persists a late reset", () => {
+    for (const section of ["tools", "settings"]) for (const pending of [false, true]) for (const finish of ["pointercancel", ...pending ? [] : ["lostpointercapture"], "Escape", "blur", "resize", "destroy"]) {
+      const h = resetHarness(section), { view, pie } = h;
+      h.move("width");
+      if (pending) view.onPointerEnd(h.pen(...h.point("width"), "pointerup"));
+      if (finish === "Escape") view.onKeyDown({ code: "Escape", preventDefault() {}, stopPropagation() {} });
+      else if (finish === "blur") view.onWindowBlur();
+      else if (finish === "resize") view.onViewportResize();
+      else if (finish === "destroy") { pie.destroy(); view.resetPressState(); }
+      else view.onPointerEnd(h.pen(...h.point("width"), finish));
+      h.advance(1000); expect(h.writes).toEqual([]); expect(pie.pendingRelease).toBeNull(); expect(pie.activeReset).toBeNull(); expect(pie.resetNavigation).toBe(false);
+      expect(view.engine.history.undoCount).toBe(0); expect(view.svg.hasPointerCapture(1)).toBe(false); h.cleanup();
+    }
+  });
+
+  test("hardware release freezes the reset endpoint and ignores hover, other pointers and stale regular motion", () => {
+    const h = resetHarness(), { pie, view } = h;
+    const [x, y] = h.point("color");
+    view.canvasCursor = { hasRecentRawMotion: () => true, getPanAnchor: () => ({ clientX: x, clientY: y }), setSuspended() {} };
+    view.onPointerRawUpdate(h.pen(x, y, "pointerrawupdate")); expect(pie.activeReset.resetId).toBe("color");
+    view.onPointerMove(h.pen(...h.point("width"))); expect(pie.activeReset.resetId).toBe("color");
+    view.onPointerRawUpdate(h.pen(...h.point("width"), "pointerrawupdate", { pointerId: 2 })); expect(pie.activeReset.resetId).toBe("color");
+    view.onPointerEnd(h.pen(...h.point("width"), "pointerup")); expect(h.writes).toEqual([]);
+    view.onPointerRawUpdate(h.pen(...h.point("width"), "pointerrawupdate", { buttons: 0, pressure: 0 }));
+    h.advance(pieReleaseGraceMs); expect(h.writes).toEqual([{ color: null }]);
+    h.advance(1000); expect(h.writes).toHaveLength(1); h.cleanup();
+  });
+
+  test("holding a page button or tapping it during a pending reset lift cancels the reset", () => {
+    for (const section of ["tools", "settings"]) for (const finish of ["Space", "barrel", "pending-tap"]) {
+      const h = resetHarness(section), { view } = h;
+      h.move("width");
+      if (finish === "pending-tap") { view.onPointerEnd(h.pen(...h.point("width"), "pointerup")); h.tap(); }
+      else {
+        if (finish === "Space") view.onKeyDown(h.space());
+        else view.onPointerRawUpdate(h.pen(...h.point("width"), "pointerrawupdate", { buttons: 3, button: 2 }));
+        view.onPointerEnd(h.pen(...h.point("width"), "pointerup", { buttons: finish === "barrel" ? 2 : 0 }));
+      }
+      h.advance(pieReleaseGraceMs); expect(h.writes).toEqual([]); expect(view.toolHost.mode).toBeNull(); h.cleanup();
+    }
+  });
+
+  test("shared defaults remove a hovered reset safely; failed resets restore badges while later fields rebase", async () => {
+    const { PenSettingsQueue, normalizePenSettings } = require("../src/pen-settings");
+    for (const section of ["tools", "settings"]) {
+      const h = resetHarness(section), { view, pie } = h;
+      h.move("width"); view.plugin.penSettings = normalizePenSettings({ ...view.plugin.penSettings, width: 2 }); view.refreshPenSettings();
+      expect(pie.activeReset).toBeNull(); expect(pie.resetBadgeEls.get("width").available).toBe(false);
+      h.release("width", 142); expect(h.writes).toEqual([]); expect(view.toolHost.mode).toBeNull(); h.cleanup();
+
+      const r = resetHarness(section), pending = [], persisted = [], errors = [], initial = r.view.plugin.penSettings;
+      const queue = new PenSettingsQueue({ initial, write: value => { persisted.push(value); return new Promise((resolve, reject) => pending.push({ resolve, reject })); },
+        onChange: value => { r.view.plugin.penSettings = value; r.view.refreshPenSettings(); } });
+      r.view.plugin.updatePenSettings = partial => queue.update(partial); r.view.smoothingPanel.onError = error => errors.push(error);
+      r.move("width"); r.release("width"); expect(r.pie.resetBadgeEls.get("width").available).toBe(false);
+      const newer = queue.update({ color: "#123456" }); pending[0].reject(new Error("disk full"));
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(errors).toHaveLength(1); expect(r.pie.resetBadgeEls.get("width").available).toBe(true);
+      expect(persisted[1]).toEqual({ ...initial, color: "#123456" });
+      pending[1].resolve(); await newer; expect(queue.confirmed).toEqual({ ...initial, color: "#123456" }); r.cleanup();
+    }
+  });
+
+  test("reset hover and return use warmed controls without DOM allocation, style/layout reads or new render frames", () => {
+    for (const section of ["tools", "settings"]) {
+      const h = resetHarness(section), { pie, view } = h;
+      for (const id of ["width", "smoothing", "color"]) { h.move(id, 65); h.move(id); }
+      if (section === "settings") h.move("color", 65, 60);
+      view.smoothingPanel.close(); h.advance(300); h.tick();
+      const fail = operation => () => { throw new Error(`reset hover performed ${operation}`); };
+      for (const doc of [pie.doc, view.svg.ownerDocument]) {
+        doc.createElement = fail("DOM creation"); doc.createElementNS = fail("SVG creation"); doc.defaultView.getComputedStyle = fail("style read");
+        const descendants = element => [element, ...element.children.flatMap(descendants)];
+        for (const element of descendants(doc.body)) { element.getBoundingClientRect = fail("layout read"); element.cloneNode = fail("cloning"); }
+      }
+      view.scrollEl.getBoundingClientRect = fail("viewport read");
+      const page = pie.pageEl, badges = [...pie.resetBadgeEls.values()].map(badge => badge.group);
+      for (let i = 0; i < 120; i++) {
+        const id = ["width", "smoothing", "color"][i % 3]; h.move(id); h.move(id, 600); h.move(id, 600, 40); h.move(id, 65);
+        expect(pie.pageEl).toBe(page); expect([...pie.resetBadgeEls.values()].map(badge => badge.group)).toEqual(badges);
+        expect(h.frames.size).toBe(0); expect(h.timers.size).toBeLessThanOrEqual(4);
+      }
+      expect(h.writes).toEqual([]); h.cleanup(); expect(h.timers.size).toBe(0);
+    }
+  });
+
+  test("reset badges fit viewport corners without changing sector geometry or moving on expansion and page switches", () => {
+    for (const [x, y] of [[3, 3], [397, 3], [3, 397], [397, 397]]) {
+      const h = resetHarness(), { pie, view } = h;
+      view.abortActiveStroke(); pie.win.innerWidth = pie.win.innerHeight = 400;
+      view.onPointerDown(h.pen(x, y, "pointerdown")); h.advance(0); h.tick(16); h.tick(32);
+      const center = pie.menuCenter, geometry = [...pie.sectorEls.values()].map(group => group.children[0].getAttribute("d"));
+      h.move("width", 0);
+      for (const id of ["width", "smoothing", "color"]) {
+        const badge = pie.resetBadgeEls.get(id), angle = badge.target.angle;
+        for (let offset = -24; offset <= 24; offset++) {
+          const [px, py] = h.point(id, 146, offset);
+          expect(px).toBeGreaterThanOrEqual(7); expect(px).toBeLessThanOrEqual(393);
+          expect(py).toBeGreaterThanOrEqual(7); expect(py).toBeLessThanOrEqual(393);
+        }
+        h.move(id); expect(pie.menuCenter).toBe(center); expect(badge.target.angle).toBe(angle);
+      }
+      h.tap(); expect(pie.menuCenter).toBe(center);
+      expect([...pie.sectorEls.values()].map(group => group.children[0].getAttribute("d"))).toEqual(geometry); h.cleanup();
+    }
+  });
+
   test("Pie tip-up before mapped Space resumes one contact across both driver edges", () => {
     for (const spaceFirst of [false, true]) for (const releaseOrder of ["before-recontact", "before-up", "after-up"]) {
       const { view, pie, pen, space, advance } = sectionHarness(), suspended = [];
@@ -7091,6 +7509,46 @@ describe("field tool view integration", () => {
     expect(modal.testPie.sectorEls.get("upper-right").children[1].children[1].textContent).toBe("0%");
     expect([...listeners.values()].reduce((sum, list) => sum + list.size, 0)).toBe(5);
     modal.onClose(); expect([...listeners.values()].every(list => list.size === 0)).toBe(true);
+  });
+
+  test("the settings test pad resets each field on either page using shared preferences and reports persistence errors", async () => {
+    const { normalizePenSettings, PEN_DEFAULTS } = require("../src/pen-settings");
+    for (const section of ["tools", "settings"]) for (const id of ["width", "smoothing", "color"]) {
+      const { pie: initial, advance, tick } = sectionHarness(), doc = initial.doc, win = doc.defaultView;
+      initial.destroy();
+      doc.createElement = tag => { const el = new Element(); el.ownerDocument = doc; el.tagName = tag.toUpperCase(); if (tag === "canvas") el.getContext = () => null; return el; };
+      doc.createElementNS = (_, tag) => doc.createElement(tag);
+      win.getComputedStyle = () => ({ color: "rgb(34, 34, 34)", getPropertyValue: () => "#4488cc" });
+      win.queueMicrotask = fn => fn();
+      const original = normalizePenSettings({ width: 4, smoothing: 75, color: "#123456", penType: "handwriting" }), writes = [];
+      let failed = false;
+      const plugin = { debugSettings: {}, penSettings: original, updatePieSettings() {}, async updatePenSettings(partial) {
+        if (failed) throw new Error("disk full");
+        writes.push(partial); this.penSettings = normalizePenSettings({ ...this.penSettings, ...partial }); modal.refreshPenSettings();
+      } };
+      const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {}), modal = new Modal({}, plugin), panel = doc.createElement("div");
+      modal.contentEl = initial.container; modal.settings = { holdDelayMs: 0, fastMs: 20, maxPressure: .7 }; modal.buildTestPanel(panel);
+      const pad = panel.querySelectorAll(".graphite-pie-test-pad")[0], pie = modal.testPie;
+      let time = 0;
+      const pointer = (type, x = 200, y = 200) => ({ type, pointerId: 3, pointerType: "mouse", isPrimary: true, button: 0,
+        buttons: type === "pointerup" ? 0 : 1, pressure: type === "pointerup" ? 0 : 1, timeStamp: ++time, clientX: x, clientY: y,
+        preventDefault() {}, stopPropagation() {}, target: pad });
+      const point = () => { const angle = pie.resetBadgeEls.get(id).target.angle * Math.PI / 180; return [pie.menuCenter.x + 106 * Math.cos(angle), pie.menuCenter.y + 106 * Math.sin(angle)]; };
+      const open = () => {
+        pad.events.pointerdown(pointer("pointerdown")); advance(0); tick(16); tick(32); expect(pie.isOpen).toBe(true);
+        if (section === "settings") pie.toggleSection();
+      };
+      const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+      open(); pad.events.pointermove(pointer("pointermove", ...point())); expect(writes).toEqual([]);
+      pad.events.pointerup(pointer("pointerup", ...point())); await flush();
+      expect(writes).toEqual([{ [id]: PEN_DEFAULTS[id] }]); expect(plugin.penSettings).toEqual({ ...original, [id]: PEN_DEFAULTS[id] });
+      expect(modal.testPointerId).toBeNull(); expect(pad.hasPointerCapture(3)).toBe(false); expect(modal.smoothingPanel.pinned).toBe(false);
+      expect(modal.statusEl.textContent).toContain("Применяется к новым штрихам");
+      plugin.penSettings = original; modal.refreshPenSettings(); failed = true;
+      open(); pad.events.pointermove(pointer("pointermove", ...point())); pad.events.pointerup(pointer("pointerup", ...point())); await flush();
+      expect(writes).toHaveLength(1); expect(plugin.penSettings).toEqual(original);
+      expect(modal.statusEl.textContent).toContain("Не удалось сохранить"); modal.onClose();
+    }
   });
 
   test("accent pen uses the ordinary ink path with theme-red preview, primitive recognition, history and reload", () => {

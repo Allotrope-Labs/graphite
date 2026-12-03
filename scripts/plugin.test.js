@@ -260,6 +260,25 @@ test("failed width and color writes rebase newer pen fields across views and unr
   expect(visible).toEqual([plugin.saved.penSettings, plugin.saved.penSettings]); plugin.onunload();
 });
 
+test("Pie reset defaults persist one field across restart and failed resets restore the saved field in every view", async () => {
+  const { PEN_DEFAULTS } = require("../src/pen-settings");
+  const initial = { smoothing: 75, width: 4, color: { kind: "theme", role: "blue" }, penType: "handwriting" };
+  for (const id of ["width", "smoothing", "color"]) {
+    const { plugin } = harness({ penSettings: initial }); await plugin.onload();
+    const visible = [null, null];
+    plugin.app.workspace.getLeavesOfType = () => visible.map((_, i) => ({ view: { refreshPenSettings() { visible[i] = { ...plugin.penSettings }; } } }));
+    let modalState; plugin.pieSettingsModal = { refreshPenSettings() { modalState = { ...plugin.penSettings }; }, close() {} };
+    const save = plugin.saveData.bind(plugin); plugin.saveData = async () => { throw new Error("disk full"); };
+    await expect(plugin.updatePenSettings({ [id]: PEN_DEFAULTS[id] })).rejects.toThrow("disk full");
+    expect(plugin.penSettings).toEqual(initial); expect(visible).toEqual([initial, initial]); expect(modalState).toEqual(initial);
+    plugin.saveData = save; await plugin.updatePenSettings({ [id]: PEN_DEFAULTS[id] });
+    const expected = { ...initial, [id]: PEN_DEFAULTS[id] };
+    expect(plugin.saved.penSettings).toEqual(expected); expect(visible).toEqual([expected, expected]); expect(modalState).toEqual(expected);
+    const restored = harness(plugin.saved); await restored.plugin.onload(); expect(restored.plugin.penSettings).toEqual(expected);
+    plugin.onunload(); restored.plugin.onunload();
+  }
+});
+
 test("gesture verification mode defaults to veto and persists through settings and runtime",async()=>{
   const {plugin,settings}=harness({symbols:{enabled:false}});await plugin.onload();
   expect(plugin.runtimeSymbolSettings().gestureMode).toBe("veto");

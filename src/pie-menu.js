@@ -1,8 +1,8 @@
 const { PenPressureInput } = require("./pen-pressure");
 const { PieSectionButton } = require("./pie-section-button");
 const { playMenuPageTransition, finishMenuPageTransition } = require("./menu-motion");
-const { normalizePenSettings } = require("./pen-settings");
-const { colorLabel } = require("../engine/color-values");
+const { normalizePenSettings, PEN_DEFAULTS, PEN_RESET_FIELDS } = require("./pen-settings");
+const { colorLabel, sameColor } = require("../engine/color-values");
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const PIE_DEFAULTS = Object.freeze({
@@ -22,6 +22,20 @@ const INNER_RADIUS = 30;
 const OUTER_RADIUS = 91;
 const LABEL_RADIUS = 61;
 const SECTOR_GAP_DEG = 5.5;
+const RESET_INNER_RADIUS = OUTER_RADIUS + 6;
+const RESET_COMPACT_RADIUS = RESET_INNER_RADIUS + 24;
+const RESET_EXPANDED_RADIUS = RESET_INNER_RADIUS + 49;
+const RESET_LABEL_RADIUS = (RESET_INNER_RADIUS + RESET_EXPANDED_RADIUS) / 2;
+// The existing 220 px circle uses a 224-unit viewBox. Keep its geometry and
+// directional selection intact, but match the new bounded badges to pixels.
+const SVG_SCALE = 220 / 224;
+const POINTER_RADIUS = (OUTER_RADIUS - 6) * SVG_SCALE;
+const RESET_POINTER_RADIUS = (RESET_EXPANDED_RADIUS - 6) * SVG_SCALE;
+// The compact envelope contains every point that can first hover the badge;
+// expanding it therefore cannot displace the pointer at that same input point.
+const RESET_COMPACT_POINTER_RADIUS = RESET_COMPACT_RADIUS * SVG_SCALE;
+const RESET_BEVEL_DEG = 30;
+const RESET_BEVEL_SIN = Math.sin(RESET_BEVEL_DEG * Math.PI / 180);
 const SECTION_REARM_PX = 8;
 // Windows tablet mappings can send tip-up, Space, then a new tip-down at the
 // same point. Confirm an all-buttons-up
@@ -49,6 +63,24 @@ const SETTINGS_SECTORS = SECTORS.map(sector => Object.freeze({
   id: sector.id, angle: sector.angle, tone: sector.tone,
   ...SETTINGS_ITEMS[sector.id]
 }));
+// Both pages share these independent targets; a reset never inherits the tool
+// or setting action of the sector in front of it. Paths are prepared off input.
+const RESET_TARGETS = SETTINGS_SECTORS.filter(sector => PEN_RESET_FIELDS.includes(sector.settingId)).map(sector => Object.freeze({
+  id: `reset-${sector.settingId}`, resetId: sector.settingId, sectorId: sector.id,
+  label: sector.label, angle: sector.angle,
+  compactPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_COMPACT_RADIUS),
+  expandedPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_EXPANDED_RADIUS)
+}));
+const RESET_BY_SECTOR = new Map(RESET_TARGETS.map(target => [target.sectorId, target]));
+const RESET_NEIGHBORS = new Map(RESET_TARGETS.map(target => {
+  const index = SECTORS.findIndex(sector => sector.id === target.sectorId);
+  return [target.resetId, [-1, 1].map(direction => RESET_BY_SECTOR.get(SECTORS[(index + direction + SECTORS.length) % SECTORS.length].id)?.resetId)];
+}));
+
+function customReset(target, settings) {
+  return target.resetId === "color" ? !sameColor(settings.color, PEN_DEFAULTS.color)
+    : settings[target.resetId] !== PEN_DEFAULTS[target.resetId];
+}
 
 function pieSectorForPen(sector, penId) {
   return (sector?.penId === "accent-pen" && penId === "accent-pen") || (sector?.penId === "comment-pen" && penId === "comment-pen") || (sector?.penId === "highlighter-pen" && penId === "highlighter-pen")
@@ -58,6 +90,7 @@ function pieSectorForPen(sector, penId) {
 
 function pieAction(sector) {
   if (!sector || sector.reserved) return null;
+  if (sector.resetId) return { kind: "reset", settingId: sector.resetId, id: sector.resetId };
   if (sector.penId) return { kind: "pen", penId: sector.penId, id: sector.penId };
   if (sector.settingId) return { kind: "setting", settingId: sector.settingId, id: sector.settingId };
   if (sector.toolId) return { kind: "tool", toolId: sector.toolId, id: sector.toolId };
@@ -192,8 +225,11 @@ class PressurePieMenu {
     this.pendingRelease = null;
     this.releaseTimer = null;
     this.sectorEls = new Map();
+    this.resetBadgeEls = new Map();
     this.pointerEl = null;
     this.activeSector = null;
+    this.activeReset = null;
+    this.resetNavigation = false;
 
     this.tick = this.tick.bind(this);
   }
@@ -309,10 +345,10 @@ class PressurePieMenu {
 
     if (this.state === "open") {
       this.position = point;
-      const sector = this.hitTest(point);
+      const sector = this.hitTest(point, true);
       this.setActiveSector(sector);
       this.updatePointer(point);
-      return { open: true, sector: sector ? sector.id : null };
+      return { open: true, sector: sector && !sector.resetId ? sector.id : null, resetId: sector?.resetId || null };
     }
 
     return null;
@@ -361,11 +397,15 @@ class PressurePieMenu {
     this.pressureInput.stop();
     const point = sample ? this.point(sample) : this.position;
     if (this.state === "open") {
-      const sector = this.sectionButton.isHeld || this.cancelSelection ? null : this.hitTest(point);
+      let sector = this.sectionButton.isHeld || this.cancelSelection ? null : this.hitTest(point);
+      // Unlike a normal directional selection, a reset must first be hovered.
+      // The release may leave an expanded badge, but cannot activate a new one.
+      if (sector?.resetId && this.activeReset !== sector) sector = null;
       const section = this.section;
       this.closeMenu(sector);
-      return { kind: "menu", section, selection: sector && !sector.reserved && !sector.settingId ? sector.id : null,
+      return { kind: "menu", section, selection: sector && !sector.reserved && !sector.settingId && !sector.resetId ? sector.id : null,
         settingId: sector && !sector.reserved ? sector.settingId || null : null,
+        resetId: sector?.resetId || null,
         penId: sector && !sector.reserved ? sector.penId || null : null, action: pieAction(sector), item: sector };
     }
     if (this.state === "charging") {
@@ -421,6 +461,9 @@ class PressurePieMenu {
     this.pageEl = null;
     this.pointerEl = null;
     this.sectorEls.clear();
+    this.resetBadgeEls.clear();
+    this.activeSector = this.activeReset = null;
+    this.resetNavigation = false;
     this.state = "idle";
   }
 
@@ -541,9 +584,20 @@ class PressurePieMenu {
         this.chargeEl?.classList.remove("is-visible", "is-complete");
       }, 200);
     }
-    const inset = OUTER_RADIUS + 8;
-    const fit = (value, size) => Number.isFinite(size) ? Math.max(Math.min(inset, size / 2), Math.min(size - inset, value)) : value;
-    this.menuCenter = { x: fit(this.position.x, this.win.innerWidth), y: fit(this.position.y, this.win.innerHeight) };
+    const settings = normalizePenSettings(this.getPenSettings());
+    const bounds = { left: -OUTER_RADIUS, right: OUTER_RADIUS, top: -OUTER_RADIUS, bottom: OUTER_RADIUS };
+    for (const target of RESET_TARGETS) if (customReset(target, settings)) {
+      const start = target.angle - 30 + SECTOR_GAP_DEG, end = target.angle + 30 - SECTOR_GAP_DEG;
+      for (const angle of [start, end, ...[-90, 0, 90, 180].filter(angle => angle >= start && angle <= end)]) {
+        const point = polar(angle, RESET_EXPANDED_RADIUS);
+        bounds.left = Math.min(bounds.left, point.x); bounds.right = Math.max(bounds.right, point.x);
+        bounds.top = Math.min(bounds.top, point.y); bounds.bottom = Math.max(bounds.bottom, point.y);
+      }
+    }
+    const fit = (value, size, before, after) => !Number.isFinite(size) ? value : size < before + after ? size / 2 : Math.max(before, Math.min(size - after, value));
+    this.menuCenter = { x: fit(this.position.x, this.win.innerWidth, 8 - bounds.left, bounds.right + 8),
+      y: fit(this.position.y, this.win.innerHeight, 8 - bounds.top, bounds.bottom + 8) };
+    this.resetNavigation = false;
     this.sectionGuard = this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
     this.showMenu();
     this.onOpen();
@@ -631,10 +685,12 @@ class PressurePieMenu {
   buildPage() {
     const page = createSvgElement(this.doc, "g", { class: "graphite-pie-page", "data-section": this.section });
     this.sectorEls.clear();
+    this.resetBadgeEls.clear();
+    const settings = normalizePenSettings(this.getPenSettings());
     const sectors = this.section === "settings" ? SETTINGS_SECTORS : SECTORS;
     sectors.forEach((definition) => {
       const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId())
-        : settingSectorLabel(pieSectorForPen(definition, this.getPenId()), this.getPenSettings());
+        : settingSectorLabel(pieSectorForPen(definition, this.getPenId()), settings);
       const group = createSvgElement(this.doc, "g", {
         class: `graphite-pie-sector tone-${sector.tone}`,
         "data-sector": sector.id,
@@ -664,6 +720,24 @@ class PressurePieMenu {
       page.appendChild(group);
       this.sectorEls.set(sector.id, group);
     });
+    for (const target of RESET_TARGETS) {
+      const group = createSvgElement(this.doc, "g", { class: "graphite-pie-reset", "data-reset": target.resetId,
+        "aria-label": `Сбросить: ${target.label}` });
+      const shape = createSvgElement(this.doc, "path", { class: "graphite-pie-reset-shape", d: target.compactPath });
+      shape.style.d = `path("${target.compactPath}")`;
+      group.appendChild(shape);
+      const cross = polar(target.angle, (RESET_INNER_RADIUS + RESET_COMPACT_RADIUS) / 2);
+      group.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-reset-cross",
+        d: `M ${cross.x - 3} ${cross.y - 3} l 6 6 M ${cross.x + 3} ${cross.y - 3} l -6 6` }));
+      const position = polar(target.angle, RESET_LABEL_RADIUS);
+      const label = createSvgElement(this.doc, "text", { class: "graphite-pie-reset-label", x: position.x, y: position.y,
+        ...(target.resetId === "smoothing" ? { textLength: 50, lengthAdjust: "spacingAndGlyphs" } : {}) });
+      label.textContent = target.label; group.appendChild(label);
+      const available = customReset(target, settings);
+      group.style.display = available ? "" : "none"; group.setAttribute("aria-hidden", String(!available));
+      page.appendChild(group);
+      this.resetBadgeEls.set(target.resetId, { target, group, shape, available, wasAvailable: available });
+    }
     return page;
   }
 
@@ -691,6 +765,7 @@ class PressurePieMenu {
     this.buildMenu();
     this.finishSectionTransition();
     this.setActiveSector(null);
+    this.resetNavigation = false;
     this.pageEl.remove();
     this.pageEl = this.buildPage();
     this.pointerEl.parentNode.insertBefore(this.pageEl, this.pointerEl);
@@ -710,6 +785,7 @@ class PressurePieMenu {
     this.sectionButton.cancel();
     this.finishSectionTransition();
     this.setActiveSector(sector);
+    this.resetNavigation = false;
     if (!this.menuEl) {
       this.state = "idle";
       return;
@@ -725,7 +801,7 @@ class PressurePieMenu {
     }, CLOSE_MS);
   }
 
-  hitTest(point) {
+  hitTest(point, moving = false) {
     if (!this.menuCenter || !point) return null;
     const dx = point.x - this.menuCenter.x;
     const dy = point.y - this.menuCenter.y;
@@ -733,11 +809,54 @@ class PressurePieMenu {
       if (Math.hypot(dx, dy) >= this.settings.menuDeadZonePx && this.distance(point, this.sectionGuard) < SECTION_REARM_PX) return null;
       this.sectionGuard = null;
     }
-    if (Math.hypot(dx, dy) < this.settings.menuDeadZonePx) return null;
-    let angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    const distance = Math.hypot(dx, dy);
+    // Disarm only inside the base wall, where both envelopes contain the pen.
+    // Clearing at a badge's inner radius would snap an inward bevel crossing.
+    if (distance <= POINTER_RADIUS) this.resetNavigation = false;
+    const degrees = Math.atan2(dy, dx) * 180 / Math.PI;
+    // Selection and the visible pointer share one geometric wall. Beyond a
+    // badge the pen stays against its outer arc instead of losing the target.
+    const radius = Math.min(distance, this.pointerLimit(degrees));
+    if (distance < this.settings.menuDeadZonePx) return null;
+    let angle = degrees;
     if (angle < 0) angle += 360;
     const index = Math.floor(((angle + 120) % 360) / 60);
+    const target = RESET_BY_SECTOR.get(SECTORS[index]?.id);
+    const badge = target && this.resetBadgeEls.get(target.resetId);
+    if (badge?.wasAvailable && distance > OUTER_RADIUS) {
+      // A shared update may remove a badge during this contact. Its former
+      // outer band must not suddenly expose an unrelated tool underneath.
+      if (!badge.available) return null;
+      const delta = Math.abs(((angle - target.angle + 540) % 360) - 180);
+      // Once a compact badge has been entered, follow the expanded outer ring
+      // across neighboring badges and its visual gutters. Only real motion
+      // may activate a new reset; release still requires the hovered target.
+      const hovered = this.activeReset === target || moving && this.resetNavigation;
+      return radius >= RESET_INNER_RADIUS * SVG_SCALE && (hovered || distance <= RESET_COMPACT_RADIUS * SVG_SCALE) && delta <= 30 - SECTOR_GAP_DEG ? target : null;
+    }
     return pieSectorForPen((this.section === "settings" ? SETTINGS_SECTORS : SECTORS)[index], this.getPenId()) || null;
+  }
+
+  pointerLimit(angle) {
+    let limit = POINTER_RADIUS;
+    for (const badge of this.resetBadgeEls.values()) {
+      if (!badge.available) continue;
+      const delta = ((angle - badge.target.angle + 540) % 360) - 180;
+      const neighbors = RESET_NEIGHBORS.get(badge.target.resetId);
+      // Adjacent badges share the outer arc, even through their visual gutter.
+      // Only an ordinary neighbor receives a sloping return to the Pie circle.
+      const adjacent = this.resetBadgeEls.get(neighbors[delta < 0 ? 0 : 1])?.available;
+      const halfArc = adjacent ? 30 + SECTOR_GAP_DEG : 30 - SECTOR_GAP_DEG;
+      const excess = Math.max(0, Math.abs(delta) - halfArc);
+      if (excess >= RESET_BEVEL_DEG) continue;
+      const outer = this.resetNavigation ? RESET_POINTER_RADIUS : RESET_COMPACT_POINTER_RADIUS;
+      // Intersect the pointer ray with a straight bevel from the badge arc to
+      // the base circle. Its endpoints and the shared arcs use client pixels.
+      const bevel = excess === 0 ? outer : outer * POINTER_RADIUS * RESET_BEVEL_SIN /
+        (POINTER_RADIUS * Math.sin((RESET_BEVEL_DEG - excess) * Math.PI / 180) + outer * Math.sin(excess * Math.PI / 180));
+      limit = Math.max(limit, bevel);
+    }
+    return limit;
   }
 
   keyDown(event) {
@@ -835,6 +954,7 @@ class PressurePieMenu {
     if (!this.isOpen) return false;
     this.finishSectionTransition();
     this.setActiveSector(null);
+    this.resetNavigation = false;
     const outgoing = this.pageEl, direction = this.section === "tools" ? 1 : -1;
     this.section = this.section === "tools" ? "settings" : "tools";
     this.sectionGuard = this.position && this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
@@ -853,17 +973,44 @@ class PressurePieMenu {
   }
 
   setActiveSector(sector) {
-    if (this.activeSector === sector) return;
+    const reset = sector?.resetId ? sector : null;
+    if (reset) sector = null;
+    if (reset) this.resetNavigation = true;
+    else if (this.state !== "open") this.resetNavigation = false;
+    if (this.activeSector === sector && this.activeReset === reset) return;
     if (this.activeSector) this.sectorEls.get(this.activeSector.id)?.classList.remove("is-active");
+    if (this.activeReset) this.setResetActive(this.activeReset, false);
     this.activeSector = sector;
+    this.activeReset = reset;
     if (sector) this.sectorEls.get(sector.id)?.classList.add("is-active");
+    if (reset) this.setResetActive(reset, true);
     this.onSettingPreview(this.section === "settings" && this.state === "open" ? sector : null, this.menuCenter);
   }
 
+  setResetActive(target, active) {
+    const badge = this.resetBadgeEls.get(target.resetId);
+    if (!badge) return;
+    badge.group.classList.toggle("is-active", active);
+    const path = active ? target.expandedPath : target.compactPath;
+    badge.shape.setAttribute("d", path); badge.shape.style.d = `path("${path}")`;
+  }
+
   refreshPenSettings() {
-    if (this.section !== "settings") return;
-    for (const definition of SETTINGS_SECTORS) {
-      const sector = settingSectorLabel(definition, this.getPenSettings()), label = this.sectorEls.get(definition.id)?.children[1];
+    const settings = normalizePenSettings(this.getPenSettings());
+    for (const badge of this.resetBadgeEls.values()) {
+      const available = customReset(badge.target, settings);
+      if (available === badge.available) continue;
+      if (!available && this.activeReset === badge.target) {
+        this.setActiveSector(null);
+        this.resetNavigation = false;
+        this.sectionGuard = this.position && { ...this.position };
+      }
+      badge.available = available; badge.group.style.display = available ? "" : "none";
+      badge.wasAvailable ||= available;
+      badge.group.setAttribute("aria-hidden", String(!available));
+    }
+    if (this.section === "settings") for (const definition of SETTINGS_SECTORS) {
+      const sector = settingSectorLabel(definition, settings), label = this.sectorEls.get(definition.id)?.children[1];
       if (label?.children[1] && sector.labelLines) label.children[1].textContent = sector.labelLines[1];
     }
   }
@@ -873,9 +1020,11 @@ class PressurePieMenu {
     const dx = point.x - this.menuCenter.x;
     const dy = point.y - this.menuCenter.y;
     const distance = Math.hypot(dx, dy);
-    const radius = Math.min(OUTER_RADIUS - 6, distance);
-    const x = distance > 0 ? dx / distance * radius : 0;
-    const y = distance > 0 ? dy / distance * radius : 0;
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    const radius = Math.min(distance, this.pointerLimit(angle));
+    const svgRadius = radius / SVG_SCALE;
+    const x = distance > 0 ? dx / distance * svgRadius : 0;
+    const y = distance > 0 ? dy / distance * svgRadius : 0;
     this.pointerEl.setAttribute("transform", `translate(${x} ${y})`);
     this.pointerEl.classList.add("is-visible");
   }
@@ -889,6 +1038,7 @@ module.exports = {
   PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,
   pieAction,
   PIE_RELEASE_GRACE_MS: RELEASE_GRACE_MS,
+  PIE_RESET_PREVIEW_GAP: RESET_COMPACT_RADIUS + 8,
   pieSectorForPen,
   pieDurationForPressure: durationForPressure
 };

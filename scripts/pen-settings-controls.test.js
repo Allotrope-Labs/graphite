@@ -113,6 +113,28 @@ describe("pen preferences", () => {
 });
 
 describe("settings contact ownership", () => {
+  test("reset saves only the selected default and discards any panel draft; invalid or destroyed targets do nothing", async () => {
+    for (const id of ["width", "smoothing", "color"]) {
+      const initial = { width: 4, smoothing: 75, color: { kind: "theme", role: "blue" }, penType: "handwriting" }, h = harness(initial);
+      h.open("width"); h.host.keyDown(h.key("ArrowRight")); expect(h.host.draft).toBe(4.25);
+      await h.host.resetSetting(id);
+      expect(h.writes).toEqual([{ [id]: PEN_DEFAULTS[id] }]); expect(h.view.plugin.penSettings).toEqual({ ...initial, [id]: PEN_DEFAULTS[id] });
+      expect(h.host.state).toBe("hidden"); expect(h.host.draft).toBeNull();
+      await h.host.resetSetting("penType"); await h.host.resetSetting("__proto__"); expect(h.writes).toHaveLength(1);
+      h.host.destroy(); await h.host.resetSetting(id); expect(h.writes).toHaveLength(1);
+    }
+  });
+  test("non-default setting previews leave the compact reset band clear on their preferred side", () => {
+    const h = harness({ width: 4, smoothing: 75, color: "#112233" });
+    for (const [settingId, angle] of [["width", -90], ["smoothing", -30], ["color", 30]]) {
+      h.host.preview({ settingId, angle }, { x: 350, y: 350 });
+      const element = h.host.element, left = parseFloat(element.style.left), top = parseFloat(element.style.top);
+      if (settingId === "width") expect(top + 82).toBeLessThanOrEqual(350 - 121);
+      else if (settingId === "smoothing") expect(left).toBeGreaterThanOrEqual(350 + 121);
+      else expect(h.host.colorPicker.session.anchor.right).toBeGreaterThanOrEqual(350 + 121);
+    }
+    h.host.destroy();
+  });
   test("warm sector switching allocates no DOM, clones nothing, reads no styles/layout and schedules no render frames", () => {
     const h = harness(), animations = h.recordMotion(), center = { x: 300, y: 300 }, ids = ["width", "smoothing", "penType", "color"];
     for (const settingId of ids) h.host.preview({ settingId }, center);

@@ -203,7 +203,7 @@ function createPieSettingsModal(Modal, Setting) {
       heading.id = "graphite-pie-test-label";
       panel.createEl("p", {
         cls: "graphite-pie-test-hint",
-        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. Нижняя кнопка / Space переключает раздел. Выберите ширину, сглаживание, цвет или вид пера, оторвите перо и настройте отдельным касанием. Настройки общие для всех рисунков; текстовыделитель здесь только показывает выбор инструмента."
+        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. Нижняя кнопка / Space переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Крестики за кругом сбрасывают изменённые ширину, сглаживание и цвет при отрыве над плашкой. Настройки общие для всех рисунков; текстовыделитель здесь только показывает выбор инструмента."
       });
       const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
       pad.tabIndex = 0;
@@ -276,6 +276,9 @@ function createPieSettingsModal(Modal, Setting) {
       const finishRelease = result => {
         releasePointer({ pointerId: this.testPointerId });
         if (result?.kind === "menu") {
+          if (result.resetId) {
+            void this.smoothingPanel.resetSetting(result.resetId).catch(() => {}); return;
+          }
           if (["smoothing", "width", "color", "penType"].includes(result.settingId)) {
             this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(`${result.item.label}: новое касание редактирует. Esc отменяет; Space возвращает к полю.`); return;
           }
