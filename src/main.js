@@ -1365,7 +1365,7 @@ class GraphiteView extends TextFileView {
 
   scheduleErasePreview() {
     if (this.erasePreviewFrame !== null || !this.engine.options.scratchErase ||
-      this.pressMode !== "ink") return;
+      this.engine.document.captureInk || this.activeHighlight || this.pressMode !== "ink") return;
     this.erasePreviewFrame = requestAnimationFrame(() => {
       this.erasePreviewFrame = null;
       if (!this.drawing) return;
@@ -1376,7 +1376,7 @@ class GraphiteView extends TextFileView {
       }
       for (const id of ids) this.strokePaths.get(id)?.classList.add("graphite-erase-target");
       this.erasePreviewIds = ids;
-      this.activePath?.classList.toggle("graphite-erase-active", ids.size > 0 || targets.highlightIds.length > 0);
+      this.activePath?.classList.toggle("graphite-erase-active", targets.active);
     });
   }
 
@@ -2823,6 +2823,7 @@ class GraphiteView extends TextFileView {
     }
 
     if (highlight && points?.length) return this.finishHighlight(points, highlight, startedAt);
+    let changed = false;
     if (points && points.length > 0) {
       if (points.length === 1) {
         points.push({ ...points[0], x: points[0].x + 0.01, t: points[0].t + 1 });
@@ -2831,7 +2832,8 @@ class GraphiteView extends TextFileView {
       const stroke = this.engine.addStroke(points, { startedAt, eraseState, erasePoints, ...ink,
         ...(dynamics ? { inkDynamics: dynamics.seal() } : {}),
         deferRecognition: points.length > INLINE_RECOGNITION_POINTS });
-      if (stroke) {
+      if (stroke && stroke.changed !== false) {
+        changed = true;
         this.alternativeMenu?.strokeCompleted(stroke);
         this.symbolSuggestion?.strokeCompleted(stroke);
         if (this.engine.lastStrokeChange.nodesChanged || this.pendingCompileRender===this.engine.document) this.renderAll();
@@ -2842,9 +2844,10 @@ class GraphiteView extends TextFileView {
       }
     }
 
+    if (!changed && this.pendingCompileRender === this.engine.document) this.renderAll();
     this.updateHint();
-    this.startTimer();
-    this.scheduleWetPreviewRender();
+    if (changed || this.needsSaveTimer) this.startTimer();
+    if (changed) this.scheduleWetPreviewRender();
     this.markdownEmbeds?.flush();
   }
 

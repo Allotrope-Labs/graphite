@@ -9,7 +9,7 @@ const {drain} = require("../engine/cooperative");
 const geometry = require("../engine/highlight-geometry");
 const {sourceIndex,resolveAnchor} = require("../engine/highlight-anchors");
 const {HighlightRenderer,highlightPath,highlightsPath} = require("../src/highlights/renderer");
-const {analyzeHighlightScratch,footprintPathLength} = require("../engine/erase-gesture");
+const {analyzeEraseGesture} = require("../engine/erase-gesture");
 
 const engine = options => new GraphiteEngine({cellSize:16,smoothingCells:0,blockingMaxGapCells:0,arrowGestures:false,...options});
 const line = (x,y,right) => [{x,y},{x:right,y}];
@@ -267,14 +267,14 @@ test("worker packets omit highlight geometry and stale results preserve local hi
   } finally {worker.close();}
 });
 
-test("marker-only scratches confirm on pen-up, delete the whole mark atomically and never reverse-activate ink",() => {
+test("marker-only scratches activate live and delete the whole mark atomically at pen-up",() => {
   const e = engine({scratchErase:true}), mark = e.addHighlight(line(0,0,120)), points = scrub(), state = {active:false};
-  expect(analyzeHighlightScratch(points)).not.toBeNull();
-  expect(footprintPathLength(points,allPolygons(mark))).toBeGreaterThan(.8);
-  const ordinary = ink("long-ink",-300,0,400);e.document.addWetStroke(ordinary);
-  expect(e.previewEraseTargets(points,state).highlightIds).toEqual([]);expect(state.active).toBe(false);
-  const targets = e.previewEraseTargets(points,state,{final:true});
-  expect(targets.strokeIds).toEqual([]);expect(targets.highlightIds).toEqual([mark.id]);expect(state.highlightActive).toBe(true);expect(state.active).toBe(false);
+  expect(analyzeEraseGesture(points)).not.toBeNull();
+  const ordinary = ink("long-ink",-300,40,400);e.document.addWetStroke(ordinary);
+  expect(e.previewEraseTargets(points,state).highlightIds).toEqual([mark.id]);expect(state.active).toBe(true);
+  expect(e.getHighlights()).toEqual([mark]);
+  const targets = e.previewEraseTargets(points,state);
+  expect(targets.strokeIds).toEqual([]);expect(targets.highlightIds).toEqual([mark.id]);
   expect(e.previewErase(points,state)).toEqual([]);
   const count = e.history.undoCount, result = e.addStroke(points,{eraseState:state});
   expect(result.erasedHighlightIds).toEqual([mark.id]);expect(result.erasedStrokeIds).toEqual([]);
@@ -282,11 +282,11 @@ test("marker-only scratches confirm on pen-up, delete the whole mark atomically 
   expect(e.undo()).toBe("erase");expect(e.highlights.get(mark.id)).toEqual(mark);expect(e.redo()).toBe("erase");expect(e.getHighlights()).toEqual([]);
 });
 
-test("ordinary erase keeps the exact 85% activation and removes ink plus the entire intersecting mark in one Undo",() => {
-  const e = engine({scratchErase:true}), target = e.addStroke(line(5,0,90),{preserveInk:true});
+test("one scratch removes a briefly touched long ink stroke and the entire intersecting mark in one Undo",() => {
+  const e = engine({scratchErase:true}), target = e.addStroke(line(-1000,0,1000),{preserveInk:true});
   const mark = e.addHighlight(line(0,0,350)), scratch = interpolate([[0,-18],[12,18],[24,-18],[36,18],[48,-18],[60,18],[72,-18],[84,18],[96,-18]]);
-  const state = {active:false}, legacy = e.previewErase(scratch,state);
-  expect(legacy.map(stroke=>stroke.id)).toEqual([target.id]);
+  const state = {active:false}, preview = e.previewErase(scratch,state);
+  expect(preview.map(stroke=>stroke.id)).toEqual([target.id]);
   const result = e.previewEraseTargets(scratch,state);expect(result.strokeIds).toEqual([target.id]);expect(result.highlightIds).toEqual([mark.id]);
   const count = e.history.undoCount;expect(e.addStroke(scratch,{eraseState:state}).gesture).toBe("erase");
   expect(e.history.undoCount).toBe(count+1);expect(e.getHighlights()).toEqual([]);expect(e.getContentStrokes()).toEqual([]);
@@ -306,7 +306,7 @@ test("words, connected m/w, waves, formulas, underlines and ambiguous sharp zigz
   ];
   for (const [i,points] of examples.entries()) {
     const e = engine({scratchErase:true}), mark = e.addHighlight(line(-10,0,180));
-    expect(e.previewEraseTargets(points,{active:false},{final:true}).highlightIds,`negative ${i}`).toEqual([]);
+    expect(e.previewEraseTargets(points,{active:false}).highlightIds,`negative ${i}`).toEqual([]);
     const result = e.addStroke(points,{preserveInk:true});expect(result.gesture,`negative ${i}`).toBeUndefined();
     expect(e.highlights.get(mark.id),`negative ${i}`).toBe(mark);expect(e.getContentStrokes()).toHaveLength(1);
   }
@@ -314,23 +314,23 @@ test("words, connected m/w, waves, formulas, underlines and ambiguous sharp zigz
 
 test("marker scratch hit testing uses footprint rather than hull, and visibility/protection filters all fragments",() => {
   const e = engine({scratchErase:true}), mark = e.addHighlight([{x:0,y:0},{x:100,y:0},{x:100,y:100},{x:0,y:100}]);
-  expect(e.previewEraseTargets(scrub(25,50),null,{final:true}).highlightIds).toEqual([]);
-  expect(e.previewEraseTargets(scrub(),null,{final:true}).highlightIds).toEqual([mark.id]);
+  expect(e.previewEraseTargets(scrub(25,50)).highlightIds).toEqual([]);
+  expect(e.previewEraseTargets(scrub()).highlightIds).toEqual([mark.id]);
   e.highlightEraseFilter = () => false;
-  expect(e.previewEraseTargets(scrub(),null,{final:true}).highlightIds).toEqual([]);
-  e.configure({scratchErase:false});expect(e.previewEraseTargets(scrub(),null,{final:true}).highlightIds).toEqual([]);
+  expect(e.previewEraseTargets(scrub()).highlightIds).toEqual([]);
+  e.configure({scratchErase:false});expect(e.previewEraseTargets(scrub()).highlightIds).toEqual([]);
 });
 
-test("marker-only detector is orientation/sample-density stable and rejects a final writing continuation after a scratch prefix",() => {
+test("marker erasing is orientation/sample-density stable and stays latched through a continuation",() => {
   for (const radians of [0,.4,Math.PI/2,2.3]) {
     const rotate = points => points.map(point=>({...point,x:300+point.x*Math.cos(radians)-point.y*Math.sin(radians),
       y:200+point.x*Math.sin(radians)+point.y*Math.cos(radians)}));
     const e=engine({scratchErase:true}),mark=e.addHighlight(rotate(line(0,0,100))),scratch=rotate(scrub());
-    expect(e.previewEraseTargets(scratch,null,{final:true}).highlightIds).toEqual([mark.id]);
+    expect(e.previewEraseTargets(scratch).highlightIds).toEqual([mark.id]);
     const samples=scratch.filter((point,i)=>i%3===0||i===scratch.length-1);
-    expect(e.previewEraseTargets(samples,null,{final:true}).highlightIds).toEqual([mark.id]);
+    expect(e.previewEraseTargets(samples).highlightIds).toEqual([mark.id]);
     const continuation=scratch.concat(rotate(interpolate([[10,3],[160,0],[170,-5],[180,5],[190,-5],[220,5]])).slice(1));
-    expect(e.previewEraseTargets(continuation,{highlightActive:true}, {final:true}).highlightIds).toEqual([]);
+    expect(e.previewEraseTargets(continuation,{active:false}).highlightIds).toEqual([mark.id]);
   }
 });
 
@@ -375,14 +375,14 @@ test("visibility, interaction and erase fragment filters intersect rather than b
   e.highlightVisibilityFilter=()=>false;e.highlightInteractionFilter=()=>true;e.highlightEraseFilter=()=>true;
   expect(e.highlights.bounds(mark.id)).toBeNull();expect(e.highlights.at({x:20,y:0})).toEqual([]);
   expect(e.highlights.polygons(mark,{isFragmentVisible:()=>true})).toEqual([]);
-  expect(e.previewEraseTargets(scrub(),null,{final:true}).highlightIds).toEqual([]);
+  expect(e.previewEraseTargets(scrub()).highlightIds).toEqual([]);
   e.highlightVisibilityFilter=()=>true;e.highlightInteractionFilter=()=>false;
   expect(e.highlights.bounds(mark.id)).not.toBeNull();expect(e.highlights.at({x:20,y:0})).toEqual([]);
-  expect(e.previewEraseTargets(scrub(),null,{final:true}).highlightIds).toEqual([]);
+  expect(e.previewEraseTargets(scrub()).highlightIds).toEqual([]);
   e.highlightInteractionFilter=()=>true;e.highlightEraseFilter=()=>false;
   expect(e.highlights.at({x:20,y:0})).toEqual([{kind:"highlight",id:mark.id}]);
-  expect(e.previewEraseTargets(scrub(),null,{final:true}).highlightIds).toEqual([]);
-  e.highlightEraseFilter=()=>true;expect(e.previewEraseTargets(scrub(),null,{final:true}).highlightIds).toEqual([mark.id]);
+  expect(e.previewEraseTargets(scrub()).highlightIds).toEqual([]);
+  e.highlightEraseFilter=()=>true;expect(e.previewEraseTargets(scrub()).highlightIds).toEqual([mark.id]);
 });
 
 test("direct root transforms reject protected fragments at admission and commit without changing owner transport",() => {

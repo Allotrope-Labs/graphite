@@ -8596,6 +8596,53 @@ describe("gesture view feedback", () => {
     expect(view.engine.getContentStrokes()).toHaveLength(3);
   });
 
+  test("an empty scratch has live eraser feedback, never dirties the page and preserves Redo", () => {
+    for(const preview of [false,true]) {
+      const {view,event,draw,tick,frames}=harness();
+      let timerStarts=0;view.startTimer=()=>timerStarts++;
+      const previous=view.engine.addStroke([{x:200,y:100},{x:300,y:100}]);view.engine.undo();view.renderAll();
+      const before=view.getViewData(), count=view.engine.history.undoCount, version=view.changeVersion;
+      if(preview) {
+        draw();expect(view.activeEraseState.active).toBe(true);
+        expect(view.erasePreviewIds.size).toBe(0);expect(view.activePath.classList.contains("graphite-erase-active")).toBe(true);
+        view.renderAll();tick();expect(view.activePath.classList.contains("graphite-erase-active")).toBe(true);
+      } else {
+        view.onPointerDown(event(0,32,"pointerdown"));
+        for(const [x,y] of [[12,68],[24,32],[36,68],[48,32],[60,68],[72,32],[84,68],[96,32]])view.onPointerMove(event(x,y));
+        expect(view.activeEraseState.active).toBe(false);
+      }
+      view.onPointerEnd(event(96,32,"pointerup"));expect(frames.size).toBe(0);tick();
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(count);expect(view.dirty).toBe(false);
+      expect(view.changeVersion).toBe(version);expect(timerStarts).toBe(0);
+      expect(view.engine.getContentStrokes()).toEqual([]);expect(view.activeGroup.children).toHaveLength(0);expect(frames.size).toBe(0);
+      expect(view.engine.redo()).toBe("stroke");expect(view.engine.getContentStrokes()[0].id).toBe(previous.id);
+    }
+  });
+
+  test("a scratch starts on empty paper then erases a long stroke by one later touch on the same contact", () => {
+    const {view,event,draw,tick}=harness();
+    const target=view.engine.addStroke([{x:200,y:-1000},{x:200,y:1000}],{preserveInk:true});view.renderAll();
+    draw();expect(view.activeEraseState.active).toBe(true);expect(view.erasePreviewIds.size).toBe(0);
+    expect(view.activePath.classList.contains("graphite-erase-active")).toBe(true);
+    view.onPointerMove(event(210,180));tick();
+    expect(view.strokePaths.get(target.id).classList.contains("graphite-erase-target")).toBe(true);
+    expect(view.engine.getContentStrokes()).toHaveLength(1);
+    view.onPointerEnd(event(210,180,"pointerup"));expect(view.engine.getContentStrokes()).toHaveLength(0);
+    expect(view.engine.undo()).toBe("erase");expect(view.engine.getContentStrokes()[0].id).toBe(target.id);
+    view.onPointerDown(event(190,200,"pointerdown"));expect(view.activeEraseState.active).toBe(false);
+    view.onPointerEnd(event(210,200,"pointerup"));expect(view.engine.getContentStrokes()).toHaveLength(2);
+  });
+
+  test("marker-only targets share live activation and commit without saving scratch ink", () => {
+    const {view,event,draw}=harness();
+    const mark=view.engine.addHighlight([{x:0,y:50},{x:350,y:50}]);view.renderAll();draw();
+    expect(view.activeEraseState.active).toBe(true);expect(view.activePath.classList.contains("graphite-erase-active")).toBe(true);
+    expect(view.engine.getHighlights()).toHaveLength(1);expect(view.engine.getContentStrokes()).toHaveLength(0);
+    view.onPointerEnd(event(96,32,"pointerup"));expect(view.engine.getHighlights()).toHaveLength(0);
+    expect(view.engine.getContentStrokes()).toHaveLength(0);expect(view.engine.undo()).toBe("erase");
+    expect(view.engine.getHighlights()[0].id).toBe(mark.id);
+  });
+
   test("potential victims turn red while drawing; commit removes them and clears the overlay", () => {
     const {view,event,draw} = harness();
     const target=view.engine.addStroke([{x:5,y:50},{x:90,y:50}]);
@@ -8994,16 +9041,20 @@ describe("gesture view feedback", () => {
     view.abortActiveStroke();
   });
 
-  test("a contact resumed between compile application and rendering flushes the compiled layer on release or cancel",async()=>{
-    for(const abort of [false,true]){
-      const {view,event}=harness();view.engine.addStroke([{x:10,y:20},{x:110,y:20}],{preserveInk:true});view.renderAll();
+  test("a contact resumed between compile application and rendering flushes the compiled layer on release, empty erasing or cancel",async()=>{
+    for(const finish of ["stroke","empty-erase","cancel"]){
+      const {view,event,draw}=harness();view.engine.addStroke([{x:10,y:20},{x:110,y:20}],{preserveInk:true});view.renderAll();
       view.runBackground=()=>Promise.resolve({compiled:true});
       view.engine.applyBackgroundResult=()=>{view.engine.compileWetStrokes();return true;};
       const pending=view.compileAndSave();await Promise.resolve();
       expect(view.pendingCompileRender).toBe(view.engine.document);
-      view.onPointerDown(event(300,300,"pointerdown"));await pending;
+      if(finish==="empty-erase")draw();else view.onPointerDown(event(300,300,"pointerdown"));await pending;
       expect(view.dirty).toBe(true);expect(view.pendingCompileRender).toBe(view.engine.document);
-      if(abort)view.abortActiveStroke();else view.onPointerEnd(event(320,310,"pointerup"));
+      const count=view.engine.history.undoCount;let timerStarts=0;view.startTimer=()=>timerStarts++;
+      if(finish==="cancel")view.abortActiveStroke();else view.onPointerEnd(event(...(finish==="empty-erase"?[96,32]:[320,310]),"pointerup"));
+      if(finish==="empty-erase") {
+        expect(view.engine.history.undoCount).toBe(count);expect(view.engine.getContentStrokes()).toHaveLength(1);expect(timerStarts).toBe(1);
+      }
       expect(view.pendingCompileRender).toBeNull();expect(view.renderedNodes.size).toBe(view.engine.getNodes().length);
       expect(view.nodeGroup.children.length).toBeGreaterThan(0);
     }

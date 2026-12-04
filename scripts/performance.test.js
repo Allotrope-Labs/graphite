@@ -67,6 +67,17 @@ describe("long writing regressions", () => {
     expect(findEraseTargets(points, [target], { active: false })).toEqual([]);
   });
 
+  test("unchanged rejected paths are cached and document enumeration stays lazy until motion activates", () => {
+    const { findEraseTargets } = require("../engine/erase-gesture");
+    let reads=0,enumerations=0;
+    const points=Array.from({length:1600},(_,i)=>({get x(){reads++;return i*.1;},get y(){reads++;return i*.02;}})),state={active:false};
+    const targets=()=>{enumerations++;return [];};
+    findEraseTargets(points,targets,state);expect(enumerations).toBe(0);
+    reads=0;findEraseTargets(points,targets,state);expect(reads).toBe(0);expect(enumerations).toBe(0);
+    const scratch=Array.from({length:9},(_,i)=>({x:i*12,y:i%2?18:-18})),active={active:false};
+    expect(findEraseTargets(scratch,targets,active)).toEqual([]);expect(active.active).toBe(true);expect(enumerations).toBe(1);
+  });
+
   test("SVG ink stays compact at subpixel precision without rounding the saved samples", () => {
     const { PenSmoothing } = require("../src/pen-smoothing"), { InkPath } = require("../src/stroke-path");
     const filter = new PenSmoothing(50), path = new InkPath();

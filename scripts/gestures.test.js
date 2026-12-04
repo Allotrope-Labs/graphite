@@ -4,6 +4,7 @@ const { createStroke } = require("../engine/geometry");
 const { analyzeEraseGesture, findEraseTargets } = require("../engine/erase-gesture");
 const { detectArrow, extractPrimitives } = require("../engine/primitives");
 const arrowContours = require("./fixtures/contours").arrows;
+const scratchContours = require("./fixtures/contours").scratches;
 
 function path(vertices, steps = 16) {
   const points = [];
@@ -53,7 +54,7 @@ describe("scratch erasing", () => {
     expect(instance.getContentStrokes()).toHaveLength(1);
   });
 
-  test("only covered strokes inside a compiled text node are deleted and its VDB shrinks", () => {
+  test("only touched strokes inside a compiled text node are deleted and its VDB shrinks", () => {
     const instance = engine({ scratchErase: true });
     const a = createStroke(path([[5,0],[90,0]]));
     const b = createStroke(path([[5,35],[90,35]]));
@@ -75,19 +76,83 @@ describe("scratch erasing", () => {
     expect(loaded.getNodes()[0].strokes).toHaveLength(1);
   });
 
-  test("85% coverage activates deletion, then all touched strokes are targets", () => {
+  test("motion activates deletion independently of the length or existence of touched ink", () => {
     expect(analyzeEraseGesture(zigzag()).sharp).toBe(true);
-    expect(analyzeEraseGesture(wave()).sharp).toBe(false);
+    expect(analyzeEraseGesture(wave())).toBeNull();
     const targets = [createStroke(path([[0,0],[100,0]])), createStroke(path([[-100,0],[200,0]]))];
-    expect(findEraseTargets(wave(), targets)).toHaveLength(2);
+    expect(findEraseTargets(wave(), targets)).toEqual([]);
     expect(findEraseTargets(zigzag(), targets)).toHaveLength(2);
-    expect(findEraseTargets(zigzag(), [targets[1]])).toHaveLength(0);
-    const sparse = createStroke([{x:0,y:0},{x:100,y:0}]);
-    expect(findEraseTargets(wave(), [sparse])).toHaveLength(1);
-    const nearThreshold = [createStroke(path([[0,0],[118,0]])), createStroke(path([[0,0],[122,0]]))];
-    expect(findEraseTargets(wave(), [nearThreshold[0]])).toHaveLength(1);
-    expect(findEraseTargets(wave(), nearThreshold)).toHaveLength(2);
-    expect(findEraseTargets(wave(), [nearThreshold[1]])).toHaveLength(0);
+    expect(findEraseTargets(zigzag(), [targets[1]])).toEqual([targets[1]]);
+    const instance = engine({scratchErase:true}), state = {active:false}, points = zigzag();
+    expect(instance.previewEraseTargets(points,state)).toMatchObject({active:true,strokeIds:[],highlightIds:[]});
+    expect(state.active).toBe(true);
+    const target = instance.addStroke(path([[200,-100],[200,150]]));
+    points.push(...path([[96,-18],[210,50]]).slice(1));
+    expect(instance.previewErase(points,state).map(stroke=>stroke.id)).toEqual([target.id]);
+    expect(instance.addStroke(points,{eraseState:state})).toMatchObject({gesture:"erase",erasedStrokeIds:[target.id]});
+    expect(instance.getContentStrokes()).toEqual([]);
+    expect(instance.undo()).toBe("erase");expect(instance.getContentStrokes()[0].id).toBe(target.id);
+  });
+
+  test("an empty or protected-only eraser contact adds no ink/history and preserves Redo", () => {
+    for (const protectedOnly of [false,true]) {
+      const instance = engine({scratchErase:true});
+      if(protectedOnly) { instance.document.addWetStroke(createStroke(path([[0,0],[100,0]]))); instance.eraseTargetFilter = () => false; }
+      const extra = instance.addStroke(path([[0,100],[100,100]]));instance.undo();
+      const snapshot = instance.serialize(), count = instance.history.undoCount;
+      expect(instance.addStroke(zigzag())).toMatchObject({gesture:"erase",changed:false,erasedStrokeIds:[],erasedHighlightIds:[]});
+      expect(instance.serialize()).toBe(snapshot);expect(instance.history.undoCount).toBe(count);
+      expect(instance.redo()).toBe("stroke");expect(instance.getContentStrokes().some(stroke=>stroke.id===extra.id)).toBe(true);
+    }
+  });
+
+  test("all 19 generated scratches activate on empty paper and on a small part of a long stroke", () => {
+    expect(scratchContours).toHaveLength(19);
+    for (const [index,vertices] of scratchContours.entries()) for(const scale of [.8,1,1.5]) for(const angle of [0,.4,Math.PI/2,2.3]) {
+      const points = transform(vertices.map(([x,y],i)=>({x:x*scale,y:y*scale,t:i*5})),angle);
+      expect(analyzeEraseGesture(points),`scratch ${index}, scale ${scale}, angle ${angle}`).not.toBeNull();
+      const instance = engine({scratchErase:true}), state = {active:false}, live = [];
+      for(const point of points) { live.push(point);instance.previewErase(live,state); }
+      expect(state.active,`live scratch ${index}`).toBe(true);
+      const first = points[0], target = createStroke([{x:first.x-1000,y:first.y},{x:first.x+1000,y:first.y}]);
+      expect(findEraseTargets(points,[target]).map(stroke=>stroke.id),`long target ${index}`).toEqual([target.id]);
+      expect(instance.addStroke(points,{eraseState:state}).changed).toBe(false);
+      expect(instance.getContentStrokes()).toEqual([]);
+    }
+  });
+
+  test("generated letters/symbols and their live prefixes do not activate the scratch eraser", () => {
+    const heldout = require("./fixtures/glyphs");
+    const records = [...require("../engine/handwriting-profiles.json").templates,...heldout.templates,...heldout.test];
+    for (const record of records) for(const [index,vertices] of record.strokes.entries()) {
+      const points = [], state = {active:false}, label = `${record.id}, stroke ${index}`;
+      for (const [i,[x,y]] of vertices.entries()) {
+        points.push({x,y});
+        if(i%6===0 || i===vertices.length-1) {
+          expect(findEraseTargets(points,()=>{throw new Error(`false activation: ${label}`);},state),label).toEqual([]);
+          expect(state.active,label).toBe(false);
+        }
+      }
+    }
+  });
+
+  test("smooth narrow waves, generated waves and tiny pen jitter stay ink even over a target", () => {
+    const target = createStroke([{x:-100,y:0},{x:1000,y:0}]);
+    const examples = [wave(),wave(30),...require("./fixtures/contours").waves.map(vertices=>path(vertices,1)),
+      zigzag().map(p=>({...p,x:p.x*.1,y:p.y*.1}))];
+    for(const points of examples) {
+      const state = {active:false};expect(findEraseTargets(points,[target],state)).toEqual([]);expect(state.active).toBe(false);
+    }
+  });
+
+  test("captureInk and explicit skipErase preserve a scratch as original ink", () => {
+    const instance = engine({scratchErase:true}), target = instance.addStroke(path([[0,0],[100,0]]));
+    instance.document.captureInk = true;
+    const state = {active:false};expect(instance.previewEraseTargets(zigzag(),state).active).toBe(false);expect(state.active).toBe(false);
+    expect(instance.addStroke(zigzag()).preserveInk).toBe(true);
+    instance.document.captureInk = false;
+    expect(instance.addStroke(zigzag(),{skipErase:true,preserveInk:true}).gesture).toBeUndefined();
+    expect(instance.getContentStrokes()).toHaveLength(3);expect(instance.getContentStrokes()[0].id).toBe(target.id);
   });
 
   test("ordinary crosses, loops, bends and distant waves do not erase", () => {

@@ -564,6 +564,13 @@ class GraphiteEngine {
     if (!stroke) {
       return null;
     }
+    const eraseTargets = meta.skipErase ? {active:false,strokeIds:[],highlightIds:[]} : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState);
+    if (eraseTargets.active && !eraseTargets.strokeIds.length && !eraseTargets.highlightIds.length) {
+      // An empty/protected-only scratch is consumed without saving its path,
+      // taking a history snapshot or invalidating an existing Redo branch.
+      this.recentGestureStrokes = [];
+      return { gesture: "erase", erasedStrokeIds: [], erasedHighlightIds: [], changed: false };
+    }
     const before = meta.recordHistory === false ? null : this.document.captureHistoryState();
     const record = label => {
       // Include enclosure growth in the stroke's own history entry and redraw
@@ -575,7 +582,6 @@ class GraphiteEngine {
       if(!meta.deferLinkPruning){pruneStrokeLinks(this.document);this.highlights.reconcile();}
       if (before) this.history.record({label,before,after:this.document.captureHistoryState()});
     };
-    const eraseTargets = meta.skipErase ? {strokeIds:[],highlightIds:[]} : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState, {final:true});
     if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
       this.lastStrokeChange.nodesChanged = true;
       if (eraseTargets.strokeIds.length) this.document.removeStrokes(eraseTargets.strokeIds);
@@ -738,19 +744,17 @@ class GraphiteEngine {
   }
 
   previewErase(points, state = null) {
-    // Invisible/protected ink must not activate scratch detection in the first place.
-    return this.options.scratchErase ? findEraseTargets(points, () => this.getContentStrokes().filter(stroke => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, stroke => this.widths.width(stroke)) : [];
+    // Visibility/protection filters the victims, never the gesture itself.
+    return this.options.scratchErase && !this.document.captureInk ? findEraseTargets(points, () => this.getContentStrokes().filter(stroke => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, stroke => this.widths.width(stroke)) : [];
   }
 
-  previewEraseTargets(points,state = null,{final = false} = {}) {
-    const result = {strokeIds:[],highlightIds:[],revision:this.highlights.revision};
-    if (!this.options.scratchErase) return result;
-    // Keep the legacy ink latch (state.active), including its 85% activation.
-    // A marker-only latch is independent and can never activate ordinary ink.
+  previewEraseTargets(points,state = null) {
+    const result = {active:false,strokeIds:[],highlightIds:[],revision:this.highlights.revision};
+    if (!this.options.scratchErase || this.document.captureInk) return result;
+    state ||= {active:false};
     result.strokeIds = this.previewErase(points,state).map(stroke => stroke.id);
-    if (state) state.inkActive = state.active === true;
-    result.highlightIds = findHighlightEraseTargets(points,this.highlights,state,{final,
-      inkActive:result.strokeIds.length > 0 || state?.active === true,
+    result.active = state.active === true;
+    result.highlightIds = findHighlightEraseTargets(points,this.highlights,state,{
       // Painting and protection are independent. An explicit erase filter must
       // never override hidden comments or closed-answer interaction protection.
       isFragmentVisible:(fragment,mark) => this.highlightInteractionFilter?.(fragment,mark) !== false &&

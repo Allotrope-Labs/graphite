@@ -255,15 +255,19 @@ describe("hidden interaction and structural fields", () => {
     engine.undo(); expect(engine.getNodes()).toHaveLength(1); engine.redo(); expect(engine.getNodes()).toHaveLength(2);
   });
 
-  test("hidden short ink cannot activate scratch erasing against a visible long stroke", () => {
+  test("scratch activation ignores target length while hidden ink remains protected", () => {
     const engine = makeEngine({ scratchErase: true });
     engine.document.addWetStroke(createStroke(line([0, 0], [100, 0]), { id: "hidden", comment: true }));
     engine.document.addWetStroke(createStroke(line([-100, 0], [200, 0]), { id: "long" }));
     const scratch = [0, 12, 24, 36, 48, 60, 72, 84, 96].map((x, i) => ({ x, y: i % 2 ? 18 : -18 }));
     engine.eraseTargetFilter = stroke => !isComment(stroke);
-    expect(engine.previewErase(scratch)).toEqual([]);
-    expect(engine.addStroke(scratch).gesture).toBeUndefined();
-    expect(engine.getContentStrokes().some(stroke => stroke.id === "hidden")).toBe(true);
+    const state = {active:false};
+    expect(engine.previewErase(scratch,state).map(stroke=>stroke.id)).toEqual(["long"]);
+    expect(state.active).toBe(true);
+    expect(engine.addStroke(scratch,{eraseState:state}).erasedStrokeIds).toEqual(["long"]);
+    expect(engine.getContentStrokes().map(stroke=>stroke.id)).toEqual(["hidden"]);
+    expect(engine.addStroke(scratch)).toMatchObject({gesture:"erase",changed:false});
+    engine.undo();expect(engine.getContentStrokes().map(stroke=>stroke.id)).toEqual(["hidden","long"]);
     engine.eraseTargetFilter = () => true;
     expect(engine.previewErase(scratch).map(stroke => stroke.id)).toContain("hidden");
   });
