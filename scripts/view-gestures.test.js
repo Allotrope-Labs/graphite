@@ -7095,6 +7095,58 @@ describe("field tool view integration", () => {
     }
   });
 
+  test("Pie page switching keeps zero-force tip contact through mapped button interruptions without adding ink", () => {
+    for (const [stream, buttons] of [["pointerdown", 0], ["pointerdown", 1], ["pointermove", 1], ["pointerrawupdate", 1]]) for (const pressure of [0, undefined]) {
+      const { view, pie, pen, space, advance, tap } = sectionHarness(), suspended = [];
+      view.canvasCursor = { hasRecentRawMotion: () => false, setSuspended: value => suspended.push(value) };
+      const data = view.getViewData(), center = pie.menuCenter, pointer = pie.pointerEl;
+      const contact = () => {
+        const sample = pen(200, 200, stream, { pressure, button: stream === "pointerdown" ? 0 : -1, buttons });
+        if (stream === "pointerdown") view.onPointerDown(sample);
+        else if (stream === "pointerrawupdate") view.onPointerRawUpdate(sample);
+        else view.onPointerMove(sample);
+      };
+      tap(); expect(pie.section).toBe("settings");
+      // Releasing pressure while still touching is not a second hold gesture.
+      view.onPointerMove(pen(200, 200, "pointermove", { pressure, buttons: 1 }));
+      advance(pieReleaseGraceMs + 1); expect(pie.isOpen).toBe(true);
+      // A Space-mapped barrel can interrupt DOM contact on both button edges.
+      view.onPointerEnd(pen(200, 200, "pointerup"));
+      view.svg.releasePointerCapture(1);
+      view.onPointerEnd(pen(200, 200, "lostpointercapture", { button: -1, buttons: 0, pressure: 0 }));
+      view.onKeyDown(space()); advance(80); contact();
+      expect(pie.pendingRelease).toBeNull(); expect(pie.isOpen).toBe(true);
+      view.onPointerEnd(pen(200, 200, "pointerup"));
+      view.onKeyUp(space()); advance(20); contact(); advance(pieReleaseGraceMs + 1);
+      expect(pie.isOpen).toBe(true); expect(pie.section).toBe("tools");
+      expect(pie.menuCenter).toBe(center); expect(pie.pointerEl).toBe(pointer); expect(suspended).toEqual([]);
+      expect(view.drawing).toBe(true); expect(view.pressMode).toBe("pie"); expect(view.activePoints).toBeNull();
+      expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull();
+      expect(view.getViewData()).toBe(data); expect(view.engine.history.undoCount).toBe(0);
+      view.onPointerMove(pen(200, 200, "pointermove", { pressure: 0, buttons: 1 }));
+      view.onPointerEnd(pen(200, 200, "pointerup")); advance(pieReleaseGraceMs);
+      expect(view.drawing).toBe(false); expect(view.engine.getContentStrokes()).toHaveLength(0);
+      expect(view.engine.history.undoCount).toBe(0); expect(suspended).toEqual([false]);
+    }
+  });
+
+  test("native Pie page taps need only tip contact at zero pressure in both directions", () => {
+    for (const stream of ["pointermove", "pointerrawupdate"]) {
+      const { view, pie, pen, advance } = sectionHarness();
+      const move = sample => stream === "pointerrawupdate" ? view.onPointerRawUpdate(sample) : view.onPointerMove(sample);
+      for (const section of ["settings", "tools"]) {
+        move(pen(200, 200, stream, { button: -1, buttons: 1, pressure: 0 }));
+        move(pen(200, 200, stream, { button: 2, buttons: 3, pressure: 0 }));
+        move(pen(200, 200, stream, { button: -1, buttons: 3, pressure: 0 }));
+        move(pen(200, 200, stream, { button: 2, buttons: 1, pressure: 0 }));
+        advance(pieReleaseGraceMs + 1);
+        expect(pie.isOpen).toBe(true); expect(pie.section).toBe(section); expect(view.pressMode).toBe("pie");
+      }
+      view.onPointerEnd(pen(200, 200, "pointerup")); advance(pieReleaseGraceMs);
+      expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.history.undoCount).toBe(0);
+    }
+  });
+
   test("Pie confirms a real lift once at its frozen endpoint and requires button evidence for recontact", () => {
     for (const finish of ["hover", "tap-without-contact", "unrelated-contact", "unrelated-pointer", "distant-button-contact"]) {
       const { view, pie, pen, space, advance } = sectionHarness();
@@ -7478,20 +7530,22 @@ describe("field tool view integration", () => {
     }
     // The physical pen's Space mapping interrupts the DOM tip on both edges.
     const pen = (type, extra = {}) => pointer(type, 200, { pointerType: "pen", ...extra });
-    open({ pointerType: "pen" });
-    pad.events.pointerup(pen("pointerup"));
-    advance(66); pad.releasePointerCapture(3);
-    pad.events.lostpointercapture(pen("lostpointercapture", { buttons: 0, button: -1, pressure: 0 }));
-    emit("keydown", space); advance(18);
-    pad.events.pointerdown(pen("pointerdown", { pressure: 0.38 }));
-    expect(modal.testPie.isOpen).toBe(true); expect(pad.hasPointerCapture(3)).toBe(true);
-    pad.events.pointerup(pen("pointerup")); emit("keyup", space);
-    advance(18); pad.events.pointerdown(pen("pointerdown", { pressure: 0.27 }));
-    advance(pieReleaseGraceMs);
-    expect(modal.testPie.section).toBe("settings"); expect(modal.testPointerId).toBe(3);
-    pad.events.pointermove(pointer("pointermove", 233, { pointerType: "pen", clientX: 144 }));
-    pad.events.pointerup(pointer("pointerup", 233, { pointerType: "pen", clientX: 144 })); advance(pieReleaseGraceMs);
-    expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
+    for (const pressure of [.380859375, 0]) {
+      open({ pointerType: "pen" });
+      pad.events.pointerup(pen("pointerup"));
+      advance(66); pad.releasePointerCapture(3);
+      pad.events.lostpointercapture(pen("lostpointercapture", { buttons: 0, button: -1, pressure: 0 }));
+      emit("keydown", space); advance(18);
+      pad.events.pointerdown(pen("pointerdown", { pressure }));
+      expect(modal.testPie.isOpen).toBe(true); expect(pad.hasPointerCapture(3)).toBe(true);
+      pad.events.pointerup(pen("pointerup")); emit("keyup", space);
+      advance(18); pad.events.pointerdown(pen("pointerdown", { pressure }));
+      advance(pieReleaseGraceMs);
+      expect(modal.testPie.section).toBe("settings"); expect(modal.testPointerId).toBe(3);
+      pad.events.pointermove(pointer("pointermove", 233, { pointerType: "pen", clientX: 144, pressure }));
+      pad.events.pointerup(pointer("pointerup", 233, { pointerType: "pen", clientX: 144 })); advance(pieReleaseGraceMs);
+      expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
+    }
     doc.createElement = tag => { const el = new Element(); el.ownerDocument = doc; el.tagName = tag.toUpperCase(); return el; };
     doc.createElementNS = (_, tag) => doc.createElement(tag); doc.body.ownerDocument = doc;
     // The same real setting is edited in the pad, without a document or tool.
@@ -8641,6 +8695,52 @@ describe("gesture view feedback", () => {
     view.onPointerEnd(event(96,32,"pointerup"));expect(view.engine.getHighlights()).toHaveLength(0);
     expect(view.engine.getContentStrokes()).toHaveLength(0);expect(view.engine.undo()).toBe("erase");
     expect(view.engine.getHighlights()[0].id).toBe(mark.id);
+  });
+
+  test("lasso preview selects untouched interior ink, survives redraw and commits without saving the outline", () => {
+    for(const preview of [false,true]) {
+      const {view,event,draw,tick}=harness();view.plugin.penSettings={smoothing:100};
+      const inside=view.engine.addStroke([{x:180,y:110},{x:200,y:120}],{preserveInk:true});
+      const outside=view.engine.addStroke([{x:330,y:110},{x:350,y:120}],{preserveInk:true});view.renderAll();
+      const count=view.engine.history.undoCount,before=view.getViewData();
+      if(preview)draw();else {
+        view.onPointerDown(event(0,32,"pointerdown"));
+        for(const [x,y] of [[12,68],[24,32],[36,68],[48,32],[60,68],[72,32],[84,68],[96,32]])view.onPointerMove(event(x,y));
+      }
+      for(const [x,y] of [[120,50],[260,50],[260,210],[120,210],[120,65]])view.onPointerMove(event(x,y));
+      if(preview) {
+        tick();expect(view.eraseRegionPath?.attributes.d).toContain("Z");
+        expect(view.eraseRegionPath.parentNode).toBe(view.activeGroup);expect(view.activeGroup.firstChild).toBe(view.eraseRegionPath);
+        expect(view.strokePaths.get(inside.id).classList.contains("graphite-erase-target")).toBe(true);
+        expect(view.strokePaths.get(outside.id).classList.contains("graphite-erase-target")).toBe(false);
+        expect(view.getViewData()).toBe(before);
+        view.renderAll();tick();expect(view.eraseRegionPath?.attributes.d).toContain("Z");
+        expect(view.strokePaths.get(inside.id).classList.contains("graphite-erase-target")).toBe(true);
+      }
+      view.onPointerEnd(event(120,65,"pointerup"));
+      expect(view.eraseRegionPath).toBeNull();expect(view.activeGroup.children).toHaveLength(0);
+      expect(view.engine.getContentStrokes().map(s=>s.id)).toEqual([outside.id]);expect(view.engine.history.undoCount).toBe(count+1);
+      expect(view.engine.undo()).toBe("erase");expect(view.getViewData()).toBe(before);
+      expect(view.engine.redo()).toBe("erase");expect(view.engine.getContentStrokes().map(s=>s.id)).toEqual([outside.id]);
+    }
+  });
+
+  test("lasso cancellation, lost capture and disabling erase remove the area overlay without deleting interior ink", () => {
+    for(const finish of ["pointercancel","lostpointercapture","escape","disable"]) {
+      const {view,event,draw,tick,frames}=harness();
+      const inside=view.engine.addStroke([{x:180,y:110},{x:200,y:120}],{preserveInk:true});view.renderAll();
+      const before=view.getViewData(),count=view.engine.history.undoCount;draw();
+      for(const [x,y] of [[120,50],[260,50],[260,210],[120,210],[120,65]])view.onPointerMove(event(x,y));tick();
+      expect(view.eraseRegionPath).not.toBeNull();
+      if(finish==="escape") {
+        view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};view.onKeyDown({code:"Escape",preventDefault(){}});
+      } else if(finish==="disable") {
+        view.applyDebugSettings({scratchErase:false});expect(view.eraseRegionPath).toBeNull();view.abortActiveStroke();
+      } else view.onPointerEnd(event(120,65,finish));
+      expect(view.eraseRegionPath).toBeNull();expect(view.activeGroup.children).toHaveLength(0);expect(frames.size).toBe(0);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(count);
+      expect(view.strokePaths.get(inside.id).classList.contains("graphite-erase-target")).toBe(false);
+    }
   });
 
   test("potential victims turn red while drawing; commit removes them and clears the overlay", () => {

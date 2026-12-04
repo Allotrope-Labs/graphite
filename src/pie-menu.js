@@ -892,6 +892,10 @@ class PressurePieMenu {
     if (["pointerdown", "pointermove", "pointerrawupdate", "pointerup"].includes(event.type) &&
         button.isStalePointer(event)) { button.consume(event); return true; }
     const contactPacket = ["pointerdown", "pointermove", "pointerrawupdate"].includes(event.type);
+    // Force can be zero or unavailable while the tip is still touching. A
+    // reported tip-down/contact bit is sufficient to resume a mapped button's
+    // interrupted DOM contact; barrel-only hover is not.
+    const tipContact = event.type === "pointerdown" && event.button === 0 || (event.buttons & 1) !== 0 || event.pressure > 0;
     const barrel = (event.buttons & 2) !== 0 || event.button === 2;
     const pending = this.pendingRelease;
     if (pending) {
@@ -901,7 +905,7 @@ class PressurePieMenu {
         return false;
       }
       if (barrel) pending.button = pending.cancelSelection = true;
-      if (contactPacket && event.pressure > 0) {
+      if (contactPacket && tipContact) {
         if (pending.button && this.distance(this.point(event), pending.point) <= RECONTACT_PX) {
           const taps = pending.taps;
           this.cancelPendingRelease();

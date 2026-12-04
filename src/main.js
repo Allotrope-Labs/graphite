@@ -14,6 +14,7 @@ const { InkOutlinePath, prepareStrokePath, handwritingStroke, inkPaintedBounds }
 const { baseStrokeWidth, effectiveStrokeColor } = require("../engine/ink-style");
 const { HighlightRenderer } = require("./highlights/renderer");
 const { highlightSnapshot } = require("../engine/highlights");
+const { compoundPath: eraseRegionPathData } = require("../engine/highlight-geometry");
 const { sourceIndex, resolveAnchor } = require("../engine/highlight-anchors");
 const { PressurePieMenu, normalizePieSettings, PIE_SECTORS, pieSectorForPen } = require("./pie-menu");
 const { createPenPressureSource } = require("./native-pen-pressure");
@@ -204,6 +205,7 @@ class GraphiteView extends TextFileView {
     this.wetPreviewFrame = null;
     this.erasePreviewFrame = null;
     this.erasePreviewIds = new Set();
+    this.eraseRegionPath = null;
     this.pressMode = null;
     this.pieMenu = null;
     this.alternativeMenu = null;
@@ -1361,6 +1363,7 @@ class GraphiteView extends TextFileView {
     for (const id of this.erasePreviewIds) this.strokePaths.get(id)?.classList.remove("graphite-erase-target");
     this.erasePreviewIds.clear();
     this.activePath?.classList.remove("graphite-erase-active");
+    this.eraseRegionPath?.remove();this.eraseRegionPath = null;
   }
 
   scheduleErasePreview() {
@@ -1377,6 +1380,13 @@ class GraphiteView extends TextFileView {
       for (const id of ids) this.strokePaths.get(id)?.classList.add("graphite-erase-target");
       this.erasePreviewIds = ids;
       this.activePath?.classList.toggle("graphite-erase-active", targets.active);
+      if (targets.regions.length) {
+        if (!this.eraseRegionPath) {
+          this.eraseRegionPath = createSvgElement("path", {class:"graphite-erase-region"});
+          this.activeGroup.insertBefore(this.eraseRegionPath,this.activePath);
+        }
+        this.eraseRegionPath.setAttribute("d",eraseRegionPathData(targets.regions));
+      } else { this.eraseRegionPath?.remove();this.eraseRegionPath = null; }
     });
   }
 

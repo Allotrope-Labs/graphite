@@ -78,6 +78,16 @@ describe("long writing regressions", () => {
     expect(findEraseTargets(scratch,targets,active)).toEqual([]);expect(active.active).toBe(true);expect(enumerations).toBe(1);
   });
 
+  test("lasso handles a long approach and reuses an unchanged region without rereading old samples or enclosed ink", () => {
+    const {findEraseTargets}=require("../engine/erase-gesture");let reads=0;
+    const point=(x,y)=>({get x(){reads++;return x;},get y(){reads++;return y;}});
+    const points=[[0,0],[20000,0],[20200,0],[20200,200],[20000,200],[20000,10]].map(([x,y])=>point(x,y));
+    const target={points:[point(20100,100),point(20120,100)],bbox:{minX:20100,minY:100,maxX:20120,maxY:100}},state={active:true};
+    expect(findEraseTargets(points,[target],state)).toEqual([target]);
+    reads=0;expect(findEraseTargets(points,[target],state)).toEqual([target]);expect(reads).toBe(0);
+    points.push(point(20000,9.9));reads=0;expect(findEraseTargets(points,[target],state)).toEqual([target]);expect(reads).toBeLessThan(30);
+  });
+
   test("SVG ink stays compact at subpixel precision without rounding the saved samples", () => {
     const { PenSmoothing } = require("../src/pen-smoothing"), { InkPath } = require("../src/stroke-path");
     const filter = new PenSmoothing(50), path = new InkPath();

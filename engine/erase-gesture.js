@@ -1,5 +1,6 @@
 const { computeBBox, strokeLength, strokeSeparation } = require("./geometry");
 const { simplifyPoints } = require("./primitives");
+const { createEraseLasso, updateEraseLasso, pathTouchesEraseRegions, polygonsTouchEraseRegions } = require("./erase-lasso");
 const contactCaches = new WeakMap();
 
 function contactCache(points, state) {
@@ -27,8 +28,8 @@ function analyzeEraseGesture(points, simplified) {
   simplified ||= simplifyPoints(points, 2);
   // Coarse corners suppress pen wobble; a finer pass preserves tight retraces
   // and a broader pass tolerates rounded/large handwriting. All use raw turns.
-  const reversals = scratchReversals(points, simplified) || scratchReversals(points, simplifyPoints(points, .5)) || scratchReversals(points, simplifyPoints(points, 3));
-  return reversals ? { points, bbox, reversals, sharp: true } : null;
+  const scratch = scratchReversals(points, simplified) || scratchReversals(points, simplifyPoints(points, .5)) || scratchReversals(points, simplifyPoints(points, 3));
+  return scratch ? { points, bbox, ...scratch, sharp: true } : null;
 }
 
 function scratchReversals(points, simplified) {
@@ -84,10 +85,25 @@ function scratchReversals(points, simplified) {
     const deliberate = angleSum / reversals >= Math.PI * 5 / 6 && alignment > .85 && (sharp >= 5 || sharp >= 4 && alignment > .92);
     const angularZigzag = sharp >= reversals * .9 && angleSum / reversals >= Math.PI * 7 / 9 && alignment > .75;
     if (reversals >= 6 && reversals >= bends * .8 && abrupt >= 2 && (deliberate || angularZigzag)) {
-      return reversals;
+      // The lasso starts at the confirmed turnaround, excluding the outgoing
+      // segment's still-growing endpoint.
+      return { reversals, endIndex: rawIndex };
     }
   }
   return null;
+}
+
+function firstActivationIndex(points,end) {
+  // RDP may choose a different turnaround once later ink is appended. Resolve
+  // the first accepted raw prefix once, only after activation, so a batched
+  // pen-up uses exactly the origin that point-by-point preview would latch.
+  const prefix=points.slice(0,7);
+  for(let index=7;index<end;index++) {
+    prefix.push(points[index]);
+    const gesture=analyzeEraseGesture(prefix);
+    if(gesture)return gesture.endIndex;
+  }
+  return 0;
 }
 
 function activateEraseGesture(points, state = null) {
@@ -97,36 +113,59 @@ function activateEraseGesture(points, state = null) {
   const box = cache?.bbox || computeBBox(points);
   if (points.length < 8 || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18) return false;
   let active = cache?.active || false;
+  let activationIndex = cache?.activationIndex;
   if (cache?.analyzed !== points.length) {
+    let activationEnd=points.length;
     const corners = simplifyPoints(points, 2);
-    active = !!analyzeEraseGesture(points, corners);
+    let gesture = analyzeEraseGesture(points, corners);
+    active = !!gesture;
+    if (gesture) activationIndex = gesture.endIndex;
     // Pen-up can arrive before the first preview frame. Recover an activating
     // prefix even if the later continuation changed RDP's corner selection.
-    // Cache booleans only: no retained raw-path copies or document geometry.
+    // Cache activation indices only: no raw-path copies or document geometry.
     let end = 0;
     for (let index = 7; !active && index < corners.length - 1; index++) {
       while (points[end] !== corners[index]) end++;
-      if (cache?.prefixes.has(end)) active = cache.prefixes.get(end);
+      if (cache?.prefixes.has(end)) gesture = cache.prefixes.get(end);
       else {
-        active = !!analyzeEraseGesture(points.slice(0, end + 1));
+        const prefix = analyzeEraseGesture(points.slice(0, end + 1));
+        gesture = prefix ? {endIndex:prefix.endIndex} : null;
         if (cache) {
-          cache.prefixes.set(end, active);
+          cache.prefixes.set(end, gesture);
           if (cache.prefixes.size > 64) cache.prefixes.delete(cache.prefixes.keys().next().value);
         }
       }
+      active = !!gesture;
+      if (gesture) { activationIndex = gesture.endIndex;activationEnd=end+1; }
     }
-    if (cache) { cache.analyzed = points.length; cache.active = active; }
+    if(active && state)activationIndex=firstActivationIndex(points,activationEnd);
+    if (cache) { cache.analyzed = points.length; cache.active = active; cache.activationIndex = activationIndex; }
   }
-  if (active && state) state.active = true;
+  if (active && state) { state.active = true;state.activationIndex = activationIndex; }
   return active;
+}
+
+function eraseRegions(points,state) {
+  if (!Array.isArray(points) || points.length < 2) return [];
+  const cache = contactCache(points,state);
+  if (!cache) return [];
+  if (!cache.lasso) cache.lasso = createEraseLasso(points,Math.min(points.length-1,state.activationIndex ?? 0));
+  updateEraseLasso(cache.lasso,points);
+  return cache.lasso.regions;
+}
+
+function previewEraseRegions(points,state) {
+  return state?.active ? eraseRegions(points,state).map(region=>region.points) : [];
 }
 
 function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
   if (!Array.isArray(points) || points.length < 2) return [];
+  state ||= {active:false};
   // Activation is motion-only, including on empty paper. Ordinary writing must
   // reject before obtaining the document or performing any segment searches.
   if (!activateEraseGesture(points, state)) return [];
   const cache = contactCache(points, state);
+  const regions = eraseRegions(points,state), regionVersion = cache.lasso.version;
   const bboxOfGesture = cache?.bbox || computeBBox(points);
   if(typeof strokes==="function")strokes=strokes();
   if(!strokes.length)return [];
@@ -136,9 +175,9 @@ function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
     const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
     const previous = cache?.targets.get(stroke);
     const reusable = previous?.points === stroke.points && previous.tolerance === tolerance;
-    if (reusable && (previous.touching || previous.count === points.length)) return previous.touching;
-    let touching = false;
-    if (!(bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance ||
+    if (reusable && (previous.touching || previous.regionVersion === regionVersion && (previous.enclosed || previous.count === points.length))) return previous.touching || previous.enclosed;
+    let touching = reusable ? previous.touching : false;
+    if ((!reusable || previous.count !== points.length) && !(bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance ||
       bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)) {
       const start = reusable ? Math.max(0, previous.count - 1) : 0;
       // Only new segments can add contact. Share one immutable tail across all
@@ -146,16 +185,23 @@ function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
       if (!tails.has(start)) tails.set(start, { points: points.slice(start) });
       touching = strokeSeparation(tails.get(start), stroke).distance <= tolerance;
     }
-    cache?.targets.set(stroke, { points: stroke.points, tolerance, count: points.length, touching });
-    return touching;
+    const enclosed = !touching && (reusable && previous.regionVersion === regionVersion ? previous.enclosed :
+      regions.length > 0 && pathTouchesEraseRegions(stroke.points,regions,bbox));
+    cache?.targets.set(stroke, { points: stroke.points, tolerance, count: points.length, regionVersion, touching, enclosed });
+    return touching || enclosed;
   });
   return touching;
 }
 
 function findHighlightEraseTargets(points,highlights,state = null,{isFragmentVisible} = {}) {
+  state ||= {active:false};
   if (!activateEraseGesture(points, state) || !highlights.all.length) return [];
   const { pathTouchesPolygons } = require("./highlight-geometry");
-  return highlights.all.filter(mark => pathTouchesPolygons(points,highlights.polygons(mark,{isFragmentVisible}))).map(mark => mark.id);
+  const regions = eraseRegions(points,state);
+  return highlights.all.filter(mark => {
+    const polygons = highlights.polygons(mark,{isFragmentVisible});
+    return pathTouchesPolygons(points,polygons) || regions.length && polygonsTouchEraseRegions(polygons,regions);
+  }).map(mark => mark.id);
 }
 
-module.exports = { analyzeEraseGesture,activateEraseGesture,findEraseTargets,findHighlightEraseTargets };
+module.exports = { analyzeEraseGesture,activateEraseGesture,findEraseTargets,findHighlightEraseTargets,previewEraseRegions };

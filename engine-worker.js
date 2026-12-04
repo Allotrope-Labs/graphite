@@ -9314,10 +9314,230 @@ var require_snapping = __commonJS((exports2, module2) => {
   module2.exports = { snapPrimitiveStroke };
 });
 
+// engine/erase-lasso.js
+var require_erase_lasso = __commonJS((exports2, module2) => {
+  var { computeBBox } = require_geometry();
+  var { simplifyPoints } = require_primitives();
+  var STEP = 4;
+  var MIN_AREA = 64;
+  var MIN_LENGTH = 40;
+  var EPSILON = 0.0000001;
+  var MAX_SAMPLES = 768;
+  function distance(a, b) {
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  function cross(a, b) {
+    return a.x * b.y - b.x * a.y;
+  }
+  function overlaps(a, b) {
+    return a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY;
+  }
+  function onSegment(point, a, b) {
+    return point.x >= Math.min(a.x, b.x) - EPSILON && point.x <= Math.max(a.x, b.x) + EPSILON && point.y >= Math.min(a.y, b.y) - EPSILON && point.y <= Math.max(a.y, b.y) + EPSILON && Math.abs((b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)) <= EPSILON;
+  }
+  function segmentsTouch(a, b, c, d) {
+    if (Math.max(a.x, b.x) + EPSILON < Math.min(c.x, d.x) || Math.max(c.x, d.x) + EPSILON < Math.min(a.x, b.x) || Math.max(a.y, b.y) + EPSILON < Math.min(c.y, d.y) || Math.max(c.y, d.y) + EPSILON < Math.min(a.y, b.y))
+      return false;
+    const side = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    const ac = side(a, b, c), ad = side(a, b, d), ca = side(c, d, a), cb = side(c, d, b);
+    return (ac >= -EPSILON && ad <= EPSILON || ad >= -EPSILON && ac <= EPSILON) && (ca >= -EPSILON && cb <= EPSILON || cb >= -EPSILON && ca <= EPSILON);
+  }
+  function createEraseLasso(points, startIndex) {
+    const point = points[startIndex];
+    return {
+      count: startIndex + 1,
+      last: { x: point.x, y: point.y },
+      remaining: STEP,
+      samples: [{ x: point.x, y: point.y, length: 0, area: 0 }],
+      regions: [],
+      version: 0,
+      floor: 0,
+      open: null
+    };
+  }
+  function loopCandidate(samples, start, end, bbox) {
+    const first = samples[start], last = samples[end], length = last.length - first.length, gap = distance(first, last);
+    if (length < MIN_LENGTH || gap > length * 0.25 || gap > distance(samples[end - 1], first))
+      return null;
+    const width = bbox.maxX - bbox.minX, height = bbox.maxY - bbox.minY;
+    const area = Math.abs(last.area - first.area + cross(last, first)) / 2;
+    const perimeter = length + gap, diagonal = Math.hypot(width, height);
+    if (Math.min(width, height) < 8 || diagonal < 18 || area < MIN_AREA || area < width * height * 0.1 || area / perimeter ** 2 < 0.02 || gap > diagonal * 0.2)
+      return null;
+    return { start, end, bbox: { ...bbox }, area, gap };
+  }
+  function simpleLoop(points) {
+    const count = points.length;
+    for (let i = 0;i < count; i++)
+      for (let j = i + 2;j < count; j++) {
+        if (i === 0 && j === count - 1)
+          continue;
+        const a = points[i], b = points[(i + 1) % count], c = points[j], d = points[(j + 1) % count];
+        if (segmentsTouch(a, b, c, d))
+          return false;
+      }
+    return true;
+  }
+  function regionPoints(samples, start, end) {
+    const points = simplifyPoints(samples.slice(start, end + 1), 0.5).map(({ x, y }) => ({ x, y }));
+    if (distance(points[0], points.at(-1)) < EPSILON)
+      points.pop();
+    return simpleLoop(points) ? points : null;
+  }
+  function compactTrace(lasso) {
+    if (lasso.floor) {
+      lasso.samples = lasso.samples.slice(lasso.floor);
+      if (lasso.open) {
+        lasso.open.start -= lasso.floor;
+        lasso.open.end -= lasso.floor;
+      }
+      lasso.floor = 0;
+    }
+    if (lasso.samples.length <= MAX_SAMPLES)
+      return;
+    const samples = lasso.samples, middle = Math.floor(samples.length / 2), older = samples.slice(0, middle);
+    let tolerance = 0.5, kept = simplifyPoints(older, tolerance);
+    while (kept.length > MAX_SAMPLES / 4)
+      kept = simplifyPoints(older, tolerance *= 2);
+    const required = new Set(kept.concat(samples.slice(middle)));
+    if (lasso.open) {
+      required.add(samples[lasso.open.start]);
+      required.add(samples[lasso.open.end]);
+    }
+    const indices = new Map;
+    let area = 0, previous = null;
+    lasso.samples = samples.flatMap((sample, index) => {
+      if (!required.has(sample))
+        return [];
+      if (previous)
+        area += cross(previous, sample);
+      previous = sample;
+      indices.set(index, indices.size);
+      return [{ ...sample, area }];
+    });
+    if (lasso.open) {
+      lasso.open.start = indices.get(lasso.open.start);
+      lasso.open.end = indices.get(lasso.open.end);
+    }
+  }
+  function findLoop(lasso, end) {
+    const samples = lasso.samples, point = samples[end], bbox = { minX: point.x, minY: point.y, maxX: point.x, maxY: point.y }, candidates = [];
+    for (let start = end - 1;start >= lasso.floor; start--) {
+      const p = samples[start];
+      bbox.minX = Math.min(bbox.minX, p.x);
+      bbox.minY = Math.min(bbox.minY, p.y);
+      bbox.maxX = Math.max(bbox.maxX, p.x);
+      bbox.maxY = Math.max(bbox.maxY, p.y);
+      const candidate = loopCandidate(samples, start, end, bbox);
+      if (candidate)
+        candidates.push(candidate);
+    }
+    candidates.sort((a, b) => a.gap - b.gap || b.start - a.start);
+    for (const candidate of candidates) {
+      candidate.points = regionPoints(samples, candidate.start, end);
+      if (candidate.points)
+        return candidate;
+    }
+    return null;
+  }
+  function acceptSample(lasso, point) {
+    const samples = lasso.samples, previous = samples.at(-1);
+    samples.push({ ...point, length: previous.length + distance(previous, point), area: previous.area + cross(previous, point) });
+    const end = samples.length - 1;
+    if (lasso.open) {
+      const { start, slot, gap } = lasso.open, nextGap = distance(samples[start], point);
+      if (nextGap > gap + STEP * 0.5) {
+        lasso.floor = lasso.open.end;
+        lasso.open = null;
+      } else {
+        if (nextGap < gap) {
+          lasso.open.gap = nextGap;
+          lasso.open.end = end;
+        }
+        const candidate = findLoop(lasso, end);
+        if (candidate) {
+          lasso.regions[slot] = candidate;
+          lasso.version++;
+          lasso.open = { start: candidate.start, slot, gap: candidate.gap, end };
+        }
+        return;
+      }
+    }
+    const best = findLoop(lasso, end);
+    if (best) {
+      const slot = lasso.regions.length;
+      lasso.regions.push(best);
+      lasso.open = { start: best.start, slot, gap: distance(samples[best.start], point), end };
+      lasso.version++;
+    }
+  }
+  function updateEraseLasso(lasso, points) {
+    for (let index = lasso.count;index < points.length; index++) {
+      const source = points[index], target = { x: source.x, y: source.y, move: source.move };
+      if (target.move) {
+        const previous = lasso.samples.at(-1);
+        lasso.samples.push({ x: target.x, y: target.y, length: previous.length, area: previous.area });
+        lasso.floor = lasso.samples.length - 1;
+        lasso.open = null;
+        lasso.remaining = STEP;
+        lasso.last = target;
+        compactTrace(lasso);
+        continue;
+      }
+      let length = distance(lasso.last, target);
+      while (length >= lasso.remaining) {
+        const u = lasso.remaining / length;
+        lasso.last = { x: lasso.last.x + (target.x - lasso.last.x) * u, y: lasso.last.y + (target.y - lasso.last.y) * u };
+        acceptSample(lasso, lasso.last);
+        compactTrace(lasso);
+        length = distance(lasso.last, target);
+        lasso.remaining = STEP;
+      }
+      lasso.remaining -= length;
+      lasso.last = { x: target.x, y: target.y };
+    }
+    lasso.count = points.length;
+    return lasso.regions;
+  }
+  function containsPoint(point, polygon) {
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1;i < polygon.length; j = i++) {
+      const a = polygon[i], b = polygon[j];
+      if (onSegment(point, a, b))
+        return true;
+      if (a.y > point.y !== b.y > point.y && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x)
+        inside = !inside;
+    }
+    return inside;
+  }
+  function pathTouchesEraseRegions(points, regions, bbox = computeBBox(points)) {
+    for (const region of regions) {
+      if (!overlaps(bbox, region.bbox))
+        continue;
+      for (let i = 0;i < points.length; i++) {
+        const a = points[i], b = points[i + 1] && !points[i + 1].move ? points[i + 1] : a;
+        if (containsPoint(a, region.points))
+          return true;
+        for (let j = 0;j < region.points.length; j++) {
+          const c = region.points[j], d = region.points[(j + 1) % region.points.length];
+          if (segmentsTouch(a, b, c, d))
+            return true;
+        }
+      }
+    }
+    return false;
+  }
+  function polygonsTouchEraseRegions(polygons, regions) {
+    return polygons.some((polygon) => pathTouchesEraseRegions(polygon.concat(polygon[0] || []), regions) || regions.some((region) => overlaps(computeBBox(polygon), region.bbox) && containsPoint(region.points[0], polygon)));
+  }
+  module2.exports = { createEraseLasso, updateEraseLasso, pathTouchesEraseRegions, polygonsTouchEraseRegions };
+});
+
 // engine/erase-gesture.js
 var require_erase_gesture = __commonJS((exports2, module2) => {
   var { computeBBox, strokeLength, strokeSeparation } = require_geometry();
   var { simplifyPoints } = require_primitives();
+  var { createEraseLasso, updateEraseLasso, pathTouchesEraseRegions, polygonsTouchEraseRegions } = require_erase_lasso();
   var contactCaches = new WeakMap;
   function contactCache(points, state) {
     if (!state || typeof state !== "object")
@@ -9354,8 +9574,8 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18 || strokeLength({ points }) < 60)
       return null;
     simplified ||= simplifyPoints(points, 2);
-    const reversals = scratchReversals(points, simplified) || scratchReversals(points, simplifyPoints(points, 0.5)) || scratchReversals(points, simplifyPoints(points, 3));
-    return reversals ? { points, bbox, reversals, sharp: true } : null;
+    const scratch = scratchReversals(points, simplified) || scratchReversals(points, simplifyPoints(points, 0.5)) || scratchReversals(points, simplifyPoints(points, 3));
+    return scratch ? { points, bbox, ...scratch, sharp: true } : null;
   }
   function scratchReversals(points, simplified) {
     let reversals = 0, sharp = 0, abrupt = 0, previousSign = 0, previousAngle = 0;
@@ -9420,10 +9640,20 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
       const deliberate = angleSum / reversals >= Math.PI * 5 / 6 && alignment > 0.85 && (sharp >= 5 || sharp >= 4 && alignment > 0.92);
       const angularZigzag = sharp >= reversals * 0.9 && angleSum / reversals >= Math.PI * 7 / 9 && alignment > 0.75;
       if (reversals >= 6 && reversals >= bends * 0.8 && abrupt >= 2 && (deliberate || angularZigzag)) {
-        return reversals;
+        return { reversals, endIndex: rawIndex };
       }
     }
     return null;
+  }
+  function firstActivationIndex(points, end) {
+    const prefix = points.slice(0, 7);
+    for (let index = 7;index < end; index++) {
+      prefix.push(points[index]);
+      const gesture = analyzeEraseGesture(prefix);
+      if (gesture)
+        return gesture.endIndex;
+    }
+    return 0;
   }
   function activateEraseGesture(points, state = null) {
     if (!Array.isArray(points) || points.length < 2)
@@ -9435,39 +9665,71 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     if (points.length < 8 || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18)
       return false;
     let active = cache?.active || false;
+    let activationIndex = cache?.activationIndex;
     if (cache?.analyzed !== points.length) {
+      let activationEnd = points.length;
       const corners = simplifyPoints(points, 2);
-      active = !!analyzeEraseGesture(points, corners);
+      let gesture = analyzeEraseGesture(points, corners);
+      active = !!gesture;
+      if (gesture)
+        activationIndex = gesture.endIndex;
       let end = 0;
       for (let index = 7;!active && index < corners.length - 1; index++) {
         while (points[end] !== corners[index])
           end++;
         if (cache?.prefixes.has(end))
-          active = cache.prefixes.get(end);
+          gesture = cache.prefixes.get(end);
         else {
-          active = !!analyzeEraseGesture(points.slice(0, end + 1));
+          const prefix = analyzeEraseGesture(points.slice(0, end + 1));
+          gesture = prefix ? { endIndex: prefix.endIndex } : null;
           if (cache) {
-            cache.prefixes.set(end, active);
+            cache.prefixes.set(end, gesture);
             if (cache.prefixes.size > 64)
               cache.prefixes.delete(cache.prefixes.keys().next().value);
           }
         }
+        active = !!gesture;
+        if (gesture) {
+          activationIndex = gesture.endIndex;
+          activationEnd = end + 1;
+        }
       }
+      if (active && state)
+        activationIndex = firstActivationIndex(points, activationEnd);
       if (cache) {
         cache.analyzed = points.length;
         cache.active = active;
+        cache.activationIndex = activationIndex;
       }
     }
-    if (active && state)
+    if (active && state) {
       state.active = true;
+      state.activationIndex = activationIndex;
+    }
     return active;
+  }
+  function eraseRegions(points, state) {
+    if (!Array.isArray(points) || points.length < 2)
+      return [];
+    const cache = contactCache(points, state);
+    if (!cache)
+      return [];
+    if (!cache.lasso)
+      cache.lasso = createEraseLasso(points, Math.min(points.length - 1, state.activationIndex ?? 0));
+    updateEraseLasso(cache.lasso, points);
+    return cache.lasso.regions;
+  }
+  function previewEraseRegions(points, state) {
+    return state?.active ? eraseRegions(points, state).map((region) => region.points) : [];
   }
   function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
     if (!Array.isArray(points) || points.length < 2)
       return [];
+    state ||= { active: false };
     if (!activateEraseGesture(points, state))
       return [];
     const cache = contactCache(points, state);
+    const regions = eraseRegions(points, state), regionVersion = cache.lasso.version;
     const bboxOfGesture = cache?.bbox || computeBBox(points);
     if (typeof strokes === "function")
       strokes = strokes();
@@ -9479,27 +9741,33 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
       const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
       const previous = cache?.targets.get(stroke);
       const reusable = previous?.points === stroke.points && previous.tolerance === tolerance;
-      if (reusable && (previous.touching || previous.count === points.length))
-        return previous.touching;
-      let touching2 = false;
-      if (!(bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance || bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)) {
+      if (reusable && (previous.touching || previous.regionVersion === regionVersion && (previous.enclosed || previous.count === points.length)))
+        return previous.touching || previous.enclosed;
+      let touching2 = reusable ? previous.touching : false;
+      if ((!reusable || previous.count !== points.length) && !(bbox.maxX < bboxOfGesture.minX - tolerance || bbox.minX > bboxOfGesture.maxX + tolerance || bbox.maxY < bboxOfGesture.minY - tolerance || bbox.minY > bboxOfGesture.maxY + tolerance)) {
         const start = reusable ? Math.max(0, previous.count - 1) : 0;
         if (!tails.has(start))
           tails.set(start, { points: points.slice(start) });
         touching2 = strokeSeparation(tails.get(start), stroke).distance <= tolerance;
       }
-      cache?.targets.set(stroke, { points: stroke.points, tolerance, count: points.length, touching: touching2 });
-      return touching2;
+      const enclosed = !touching2 && (reusable && previous.regionVersion === regionVersion ? previous.enclosed : regions.length > 0 && pathTouchesEraseRegions(stroke.points, regions, bbox));
+      cache?.targets.set(stroke, { points: stroke.points, tolerance, count: points.length, regionVersion, touching: touching2, enclosed });
+      return touching2 || enclosed;
     });
     return touching;
   }
   function findHighlightEraseTargets(points, highlights, state = null, { isFragmentVisible } = {}) {
+    state ||= { active: false };
     if (!activateEraseGesture(points, state) || !highlights.all.length)
       return [];
     const { pathTouchesPolygons } = require_highlight_geometry();
-    return highlights.all.filter((mark) => pathTouchesPolygons(points, highlights.polygons(mark, { isFragmentVisible }))).map((mark) => mark.id);
+    const regions = eraseRegions(points, state);
+    return highlights.all.filter((mark) => {
+      const polygons = highlights.polygons(mark, { isFragmentVisible });
+      return pathTouchesPolygons(points, polygons) || regions.length && polygonsTouchEraseRegions(polygons, regions);
+    }).map((mark) => mark.id);
   }
-  module2.exports = { analyzeEraseGesture, activateEraseGesture, findEraseTargets, findHighlightEraseTargets };
+  module2.exports = { analyzeEraseGesture, activateEraseGesture, findEraseTargets, findHighlightEraseTargets, previewEraseRegions };
 });
 
 // engine/handwriting-profiles.json
@@ -12439,7 +12707,7 @@ var require_engine = __commonJS((exports2, module2) => {
   } = require_primitives();
   var { computeBBox, createId } = require_geometry();
   var { snapPrimitiveStroke } = require_snapping();
-  var { findEraseTargets, findHighlightEraseTargets } = require_erase_gesture();
+  var { findEraseTargets, findHighlightEraseTargets, previewEraseRegions } = require_erase_gesture();
   var { Highlights } = require_highlights();
   var { recognizeArrow, ARROW_GAP_MS } = require_arrows();
   var { normalizeCanvas, magnetizeStroke } = require_paper();
@@ -13180,7 +13448,7 @@ var require_engine = __commonJS((exports2, module2) => {
       return this.options.scratchErase && !this.document.captureInk ? findEraseTargets(points, () => this.getContentStrokes().filter((stroke) => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, (stroke) => this.widths.width(stroke)) : [];
     }
     previewEraseTargets(points, state = null) {
-      const result = { active: false, strokeIds: [], highlightIds: [], revision: this.highlights.revision };
+      const result = { active: false, strokeIds: [], highlightIds: [], regions: [], revision: this.highlights.revision };
       if (!this.options.scratchErase || this.document.captureInk)
         return result;
       state ||= { active: false };
@@ -13189,6 +13457,7 @@ var require_engine = __commonJS((exports2, module2) => {
       result.highlightIds = findHighlightEraseTargets(points, this.highlights, state, {
         isFragmentVisible: (fragment, mark) => this.highlightInteractionFilter?.(fragment, mark) !== false && this.highlightEraseFilter?.(fragment, mark) !== false
       });
+      result.regions = previewEraseRegions(points, state);
       return result;
     }
     addHighlight(points, options) {

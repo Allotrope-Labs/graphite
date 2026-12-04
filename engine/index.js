@@ -8,7 +8,7 @@ const {
 } = require("./primitives");
 const { computeBBox, createId } = require("./geometry");
 const { snapPrimitiveStroke } = require("./snapping");
-const { findEraseTargets, findHighlightEraseTargets } = require("./erase-gesture");
+const { findEraseTargets, findHighlightEraseTargets, previewEraseRegions } = require("./erase-gesture");
 const { Highlights } = require("./highlights");
 const { recognizeArrow, ARROW_GAP_MS } = require("./arrows");
 const { normalizeCanvas, magnetizeStroke } = require("./paper");
@@ -749,7 +749,7 @@ class GraphiteEngine {
   }
 
   previewEraseTargets(points,state = null) {
-    const result = {active:false,strokeIds:[],highlightIds:[],revision:this.highlights.revision};
+    const result = {active:false,strokeIds:[],highlightIds:[],regions:[],revision:this.highlights.revision};
     if (!this.options.scratchErase || this.document.captureInk) return result;
     state ||= {active:false};
     result.strokeIds = this.previewErase(points,state).map(stroke => stroke.id);
@@ -759,6 +759,7 @@ class GraphiteEngine {
       // never override hidden comments or closed-answer interaction protection.
       isFragmentVisible:(fragment,mark) => this.highlightInteractionFilter?.(fragment,mark) !== false &&
         this.highlightEraseFilter?.(fragment,mark) !== false});
+    result.regions = previewEraseRegions(points,state);
     return result;
   }
 

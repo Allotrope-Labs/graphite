@@ -293,6 +293,34 @@ test("one scratch removes a briefly touched long ink stroke and the entire inter
   expect(e.undo()).toBe("erase");expect(e.getHighlights()).toEqual([mark]);expect(e.getContentStrokes()[0].id).toBe(target.id);
 });
 
+test("lasso selects enclosed marker footprints and ink together, with fragment protection and one Undo",() => {
+  const e=engine({scratchErase:true}),target=e.addStroke(line(170,80,190),{preserveInk:true});
+  const mark=e.addHighlight(line(175,100,200)),outside=e.addHighlight(line(350,100,380));
+  const scratch=interpolate([[0,-18],[12,18],[24,-18],[36,18],[48,-18],[60,18],[72,-18],[84,18],[96,-18]]);
+  const points=scratch.concat(interpolate([[96,-18],[120,0],[260,0],[260,160],[120,160],[120,15]]).slice(1));
+  const before=e.serialize(),count=e.history.undoCount;
+  e.highlightInteractionFilter=()=>false;expect(e.previewEraseTargets(points).highlightIds).toEqual([]);
+  e.highlightInteractionFilter=()=>true;e.highlightEraseFilter=()=>false;expect(e.previewEraseTargets(points).highlightIds).toEqual([]);
+  e.highlightEraseFilter=()=>true;e.highlightVisibilityFilter=()=>false;expect(e.previewEraseTargets(points).highlightIds).toEqual([]);
+  e.highlightVisibilityFilter=()=>true;
+  expect(e.previewEraseTargets(points)).toMatchObject({strokeIds:[target.id],highlightIds:[mark.id]});
+  expect(e.serialize()).toBe(before);
+  expect(e.addStroke(points)).toMatchObject({erasedStrokeIds:[target.id],erasedHighlightIds:[mark.id]});
+  expect(e.getHighlights().map(m=>m.id)).toEqual([outside.id]);expect(e.history.undoCount).toBe(count+1);
+  expect(e.undo()).toBe("erase");expect(JSON.parse(e.serialize())).toEqual(JSON.parse(before));expect(e.redo()).toBe("erase");
+});
+
+test("lasso containment uses transformed marker footprints rather than original points",() => {
+  const e=engine({scratchErase:true}),inside=e.addHighlight(line(-100,-200,-70)),outside=e.addHighlight(line(170,80,200));
+  const {transformHighlights}=require("../engine/highlights");
+  e.document.highlights=transformHighlights(e.getHighlights(),inside.fragments.map(f=>f.id),{dx:280,dy:280});
+  e.document.highlights=transformHighlights(e.getHighlights(),outside.fragments.map(f=>f.id),{dx:500,dy:500});
+  e.document.highlightRevision++;
+  const points=interpolate([[0,-18],[12,18],[24,-18],[36,18],[48,-18],[60,18],[72,-18],[84,18],[96,-18],
+    [120,0],[260,0],[260,160],[120,160],[120,15]]);
+  expect(e.previewEraseTargets(points).highlightIds).toEqual([inside.id]);
+});
+
 test("words, connected m/w, waves, formulas, underlines and ambiguous sharp zigzags over a marker remain writing",() => {
   const examples = [
     interpolate([[0,4],[10,-6],[20,4],[30,-6],[40,4],[50,-6],[60,4],[70,-6],[80,4]]),

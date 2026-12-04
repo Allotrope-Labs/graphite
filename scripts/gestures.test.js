@@ -195,6 +195,154 @@ describe("scratch erasing", () => {
     }
   });
 
+  test("scratch then lasso selects untouched interior ink live and commits as one erase", () => {
+    for (const live of [false,true]) {
+      const instance=engine({scratchErase:true}), inside=instance.addStroke(path([[180,70],[200,80]]),{preserveInk:true});
+      const outside=instance.addStroke(path([[320,80],[340,80]]),{preserveInk:true});
+      const points=zigzag(), state={active:false}, before=instance.serialize(), count=instance.history.undoCount;
+      if(live)instance.previewEraseTargets(points,state);
+      points.push(...path([[96,-18],[120,0],[260,0],[260,160],[120,160],[120,5]]).slice(1));
+      const preview=instance.previewEraseTargets(points,state);
+      expect(preview.active).toBe(true);expect(preview.regions.length).toBeGreaterThan(0);expect(preview.strokeIds).toEqual([inside.id]);
+      expect(instance.serialize()).toBe(before);
+      expect(instance.addStroke(points,{eraseState:state}).erasedStrokeIds).toEqual([inside.id]);
+      expect(instance.history.undoCount).toBe(count+1);expect(instance.getContentStrokes().map(s=>s.id)).toEqual([outside.id]);
+      expect(instance.undo()).toBe("erase");expect(instance.serialize()).toBe(before);
+      expect(instance.redo()).toBe("erase");expect(instance.getContentStrokes().map(s=>s.id)).toEqual([outside.id]);
+    }
+  });
+
+  test("lasso contour and targets match pen-up when every raw point receives a preview", () => {
+    for(const steps of [1,16,100]) {
+      const instance=engine({scratchErase:true}),target=instance.addStroke([{x:180,y:80}],{preserveInk:true});
+      const points=path([[0,-18],[12,18],[24,-18],[36,18],[48,-18],[60,18],[72,-18],[84,18],[96,-18],
+        [120,0],[260,0],[260,160],[120,160],[120,0]],steps),live=[],state={active:false};
+      let preview;
+      for(const point of points) { live.push(point);preview=instance.previewEraseTargets(live,state); }
+      const direct=instance.previewEraseTargets(points);
+      expect(preview.regions).toEqual(direct.regions);expect(preview.strokeIds).toEqual([target.id]);
+      expect(direct.strokeIds).toEqual(preview.strokeIds);
+      expect(Math.min(...direct.regions[0].map(p=>p.x))).toBeGreaterThanOrEqual(119);
+      expect(Math.min(...direct.regions[0].map(p=>p.y))).toBeGreaterThanOrEqual(-1);
+    }
+  });
+
+  test("generated scratch activation gives the same lasso contour for live and batched input", () => {
+    for(const vertices of scratchContours) {
+      const instance=engine({scratchErase:true}),[lastX,lastY]=vertices.at(-1),x=lastX+150,y=lastY+80;
+      const points=vertices.map(([x,y])=>({x,y})).concat(path([[x,y],[x+160,y],[x+160,y+160],[x,y+160],[x,y]]));
+      const live=[],state={active:false};let preview;
+      for(const point of points) { live.push(point);preview=instance.previewEraseTargets(live,state); }
+      expect(preview.regions.length).toBeGreaterThan(0);expect(preview.regions).toEqual(instance.previewEraseTargets(points).regions);
+    }
+  });
+
+  test("lasso closure is independent of rotation, direction and event density", () => {
+    for(const scale of [.8,1.5])for(const angle of [0,.6,Math.PI/2])for(const direction of [-1,1])for(const steps of [32,160]) {
+      const instance=engine({scratchErase:true});
+      const map=points=>transform(points.map(p=>({...p,x:p.x*scale,y:p.y*scale})),angle);
+      const target=instance.addStroke(map([{x:210,y:100},{x:215,y:100}]),{preserveInk:true});
+      const points=map(zigzag()),state={active:false};instance.previewEraseTargets(points,state);
+      const arc=part=>Array.from({length:steps+1},(_,i)=>({x:210+90*Math.cos(Math.PI+direction*Math.PI*2*part*i/steps),
+        y:100+90*Math.sin(Math.PI+direction*Math.PI*2*part*i/steps)}));
+      const open=points.concat(map(arc(.65)));
+      expect(instance.previewEraseTargets(open,{...state}).strokeIds).toEqual([]);
+      const closed=points.concat(map(arc(.94))),preview=instance.previewEraseTargets(closed,{...state});
+      expect(preview.regions.length).toBeGreaterThan(0);expect(preview.strokeIds).toEqual([target.id]);
+    }
+  });
+
+  test("concave lasso follows the traced region and not its hull or bounding box", () => {
+    const instance=engine({scratchErase:true});
+    const inside=instance.addStroke([{x:150,y:100},{x:160,y:100}],{preserveInk:true});
+    const notch=instance.addStroke([{x:230,y:100},{x:240,y:100}],{preserveInk:true});
+    const points=zigzag().concat(path([[96,-18],[120,0],[300,0],[300,40],[180,40],[180,160],[120,160],[120,0]]).slice(1));
+    expect(instance.previewEraseTargets(points).strokeIds).toEqual([inside.id]);
+    expect(instance.addStroke(points).erasedStrokeIds).toEqual([inside.id]);expect(instance.getContentStrokes()[0].id).toBe(notch.id);
+  });
+
+  test("a gap within a fifth of the outline's size closes while a widely open outline does not", () => {
+    const instance=engine({scratchErase:true}),target=instance.addStroke([{x:180,y:80}],{preserveInk:true});
+    const outline=gap=>zigzag().concat(path([[96,-18],[120,0],[260,0],[260,160],[120,160],[120,gap]]).slice(1));
+    expect(instance.previewEraseTargets(outline(80)).regions).toEqual([]);
+    expect(instance.previewEraseTargets(outline(30)).strokeIds).toEqual([target.id]);
+  });
+
+  test("lasso removes sparse crossings of the virtual closing edge and compiled interior ink only", () => {
+    const instance=engine({scratchErase:true});
+    const inner=createStroke([{x:180,y:80}],{id:"inner"}),outside=createStroke([{x:350,y:80}],{id:"outside"});
+    instance.document.addNode({id:"text",kind:"text",strokes:[inner,outside],bbox:require("../engine/geometry").bboxOfStrokes([inner,outside])});
+    const crossing=instance.addStroke([{x:105,y:15},{x:135,y:15}],{preserveInk:true});
+    const points=zigzag().concat(path([[96,-18],[120,0],[260,0],[260,160],[120,160],[120,30]]).slice(1));
+    expect(instance.previewEraseTargets(points).strokeIds.sort()).toEqual([inner.id,crossing.id].sort());
+    instance.addStroke(points);expect(instance.getNodes()[0].strokes.map(s=>s.id)).toEqual([outside.id]);
+    instance.undo();expect(instance.getNodes()[0].strokes.map(s=>s.id)).toEqual([inner.id,outside.id]);
+  });
+
+  test("a closed lasso stays selected after moving away, supports a second loop and skips move gaps", () => {
+    const instance=engine({scratchErase:true}), a=instance.addStroke([{x:170,y:80}],{preserveInk:true});
+    const b=instance.addStroke([{x:370,y:80}],{preserveInk:true}), gap=instance.addStroke([{x:260,y:80}],{preserveInk:true});
+    const points=zigzag(),state={active:false};instance.previewEraseTargets(points,state);
+    points.push(...path([[96,-18],[120,0],[220,0],[220,150],[120,150],[120,0]]).slice(1));
+    expect(instance.previewEraseTargets(points,state).strokeIds).toEqual([a.id]);
+    points.push(...path([[120,0],[320,0],[420,0],[420,150],[320,150],[320,0],[500,-50]]).slice(1));
+    expect(instance.previewEraseTargets(points,state).strokeIds).toEqual([a.id,b.id]);
+    expect(instance.previewEraseTargets(points).strokeIds).toEqual([a.id,b.id]);
+    const disconnected=createStroke([{x:100,y:80},{x:240,y:80,move:true}]);
+    expect(findEraseTargets(points,[disconnected])).toEqual([]);
+    expect(instance.addStroke(points,{eraseState:state}).erasedStrokeIds).toEqual([a.id,b.id]);
+    expect(instance.getContentStrokes()[0].id).toBe(gap.id);
+  });
+
+  test("loops require scratch activation; open strokes, retracing and tiny loops add no lasso area", () => {
+    const loop=path([[120,0],[240,0],[240,150],[120,150],[120,0]]);
+    const instance=engine({scratchErase:true}),target=instance.addStroke([{x:170,y:80}],{preserveInk:true});
+    expect(instance.previewEraseTargets(loop)).toMatchObject({active:false,regions:[],strokeIds:[]});
+    for(const continuation of [path([[96,-18],[240,-18],[96,-18],[240,-18],[96,-18]]),
+      path([[96,-18],[110,-18],[110,-10],[104,-10],[104,-18]]),path([[96,-18],[240,-18],[240,140]])]) {
+      const result=instance.previewEraseTargets(zigzag().concat(continuation.slice(1)));
+      expect(result.active).toBe(true);expect(result.regions).toEqual([]);expect(result.strokeIds).toEqual([]);
+    }
+    instance.document.captureInk=true;expect(instance.previewEraseTargets(zigzag().concat(loop)).regions).toEqual([]);
+    expect(instance.addStroke(zigzag().concat(loop)).gesture).toBeUndefined();instance.document.captureInk=false;
+    instance.configure({scratchErase:false});expect(instance.previewEraseTargets(zigzag().concat(loop)).strokeIds).toEqual([]);
+    expect(instance.getContentStrokes()[0].id).toBe(target.id);
+  });
+
+  test("move breaks cannot close an unfinished lasso and preserve previously completed regions", () => {
+    const instance=engine({scratchErase:true}),target=instance.addStroke([{x:180,y:80}],{preserveInk:true});
+    const points=zigzag(),state={active:false};instance.previewEraseTargets(points,state);
+    points.push(...path([[96,-18],[120,0],[260,0],[260,160],[120,160]]).slice(1),{x:120,y:0,move:true});
+    expect(instance.previewEraseTargets(points,state)).toMatchObject({regions:[],strokeIds:[]});
+    points.push(...path([[120,0],[260,0],[260,160],[120,160],[120,0]]).slice(1));
+    expect(instance.previewEraseTargets(points,state).strokeIds).toEqual([target.id]);
+    points.push({x:500,y:500,move:true},{x:600,y:600});
+    expect(instance.previewEraseTargets(points,state).strokeIds).toEqual([target.id]);
+  });
+
+  test("overlapping lasso regions retain their union including ink in the overlap", () => {
+    const instance=engine({scratchErase:true});
+    const targets=[150,220,290].map(x=>instance.addStroke([{x,y:80}],{preserveInk:true}));
+    const outside=instance.addStroke([{x:350,y:80}],{preserveInk:true});
+    const points=zigzag().concat(path([[96,-18],[120,0],[260,0],[260,160],[120,160],[120,0],
+      [180,-10],[320,-10],[320,150],[180,150],[180,-10]]).slice(1));
+    const preview=instance.previewEraseTargets(points);
+    expect(preview.regions).toHaveLength(2);expect(preview.strokeIds).toEqual(targets.map(s=>s.id));
+    instance.addStroke(points);expect(instance.getContentStrokes().map(s=>s.id)).toEqual([outside.id]);
+  });
+
+  test("lasso erasing respects hidden/protected ink and consumes an empty region without history", () => {
+    const instance=engine({scratchErase:true});
+    instance.addStroke([{x:170,y:80}],{preserveInk:true});instance.eraseTargetFilter=()=>false;
+    const undone=instance.addStroke([{x:400,y:80}],{preserveInk:true});instance.undo();
+    const points=zigzag().concat(path([[96,-18],[120,0],[240,0],[240,150],[120,150],[120,0]]).slice(1));
+    const before=instance.serialize(),count=instance.history.undoCount;
+    expect(instance.previewEraseTargets(points).regions.length).toBeGreaterThan(0);
+    expect(instance.addStroke(points)).toMatchObject({gesture:"erase",changed:false});
+    expect(instance.serialize()).toBe(before);expect(instance.history.undoCount).toBe(count);
+    expect(instance.redo()).toBe("stroke");expect(instance.getContentStrokes().some(s=>s.id===undone.id)).toBe(true);
+  });
+
   test("removing the final stroke clears bindings and barriers; redo and reload keep it deleted", () => {
     const instance = engine({scratchErase:true,lineMinVoxels:4});
     instance.addStroke(path([[0,0],[100,0]]));
