@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.17.0 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.17.3 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -46,7 +46,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.17.0**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.17.3**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -55,10 +55,12 @@ Graphite is under active private development. The current plugin version is
   uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
   for pen input, while Windows can also use Raw Input.
 
-Version 0.17.0 protects handwriting from false arrow/bullet substitutions
-and reuses recognition across previews. The build passed 1,068 tests and isolated
-Obsidian worker/fallback/save checks. Strict frame-budget goals remain partially
-met.
+Version 0.17.3 adds pen styling, pressure-responsive handwriting, persistent
+highlights, Pie resets and lasso erasing. It also preserves Pie contact through
+mapped pen buttons and reduces Pan transition and viewport work. The build passed
+1,295 tests. Pan timings are synthetic CPU
+measurements; browser paint and physical-pen validation remain outstanding.
+See the [changelog](docs/CHANGELOG.md) for current changes and limits.
 
 ## Install a development copy
 

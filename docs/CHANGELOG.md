@@ -1,5 +1,57 @@
 # Changelog
 
+## [0.17.3] - 2026-12-05
+
+Improve pen styling, erasing and navigation. Changes since 0.17.0, including
+the intervening development commits.
+
+### Added
+
+- Shared Pie controls for pen width, color and pen type, including
+  pressure-responsive handwriting and persistent chisel highlights. Ink styling
+  and highlight ownership survive transforms, previews, save/load and Undo/Redo.
+- Quick reset badges for width, smoothing and color on either Pie page, with
+  continuous cursor movement around the menu boundary.
+- Lasso erasing in the same contact as a scratch gesture, covering ordinary ink
+  and highlights. The preview preserves the document, protected/hidden content
+  stays intact, and a completed erase uses one Undo entry.
+
+### Fixed
+
+- Keep Pie open through a mapped pen button's synthetic tip-up, hold and
+  recontact, including weak or zero pressure and motion between button edges.
+  Mixed native/Space input switches pages once; a missing release is bounded.
+- Highlight the ordinary sector under a stationary pointer immediately after a
+  Pie page switch, including its settings preview and lift-to-confirm action.
+- Prevent Pan from leaving a dot, extra Undo entry or accidental Pie activation
+  after tablet button interruptions. Retract only the associated speculative
+  stroke while restoring Redo and evicted history entries; ordinary taps and
+  unrelated edits remain intact.
+- Avoid restoring and rendering the whole page when retracting a simple appended
+  stroke. Reuse stationary SVG, VDB fields and saved highlights, and defer an
+  already-applied compilation's render until navigation ends.
+- Pause recognition, compilation and serialization as soon as Pan is pressed,
+  including before its first pointer packet. Resume interrupted saves after
+  navigation without restarting the timer twice.
+- Activate scratch erasing from pen motion even on empty paper; empty gestures
+  preserve the existing Redo branch.
+
+### Changed
+
+- Apply coalesced Pan viewport updates once per interior packet while preserving
+  every sample's edge clamping, easing and release velocity. Canvas growth,
+  direction reversals and rounded Windows scroll offsets retain coverage.
+- Validation passed 1,295 tests, and bundled-plugin,
+  Windows and three-file installation checks. On a synthetic 800-field page,
+  recontact-to-Pan CPU time fell from about 179 ms to 4.3 ms; a 1,000-packet,
+  16-sample stream used 1,003 camera updates instead of 16,002.
+
+### Remaining limits
+
+- Pan measurements use Bun and a test DOM, not browser paint or a physical pen.
+  The first pen-up on an 800-field page still took about 57 ms to create cold
+  history snapshots; with a warm history cache it took about 6.5 ms.
+
 ## [0.17.0] - 2026-12-01
 
 Protect handwriting from false symbol substitutions and reuse recognition work
@@ -438,6 +490,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.17.3]: https://github.com/DM-13-Prod/graphite/compare/0.17.0...0.17.3
 [0.17.0]: https://github.com/DM-13-Prod/graphite/compare/0.16.7...0.17.0
 [0.16.7]: https://github.com/DM-13-Prod/graphite/compare/0.16.6...0.16.7
 [0.16.6]: https://github.com/DM-13-Prod/graphite/compare/0.16.0...0.16.6
