@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.17.4] - 2026-12-05
+
+Refresh Pie and free the canvas immediately after an empty lift. This published
+release also includes the pen styling, highlights and lasso erasing documented
+under 0.17.3; the previous published GitHub Release was 0.17.0.
+
+### Added
+
+- Optional **Huion Fix** under **Settings → Graphite → Pen gestures**, shared by
+  Pie, Pan and the settings test pad. It defaults off and remembers the choice.
+  Driver recovery handles false lifts, late native/Space/context-menu events and
+  replacement pointer IDs without creating stray ink or Undo entries.
+
+### Changed
+
+- Give Pie a flat graphite ring with outline icons, hover labels and values,
+  aligned reset badges, a transparent center and a high-contrast pointer.
+- Reveal Pie from the center and switch pages with a clockwise fan of full-size
+  leaves. Rapid switches keep earlier motion continuous underneath the new page;
+  pages and animation layers are reused, with reduced-motion support.
+- Keep zoom and comment HUD backgrounds opaque in normal, hover and disabled
+  states. Disabled comments use a muted icon rather than fading the whole button.
+
+### Fixed
+
+- Start closing empty Pie selections immediately and release the canvas, cursor,
+  HUD and pointer capture in the same event. A passive recovery record no longer
+  blocks new input or clears a later stroke when its timer expires.
+- Bound ordinary Pie recovery to 125 ms; Huion Fix uses a 400 ms recovery window
+  with an 800 ms total limit for missing button releases. Hover and repeat keys
+  cannot prolong it. Keep document recognition outside the recovery window.
+- Apply the Huion choice consistently to Pan. Ordinary input preserves completed
+  strokes; expanded recovery retracts only the associated false stroke and keeps
+  Undo/Redo intact. Continuous contact retains its purpose across mode changes.
+- Activate pen taps on zoom and comments at tip-up even when the driver omits
+  click. Ignore duplicate clicks, drags, barrel/eraser contacts and cancellations;
+  mouse and keyboard activation remain available.
+
+### Validation
+
+- Passed 1,323 tests across 41 files and isolated Obsidian renderer checks for
+  recovery, HUD input, SVG paint, text fit, hover continuity and rapid switches.
+
 ## [0.17.3] - 2026-12-05
 
 Improve pen styling, erasing and navigation. Changes since 0.17.0, including
@@ -490,6 +533,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.17.4]: https://github.com/DM-13-Prod/graphite/compare/0.17.3...0.17.4
 [0.17.3]: https://github.com/DM-13-Prod/graphite/compare/0.17.0...0.17.3
 [0.17.0]: https://github.com/DM-13-Prod/graphite/compare/0.16.7...0.17.0
 [0.16.7]: https://github.com/DM-13-Prod/graphite/compare/0.16.6...0.16.7
