@@ -457,6 +457,30 @@ class GraphiteDocument {
     reconcileHighlights(this);
   }
 
+  retractWetAppend(before, after) {
+    // A tablet's synthetic tip-up usually appended one dot. Keep stationary
+    // ink, VDB owners and renderer caches intact instead of restoring the page.
+    if (!before || !after || after.wetStrokes.length !== before.wetStrokes.length + 1 ||
+      this.wetStrokes.length !== after.wetStrokes.length || this.nodes.length !== after.nodes.length ||
+      before.nodes.length !== after.nodes.length) return false;
+    const unchanged = (items, snapshots, cache, node = false) => items.length === snapshots.length && items.every((item, i) => {
+      const saved = cache.get(item);
+      return saved?.copy === snapshots[i] && Object.keys(saved.source).length === Object.keys(item).length - Number(node) &&
+        Object.keys(saved.source).every(key => saved.source[key] === item[key]) &&
+        (!node || unchanged(item.strokes, snapshots[i].strokes, this.historyStrokeCache));
+    });
+    if (before.nodes.some((node, i) => node !== after.nodes[i]) ||
+      before.wetStrokes.some((stroke, i) => stroke !== after.wetStrokes[i]) ||
+      !unchanged(this.nodes, after.nodes, this.historyNodeCache, true) ||
+      !unchanged(this.wetStrokes, after.wetStrokes, this.historyStrokeCache)) return false;
+    const stroke = this.wetStrokes.at(-1);
+    if (stroke.barrier || stroke.primitive) return false;
+    const { equalValue } = require("./cooperative");
+    if (Object.keys(before).some(key => key !== "nodes" && key !== "wetStrokes" && !equalValue(before[key], after[key]))) return false;
+    this.removeWetStroke(stroke.id, { preserveHighlights: true });
+    return true;
+  }
+
   rebuildIndexesAndGrid() {
     this.wetIndex.clear();
     this.nodeIndex.clear();

@@ -124,6 +124,50 @@ describe("long writing regressions", () => {
     expect(engine.getWetStrokes()).toHaveLength(2);
   });
 
+  test("retracting an appended dot keeps stationary fields, grid owners and saved highlight objects without a rebuild", () => {
+    const engine = makeEngine(), document = engine.document;
+    document.nodes = Array.from({ length: 400 }, (_, i) => {
+      const stroke = createStroke(handwriting(i % 10 * 80).map(p => ({ ...p, y:p.y + Math.floor(i / 10) * 80 })), { id:`pan-ink-${i}` });
+      return { id:`pan-field-${i}`, kind:"text", strokes:[stroke], bbox:stroke.bbox };
+    });
+    document.rebuildIndexesAndGrid(); engine.addHighlight([{ x:20, y:4000 }, { x:80, y:4000 }]); engine.history.clear();
+    const saved = engine.serialize(), nodes = document.nodes.slice(), highlights = document.highlights;
+    const owners = new Map(document.grid.owners), checkpoint = engine.history.checkpoint();
+    const dot = engine.addStroke([{ x:2000, y:2000 }], { preserveInk:true }), entry = engine.history.entries.at(-1);
+    document.rebuildIndexesAndGrid = () => { throw new Error("Pan must not rebuild stationary geometry"); };
+    document.mergeContentNodesByFieldOverlap = () => { throw new Error("Pan must not cluster stationary fields"); };
+    expect(document.retractWetAppend(entry.before, entry.after)).toBe(true);
+    expect(engine.history.rollback(checkpoint, entry)).toBe(true);
+    expect(engine.serialize()).toBe(saved); expect(document.highlights).toBe(highlights);
+    expect(document.grid.owners.size).toBe(owners.size); expect(document.grid.hasOwner(dot.id)).toBe(false);
+    for (let i = 0; i < nodes.length; i++) {
+      expect(document.nodes[i]).toBe(nodes[i]); expect(document.grid.owners.get(nodes[i].id)).toBe(owners.get(nodes[i].id));
+    }
+    expect(engine.history.bytes).toBe(0); expect(engine.history.retained.size).toBe(0);
+  });
+
+  test("append retraction declines recognition edits, barriers and replaced stationary geometry without changing the document", () => {
+    for (const reason of ["node", "wet", "metadata", "barrier", "current-node", "current-stroke", "removed-stroke"]) {
+      const engine = makeEngine(), document = engine.document;
+      const wet = engine.addStroke(handwriting(), { preserveInk:true });
+      const stroke = createStroke(handwriting(200)); document.addNode({ id:"saved", kind:"text", strokes:[stroke], bbox:stroke.bbox });
+      const before = document.captureHistoryState();
+      if (reason === "node") document.nodes[0].bbox = { ...document.nodes[0].bbox, maxX:1000 };
+      if (reason === "wet") wet.writingText = true;
+      if (reason === "metadata") document.separations = [{ id:"cut", strokeIds:[wet.id] }];
+      const dot = document.createStroke([{ x:2000, y:2000 }]);
+      if (reason === "barrier") { dot.primitive = "line"; dot.barrier = true; }
+      document.addWetStroke(dot);
+      const after = document.captureHistoryState();
+      if (reason === "current-node") document.nodes[0].bbox = { ...document.nodes[0].bbox, maxX:2000 };
+      if (reason === "current-stroke") stroke.points = [{ x:4000, y:4000 }];
+      if (reason === "removed-stroke") document.nodes[0].strokes.pop();
+      const saved = engine.serialize();
+      expect(document.retractWetAppend(before, after), reason).toBe(false);
+      expect(engine.serialize(), reason).toBe(saved); expect(document.getWetStroke(dot.id)).toBe(dot);
+    }
+  });
+
   test("cached recognition preserves preview and direct-compile geometry and invalidates when options change", () => {
     const cached = makeEngine(), direct = makeEngine();
     for (let index = 0; index < 20; index += 1) {

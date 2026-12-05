@@ -4,6 +4,7 @@ class HistoryStack {
     this.entries = [];
     this.index = 0;
     this.maxBytes=maxBytes;this.bytes=0;this.retained=new Map();
+    this.revision = 0;
   }
 
   retain(value){
@@ -25,6 +26,7 @@ class HistoryStack {
     if (!entry) {
       return;
     }
+    this.revision++;
     for(const removed of this.entries.splice(this.index))this.release(removed);
     this.retain(entry);
     this.entries.push(entry);
@@ -36,6 +38,7 @@ class HistoryStack {
     if (this.index === 0) {
       return null;
     }
+    this.revision++;
     this.index -= 1;
     return this.entries[this.index];
   }
@@ -44,15 +47,40 @@ class HistoryStack {
     if (this.index >= this.entries.length) {
       return null;
     }
+    this.revision++;
     const entry = this.entries[this.index];
     this.index += 1;
     return entry;
   }
 
   clear() {
+    this.revision++;
     this.retained.clear();this.bytes=0;
     this.entries.length = 0;
     this.index = 0;
+  }
+
+  checkpoint() {
+    return { owner: this, entries: this.entries.slice(), index: this.index, revision: this.revision };
+  }
+
+  // Retract exactly one speculative input, including the Redo branch and any
+  // entries evicted by its memory limit. Intervening edits/Undo invalidate it.
+  rollback(checkpoint, entry) {
+    if (!entry || checkpoint.owner !== this || this.revision !== checkpoint.revision + 1 || this.index !== this.entries.length ||
+        this.entries.at(-1) !== entry) return false;
+    // With no earlier history the speculative entry owns the complete table.
+    // Avoid recursively releasing all saved page geometry on the button edge.
+    if (!checkpoint.entries.length) {
+      this.retained.clear(); this.bytes = 0;
+      this.entries = []; this.index = 0; this.revision++;
+      return true;
+    }
+    for (const retained of checkpoint.entries) this.retain(retained);
+    for (const removed of this.entries) this.release(removed);
+    this.entries = checkpoint.entries.slice(); this.index = checkpoint.index;
+    this.revision++;
+    return true;
   }
 
   canUndo() {

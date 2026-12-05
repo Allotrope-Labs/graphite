@@ -37,11 +37,11 @@ const RESET_COMPACT_POINTER_RADIUS = RESET_COMPACT_RADIUS * SVG_SCALE;
 const RESET_BEVEL_DEG = 30;
 const RESET_BEVEL_SIN = Math.sin(RESET_BEVEL_DEG * Math.PI / 180);
 const SECTION_REARM_PX = 8;
-// Windows tablet mappings can send tip-up, Space, then a new tip-down at the
-// same point. Confirm an all-buttons-up
-// release before discarding the contact; hover must not move its selection.
+// Windows tablet mappings can hide tip contact for the entire button hold.
+// Confirm an all-buttons-up release only after the last button edge; hover must
+// not move its selection. A separate watchdog bounds missing button releases.
 const RELEASE_GRACE_MS = 140;
-const RECONTACT_PX = 12;
+const RELEASE_HOLD_MS = 5000;
 
 const SECTORS = [
   { id: "top", label: "Трансформация", toolId: "transform", angle: -90, tone: 1 },
@@ -860,14 +860,30 @@ class PressurePieMenu {
   }
 
   keyDown(event) {
+    const down = this.sectionButton.spaceDown;
     const consumed = this.sectionButton.keyDown(event, this.isOpen);
     if (consumed && this.pendingRelease) {
       this.pendingRelease.button = true;
       this.pendingRelease.cancelSelection = true;
+      if (!down && this.sectionButton.spaceDown) this.scheduleRelease();
     }
     return consumed;
   }
-  keyUp(event) { return this.sectionButton.keyUp(event); }
+  keyUp(event) {
+    const held = this.sectionButton.isHeld;
+    const consumed = this.sectionButton.keyUp(event);
+    if (consumed && held && !this.sectionButton.isHeld && this.pendingRelease) this.scheduleRelease();
+    return consumed;
+  }
+
+  scheduleRelease(waitForButton = true) {
+    if (this.releaseTimer !== null) this.win.clearTimeout(this.releaseTimer);
+    const held = waitForButton && this.sectionButton.isHeld;
+    this.releaseTimer = this.win.setTimeout(() => {
+      if (held) this.sectionButton.reset({ preserveRelease: true });
+      this.confirmRelease();
+    }, held ? RELEASE_HOLD_MS : RELEASE_GRACE_MS);
+  }
 
   cancelPendingRelease() {
     if (this.releaseTimer !== null) this.win.clearTimeout(this.releaseTimer);
@@ -906,8 +922,12 @@ class PressurePieMenu {
       }
       if (barrel) pending.button = pending.cancelSelection = true;
       if (contactPacket && tipContact) {
-        if (pending.button && this.distance(this.point(event), pending.point) <= RECONTACT_PX) {
+        if (pending.button) {
           const taps = pending.taps;
+          // The driver interruption can hide real motion on either button edge.
+          // The same pen's renewed tip contact, not proximity to its old point,
+          // continues Pie. Select a queued page change at this current position.
+          this.position = this.point(event);
           this.cancelPendingRelease();
           for (let i = 0; i < taps; i++) this.toggleSection();
           // The host consumes/re-captures this tip-down as the same Pie contact.
@@ -917,7 +937,11 @@ class PressurePieMenu {
         return false;
       }
       if (contactPacket || event.type === "pointerup" || event.type === "lostpointercapture") {
-        if (barrel) button.pointer(event, true);
+        if (barrel) {
+          const held = button.isHeld;
+          button.pointer(event, true);
+          if (held !== button.isHeld) this.scheduleRelease();
+        }
         button.rememberPointerTime(event);
         button.consume(event);
         return true;
@@ -928,11 +952,13 @@ class PressurePieMenu {
     if ((event.type === "pointerup" && event.button === 0 || lostAfterButton) &&
         event.buttons === 0 && event.pressure === 0) {
       const point = this.point(releasePoint);
-      this.pendingRelease = { point: this.point(event), sample: { clientX: point.x, clientY: point.y, pressure: 0 },
+      this.pendingRelease = { sample: { clientX: point.x, clientY: point.y, pressure: 0 },
         button: button.isHeld || Boolean(recent), taps: 0,
         cancelSelection: this.cancelSelection || button.isHeld || event.type === "lostpointercapture" };
       button.rememberPointerTime(event);
-      this.releaseTimer = this.win.setTimeout(() => this.confirmRelease(), RELEASE_GRACE_MS);
+      // Native all-buttons-up without a mapping still confirms a simultaneous
+      // physical lift. A later mapped/native press may extend this short grace.
+      this.scheduleRelease(button.spaceDown);
       button.consume(event);
       return true;
     }
@@ -961,11 +987,15 @@ class PressurePieMenu {
     this.resetNavigation = false;
     const outgoing = this.pageEl, direction = this.section === "tools" ? 1 : -1;
     this.section = this.section === "tools" ? "settings" : "tools";
-    this.sectionGuard = this.position && this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
     this.pageEl = this.buildPage();
     outgoing.parentNode.insertBefore(this.pageEl, this.pointerEl);
     outgoing.setAttribute("aria-hidden", "true");
     this.menuEl.setAttribute("data-section", this.section);
+    // Ordinary sectors follow the stationary pointer onto the new page. Keep
+    // guards for an inset opening or a reset that still needs a fresh hover.
+    const sector = this.hitTest(this.position);
+    if (sector?.resetId) this.sectionGuard = { ...this.position };
+    else this.setActiveSector(sector);
     // The pointer and anchor never rotate. Retiring an interrupted page also
     // retires its inert outgoing surface, using the selectors' shared timeline.
     playMenuPageTransition(this, this.menuEl, [
@@ -1042,6 +1072,7 @@ module.exports = {
   PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,
   pieAction,
   PIE_RELEASE_GRACE_MS: RELEASE_GRACE_MS,
+  PIE_RELEASE_HOLD_MS: RELEASE_HOLD_MS,
   PIE_RESET_PREVIEW_GAP: RESET_COMPACT_RADIUS + 8,
   pieSectorForPen,
   pieDurationForPressure: durationForPressure

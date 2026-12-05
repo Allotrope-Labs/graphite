@@ -7764,6 +7764,24 @@ var require_document = __commonJS((exports2, module2) => {
       this.mergeContentNodesByFieldOverlap();
       reconcileHighlights(this);
     }
+    retractWetAppend(before, after) {
+      if (!before || !after || after.wetStrokes.length !== before.wetStrokes.length + 1 || this.wetStrokes.length !== after.wetStrokes.length || this.nodes.length !== after.nodes.length || before.nodes.length !== after.nodes.length)
+        return false;
+      const unchanged = (items, snapshots, cache, node = false) => items.length === snapshots.length && items.every((item, i) => {
+        const saved = cache.get(item);
+        return saved?.copy === snapshots[i] && Object.keys(saved.source).length === Object.keys(item).length - Number(node) && Object.keys(saved.source).every((key) => saved.source[key] === item[key]) && (!node || unchanged(item.strokes, snapshots[i].strokes, this.historyStrokeCache));
+      });
+      if (before.nodes.some((node, i) => node !== after.nodes[i]) || before.wetStrokes.some((stroke2, i) => stroke2 !== after.wetStrokes[i]) || !unchanged(this.nodes, after.nodes, this.historyNodeCache, true) || !unchanged(this.wetStrokes, after.wetStrokes, this.historyStrokeCache))
+        return false;
+      const stroke = this.wetStrokes.at(-1);
+      if (stroke.barrier || stroke.primitive)
+        return false;
+      const { equalValue } = require_cooperative();
+      if (Object.keys(before).some((key) => key !== "nodes" && key !== "wetStrokes" && !equalValue(before[key], after[key])))
+        return false;
+      this.removeWetStroke(stroke.id, { preserveHighlights: true });
+      return true;
+    }
     rebuildIndexesAndGrid() {
       this.wetIndex.clear();
       this.nodeIndex.clear();
@@ -8990,6 +9008,7 @@ var require_history = __commonJS((exports2, module2) => {
       this.maxBytes = maxBytes;
       this.bytes = 0;
       this.retained = new Map;
+      this.revision = 0;
     }
     retain(value) {
       if (!value || typeof value !== "object")
@@ -9021,6 +9040,7 @@ var require_history = __commonJS((exports2, module2) => {
       if (!entry) {
         return;
       }
+      this.revision++;
       for (const removed of this.entries.splice(this.index))
         this.release(removed);
       this.retain(entry);
@@ -9033,6 +9053,7 @@ var require_history = __commonJS((exports2, module2) => {
       if (this.index === 0) {
         return null;
       }
+      this.revision++;
       this.index -= 1;
       return this.entries[this.index];
     }
@@ -9040,15 +9061,40 @@ var require_history = __commonJS((exports2, module2) => {
       if (this.index >= this.entries.length) {
         return null;
       }
+      this.revision++;
       const entry = this.entries[this.index];
       this.index += 1;
       return entry;
     }
     clear() {
+      this.revision++;
       this.retained.clear();
       this.bytes = 0;
       this.entries.length = 0;
       this.index = 0;
+    }
+    checkpoint() {
+      return { owner: this, entries: this.entries.slice(), index: this.index, revision: this.revision };
+    }
+    rollback(checkpoint, entry) {
+      if (!entry || checkpoint.owner !== this || this.revision !== checkpoint.revision + 1 || this.index !== this.entries.length || this.entries.at(-1) !== entry)
+        return false;
+      if (!checkpoint.entries.length) {
+        this.retained.clear();
+        this.bytes = 0;
+        this.entries = [];
+        this.index = 0;
+        this.revision++;
+        return true;
+      }
+      for (const retained of checkpoint.entries)
+        this.retain(retained);
+      for (const removed of this.entries)
+        this.release(removed);
+      this.entries = checkpoint.entries.slice();
+      this.index = checkpoint.index;
+      this.revision++;
+      return true;
     }
     canUndo() {
       return this.index > 0;

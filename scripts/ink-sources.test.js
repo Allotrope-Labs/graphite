@@ -65,6 +65,45 @@ test("history accounts shared geometry once and evicts old entries within its me
   expect(history.canRedo()).toBe(false); history.clear(); expect(history.bytes).toBe(0); expect(history.retained.size).toBe(0);
 });
 
+test("retracting a speculative contact restores evicted history, shared retention and the original Redo branch", () => {
+  for (const redo of [false, true]) for (const limit of [2, 200]) {
+    const history = new HistoryStack(limit), shared = { points: [{ x: 1, y: 2 }] };
+    history.record({ label: "one", before: {}, after: shared });
+    history.record({ label: "two", before: shared, after: { value: 2 } });
+    if (redo) history.undo();
+    const before = history.checkpoint(), bytes = history.bytes, refs = new Map([...history.retained].map(([key, value]) => [key, { ...value }]));
+    const entry = { label: "speculative", before: shared, after: { value: 3 } }; history.record(entry);
+    expect(history.rollback(before, entry)).toBe(true);
+    expect(history.entries).toEqual(before.entries); expect(history.index).toBe(before.index);
+    expect(history.bytes).toBe(bytes); expect(history.retained).toEqual(refs); expect(history.canRedo()).toBe(redo);
+    expect(history.rollback(before, entry)).toBe(false);
+    history.clear(); expect(history.bytes).toBe(0); expect(history.retained.size).toBe(0);
+  }
+});
+
+test("a speculative history checkpoint cannot roll back intervening edits, Undo/Redo or a cleared history", () => {
+  for (const change of ["edit", "undo", "undo-redo", "clear"]) {
+    const history = new HistoryStack(); history.record({ label: "one", before: {}, after: {} });
+    const before = history.checkpoint(), entry = { label: "speculative", before: {}, after: {} }; history.record(entry);
+    if (change === "edit") history.record({ label: "edit", before: {}, after: {} });
+    else if (change === "clear") history.clear();
+    else { history.undo(); if (change === "undo-redo") history.redo(); }
+    const entries = history.entries.slice(), index = history.index, bytes = history.bytes;
+    expect(history.rollback(before, entry)).toBe(false);
+    expect(history.entries).toEqual(entries); expect(history.index).toBe(index); expect(history.bytes).toBe(bytes);
+  }
+});
+
+test("retracting the first contact clears retention without a recursive page release", () => {
+  const history = new HistoryStack(), checkpoint = history.checkpoint();
+  const entry = { label:"stroke", before:{ points:Array.from({ length:10000 }, (_, x) => ({ x, y:0 })) }, after:{} };
+  history.record(entry); expect(history.bytes).toBeGreaterThan(100000);
+  history.release = () => { throw new Error("The first speculative contact owns the entire retention table"); };
+  expect(history.rollback(checkpoint, entry)).toBe(true);
+  expect(history.bytes).toBe(0); expect(history.retained.size).toBe(0); expect(history.undoCount).toBe(0);
+  expect(history.rollback(checkpoint, entry)).toBe(false);
+});
+
 test("cost-bounded recognition cache keeps recent hits and cached misses under entry and byte limits", () => {
   const cache = new BoundedCache(3,1024);
   cache.set("negative",null); cache.set("b",2); cache.set("c",3); expect(cache.get("negative")).toBeNull(); cache.set("d",4);
