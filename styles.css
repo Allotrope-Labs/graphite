@@ -484,6 +484,7 @@
   height: var(--input-height, 30px);
   box-sizing: border-box;
   pointer-events: auto;
+  opacity: 1;
   color: var(--text-muted);
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
@@ -491,7 +492,8 @@
   box-shadow: none;
   touch-action: manipulation;
 }
-.graphite-hud-button:hover { background: var(--background-modifier-hover); }
+.graphite-hud-button:hover { background: var(--background-secondary-alt); }
+.graphite-hud-button[aria-disabled="true"] { opacity: 1; }
 .graphite-hud-button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .graphite-zoom {
   min-width: 60px;
@@ -503,7 +505,7 @@
 .graphite-comments-toggle.is-visible { color: var(--text-normal); border-color: transparent; }
 .graphite-comments-slash { transition: stroke-dashoffset 120ms cubic-bezier(.4,0,.6,1); }
 .graphite-comments-toggle.is-visible .graphite-comments-slash { visibility: hidden; transition: stroke-dashoffset 120ms cubic-bezier(.4,0,.6,1), visibility 0s 120ms; }
-.graphite-comments-toggle[aria-disabled="true"] { cursor: default; opacity: .65; }
+.graphite-comments-toggle[aria-disabled="true"] { cursor: default; color: var(--text-faint); }
 .graphite-comments-toggle[aria-disabled="true"]:hover { background: var(--background-secondary); }
 @media (pointer: coarse) { .graphite-hud-button { height: 44px; } .graphite-comments-toggle { width: 44px; } }
 
@@ -1200,14 +1202,14 @@
   width: 220px;
   height: 220px;
   opacity: 0;
-  transform: translate(-50%, -50%) scale(0.96);
+  transform: translate(-50%, -50%);
   transform-origin: 50% 50%;
   transition: opacity 120ms ease, transform 140ms ease;
 }
 
 .graphite-pie.is-open {
   opacity: 1;
-  transform: translate(-50%, -50%) scale(1);
+  transform: translate(-50%, -50%);
 }
 
 .graphite-pie.is-closing {
@@ -1216,19 +1218,26 @@
   transition-duration: 120ms;
 }
 
-.graphite-pie svg {
+.graphite-pie > svg {
   width: 100%;
   height: 100%;
   overflow: visible;
 }
 
 .graphite-pie[data-section="settings"],
-.graphite-pie-page[data-section="settings"] {
+.graphite-pie-page[data-section="settings"],
+.graphite-pie-trail[data-section="settings"] {
   --graphite-pie-accent: var(--color-cyan, #68c6c0);
 }
 
-.graphite-pie-page[data-section="tools"] { --graphite-pie-accent: var(--interactive-accent); }
-.graphite-pie-page { transform-origin: 0 0; }
+.graphite-pie-page[data-section="tools"], .graphite-pie-trail[data-section="tools"] { --graphite-pie-accent: var(--interactive-accent); }
+.graphite-pie-page, .graphite-pie-ring, .graphite-pie-reveal-circle, .graphite-pie-petal { transform-origin: 0 0; }
+.graphite-pie-reveal-circle, .graphite-pie-petal { transform-box: view-box; will-change: transform; }
+.graphite-pie-petal { will-change: transform, opacity; }
+.graphite-pie-petal-content, .graphite-pie-resets { will-change: opacity; }
+.graphite-pie-rim { fill: none; stroke: color-mix(in srgb, var(--graphite-text) 24%, transparent); stroke-width: 1; pointer-events: none; }
+.graphite-pie-separator { fill: none; stroke: color-mix(in srgb, var(--graphite-text) 20%, var(--graphite-surface)); stroke-width: 1; pointer-events: none; }
+.graphite-pie-inner-collar { fill: #14161d; }
 
 .graphite-pie-sector {
   opacity: 0;
@@ -1243,62 +1252,74 @@
   opacity: 0;
 }
 
-.graphite-pie-sector path {
-  stroke: var(--graphite-pie-edge);
-  stroke-width: 1;
-  transition: fill 120ms ease, stroke 120ms ease;
+.graphite-pie-sector-shape {
+  stroke: none;
+  transition: fill 140ms ease;
 }
 
-.graphite-pie-sector.tone-1 path { fill: var(--graphite-pie-tone-1); }
-.graphite-pie-sector.tone-2 path { fill: var(--graphite-pie-tone-2); }
-.graphite-pie-sector.tone-3 path { fill: var(--graphite-pie-tone-3); }
+.graphite-pie-sector.tone-1 .graphite-pie-sector-shape { fill: var(--graphite-surface); }
+.graphite-pie-sector.tone-2 .graphite-pie-sector-shape { fill: color-mix(in srgb, var(--graphite-surface) 80%, var(--graphite-surface-raised)); }
+.graphite-pie-sector.tone-3 .graphite-pie-sector-shape { fill: color-mix(in srgb, var(--graphite-surface) 60%, var(--graphite-surface-raised)); }
 
-.graphite-pie-sector.is-active path {
-  fill: color-mix(in srgb, var(--graphite-pie-accent) 14%, var(--graphite-pie-tone-1));
-  stroke: var(--graphite-pie-accent);
+.graphite-pie-sector.is-active .graphite-pie-sector-shape {
+  fill: color-mix(in srgb, var(--graphite-pie-accent) 16%, var(--graphite-surface));
 }
 
-.graphite-pie-page[data-section="settings"] .graphite-pie-sector:not(.is-active) path {
-  stroke: color-mix(in srgb, var(--graphite-pie-accent) 22%, var(--graphite-pie-edge));
+.graphite-pie-sector-content { color: color-mix(in srgb, var(--graphite-text) 82%, transparent); pointer-events: none; }
+.graphite-pie-icon-position { transform: translateY(0); transition: transform 140ms cubic-bezier(.2,.7,.2,1); }
+.graphite-pie-sector-content.is-active .graphite-pie-icon-position { transform: translateY(-10px); }
+.graphite-pie-sector-content.is-active[data-detail="true"] .graphite-pie-icon-position { transform: translateY(-14px); }
+.graphite-pie-icon { display: block; overflow: visible; color: inherit; }
+.graphite-pie-icon > svg { display: block; width: 24px; height: 24px; }
+.graphite-pie-sector-content.is-active { color: var(--graphite-pie-accent); }
+.graphite-pie-sector[data-reserved="true"] .graphite-pie-sector-shape { fill: var(--graphite-surface-raised); }
+.graphite-pie-sector-content[data-reserved="true"] { opacity: .46; }
+.graphite-pie-sector[data-reserved="true"].is-active .graphite-pie-sector-shape {
+  fill: color-mix(in srgb, var(--graphite-text) 4%, var(--graphite-surface-raised));
 }
 
 .graphite-pie-label {
-  fill: var(--graphite-pie-ink);
-  font-size: 10px;
+  fill: var(--graphite-text);
+  font-size: 10.5px;
   font-weight: 500;
   text-anchor: middle;
   dominant-baseline: middle;
   pointer-events: none;
-  opacity: 0.75;
-  transition: opacity 100ms ease, fill 100ms ease;
+  opacity: 0;
+  transition: opacity 120ms ease, fill 120ms ease;
 }
 
-.graphite-pie-sector[data-pen="accent-pen"] .graphite-pie-label {
-  fill: var(--color-red, var(--graphite-pie-ink));
+.graphite-pie-sector-content[data-pen="accent-pen"] .graphite-pie-icon {
+  color: var(--color-red, var(--graphite-text));
+}
+
+.graphite-pie-sector-content.is-active .graphite-pie-label {
+  fill: var(--graphite-text);
   opacity: 1;
 }
 
-.graphite-pie-sector.is-active .graphite-pie-label {
-  fill: #ffffff;
-  opacity: 1;
+.graphite-pie-label-detail {
+  fill: var(--graphite-text-muted); font-size: 8.5px; font-weight: 400;
+  text-anchor: middle; dominant-baseline: middle; font-variant-numeric: tabular-nums;
+  opacity: 0; transition: opacity 120ms ease;
 }
+.graphite-pie-sector-content.is-active .graphite-pie-label-detail { opacity: 1; fill: color-mix(in srgb, var(--graphite-pie-accent) 55%, var(--graphite-text)); }
 
-.graphite-pie-label-detail { font-size: 8px; font-weight: 400; opacity: .55; }
-
-.graphite-pie-reset { opacity: .75; pointer-events: none; }
+.graphite-pie-reset { color: color-mix(in srgb, var(--graphite-text) 82%, transparent); pointer-events: none; }
 .graphite-pie-reset-shape {
-  fill: var(--graphite-pie-tone-2);
-  stroke: var(--graphite-pie-edge);
+  fill: var(--graphite-surface);
+  stroke: color-mix(in srgb, var(--graphite-text) 24%, var(--graphite-surface));
   stroke-width: 1;
   transition: d 140ms ease, fill 120ms ease, stroke 120ms ease;
 }
 .graphite-pie-reset.is-active .graphite-pie-reset-shape {
-  fill: color-mix(in srgb, var(--graphite-pie-accent) 14%, var(--graphite-pie-tone-1));
+  fill: color-mix(in srgb, var(--graphite-pie-accent) 16%, var(--graphite-surface));
   stroke: var(--graphite-pie-accent);
 }
-.graphite-pie-reset-cross { fill: none; stroke: var(--graphite-pie-ink); stroke-width: 1.5; stroke-linecap: round; transition: opacity 100ms ease; }
-.graphite-pie-reset-label { fill: var(--graphite-pie-ink); font-size: 9.5px; font-weight: 500; text-anchor: middle; dominant-baseline: middle; opacity: 0; transition: opacity 100ms ease; }
-.graphite-pie-reset.is-active .graphite-pie-reset-cross { opacity: 0; }
+.graphite-pie-reset-icon { transition: opacity 120ms ease; }
+.graphite-pie-reset-label { fill: var(--graphite-text); font-size: 9.5px; font-weight: 500; text-anchor: middle; dominant-baseline: middle; opacity: 0; transition: opacity 120ms ease; }
+.graphite-pie-reset-detail { fill: var(--graphite-text-muted); font-size: 8.5px; }
+.graphite-pie-reset.is-active .graphite-pie-reset-icon { opacity: 0; }
 .graphite-pie-reset.is-active .graphite-pie-reset-label { opacity: 1; }
 
 .graphite-pie-pointer {
@@ -1310,14 +1331,22 @@
   opacity: 1;
 }
 
+.graphite-pie-pointer-disc {
+  fill: #17181e;
+  stroke: none;
+}
+
 .graphite-pie-pointer-ring {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.35);
+  stroke: #f4efe4;
   stroke-width: 1;
 }
 
 .graphite-pie-pointer-dot {
   fill: var(--graphite-pie-accent);
+  stroke: #f4efe4;
+  stroke-width: .7;
+  paint-order: stroke fill;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1326,9 +1355,12 @@
   .graphite-pie,
   .graphite-pie-charge,
   .graphite-pie-sector,
-  .graphite-pie-sector path,
+  .graphite-pie-sector-shape,
+  .graphite-pie-label,
+  .graphite-pie-label-detail,
+  .graphite-pie-icon-position,
   .graphite-pie-reset-shape,
-  .graphite-pie-reset-cross,
+  .graphite-pie-reset-icon,
   .graphite-pie-reset-label,
   .graphite-pie-pointer {
     transition-duration: 1ms !important;

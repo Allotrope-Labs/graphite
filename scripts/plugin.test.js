@@ -124,6 +124,31 @@ test("smooth navigation defaults on, can be switched independently and persists 
   plugin.onunload(); loaded.plugin.onunload();
 });
 
+test("Huion Fix defaults off, persists independently and updates every open view and test pad", async () => {
+  const { plugin, settings } = harness({ customSetting: { keep: true }, pieMenu: { fastMs: 180 } }); await plugin.onload();
+  expect(plugin.debugSettings.pieMenu.huionFix).toBe(false);
+  plugin.tab.containerEl = { empty() {}, createEl() {} }; plugin.tab.display();
+  const toggle = settings.find(setting => setting.name === "Huion Fix"); expect(toggle.value).toBe(false);
+  const applied = [], modal = [];
+  plugin.app.workspace.getLeavesOfType = () => [0, 1].map(id => ({ view: { applyDebugSettings(value) { applied[id] = value.pieMenu; } } }));
+  plugin.pieSettingsModal = { setHuionFix: value => modal.push(value), close() {} };
+  for (const huionFix of [true, false]) {
+    toggle.change(huionFix); await plugin.settingsSave;
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(plugin.saved.pieMenu.huionFix).toBe(huionFix); expect(plugin.saved.pieMenu.fastMs).toBe(180);
+    expect(applied.map(pie => pie.huionFix)).toEqual([huionFix, huionFix]); expect(modal.at(-1)).toBe(huionFix);
+    const loaded = harness(plugin.saved); await loaded.plugin.onload();
+    expect(loaded.plugin.debugSettings.pieMenu.huionFix).toBe(huionFix); loaded.plugin.onunload();
+  }
+  plugin.updatePieSettings({ huionFix: true }); plugin.updatePieSettings({ slowMs: 500 }); await plugin.settingsSave;
+  expect(plugin.saved.pieMenu).toMatchObject({ huionFix: true, fastMs: 180, slowMs: 500 });
+  expect(plugin.saved.customSetting).toEqual({ keep: true }); plugin.onunload();
+  for (const huionFix of ["true", "false", 1, null]) {
+    const loaded = harness({ pieMenu: { huionFix } }); await loaded.plugin.onload();
+    expect(loaded.plugin.debugSettings.pieMenu.huionFix).toBe(false); loaded.plugin.onunload();
+  }
+});
+
 test("first launch opens mandatory onboarding but completed calibration does not reopen it", async () => {
   const first=harness();await first.plugin.onload();first.ready();
   expect(first.modalOpens()).toBe(1);expect(first.plugin.runtimeSymbolSettings().enabled).toBe(false);

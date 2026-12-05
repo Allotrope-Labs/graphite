@@ -1,6 +1,7 @@
 const { PenPressureInput } = require("./pen-pressure");
 const { PieSectionButton } = require("./pie-section-button");
-const { playMenuPageTransition, finishMenuPageTransition } = require("./menu-motion");
+const { PieMenuMotion } = require("./pie-menu-motion");
+const { createPieIcon } = require("./pie-menu-icons");
 const { normalizePenSettings, PEN_DEFAULTS, PEN_RESET_FIELDS } = require("./pen-settings");
 const { colorLabel, sameColor } = require("../engine/color-values");
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -13,21 +14,20 @@ const PIE_DEFAULTS = Object.freeze({
   holdDelayMs: 350,
   loadDeadZonePx: 12,
   holdDeadZonePx: 4.8,
-  menuDeadZonePx: 34
+  menuDeadZonePx: 34,
+  huionFix: false
 });
 const PAUSE_GRACE_MS = 140;
 const CLOSE_MS = 220;
 
-const INNER_RADIUS = 30;
-const OUTER_RADIUS = 91;
-const LABEL_RADIUS = 61;
-const SECTOR_GAP_DEG = 5.5;
-const RESET_INNER_RADIUS = OUTER_RADIUS + 6;
+const INNER_RADIUS = 34;
+const OUTER_RADIUS = 102;
+const SECTOR_GAP_DEG = 0;
+const RESET_INNER_RADIUS = OUTER_RADIUS + 4;
 const RESET_COMPACT_RADIUS = RESET_INNER_RADIUS + 24;
 const RESET_EXPANDED_RADIUS = RESET_INNER_RADIUS + 49;
 const RESET_LABEL_RADIUS = (RESET_INNER_RADIUS + RESET_EXPANDED_RADIUS) / 2;
-// The existing 220 px circle uses a 224-unit viewBox. Keep its geometry and
-// directional selection intact, but match the new bounded badges to pixels.
+// Keep the SVG/client conversion shared by paint, pointer walls and hit testing.
 const SVG_SCALE = 220 / 224;
 const POINTER_RADIUS = (OUTER_RADIUS - 6) * SVG_SCALE;
 const RESET_POINTER_RADIUS = (RESET_EXPANDED_RADIUS - 6) * SVG_SCALE;
@@ -37,27 +37,32 @@ const RESET_COMPACT_POINTER_RADIUS = RESET_COMPACT_RADIUS * SVG_SCALE;
 const RESET_BEVEL_DEG = 30;
 const RESET_BEVEL_SIN = Math.sin(RESET_BEVEL_DEG * Math.PI / 180);
 const SECTION_REARM_PX = 8;
-// Windows tablet mappings can hide tip contact for the entire button hold.
-// Confirm an all-buttons-up release only after the last button edge; hover must
-// not move its selection. A separate watchdog bounds missing button releases.
-const RELEASE_GRACE_MS = 140;
-const RELEASE_HOLD_MS = 5000;
+const RELEASE_GRACE_MS = 125;
+// Opt-in driver recovery covers short driver gaps and replaced IDs.
+// A missing button-up must not retain the canvas for the old five seconds.
+const HUION_RELEASE_GRACE_MS = 400;
+const RELEASE_HOLD_MS = 800;
+const RECONTACT_PX = 12;
+const PIE_GEOMETRY = Object.freeze({ innerRadius: INNER_RADIUS, outerRadius: OUTER_RADIUS,
+  scale: SVG_SCALE, resetInnerRadius: RESET_INNER_RADIUS, resetCompactRadius: RESET_COMPACT_RADIUS,
+  resetExpandedRadius: RESET_EXPANDED_RADIUS, pointerRadius: POINTER_RADIUS });
+let menuSequence = 0;
 
 const SECTORS = [
-  { id: "top", label: "Трансформация", toolId: "transform", angle: -90, tone: 1 },
-  { id: "upper-right", label: "Ножницы", toolId: "scissors", angle: -30, tone: 2 },
-  { id: "lower-right", label: "Скрепка", toolId: "paperclip", angle: 30, tone: 3 },
-  { id: "bottom", label: "Раздвинуть", toolId: "spacing", angle: 90, tone: 1 },
-  { id: "lower-left", label: "Текстовыделитель", labelLines: ["Тексто-", "выделитель"], penId: "highlighter-pen", angle: 150, tone: 3 },
-  { id: "upper-left", label: "Перо комментариев", labelLines: ["Перо", "комментариев"], penId: "comment-pen", angle: 210, tone: 2 }
+  { id: "top", label: "Трансформация", shortLabel: "Трансформ.", icon: "move", toolId: "transform", angle: -90, tone: 1 },
+  { id: "upper-right", label: "Ножницы", icon: "scissors", toolId: "scissors", angle: -30, tone: 2 },
+  { id: "lower-right", label: "Скрепка", icon: "paperclip", toolId: "paperclip", angle: 30, tone: 3 },
+  { id: "bottom", label: "Раздвинуть", icon: "between-horizontal-start", toolId: "spacing", angle: 90, tone: 1 },
+  { id: "lower-left", label: "Текстовыделитель", shortLabel: "Маркер", icon: "highlighter", penId: "highlighter-pen", angle: 150, tone: 3 },
+  { id: "upper-left", label: "Перо комментариев", shortLabel: "Коммент.", icon: "message-square", penId: "comment-pen", angle: 210, tone: 2 }
 ];
 const SETTINGS_ITEMS = {
-  top: { settingId: "width", label: "Ширина" },
-  "upper-right": { settingId: "smoothing", label: "Сглаживание" },
-  "lower-right": { settingId: "color", label: "Цвет" },
-  bottom: { settingId: "penType", label: "Вид пера" },
-  "upper-left": { penId: "accent-pen", label: "Акцентная ручка", labelLines: ["Акцентная", "ручка"] },
-  "lower-left": { settingId: "pen-slot-5", label: "Резерв", labelLines: ["Резерв", "Скоро"], reserved: true }
+  top: { settingId: "width", label: "Ширина", icon: "width" },
+  "upper-right": { settingId: "smoothing", label: "Сглаживание", shortLabel: "Сглажив.", icon: "smoothing" },
+  "lower-right": { settingId: "color", label: "Цвет", icon: "palette" },
+  bottom: { settingId: "penType", label: "Вид пера", icon: "pen-tool" },
+  "upper-left": { penId: "accent-pen", label: "Акцентная ручка", shortLabel: "Акцент", icon: "pen-line" },
+  "lower-left": { settingId: "pen-slot-5", label: "Резерв", detail: "Скоро", icon: "lock", reserved: true }
 };
 const SETTINGS_SECTORS = SECTORS.map(sector => Object.freeze({
   id: sector.id, angle: sector.angle, tone: sector.tone,
@@ -67,15 +72,11 @@ const SETTINGS_SECTORS = SECTORS.map(sector => Object.freeze({
 // or setting action of the sector in front of it. Paths are prepared off input.
 const RESET_TARGETS = SETTINGS_SECTORS.filter(sector => PEN_RESET_FIELDS.includes(sector.settingId)).map(sector => Object.freeze({
   id: `reset-${sector.settingId}`, resetId: sector.settingId, sectorId: sector.id,
-  label: sector.label, angle: sector.angle,
+  label: sector.label, shortLabel: sector.shortLabel || sector.label, angle: sector.angle,
   compactPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_COMPACT_RADIUS),
   expandedPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_EXPANDED_RADIUS)
 }));
 const RESET_BY_SECTOR = new Map(RESET_TARGETS.map(target => [target.sectorId, target]));
-const RESET_NEIGHBORS = new Map(RESET_TARGETS.map(target => {
-  const index = SECTORS.findIndex(sector => sector.id === target.sectorId);
-  return [target.resetId, [-1, 1].map(direction => RESET_BY_SECTOR.get(SECTORS[(index + direction + SECTORS.length) % SECTORS.length].id)?.resetId)];
-}));
 
 function customReset(target, settings) {
   return target.resetId === "color" ? !sameColor(settings.color, PEN_DEFAULTS.color)
@@ -84,7 +85,7 @@ function customReset(target, settings) {
 
 function pieSectorForPen(sector, penId) {
   return (sector?.penId === "accent-pen" && penId === "accent-pen") || (sector?.penId === "comment-pen" && penId === "comment-pen") || (sector?.penId === "highlighter-pen" && penId === "highlighter-pen")
-    ? { ...sector, label: "Основная ручка", labelLines: ["Основная", "ручка"], penId: "primary-pen" }
+    ? { ...sector, label: "Основная ручка", shortLabel: "Основная", icon: "pen-line", penId: "primary-pen" }
     : sector;
 }
 
@@ -102,7 +103,9 @@ function settingSectorLabel(definition, settings) {
   const detail = definition.settingId === "width" ? `${normalized.width} px` : definition.settingId === "smoothing" ? `${normalized.smoothing}%`
     : definition.settingId === "penType" ? normalized.penType === "handwriting" ? "Рукописное" : "Стандартное"
     : definition.settingId === "color" ? normalized.color ? colorLabel(normalized.color).replace(/ темы$/, "") : "Основной" : null;
-  return detail ? { ...definition, labelLines: [definition.label, detail] } : definition;
+  const compact = definition.settingId === "color" ? { "Оранжевый": "Оранж.", "Бирюзовый": "Бирюз.", "Фиолетовый": "Фиолет.",
+    "Приглушённый": "Приглуш.", "Второстепенный": "Второст." }[detail] : null;
+  return detail ? { ...definition, detail: compact || detail, description: detail } : definition;
 }
 
 function clamp01(value) {
@@ -138,7 +141,8 @@ function normalizePieSettings(input) {
     holdDelayMs,
     loadDeadZonePx,
     holdDeadZonePx,
-    menuDeadZonePx
+    menuDeadZonePx,
+    huionFix: settings.huionFix === true
   };
 }
 
@@ -153,9 +157,9 @@ function polar(angleDeg, radius) {
   return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
 }
 
-function sectorPath(centerDeg, innerRadius, outerRadius) {
-  const start = centerDeg - 30 + SECTOR_GAP_DEG;
-  const end = centerDeg + 30 - SECTOR_GAP_DEG;
+function sectorPath(centerDeg, innerRadius, outerRadius, gap = SECTOR_GAP_DEG) {
+  const start = centerDeg - 30 + gap;
+  const end = centerDeg + 30 - gap;
   const outerStart = polar(start, outerRadius);
   const outerEnd = polar(end, outerRadius);
   const innerStart = polar(start, innerRadius);
@@ -163,6 +167,23 @@ function sectorPath(centerDeg, innerRadius, outerRadius) {
   return `M ${innerStart.x} ${innerStart.y} L ${outerStart.x} ${outerStart.y} ` +
     `A ${outerRadius} ${outerRadius} 0 0 1 ${outerEnd.x} ${outerEnd.y} ` +
     `L ${innerEnd.x} ${innerEnd.y} A ${innerRadius} ${innerRadius} 0 0 0 ${innerStart.x} ${innerStart.y} Z`;
+}
+
+function annulusPath(inner, outer) {
+  return `M 0 ${-outer} A ${outer} ${outer} 0 1 1 0 ${outer} A ${outer} ${outer} 0 1 1 0 ${-outer} Z ` +
+    `M 0 ${-inner} A ${inner} ${inner} 0 1 0 0 ${inner} A ${inner} ${inner} 0 1 0 0 ${-inner} Z`;
+}
+
+const CONTENT_POSITIONS = Object.fromEntries(SECTORS.map(sector => [sector.id, polar(sector.angle, (INNER_RADIUS + OUTER_RADIUS) / 2)]));
+
+function dividerPath(angle, inner = INNER_RADIUS + 3.5, outer = OUTER_RADIUS) {
+  const first = polar(angle, inner), last = polar(angle, outer);
+  return `M ${first.x} ${first.y} L ${last.x} ${last.y}`;
+}
+
+function sectorRimPath(angle, radius = OUTER_RADIUS - .5) {
+  const first = polar(angle - 30, radius), last = polar(angle + 30, radius);
+  return `M ${first.x} ${first.y} A ${radius} ${radius} 0 0 1 ${last.x} ${last.y}`;
 }
 
 function createSvgElement(doc, tag, attributes = {}) {
@@ -181,7 +202,11 @@ class PressurePieMenu {
     this.getPenId = typeof options.getPenId === "function" ? options.getPenId : () => "primary-pen";
     this.onSectionChange = typeof options.onSectionChange === "function" ? options.onSectionChange : () => {};
     this.onRelease = typeof options.onRelease === "function" ? options.onRelease : () => {};
+    this.onReleasePending = typeof options.onReleasePending === "function" ? options.onReleasePending : () => {};
+    this.onResume = typeof options.onResume === "function" ? options.onResume : () => {};
     this.getPenSettings = options.getPenSettings || (() => null);
+    this.setIcon = options.setIcon;
+    this.geometry = PIE_GEOMETRY;
     this.onSettingPreview = options.onSettingPreview || (() => {});
     this.motionQuery = this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
     this.sectionButton = new PieSectionButton(() => {
@@ -217,7 +242,11 @@ class PressurePieMenu {
     this.chargeRing = null;
     this.chargeLength = 0;
     this.menuEl = null;
+    this.menuDefs = null;
     this.pageEl = null;
+    this.pages = new Map();
+    this.transitionLayers = [];
+    this.motion = new PieMenuMotion(this);
     this.section = "tools";
     this.sectionGuard = null;
     this.cancelSelection = false;
@@ -225,6 +254,8 @@ class PressurePieMenu {
     this.pendingRelease = null;
     this.releaseTimer = null;
     this.sectorEls = new Map();
+    this.sectorContentEls = new Map();
+    this.labelEls = new Map();
     this.resetBadgeEls = new Map();
     this.pointerEl = null;
     this.activeSector = null;
@@ -243,8 +274,8 @@ class PressurePieMenu {
   }
 
   get isActive() {
-    return this.state === "armed" || this.state === "holding" ||
-      this.state === "charging" || this.state === "open";
+    return !this.pendingRelease?.passive && (this.state === "armed" || this.state === "holding" ||
+      this.state === "charging" || this.state === "open");
   }
 
   get stateName() {
@@ -252,8 +283,17 @@ class PressurePieMenu {
   }
 
   setSettings(settings) {
+    const previous = this.settings;
     this.settings = normalizePieSettings(settings);
+    if (this.pendingRelease && previous.huionFix !== this.settings.huionFix) {
+      // A mode change never commits a deferred page tap from the old contact.
+      this.pendingRelease.cancelSelection = true;
+      this.sectionButton.reset({ preserveRelease: true });
+      this.confirmRelease();
+    }
   }
+
+  get releaseGraceMs() { return this.settings.huionFix ? HUION_RELEASE_GRACE_MS : RELEASE_GRACE_MS; }
 
   point(sample) {
     return { x: Number(sample.clientX) || 0, y: Number(sample.clientY) || 0 };
@@ -393,6 +433,7 @@ class PressurePieMenu {
   }
 
   release(sample) {
+    const passive = this.pendingRelease?.passive === true;
     this.cancelPendingRelease();
     this.pressureInput.stop();
     const point = sample ? this.point(sample) : this.position;
@@ -401,9 +442,10 @@ class PressurePieMenu {
       // Unlike a normal directional selection, a reset must first be hovered.
       // The release may leave an expanded badge, but cannot activate a new one.
       if (sector?.resetId && this.activeReset !== sector) sector = null;
+      if (passive && !sector?.reserved) sector = null;
       const section = this.section;
       this.closeMenu(sector);
-      return { kind: "menu", section, selection: sector && !sector.reserved && !sector.settingId && !sector.resetId ? sector.id : null,
+      return { kind: "menu", section, ...(passive ? { passive: true } : {}), selection: sector && !sector.reserved && !sector.settingId && !sector.resetId ? sector.id : null,
         settingId: sector && !sector.reserved ? sector.settingId || null : null,
         resetId: sector?.resetId || null,
         penId: sector && !sector.reserved ? sector.penId || null : null, action: pieAction(sector), item: sector };
@@ -428,6 +470,7 @@ class PressurePieMenu {
 
   cancel() {
     this.onSettingPreview(null);
+    if (this.pendingRelease?.passive) this.sectionButton.reset({ preserveRelease: true });
     this.cancelPendingRelease();
     this.sectionButton.cancel();
     this.pressureInput.stop();
@@ -445,6 +488,7 @@ class PressurePieMenu {
     this.onSettingPreview(null);
     this.cancelPendingRelease();
     this.finishSectionTransition();
+    this.motion.destroy();
     this.sectionButton.reset();
     this.pressureInput.destroy();
     this.cancelTick();
@@ -458,10 +502,17 @@ class PressurePieMenu {
     this.chargeEl = null;
     this.chargeRing = null;
     this.menuEl = null;
+    this.menuDefs = null;
     this.pageEl = null;
+    this.pageLayer = null;
+    this.trailLayer = null;
     this.pointerEl = null;
     this.sectorEls.clear();
+    this.sectorContentEls.clear();
+    this.labelEls.clear();
     this.resetBadgeEls.clear();
+    this.pages.clear();
+    this.transitionLayers = [];
     this.activeSector = this.activeReset = null;
     this.resetNavigation = false;
     this.state = "idle";
@@ -587,7 +638,7 @@ class PressurePieMenu {
     const settings = normalizePenSettings(this.getPenSettings());
     const bounds = { left: -OUTER_RADIUS, right: OUTER_RADIUS, top: -OUTER_RADIUS, bottom: OUTER_RADIUS };
     for (const target of RESET_TARGETS) if (customReset(target, settings)) {
-      const start = target.angle - 30 + SECTOR_GAP_DEG, end = target.angle + 30 - SECTOR_GAP_DEG;
+      const start = target.angle - 30, end = target.angle + 30;
       for (const angle of [start, end, ...[-90, 0, 90, 180].filter(angle => angle >= start && angle <= end)]) {
         const point = polar(angle, RESET_EXPANDED_RADIUS);
         bounds.left = Math.min(bounds.left, point.x); bounds.right = Math.max(bounds.right, point.x);
@@ -595,8 +646,8 @@ class PressurePieMenu {
       }
     }
     const fit = (value, size, before, after) => !Number.isFinite(size) ? value : size < before + after ? size / 2 : Math.max(before, Math.min(size - after, value));
-    this.menuCenter = { x: fit(this.position.x, this.win.innerWidth, 8 - bounds.left, bounds.right + 8),
-      y: fit(this.position.y, this.win.innerHeight, 8 - bounds.top, bounds.bottom + 8) };
+    this.menuCenter = { x: fit(this.position.x, this.win.innerWidth, 8 - bounds.left * SVG_SCALE, bounds.right * SVG_SCALE + 8),
+      y: fit(this.position.y, this.win.innerHeight, 8 - bounds.top * SVG_SCALE, bounds.bottom * SVG_SCALE + 8) };
     this.resetNavigation = false;
     this.sectionGuard = this.distance(this.position, this.menuCenter) >= this.settings.menuDeadZonePx ? { ...this.position } : null;
     this.showMenu();
@@ -682,63 +733,146 @@ class PressurePieMenu {
     }
   }
 
-  buildPage() {
-    const page = createSvgElement(this.doc, "g", { class: "graphite-pie-page", "data-section": this.section });
-    this.sectorEls.clear();
-    this.resetBadgeEls.clear();
+  buildPage(section) {
+    const element = createSvgElement(this.doc, "g", { class: "graphite-pie-page", "data-section": section, "aria-hidden": "true" });
+    const clip = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId})` });
+    const ring = createSvgElement(this.doc, "g", { class: "graphite-pie-ring" });
+    clip.appendChild(ring); element.appendChild(clip);
+    const surfaces = createSvgElement(this.doc, "g"); ring.appendChild(surfaces);
+    const page = { element, ring, section, innerRadius: INNER_RADIUS, revealRadius: OUTER_RADIUS + .5,
+      slideDistance: OUTER_RADIUS - INNER_RADIUS + 8, petals: new Map(),
+      sectorEls: new Map(), contentEls: new Map(), labelEls: new Map(), resetBadgeEls: new Map() };
     const settings = normalizePenSettings(this.getPenSettings());
-    const sectors = this.section === "settings" ? SETTINGS_SECTORS : SECTORS;
+    const sectors = section === "settings" ? SETTINGS_SECTORS : SECTORS;
     sectors.forEach((definition) => {
-      const sector = this.section === "tools" ? pieSectorForPen(definition, this.getPenId())
+      const sector = section === "tools" ? pieSectorForPen(definition, this.getPenId())
         : settingSectorLabel(pieSectorForPen(definition, this.getPenId()), settings);
       const group = createSvgElement(this.doc, "g", {
         class: `graphite-pie-sector tone-${sector.tone}`,
         "data-sector": sector.id,
         ...(sector.toolId ? { "data-tool": sector.toolId } : {}),
-        ...(sector.penId ? { "data-pen": sector.penId } : {}),
         ...(sector.settingId ? { "data-setting": sector.settingId } : {}),
         ...(sector.reserved ? { "data-reserved": "true", "aria-disabled": "true" } : {})
       });
-      group.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS) }));
-      const position = polar(sector.angle, LABEL_RADIUS);
+      group.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-sector-shape", d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS) }));
+      const petal = createSvgElement(this.doc, "g", { class: "graphite-pie-petal" });
+      const artwork = createSvgElement(this.doc, "g", { id: `${this.holeId}-${section}-${sector.id}-artwork` });
+      petal.appendChild(artwork);
+      const revealClip = createSvgElement(this.doc, "clipPath", { id: `${this.holeId}-${section}-${sector.id}`, clipPathUnits: "userSpaceOnUse" });
+      const revealCircle = createSvgElement(this.doc, "circle", { class: "graphite-pie-reveal-circle", r: page.revealRadius });
+      revealClip.appendChild(revealCircle); this.menuDefs.appendChild(revealClip);
+      const sectorId = `${this.holeId}-${section}-${sector.id}-slot`;
+      const sectorClip = createSvgElement(this.doc, "clipPath", { id: sectorId, clipPathUnits: "userSpaceOnUse" });
+      sectorClip.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, page.revealRadius) }));
+      this.menuDefs.appendChild(sectorClip);
+      // The slot stays fixed while the entire leaf (including its icon) slides
+      // out from behind the central hole. No moving mask replaces its artwork.
+      const sectorSlot = createSvgElement(this.doc, "g", { "clip-path": `url(#${sectorId})` });
+      const slot = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId}-${section}-${sector.id})` });
+      artwork.appendChild(group); slot.appendChild(petal); sectorSlot.appendChild(slot); surfaces.appendChild(sectorSlot);
+      const divider = createSvgElement(this.doc, "path", { class: "graphite-pie-separator", d: dividerPath(sector.angle - 30) });
+      artwork.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-inner-collar", d: sectorPath(sector.angle, INNER_RADIUS, INNER_RADIUS + 2) }));
+      artwork.appendChild(divider);
+      const rim = createSvgElement(this.doc, "path", { class: "graphite-pie-rim", d: sectorRimPath(sector.angle) });
+      artwork.appendChild(rim);
+      const item = createSvgElement(this.doc, "g", { class: "graphite-pie-sector-content", "data-sector": sector.id,
+        ...(sector.reserved ? { "data-reserved": "true" } : {}) });
+      const position = CONTENT_POSITIONS[sector.id];
+      const iconPosition = createSvgElement(this.doc, "g", { class: "graphite-pie-icon-position" });
+      const icon = createPieIcon(this.doc, sector, this.setIcon);
+      icon.setAttribute("x", position.x - 9.5); icon.setAttribute("y", position.y - 9.5);
+      iconPosition.appendChild(icon); item.appendChild(iconPosition);
       const label = createSvgElement(this.doc, "text", {
-        class: "graphite-pie-label",
-        x: position.x,
-        y: position.y,
-        ...(sector.id === "top" && sector.toolId ? { textLength: 68, lengthAdjust: "spacingAndGlyphs" } : {})
+        class: "graphite-pie-label", x: position.x, y: position.y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11)
       });
-      if (sector.labelLines) {
-        label.setAttribute("aria-label", sector.reserved ? `${sector.label} — скоро` : sector.label);
-        sector.labelLines.forEach((line, index) => {
-          const span = createSvgElement(this.doc, "tspan", { x: position.x, y: position.y + (index - (sector.labelLines.length - 1) / 2) * 12 });
-          if (sector.reserved && index > 0) span.setAttribute("class", "graphite-pie-label-detail");
-          span.textContent = line;
-          label.appendChild(span);
-        });
-      } else label.textContent = sector.label;
-      group.appendChild(label);
-      page.appendChild(group);
-      this.sectorEls.set(sector.id, group);
+      const detail = createSvgElement(this.doc, "text", { class: "graphite-pie-label-detail", x: position.x, y: position.y + 20 });
+      item.appendChild(label); item.appendChild(detail);
+      const content = createSvgElement(this.doc, "g", { class: "graphite-pie-petal-content" });
+      content.appendChild(item); artwork.appendChild(content);
+      // The normal outer rim is also the moving front: one identical stroke
+      // travels with the artwork, with no brighter animation-only overlay.
+      page.petals.set(sector.id, { element: petal, artwork, content, divider, rim, revealCircle, sectorId, angle: sector.angle });
+      page.sectorEls.set(sector.id, group); page.contentEls.set(sector.id, item);
+      page.labelEls.set(sector.id, { label, detail, icon, iconPosition, item, iconId: sector.icon });
     });
+    page.badges = createSvgElement(this.doc, "g", { class: "graphite-pie-resets" }); element.appendChild(page.badges);
+    page.badgeArtwork = createSvgElement(this.doc, "g", { id: `${this.holeId}-${section}-resets` }); page.badges.appendChild(page.badgeArtwork);
     for (const target of RESET_TARGETS) {
       const group = createSvgElement(this.doc, "g", { class: "graphite-pie-reset", "data-reset": target.resetId,
         "aria-label": `Сбросить: ${target.label}` });
       const shape = createSvgElement(this.doc, "path", { class: "graphite-pie-reset-shape", d: target.compactPath });
       shape.style.d = `path("${target.compactPath}")`;
       group.appendChild(shape);
-      const cross = polar(target.angle, (RESET_INNER_RADIUS + RESET_COMPACT_RADIUS) / 2);
-      group.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-reset-cross",
-        d: `M ${cross.x - 3} ${cross.y - 3} l 6 6 M ${cross.x + 3} ${cross.y - 3} l -6 6` }));
-      const position = polar(target.angle, RESET_LABEL_RADIUS);
-      const label = createSvgElement(this.doc, "text", { class: "graphite-pie-reset-label", x: position.x, y: position.y,
-        ...(target.resetId === "smoothing" ? { textLength: 50, lengthAdjust: "spacingAndGlyphs" } : {}) });
-      label.textContent = target.label; group.appendChild(label);
+      const iconPoint = polar(target.angle, (RESET_INNER_RADIUS + RESET_COMPACT_RADIUS) / 2);
+      const resetIcon = createPieIcon(this.doc, { icon: "x" }, this.setIcon);
+      resetIcon.setAttribute("class", "graphite-pie-icon graphite-pie-reset-icon");
+      for (const [name, value] of Object.entries({ x: iconPoint.x - 8, y: iconPoint.y - 8, width: 16, height: 16 })) resetIcon.setAttribute(name, value);
+      group.appendChild(resetIcon);
+      const position = polar(target.angle, RESET_LABEL_RADIUS + (target.angle === -90 ? 0 : target.angle < 0 ? -2 : 2));
+      const label = createSvgElement(this.doc, "text", { class: "graphite-pie-reset-label", x: position.x, y: position.y - 6 });
+      label.textContent = "Сбросить"; group.appendChild(label);
+      const detail = createSvgElement(this.doc, "text", { class: "graphite-pie-reset-label graphite-pie-reset-detail", x: position.x, y: position.y + 7 });
+      detail.textContent = target.shortLabel; group.appendChild(detail);
       const available = customReset(target, settings);
       group.style.display = available ? "" : "none"; group.setAttribute("aria-hidden", String(!available));
-      page.appendChild(group);
-      this.resetBadgeEls.set(target.resetId, { target, group, shape, available, wasAvailable: available });
+      page.badgeArtwork.appendChild(group);
+      page.resetBadgeEls.set(target.resetId, { target, group, shape, available, wasAvailable: available });
     }
+    this.refreshPage(page, settings);
     return page;
+  }
+
+  buildTransitionLayer(index) {
+    const element = createSvgElement(this.doc, "g", { class: "graphite-pie-trail", "aria-hidden": "true" });
+    element.style.display = "none";
+    const page = { element, section: null, slideDistance: OUTER_RADIUS - INNER_RADIUS + 8, petals: new Map(), animations: [] };
+    for (const sector of SECTORS) {
+      const sectorSlot = createSvgElement(this.doc, "g"), revealId = `${this.holeId}-trail-${index}-${sector.id}`;
+      const revealClip = createSvgElement(this.doc, "clipPath", { id: revealId, clipPathUnits: "userSpaceOnUse" });
+      const revealCircle = createSvgElement(this.doc, "circle", { class: "graphite-pie-reveal-circle", r: OUTER_RADIUS + .5 });
+      revealClip.appendChild(revealCircle); this.menuDefs.appendChild(revealClip);
+      const slot = createSvgElement(this.doc, "g", { "clip-path": `url(#${revealId})` });
+      const petal = createSvgElement(this.doc, "g", { class: "graphite-pie-petal" });
+      const content = createSvgElement(this.doc, "g", { class: "graphite-pie-petal-content" });
+      const artwork = createSvgElement(this.doc, "use"); content.appendChild(artwork); petal.appendChild(content);
+      slot.appendChild(petal); sectorSlot.appendChild(slot); element.appendChild(sectorSlot);
+      page.petals.set(sector.id, { element: petal, artwork, content, revealCircle, sectorSlot, angle: sector.angle });
+    }
+    page.badges = createSvgElement(this.doc, "g", { class: "graphite-pie-resets" });
+    page.badgeArtwork = createSvgElement(this.doc, "use"); page.badges.appendChild(page.badgeArtwork); element.appendChild(page.badges);
+    return page;
+  }
+
+  refreshPage(page, settings = normalizePenSettings(this.getPenSettings())) {
+    const sectors = page.section === "settings" ? SETTINGS_SECTORS : SECTORS;
+    for (const definition of sectors) {
+      const pen = pieSectorForPen(definition, this.getPenId()), sector = page.section === "settings" ? settingSectorLabel(pen, settings) : pen;
+      const entry = page.labelEls.get(sector.id), group = page.sectorEls.get(sector.id);
+      const description = [sector.label, sector.description || sector.detail].filter(Boolean).join(" · ");
+      group.setAttribute("aria-label", description); entry.item.setAttribute("aria-label", description);
+      for (const element of [group, entry.item]) {
+        if (sector.penId) element.setAttribute("data-pen", sector.penId); else element.removeAttribute("data-pen");
+      }
+      entry.label.textContent = sector.shortLabel || sector.label;
+      entry.item.setAttribute("data-detail", String(Boolean(sector.detail)));
+      entry.label.setAttribute("y", CONTENT_POSITIONS[sector.id].y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11));
+      entry.detail.textContent = sector.detail || "";
+      if (sector.icon !== entry.iconId) {
+        const icon = createPieIcon(this.doc, sector, this.setIcon), position = CONTENT_POSITIONS[sector.id];
+        icon.setAttribute("x", position.x - 9.5); icon.setAttribute("y", position.y - 9.5);
+        entry.iconPosition.insertBefore(icon, entry.icon); entry.icon.remove(); entry.icon = icon; entry.iconId = sector.icon;
+      }
+    }
+    for (const badge of page.resetBadgeEls.values()) {
+      badge.available = customReset(badge.target, settings); badge.wasAvailable ||= badge.available;
+      badge.group.style.display = badge.available ? "" : "none"; badge.group.setAttribute("aria-hidden", String(!badge.available));
+    }
+  }
+
+  usePage(page) {
+    this.pageEl = page.element;
+    this.sectorEls = page.sectorEls; this.sectorContentEls = page.contentEls;
+    this.labelEls = page.labelEls; this.resetBadgeEls = page.resetBadgeEls;
   }
 
   buildMenu() {
@@ -747,12 +881,29 @@ class PressurePieMenu {
     el.className = "graphite-pie";
     el.setAttribute("aria-hidden", "true");
     const svg = createSvgElement(this.doc, "svg", { viewBox: "-112 -112 224 224", "aria-hidden": "true" });
-    this.pageEl = this.buildPage();
-    svg.appendChild(this.pageEl);
+    this.holeId = `graphite-pie-hole-${++menuSequence}`;
+    const defs = createSvgElement(this.doc, "defs"), clip = createSvgElement(this.doc, "clipPath", { id: this.holeId, clipPathUnits: "userSpaceOnUse" });
+    clip.appendChild(createSvgElement(this.doc, "path", { d: annulusPath(INNER_RADIUS, 240), "clip-rule": "evenodd" }));
+    defs.appendChild(clip); this.menuDefs = defs;
+    svg.appendChild(defs);
+    const fixedClip = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId})` }); svg.appendChild(fixedClip);
+    this.trailLayer = createSvgElement(this.doc, "g", { class: "graphite-pie-trails" }); fixedClip.appendChild(this.trailLayer);
+    this.pageLayer = createSvgElement(this.doc, "g", { class: "graphite-pie-pages" }); fixedClip.appendChild(this.pageLayer);
+    for (const section of ["settings", "tools"]) {
+      const page = this.buildPage(section); this.pages.set(section, page); this.pageLayer.appendChild(page.element);
+    }
+    // Reuse lightweight SVG references when a new fan covers one still moving.
+    // No page clones, artwork copies or input-time DOM allocation are needed.
+    for (let i = 0; i < 32; i++) {
+      const layer = this.buildTransitionLayer(i); this.transitionLayers.push(layer); this.trailLayer.appendChild(layer.element);
+    }
+    this.usePage(this.pages.get(this.section));
+    this.motion.finish();
 
     const pointer = createSvgElement(this.doc, "g", { class: "graphite-pie-pointer" });
-    pointer.appendChild(createSvgElement(this.doc, "circle", { class: "graphite-pie-pointer-ring", r: 8 }));
+    pointer.appendChild(createSvgElement(this.doc, "circle", { class: "graphite-pie-pointer-disc", r: 7.5 }));
     pointer.appendChild(createSvgElement(this.doc, "circle", { class: "graphite-pie-pointer-dot", r: 3 }));
+    pointer.appendChild(createSvgElement(this.doc, "circle", { class: "graphite-pie-pointer-ring", r: 8 }));
     svg.appendChild(pointer);
     this.pointerEl = pointer;
 
@@ -766,9 +917,12 @@ class PressurePieMenu {
     this.finishSectionTransition();
     this.setActiveSector(null);
     this.resetNavigation = false;
-    this.pageEl.remove();
-    this.pageEl = this.buildPage();
-    this.pointerEl.parentNode.insertBefore(this.pageEl, this.pointerEl);
+    for (const page of this.pages.values()) {
+      this.refreshPage(page);
+      for (const badge of page.resetBadgeEls.values()) badge.wasAvailable = badge.available;
+    }
+    this.usePage(this.pages.get(this.section));
+    this.motion.finish();
     this.menuEl.setAttribute("data-section", this.section);
     this.cancelClose();
     this.menuEl.style.left = `${this.menuCenter.x}px`;
@@ -778,6 +932,7 @@ class PressurePieMenu {
     this.menuEl.classList.add("is-open");
     this.setActiveSector(null);
     this.updatePointer(this.position);
+    this.motion.open();
   }
 
   closeMenu(sector) {
@@ -823,7 +978,7 @@ class PressurePieMenu {
     const index = Math.floor(((angle + 120) % 360) / 60);
     const target = RESET_BY_SECTOR.get(SECTORS[index]?.id);
     const badge = target && this.resetBadgeEls.get(target.resetId);
-    if (badge?.wasAvailable && distance > OUTER_RADIUS) {
+    if (badge?.wasAvailable && distance > OUTER_RADIUS * SVG_SCALE) {
       // A shared update may remove a badge during this contact. Its former
       // outer band must not suddenly expose an unrelated tool underneath.
       if (!badge.available) return null;
@@ -832,7 +987,7 @@ class PressurePieMenu {
       // across neighboring badges and its visual gutters. Only real motion
       // may activate a new reset; release still requires the hovered target.
       const hovered = this.activeReset === target || moving && this.resetNavigation;
-      return radius >= RESET_INNER_RADIUS * SVG_SCALE && (hovered || distance <= RESET_COMPACT_RADIUS * SVG_SCALE) && delta <= 30 - SECTOR_GAP_DEG ? target : null;
+      return radius >= RESET_INNER_RADIUS * SVG_SCALE && (hovered || distance <= RESET_COMPACT_RADIUS * SVG_SCALE) && delta < 30 - 1e-7 ? target : null;
     }
     return pieSectorForPen((this.section === "settings" ? SETTINGS_SECTORS : SECTORS)[index], this.getPenId()) || null;
   }
@@ -842,12 +997,9 @@ class PressurePieMenu {
     for (const badge of this.resetBadgeEls.values()) {
       if (!badge.available) continue;
       const delta = ((angle - badge.target.angle + 540) % 360) - 180;
-      const neighbors = RESET_NEIGHBORS.get(badge.target.resetId);
-      // Adjacent badges share the outer arc, even through their visual gutter.
-      // Only an ordinary neighbor receives a sloping return to the Pie circle.
-      const adjacent = this.resetBadgeEls.get(neighbors[delta < 0 ? 0 : 1])?.available;
-      const halfArc = adjacent ? 30 + SECTOR_GAP_DEG : 30 - SECTOR_GAP_DEG;
-      const excess = Math.max(0, Math.abs(delta) - halfArc);
+      // Badge sides extend the selector's exact 60-degree boundaries. Taking
+      // the outermost envelope also joins available neighbors without a dip.
+      const excess = Math.max(0, Math.abs(delta) - 30);
       if (excess >= RESET_BEVEL_DEG) continue;
       const outer = this.resetNavigation ? RESET_POINTER_RADIUS : RESET_COMPACT_POINTER_RADIUS;
       // Intersect the pointer ray with a straight bevel from the badge arc to
@@ -860,11 +1012,18 @@ class PressurePieMenu {
   }
 
   keyDown(event) {
+    if (this.pendingRelease?.passive && (event.code !== "Space" && event.key !== " " || event.ctrlKey || event.metaKey ||
+        event.altKey || event.shiftKey || event.isComposing || event.target?.isContentEditable ||
+        /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || ""))) this.cancel();
     const down = this.sectionButton.spaceDown;
     const consumed = this.sectionButton.keyDown(event, this.isOpen);
     if (consumed && this.pendingRelease) {
-      this.pendingRelease.button = true;
       this.pendingRelease.cancelSelection = true;
+      if (!this.settings.huionFix) {
+        if (!down) this.sectionButton.cancel();
+        return true;
+      }
+      this.pendingRelease.button = true;
       if (!down && this.sectionButton.spaceDown) this.scheduleRelease();
     }
     return consumed;
@@ -872,17 +1031,29 @@ class PressurePieMenu {
   keyUp(event) {
     const held = this.sectionButton.isHeld;
     const consumed = this.sectionButton.keyUp(event);
-    if (consumed && held && !this.sectionButton.isHeld && this.pendingRelease) this.scheduleRelease();
+    if (consumed && held && !this.sectionButton.isHeld && this.pendingRelease && this.settings.huionFix) this.scheduleRelease();
     return consumed;
+  }
+
+  handleContextMenu(event) {
+    if (!this.isOpen || event.pointerType !== "pen") return false;
+    if (this.pendingRelease) {
+      if (!this.settings.huionFix) { this.sectionButton.consume(event); return true; }
+      // contextmenu uses its own ID on Windows; associate by the frozen endpoint.
+      if (this.distance(this.point(event), this.point(this.pendingRelease.sample)) > RECONTACT_PX) return false;
+      this.pendingRelease.button = this.pendingRelease.cancelSelection = true;
+    }
+    return this.sectionButton.contextMenu(event, true);
   }
 
   scheduleRelease(waitForButton = true) {
     if (this.releaseTimer !== null) this.win.clearTimeout(this.releaseTimer);
-    const held = waitForButton && this.sectionButton.isHeld;
-    this.releaseTimer = this.win.setTimeout(() => {
-      if (held) this.sectionButton.reset({ preserveRelease: true });
-      this.confirmRelease();
-    }, held ? RELEASE_HOLD_MS : RELEASE_GRACE_MS);
+    const pending = this.pendingRelease;
+    if (!pending) return;
+    const held = this.settings.huionFix && waitForButton && this.sectionButton.isHeld;
+    const deadline = Math.min(this.now() + this.releaseGraceMs, pending.startedAt + RELEASE_HOLD_MS);
+    const at = held ? pending.startedAt + RELEASE_HOLD_MS : deadline;
+    this.releaseTimer = this.win.setTimeout(() => this.confirmRelease(), Math.max(0, at - this.now()));
   }
 
   cancelPendingRelease() {
@@ -894,12 +1065,30 @@ class PressurePieMenu {
   confirmRelease() {
     const pending = this.pendingRelease;
     if (!pending) return;
-    this.cancelPendingRelease();
     this.cancelSelection ||= pending.cancelSelection;
+    if (this.sectionButton.isHeld) this.sectionButton.reset({ preserveRelease: true });
     // A queued Space tap without a renewed physical contact is a real lift,
     // not a page change. Its trailing key-up still belongs to this button.
     this.sectionButton.cancel();
     this.onRelease(this.release(pending.sample));
+  }
+
+  canResumeRelease(event, changedPointer = false) {
+    const pending = this.pendingRelease;
+    if (!pending) return false;
+    if (!this.settings.huionFix) {
+      // Ordinary input only tolerates a short gap on a button already paired
+      // with this tip contact. A later key cannot establish that association.
+      return !changedPointer && pending.button && pending.stationary && this.now() - pending.startedAt <= RELEASE_GRACE_MS &&
+        this.distance(this.point(event), this.point(pending.sample)) <= RECONTACT_PX;
+    }
+    if (changedPointer && !pending.rangeLost) return false;
+    if (pending.button && !changedPointer) return true;
+    // A replacement driver stream can begin at a displaced coordinate before
+    // converging to the real pen position. Require
+    // retirement, a button used in this menu and a point within its envelope.
+    const radius = pending.rangeLost && this.sectionButton.lastCommit ? RESET_EXPANDED_RADIUS * SVG_SCALE : RECONTACT_PX;
+    return pending.stationary && this.distance(this.point(event), this.point(pending.sample)) <= radius;
   }
 
   handleReleasePointer(event, releasePoint) {
@@ -915,20 +1104,37 @@ class PressurePieMenu {
     const barrel = (event.buttons & 2) !== 0 || event.button === 2;
     const pending = this.pendingRelease;
     if (pending) {
+      if (this.settings.huionFix && event.type === "pointerout" && event.relatedTarget === null && event.buttons === 0 &&
+          event.pressure === 0 && pending.stationary) {
+        // A driver can retire the old stream during a button edge. Keep the
+        // frozen release until the original deadline; never extend it on hover.
+        pending.rangeLost = true;
+        pending.cancelSelection = true;
+        button.consume(event);
+        return true;
+      }
       if (event.type === "pointercancel" || (event.type === "pointerout" && event.relatedTarget === null) ||
           event.button === 5 || (event.buttons & 32) !== 0) {
-        this.cancelPendingRelease();
+        if (pending.passive) this.cancel();
+        else this.cancelPendingRelease();
         return false;
       }
-      if (barrel) pending.button = pending.cancelSelection = true;
+      if (barrel && this.settings.huionFix) pending.button = pending.cancelSelection = true;
       if (contactPacket && tipContact) {
-        if (pending.button) {
-          const taps = pending.taps;
+        if (this.canResumeRelease(event)) {
+          const { taps, passive } = pending;
           // The driver interruption can hide real motion on either button edge.
           // The same pen's renewed tip contact, not proximity to its old point,
           // continues Pie. Select a queued page change at this current position.
           this.position = this.point(event);
           this.cancelPendingRelease();
+          if (passive) {
+            // Recovery restores the same DOM/timeline, without a fresh entry
+            // animation, forced layout or a document/ink rendering pass.
+            this.menuEl?.classList.remove("is-closing");
+            this.menuEl?.classList.add("is-open");
+            this.onResume();
+          }
           for (let i = 0; i < taps; i++) this.toggleSection();
           // The host consumes/re-captures this tip-down as the same Pie contact.
           return false;
@@ -937,7 +1143,8 @@ class PressurePieMenu {
         return false;
       }
       if (contactPacket || event.type === "pointerup" || event.type === "lostpointercapture") {
-        if (barrel) {
+        if (contactPacket && this.distance(this.point(event), this.point(pending.sample)) > RECONTACT_PX) pending.stationary = false;
+        if (barrel && this.settings.huionFix) {
           const held = button.isHeld;
           button.pointer(event, true);
           if (held !== button.isHeld) this.scheduleRelease();
@@ -947,18 +1154,30 @@ class PressurePieMenu {
         return true;
       }
     }
-    const recent = button.lastCommit && this.now() - button.lastCommit.at <= RELEASE_GRACE_MS;
+    const recent = button.lastCommit && this.now() - button.lastCommit.at <= this.releaseGraceMs;
     const lostAfterButton = event.type === "lostpointercapture" && !button.captureTail && (button.isHeld || recent);
     if ((event.type === "pointerup" && event.button === 0 || lostAfterButton) &&
         event.buttons === 0 && event.pressure === 0) {
       const point = this.point(releasePoint);
-      this.pendingRelease = { sample: { clientX: point.x, clientY: point.y, pressure: 0 },
+      const sector = this.hitTest(point);
+      const passive = !sector || sector.reserved || sector.resetId && this.activeReset !== sector;
+      this.pendingRelease = { sample: { clientX: point.x, clientY: point.y, pressure: 0 }, startedAt: this.now(),
         button: button.isHeld || Boolean(recent), taps: 0,
+        passive: Boolean(passive),
+        stationary: this.distance(this.position || point, point) <= RECONTACT_PX, rangeLost: false,
         cancelSelection: this.cancelSelection || button.isHeld || event.type === "lostpointercapture" };
       button.rememberPointerTime(event);
       // Native all-buttons-up without a mapping still confirms a simultaneous
       // physical lift. A later mapped/native press may extend this short grace.
       this.scheduleRelease(button.spaceDown);
+      if (passive) {
+        // Empty release has no action to confirm. Fade immediately and let the
+        // host relinquish input while the bounded driver recovery stays passive.
+        this.setActiveSector(null);
+        this.menuEl?.classList.remove("is-open");
+        this.menuEl?.classList.add("is-closing");
+        this.onReleasePending();
+      }
       button.consume(event);
       return true;
     }
@@ -967,7 +1186,23 @@ class PressurePieMenu {
 
   handleButtonPointer(event, releasePoint = event) {
     if (event.pointerId !== this.pointerId) {
-      if (this.isOpen || (!this.sectionButton.isHeld && !this.sectionButton.nativeSeen) || event.pointerType !== "pen") return false;
+      if (this.isOpen) {
+        if (this.pendingRelease?.passive && event.pointerType === "pen" && event.isPrimary !== false && this.sectionButton.isStalePointer(event)) {
+          this.sectionButton.consume(event);
+          return true;
+        }
+        const contact = ["pointerdown", "pointermove", "pointerrawupdate"].includes(event.type) &&
+          (event.type === "pointerdown" && event.button === 0 || (event.buttons & 1) !== 0 || event.pressure > 0);
+        if (this.pendingRelease?.passive && contact && event.pointerType === "pen" && event.isPrimary !== false &&
+            !this.sectionButton.isStalePointer(event) && !this.canResumeRelease(event, true)) {
+          // A new independent contact takes over immediately. The old timeout
+          // must never clear its capture or publish a delayed selection.
+          this.confirmRelease();
+          return false;
+        }
+        if (!contact || event.pointerType !== "pen" || event.isPrimary === false || this.sectionButton.isStalePointer(event) ||
+            !this.canResumeRelease(event, true)) return false;
+      } else if ((!this.sectionButton.isHeld && !this.sectionButton.nativeSeen) || event.pointerType !== "pen") return false;
       this.pointerId = event.pointerId;
     }
     if (this.handleReleasePointer(event, releasePoint)) return true;
@@ -978,30 +1213,21 @@ class PressurePieMenu {
     return consumed;
   }
 
-  finishSectionTransition() { if (this.menuEl) finishMenuPageTransition(this.menuEl); }
+  finishSectionTransition() { if (this.menuEl) this.motion.finish(); }
 
   toggleSection() {
     if (!this.isOpen) return false;
-    this.finishSectionTransition();
-    this.setActiveSector(null);
+    if (this.activeReset) this.setActiveSector(null);
     this.resetNavigation = false;
-    const outgoing = this.pageEl, direction = this.section === "tools" ? 1 : -1;
     this.section = this.section === "tools" ? "settings" : "tools";
-    this.pageEl = this.buildPage();
-    outgoing.parentNode.insertBefore(this.pageEl, this.pointerEl);
-    outgoing.setAttribute("aria-hidden", "true");
+    const incoming = this.pages.get(this.section); this.usePage(incoming);
     this.menuEl.setAttribute("data-section", this.section);
     // Ordinary sectors follow the stationary pointer onto the new page. Keep
     // guards for an inset opening or a reset that still needs a fresh hover.
     const sector = this.hitTest(this.position);
     if (sector?.resetId) this.sectionGuard = { ...this.position };
-    else this.setActiveSector(sector);
-    // The pointer and anchor never rotate. Retiring an interrupted page also
-    // retires its inert outgoing surface, using the selectors' shared timeline.
-    playMenuPageTransition(this, this.menuEl, [
-      { element: outgoing, keyframes: [{ opacity: 1, transform: "rotate(0deg) scale(1)" }, { opacity: 0, transform: `rotate(${-direction * 9}deg) scale(.94)` }] },
-      { element: this.pageEl, keyframes: [{ opacity: 0, transform: `rotate(${direction * 9}deg) scale(.94)` }, { opacity: 1, transform: "rotate(0deg) scale(1)" }] }
-    ], () => outgoing.remove());
+    this.setActiveSector(sector?.resetId ? null : sector);
+    this.motion.play(incoming);
     this.onSectionChange(this.section);
     return true;
   }
@@ -1012,11 +1238,16 @@ class PressurePieMenu {
     if (reset) this.resetNavigation = true;
     else if (this.state !== "open") this.resetNavigation = false;
     if (this.activeSector === sector && this.activeReset === reset) return;
-    if (this.activeSector) this.sectorEls.get(this.activeSector.id)?.classList.remove("is-active");
     if (this.activeReset) this.setResetActive(this.activeReset, false);
     this.activeSector = sector;
     this.activeReset = reset;
-    if (sector) this.sectorEls.get(sector.id)?.classList.add("is-active");
+    // Both artwork sources share the hovered direction. Their <use> trails
+    // keep that highlight while being covered, and follow new hover normally.
+    // Switching sections therefore never clears and reapplies the same hover.
+    for (const page of this.pages.values()) {
+      for (const [id, element] of page.sectorEls) element.classList.toggle("is-active", id === sector?.id);
+      for (const [id, element] of page.contentEls) element.classList.toggle("is-active", id === sector?.id);
+    }
     if (reset) this.setResetActive(reset, true);
     this.onSettingPreview(this.section === "settings" && this.state === "open" ? sector : null, this.menuCenter);
   }
@@ -1039,14 +1270,8 @@ class PressurePieMenu {
         this.resetNavigation = false;
         this.sectionGuard = this.position && { ...this.position };
       }
-      badge.available = available; badge.group.style.display = available ? "" : "none";
-      badge.wasAvailable ||= available;
-      badge.group.setAttribute("aria-hidden", String(!available));
     }
-    if (this.section === "settings") for (const definition of SETTINGS_SECTORS) {
-      const sector = settingSectorLabel(definition, settings), label = this.sectorEls.get(definition.id)?.children[1];
-      if (label?.children[1] && sector.labelLines) label.children[1].textContent = sector.labelLines[1];
-    }
+    for (const page of this.pages.values()) this.refreshPage(page, settings);
   }
 
   updatePointer(point) {
@@ -1067,11 +1292,13 @@ class PressurePieMenu {
 module.exports = {
   PressurePieMenu,
   PIE_DEFAULTS,
+  PIE_GEOMETRY,
   normalizePieSettings,
   PIE_SECTORS: SECTORS,
   PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,
   pieAction,
   PIE_RELEASE_GRACE_MS: RELEASE_GRACE_MS,
+  PIE_HUION_RELEASE_GRACE_MS: HUION_RELEASE_GRACE_MS,
   PIE_RELEASE_HOLD_MS: RELEASE_HOLD_MS,
   PIE_RESET_PREVIEW_GAP: RESET_COMPACT_RADIUS + 8,
   pieSectorForPen,

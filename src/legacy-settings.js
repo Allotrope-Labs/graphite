@@ -98,6 +98,10 @@ class GraphiteDebugSettingsTab extends PluginSettingTab {
       .setName("Pie-menu по давлению")
       .setDesc("Порог давления, тихая выдержка, скорость загрузки и мёртвые зоны. Открывает окно с настройками и тестовым полем.")
       .addButton((button) => button.setButtonText("Настроить").onClick(() => this.plugin.openPieSettings()));
+    new Setting(containerEl).setName("Huion Fix")
+      .setDesc("Восстанавливает Pie и Pan после ложных отрывов пера и запоздавших событий кнопки/Space, включая смену pointerId и отмену ложного штриха перед Pan. Выключено по умолчанию: обычное касание с кнопкой, допуск 125 мс.")
+      .addToggle(toggle => toggle.setValue(this.plugin.debugSettings.pieMenu.huionFix)
+        .onChange(huionFix => this.plugin.updatePieSettings({ huionFix })));
 
     containerEl.createEl("h3", { text: "Отладка VDB" });
     new Setting(containerEl)

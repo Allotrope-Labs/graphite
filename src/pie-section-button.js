@@ -30,6 +30,16 @@ class PieSectionButton {
     return true;
   }
 
+  contextMenu(event, enabled) {
+    if (!enabled || event.pointerType !== "pen") return false;
+    this.consume(event);
+    // Windows can emit only contextmenu for a barrel click, with a synthetic
+    // pointerId. It is a complete tap, or a copy of the native/Space owner.
+    this.begin("context", true);
+    if (!this.isHeld) this.commit();
+    return true;
+  }
+
   isTipUp(event) {
     if (event.button === 2 || (event.buttons & 1) !== 0) return false;
     if (event.type === "pointerup") return true;

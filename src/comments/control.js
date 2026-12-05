@@ -1,3 +1,4 @@
+const { HudButtonInput } = require("../hud-button-input");
 const SVG_NS = "http://www.w3.org/2000/svg";
 let nextId = 0;
 
@@ -21,6 +22,12 @@ class CommentControl {
     this.slash.setAttribute("pathLength", "1");
     this.slash.setAttribute("stroke-dasharray", "1 1");
     button.appendChild(icon); parent.appendChild(button);
+    this.input = new HudButtonInput(button, { enabled: () => !this.blocked(), onPress: event => {
+      view.onHudPointerDown(event); this.bindDocument(); this.close();
+    }, activate: () => {
+      view.toggleComments(); this.sync();
+      if (this.focused || this.hovered) this.open();
+    } });
     this.on(button, "pointerenter", event => {
       this.bindDocument();
       if (!["mouse", "pen"].includes(event.pointerType) || event.buttons) return;
@@ -29,21 +36,6 @@ class CommentControl {
     this.on(button, "pointerleave", () => { this.hovered = false; this.deferClose(); });
     this.on(button, "focus", () => { this.bindDocument(); this.focused = true; this.dismissed = false; this.open(); });
     this.on(button, "blur", () => { this.focused = false; this.deferClose(); });
-    this.on(button, "pointerdown", event => {
-      this.bindDocument();
-      if (this.press && this.press.id !== event.pointerId) return;
-      this.press = !this.blocked() && event.button === 0 && event.isPrimary !== false && !(event.buttons & 34)
-        ? { id: event.pointerId, x: event.clientX, y: event.clientY, valid: true } : null;
-      this.close();
-    });
-    this.on(button, "click", event => {
-      const allowed = !this.blocked() && !button.hidden && (!(event.detail > 0 || event.pointerType) ||
-        this.press?.valid && this.press.released && (event.pointerId == null || this.press.id === event.pointerId));
-      this.press = null;
-      if (!allowed) { event.preventDefault(); return; }
-      view.toggleComments(); this.sync();
-      if (this.focused || this.hovered) this.open();
-    });
     this.sync();
   }
   on(target, type, handler, options, listeners = this.listeners) { target.addEventListener(type, handler, options); listeners.push(() => target.removeEventListener(type, handler, options)); }
@@ -53,17 +45,8 @@ class CommentControl {
     // Obsidian adopts live view DOM when a tab moves between windows.
     this.reset(); for (const remove of this.documentListeners) remove(); this.documentListeners = [];
     this.doc = this.boundDocument = doc; this.win = doc.defaultView;
+    this.input.bindDocument();
     const listen = (target, type, handler, options) => this.on(target, type, handler, options, this.documentListeners);
-    const move = event => {
-      if (this.press?.id === event.pointerId && [...(event.getCoalescedEvents?.() || []), event].some(p => Math.hypot(p.clientX - this.press.x, p.clientY - this.press.y) > 5)) this.press.valid = false;
-    };
-    for (const type of ["pointermove", "pointerrawupdate"]) listen(doc, type, move, true);
-    listen(doc, "pointerup", event => {
-      if (this.press?.id !== event.pointerId) return;
-      move(event); this.press.released = true;
-    }, true);
-    listen(doc, "pointercancel", event => { if (this.press?.id === event.pointerId) this.press = null; }, true);
-    listen(doc, "lostpointercapture", event => { if (this.press?.id === event.pointerId && !this.press.released) this.press = null; }, true);
     listen(doc, "keydown", event => { if (this.keyDown(event)) event.stopPropagation(); }, true);
     listen(this.win, "blur", () => this.reset());
     listen(doc, "visibilitychange", () => { if (doc.hidden) this.reset(); });
@@ -141,7 +124,7 @@ class CommentControl {
     if (this.openTimer !== null) this.win.clearTimeout(this.openTimer); this.openTimer = null; this.cancelClose();
     this.tooltip?.remove(); this.tooltip = null; this.tipHovered = false; this.button.removeAttribute("aria-describedby");
   }
-  reset() { this.press = null; this.hovered = this.focused = false; this.close(); }
-  destroy() { this.destroyed = true; this.reset(); for (const remove of [...this.listeners, ...this.documentListeners]) remove(); this.listeners = []; this.documentListeners = []; this.button.remove(); }
+  reset() { this.input?.reset(); this.hovered = this.focused = false; this.close(); }
+  destroy() { this.destroyed = true; this.reset(); this.input.destroy(); for (const remove of [...this.listeners, ...this.documentListeners]) remove(); this.listeners = []; this.documentListeners = []; this.button.remove(); }
 }
 module.exports = { CommentControl };
