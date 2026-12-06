@@ -91,6 +91,57 @@ test("worker preview grows compiled ellipses and transfers node geometry and VDB
   } finally {background.close();}
 });
 
+test("source and bundled workers retain directional ellipse growth and analytic arrow geometry", async () => {
+  for(const filename of [workerPath,path.resolve(__dirname,"../engine-worker.js")]) {
+    const background=new BackgroundEngine(filename);
+    try {
+      const config={...options,deferPrimitives:true,symbols:{enabled:false},scratchErase:false};
+      const engine=new GraphiteEngine(config);
+      engine.addStroke(Array.from({length:121},(_,i)=>({x:300+100*Math.cos(i*Math.PI/60),
+        y:300+70*Math.sin(i*Math.PI/60)})),{id:"oval",createdAt:1000});
+      engine.compileWetStrokes();
+      const base={...engine.getContentStrokes()[0].ellipse};
+      engine.document.addWetStroke({...engine.document.createStroke([{x:390,y:300},{x:430,y:300}],{id:"content",createdAt:5000}),preserveInk:true});
+      const shaft=Array.from({length:81},(_,i)=>{const u=i/80;return {x:600+220*u,y:700+3*u*(1-u)*(38*(1-u)-15*u),t:i*5};});
+      const points=shaft.concat([{x:795,y:675,t:500},{x:820,y:700,t:600},{x:794,y:721,t:700}]);
+      engine.document.addWetStroke(engine.document.createStroke(points,{id:"arrow",createdAt:10000}));
+      const input=()=>({...engine.document.captureState(),canvas:engine.document.canvas});
+      const direct=new GraphiteEngine(config);direct.load(engine.serialize());direct.preparePrimitiveStrokes();
+      engine.applyBackgroundResult(await background.run("primitive-preview",engine.options,input()),"preview");
+      const oval=engine.getContentStrokes().find(stroke=>stroke.id==="oval"),arrow=engine.getContentStrokes().find(stroke=>stroke.id==="arrow");
+      expect(oval.ellipse.cx-oval.ellipse.rx).toBeCloseTo(base.cx-base.rx,6);
+      expect(oval.ellipse.cy).toBeCloseTo(base.cy,6);expect(oval.ellipse.ry).toBe(base.ry);
+      expect(oval.ellipse.cx+oval.ellipse.rx).toBeGreaterThan(432);
+      expect(arrow.arrow).toEqual(direct.getContentStrokes().find(stroke=>stroke.id==="arrow").arrow);
+      expect(arrow.arrow.shaftCurve).toHaveLength(4);expect(arrow.arrow.headCurve).toHaveLength(5);
+      const curves=structuredClone(arrow.arrow),ellipse={...oval.ellipse};
+      engine.applyBackgroundResult(await background.run("compile",engine.options,input()),"compile");
+      engine.undo();engine.redo();
+      const loaded=new GraphiteEngine(config);loaded.load(engine.serialize());loaded.preparePrimitiveStrokes();
+      expect(loaded.getContentStrokes().find(stroke=>stroke.id==="oval").ellipse).toEqual(ellipse);
+      expect(loaded.getContentStrokes().find(stroke=>stroke.id==="arrow").arrow).toEqual(curves);
+    } finally {background.close();}
+  }
+});
+
+test("worker cache respects metadata-only ellipse exclusions before geometry is changed", async () => {
+  const {packState}=require("../engine/background-state"),{createBackgroundProcessor}=require("../engine/background-processor");
+  const engine=new GraphiteEngine({...options,deferPrimitives:true});
+  engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})),{id:"oval"});
+  engine.compileWetStrokes();
+  const base={...engine.getContentStrokes()[0].ellipse};
+  const stroke={...engine.document.createStroke([{x:390,y:300},{x:420,y:300}],{id:"content"}),preserveInk:true,ellipseExclusions:["oval"]};
+  engine.document.addWetStroke(stroke);
+  const processor=createBackgroundProcessor(),versions={points:new WeakMap(),next:0};
+  const input=()=>({...engine.document.captureState(),canvas:engine.document.canvas});
+  const run=id=>processor({id,operation:"primitive-preview",options:engine.options,packed:structuredClone(packState(input(),versions))});
+  const first=await run(1);expect(first.error).toBeUndefined();expect(first.nodeGeometry).toHaveLength(0);
+  delete stroke.ellipseExclusions;
+  const second=await run(2);expect(second.error).toBeUndefined();expect(second.nodeGeometry).toHaveLength(1);
+  expect(second.nodeGeometry[0].ellipse.cx).toBeGreaterThan(300);
+  expect(second.nodeGeometry[0].ellipse.cx-second.nodeGeometry[0].ellipse.rx).toBeCloseTo(base.cx-base.rx,6);
+});
+
 test("discarded ellipse previews cannot poison the worker cache on retry", async () => {
   const background = new BackgroundEngine(workerPath);
   try {
@@ -139,7 +190,7 @@ test("worker honors saved writing ownership beyond the original ellipse, includi
     stroke.ellipseId = "enclosure";
     const preview = await background.run("primitive-preview", engine.options, input());
     engine.applyBackgroundResult(preview, "preview");
-    expect(node.ellipse.rx).toBeGreaterThan(180);
+    expect(node.ellipse.cx + node.ellipse.rx).toBeGreaterThan(480);
     expect(require("../engine/primitives").ellipseContainsStroke(node.ellipse, stroke)).toBe(true);
     const expanded = { ...node.ellipse };
     engine.applyBackgroundResult(await background.run("compile", engine.options, input()), "compile");
@@ -413,7 +464,7 @@ test("background preview and direct compile recognize the saved continuous pen a
     direct.applyBackgroundResult(compiled,"compile");
     expect(direct.getNodes()).toHaveLength(contours.length);
     expect(direct.getContentStrokes().map((stroke)=>stroke.arrow)).toEqual(arrows);
-    expect(direct.getNodes().every((node)=>node.primitive==="arrow"&&node.barrier&&node.closed===false)).toBe(true);
+    expect(direct.getNodes().every((node)=>node.primitive==="arrow"&&!node.barrier&&node.closed===false)).toBe(true);
   } finally {background.close();}
 });
 

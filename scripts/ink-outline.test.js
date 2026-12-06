@@ -136,6 +136,22 @@ describe("filled variable-width round nib", () => {
 });
 
 describe("render spec, invariance and transformed painted bounds", () => {
+  test("analytic arrows retain their curve controls through transforms and reload, with legacy path fallback", () => {
+    const { GraphiteEngine }=require("../engine"),{ transformStroke }=require("../engine/tools/geometry");
+    const engine=new GraphiteEngine({cellSize:16,scratchErase:false});
+    const arrow=engine.addStroke([{x:0,y:0},{x:200,y:0},{x:175,y:-20},{x:200,y:0},{x:180,y:25}]);
+    const transform={scale:1.7,dx:17,dy:-9,origin:{x:30,y:40}},result=transformStroke(arrow,transform);
+    const p=point=>({x:30+(point.x-30)*1.7+17,y:40+(point.y-40)*1.7-9});
+    expect(result.arrow.shaftCurve).toEqual(arrow.arrow.shaftCurve.map(p));
+    expect(result.arrow.headCurve).toEqual(arrow.arrow.headCurve.map(p));
+    engine.document.wetStrokes=[result];engine.document.rebuildIndexesAndGrid();
+    const loaded=new GraphiteEngine();loaded.load(engine.serialize());
+    expect(prepareStrokePath(loaded.getContentStrokes()[0])).toEqual(prepareStrokePath(result));
+    const {shaftCurve,headCurve,...legacy}=result.arrow;
+    const old={...result,arrow:legacy};
+    expect(prepareStrokePath(old).d).toBe(strokePathData(legacy.shaft)+" "+strokePathData(legacy.head));
+  });
+
   test("standard/legacy and canonical strokes retain the exact legacy path", () => {
     const standard = { ...stroke(), ink: { version: 1, penType: "standard", width: 2 } };
     expect(prepareStrokePath(standard)).toEqual({ d: strokePathData(points, true), outline: false });

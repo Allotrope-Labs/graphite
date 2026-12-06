@@ -421,7 +421,7 @@ describe("wave recognition", () => {
     const [{ stroke: smoothed, shape }] = result.shapes;
     expect(shape.kind).toBe("wave");
     expect(smoothed.primitive).toBe("wave");
-    expect(smoothed.barrier).toBe(true);
+    expect(smoothed.barrier).toBe(false);
     expect(shape.cycles).toBeCloseTo(3, 1);
     expect(shape.wave.wavelength).toBeCloseTo(640 / 3, 0);
   });
@@ -523,6 +523,59 @@ describe("wave recognition", () => {
 });
 
 describe("stroke-based ellipse expansion", () => {
+  test("grows only the needed local side, including rotated ellipses and repeated previews", () => {
+    for (const rotation of [0, .63, Math.PI / 2]) for (const axis of ["x", "y"]) for (const sign of [-1, 1]) {
+      const base = { cx:3500, cy:-2400, rx:100, ry:60, rotation };
+      const p = (x, y) => ({ x:base.cx + x * Math.cos(rotation) - y * Math.sin(rotation),
+        y:base.cy + x * Math.sin(rotation) + y * Math.cos(rotation) });
+      const radius = axis === "x" ? base.rx : base.ry;
+      const stroke = createStroke([radius - 10, radius + 12].map(value =>
+        axis === "x" ? p(sign * value, 0) : p(0, sign * value)));
+      const result = expandEllipseToStrokes(base, [stroke]);
+      const dx = result.ellipse.cx - base.cx, dy = result.ellipse.cy - base.cy;
+      const center = axis === "x" ? dx * Math.cos(rotation) + dy * Math.sin(rotation) : -dx * Math.sin(rotation) + dy * Math.cos(rotation);
+      const grownRadius = axis === "x" ? result.ellipse.rx : result.ellipse.ry;
+      expect(sign * center + grownRadius).toBeCloseTo(radius + 15, 6);
+      expect(sign * center - grownRadius).toBeCloseTo(-radius, 6);
+      expect(axis === "x" ? result.ellipse.ry : result.ellipse.rx).toBe(axis === "x" ? base.ry : base.rx);
+      expect(ellipseContainsStroke(result.ellipse, stroke)).toBe(true);
+      expect(expandEllipseToStrokes(result.ellipse, [stroke], { baseEllipse:base }).ellipse).toEqual(result.ellipse);
+    }
+  });
+
+  test("boundary dots and visible symbol paths count as ink, with no connection across pen lifts", () => {
+    const dot = createStroke([{ x:100, y:0 }]);
+    const fitted = expandEllipseToStrokes(circle, [dot]).ellipse;
+    expect(fitted.cx + fitted.rx).toBeCloseTo(103, 6);
+    const symbol = { ...line([400, 0], [600, 0]), primitive:"symbol",
+      symbol:{ paths:[[{ x:95, y:0 }, { x:108, y:0 }]] } };
+    const expanded = expandEllipseToStrokes(circle, [symbol]).ellipse;
+    expect(expanded.cx + expanded.rx).toBeCloseTo(111, 6);
+    expect(ellipseContainsStroke(expanded, symbol)).toBe(true);
+    symbol.symbol = { paths:[[{ x:-110, y:90 }], [{ x:110, y:90 }]] };
+    expect(expandEllipseToStrokes(circle, [symbol]).ellipse).toEqual(circle);
+  });
+
+  test("mostly enclosed real ink selects short disconnected accents despite a large sparse VDB", () => {
+    const local = [line([20, 0], [30, 0]), line([40, 0], [50, 0]), line([60, 0], [70, 0])];
+    const accent = line([104, 0], [110, 0]);
+    const strokes = local.concat(accent), group = { strokes, vdb:{ cellSize:100, cells:[[0, 0], [1, 0], [2, 0]] } };
+    expect(ellipseVdbCoverage(circle, group.vdb)).toBeLessThan(.7);
+    const fitted = expandEllipseToStrokes(circle, strokes, { groups:[group] }).ellipse;
+    expect(fitted.cx + fitted.rx).toBeCloseTo(113, 6);
+    expect(ellipseContainsStroke(fitted, accent)).toBe(true);
+  });
+
+  test("ink inside the drawn loop remains content when the ideal ellipse cuts across a local bulge", () => {
+    const enclosurePoints = ellipsePoints(100, 100).map(point => ({ ...point,
+      x:point.x > 80 ? point.x + 14 * (point.x - 80) / 20 : point.x }));
+    const stroke = line([105, 0], [110, 0]);
+    expect(expandEllipseToStrokes(circle, [stroke]).ellipse).toEqual(circle);
+    const fitted = expandEllipseToStrokes(circle, [stroke], { enclosurePoints }).ellipse;
+    expect(fitted.cx + fitted.rx).toBeCloseTo(113, 6);
+    expect(fitted.cx - fitted.rx).toBeCloseTo(-100, 6);
+  });
+
   test("crossing segments are measured by length, independent of point density", () => {
     expect(ellipseStrokeCoverage(circle, line([-200, 0], [200, 0]))).toBeCloseTo(0.5, 6);
     expect(ellipseStrokeCoverage(circle, line([-10, 0], [105, 0]))).toBeGreaterThan(0.95);
@@ -537,7 +590,9 @@ describe("stroke-based ellipse expansion", () => {
   test("expands just beyond a selected stroke, with fixed pixel clearance", () => {
     const stroke = line([-20, 0], [105, 0]);
     const result = expandEllipseToStrokes(circle, [stroke]);
-    expect(result.ellipse.rx).toBeCloseTo(108, 6);
+    expect(result.ellipse.cx + result.ellipse.rx).toBeCloseTo(108, 6);
+    expect(result.ellipse.cx - result.ellipse.rx).toBeCloseTo(-100, 6);
+    expect(result.ellipse.ry).toBe(100);
     expect(ellipseContainsStroke(result.ellipse, stroke)).toBe(true);
   });
 
@@ -578,7 +633,8 @@ describe("stroke-based ellipse expansion", () => {
 
   test("a recognized shape can itself be circled", () => {
     const shape = { ...line([-20, 0], [105, 0]), primitive: "line", barrier: true };
-    expect(expandEllipseToStrokes(circle, [shape]).ellipse.rx).toBeCloseTo(108, 6);
+    const fitted = expandEllipseToStrokes(circle, [shape]).ellipse;
+    expect(fitted.cx + fitted.rx).toBeCloseTo(108, 6);
   });
 
   test("VDB coverage includes partial cells and honors the 70% threshold", () => {
@@ -590,8 +646,8 @@ describe("stroke-based ellipse expansion", () => {
     const stroke = line([90, 0], [120, 0]);
     const group = { strokes: [stroke], vdb };
     const expanded = expandEllipseToStrokes(circle, [stroke], { groups: [group] });
-    expect(expanded.ellipse.rx).toBeCloseTo(123, 6);
-    const smaller = { ...circle, rx: 90, ry: 90 };
+    expect(expanded.ellipse.cx + expanded.ellipse.rx).toBeCloseTo(123, 6);
+    const smaller = { ...circle, rx: 89.9, ry: 89.9 };
     expect(ellipseVdbCoverage(smaller, vdb)).toBeLessThan(0.7);
     expect(expandEllipseToStrokes(smaller, [stroke], { groups: [group] }).ellipse).toEqual(smaller);
   });
@@ -602,7 +658,8 @@ describe("stroke-based ellipse expansion", () => {
     const vdb = { cellSize: 10, cells: Array.from({ length: 10 }, (_, index) => [index < 7 ? index : index + 20, 0]) };
     expect(ellipseVdbCoverage(circle, vdb)).toBe(0.7);
     const group = { strokes: [local, crossed], vdb };
-    expect(expandEllipseToStrokes(circle, group.strokes, { groups: [group] }).ellipse.rx).toBeCloseTo(113, 6);
+    const fitted = expandEllipseToStrokes(circle, group.strokes, { groups: [group] }).ellipse;
+    expect(fitted.cx + fitted.rx).toBeCloseTo(113, 6);
     group.vdb = { ...vdb, cells: vdb.cells.concat([[35, 0]]) };
     expect(expandEllipseToStrokes(circle, group.strokes, { groups: [group] }).ellipse).toEqual(circle);
   });
@@ -612,12 +669,34 @@ describe("stroke-based ellipse expansion", () => {
     const remote = line([130, 0], [600, 0]);
     const group = { strokes: [local, remote], vdb: { cellSize: 100, cells: [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0]] } };
     const expanded = expandEllipseToStrokes(circle, [local, remote], { groups: [group] });
-    expect(expanded.ellipse.rx).toBeCloseTo(108, 6);
+    expect(expanded.ellipse.cx + expanded.ellipse.rx).toBeCloseTo(108, 6);
     expect(ellipseContainsStroke(expanded.ellipse, remote)).toBe(false);
+  });
+
+  test("diagonal and opposing content stays enclosed without further growth on later passes", () => {
+    const strokes = [[90, 90], [-110, 50], [0, -130], [125, 0]].map(([x, y]) => line([0, 0], [x, y]));
+    const fitted = expandEllipseToStrokes(circle, strokes).ellipse;
+    expect(strokes.every(stroke => ellipseContainsStroke(fitted, stroke))).toBe(true);
+    for (let pass = 0; pass < 4; pass++) expect(expandEllipseToStrokes(fitted, strokes, { baseEllipse:circle }).ellipse).toEqual(fitted);
   });
 });
 
 describe("preview and compilation", () => {
+  test("deferred moved wet ink retains its ellipse exclusions when pending primitives replay", () => {
+    const engine = new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,smoothingCells:0,blockingMaxGapCells:0});
+    const loop = engine.addStroke(ellipsePoints(), {id:"oval",createdAt:1000});
+    engine.compileWetStrokes();
+    const base = {...loop.ellipse};
+    const points = pathPoints([[90,-3],[96,6],[120,-2]]);
+    engine.document.addWetStroke({...createStroke(points,{id:"moved",createdAt:5000}),manualTransform:true,
+      pendingPrimitive:true,ellipseId:"oval",ellipseExclusions:["oval"]});
+    engine.preparePrimitiveStrokes({symbols:false});
+    const moved = engine.getContentStrokes().find(stroke=>stroke.id==="moved");
+    expect(moved.manualTransform).toBe(true);
+    expect(moved.ellipseExclusions).toEqual(["oval"]);
+    expect(engine.getContentStrokes().find(stroke=>stroke.id==="oval").ellipse).toEqual(base);
+  });
+
   test("writing started inside an existing ellipse fits beyond its original expansion limit", () => {
     for (const compiled of [false, true]) for (const rotation of [0, 0.6]) {
       const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, smoothingCells: 0, blockingMaxGapCells: 0 });
@@ -630,7 +709,9 @@ describe("preview and compilation", () => {
       }));
       const stroke = engine.addStroke(points, { id: "writing", preserveInk: true });
       const enclosing = () => engine.getContentStrokes().find(item => item.id === "enclosure");
-      expect(enclosing().ellipse.rx).toBeGreaterThan(base.rx * 1.6);
+      const fitted = enclosing().ellipse;
+      const shift = (fitted.cx - base.cx) * Math.cos(base.rotation) + (fitted.cy - base.cy) * Math.sin(base.rotation);
+      expect(shift + fitted.rx).toBeGreaterThan(base.rx * 1.6);
       expect(ellipseContainsStroke(enclosing().ellipse, stroke)).toBe(true);
       expect(engine.lastStrokeChange.nodesChanged).toBe(compiled);
       const expanded = { ...enclosing().ellipse };
@@ -661,7 +742,7 @@ describe("preview and compilation", () => {
     expect(ellipseContainsPoint(before, outside.points[0])).toBe(false);
     const expanded = { ...loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse };
     expect(ellipseContainsStroke(expanded, outside)).toBe(true);
-    expect(expanded.rx).toBeGreaterThan(190);
+    expect(expanded.cx + expanded.rx).toBeGreaterThan(190);
     loaded.preparePrimitiveStrokes(); loaded.compileWetStrokes();
     expect(loaded.getContentStrokes().find(item => item.id === "enclosure").ellipse).toEqual(expanded);
     loaded.addStroke(letter(205, 240).map(point => ({ ...point, y: point.y + 300 })), { createdAt: 3200 });
@@ -685,7 +766,7 @@ describe("preview and compilation", () => {
         expect(engine.lastStrokeChange.nodesChanged).toBe(compiled);
       }
       expect(ellipseContainsStroke(ellipse.ellipse, original)).toBe(true);
-      expect(ellipse.ellipse.rx).toBeGreaterThan(122);
+      expect(ellipse.ellipse.cx + ellipse.ellipse.rx).toBeGreaterThan(122);
       const expanded = { ...ellipse.ellipse }, originalPoints = original.points;
       engine.preparePrimitiveStrokes();
       expect(ellipse.ellipse).toEqual(expanded);
@@ -748,8 +829,8 @@ describe("preview and compilation", () => {
     const preview = engine.getWetStrokes().find((stroke) => stroke.primitive === "ellipse");
     expect(preview).toBeDefined();
     const before = { ...preview.ellipse };
-    expect(before.rx).toBeGreaterThan(110);
-    expect(before.rx).toBeLessThan(112);
+    expect(before.cx + before.rx).toBeGreaterThan(110);
+    expect(before.cx + before.rx).toBeLessThan(112);
     for (let pass = 0; pass < 4; pass += 1) engine.preparePrimitiveStrokes();
     expect(preview.ellipse).toEqual(before);
     const record = engine.compileWetStrokes();
@@ -765,8 +846,8 @@ describe("preview and compilation", () => {
     engine.addStroke(line([-20,0],[108,0]).points);
     const ellipse=engine.addStroke(ellipsePoints());
     expect(ellipse.primitive).toBe("ellipse");
-    expect(ellipse.ellipse.rx).toBeGreaterThan(110);
-    expect(ellipse.ellipse.rx).toBeLessThan(112);
+    expect(ellipse.ellipse.cx + ellipse.ellipse.rx).toBeGreaterThan(110);
+    expect(ellipse.ellipse.cx + ellipse.ellipse.rx).toBeLessThan(112);
     const before={...ellipse.ellipse};
     engine.preparePrimitiveStrokes();engine.preparePrimitiveStrokes();
     expect(ellipse.ellipse).toEqual(before);
@@ -798,8 +879,8 @@ describe("preview and compilation", () => {
     engine.preparePrimitiveStrokes();
     engine.compileWetStrokes();
     const ellipse = engine.getNodes().find((node) => node.primitive === "ellipse").ellipse;
-    expect(ellipse.rx).toBeGreaterThan(110);
-    expect(ellipse.rx).toBeLessThan(112);
+    expect(ellipse.cx + ellipse.rx).toBeGreaterThan(110);
+    expect(ellipse.cx + ellipse.rx).toBeLessThan(112);
     expect(engine.getNodes().find((node) => node.id === "content").vdb.cells.some(([x]) => x >= 15)).toBe(true);
   });
 

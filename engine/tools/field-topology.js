@@ -62,23 +62,30 @@ function canAutoMerge(a, b, separations, newNodeIds = new Set()) {
 }
 
 function inheritTopology(group) {
-  const protectedNodes = group.filter(node => node.topology || node.autoMergeLocked);
+  const protectedNodes = group.filter(node => node.topology || node.autoMergeLocked || node.primitive ||
+    node.strokes.some(stroke => stroke.primitive));
   if (!protectedNodes.length) return null;
   const parts = protectedNodes.flatMap(node => topologyOf(node).parts), joins = protectedNodes.flatMap(node => topologyOf(node).joins);
   const allStrokes = group.flatMap(node => node.strokes);
-  for (const node of group.filter(node => !protectedNodes.includes(node))) for (const stroke of node.strokes) {
-    const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
-    let best = parts[0], distance = Infinity;
-    for (const part of parts) {
-      const bbox = bboxOfStrokes(allStrokes.filter(item => part.strokeIds.includes(item.id)));
-      const next = pointToBBoxDistanceSq(center.x, center.y, bbox);
-      if (next < distance) { best = part; distance = next; }
+  for (const node of group.filter(node => !protectedNodes.includes(node))) {
+    // Fitted elements stay atomic parts. Nearby handwriting must not become
+    // part of a glyph/arrow/container descriptor when the fields merge.
+    const contentParts = parts.filter(part => !part.descriptor.primitive);
+    if (!contentParts.length) { parts.push(...topologyOf(node).parts); continue; }
+    for (const stroke of node.strokes) {
+      const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
+      let best = contentParts[0], distance = Infinity;
+      for (const part of contentParts) {
+        const bbox = bboxOfStrokes(allStrokes.filter(item => part.strokeIds.includes(item.id)));
+        const next = pointToBBoxDistanceSq(center.x, center.y, bbox);
+        if (next < distance) { best = part; distance = next; }
+      }
+      best.strokeIds = best.strokeIds.concat(stroke.id);
+      best.descriptor = { ...best.descriptor };
+      for (const key of ["recognizedText", "recognition", "renderMode"]) delete best.descriptor[key];
+      if (best.descriptor.kind === "text") Object.assign(best.descriptor,
+        summarizeCluster(allStrokes.filter(item => best.strokeIds.includes(item.id))));
     }
-    best.strokeIds = best.strokeIds.concat(stroke.id);
-    best.descriptor = { ...best.descriptor };
-    for (const key of ["recognizedText", "recognition", "renderMode"]) delete best.descriptor[key];
-    if (best.descriptor.kind === "text") Object.assign(best.descriptor,
-      summarizeCluster(allStrokes.filter(item => best.strokeIds.includes(item.id))));
   }
   return { parts, joins };
 }

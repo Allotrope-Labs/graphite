@@ -160,7 +160,14 @@ function strokeFactors(stroke) {
 
 function canonicalPath(stroke) {
   if (stroke.symbol) return (stroke.symbol.paths || []).map(points => strokePathData(points)).join(" ");
-  if (stroke.primitive === "arrow" && stroke.arrow) return strokePathData(stroke.arrow.shaft) + " " + strokePathData(stroke.arrow.head);
+  if (stroke.primitive === "arrow" && stroke.arrow) {
+    const { shaftCurve, headCurve, shaft, head } = stroke.arrow, p = point => `${point.x} ${point.y}`;
+    const body = shaftCurve?.length === 4
+      ? `M ${p(shaftCurve[0])} C ${p(shaftCurve[1])} ${p(shaftCurve[2])} ${p(shaftCurve[3])}` : strokePathData(shaft);
+    const wings = headCurve?.length === 5
+      ? `M ${p(headCurve[0])} Q ${p(headCurve[1])} ${p(headCurve[2])} Q ${p(headCurve[3])} ${p(headCurve[4])}` : strokePathData(head);
+    return body + " " + wings;
+  }
   return strokePathData(stroke.points, !stroke.primitive);
 }
 

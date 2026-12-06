@@ -147,11 +147,17 @@ function normalizeStroke(raw) {
   if (!stroke.primitive && !stroke.writingText && raw.writingPending === true) stroke.writingPending = true;
   if (raw.manualTransform === true) stroke.manualTransform = true;
   if (typeof raw.ellipseId === "string" && raw.ellipseId) stroke.ellipseId = raw.ellipseId;
+  if (Array.isArray(raw.ellipseExclusions)) {
+    const ids = [...new Set(raw.ellipseExclusions.filter(id => typeof id === "string" && id))];
+    if (ids.length) stroke.ellipseExclusions = ids;
+  }
   if (Number.isFinite(raw.startedAt)) stroke.startedAt = raw.startedAt;
   if (!stroke.primitive && raw.pendingPrimitive === true) stroke.pendingPrimitive = true;
   if (stroke.primitive === "line" && raw.anchorStart === true) stroke.anchorStart = true;
-  if (raw.barrier === true) {
+  if (raw.barrier === true && require("./field-policy").isFieldBarrier(raw)) {
     stroke.barrier = true;
+  } else if (["wave", "arrow", "symbol"].includes(stroke.primitive)) {
+    stroke.barrier = false;
   }
   if (Number.isFinite(raw.angle)) {
     stroke.angle = raw.angle;
@@ -225,7 +231,9 @@ function normalizeArrow(raw) {
   ).map(({ x, y, move }) => ({ x, y, ...(move?{move:true}:{}) })) : [];
   const shaft = normalizePath(raw.shaft), head = normalizePath(raw.head);
   if (shaft.length < 2 || head.length < 3) return null;
-  return { angle: raw.angle, curvature: raw.curvature, headLength: raw.headLength, shaft, head };
+  const shaftCurve = normalizePath(raw.shaftCurve), headCurve = normalizePath(raw.headCurve);
+  return { angle: raw.angle, curvature: raw.curvature, headLength: raw.headLength, shaft, head,
+    ...(shaftCurve.length === 4 ? { shaftCurve } : {}), ...(headCurve.length === 5 ? { headCurve } : {}) };
 }
 
 function unionBBox(a, b) {

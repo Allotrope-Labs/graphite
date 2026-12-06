@@ -289,6 +289,17 @@ test("moving ink out of an ellipse never makes that ellipse follow, including de
   expect(engine.document.getNode("ellipse").ellipse).toEqual(ellipse);
   engine.undo(); engine.redo();
   expect(engine.document.getNode("ellipse").ellipse).toEqual(ellipse);
+  const loaded = makeEngine(); loaded.load(engine.serialize()); loaded.preparePrimitiveStrokes();
+  expect(loaded.document.getNode("ellipse").ellipse).toEqual(ellipse);
+  expect(loaded.getContentStrokes().find(item => item.id === "ink").ellipseExclusions).toEqual(["oval"]);
+  const newLoop = loaded.addStroke(Array.from({ length:121 }, (_, i) => ({
+    x:230 + 55 * Math.cos(i * Math.PI / 60), y:100 + 40 * Math.sin(i * Math.PI / 60)
+  })), { id:"new-oval", createdAt:10000 });
+  loaded.preparePrimitiveStrokes();
+  const enclosing = loaded.getContentStrokes().find(item => item.id === newLoop.id);
+  expect(require("../engine/primitives").ellipseContainsStroke(enclosing.ellipse, loaded.getContentStrokes().find(item => item.id === "ink"))).toBe(true);
+  expect(enclosing.ellipse.cx - enclosing.ellipse.rx).toBeLessThan(170);
+  expect(loaded.document.getNode("ellipse").ellipse).toEqual(ellipse);
 });
 
 test("scissors redistribute whole strokes, leave no barrier, and prevent fresh ink from bridging both sides", () => {
@@ -463,8 +474,14 @@ test("atomic multi-stroke primitives cannot be split or partially captured by a 
   expect(geometry(engine)).toEqual(original);
   const box=createStroke([{x:0,y:0},{x:100,y:0},{x:100,y:100},{x:0,y:100},{x:0,y:0}],{id:"box"});
   field(engine,"box",[box],{primitive:"rectangle",kind:"shape"});
+  field(engine,"word",[ink("letter",180,20)]);
+  engine.document.mergeContentNodesByFieldOverlap();
+  expect(engine.getNodes()).toHaveLength(2);
   engine.tools.transformFields(["box"],{dx:50});
   expect(engine.document.getNode("symbol").bbox.minX).toBe(20);
+  const spacing=engine.tools.beginSpacing({x:100,y:0});spacing.update({direction:"right",distance:20});
+  expect(spacing.selection.strokeIds.includes("symbol-left")).toBe(spacing.selection.strokeIds.includes("symbol-right"));
+  spacing.cancel();
 });
 
 test("nested containers and a container inside a paperclipped field freeze complete enclosure membership", () => {
@@ -479,6 +496,42 @@ test("nested containers and a container inside a paperclipped field freeze compl
   engine.tools.transformFields(["box"],{dx:100});
   expect(engine.document.getNode("inside").bbox.minX).toBe(120);
   expect(engine.document.getNode("box").strokes.find(stroke=>stroke.id==="far-ink").bbox.minX).toBe(400);
+});
+
+test("an attached rectangle or ellipse moves separate compiled and wet contents, nested containers and hidden ink exactly once", () => {
+  for (const primitive of ["rectangle","ellipse"]) for (const legacy of [false,true]) {
+    const engine=makeEngine(),ellipse={cx:100,cy:100,rx:100,ry:90,rotation:0};
+    const points=primitive==="rectangle" ? [{x:0,y:0},{x:200,y:0},{x:200,y:200},{x:0,y:200},{x:0,y:0}]
+      : Array.from({length:81},(_,i)=>({x:100+100*Math.cos(i*Math.PI/40),y:100+90*Math.sin(i*Math.PI/40)}));
+    const frame={...createStroke(points,{id:"frame"}),primitive,barrier:true,...(primitive==="ellipse"?{ellipse,ellipseBase:ellipse}:{})};
+    if(legacy) field(engine,"owner",[ink("owner",-200),frame]);
+    else {
+      field(engine,"owner",[ink("owner",-200)]);
+      field(engine,"frame-node",[frame],{kind:"shape",primitive,barrier:true,ellipse:frame.ellipse});
+      engine.tools.mergeFields(["owner","frame-node"]);
+    }
+    field(engine,"contents",[ink("inside",70,90),ink("outside",280,90)]);
+    engine.document.addWetStroke(ink("wet",100,125));
+    engine.document.addWetStroke({...ink("comment",110,60),comment:true});
+    const nested={...createStroke([{x:60,y:60},{x:120,y:60},{x:120,y:120},{x:60,y:120},{x:60,y:60}],{id:"nested"}),primitive:"rectangle",barrier:true};
+    engine.document.addWetStroke(nested);
+    field(engine,"nested-content",[ink("nested-ink",80,80)]);
+    engine.strokeInteractionFilter=stroke=>!stroke.comment;
+    const session=engine.tools.beginTransform(["owner"],{deferred:true});
+    expect(session.selection.strokeIds.sort()).toEqual(["owner","frame","inside","wet","comment","nested","nested-ink"].sort());
+    // This external stroke will be inside the destination, but was not selected.
+    session.update({dx:250,dy:30,scale:1.5}); expect(session.commit()).toBe(true);
+    const stroke=id=>engine.getContentStrokes().find(item=>item.id===id);
+    for(const [id,x,y] of [["frame",0,primitive==="ellipse"?10:0],["inside",70,90],["wet",100,125],["comment",110,60],["nested-ink",80,80]]) {
+      expect(stroke(id).bbox.minX).toBeCloseTo(250+x*1.5,6);
+      expect(stroke(id).bbox.minY).toBeCloseTo(30+y*1.5,6);
+    }
+    expect(stroke("outside").bbox.minX).toBe(280);
+    engine.undo(); expect(stroke("inside").bbox.minX).toBe(70);expect(stroke("wet").bbox.minX).toBe(100);
+    engine.redo();expect(stroke("wet").bbox.minX).toBe(400);
+    const loaded=makeEngine();loaded.load(engine.serialize());
+    expect(loaded.getContentStrokes().find(item=>item.id==="wet").bbox.minX).toBe(400);
+  }
 });
 
 test("cut side assignment uses whole-stroke length rather than sample count with a stable tie", () => {

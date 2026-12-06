@@ -28,6 +28,7 @@ const { ContentReserves } = require("./content-reserves");
 const { setRectangleCallout } = require("./callouts");
 const { originIds, canCombineSources } = require("./stroke-identity");
 const { sameInkKind } = require("./comment-ink");
+const { isFieldBarrier } = require("./field-policy");
 
 const ENGINE_DEFAULTS = {
   cellSize: 32,
@@ -298,7 +299,7 @@ class GraphiteEngine {
       stroke.primitive === "ellipse" && stroke.ellipse && !stroke.preserveInk && !stroke.manualTransform);
     if (!ellipses.length) return 0;
     const groups = this.document.getEllipseContentGroups();
-    const contentStrokes = groups.flatMap(group => group.strokes).filter(stroke => !stroke.manualTransform);
+    const contentStrokes = groups.flatMap(group => group.strokes);
     let changed = 0;
     for (const stroke of ellipses) {
       stroke.ellipseBase = stroke.ellipseBase || { ...stroke.ellipse };
@@ -306,6 +307,7 @@ class GraphiteEngine {
         contentStrokes.filter((item) => item.id !== stroke.id), {
         baseEllipse: stroke.ellipseBase,
         ellipseId: stroke.id,
+        enclosurePoints: stroke.originalStrokes?.[0]?.points,
         groups
       });
       if (expanded.ellipse.rx <= stroke.ellipse.rx + 0.01 && expanded.ellipse.ry <= stroke.ellipse.ry + 0.01) {
@@ -564,6 +566,16 @@ class GraphiteEngine {
     if (!stroke) {
       return null;
     }
+    // Pending recognition replays wet ink through this entry point. Preserve
+    // manual ownership so an old stationary ellipse cannot recapture it.
+    if (meta.manualTransform === true) {
+      stroke.manualTransform = true;
+      if (typeof meta.ellipseId === "string" && meta.ellipseId) stroke.ellipseId = meta.ellipseId;
+    }
+    if (Array.isArray(meta.ellipseExclusions)) {
+      const ids = [...new Set(meta.ellipseExclusions.filter(id => typeof id === "string" && id))];
+      if (ids.length) stroke.ellipseExclusions = ids;
+    }
     const eraseTargets = meta.skipErase ? {active:false,strokeIds:[],highlightIds:[]} : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState);
     if (eraseTargets.active && !eraseTargets.strokeIds.length && !eraseTargets.highlightIds.length) {
       // An empty/protected-only scratch is consumed without saving its path,
@@ -719,7 +731,7 @@ class GraphiteEngine {
       node.bbox = stroke.bbox;
       node.primitive = stroke.primitive;
       node.kind = stroke.primitive === "line" ? "line" : "shape";
-      node.barrier = true;
+      node.barrier = isFieldBarrier(stroke);
       node.closed = stroke.primitive === "rectangle";
       if (stroke.primitive === "line") node.angle = stroke.angle;
       else delete node.angle;
@@ -797,7 +809,7 @@ class GraphiteEngine {
       if (!replaced) {
         if (wasCompiled) {
           const arrow = result.stroke;
-          this.document.addNode({ id: createId("node"), kind: "shape", primitive: "arrow", barrier: true, closed: false,
+          this.document.addNode({ id: createId("node"), kind: "shape", primitive: "arrow", barrier: false, closed: false,
             strokes: [arrow], bbox: arrow.bbox, createdAt: arrow.createdAt, angle: arrow.angle, arrow: arrow.arrow });
         } else this.document.addWetStroke(result.stroke);
       }
@@ -808,6 +820,7 @@ class GraphiteEngine {
       this.recentGestureStrokes = [];
       this.primitiveCache = new WeakMap();
       this.pipeline = this.createPipeline();
+      this.document.mergeContentNodesByFieldOverlap();
       this.highlights.reconcile();
       this.history.record({ label: "arrows", before, after: this.document.captureHistoryState() });
     }

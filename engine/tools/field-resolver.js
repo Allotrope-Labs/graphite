@@ -1,6 +1,7 @@
 const { pointToBBoxDistanceSq, bboxOfStrokes, rasterizeStroke, parseCellKey, cellPairs, extractBoundary } = require("../geometry");
 const { containsStroke, distanceToPath } = require("./geometry");
 const { partNode } = require("./field-topology");
+const { visualInk } = require("../stroke-selection");
 
 class FieldResolver {
   constructor(engine) { this.engine = engine; this.interactionCache = new WeakMap(); }
@@ -50,31 +51,41 @@ class FieldResolver {
   }
 
   selection(nodeIds) {
-    const nodes = nodeIds.map(id => this.engine.document.getNode(id)).filter(Boolean), selected = new Set();
+    const document = this.engine.document, nodes = nodeIds.map(id => document.getNode(id)).filter(Boolean), selected = new Set();
     for (const node of nodes) for (const stroke of node.strokes) selected.add(stroke.id);
     // Freeze enclosure membership at gesture start; it is deliberately directional.
-    const containers = this.engine.document.nodes.flatMap(node => node.topology
+    const containers = document.nodes.flatMap(node => node.topology
       ? node.topology.parts.filter(part => ["ellipse", "rectangle"].includes(part.descriptor.primitive))
         .map(part => partNode(node, part, node.strokes.filter(stroke => part.strokeIds.includes(stroke.id))))
-      : [node]).filter(node => ["ellipse", "rectangle"].includes(node.primitive));
+      : [node]).concat(document.getContentStrokes().map(stroke => ({ primitive: stroke.primitive,
+        ellipse: stroke.ellipse, strokes: [stroke] }))).filter(node => ["ellipse", "rectangle"].includes(node.primitive));
     let changed = true;
     while (changed) {
       changed = false;
       const shapes = containers.filter(node => node.strokes.every(stroke => selected.has(stroke.id)));
       if (!shapes.length) break;
       const include = stroke => { if (!selected.has(stroke.id)) { selected.add(stroke.id); changed = true; } };
-      for (const node of this.engine.document.nodes) {
+      for (const node of document.nodes) {
         if (node.primitive || node.topology?.joins.length) {
           // Shapes/components are atomic; a paperclipped field includes all its ownership.
           const enclosed = node.primitive
-            ? shapes.some(shape => node.strokes.every(stroke => containsStroke(shape, stroke)))
-            : node.strokes.some(stroke => shapes.some(shape => containsStroke(shape, stroke)));
+            ? shapes.some(shape => node.strokes.every(stroke => containsStroke(shape, visualInk(stroke))))
+            : node.strokes.some(stroke => shapes.some(shape => containsStroke(shape, visualInk(stroke))));
           if (enclosed) node.strokes.forEach(include);
-        } else for (const stroke of node.strokes) if (shapes.some(shape => containsStroke(shape, stroke))) include(stroke);
+        } else {
+          const parts = node.topology?.parts || [{ strokeIds: node.strokes.map(stroke => stroke.id), descriptor: {} }];
+          for (const part of parts) {
+            const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+            if (part.descriptor.primitive) {
+              if (shapes.some(shape => strokes.every(stroke => containsStroke(shape, visualInk(stroke))))) strokes.forEach(include);
+            } else for (const stroke of strokes) if (shapes.some(shape => containsStroke(shape, visualInk(stroke)))) include(stroke);
+          }
+        }
       }
+      for (const stroke of document.wetStrokes) if (shapes.some(shape => containsStroke(shape, visualInk(stroke)))) include(stroke);
     }
     return { nodeIds: nodes.map(node => node.id), strokeIds: [...selected],
-      bbox: bboxOfStrokes(this.engine.document.nodes.flatMap(node => node.strokes).filter(stroke => selected.has(stroke.id))) };
+      bbox: bboxOfStrokes(document.getContentStrokes().filter(stroke => selected.has(stroke.id)).map(visualInk)) };
   }
 
   nearest(a, b) {

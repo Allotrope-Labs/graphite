@@ -3,6 +3,7 @@ const { expandEllipseToStrokes, extractPrimitives } = require("./primitives");
 const { computeBBox, bboxOfStrokes, rasterizeStroke } = require("./geometry");
 const { paperRegion } = require("./paper");
 const { inheritWaveColor } = require("./alternative-targets");
+const { isFieldBarrier } = require("./field-policy");
 
 const EMPTY_RECORD = { nodes: [], strokes: [] };
 
@@ -65,9 +66,10 @@ class CompilePipeline {
       }
       const content = ellipseContent.filter((stroke) => stroke.id !== item.stroke.id);
       if (item.stroke.manualTransform) continue;
-      const expanded = expandEllipseToStrokes(item.shape.ellipse, content.filter(stroke => !stroke.manualTransform), {
+      const expanded = expandEllipseToStrokes(item.shape.ellipse, content, {
         baseEllipse: item.stroke.ellipseBase || item.shape.ellipse,
         ellipseId: item.stroke.id,
+        enclosurePoints: item.stroke.originalStrokes?.[0]?.points,
         groups: ellipseGroups
       });
       if (
@@ -93,7 +95,7 @@ class CompilePipeline {
     const barrierCells = new Set(this.document.barrierCells);
     for (const item of primitive.lines.concat(primitive.shapes)) {
       yield;
-      if (item.stroke.symbol) continue;
+      if (!isFieldBarrier(item.stroke)) continue;
       for (const key of rasterizeStroke(item.stroke.points, this.document.cellSize)) {
         barrierCells.add(key);
       }
@@ -125,7 +127,7 @@ class CompilePipeline {
       kind: shape.kind === "symbol" ? "symbol" : "shape",
       meta: {
         primitive: shape.kind,
-        barrier: shape.kind !== "symbol",
+        barrier: isFieldBarrier({ primitive: shape.kind }),
         closed: shape.closed,
         speed: shape.speed,
         speedFactor: shape.speedFactor,

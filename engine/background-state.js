@@ -80,6 +80,7 @@ function unpackState(packed, previous = null) {
        Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) &&
        JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) &&
       cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform &&
+      equalValue(cached.stroke.ellipseExclusions, stroke.ellipseExclusions) &&
       equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) &&
       equalValue(cached.stroke.originalStrokes, stroke.originalStrokes) &&
       equalValue(cached.stroke.symbol, stroke.symbol) && equalValue(cached.stroke.arrow, stroke.arrow)) {

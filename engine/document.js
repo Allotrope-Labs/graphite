@@ -11,6 +11,8 @@ const { normalizeFlashcards } = require("./flashcards");
 const { normalizeStrokeColorGroups } = require("./stroke-color-groups");
 const { normalizeMarkdownEmbeds } = require("./markdown-embeds");
 const { normalizeReserves } = require("./content-reserves");
+const { isFieldBarrier, isFieldContent, fieldContentStrokes } = require("./field-policy");
+const { arrowFieldCandidates } = require("./arrow-fields");
 const { HIGHLIGHT_LAYER, normalizeHighlights } = require("./highlights");
 const { reconcileHighlights } = require("./highlight-anchors");
 const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("./document-format");
@@ -47,13 +49,8 @@ function cloneValue(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-function isContentNode(node) {
-  return Boolean(node) && !node.primitive && !node.strokes?.some(stroke => stroke.primitive) &&
-    (!node.kind || node.kind === "text" || node.kind === "drawing");
-}
-
 function isBarrierNode(node) {
-  return Boolean(node) && (node.kind === "line" || node.barrier === true);
+  return isFieldBarrier(node);
 }
 
 function ellipseRhoAt(ellipse, x, y) {
@@ -71,8 +68,8 @@ function nodeInsideEllipse(node, ellipse) {
   return strokes.length > 0 && strokes.every((stroke) => ellipseContainsStroke(ellipse, stroke));
 }
 
-function shouldBridgeTextNodes(a, b, options) {
-  if (!a || !b || a.kind !== "text" || b.kind !== "text") return false;
+function shouldBridgeContentNodes(a, b, options) {
+  if (!a || !b) return false;
   const radiusX = Math.max(options.xRadiusFast, options.xRadiusSlow);
   if ((bboxGapX(a.bbox, b.bbox) / radiusX) ** 2 + (bboxGapY(a.bbox, b.bbox) / options.yRadius) ** 2 > 1) return false;
   // A compile timer must not change attachment eligibility. Match the actual
@@ -85,6 +82,7 @@ function applyNodeMetadata(target, source, fallbackBBox) {
     return;
   }
   if (source.autoMergeLocked === true) target.autoMergeLocked = true;
+  if (source.arrowAttachmentResolved === true) target.arrowAttachmentResolved = true;
   const topology = normalizeTopology(source.topology, target.strokes || []);
   if (topology) target.topology = topology;
   if (source.paperRegion === "body" || source.paperRegion === "margin") target.paperRegion = source.paperRegion;
@@ -147,7 +145,7 @@ function applyNodeMetadata(target, source, fallbackBBox) {
     target.angle = source.angle;
   }
   if (typeof source.barrier === "boolean") {
-    target.barrier = source.barrier;
+    target.barrier = isFieldBarrier(source);
   }
   if (typeof source.closed === "boolean") target.closed = source.closed;
   if (
@@ -491,7 +489,7 @@ class GraphiteDocument {
     for (const stroke of this.wetStrokes) {
       this.wetIndex.set(stroke.id, stroke);
       this.grid.registerStroke(stroke.id, stroke.points);
-      if (stroke.barrier === true || stroke.primitive === "line") {
+      if (isFieldBarrier(stroke)) {
         for (const key of this.grid.getOwnerCells(stroke.id)) {
           this.barrierCells.add(key);
         }
@@ -678,7 +676,7 @@ class GraphiteDocument {
     const barrierCells = new Set();
     for (const stroke of included) {
       const target =
-        stroke.barrier === true || stroke.primitive === "line"
+        isFieldBarrier(stroke)
           ? barrierCells
           : paperRegion(stroke, this.canvas) === "margin" ? marginCells : contentCells;
       for (const key of this.grid.getOwnerCells(stroke.id)) {
@@ -721,10 +719,19 @@ class GraphiteDocument {
   }
 
   mergeContentNodesByFieldOverlap(options = this.mergeOptions) {
-    const contentNodes = this.nodes.filter((node) => isContentNode(node));
-    if (contentNodes.length < 2) {
+    const contentNodes = this.nodes;
+    if (contentNodes.length === 0) {
       return { merged: 0, idMap: new Map(), affectedIds: new Set() };
     }
+
+    // Only ordinary ink participates in proximity/field overlap. A composite
+    // field may also own arrows or barriers; their geometry cannot attract ink.
+    const mergeNodes = contentNodes.map(node => {
+      const strokes = fieldContentStrokes(node);
+      if (!strokes.length) return null;
+      return strokes.length === node.strokes.length ? node : { ...node, strokes, topology: undefined,
+        primitive: undefined, barrier: false, bbox: bboxOfStrokes(strokes) };
+    });
 
     const paddingCells = this.getPaddingCells();
     const barrierField = dilateCellSet(this.barrierCells, paddingCells);
@@ -752,23 +759,25 @@ class GraphiteDocument {
     };
 
     const union = (a, b) => {
-      if (!samePaperRegion(contentNodes[a], contentNodes[b], this.canvas)) return;
+      if (!samePaperRegion(contentNodes[a], contentNodes[b], this.canvas)) return false;
       const rootA = find(a);
       const rootB = find(b);
-      if (rootA === rootB) return;
+      if (rootA === rootB) return true;
       const groupA = members[rootA];
       const groupB = members[rootB];
-      if (!canAutoMerge(groupA, groupB, this.separations, options.newNodeIds)) return;
+      if (!canAutoMerge(groupA, groupB, this.separations, options.newNodeIds)) return false;
       if (rootA !== rootB) {
         parent[rootB] = rootA;
         members[rootA] = groupA.concat(groupB);
       }
+      return true;
     };
 
     const occupiedById = new Map();
     const cellOwner = new Map();
     for (let i = 0; i < contentNodes.length; i += 1) {
-      const node = contentNodes[i];
+      const node = mergeNodes[i];
+      if (!node) continue;
       const cells = this.computeNodeCells(node, { applyBlocking: false });
       occupiedById.set(node.id, cells);
       const field = dilateCellSet(cells, paddingCells);
@@ -791,7 +800,8 @@ class GraphiteDocument {
     const range=(box,dx=0,dy=0)=>[Math.floor((box.minX-dx)/bucketX),Math.floor((box.minY-dy)/bucketY),
       Math.floor((box.maxX+dx)/bucketX),Math.floor((box.maxY+dy)/bucketY)];
     const area=([x,y,right,bottom])=>(right-x+1)*(bottom-y+1),buckets=new Map(),large=[];
-    for(const [i,node] of contentNodes.entries()){
+    for(const [i,node] of mergeNodes.entries()){
+      if (!node) continue;
       const box=range(node.bbox);
       if(area(box)>2048){large.push(i);continue;}
       for(let x=box[0];x<=box[2];x++)for(let y=box[1];y<=box[3];y++){
@@ -799,18 +809,28 @@ class GraphiteDocument {
       }
     }
     for (let i=0;i<contentNodes.length;i++) {
-      const left=contentNodes[i],box=range(left.bbox,radiusX,radiusY),candidates=new Set(large);
+      const left=mergeNodes[i];
+      if (!left) continue;
+      const box=range(left.bbox,radiusX,radiusY),candidates=new Set(large);
       if(area(box)>16384)for(let j=i+1;j<contentNodes.length;j++)candidates.add(j);
       else for(let x=box[0];x<=box[2];x++)for(let y=box[1];y<=box[3];y++)
         for(const j of buckets.get(`${x},${y}`)||[])candidates.add(j);
       for (const j of [...candidates].filter(j=>j>i).sort((a,b)=>a-b)) {
-        const right=contentNodes[j];
+        const right=mergeNodes[j];
+        if (!right) continue;
         if(bboxGapX(left.bbox,right.bbox)>radiusX||bboxGapY(left.bbox,right.bbox)>radiusY)continue;
         if (find(i) === find(j)) continue;
-        if (shouldBridgeTextNodes(contentNodes[i], contentNodes[j], clusterOptions)) {
+        if (shouldBridgeContentNodes(left, right, clusterOptions)) {
           union(i, j);
         }
       }
+    }
+
+    // Resolve a new arrow exactly once, at its tail and against actual ink.
+    // A failed search leaves an independent field, including after reload.
+    for (const { index, targets } of arrowFieldCandidates(contentNodes, this.cellSize, this.canvas)) {
+      for (const target of targets) if (union(target, index)) break;
+      contentNodes[index].arrowAttachmentResolved = true;
     }
 
     const groups = new Map();
@@ -1054,12 +1074,12 @@ class GraphiteDocument {
           node.strokes = [replacement];
           node.kind = "shape";
           node.primitive = replacement.primitive;
-          node.barrier = true;
+          node.barrier = isFieldBarrier(replacement);
           node.closed = false;
           node.arrow = replacement.arrow;
           node.angle = replacement.angle;
           node.bbox = { ...replacement.bbox };
-          for (const key of ["lines", "baseline", "ellipse", "wave", "recognizedText", "recognition", "renderMode"]) delete node[key];
+          for (const key of ["lines", "baseline", "ellipse", "wave", "recognizedText", "recognition", "renderMode", "topology", "arrowAttachmentResolved"]) delete node[key];
           return true;
         }
         removedNodes.add(node.id);
@@ -1217,7 +1237,7 @@ class GraphiteDocument {
     for (const node of this.nodes) {
       addGroup(node.strokes || [], node);
     }
-    const wetContent = wetStrokes.filter((stroke) => stroke.barrier !== true && !stroke.primitive);
+    const wetContent = wetStrokes.filter(isFieldContent);
     const clusters = clusterStrokes(wetContent, {
       xRadiusFast: this.mergeOptions.bridgeXRadiusPx,
       xRadiusSlow: this.mergeOptions.bridgeXRadiusSlowPx,
@@ -1229,7 +1249,7 @@ class GraphiteDocument {
     });
     for (const strokes of clusters) addGroup(strokes);
     for (const stroke of wetStrokes) {
-      if (stroke.barrier === true || stroke.primitive) addGroup([stroke]);
+      if (!isFieldContent(stroke)) addGroup([stroke]);
     }
     return groups;
   }

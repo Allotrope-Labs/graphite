@@ -47,7 +47,11 @@ class SpacingSession {
 
   buildUnits() {
     const groups = this.sourceWet.map(stroke => [stroke]).concat(this.sourceNodes.flatMap(node =>
-      node.primitive || node.topology?.joins.length ? [node.strokes] : node.strokes.map(stroke => [stroke])));
+      node.primitive || node.topology?.joins.length ? [node.strokes] : node.topology
+        ? node.topology.parts.flatMap(part => {
+          const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+          return part.descriptor.primitive ? [strokes] : strokes.map(stroke => [stroke]);
+        }) : node.strokes.map(stroke => [stroke])));
     // Many physical strokes may share one logical origin. Keep that identity atomic.
     const parents = groups.map((_, i) => i), sizes = groups.map(group => group.length), aliases = new Map(), groupByStroke = new Map();
     const find = i => parents[i] === i ? i : (parents[i] = find(parents[i]));

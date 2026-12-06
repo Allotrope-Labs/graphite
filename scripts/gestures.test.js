@@ -413,12 +413,13 @@ describe("arrow primitive gestures", () => {
       const strokes=instance.getContentStrokes();
       expect(strokes,`arrow ${index}, turn ${turn}`).toHaveLength(1);
       expect(strokes[0].primitive,`arrow ${index}, turn ${turn}`).toBe("arrow");
-      expect(strokes[0].angle%45).toBeCloseTo(0,6);
       const raw=contour.flatMap(([, ,...vertices])=>vertices.map(([x,y])=>({x,y})));
       const bbox=require("../engine/geometry").computeBBox(raw);
       const extent=Math.hypot(bbox.maxX-bbox.minX,bbox.maxY-bbox.minY);
       const shaft=strokes[0].arrow.shaft;
       expect(Math.hypot(shaft.at(-1).x-shaft[0].x,shaft.at(-1).y-shaft[0].y)).toBeGreaterThan(extent*0.6);
+      const original=transform(raw,turn*Math.PI/4);
+      for(const endpoint of [shaft[0],shaft.at(-1)]) expect(original.some(point=>point.x===endpoint.x&&point.y===endpoint.y)).toBe(true);
     }
   });
 
@@ -462,7 +463,11 @@ describe("arrow primitive gestures", () => {
         const arrow = instance.addStroke(transform(path([[174,18],[200,0]]), turn * Math.PI / 4 + 0.08), { createdAt: 1600 });
         expect(arrow.primitive).toBe("arrow");
         expect(instance.getContentStrokes()).toHaveLength(1);
-        expect(arrow.angle % 45).toBeCloseTo(0, 6);
+        expect(arrow.angle).toBeCloseTo(turn*45+0.08*180/Math.PI,6);
+        const [tail,tip]=transform([{x:0,y:0},{x:200,y:0}],turn*Math.PI/4+0.08);
+        expect(arrow.arrow.shaft[0]).toEqual(tail);
+        expect(arrow.arrow.shaft.at(-1)).toEqual(tip);
+        expect({x:arrow.points.at(-1).x,y:arrow.points.at(-1).y}).toEqual(tip);
         expect(arrow.arrow.head.length).toBeGreaterThan(20);
       }
     }
@@ -479,11 +484,11 @@ describe("arrow primitive gestures", () => {
     instance.preparePrimitiveStrokes();
     instance.compileWetStrokes();
     expect(instance.getNodes()[0].primitive).toBe("arrow");
-    expect(instance.getNodes()[0].barrier).toBe(true);
+    expect(instance.getNodes()[0].barrier).toBe(false);
     expect(instance.getNodes()[0].vdb.cells.length).toBeGreaterThan(0);
   });
 
-  test("a gently curved shaft keeps its bow after 45-degree rotation snapping", () => {
+  test("a gently curved shaft retains its angle, endpoints and full bow", () => {
     const shaft = Array.from({length:81}, (_,i) => ({x:200*i/80,y:12*4*(i/80)*(1-i/80),t:i*5}));
     const instance = engine();
     instance.addStroke(transform(shaft,0.16),{createdAt:1000});
@@ -495,7 +500,56 @@ describe("arrow primitive gestures", () => {
     expect(arrow.arrow.curvature).toBeLessThan(13);
     const a=arrow.arrow.shaft[0], b=arrow.arrow.shaft.at(-1), m=arrow.arrow.shaft[16];
     expect(Math.abs((b.x-a.x)*(m.y-a.y)-(b.y-a.y)*(m.x-a.x))/200).toBeGreaterThan(8);
-    expect(arrow.angle).toBe(0);
+    expect(arrow.angle).toBeCloseTo(.16*180/Math.PI,6);
+    const original=transform(shaft,.16);
+    expect(arrow.arrow.shaft[0]).toEqual({x:original[0].x,y:original[0].y});
+    expect(arrow.arrow.shaft.at(-1)).toEqual({x:original.at(-1).x,y:original.at(-1).y});
+  });
+
+  test("asymmetric bows and gentle S curves become analytic cubics with fixed endpoints rather than smoothed jitter", () => {
+    for(const [c1,c2] of [[55,8],[42,-35]]) for(const rotation of [.23,1.37,3.6]) {
+      const offset=u=>3*u*(1-u)*(c1*(1-u)+c2*u);
+      const shaft=Array.from({length:241},(_,i)=>{const u=i/240;return {x:240*u,
+        y:offset(u)+.7*Math.sin(53*Math.PI*u)*Math.sin(Math.PI*u),t:i*3};});
+      const norm=Math.hypot(240,-3*c2),tx=240/norm,ty=-3*c2/norm;
+      const a=[240-30*tx+20*ty,-30*ty-20*tx],b=[240-24*tx-22*ty,-24*ty+22*tx];
+      const instance=engine();
+      instance.addStroke(transform(shaft,rotation),{id:"shaft",createdAt:1000});
+      instance.addStroke(transform(path([[240,0],a]),rotation),{id:"first-wing",createdAt:1300});
+      const arrow=instance.addStroke(transform(path([b,[240,0]]),rotation),{id:"last-wing",createdAt:1600});
+      expect(arrow.primitive).toBe("arrow");
+      const expected=transform(Array.from({length:33},(_,i)=>({x:240*i/32,y:offset(i/32)})),rotation);
+      expect(arrow.arrow.shaft[0]).toEqual(expected[0]);
+      expect(arrow.arrow.shaft.at(-1)).toEqual(expected.at(-1));
+      const errors=arrow.arrow.shaft.map((point,i)=>Math.hypot(point.x-expected[i].x,point.y-expected[i].y));
+      expect(Math.max(...errors)).toBeLessThan(.2);
+      const d=require("../src/ink-outline").prepareStrokePath(arrow).d;
+      expect(d.match(/ C /g)).toHaveLength(1);
+      expect(d.match(/ Q /g)).toHaveLength(2);
+      expect(d).not.toContain(" L ");
+      const before=structuredClone(arrow.arrow);
+      instance.preparePrimitiveStrokes();instance.compileWetStrokes();instance.undo();instance.redo();
+      const loaded=engine();loaded.load(instance.serialize());
+      expect(loaded.getContentStrokes()[0].arrow).toEqual(before);
+      expect(loaded.getContentStrokes()[0].originalStrokes).toHaveLength(3);
+    }
+  });
+
+  test("the last pen coordinate is retained whether a head finishes at a wing or at the apex", () => {
+    for(const mode of ["continuous","shaft-wing","v-head","three-apex"]) for(const rotation of [.31,2.1]) {
+      const instance=engine(),raw=mode==="continuous" ? [path([[0,0],[200,0],[173,-20],[200,0],[176,23]])]
+        : mode==="shaft-wing" ? [path([[0,0],[200,0],[173,-20]]),path([[200,0],[176,23]])]
+        : mode==="v-head" ? [path([[0,0],[200,0]]),path([[173,-20],[200,0],[176,23]])]
+        : [path([[0,0],[200,0]]),path([[200,0],[173,-20]]),path([[176,23],[201,1]])];
+      const transformed=raw.map(points=>transform(points,rotation));
+      for(const [i,points] of transformed.entries())instance.addStroke(points,{createdAt:1000+i*300});
+      const arrow=instance.getContentStrokes()[0];
+      expect(arrow.primitive,mode).toBe("arrow");
+      expect({x:arrow.points[0].x,y:arrow.points[0].y}).toEqual({x:transformed[0][0].x,y:transformed[0][0].y});
+      const last=transformed.at(-1).at(-1);
+      expect({x:arrow.points.at(-1).x,y:arrow.points.at(-1).y}).toEqual({x:last.x,y:last.y});
+      if(mode==="three-apex")expect(arrow.arrow.shaft.at(-1)).toEqual({x:last.x,y:last.y});
+    }
   });
 
   test("continuous arrows retain a gentle bow and tolerate imperfect retracing", () => {
@@ -505,7 +559,7 @@ describe("arrow primitive gestures", () => {
       const arrow = detectArrow(createStroke(transform(shaft.concat(head.slice(1)),rotation)));
       expect(arrow?.kind).toBe("arrow");
       expect(arrow.arrow.curvature).toBeGreaterThan(5);
-      expect(arrow.angle % 45).toBeCloseTo(0,6);
+      expect(arrow.angle).toBeCloseTo(rotation*180/Math.PI,6);
     }
   });
 
@@ -530,13 +584,15 @@ describe("arrow primitive gestures", () => {
     expect(instance.addStroke(path([[200,0],[175,20]]),{startedAt:6300,createdAt:10000}).primitive).toBe("arrow");
   });
 
-  test("symmetric curved pen head has equal arms, rounded apex and stable preview", () => {
+  test("smooth pen head keeps the user's unequal arms, exact apex and stable preview", () => {
     const instance = engine();
     const arrow = instance.addStroke(path([[0,0],[200,0],[170,-18],[200,0],[176,23]]));
     const head = arrow.arrow.head;
     const a=head[0], b=head.at(-1), tip=arrow.arrow.shaft.at(-1);
-    expect(Math.hypot(a.x-tip.x,a.y-tip.y)).toBeCloseTo(Math.hypot(b.x-tip.x,b.y-tip.y),6);
-    expect(a.y-tip.y).toBeCloseTo(-(b.y-tip.y),6);
+    expect(a).toEqual({x:170,y:-18});
+    expect(b).toEqual({x:176,y:23});
+    expect(head).toContainEqual(tip);
+    expect({x:arrow.points.at(-1).x,y:arrow.points.at(-1).y}).toEqual(b);
     expect(head.some((point) => Math.abs(point.y-tip.y)>2 && Math.abs(point.y-tip.y)<8)).toBe(true);
     const original = JSON.parse(JSON.stringify(arrow));
     for (let pass=0;pass<3;pass+=1) instance.preparePrimitiveStrokes();

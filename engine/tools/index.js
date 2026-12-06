@@ -108,6 +108,8 @@ class TransformSession {
     }
     this.originals = copy(next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
     this.wetOriginals = copy((options.sourceWet || document.wetStrokes).filter(stroke => ids.has(stroke.id)));
+    this.stationaryEllipseIds = sourceNodes.flatMap(node => node.strokes).concat(options.sourceWet || document.wetStrokes)
+      .filter(stroke => stroke.primitive === "ellipse" && stroke.ellipse && !ids.has(stroke.id)).map(stroke => stroke.id);
     this.reserveOriginals = (options.reserves || document.contentReserves).slice();
     this.highlightOriginals = options.highlights || document.highlights;
     this.highlightFragmentIds = this.engine.highlights.fragmentIdsForStrokes(
@@ -134,11 +136,19 @@ class TransformSession {
   applyTransform() {
     const { scale, dx, dy, origin } = this.transform;
     const p = point => ({ x: origin.x + (point.x - origin.x) * scale + dx, y: origin.y + (point.y - origin.y) * scale + dy });
+    const moveInk = stroke => {
+      const result = transformStroke(stroke, this.transform);
+      // A stationary enclosure must not follow a manual move. Remember the
+      // particular enclosures, so a newly drawn loop can still enclose this ink.
+      if (this.stationaryEllipseIds.length) result.ellipseExclusions = [...new Set(
+        (stroke.ellipseExclusions || []).concat(this.stationaryEllipseIds))];
+      return result;
+    };
     const replacements = new Map(this.originals.map(original => {
       // Originals are detached once at gesture start; transformed members are
       // replaced below, so cloning every source pen sample again is redundant.
       const node = { ...original };
-      node.strokes = original.strokes.map(stroke => transformStroke(stroke, this.transform));
+      node.strokes = original.strokes.map(moveInk);
       node.autoMergeLocked = true;
       if (Number.isFinite(original.length)) node.length = original.length * scale;
       refreshNode(node);
@@ -166,7 +176,7 @@ class TransformSession {
     this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map(node => replacements.get(node.id) ||
       (this.remapSplits && !this.splitNodeIds.has(node.id) ? liveNodes.get(node.id) : null) || node);
     if (this.wetOriginals.length) {
-      const wet = new Map(this.wetOriginals.map(stroke => [stroke.id, transformStroke(stroke, this.transform)]));
+      const wet = new Map(this.wetOriginals.map(stroke => [stroke.id, moveInk(stroke)]));
       this.engine.document.wetStrokes = this.engine.document.wetStrokes.map(stroke => wet.get(stroke.id) || stroke);
     }
     this.engine.reserves.transformOwned(this.originals.flatMap(node => node.strokes).concat(this.wetOriginals).flatMap(require("../stroke-identity").strokeIdentityIds), this.transform, this.reserveOriginals, {highlights:false});

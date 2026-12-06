@@ -107,7 +107,9 @@ function transformStroke(stroke, transform) {
   result.bbox = computeBBox(result.points);
   for (const key of ["ellipse", "ellipseBase"]) if (stroke[key]) result[key] = ellipse(stroke[key]);
   if (stroke.arrow) result.arrow = { ...stroke.arrow, curvature: stroke.arrow.curvature * scale, headLength: stroke.arrow.headLength * scale,
-    shaft: stroke.arrow.shaft.map(p), head: stroke.arrow.head.map(p) };
+    shaft: stroke.arrow.shaft.map(p), head: stroke.arrow.head.map(p),
+    ...(stroke.arrow.shaftCurve ? { shaftCurve:stroke.arrow.shaftCurve.map(p) } : {}),
+    ...(stroke.arrow.headCurve ? { headCurve:stroke.arrow.headCurve.map(p) } : {}) };
   if (stroke.wave) result.wave = { ...stroke.wave, amplitude: stroke.wave.amplitude * scale, wavelength: stroke.wave.wavelength * scale,
     baseline: stroke.wave.baseline && { ...stroke.wave.baseline,
       cx: p({ x: stroke.wave.baseline.cx, y: stroke.wave.baseline.cy }).x,
@@ -133,4 +135,4 @@ function refreshNode(node) {
   if (Number.isFinite(node.baseline)) node.baseline = node.bbox.maxY;
 }
 
-module.exports = { distanceToPath, pathsCross, containsStroke, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode };
+module.exports = { distanceToPath, pathsCross, pointInPolygon, containsStroke, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode };

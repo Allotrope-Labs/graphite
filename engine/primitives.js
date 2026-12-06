@@ -1441,30 +1441,11 @@ function detectEllipse(stroke, options = {}) {
   };
 }
 
-function scaleEllipse(ellipse, scale) {
-  return {
-    ...ellipse,
-    rx: ellipse.rx * scale,
-    ry: ellipse.ry * scale
-  };
-}
-
 function expandEllipseToPoints(ellipse, points, options = {}) {
   const clearance = Number.isFinite(options.clearancePx)
     ? Math.max(0, options.clearancePx)
     : PRIMITIVE_DEFAULTS.ellipseClearancePx;
-  const normalizedClearance = clearance / Math.min(ellipse.rx, ellipse.ry);
-  let maxRho = 1;
-  for (const point of points) {
-    maxRho = Math.max(maxRho, ellipseRho(ellipse, point) + normalizedClearance);
-  }
-  if (maxRho <= 1) {
-    return {
-      ellipse,
-      points: sampleEllipse(ellipse, PRIMITIVE_DEFAULTS.ellipseSmoothPoints)
-    };
-  }
-  const expanded = scaleEllipse(ellipse, maxRho);
+  const expanded = require("./ellipse-growth").fitEllipseBounds(ellipse, points, clearance);
   return {
     ellipse: expanded,
     points: sampleEllipse(expanded, PRIMITIVE_DEFAULTS.ellipseSmoothPoints)
@@ -1506,12 +1487,12 @@ function ellipseTouchesStroke(ellipse, stroke, margin = 1) {
 }
 
 function ellipseContainsStroke(ellipse, stroke) {
-  return Array.isArray(stroke.points) && stroke.points.length > 0 &&
-    stroke.points.every((point) => ellipseRho(ellipse, point) <= 1);
+  const points = require("./stroke-selection").visualInk(stroke).points;
+  return points.length > 0 && points.every((point) => ellipseRho(ellipse, point) <= 1 + 1e-8);
 }
 
 function ellipseContainsPoint(ellipse, point) {
-  return ellipseRho(ellipse, point) <= 1;
+  return ellipseRho(ellipse, point) <= 1 + 1e-8;
 }
 
 // Measure occupied VDB area, including fractional boundary cells, rather than
@@ -1557,12 +1538,19 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     ? Math.max(0, options.clearancePx)
     : PRIMITIVE_DEFAULTS.ellipseClearancePx;
   const candidates = new Set();
-  const content = new Set(strokes.filter((stroke) => stroke && Array.isArray(stroke.points)));
+  const content = new Set(strokes.filter((stroke) => stroke && Array.isArray(stroke.points) &&
+    !(options.ellipseId && stroke.ellipseExclusions?.includes(options.ellipseId))));
+  const ink = new Map([...content].map(stroke => [stroke, require("./stroke-selection").visualInk(stroke)]));
+  const enclosure = options.enclosurePoints;
+  const enclosureBox = enclosure?.length > 2 ? computeBBox(enclosure) : null;
   const owned = new Set([...content].filter(stroke => options.ellipseId && stroke.ellipseId === options.ellipseId));
   for (const stroke of owned) candidates.add(stroke);
   const groups = options.groups || [];
   for (const group of groups) {
-    if (ellipseVdbCoverage(base, group.vdb) >= PRIMITIVE_DEFAULTS.ellipseEnclosureRatio) {
+    const members = (group.strokes || []).filter(stroke => content.has(stroke));
+    const inside = members.reduce((sum, stroke) => sum + ellipseStrokeCoverage(base, ink.get(stroke)), 0);
+    if (ellipseVdbCoverage(base, group.vdb) >= PRIMITIVE_DEFAULTS.ellipseEnclosureRatio ||
+      members.length > 0 && inside / members.length >= PRIMITIVE_DEFAULTS.ellipseEnclosureRatio) {
       for (const stroke of group.strokes || []) {
         if (content.has(stroke)) candidates.add(stroke);
       }
@@ -1572,7 +1560,11 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     // Short ink crossing the boundary is part of the enclosure too, even if
     // most of that individual stroke falls just outside. The original-loop
     // scale limit below still rejects distant tails and long connectors.
-    if (ellipseStrokeCoverage(base, stroke) > 0) {
+    const visual = ink.get(stroke);
+    if (ellipseTouchesStroke(base, visual, 1 + 1e-8) || enclosureBox &&
+      visual.bbox.minX <= enclosureBox.maxX && visual.bbox.maxX >= enclosureBox.minX &&
+      visual.bbox.minY <= enclosureBox.maxY && visual.bbox.maxY >= enclosureBox.minY &&
+      visual.points.some(point => require("./tools/geometry").pointInPolygon(point, enclosure))) {
       candidates.add(stroke);
     }
   }
@@ -1581,10 +1573,10 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     // Ink explicitly started in this existing ellipse belongs to it even past
     // the original scale limit. Keep that limit for geometric guesses only.
     let requiredScale = 0;
-    for (const point of stroke.points) requiredScale = Math.max(requiredScale, ellipseRho(base, point));
+    for (const point of ink.get(stroke).points) requiredScale = Math.max(requiredScale, ellipseRho(base, point));
     requiredScale += clearance / Math.min(base.rx, base.ry);
     if (owned.has(stroke) || requiredScale <= maxScale) {
-      for (const point of stroke.points) points.push(point);
+      for (const point of ink.get(stroke).points) points.push(point);
     }
   }
   return expandEllipseToPoints(ellipse, points, options);
@@ -1663,7 +1655,7 @@ function straightenWaveStroke(stroke, options = {}) {
       originalStrokes:require("./ink-sources").inkSources([stroke]),
       angle: wave.angle,
       wave: wave.wave,
-      barrier: true
+      barrier: false
     }, [stroke]),
     shape: wave
   };
@@ -1693,7 +1685,7 @@ function extractPrimitives(strokes, options = {}, cache = null) {
     if (arrow) {
       const result = { stroke: require("./ink-style").inheritCanonicalInk({ ...stroke, points: arrow.points, bbox: arrow.bbox,
         originalStrokes:require("./ink-sources").inkSources([stroke]),
-        primitive: "arrow", barrier: true, angle: arrow.angle, arrow: arrow.arrow }, [stroke]), shape: arrow };
+        primitive: "arrow", barrier: false, angle: arrow.angle, arrow: arrow.arrow }, [stroke]), shape: arrow };
       remember(result);
       shapes.push(result);
       continue;
