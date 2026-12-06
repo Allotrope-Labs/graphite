@@ -444,6 +444,7 @@ class GraphiteView extends TextFileView {
       onRelease: result => this.finishPieRelease(result),
       onReleasePending: () => this.finishPieRelease(),
       onResume: () => this.resumePieContact(),
+      onPresentationEnd: () => this.finishPiePresentation(),
       getPenId: () => this.penId,
       getPenSettings: () => this.plugin?.penSettings,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
@@ -623,6 +624,7 @@ class GraphiteView extends TextFileView {
       onRelease: result => this.finishPieRelease(result),
       onReleasePending: () => this.finishPieRelease(),
       onResume: () => this.resumePieContact(),
+      onPresentationEnd: () => this.finishPiePresentation(),
       getPenSettings: () => this.plugin?.penSettings,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.plugin?.getPenPressureSource?.() });
@@ -2059,7 +2061,8 @@ class GraphiteView extends TextFileView {
     const contact = this.panContact = { pointerId: event.pointerId, tip:
       (event.buttons & 1) !== 0 || event.pressure > 0 || event.type === "pointerdown" && event.button === 0,
       ink: !retracted && ink && !press?.panInkSample ? ink : null, inkEdgeAt: edgeAt, inkMotion: null,
-      x: event.clientX, y: event.clientY, releasedAt: null, hoverAt: null, inputTime: event.timeStamp, rawAt: null };
+      x: event.clientX, y: event.clientY, releasedAt: null, hoverAt: null, releaseDeadline: null, recoveryUsed: false,
+      inputTime: event.timeStamp, rawAt: null };
     contact.tipSeen = contact.tip;
     const hoverSample = ink?.edgeSample || press?.anchor || this.alternativePointerSample(event);
     if (contact.ink && !contact.tip && hoverSample.pointerId === ink.pointerId && event.pointerId === ink.pointerId) {
@@ -2083,6 +2086,10 @@ class GraphiteView extends TextFileView {
     const huionFix = this.huionFix, grace = this.panReleaseGraceMs;
     const tip = event.type !== "pointerup" && ((event.buttons & 1) !== 0 || event.pressure > 0 ||
       event.type === "pointerdown" && event.button === 0);
+    if (huionFix && !held && (contact.releasedAt !== null || contact.hoverAt !== null) &&
+        (contact.recoveryUsed || contact.releaseDeadline === null || now > contact.releaseDeadline)) {
+      this.panContact = null; return false;
+    }
     if (event.button === 5 || (event.buttons & 32) !== 0) { this.panContact = null; return false; }
     if (!huionFix) {
       const liftedAt = contact.releasedAt ?? contact.hoverAt;
@@ -2135,18 +2142,21 @@ class GraphiteView extends TextFileView {
     if (tip) {
       if (held && contact.ink) this.retractPanInk(event, contact.ink, contact.inkEdgeAt);
       contact.ink = contact.inkMotion = null;
+      if (huionFix && !held && (contact.releasedAt !== null || contact.hoverAt !== null)) contact.recoveryUsed = true;
       contact.tip = contact.tipSeen = true; contact.releasedAt = null; contact.hoverAt = null;
     } else if (event.type === "pointerup") {
       contact.tip = false; contact.hoverAt = null;
       // Even a tip-up can be the tablet's button-release edge. Confirm it only
       // after the bounded recontact window; capture loss never restarts it.
       contact.releasedAt ??= now;
+      if (huionFix && !held) contact.releaseDeadline ??= now;
     } else if (event.type === "pointermove" || event.type === "pointerrawupdate") {
       if (held && (this.panState?.mode !== "button" || (event.buttons & 2) !== 0)) {
         contact.inkMotion?.move(this.alternativePointerSample(event));
       }
       contact.tip = false;
       contact.hoverAt ??= now;
+      if (huionFix && !held) contact.releaseDeadline ??= now;
       if (!held && now - contact.hoverAt >= grace) { this.panContact = null; return false; }
     }
     if (held) return false;
@@ -2540,6 +2550,12 @@ class GraphiteView extends TextFileView {
     if (this.panContact?.pointerId === pan.pointerId) {
       this.panContact.ink = this.panContact.inkMotion = null;
       this.panContact.hoverAt = null;
+      if (this.huionFix) {
+        // Only this button's release can own a final driver gap. Later tip-ups
+        // cannot restart that deadline or consume another independent stroke.
+        this.panContact.releaseDeadline = performance.now() + this.panReleaseGraceMs;
+        this.panContact.recoveryUsed = false;
+      }
       if (!this.panContact.tip) {
         if (this.huionFix) this.panContact.releasedAt = performance.now();
         else if (!this.panContact.tipSeen) this.panContact = null;
@@ -2776,9 +2792,18 @@ class GraphiteView extends TextFileView {
     this.drawing = true;
     this.pressMode = "pie";
     this.activePointerId = this.pieMenu.pointerId;
-    this.svg.classList.add("is-pie");
-    this.scrollEl.classList.add("is-pie");
-    this.canvasCursor?.setSuspended(true);
+    if (!this.svg.classList.contains("is-pie")) {
+      this.svg.classList.add("is-pie");
+      this.scrollEl.classList.add("is-pie");
+      this.canvasCursor?.setSuspended(true);
+    }
+  }
+
+  finishPiePresentation() {
+    if (this.pressMode === "pie") return;
+    this.svg?.classList.remove("is-pie");
+    this.scrollEl?.classList.remove("is-pie");
+    this.canvasCursor?.setSuspended(false);
   }
 
   applyPieSelection(selection) {
@@ -2976,7 +3001,7 @@ class GraphiteView extends TextFileView {
     // recovery ticket must not touch subsequent input or restart document work.
     if (result?.passive) return;
     const center = this.pieMenu?.menuCenter;
-    this.resetPressState();
+    this.resetPressState({ preservePiePresentation: !result && this.pieMenu?.pendingRelease?.presentationHeld });
     if (result?.settingId) this.smoothingPanel?.pin(center, result.settingId);
     if (result?.resetId) void this.smoothingPanel?.resetSetting(result.resetId).catch(() => {});
     // A setting slot can share a direction with a tool, but never its action.
@@ -3935,7 +3960,7 @@ class GraphiteView extends TextFileView {
     this.wetCommentBatches = this.wetCommentEntries = null;
   }
 
-  resetPressState() {
+  resetPressState({ preservePiePresentation = false } = {}) {
     const hadHighlight = Boolean(this.activeHighlight);
     this.markdownEmbeds?.cancelTap();
     this.flashcards?.cancelContact();
@@ -3970,10 +3995,13 @@ class GraphiteView extends TextFileView {
     this.activePointerId = null;
     this.activePointerSample = null;
     if (this.svg) {
-      this.svg.classList.remove("is-drawing", "is-pie");
+      this.svg.classList.remove("is-drawing");
+      if (!preservePiePresentation) this.svg.classList.remove("is-pie");
     }
-    this.scrollEl?.classList.remove("is-pie");
-    this.canvasCursor?.setSuspended(false);
+    if (!preservePiePresentation) {
+      this.scrollEl?.classList.remove("is-pie");
+      this.canvasCursor?.setSuspended(false);
+    }
     if (hadHighlight) this.syncHighlights();
   }
 

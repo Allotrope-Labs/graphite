@@ -18144,6 +18144,7 @@ var require_pen_pressure = __commonJS((exports2, module2) => {
 // src/pie-section-button.js
 var require_pie_section_button = __commonJS((exports2, module2) => {
   var SOURCE_MERGE_MS = 80;
+  var CONTEXT_MERGE_MS = 300;
 
   class PieSectionButton {
     constructor(onTap, now = () => performance.now()) {
@@ -18279,11 +18280,14 @@ var require_pie_section_button = __commonJS((exports2, module2) => {
     begin(source, enabled) {
       if (this.isHeld) {
         this.sources.add(source);
-        this.lastCommit?.sources.add(source);
+        if (!this.pending)
+          this.lastCommit?.sources.add(source);
         return;
       }
       const previous = this.lastCommit;
-      const duplicate = previous && this.now() - previous.at <= SOURCE_MERGE_MS && !previous.sources.has(source);
+      const contextOnly = previous?.sources.size === 1 && previous.sources.has("context");
+      const mergeMs = source === "context" || contextOnly ? CONTEXT_MERGE_MS : SOURCE_MERGE_MS;
+      const duplicate = previous && this.now() - previous.at <= mergeMs && !previous.sources.has(source);
       if (duplicate)
         previous.sources.add(source);
       this.sources = new Set([source]);
@@ -18305,9 +18309,80 @@ var require_pie_section_button = __commonJS((exports2, module2) => {
   module2.exports = { PieSectionButton };
 });
 
+// src/pie-menu-entry.js
+var require_pie_menu_entry = __commonJS((exports2, module2) => {
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  function entryProgress(fraction) {
+    if (fraction === 0 || fraction === 1)
+      return fraction;
+    let lo = 0, hi = 1, t;
+    for (let i = 0;i < 24; i++) {
+      t = (lo + hi) / 2;
+      const x = 3 * 0.32 * (1 - t) ** 2 * t + 3 * 0.24 * (1 - t) * t ** 2 + t ** 3;
+      if (x < fraction)
+        lo = t;
+      else
+        hi = t;
+    }
+    return 3 * 0.08 * (1 - t) ** 2 * t + 3 * (1 - t) * t ** 2 + t ** 3;
+  }
+  var ENTRY_MOTION = { duration: 360, easing: "cubic-bezier(.32,.08,.24,1)", fill: "both" };
+  var ENTRY_FRAMES = Array.from({ length: ENTRY_MOTION.duration + 1 }, (_, index) => {
+    const offset = index / ENTRY_MOTION.duration, radial = entryProgress(offset);
+    const scale = Math.max(0.25, radial * 102.5 / 112);
+    return { offset, scale };
+  });
+  var CLIP_FRAMES = ENTRY_FRAMES.map(({ offset, scale }) => ({ offset, transform: `scale(${scale})` }));
+  var ARTWORK_FRAMES = ENTRY_FRAMES.map(({ offset, scale }) => ({ offset, transform: `scale(${1 / scale})` }));
+
+  class PieMenuEntry {
+    constructor(view) {
+      this.view = view;
+      const doc = view.doc;
+      this.element = doc.createElement("div");
+      this.element.className = "graphite-pie-entry-clip";
+      this.artwork = doc.createElement("div");
+      this.artwork.className = "graphite-pie-entry-artwork";
+      this.svg = doc.createElementNS(SVG_NS, "svg");
+      this.svg.setAttribute("viewBox", "-112 -112 224 224");
+      const clip = `url(#${view.holeId})`;
+      this.hole = doc.createElementNS(SVG_NS, "g");
+      this.hole.setAttribute("clip-path", clip);
+      this.use = doc.createElementNS(SVG_NS, "use");
+      this.use.setAttribute("clip-path", clip);
+      this.hole.appendChild(this.use);
+      this.svg.appendChild(this.hole);
+      this.artwork.appendChild(this.svg);
+      this.element.appendChild(this.artwork);
+      view.menuEl.appendChild(this.element);
+    }
+    canAnimate() {
+      return typeof this.element.animate === "function" && typeof this.artwork.animate === "function";
+    }
+    open(page, motion) {
+      this.page = page;
+      this.use.setAttribute("href", `#${page.ring.getAttribute("id")}`);
+      this.element.setAttribute("data-section", page.section);
+      this.element.style.display = "block";
+      page.ring.parentNode.style.opacity = "0";
+      for (const petal of page.petals.values())
+        petal.revealCircle.style.transform = "scale(1)";
+      const timing = { duration: motion.duration, easing: "linear", fill: "both" };
+      return [this.element.animate(CLIP_FRAMES, timing), this.artwork.animate(ARTWORK_FRAMES, timing)];
+    }
+    hide() {
+      this.element.style.display = "none";
+      if (this.page)
+        this.page.ring.parentNode.style.opacity = "";
+      this.page = null;
+    }
+  }
+  module2.exports = { PieMenuEntry, ENTRY_MOTION };
+});
+
 // src/pie-menu-motion.js
 var require_pie_menu_motion = __commonJS((exports2, module2) => {
-  var ENTRY_MOTION = { duration: 360, easing: "cubic-bezier(.32,.08,.24,1)", fill: "both" };
+  var { ENTRY_MOTION } = require_pie_menu_entry();
   var FAN_MOTION = { duration: 190, easing: "cubic-bezier(.22,.5,.26,1)", fill: "both" };
   var FAN_STAGGER = 46;
   var FAN_ORDER = ["top", "upper-right", "lower-right", "bottom", "lower-left", "upper-left"];
@@ -18315,8 +18390,8 @@ var require_pie_menu_motion = __commonJS((exports2, module2) => {
   var HIDDEN = Object.freeze({ ...FRONT, travel: 0, opacity: 0 });
   var ENTRY_FOLDED = Object.freeze({ ...FRONT, radial: 0 });
   var FAN_FOLDED = Object.freeze({ ...FRONT, travel: 0 });
-  function progressAt(animation, elapsed, motion) {
-    const progress = animation?.effect?.getComputedTiming?.().progress;
+  function progressAt(animation, elapsed, motion, linearTimeline = false) {
+    const progress = linearTimeline ? null : animation?.effect?.getComputedTiming?.().progress;
     if (typeof progress === "number")
       return progress;
     const fraction = Math.max(0, Math.min(1, ((animation?.currentTime ?? elapsed) - (motion.delay || 0)) / motion.duration));
@@ -18370,7 +18445,7 @@ var require_pie_menu_motion = __commonJS((exports2, module2) => {
         return new Map(this.states);
       const { tracks, startedAt } = this.segment, states = new Map([...this.states].map(([page, state]) => [page, { badges: state.badges, petals: new Map(state.petals) }]));
       for (const track of tracks) {
-        const progress = progressAt(track.animation, this.view.now() - startedAt, track.motion), state = states.get(track.page);
+        const progress = progressAt(track.animation, this.view.now() - startedAt, track.motion, track.linearTimeline), state = states.get(track.page);
         const sample = {};
         for (const key of Object.keys(track.start))
           sample[key] = track.start[key] + (track.end[key] - track.start[key]) * progress;
@@ -18390,6 +18465,7 @@ var require_pie_menu_motion = __commonJS((exports2, module2) => {
         animation.cancel();
       }
       this.animations = [];
+      this.view.entryReveal?.hide();
     }
     stop() {
       this.stopAnimations();
@@ -18483,7 +18559,16 @@ var require_pie_menu_motion = __commonJS((exports2, module2) => {
     run(end, mode, overlay = null) {
       const start = new Map(this.states), tracks = [];
       this.segment = { start, end, mode, overlay, tracks, duration: mode === "entry" ? ENTRY_MOTION.duration : FAN_MOTION.duration + 5 * FAN_STAGGER, startedAt: this.view.now() };
+      const compositeEntry = mode === "entry" && this.view.entryReveal?.canAnimate();
+      let reveal = null;
       const animate = (page, id, first, last, initial, target, motion) => {
+        if (mode === "entry") {
+          const changing = initial.map(([, style], i) => Object.keys(style).some((key) => style[key] !== target[i][1][key]));
+          initial = initial.filter((_, i) => changing[i]);
+          target = target.filter((_, i) => changing[i]);
+          if (!initial.length)
+            return;
+        }
         const animations = initial.map(([element, style], i) => element.animate([style, target[i][1]], motion));
         this.animations.push(...animations);
         tracks.push({ page, id, start: first, end: last, motion, animation: animations[id && mode === "fan" ? 1 : 0] });
@@ -18495,6 +18580,15 @@ var require_pie_menu_motion = __commonJS((exports2, module2) => {
         for (const id of FAN_ORDER) {
           const petal = page.petals.get(id);
           const timing = mode === "entry" || page !== overlay ? motion : { ...motion, delay: FAN_ORDER.indexOf(id) * FAN_STAGGER };
+          if (compositeEntry && first.petals.get(id).radial !== last.petals.get(id).radial) {
+            if (!reveal) {
+              const animations = this.view.entryReveal.open(page, motion);
+              this.animations.push(...animations);
+              reveal = animations[0];
+            }
+            tracks.push({ page, id, start: first.petals.get(id), end: last.petals.get(id), motion, animation: reveal, linearTimeline: true });
+            continue;
+          }
           animate(page, id, first.petals.get(id), last.petals.get(id), petalEffects(page, petal, first.petals.get(id)), petalEffects(page, petal, last.petals.get(id)), timing);
         }
       }
@@ -18532,8 +18626,10 @@ var require_pie_menu_motion = __commonJS((exports2, module2) => {
       this.paint(states);
       this.preference = this.view.motionQuery;
       this.onMotion = () => {
-        if (this.preference?.matches)
+        if (this.preference?.matches) {
+          this.view.cancelEntryFade();
           this.finish();
+        }
       };
       this.preference?.addEventListener?.("change", this.onMotion);
       return true;
@@ -18643,6 +18739,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
   var { PenPressureInput } = require_pen_pressure();
   var { PieSectionButton } = require_pie_section_button();
   var { PieMenuMotion } = require_pie_menu_motion();
+  var { PieMenuEntry } = require_pie_menu_entry();
   var { createPieIcon } = require_pie_menu_icons();
   var { normalizePenSettings, PEN_DEFAULTS, PEN_RESET_FIELDS } = require_pen_settings();
   var { colorLabel, sameColor } = require_color_values();
@@ -18678,6 +18775,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
   var HUION_RELEASE_GRACE_MS = 400;
   var RELEASE_HOLD_MS = 800;
   var RECONTACT_PX = 12;
+  var HUION_EDGE_SETTLE_MS = 100;
+  var WEAK_RECONTACT_PRESSURE = 0.2;
   var PIE_GEOMETRY = Object.freeze({
     innerRadius: INNER_RADIUS,
     outerRadius: OUTER_RADIUS,
@@ -18835,6 +18934,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.onRelease = typeof options.onRelease === "function" ? options.onRelease : () => {};
       this.onReleasePending = typeof options.onReleasePending === "function" ? options.onReleasePending : () => {};
       this.onResume = typeof options.onResume === "function" ? options.onResume : () => {};
+      this.onPresentationEnd = typeof options.onPresentationEnd === "function" ? options.onPresentationEnd : () => {};
       this.getPenSettings = options.getPenSettings || (() => null);
       this.setIcon = options.setIcon;
       this.geometry = PIE_GEOMETRY;
@@ -18873,6 +18973,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.chargeRing = null;
       this.chargeLength = 0;
       this.menuEl = null;
+      this.entryReveal = null;
+      this.entryFade = null;
       this.menuDefs = null;
       this.pageEl = null;
       this.pages = new Map;
@@ -18884,6 +18986,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.pointerId = null;
       this.pendingRelease = null;
       this.releaseTimer = null;
+      this.releasePresentationTimer = null;
       this.sectorEls = new Map;
       this.sectorContentEls = new Map;
       this.labelEls = new Map;
@@ -18893,6 +18996,10 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.activeReset = null;
       this.resetNavigation = false;
       this.tick = this.tick.bind(this);
+      this.prepareMenuId = this.win.requestIdleCallback?.(() => {
+        this.prepareMenuId = null;
+        this.buildMenu();
+      }, { timeout: 1000 }) ?? null;
     }
     get isOpen() {
       return this.state === "open";
@@ -19106,6 +19213,10 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.resetPress();
     }
     destroy() {
+      if (this.prepareMenuId !== null)
+        this.win.cancelIdleCallback(this.prepareMenuId);
+      this.prepareMenuId = null;
+      this.cancelEntryFade();
       this.onSettingPreview(null);
       this.cancelPendingRelease();
       this.finishSectionTransition();
@@ -19123,6 +19234,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.chargeEl = null;
       this.chargeRing = null;
       this.menuEl = null;
+      this.entryReveal = null;
       this.menuDefs = null;
       this.pageEl = null;
       this.pageLayer = null;
@@ -19355,7 +19467,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     buildPage(section) {
       const element = createSvgElement(this.doc, "g", { class: "graphite-pie-page", "data-section": section, "aria-hidden": "true" });
       const clip = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId})` });
-      const ring = createSvgElement(this.doc, "g", { class: "graphite-pie-ring" });
+      const ring = createSvgElement(this.doc, "g", { class: "graphite-pie-ring", id: `${this.holeId}-${section}-ring` });
       clip.appendChild(ring);
       element.appendChild(clip);
       const surfaces = createSvgElement(this.doc, "g");
@@ -19540,6 +19652,9 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.resetBadgeEls = page.resetBadgeEls;
     }
     buildMenu() {
+      if (this.prepareMenuId !== null)
+        this.win.cancelIdleCallback(this.prepareMenuId);
+      this.prepareMenuId = null;
       if (this.menuEl)
         return;
       const el = this.doc.createElement("div");
@@ -19579,10 +19694,10 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       el.appendChild(svg);
       this.layer.appendChild(el);
       this.menuEl = el;
+      this.entryReveal = new PieMenuEntry(this);
     }
     showMenu() {
       this.buildMenu();
-      this.finishSectionTransition();
       this.setActiveSector(null);
       this.resetNavigation = false;
       for (const page of this.pages.values()) {
@@ -19597,13 +19712,21 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.menuEl.style.left = `${this.menuCenter.x}px`;
       this.menuEl.style.top = `${this.menuCenter.y}px`;
       this.menuEl.classList.remove("is-open", "is-closing");
-      this.menuEl.offsetWidth;
       this.menuEl.classList.add("is-open");
+      this.cancelEntryFade();
+      if (!this.motionQuery?.matches && this.menuEl.animate) {
+        const animation = this.entryFade = this.menuEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: "ease" });
+        animation.onfinish = () => {
+          if (this.entryFade === animation)
+            this.cancelEntryFade();
+        };
+      }
       this.setActiveSector(null);
       this.updatePointer(this.position);
       this.motion.open();
     }
     closeMenu(sector) {
+      this.cancelEntryFade();
       this.cancelPendingRelease();
       this.sectionButton.cancel();
       this.finishSectionTransition();
@@ -19676,7 +19799,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       if (this.pendingRelease?.passive && (event.code !== "Space" && event.key !== " " || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing || event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")))
         this.cancel();
       const down = this.sectionButton.spaceDown;
-      const consumed = this.sectionButton.keyDown(event, this.isOpen);
+      const consumed = this.sectionButton.keyDown(event, this.isOpen && this.canAcceptReleaseButton());
       if (consumed && this.pendingRelease) {
         this.pendingRelease.cancelSelection = true;
         if (!this.settings.huionFix) {
@@ -19705,11 +19828,20 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           this.sectionButton.consume(event);
           return true;
         }
+        if (!this.canAcceptReleaseButton() || !this.pendingRelease.button) {
+          this.sectionButton.consume(event);
+          return true;
+        }
         if (this.distance(this.point(event), this.point(this.pendingRelease.sample)) > RECONTACT_PX)
           return false;
         this.pendingRelease.button = this.pendingRelease.cancelSelection = true;
+        this.scheduleReleasePresentation();
       }
       return this.sectionButton.contextMenu(event, true);
+    }
+    canAcceptReleaseButton() {
+      const pending = this.pendingRelease;
+      return !this.settings.huionFix || !pending || this.now() < pending.deadline && !pending.hoverMoved && (!pending.passive || pending.presentationHeld);
     }
     scheduleRelease(waitForButton = true) {
       if (this.releaseTimer !== null)
@@ -19720,13 +19852,49 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       const held = this.settings.huionFix && waitForButton && this.sectionButton.isHeld;
       const deadline = Math.min(this.now() + this.releaseGraceMs, pending.startedAt + RELEASE_HOLD_MS);
       const at = held ? pending.startedAt + RELEASE_HOLD_MS : deadline;
+      pending.deadline = at;
       this.releaseTimer = this.win.setTimeout(() => this.confirmRelease(), Math.max(0, at - this.now()));
+      this.scheduleReleasePresentation();
     }
-    cancelPendingRelease() {
+    scheduleReleasePresentation() {
+      const pending = this.pendingRelease;
+      if (this.releasePresentationTimer !== null)
+        this.win.clearTimeout(this.releasePresentationTimer);
+      this.releasePresentationTimer = null;
+      if (pending?.presentationHeld) {
+        const visualAt = pending.button ? pending.deadline : Math.min(pending.deadline, pending.startedAt + HUION_EDGE_SETTLE_MS);
+        this.releasePresentationTimer = this.win.setTimeout(() => this.endReleasePresentation(), Math.max(0, visualAt - this.now()));
+      }
+    }
+    endReleasePresentation() {
+      if (this.releasePresentationTimer !== null)
+        this.win.clearTimeout(this.releasePresentationTimer);
+      this.releasePresentationTimer = null;
+      if (!this.pendingRelease?.presentationHeld)
+        return;
+      this.pendingRelease.presentationHeld = false;
+      this.cancelEntryFade();
+      this.menuEl?.classList.remove("is-open");
+      this.menuEl?.classList.add("is-closing");
+      this.onPresentationEnd();
+    }
+    cancelPendingRelease({ resuming = false } = {}) {
       if (this.releaseTimer !== null)
         this.win.clearTimeout(this.releaseTimer);
       this.releaseTimer = null;
+      if (!resuming)
+        this.endReleasePresentation();
+      if (this.releasePresentationTimer !== null)
+        this.win.clearTimeout(this.releasePresentationTimer);
+      this.releasePresentationTimer = null;
       this.pendingRelease = null;
+    }
+    cancelEntryFade() {
+      if (this.entryFade) {
+        this.entryFade.onfinish = null;
+        this.entryFade.cancel();
+        this.entryFade = null;
+      }
     }
     confirmRelease() {
       const pending = this.pendingRelease;
@@ -19742,14 +19910,22 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       const pending = this.pendingRelease;
       if (!pending)
         return false;
+      if (this.now() >= pending.deadline || pending.hoverMoved)
+        return false;
       if (!this.settings.huionFix) {
         return !changedPointer && pending.button && pending.stationary && this.now() - pending.startedAt <= RELEASE_GRACE_MS && this.distance(this.point(event), this.point(pending.sample)) <= RECONTACT_PX;
       }
+      if (pending.passive && !pending.presentationHeld)
+        return false;
+      if (!pending.taps && !this.sectionButton.isHeld && !pending.rangeLost && pending.hoverSince !== null && this.now() - pending.hoverSince >= HUION_EDGE_SETTLE_MS && event.pressure > 0 && event.pressure < WEAK_RECONTACT_PRESSURE)
+        return false;
       if (changedPointer && !pending.rangeLost)
         return false;
-      if (pending.button && !changedPointer)
+      if (!pending.button)
+        return false;
+      if (!changedPointer)
         return true;
-      const radius = pending.rangeLost && this.sectionButton.lastCommit ? RESET_EXPANDED_RADIUS * SVG_SCALE : RECONTACT_PX;
+      const radius = pending.rangeLost ? RESET_EXPANDED_RADIUS * SVG_SCALE : RECONTACT_PX;
       return pending.stationary && this.distance(this.point(event), this.point(pending.sample)) <= radius;
     }
     handleReleasePointer(event, releasePoint) {
@@ -19765,6 +19941,11 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       const barrel = (event.buttons & 2) !== 0 || event.button === 2;
       const pending = this.pendingRelease;
       if (pending) {
+        if (!this.canAcceptReleaseButton() && barrel) {
+          pending.cancelSelection = true;
+          this.confirmRelease();
+          return false;
+        }
         if (this.settings.huionFix && event.type === "pointerout" && event.relatedTarget === null && event.buttons === 0 && event.pressure === 0 && pending.stationary) {
           pending.rangeLost = true;
           pending.cancelSelection = true;
@@ -19778,13 +19959,16 @@ var require_pie_menu = __commonJS((exports2, module2) => {
             this.cancelPendingRelease();
           return false;
         }
-        if (barrel && this.settings.huionFix)
+        if (this.settings.huionFix && ((event.buttons & 2) !== 0 || event.type === "pointerdown" && event.button === 2)) {
           pending.button = pending.cancelSelection = true;
+        }
         if (contactPacket && tipContact) {
           if (this.canResumeRelease(event)) {
             const { taps, passive } = pending;
+            if (!button.isHeld && !taps && button.lastCommit)
+              button.lastCommit.recoveryUsed = true;
             this.position = this.point(event);
-            this.cancelPendingRelease();
+            this.cancelPendingRelease({ resuming: true });
             if (passive) {
               this.menuEl?.classList.remove("is-closing");
               this.menuEl?.classList.add("is-open");
@@ -19798,8 +19982,14 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           return false;
         }
         if (contactPacket || event.type === "pointerup" || event.type === "lostpointercapture") {
-          if (contactPacket && this.distance(this.point(event), this.point(pending.sample)) > RECONTACT_PX)
-            pending.stationary = false;
+          if (contactPacket && !tipContact && !barrel) {
+            pending.hoverSince ??= this.now();
+            if (this.distance(this.point(event), this.point(pending.sample)) > RECONTACT_PX) {
+              pending.stationary = false;
+              pending.hoverMoved = true;
+              this.endReleasePresentation();
+            }
+          }
           if (barrel && this.settings.huionFix) {
             const held = button.isHeld;
             button.pointer(event, true);
@@ -19811,7 +20001,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           return true;
         }
       }
-      const recent = button.lastCommit && this.now() - button.lastCommit.at <= this.releaseGraceMs;
+      const recent = button.lastCommit && !button.lastCommit.recoveryUsed && (button.lastCommit.sources.has("space") || button.lastCommit.sources.has("button")) && this.now() - button.lastCommit.at <= RELEASE_GRACE_MS;
       const lostAfterButton = event.type === "lostpointercapture" && !button.captureTail && (button.isHeld || recent);
       if ((event.type === "pointerup" && event.button === 0 || lostAfterButton) && event.buttons === 0 && event.pressure === 0) {
         const point = this.point(releasePoint);
@@ -19823,6 +20013,9 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           button: button.isHeld || Boolean(recent),
           taps: 0,
           passive: Boolean(passive),
+          presentationHeld: Boolean(passive && this.settings.huionFix),
+          hoverSince: null,
+          hoverMoved: false,
           stationary: this.distance(this.position || point, point) <= RECONTACT_PX,
           rangeLost: false,
           cancelSelection: this.cancelSelection || button.isHeld || event.type === "lostpointercapture"
@@ -19831,8 +20024,11 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         this.scheduleRelease(button.spaceDown);
         if (passive) {
           this.setActiveSector(null);
-          this.menuEl?.classList.remove("is-open");
-          this.menuEl?.classList.add("is-closing");
+          if (!this.pendingRelease.presentationHeld) {
+            this.cancelEntryFade();
+            this.menuEl?.classList.remove("is-open");
+            this.menuEl?.classList.add("is-closing");
+          }
           this.onReleasePending();
         }
         button.consume(event);
@@ -24107,6 +24303,16 @@ var require_input_diagnostics = __commonJS((exports2, module2) => {
         pieReleasePending: Boolean(view.pieMenu?.pendingRelease),
         pieSpaceDown: Boolean(view.pieMenu?.sectionButton.spaceDown),
         pieBarrelDown: Boolean(view.pieMenu?.sectionButton.barrelDown),
+        huionFix: view.pieMenu?.settings?.huionFix === true,
+        piePointerId: view.pieMenu?.pointerId ?? null,
+        pieReleasePassive: Boolean(view.pieMenu?.pendingRelease?.passive),
+        piePresentationHeld: Boolean(view.pieMenu?.pendingRelease?.presentationHeld),
+        pieReleaseAge: view.pieMenu?.pendingRelease ? Math.round(window2.performance.now() - view.pieMenu.pendingRelease.startedAt) : null,
+        pieReleaseRemaining: view.pieMenu?.pendingRelease ? Math.round(view.pieMenu.pendingRelease.deadline - window2.performance.now()) : null,
+        pieReleaseButton: Boolean(view.pieMenu?.pendingRelease?.button),
+        pieReleaseTaps: view.pieMenu?.pendingRelease?.taps ?? 0,
+        pieHoverMoved: Boolean(view.pieMenu?.pendingRelease?.hoverMoved),
+        cursorSuspended: Boolean(view.canvasCursor?.suspended),
         panPointerId: view.panState?.pointerId ?? null,
         panTarget: view.panState?.captureTarget ? targetName(view.panState.captureTarget) : null,
         scrollLeft: view.scrollEl.scrollLeft,
@@ -24150,7 +24356,7 @@ var require_input_diagnostics = __commonJS((exports2, module2) => {
         window2.removeEventListener(type, record, true);
       window2.removeEventListener("blur", record, true);
       onComplete(report ? {
-        version: 2,
+        version: 3,
         userAgent: window2.navigator.userAgent,
         durationMs: Math.round(window2.performance.now() - started),
         limit: 2000,
@@ -36088,6 +36294,7 @@ class GraphiteView extends TextFileView {
       onRelease: (result) => this.finishPieRelease(result),
       onReleasePending: () => this.finishPieRelease(),
       onResume: () => this.resumePieContact(),
+      onPresentationEnd: () => this.finishPiePresentation(),
       getPenId: () => this.penId,
       getPenSettings: () => this.plugin?.penSettings,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
@@ -36309,6 +36516,7 @@ class GraphiteView extends TextFileView {
       onRelease: (result) => this.finishPieRelease(result),
       onReleasePending: () => this.finishPieRelease(),
       onResume: () => this.resumePieContact(),
+      onPresentationEnd: () => this.finishPiePresentation(),
       getPenSettings: () => this.plugin?.penSettings,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu,
@@ -37892,6 +38100,8 @@ class GraphiteView extends TextFileView {
       y: event.clientY,
       releasedAt: null,
       hoverAt: null,
+      releaseDeadline: null,
+      recoveryUsed: false,
       inputTime: event.timeStamp,
       rawAt: null
     };
@@ -37918,6 +38128,10 @@ class GraphiteView extends TextFileView {
     const now = performance.now(), held = Boolean(this.panState || this.alternativeButton.press || this.spaceHeld);
     const huionFix = this.huionFix, grace = this.panReleaseGraceMs;
     const tip = event.type !== "pointerup" && ((event.buttons & 1) !== 0 || event.pressure > 0 || event.type === "pointerdown" && event.button === 0);
+    if (huionFix && !held && (contact.releasedAt !== null || contact.hoverAt !== null) && (contact.recoveryUsed || contact.releaseDeadline === null || now > contact.releaseDeadline)) {
+      this.panContact = null;
+      return false;
+    }
     if (event.button === 5 || (event.buttons & 32) !== 0) {
       this.panContact = null;
       return false;
@@ -37985,6 +38199,8 @@ class GraphiteView extends TextFileView {
       if (held && contact.ink)
         this.retractPanInk(event, contact.ink, contact.inkEdgeAt);
       contact.ink = contact.inkMotion = null;
+      if (huionFix && !held && (contact.releasedAt !== null || contact.hoverAt !== null))
+        contact.recoveryUsed = true;
       contact.tip = contact.tipSeen = true;
       contact.releasedAt = null;
       contact.hoverAt = null;
@@ -37992,12 +38208,16 @@ class GraphiteView extends TextFileView {
       contact.tip = false;
       contact.hoverAt = null;
       contact.releasedAt ??= now;
+      if (huionFix && !held)
+        contact.releaseDeadline ??= now;
     } else if (event.type === "pointermove" || event.type === "pointerrawupdate") {
       if (held && (this.panState?.mode !== "button" || (event.buttons & 2) !== 0)) {
         contact.inkMotion?.move(this.alternativePointerSample(event));
       }
       contact.tip = false;
       contact.hoverAt ??= now;
+      if (huionFix && !held)
+        contact.releaseDeadline ??= now;
       if (!held && now - contact.hoverAt >= grace) {
         this.panContact = null;
         return false;
@@ -38425,6 +38645,10 @@ class GraphiteView extends TextFileView {
     if (this.panContact?.pointerId === pan.pointerId) {
       this.panContact.ink = this.panContact.inkMotion = null;
       this.panContact.hoverAt = null;
+      if (this.huionFix) {
+        this.panContact.releaseDeadline = performance.now() + this.panReleaseGraceMs;
+        this.panContact.recoveryUsed = false;
+      }
       if (!this.panContact.tip) {
         if (this.huionFix)
           this.panContact.releasedAt = performance.now();
@@ -38678,9 +38902,18 @@ class GraphiteView extends TextFileView {
     this.drawing = true;
     this.pressMode = "pie";
     this.activePointerId = this.pieMenu.pointerId;
-    this.svg.classList.add("is-pie");
-    this.scrollEl.classList.add("is-pie");
-    this.canvasCursor?.setSuspended(true);
+    if (!this.svg.classList.contains("is-pie")) {
+      this.svg.classList.add("is-pie");
+      this.scrollEl.classList.add("is-pie");
+      this.canvasCursor?.setSuspended(true);
+    }
+  }
+  finishPiePresentation() {
+    if (this.pressMode === "pie")
+      return;
+    this.svg?.classList.remove("is-pie");
+    this.scrollEl?.classList.remove("is-pie");
+    this.canvasCursor?.setSuspended(false);
   }
   applyPieSelection(selection) {
     this.lastPieSelection = typeof selection === "string" ? selection : selection?.id;
@@ -38899,7 +39132,7 @@ class GraphiteView extends TextFileView {
     if (result?.passive)
       return;
     const center = this.pieMenu?.menuCenter;
-    this.resetPressState();
+    this.resetPressState({ preservePiePresentation: !result && this.pieMenu?.pendingRelease?.presentationHeld });
     if (result?.settingId)
       this.smoothingPanel?.pin(center, result.settingId);
     if (result?.resetId)
@@ -40022,7 +40255,7 @@ class GraphiteView extends TextFileView {
     this.wetRendered.clear();
     this.wetCommentBatches = this.wetCommentEntries = null;
   }
-  resetPressState() {
+  resetPressState({ preservePiePresentation = false } = {}) {
     const hadHighlight = Boolean(this.activeHighlight);
     this.markdownEmbeds?.cancelTap();
     this.flashcards?.cancelContact();
@@ -40058,10 +40291,14 @@ class GraphiteView extends TextFileView {
     this.activePointerId = null;
     this.activePointerSample = null;
     if (this.svg) {
-      this.svg.classList.remove("is-drawing", "is-pie");
+      this.svg.classList.remove("is-drawing");
+      if (!preservePiePresentation)
+        this.svg.classList.remove("is-pie");
     }
-    this.scrollEl?.classList.remove("is-pie");
-    this.canvasCursor?.setSuspended(false);
+    if (!preservePiePresentation) {
+      this.scrollEl?.classList.remove("is-pie");
+      this.canvasCursor?.setSuspended(false);
+    }
     if (hadHighlight)
       this.syncHighlights();
   }

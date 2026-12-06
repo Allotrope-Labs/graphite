@@ -1204,12 +1204,16 @@
   opacity: 0;
   transform: translate(-50%, -50%);
   transform-origin: 50% 50%;
+  /* Keep SVG stroke rasterization stable across fade and entry-layer handoff. */
+  will-change: transform;
   transition: opacity 120ms ease, transform 140ms ease;
 }
 
 .graphite-pie.is-open {
   opacity: 1;
   transform: translate(-50%, -50%);
+  /* WAAPI owns entry opacity without a forced layout; CSS owns the exit. */
+  transition: none;
 }
 
 .graphite-pie.is-closing {
@@ -1219,12 +1223,28 @@
 }
 
 .graphite-pie > svg {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   overflow: visible;
 }
 
+.graphite-pie-entry-clip {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: none;
+  overflow: hidden;
+  border-radius: 50%;
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+.graphite-pie-entry-artwork { width: 100%; height: 100%; transform-origin: 50% 50%; will-change: transform; }
+.graphite-pie-entry-artwork > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
 .graphite-pie[data-section="settings"],
+.graphite-pie-entry-clip[data-section="settings"],
 .graphite-pie-page[data-section="settings"],
 .graphite-pie-trail[data-section="settings"] {
   --graphite-pie-accent: var(--color-cyan, #68c6c0);

@@ -1,4 +1,4 @@
-const ENTRY_MOTION = { duration: 360, easing: "cubic-bezier(.32,.08,.24,1)", fill: "both" };
+const { ENTRY_MOTION } = require("./pie-menu-entry");
 const FAN_MOTION = { duration: 190, easing: "cubic-bezier(.22,.5,.26,1)", fill: "both" };
 const FAN_STAGGER = 46;
 const FAN_ORDER = ["top", "upper-right", "lower-right", "bottom", "lower-left", "upper-left"];
@@ -7,8 +7,8 @@ const HIDDEN = Object.freeze({ ...FRONT, travel: 0, opacity: 0 });
 const ENTRY_FOLDED = Object.freeze({ ...FRONT, radial: 0 });
 const FAN_FOLDED = Object.freeze({ ...FRONT, travel: 0 });
 
-function progressAt(animation, elapsed, motion) {
-  const progress = animation?.effect?.getComputedTiming?.().progress;
+function progressAt(animation, elapsed, motion, linearTimeline = false) {
+  const progress = linearTimeline ? null : animation?.effect?.getComputedTiming?.().progress;
   if (typeof progress === "number") return progress;
   const fraction = Math.max(0, Math.min(1, ((animation?.currentTime ?? elapsed) - (motion.delay || 0)) / motion.duration));
   if (fraction === 0 || fraction === 1) return fraction;
@@ -57,7 +57,7 @@ class PieMenuMotion {
     const { tracks, startedAt } = this.segment, states = new Map([...this.states].map(([page, state]) =>
       [page, { badges: state.badges, petals: new Map(state.petals) }]));
     for (const track of tracks) {
-      const progress = progressAt(track.animation, this.view.now() - startedAt, track.motion), state = states.get(track.page);
+      const progress = progressAt(track.animation, this.view.now() - startedAt, track.motion, track.linearTimeline), state = states.get(track.page);
       const sample = {};
       for (const key of Object.keys(track.start)) sample[key] = track.start[key] + (track.end[key] - track.start[key]) * progress;
       if (track.id) state.petals.set(track.id, sample); else state.badges = sample.badges;
@@ -68,6 +68,7 @@ class PieMenuMotion {
     this.win.clearTimeout(this.timer); this.timer = null; this.segment = null;
     for (const animation of this.animations) { animation.onfinish = animation.oncancel = null; animation.cancel(); }
     this.animations = [];
+    this.view.entryReveal?.hide();
   }
   stop() {
     this.stopAnimations();
@@ -138,7 +139,17 @@ class PieMenuMotion {
   run(end, mode, overlay = null) {
     const start = new Map(this.states), tracks = [];
     this.segment = { start, end, mode, overlay, tracks, duration: mode === "entry" ? ENTRY_MOTION.duration : FAN_MOTION.duration + 5 * FAN_STAGGER, startedAt: this.view.now() };
+    const compositeEntry = mode === "entry" && this.view.entryReveal?.canAnimate();
+    let reveal = null;
     const animate = (page, id, first, last, initial, target, motion) => {
+      // Entry changes only the active reveal circles and badges. Animating
+      // hidden pages and constant opacity/transforms still creates SVG effects
+      // and style work on Chromium, without contributing a single pixel.
+      if (mode === "entry") {
+        const changing = initial.map(([, style], i) => Object.keys(style).some(key => style[key] !== target[i][1][key]));
+        initial = initial.filter((_, i) => changing[i]); target = target.filter((_, i) => changing[i]);
+        if (!initial.length) return;
+      }
       const animations = initial.map(([element, style], i) => element.animate([style, target[i][1]], motion));
       this.animations.push(...animations);
       tracks.push({ page, id, start: first, end: last, motion, animation: animations[id && mode === "fan" ? 1 : 0] });
@@ -150,6 +161,14 @@ class PieMenuMotion {
       for (const id of FAN_ORDER) {
         const petal = page.petals.get(id);
         const timing = mode === "entry" || page !== overlay ? motion : { ...motion, delay: FAN_ORDER.indexOf(id) * FAN_STAGGER };
+        if (compositeEntry && first.petals.get(id).radial !== last.petals.get(id).radial) {
+          if (!reveal) {
+            const animations = this.view.entryReveal.open(page, motion);
+            this.animations.push(...animations); reveal = animations[0];
+          }
+          tracks.push({ page, id, start: first.petals.get(id), end: last.petals.get(id), motion, animation: reveal, linearTimeline: true });
+          continue;
+        }
         animate(page, id, first.petals.get(id), last.petals.get(id), petalEffects(page, petal, first.petals.get(id)), petalEffects(page, petal, last.petals.get(id)), timing);
       }
     }
@@ -173,7 +192,7 @@ class PieMenuMotion {
     if (this.view.motionQuery?.matches || [...states].some(([page, state]) => effects(page, state).some(([element]) => !element.animate))) { this.finish(); return false; }
     this.paint(states);
     this.preference = this.view.motionQuery;
-    this.onMotion = () => { if (this.preference?.matches) this.finish(); };
+    this.onMotion = () => { if (this.preference?.matches) { this.view.cancelEntryFade(); this.finish(); } };
     this.preference?.addEventListener?.("change", this.onMotion);
     return true;
   }

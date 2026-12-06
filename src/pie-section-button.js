@@ -2,6 +2,9 @@
 // order. One pending tap owns both streams, including their trailing releases
 // after the menu/contact has already ended. It never owns camera movement.
 const SOURCE_MERGE_MS = 80;
+// Windows queues contextmenu after the mapped key-up and renewed tip stream.
+// Its synthetic pointer ID is not a new physical button press.
+const CONTEXT_MERGE_MS = 300;
 
 class PieSectionButton {
   constructor(onTap, now = () => performance.now()) { this.onTap = onTap; this.now = now; this.reset(); }
@@ -120,12 +123,14 @@ class PieSectionButton {
   }
 
   begin(source, enabled) {
-    if (this.isHeld) { this.sources.add(source); this.lastCommit?.sources.add(source); return; }
+    if (this.isHeld) { this.sources.add(source); if (!this.pending) this.lastCommit?.sources.add(source); return; }
     // Some mappings arrive as a whole click just after the native click (or
     // vice versa). Merge only unlike streams; rapid taps on one stream remain
     // independent, and the next full physical press has no cooldown.
     const previous = this.lastCommit;
-    const duplicate = previous && this.now() - previous.at <= SOURCE_MERGE_MS && !previous.sources.has(source);
+    const contextOnly = previous?.sources.size === 1 && previous.sources.has("context");
+    const mergeMs = source === "context" || contextOnly ? CONTEXT_MERGE_MS : SOURCE_MERGE_MS;
+    const duplicate = previous && this.now() - previous.at <= mergeMs && !previous.sources.has(source);
     if (duplicate) previous.sources.add(source);
     this.sources = new Set([source]);
     this.pending = enabled && !duplicate;

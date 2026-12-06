@@ -28,6 +28,16 @@ function captureInputDiagnostics(view, onComplete) {
       pressMode:view.pressMode ?? null, pieState:view.pieMenu?.stateName ?? null,
       pieSection:view.pieMenu?.section ?? null, pieReleasePending:Boolean(view.pieMenu?.pendingRelease),
       pieSpaceDown:Boolean(view.pieMenu?.sectionButton.spaceDown), pieBarrelDown:Boolean(view.pieMenu?.sectionButton.barrelDown),
+      huionFix:view.pieMenu?.settings?.huionFix === true,
+      piePointerId:view.pieMenu?.pointerId ?? null,
+      pieReleasePassive:Boolean(view.pieMenu?.pendingRelease?.passive),
+      piePresentationHeld:Boolean(view.pieMenu?.pendingRelease?.presentationHeld),
+      pieReleaseAge:view.pieMenu?.pendingRelease ? Math.round(window.performance.now() - view.pieMenu.pendingRelease.startedAt) : null,
+      pieReleaseRemaining:view.pieMenu?.pendingRelease ? Math.round(view.pieMenu.pendingRelease.deadline - window.performance.now()) : null,
+      pieReleaseButton:Boolean(view.pieMenu?.pendingRelease?.button),
+      pieReleaseTaps:view.pieMenu?.pendingRelease?.taps ?? 0,
+      pieHoverMoved:Boolean(view.pieMenu?.pendingRelease?.hoverMoved),
+      cursorSuspended:Boolean(view.canvasCursor?.suspended),
       panPointerId:view.panState?.pointerId ?? null, panTarget:view.panState?.captureTarget ? targetName(view.panState.captureTarget) : null,
       scrollLeft:view.scrollEl.scrollLeft, scrollTop:view.scrollEl.scrollTop, zoom:view.zoom,
       spaceKey:spaceKey ? event.type : null, spaceHeld:view.spaceHeld,
@@ -49,7 +59,7 @@ function captureInputDiagnostics(view, onComplete) {
     for (const type of types) document.removeEventListener(type, record, true);
     for (const type of ["keydown", "keyup"]) window.removeEventListener(type, record, true);
     window.removeEventListener("blur", record, true);
-    onComplete(report ? { version:2, userAgent:window.navigator.userAgent,
+    onComplete(report ? { version:3, userAgent:window.navigator.userAgent,
       durationMs:Math.round(window.performance.now()-started), limit:2000, events } : null);
   };
   timer = window.setTimeout(stop, 15000);

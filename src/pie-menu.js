@@ -1,6 +1,7 @@
 const { PenPressureInput } = require("./pen-pressure");
 const { PieSectionButton } = require("./pie-section-button");
 const { PieMenuMotion } = require("./pie-menu-motion");
+const { PieMenuEntry } = require("./pie-menu-entry");
 const { createPieIcon } = require("./pie-menu-icons");
 const { normalizePenSettings, PEN_DEFAULTS, PEN_RESET_FIELDS } = require("./pen-settings");
 const { colorLabel, sameColor } = require("../engine/color-values");
@@ -43,6 +44,8 @@ const RELEASE_GRACE_MS = 125;
 const HUION_RELEASE_GRACE_MS = 400;
 const RELEASE_HOLD_MS = 800;
 const RECONTACT_PX = 12;
+const HUION_EDGE_SETTLE_MS = 100;
+const WEAK_RECONTACT_PRESSURE = .2;
 const PIE_GEOMETRY = Object.freeze({ innerRadius: INNER_RADIUS, outerRadius: OUTER_RADIUS,
   scale: SVG_SCALE, resetInnerRadius: RESET_INNER_RADIUS, resetCompactRadius: RESET_COMPACT_RADIUS,
   resetExpandedRadius: RESET_EXPANDED_RADIUS, pointerRadius: POINTER_RADIUS });
@@ -204,6 +207,7 @@ class PressurePieMenu {
     this.onRelease = typeof options.onRelease === "function" ? options.onRelease : () => {};
     this.onReleasePending = typeof options.onReleasePending === "function" ? options.onReleasePending : () => {};
     this.onResume = typeof options.onResume === "function" ? options.onResume : () => {};
+    this.onPresentationEnd = typeof options.onPresentationEnd === "function" ? options.onPresentationEnd : () => {};
     this.getPenSettings = options.getPenSettings || (() => null);
     this.setIcon = options.setIcon;
     this.geometry = PIE_GEOMETRY;
@@ -242,6 +246,8 @@ class PressurePieMenu {
     this.chargeRing = null;
     this.chargeLength = 0;
     this.menuEl = null;
+    this.entryReveal = null;
+    this.entryFade = null;
     this.menuDefs = null;
     this.pageEl = null;
     this.pages = new Map();
@@ -253,6 +259,7 @@ class PressurePieMenu {
     this.pointerId = null;
     this.pendingRelease = null;
     this.releaseTimer = null;
+    this.releasePresentationTimer = null;
     this.sectorEls = new Map();
     this.sectorContentEls = new Map();
     this.labelEls = new Map();
@@ -263,6 +270,12 @@ class PressurePieMenu {
     this.resetNavigation = false;
 
     this.tick = this.tick.bind(this);
+    // Prepare the reusable SVG pool off the pressure/entry frame when the
+    // renderer is idle. buildMenu remains the synchronous fallback.
+    this.prepareMenuId = this.win.requestIdleCallback?.(() => {
+      this.prepareMenuId = null;
+      this.buildMenu();
+    }, { timeout: 1000 }) ?? null;
   }
 
   get isOpen() {
@@ -485,6 +498,9 @@ class PressurePieMenu {
   }
 
   destroy() {
+    if (this.prepareMenuId !== null) this.win.cancelIdleCallback(this.prepareMenuId);
+    this.prepareMenuId = null;
+    this.cancelEntryFade();
     this.onSettingPreview(null);
     this.cancelPendingRelease();
     this.finishSectionTransition();
@@ -502,6 +518,7 @@ class PressurePieMenu {
     this.chargeEl = null;
     this.chargeRing = null;
     this.menuEl = null;
+    this.entryReveal = null;
     this.menuDefs = null;
     this.pageEl = null;
     this.pageLayer = null;
@@ -736,7 +753,7 @@ class PressurePieMenu {
   buildPage(section) {
     const element = createSvgElement(this.doc, "g", { class: "graphite-pie-page", "data-section": section, "aria-hidden": "true" });
     const clip = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId})` });
-    const ring = createSvgElement(this.doc, "g", { class: "graphite-pie-ring" });
+    const ring = createSvgElement(this.doc, "g", { class: "graphite-pie-ring", id: `${this.holeId}-${section}-ring` });
     clip.appendChild(ring); element.appendChild(clip);
     const surfaces = createSvgElement(this.doc, "g"); ring.appendChild(surfaces);
     const page = { element, ring, section, innerRadius: INNER_RADIUS, revealRadius: OUTER_RADIUS + .5,
@@ -876,6 +893,8 @@ class PressurePieMenu {
   }
 
   buildMenu() {
+    if (this.prepareMenuId !== null) this.win.cancelIdleCallback(this.prepareMenuId);
+    this.prepareMenuId = null;
     if (this.menuEl) return;
     const el = this.doc.createElement("div");
     el.className = "graphite-pie";
@@ -910,11 +929,11 @@ class PressurePieMenu {
     el.appendChild(svg);
     this.layer.appendChild(el);
     this.menuEl = el;
+    this.entryReveal = new PieMenuEntry(this);
   }
 
   showMenu() {
     this.buildMenu();
-    this.finishSectionTransition();
     this.setActiveSector(null);
     this.resetNavigation = false;
     for (const page of this.pages.values()) {
@@ -928,14 +947,19 @@ class PressurePieMenu {
     this.menuEl.style.left = `${this.menuCenter.x}px`;
     this.menuEl.style.top = `${this.menuCenter.y}px`;
     this.menuEl.classList.remove("is-open", "is-closing");
-    void this.menuEl.offsetWidth;
     this.menuEl.classList.add("is-open");
+    this.cancelEntryFade();
+    if (!this.motionQuery?.matches && this.menuEl.animate) {
+      const animation = this.entryFade = this.menuEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: "ease" });
+      animation.onfinish = () => { if (this.entryFade === animation) this.cancelEntryFade(); };
+    }
     this.setActiveSector(null);
     this.updatePointer(this.position);
     this.motion.open();
   }
 
   closeMenu(sector) {
+    this.cancelEntryFade();
     this.cancelPendingRelease();
     this.sectionButton.cancel();
     this.finishSectionTransition();
@@ -1016,7 +1040,7 @@ class PressurePieMenu {
         event.altKey || event.shiftKey || event.isComposing || event.target?.isContentEditable ||
         /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || ""))) this.cancel();
     const down = this.sectionButton.spaceDown;
-    const consumed = this.sectionButton.keyDown(event, this.isOpen);
+    const consumed = this.sectionButton.keyDown(event, this.isOpen && this.canAcceptReleaseButton());
     if (consumed && this.pendingRelease) {
       this.pendingRelease.cancelSelection = true;
       if (!this.settings.huionFix) {
@@ -1039,11 +1063,23 @@ class PressurePieMenu {
     if (!this.isOpen || event.pointerType !== "pen") return false;
     if (this.pendingRelease) {
       if (!this.settings.huionFix) { this.sectionButton.consume(event); return true; }
+      // Windows also emits contextmenu for a pressure hold's real tip-up. It
+      // can copy an associated button, but cannot create recovery or a new tap
+      // in the absence of physical/mapped button evidence on this interruption.
+      if (!this.canAcceptReleaseButton() || !this.pendingRelease.button) {
+        this.sectionButton.consume(event); return true;
+      }
       // contextmenu uses its own ID on Windows; associate by the frozen endpoint.
       if (this.distance(this.point(event), this.point(this.pendingRelease.sample)) > RECONTACT_PX) return false;
       this.pendingRelease.button = this.pendingRelease.cancelSelection = true;
+      this.scheduleReleasePresentation();
     }
     return this.sectionButton.contextMenu(event, true);
+  }
+
+  canAcceptReleaseButton() {
+    const pending = this.pendingRelease;
+    return !this.settings.huionFix || !pending || this.now() < pending.deadline && !pending.hoverMoved && (!pending.passive || pending.presentationHeld);
   }
 
   scheduleRelease(waitForButton = true) {
@@ -1053,13 +1089,44 @@ class PressurePieMenu {
     const held = this.settings.huionFix && waitForButton && this.sectionButton.isHeld;
     const deadline = Math.min(this.now() + this.releaseGraceMs, pending.startedAt + RELEASE_HOLD_MS);
     const at = held ? pending.startedAt + RELEASE_HOLD_MS : deadline;
+    pending.deadline = at;
     this.releaseTimer = this.win.setTimeout(() => this.confirmRelease(), Math.max(0, at - this.now()));
+    this.scheduleReleasePresentation();
   }
 
-  cancelPendingRelease() {
+  scheduleReleasePresentation() {
+    const pending = this.pendingRelease;
+    if (this.releasePresentationTimer !== null) this.win.clearTimeout(this.releasePresentationTimer);
+    this.releasePresentationTimer = null;
+    if (pending?.presentationHeld) {
+      const visualAt = pending.button ? pending.deadline
+        : Math.min(pending.deadline, pending.startedAt + HUION_EDGE_SETTLE_MS);
+      this.releasePresentationTimer = this.win.setTimeout(() => this.endReleasePresentation(), Math.max(0, visualAt - this.now()));
+    }
+  }
+
+  endReleasePresentation() {
+    if (this.releasePresentationTimer !== null) this.win.clearTimeout(this.releasePresentationTimer);
+    this.releasePresentationTimer = null;
+    if (!this.pendingRelease?.presentationHeld) return;
+    this.pendingRelease.presentationHeld = false;
+    this.cancelEntryFade();
+    this.menuEl?.classList.remove("is-open");
+    this.menuEl?.classList.add("is-closing");
+    this.onPresentationEnd();
+  }
+
+  cancelPendingRelease({ resuming = false } = {}) {
     if (this.releaseTimer !== null) this.win.clearTimeout(this.releaseTimer);
     this.releaseTimer = null;
+    if (!resuming) this.endReleasePresentation();
+    if (this.releasePresentationTimer !== null) this.win.clearTimeout(this.releasePresentationTimer);
+    this.releasePresentationTimer = null;
     this.pendingRelease = null;
+  }
+
+  cancelEntryFade() {
+    if (this.entryFade) { this.entryFade.onfinish = null; this.entryFade.cancel(); this.entryFade = null; }
   }
 
   confirmRelease() {
@@ -1076,18 +1143,28 @@ class PressurePieMenu {
   canResumeRelease(event, changedPointer = false) {
     const pending = this.pendingRelease;
     if (!pending) return false;
+    if (this.now() >= pending.deadline || pending.hoverMoved) return false;
     if (!this.settings.huionFix) {
       // Ordinary input only tolerates a short gap on a button already paired
       // with this tip contact. A later key cannot establish that association.
       return !changedPointer && pending.button && pending.stationary && this.now() - pending.startedAt <= RELEASE_GRACE_MS &&
         this.distance(this.point(event), this.point(pending.sample)) <= RECONTACT_PX;
     }
+    // Once presentation ends, this ticket is terminal. No later contact or
+    // delayed key/context packet can make an already hidden Pie reappear.
+    if (pending.passive && !pending.presentationHeld) return false;
+    // A real hover followed by a light new landing is an independent stroke.
+    // Zero/unavailable force with an explicit contact bit remains valid input.
+    if (!pending.taps && !this.sectionButton.isHeld && !pending.rangeLost && pending.hoverSince !== null &&
+        this.now() - pending.hoverSince >= HUION_EDGE_SETTLE_MS &&
+        event.pressure > 0 && event.pressure < WEAK_RECONTACT_PRESSURE) return false;
     if (changedPointer && !pending.rangeLost) return false;
-    if (pending.button && !changedPointer) return true;
+    if (!pending.button) return false;
+    if (!changedPointer) return true;
     // A replacement driver stream can begin at a displaced coordinate before
     // converging to the real pen position. Require
-    // retirement, a button used in this menu and a point within its envelope.
-    const radius = pending.rangeLost && this.sectionButton.lastCommit ? RESET_EXPANDED_RADIUS * SVG_SCALE : RECONTACT_PX;
+    // retirement, a button paired to this interruption and a bounded endpoint.
+    const radius = pending.rangeLost ? RESET_EXPANDED_RADIUS * SVG_SCALE : RECONTACT_PX;
     return pending.stationary && this.distance(this.point(event), this.point(pending.sample)) <= radius;
   }
 
@@ -1104,6 +1181,13 @@ class PressurePieMenu {
     const barrel = (event.buttons & 2) !== 0 || event.button === 2;
     const pending = this.pendingRelease;
     if (pending) {
+      if (!this.canAcceptReleaseButton() && barrel) {
+        // This is new input, not a page request for the hidden menu. Retire the
+        // old ticket before the host routes the button to Pan/alternative input.
+        pending.cancelSelection = true;
+        this.confirmRelease();
+        return false;
+      }
       if (this.settings.huionFix && event.type === "pointerout" && event.relatedTarget === null && event.buttons === 0 &&
           event.pressure === 0 && pending.stationary) {
         // A driver can retire the old stream during a button edge. Keep the
@@ -1119,15 +1203,22 @@ class PressurePieMenu {
         else this.cancelPendingRelease();
         return false;
       }
-      if (barrel && this.settings.huionFix) pending.button = pending.cancelSelection = true;
+      // An orphan button-up is only a trailing packet, not evidence of a new
+      // physical press associated with this gap.
+      if (this.settings.huionFix && ((event.buttons & 2) !== 0 || event.type === "pointerdown" && event.button === 2)) {
+        pending.button = pending.cancelSelection = true;
+      }
       if (contactPacket && tipContact) {
         if (this.canResumeRelease(event)) {
           const { taps, passive } = pending;
+          // A completed press may still produce one release-edge gap. Consume
+          // that association, rather than reusing its age on every quick lift.
+          if (!button.isHeld && !taps && button.lastCommit) button.lastCommit.recoveryUsed = true;
           // The driver interruption can hide real motion on either button edge.
           // The same pen's renewed tip contact, not proximity to its old point,
           // continues Pie. Select a queued page change at this current position.
           this.position = this.point(event);
-          this.cancelPendingRelease();
+          this.cancelPendingRelease({ resuming: true });
           if (passive) {
             // Recovery restores the same DOM/timeline, without a fresh entry
             // animation, forced layout or a document/ink rendering pass.
@@ -1143,7 +1234,14 @@ class PressurePieMenu {
         return false;
       }
       if (contactPacket || event.type === "pointerup" || event.type === "lostpointercapture") {
-        if (contactPacket && this.distance(this.point(event), this.point(pending.sample)) > RECONTACT_PX) pending.stationary = false;
+        if (contactPacket && !tipContact && !barrel) {
+          pending.hoverSince ??= this.now();
+          if (this.distance(this.point(event), this.point(pending.sample)) > RECONTACT_PX) {
+            pending.stationary = false;
+            pending.hoverMoved = true;
+            this.endReleasePresentation();
+          }
+        }
         if (barrel && this.settings.huionFix) {
           const held = button.isHeld;
           button.pointer(event, true);
@@ -1154,7 +1252,9 @@ class PressurePieMenu {
         return true;
       }
     }
-    const recent = button.lastCommit && this.now() - button.lastCommit.at <= this.releaseGraceMs;
+    const recent = button.lastCommit && !button.lastCommit.recoveryUsed &&
+      (button.lastCommit.sources.has("space") || button.lastCommit.sources.has("button")) &&
+      this.now() - button.lastCommit.at <= RELEASE_GRACE_MS;
     const lostAfterButton = event.type === "lostpointercapture" && !button.captureTail && (button.isHeld || recent);
     if ((event.type === "pointerup" && event.button === 0 || lostAfterButton) &&
         event.buttons === 0 && event.pressure === 0) {
@@ -1164,6 +1264,8 @@ class PressurePieMenu {
       this.pendingRelease = { sample: { clientX: point.x, clientY: point.y, pressure: 0 }, startedAt: this.now(),
         button: button.isHeld || Boolean(recent), taps: 0,
         passive: Boolean(passive),
+        presentationHeld: Boolean(passive && this.settings.huionFix),
+        hoverSince: null, hoverMoved: false,
         stationary: this.distance(this.position || point, point) <= RECONTACT_PX, rangeLost: false,
         cancelSelection: this.cancelSelection || button.isHeld || event.type === "lostpointercapture" };
       button.rememberPointerTime(event);
@@ -1171,11 +1273,14 @@ class PressurePieMenu {
       // physical lift. A later mapped/native press may extend this short grace.
       this.scheduleRelease(button.spaceDown);
       if (passive) {
-        // Empty release has no action to confirm. Fade immediately and let the
-        // host relinquish input while the bounded driver recovery stays passive.
+        // Relinquish contact/capture immediately. Huion presentation alone spans
+        // the bounded driver gap (100ms without a current edge), not canvas input.
         this.setActiveSector(null);
-        this.menuEl?.classList.remove("is-open");
-        this.menuEl?.classList.add("is-closing");
+        if (!this.pendingRelease.presentationHeld) {
+          this.cancelEntryFade();
+          this.menuEl?.classList.remove("is-open");
+          this.menuEl?.classList.add("is-closing");
+        }
         this.onReleasePending();
       }
       button.consume(event);
