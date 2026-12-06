@@ -59,7 +59,13 @@ Version 0.17.4 adds a flat, icon-led Pie menu with clockwise fan transitions,
 opt-in **Huion Fix** for Pie and Pan, immediate input release on empty Pie lifts,
 and pen-safe zoom/comment buttons. It includes the pen styling, pressure-responsive
 handwriting, persistent highlights, Pie resets and lasso erasing introduced in
-0.17.3. Validation passed 1,323 tests plus isolated Obsidian renderer checks;
+0.17.3. The current working build also fixes Huion false-lift flicker, weak-contact
+false quits, delayed context-menu double switches and stale menu recovery on a
+new contact, and moves the 360 ms entry reveal onto compositor transforms to
+remove repeated SVG repaint work. Post-lift context menus cannot invent page
+gestures, hidden Pie cannot recover, and Pan release recovery is single-use.
+Validation passed 1,343 tests
+in the automated suite;
 physical Huion behavior still needs hardware verification.
 See the [changelog](docs/CHANGELOG.md) for current changes and limits.
 

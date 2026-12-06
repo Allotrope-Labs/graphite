@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Keep Pie and its pointer visually continuous across Huion button-induced
+  contact gaps while releasing contact/capture immediately. An unassociated lift
+  gets at most 100 ms for its late mapped/native button edge; only a current
+  button gesture can retain presentation until the 400/800 ms recovery deadlines.
+- Merge delayed pen context-menu copies with their native/Space owner, so one press changes one page. Rapid independent
+  presses and context-menu-only devices still work.
+- Retire recovery after hover motion or a sustained hover followed by a light
+  new landing. A standalone stroke no longer revives an old Pie page or loses
+  its capture to the previous release timer.
+- Accept weak first-contact packets after a queued Space page change, fixing
+  premature exits, including valid replacement pointer streams.
+- Ignore post-lift context menus without mapped/native button evidence. They no
+  longer queue a page switch or make a hidden Pie reappear on the next landing,
+  including in the settings test pad. Old page history cannot authorize recovery;
+  a completed mapped/native press owns at most one short release-edge gap.
+  An unowned native button release cannot establish that association either.
+- Anchor Huion Pan's final recovery window to the actual button release and
+  consume it once. Repeated physical lifts cannot renew old Pan ownership or
+  swallow independent writing contacts.
+- Remove repeated SVG repaint/layout work during Pie entry with a prebuilt
+  compositor reveal. Reciprocal HTML transforms keep the artwork full-size and
+  preserve the 360 ms easing, transparent center and interrupted-entry fan.
+  Stable stroke rasterization avoids an icon/inner-edge jump at completion.
+  Entry uses three effects (seven in the SVG fallback), plus its separate fade;
+  idle preparation, effect cleanup and live reduced-motion support are retained.
+- Include Huion mode, pointer ownership, release deadlines and visual/cursor
+  state in input diagnostics version 3.
+
+### Validation
+
+- Passed 1,343 tests across 41 files. Physical pen behavior still requires hardware verification.
+
 ## [0.17.4] - 2026-12-05
 
 Refresh Pie and free the canvas immediately after an empty lift. This published
