@@ -14,6 +14,24 @@ function memory(initial={}) {
 }
 
 describe("settings normalization and migration",()=>{
+  test("symbol-pack migration distinguishes first run, legacy storage and explicitly disabled v2 packs",async()=>{
+    const {PACKS}=require("../engine/symbol-catalog"),ids=PACKS.map(pack=>pack.id);
+    expect(migrateSettings(null).symbols).toMatchObject({version:2,packs:[]});
+    for(const raw of [{symbols:{packs:[]}},{settingsVersion:1,symbols:{version:1,packs:["math"]}}]){
+      const migrated=migrateSettings(raw);expect(migrated).toMatchObject({settingsVersion:2,symbols:{version:2,packs:ids}});expect(migrateSettings(migrated)).toEqual(migrated);
+      expect(applyPatch(migrated,{"symbols.packs":[]}).symbols.packs).toEqual([]);
+    }
+    expect(migrateSettings({settingsVersion:2,symbols:{version:2,packs:[]}}).symbols.packs).toEqual([]);
+    let disk={...migrateSettings({}),settingsVersion:1,symbols:{version:1,packs:[]}},writes=0;
+    const store=new SettingsStore({initial:disk,read:async()=>disk,write:async value=>{disk=clone(value);writes++;}});
+    await store.initialize();expect(writes).toBe(1);expect(disk.symbols.packs).toEqual(ids);expect(disk.settingsVersion).toBe(2);
+    await store.initialize();expect(writes).toBe(1);
+  });
+  test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
+    const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
+    expect(SETTINGS).toHaveLength(50);expect(Object.keys(COPY)).toHaveLength(50);
+    for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
+  });
   test("first-run factory preferences reproduce the configured writing experience with native and Huion recovery off",()=>{
     const value=migrateSettings({});
     expect(value).toMatchObject({cellSize:16,paddingCells:1,smoothingCells:3,blockingMaxGapCells:16,
@@ -52,14 +70,14 @@ describe("settings normalization and migration",()=>{
     expect(migrated.legacyFieldDefaults).toMatchObject({cellSize:16,paddingCells:8,smoothingCells:0});expect(migrated.custom).toEqual({value:null});
     expect(migrateSettings(migrated)).toEqual(migrated);
     const edited=applyPatch(migrated,{cellSize:96,"legacyFieldDefaults.cellSize":96,legacyFieldDefaults:{},settingsVersion:100,"__proto__.polluted":true});
-    expect(edited.legacyFieldDefaults).toEqual(migrated.legacyFieldDefaults);expect(edited.settingsVersion).toBe(1);expect({}.polluted).toBeUndefined();
+    expect(edited.legacyFieldDefaults).toEqual(migrated.legacyFieldDefaults);expect(edited.settingsVersion).toBe(2);expect({}.polluted).toBeUndefined();
     expect(raw.legacyFieldDefaults).toBeUndefined();
   });
   test("legacy baseline uses document bounds before UI bounds and malformed schemas are rejected",()=>{
     const value=migrateSettings({cellSize:128,clusterYRadius:100,smoothingCells:20});
     expect(value.cellSize).toBe(96);expect(value.clusterYRadius).toBe(40);expect(value.smoothingCells).toBe(4);
     expect(value.legacyFieldDefaults).toMatchObject({cellSize:128,clusterYRadius:100,smoothingCells:20});
-    for(const raw of [[],"bad",{settingsVersion:2},{settingsVersion:"1"},{settingsVersion:-1}])expect(()=>migrateSettings(raw)).toThrow();
+    for(const raw of [[],"bad",{settingsVersion:3},{settingsVersion:"1"},{settingsVersion:-1}])expect(()=>migrateSettings(raw)).toThrow();
   });
 });
 
@@ -91,9 +109,9 @@ describe("confirmed settings coordinator",()=>{
     expect(model.store.confirmed.zoomSpeed).toBe(2);expect(model.store.pending).toHaveLength(0);
   });
   test("newer external schemas stop all queued writes",async()=>{
-    const model=memory();model.setDisk({...model.disk(),settingsVersion:2});
+    const model=memory();model.setDisk({...model.disk(),settingsVersion:3});
     const first=model.store.update({smoothZoom:false}).catch(error=>error),second=model.store.update({scrollSpeed:2}).catch(error=>error);
-    await first;await second;expect(model.store.readOnly).toBe(true);expect(model.writes).toHaveLength(0);expect(model.disk().settingsVersion).toBe(2);
+    await first;await second;expect(model.store.readOnly).toBe(true);expect(model.writes).toHaveLength(0);expect(model.disk().settingsVersion).toBe(3);
   });
   test("failed baseline initialization retries with the original captured profile",async()=>{
     let disk={cellSize:128,paddingPx:256},fail=true;

@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.18.0 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.18.5 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -46,7 +46,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.18.0**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.18.5**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -55,10 +55,15 @@ Graphite is under active private development. The current plugin version is
   uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
   for pen input, while Windows can also use Raw Input.
 
-Version 0.18.0 adds a theme-aware settings window with eight categories, search,
-independent 6/8-sector Pie layouts with all actions on either page, and one
-**«Альт. меню фигур»** editor with a shape dropdown. Recognition controls apply at packet boundaries; drawing
-format v6 preserves each document's field profile. Calibration is nonblocking.
+Version 0.18.5 groups all 50 settings with detailed help, searchable aliases,
+keyboard-accessible option lists and theme-aware controls. Stable 6/8-sector Pie
+and shape-layout editors add visible drag-and-drop; the isolated Pie test pad
+automatically uses the current draft. Calibration opens Parameters first, with
+directional transitions to Recording and retained unsaved strokes during navigation.
+Optional symbol packs now gate recognition; upgrading old settings keeps the
+previously available 28 signs.
+Recognition controls apply at packet boundaries; drawing format v6 preserves
+each document's field profile. Calibration is nonblocking.
 The factory profile uses 100% pen smoothing and 16 px cells, with Windows native
 input and **Huion Fix** initially off; upgrades preserve explicit previous choices.
 It also includes the Huion false-lift, delayed context-menu and single-use Pan

@@ -6,7 +6,7 @@ const { normalizePieLayout } = require("../pie-layout");
 const { normalizeAlternativeMenus } = require("../alternative-layout");
 const { normalizeFieldState } = require("../../engine/field-profile");
 const { FACTORY_DEFAULTS } = require("../default-preferences");
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const get = (object,path) => path.split(".").reduce((value,key) => value?.[key], object);
 function put(object,path,value) {

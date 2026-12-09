@@ -9145,6 +9145,17 @@ describe("field tool view integration", () => {
     modal.onClose(); expect(source.listeners.size).toBe(0); expect(source.statusListeners.size).toBe(0); expect(child.killed).toBe(true);
   });
 
+  test("settings pressure readout coalesces visual updates without delaying pressure and keeps the final result",()=>{
+    const {pie,source,pen,advance}=nativePressureHarness(),plugin={getPenPressureSource:()=>source,debugSettings:{}};
+    const Modal=require("../src/pie-settings").createPieSettingsModal(class {},require("./settings-control-fixture").createSettingFixture(pie.doc));
+    const modal=new Modal({},plugin),panel=new Element();modal.contentEl=pie.container;panel.ownerDocument=pie.doc;modal.buildTestPanel(panel);pie.destroy();
+    const pad=panel.querySelectorAll(".graphite-pie-test-pad")[0];pad.events.pointerdown(pen(.2,"pointerdown"));const first=modal.statusEl.textContent;
+    for(const pressure of [.3,.4,.6,.8])pad.events.pointermove(pen(pressure));
+    expect(modal.testPie.pressure).toBe(.8);expect(modal.statusEl.textContent).toBe(first);expect(modal.pressureTimer).not.toBeNull();
+    advance(80);expect(modal.statusEl.textContent).toContain("Давление 0.80");pad.events.pointermove(pen(.9));modal.setStatus("Результат проверки");advance(80);
+    expect(modal.statusEl.textContent).toBe("Результат проверки");expect(modal.pressureTimer).toBeNull();modal.onClose();
+  });
+
   test("PowerShell launch and compilation failures leave DOM pressure fully usable", () => {
     for (const failure of ["missing-source", "EACCES", "ENOENT", "EPERM", "compilation", "stdin", "timeout"])
       for (const stream of ["pointermove", "pointerrawupdate"]) {
@@ -9204,7 +9215,7 @@ describe("field tool view integration", () => {
   });
 
   test("the settings pad switches from native to DOM pressure after the helper fails", () => {
-    const { pie, source, child, pen, report } = nativePressureHarness();
+    const { pie, source, child, pen, report, advance } = nativePressureHarness();
     const plugin = { getPenPressureSource: () => source, debugSettings: {}, updatePieSettings() {} };
     const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, require("./settings-control-fixture").createSettingFixture(pie.doc));
     const modal = new Modal({}, plugin), panel = new Element(); modal.contentEl = pie.container;
@@ -9217,6 +9228,7 @@ describe("field tool view integration", () => {
     expect(modal.nativeStatusEl.textContent).toContain("Cannot compile source: policy restriction");
     expect(modal.statusEl.textContent).not.toContain("Windows Raw Input");
     pad.events.pointermove(pen(.75, "pointermove", { timeStamp: 20 }));
+    advance(80); // The visual readout is throttled; source changes remain immediate.
     expect(modal.statusEl.textContent).toContain("Давление 0.75");
     expect(modal.testPie.stateName).toBe("holding"); modal.onClose();
   });

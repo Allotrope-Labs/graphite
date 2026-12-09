@@ -10,7 +10,7 @@ const path = require("path");
 const negativeInk = require("./ink-negative-fixtures");
 const personalInk = require("./fixtures/glyphs").calibration;
 
-const all = { enabled: true };
+const all = { version:2, enabled:true, packs:PACKS.map(pack=>pack.id) };
 const seed = (symbol) => DEFAULT_TEMPLATES.templates.find((item) => item.symbol === symbol);
 function ink(symbol, scale = 0.5, angle = 0) {
   return seed(symbol).strokes.map((stroke) => stroke.map(([x, y], index) => ({
@@ -18,6 +18,18 @@ function ink(symbol, scale = 0.5, angle = 0) {
     y: 100 + scale * (x * Math.sin(angle) + y * Math.cos(angle)), t: index * 10, pressure: 0.5
   })));
 }
+
+test("all eight pack combinations gate real matching while retaining core and personal recordings",()=>{
+  const samples=ALL_SYMBOLS.filter(symbol=>symbol!=="•").map(symbol=>cleanSample(seed(symbol)));
+  for(let mask=0;mask<8;mask++){
+    const packs=PACKS.filter((_,i)=>mask&(1<<i)).map(pack=>pack.id),settings=normalizeSymbolSettings({packs,samples});
+    const enabled=enabledSymbols(settings),matcher=new SymbolMatcher(settings);
+    expect([...enabled]).toEqual(CORE_SYMBOLS.concat(PACKS.filter(pack=>packs.includes(pack.id)).flatMap(pack=>pack.symbols)));
+    expect(matcher.templates.every(template=>enabled.has(template.symbol))).toBe(true);expect(settings.samples).toHaveLength(samples.length);
+    expect(matcher.recognize(ink("✓"),{cellSize:32})?.symbol).toBe("✓");
+    for(const pack of PACKS){const symbol=pack.symbols[0],result=matcher.recognize(ink(symbol),{cellSize:32})?.symbol;if(packs.includes(pack.id))expect(result).toBe(symbol);else expect(result).not.toBe(symbol);}
+  }
+});
 
 test("symbol modes migrate old settings and keep suggestions separate from automatic replacement", () => {
   expect(normalizeSymbolSettings().mode).toBe("auto");
@@ -161,7 +173,7 @@ test("clean glyphs fit compactly inside both drawn dimensions while braces keep 
 });
 
 test("result arrow turns down and right while old leftward ink remains recognizable",()=>{
-  const matcher=new SymbolMatcher(),paths=cleanSymbolPaths("↵",{minX:200,minY:100,maxX:280,maxY:160},16);
+  const matcher=new SymbolMatcher(all),paths=cleanSymbolPaths("↵",{minX:200,minY:100,maxX:280,maxY:160},16);
   expect(paths[0].at(-1).x).toBeGreaterThan(paths[0][0].x);
   expect(paths[0].at(-1).y).toBeGreaterThan(paths[0][0].y);
   expect(paths[1][1].x).toBeGreaterThan(paths[1][0].x);
@@ -216,7 +228,7 @@ test("intentional => and <=> compositions survive mandatory structure gates whil
     const paths=[[[0,-10],[60,-10]],[[0,10],[60,10]],[[40,-30],[70,0],[40,30]],
       ...(symbol==="⇔"?[[[20,-30],[-10,0],[20,30]]]:[])];
     const samples=[cleanSample({symbol,strokes:paths.map(vertices=>negativeInk.points(vertices))})];
-    const symbols={enabled:true,sensitivity:.75,samples};
+    const symbols={...all,sensitivity:.75,samples};
     for(const scale of [.5,1])for(const reverse of [false,true]){
       const strokes=paths.map(vertices=>negativeInk.points(vertices,scale));
       if(reverse){strokes.reverse();strokes.forEach(points=>points.reverse());}
@@ -345,7 +357,7 @@ test("personal samples supplement defaults with priority and JSON round trips re
 test("personal connected asterisks, upright checks and narrow root ascents survive size and pen-direction changes",()=>{
   const fixtures=require("./fixtures/glyphs").variants;
   for(const gestureMode of ["off","veto","soft"]){
-    const matcher=new SymbolMatcher({gestureMode,samples:fixtures.map(s=>cleanSample(s))});
+    const matcher=new SymbolMatcher({...all,gestureMode,samples:fixtures.map(s=>cleanSample(s))});
     for(const sample of fixtures)for(const scale of [.8,1,1.2])for(const reverse of [false,true]){
       const paths=sample.strokes.map(p=>p.map(([x,y],i)=>({x:300+x*scale,y:200+y*scale,t:i*11,pressure:.6})));
       if(reverse)paths.forEach(p=>p.reverse());
@@ -356,7 +368,7 @@ test("personal connected asterisks, upright checks and narrow root ascents survi
 });
 
 test("personal variants compete against fixed negative profiles without globally displacing bullet or checkbox evidence",()=>{
-  const fixtures=require("./fixtures/glyphs").variants,matcher=new SymbolMatcher({samples:fixtures.map(s=>cleanSample(s))});
+  const fixtures=require("./fixtures/glyphs").variants,matcher=new SymbolMatcher({...all,samples:fixtures.map(s=>cleanSample(s))});
   const star=fixtures.find(s=>s.id==="asterisk");
   const paths=star.strokes.map(p=>p.map(([x,y])=>({x:300+x*.85,y:200+y})));
   // The fixed positive bank has no matching pen-count variant; its nearest
@@ -372,7 +384,7 @@ test("personal variants compete against fixed negative profiles without globally
 });
 
 test("new personal variants survive source worker preview, compile and exact original-metadata restoration",async()=>{
-  const fixtures=require("./fixtures/glyphs").variants,symbols={enabled:true,samples:fixtures.map(s=>cleanSample(s))};
+  const fixtures=require("./fixtures/glyphs").variants,symbols={...all,samples:fixtures.map(s=>cleanSample(s))};
   const worker=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
   try{
     for(const sample of fixtures){
@@ -520,7 +532,7 @@ test("geometry owns corners and waves before symbol arbitration and after creati
 
 test("retained symbol groups recognise their canonical symbols", () => {
   for (const pack of PACKS) {
-    const matcher = new SymbolMatcher();
+    const matcher = new SymbolMatcher({packs:[pack.id]});
     for (const symbol of pack.symbols) expect(matcher.recognize(ink(symbol), { cellSize: 32 })?.symbol, symbol).toBe(symbol);
   }
 });
@@ -575,7 +587,7 @@ test("two adjacent handwritten integrals form a double integral in the persisten
 });
 
 test("a small open bullet stays hollow at the start of a list", () => {
-  const matcher = new SymbolMatcher();
+  const matcher = new SymbolMatcher(all);
   expect(matcher.recognize(ink("◦", 0.08), { cellSize: 32, bulletLead: true })?.symbol).toBe("◦");
 });
 
@@ -656,7 +668,7 @@ test("isolated bullets require opt-in and delayed adjacent text can finish them 
 });
 
 test("thin retained symbols tolerate horizontal pen noise without stretching either axis", () => {
-  const matcher = new SymbolMatcher();
+  const matcher = new SymbolMatcher(all);
   const strokes = ink("∫");
   strokes[0][1].x += 3;
   expect(matcher.recognize(strokes, {cellSize:32})?.symbol).toBe("∫");
@@ -735,7 +747,7 @@ test("unequal, shifted approximation bars survive pen-up previews and worker/his
 });
 
 test("approximation structure tolerates unequal slopes but rejects equals, crossings and repeated waves",()=>{
-  const matcher=new SymbolMatcher();
+  const matcher=new SymbolMatcher(all);
   for(const [a,b,shift,slope]of [[4,4,0,0],[7,4,8,.05],[4,8,-5,-.12]]){
     const paths=[a,b].map((amp,j)=>Array.from({length:41},(_,i)=>({x:300+i*1.8+j*shift,
       y:300+j*20+amp*Math.sin(i*Math.PI*2/40)+slope*i})));
@@ -889,7 +901,7 @@ test("personal punctuation examples cannot teach the matcher to turn standalone 
 
 test("personal calibration protects digits and accepts continuous horizontal infinity", () => {
   const samples=Object.entries(personalInk).map(([symbol,strokes])=>cleanSample({symbol,strokes}));
-  const matcher=new SymbolMatcher({samples});
+  const matcher=new SymbolMatcher({...all,samples});
   for(const [name,paths] of Object.entries(negativeInk.digits)) {
     expect(matcher.recognize(paths.map((vertices)=>negativeInk.points(vertices)),{cellSize:32}),name).toBeNull();
   }

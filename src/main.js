@@ -4211,7 +4211,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   runtimeSymbolSettings() {
     const settings = this.symbolSettings;
     if (!settings) return undefined;
-    return { enabled: settings.enabled && !this.needsSymbolCalibration(), mode: settings.mode,
+    return { version:settings.version, enabled: settings.enabled && !this.needsSymbolCalibration(), mode: settings.mode,
       sensitivity:settings.sensitivity, packs: settings.packs,
       gestureMode: settings.gestureMode, standaloneBullets: settings.standaloneBullets,
       greek: settings.greek, samples: settings.samples, defaultTemplates: this.defaultSymbolTemplates };

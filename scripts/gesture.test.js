@@ -52,7 +52,7 @@ test("real competing trajectory vetoes a shape substitution; soft penalizes it a
   // to exercise the verifier independently of that fixed appearance mistake.
   const sample=training.templates.find(s=>s.id==="Фигурная скобка левая:11"),options={cellSize:16};
   const run=gestureMode=>{
-    const matcher=new SymbolMatcher({gestureMode});
+    const matcher=new SymbolMatcher({gestureMode,packs:["math"]});
     expect(matcher.recognize(sample.strokes,options)?.symbol).toBe("{");
     matcher.recognizeShape=()=>({symbol:"∫",source:"default",distance:.04,confidence:.8});
     return matcher.recognize(sample.strokes,options);
@@ -81,7 +81,7 @@ test("a saved alternate pen order adds a personal program after import and setti
 
 test("root and infinity enforce one continuous path in every mode and tolerate modest drawing variation",()=>{
   for(const gestureMode of ["off","veto","soft"]){
-    const matcher=new SymbolMatcher({gestureMode});
+    const matcher=new SymbolMatcher({gestureMode,packs:["math"]});
     for(const symbol of ["√","∞"])for(const scale of [.35,.65])for(const angle of [-.08,0,.08]){
       const strokes=ink(symbol,scale,angle);
       expect(gestureStructure(symbol,strokes),`${symbol}/${scale}/${angle}`).toBe(true);
@@ -106,7 +106,7 @@ test("new symbols wait for symbol preview and preserve original metadata through
   const background=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
   try{
     for(const mode of ["free-dots","a4-grid"])for(const gestureMode of ["off","veto","soft"])for(const symbol of ["√","∞"]){
-      const options={cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,gestureMode}};
+      const options={cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,gestureMode,packs:["math"]}};
       const engine=new GraphiteEngine(options);engine.setCanvas({mode});
       engine.addStroke(ink(symbol)[0],{id:`new-${symbol}`,startedAt:1000,createdAt:1300});
       const originals=engine.getWetStrokes().map(s=>({id:s.id,points:s.points,startedAt:s.startedAt,createdAt:s.createdAt}));

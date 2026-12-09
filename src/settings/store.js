@@ -31,7 +31,7 @@ class SettingsStore {
     }
     this.notify();
     // Persist the legacy baseline before new defaults can be accepted.
-    if (!this.lastDisk.settingsVersion || !this.lastDisk.legacyFieldDefaults) {
+    if (this.lastDisk.settingsVersion !== this.confirmed.settingsVersion || this.lastDisk.symbols?.version !== this.confirmed.symbols.version || !this.lastDisk.legacyFieldDefaults) {
       try { await this.write(this.vaultData(this.confirmed)); this.lastDisk = this.vaultData(this.confirmed); }
       catch (error) { this.error = error; this.status = "error"; this.migrationPending = true; this.notify(); }
     }

@@ -10,6 +10,21 @@ const { points: sample } = require("./ink-negative-fixtures");
 const config={cellSize:16,geometrySnap:false,arrowGestures:false,scratchErase:false,symbols:{enabled:false}};
 const line=()=>sample([[0,0],[400,12]]);
 
+test("legacy wet symbol packets keep all old packs until compilation, then adopt the v2 selection",()=>{
+  const {PACKS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog"),packs=PACKS.map(pack=>pack.id);
+  const source=new GraphiteEngine({...config,deferPrimitives:true,symbols:{enabled:true,mode:"auto",version:1,packs:[]}});
+  const points=DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="∫").strokes[0].map(([x,y])=>({x:300+x*.5,y:300+y*.5}));
+  source.addStroke(points,{id:"legacy-integral"});const raw=source.serialize();
+  const current={enabled:true,mode:"auto",version:2,packs:[]};
+  const loaded=new GraphiteEngine({...config,deferPrimitives:true,symbols:current});loaded.load(raw);
+  expect(loaded.options.symbols).toMatchObject({version:2,packs});expect(loaded.pendingRecognition.symbols.packs).toEqual([]);
+  const restarted=new GraphiteEngine({...config,symbols:current});restarted.load(loaded.serialize());expect(restarted.options.symbols.packs).toEqual(packs);
+  loaded.compileWetStrokes();expect(loaded.getContentStrokes()[0].symbol?.value).toBe("∫");expect(loaded.options.symbols.packs).toEqual([]);
+  loaded.addStroke(points.map(point=>({...point,y:point.y+400})),{id:"v2-integral"});loaded.compileWetStrokes();
+  expect(loaded.getContentStrokes().find(stroke=>stroke.id==="v2-integral").symbol).toBeUndefined();
+  const v2=new GraphiteEngine({...config,symbols:current});v2.addStroke(points);const roundtrip=new GraphiteEngine({...config,symbols:current});roundtrip.load(v2.serialize());expect(roundtrip.options.symbols.packs).toEqual([]);
+});
+
 test("v6 roundtrip has one cell-size source and preserves its own profile and unrelated metadata",()=>{
   const engine=new GraphiteEngine({...config,paddingCells:3,clusterXRadiusFast:100});engine.addStroke(line(),{id:"ink",preserveInk:true});
   engine.document.extraData={custom:{enabled:false}};

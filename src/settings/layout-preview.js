@@ -15,22 +15,26 @@ function createAlternativeLayoutPreview(container,{primitive,ids,actions,setIcon
   const anchor=doc.createElement("div");anchor.className="graphite-alternative-anchor is-visible is-open";element.appendChild(anchor);
   const indicator=doc.createElement("div");indicator.className="graphite-alternative-indicator";indicator.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)indicator.appendChild(doc.createElement("span"));anchor.appendChild(indicator);
   const menu=doc.createElement("div");menu.className="graphite-alternative-menu";menu.setAttribute("role","group");menu.setAttribute("aria-label","Слоты альтернативного меню");anchor.appendChild(menu);
-  const controls=[];
-  const slots=ids.map((id,index)=>{
+  const controls=new Map(),slots=[];
+  const makeSlot=(id,index)=>{
     const tool=actionAllowed(id,primitive)?actions.get(id):null;
     let slot;
     if(tool?.id==="stroke-width"){
       const session={valid:false,preview:null,state:()=>({count:1,increase:0,mixed:false}),cancel(){}};
-      const control=new StrokeWidthControl({svg:container,motionQuery},session);controls.push(control);slot=control.element;
+      const control=new StrokeWidthControl({svg:container,motionQuery},session);controls.set(index,control);slot=control.element;
       // Selection edits the layout, never the sample's ink width.
       control.slider.tabIndex=-1;control.slider.setAttribute("aria-hidden","true");slot.tabIndex=0;menu.classList.add("has-inline-control");
     }else slot=createAlternativeSlot(doc,{tool,setIcon}).element;
     slot.setAttribute("role","button");slot.removeAttribute("aria-disabled");slot.setAttribute("aria-label",`Слот ${index+1}: ${tool?.label||"Пусто"}`);
-    menu.appendChild(slot);return slot;
-  });
+    return slot;
+  };
+  let current=[];
+  const update=(next,index=selected)=>{
+    next.forEach((id,i)=>{if(slots[i]&&current[i]===id)return;const previous=slots[i],focused=previous?.contains(doc.activeElement);controls.get(i)?.destroy();controls.delete(i);const slot=makeSlot(id,i);if(previous){menu.insertBefore(slot,previous);previous.remove();}else menu.appendChild(slot);slots[i]=slot;if(focused)slot.focus({preventScroll:true});});current=next.slice();
+    anchor.classList.toggle("has-inline-control",controls.size>0);menu.classList.toggle("has-inline-control",controls.size>0);select(index);
+  };
   const select=index=>slots.forEach((slot,i)=>slot.setAttribute("aria-pressed",String(i===index)));
-  anchor.classList.toggle("has-inline-control",controls.length>0);
-  select(selected);return {element,slots,select,destroy:()=>controls.forEach(control=>control.destroy())};
+  update(ids,selected);return {element,slots,select,update,destroy:()=>{for(const control of controls.values())control.destroy();controls.clear();element.remove();}};
 }
 
 module.exports={createAlternativeLayoutPreview};

@@ -2,6 +2,71 @@
 
 ## Unreleased
 
+## [0.18.5] - 2026-12-09
+
+Make settings easier to find, explain and test, with stable menu editors and
+working optional symbol packs.
+
+### Added
+
+- Meaningful groups and detailed help for all 50 settings, including defaults,
+  storage scope, application timing and explanations for inactive dependencies.
+  Search includes aliases, units, technical IDs, layouts and calibration pages.
+- Keyboard-accessible option lists with action icons, descriptions, type-ahead
+  search and reasons for unavailable duplicate assignments. Short choices use
+  segmented controls; scrolling retains wheel, keyboard and pointer support.
+- Visible drag-and-drop in Pie and shape-menu editors: a 6 CSS px threshold,
+  icon-only drag preview, source/target feedback and one fixed-slot swap on drop.
+  Selection keeps the preview and focus; cancellation leaves the layout intact.
+- Automatic use of the current Pie draft in the isolated test pad, with separate
+  saved/draft/next-gesture statuses. Testing does not save settings or change the
+  drawing, Undo history or working pen.
+
+### Changed
+
+- Keep Pie settings on one grouped page, with the full test area reachable in
+  narrow and short windows. Navigation stays on the left in all eight categories.
+- Open calibration on **Parameters**, followed by **Recording**, with directional
+  page transitions. Keep finished unsaved strokes across symbol, target, pack and
+  page changes; add a next-missing-symbol action and move import/export into details.
+- Add interruptible surface exits and directional calibration motion. Closed
+  surfaces release input immediately; live reduced-motion changes finish effects.
+- Version settings and symbol preferences as **2**. First-run settings enable the
+  13 core signs; upgrading old settings enables all three optional packs to retain
+  the previously available 28 signs. Explicit empty v2 packs stay disabled, and
+  unfinished legacy recognition packets retain their original effective set.
+- Keep the required calibration minimum at five examples for each of the 13 core
+  signs. Personal targets of 7/10 and optional packs do not increase that minimum.
+  Drawing format **v6**, sample JSON **v1** and device storage **v1** are unchanged.
+
+### Fixed
+
+- Handle the first mouse or pen tap after a focus change. Captured element blur
+  no longer cancels a button press intended for the newly focused control.
+- Make optional-pack switches affect both default and personal recognition and
+  the recorder's visible signs. Turning a pack off preserves its stored examples.
+- Keep Space/Escape local to settings controls and child surfaces, and cancel
+  test-pad contact on scrolling, resizing and closing without selecting an action.
+- Protect the final Pie test result from a delayed pressure readout, and reject
+  barrel-button, eraser and nonprimary contacts in the symbol recorder.
+- Keep layout conflicts retryable, settings errors separate from confirmed
+  runtime values, and newer schemas read-only. Release captures, subscriptions,
+  overlays, timers and effects when settings close.
+- Align worker smoke fixtures and recognition diagnostics with explicit pack
+  selection and persisted-settings migration.
+
+### Validation
+
+- Passed **1,467 tests across 46 files**, with **251,878 assertions**. Both release
+  bundles build successfully; the shipped-worker smoke check passes.
+- Isolated Obsidian **1.15.1** and **1.5.3** application packages passed native
+  input/control, draft, motion, main/popout ownership, autosave, failed-write retry,
+  external-conflict and newer-schema read-only checks. Each host passed 48 DOM
+  geometry cases: eight categories × light/dark × normal/narrow/short windows.
+- The 1.5.3 compatibility host uses Electron 34.2.0 / Chromium 132, rather than
+  that version's original installer. Exact Obsidian 1.5.0, visual design review,
+  screen-reader and physical tablet/Huion acceptance remain unverified.
+
 ## [0.18.0] - 2026-12-07
 
 Configure Graphite in one native Obsidian settings window, customize both menus,

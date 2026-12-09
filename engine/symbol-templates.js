@@ -1,4 +1,4 @@
-const { CATALOG, CORE_SYMBOLS } = require("./symbol-catalog");
+const { CATALOG, CORE_SYMBOLS, PACKS } = require("./symbol-catalog");
 
 const MIN_EXAMPLES = 5;
 
@@ -28,14 +28,21 @@ function cleanSample(raw, source = "personal") {
 function normalizeSymbolSettings(raw = {}) {
   if (!raw || typeof raw !== "object") raw = {};
   const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
-  return { version: 1, enabled: mode !== "off", mode,
+  return { version: 2, enabled: mode !== "off", mode,
     standaloneBullets: raw.standaloneBullets === true,
     gestureMode: ["off","veto","soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
     sensitivity: Number.isFinite(raw.sensitivity) ? Math.max(.5,Math.min(1,raw.sensitivity)) : .75,
-    packs: Array.isArray(raw.packs) ? raw.packs.filter((id) => typeof id === "string") : [],
+    packs: PACKS.filter(pack=>Array.isArray(raw.packs)&&raw.packs.includes(pack.id)).map(pack=>pack.id),
     greek: Array.isArray(raw.greek) ? raw.greek.filter((id) => CATALOG.get(id)?.pack === "greek") : [],
     samples: (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
     debugSamples: (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean) };
+}
+
+// Call only at persisted-data boundaries: an unversioned runtime value is not
+// evidence of legacy storage. Old settings and wet snapshots used all 28 signs.
+function migrateSymbolSettings(raw = {}, legacy = false) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) raw={};
+  return normalizeSymbolSettings(legacy&&!(raw.version>=2)?{...raw,packs:PACKS.map(pack=>pack.id)}:raw);
 }
 
 function sampleCounts(samples = []) {
@@ -64,4 +71,4 @@ function exportSamples(samples, debug = false) {
     provenance: "Recorded pen samples", templates: samples.map((sample) => ({ ...sample, pack: CATALOG.get(sample.symbol)?.pack })) }, null, 2);
 }
 
-module.exports = { MIN_EXAMPLES, cleanSample, normalizeSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };
+module.exports = { MIN_EXAMPLES, cleanSample, normalizeSymbolSettings, migrateSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };

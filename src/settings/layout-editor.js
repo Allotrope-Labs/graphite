@@ -1,0 +1,66 @@
+const { clone, get } = require("./normalize");
+const { PIE_ACTIONS, DEFAULT_LAYOUT, allowedPieAction } = require("../pie-layout");
+const { DEFAULT_ALTERNATIVE_MENUS, actionAllowed } = require("../alternative-layout");
+const { OptionPicker, segmented } = require("./option-picker");
+const { LayoutDrag } = require("./layout-drag");
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const SHAPE_LABELS={ellipse:"Эллипс",wave:"Волна",rectangle:"Прямоугольник"};
+const ACTION_HELP={transform:"Перемещение, поворот и масштаб выделения",scissors:"Разделение рукописного поля",paperclip:"Объединение полей скрепкой",spacing:"Добавление места между строками",
+  "highlighter-pen":"Отдельные полупрозрачные пометки","comment-pen":"Рукопись с управляемой видимостью","accent-pen":"Акцентный цвет рукописи","primary-pen":"Возврат к основной ручке",width:"Ширина новых штрихов",smoothing:"Сглаживание траектории пера",color:"Цвет новых штрихов",penType:"Стандартное или рукописное перо",
+  "stroke-link":"Связь выбранных штрихов на холсте","stroke-files":"Ссылки из штрихов на заметки и файлы","stroke-tags":"Теги выбранных штрихов","text-color":"Цвет выбранных штрихов","stroke-width":"Обратимое утолщение выбранных штрихов","quick-highlight":"Выделение выбранных штрихов","flashcard":"Вопрос и ответ в рамке","callout":"Цветная подложка прямоугольника","markdown-embed":"Заметка или раздел внутри рамки"};
+
+class LayoutEditor {
+  constructor(modal,panel,path,{embedded=false}={}) {
+    Object.assign(this,{modal,path,embedded,isPie:path==="pieLayout",primitive:path.split(".")[1]});
+    const host=modal.el("div",embedded?null:panel,embedded?"graphite-layout-shape-content":"graphite-layout-editor");
+    const draft=this.draft={host,base:clone(get(modal.store.confirmed,path)),value:clone(get(modal.store.confirmed,path)),dirty:false,page:"tools",slot:0,editor:this};modal.drafts.set(path,draft);
+    draft.render=()=>this.refresh();draft.cancelDrag=()=>this.drag?.cancel();draft.finishMotion=()=>this.finishMotion();draft.destroy=()=>this.destroy();
+    const heading=embedded?null:modal.el("div",host,"graphite-layout-heading");
+    if(heading){modal.el("h4",heading,"","Раскладка меню");const toolbar=modal.el("div",heading,"graphite-layout-toolbar");
+      this.count=segmented(toolbar,{label:"Количество секторов",options:[{value:6,label:"6 секторов"},{value:8,label:"8 секторов"}],value:draft.value.count,onChange:value=>{if(modal.store.readOnly)return;this.drag.cancel();draft.value.count=Number(value);draft.slot=0;this.change();}});
+      const mode=new modal.Setting(toolbar).setName("Альт. режим");mode.settingEl.classList.add("graphite-layout-mode");mode.addToggle(toggle=>{this.mode=toggle;toggle.toggleEl.setAttribute("aria-label","Альтернативная страница");toggle.toggleEl.querySelector("input")?.setAttribute("aria-label","Альтернативная страница");toggle.onChange(value=>{if(this.rendering||modal.closed)return;this.drag.cancel();draft.page=value?"settings":"tools";draft.slot=0;this.refresh();});});
+    } else modal.el("p",host,"graphite-settings-help",this.primitive==="rectangle"?"Общие действия выбирают только полностью внутренние видимые штрихи. Рамка сохраняется.":this.primitive==="wave"?"Меню действует на полосу над волной. Служебная волна удаляется при подтверждении.":"Меню действует на штрихи внутри эллипса. Служебный эллипс удаляется при подтверждении.");
+    const body=modal.el("div",host,`graphite-layout-body${this.isPie?" is-pie":""}`);this.previewHost=modal.el("div",body,"graphite-layout-preview");
+    const assignment=modal.el("div",body,"graphite-layout-assignment");this.slotHeading=modal.el("div",assignment,"graphite-layout-slot-heading");
+    this.picker=new OptionPicker(assignment,{label:"Действие выбранного слота",overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon,onChange:value=>{if(modal.store.readOnly)return;this.ids()[draft.slot]=value||null;this.change();}});
+    const actions=modal.el("div",assignment,"graphite-layout-edit-actions");modal.writeButton(actions,"Очистить слот",()=>{this.ids()[draft.slot]=null;this.change();});
+    const swaps=modal.el("div",actions,"graphite-layout-swaps");for(const [offset,label]of [[-1,"← Обменять"],[1,"Обменять →"]])modal.writeButton(swaps,label,()=>this.swap(draft.slot,(draft.slot+this.ids().length+offset)%this.ids().length));
+    this.dropHint=modal.el("p",assignment,"graphite-settings-help","Перетащите действие на другой слот или используйте кнопки обмена.");
+    const footer=modal.el("div",host,"graphite-layout-footer");this.factoryButton=modal.writeButton(footer,this.isPie?"Заводской профиль 6 / 8":"Заводская раскладка",()=>{this.drag.cancel();if(this.isPie)draft.value.profiles[draft.value.count]=clone(DEFAULT_LAYOUT.profiles[draft.value.count]);else draft.value=clone(DEFAULT_ALTERNATIVE_MENUS[this.primitive]);this.change();},"is-quiet");
+    if(this.isPie)modal.el("p",footer,"graphite-layout-reset-note","Сброс обеих страниц выбранного профиля. Изменения остаются черновиком.");
+    const commit=modal.el("div",footer,"graphite-layout-commit");this.cancelButton=modal.button(commit,"Отменить",()=>{this.drag.cancel();draft.base=clone(get(modal.store.confirmed,path));draft.value=clone(draft.base);draft.dirty=draft.conflict=false;this.refresh();modal.refresh();});
+    this.applyButton=modal.writeButton(commit,"Применить",()=>modal.applyDraft(path),"mod-cta");draft.message=modal.el("p",host,"graphite-settings-help");draft.message.setAttribute("role","status");
+    this.drag=new LayoutDrag(this);this.refresh();
+  }
+  ids() { const d=this.draft;return this.isPie?d.value.profiles[d.value.count][d.page]:d.value; }
+  actions() { return this.isPie?Object.entries(PIE_ACTIONS):[...this.modal.plugin.alternativeActions.tools]; }
+  label(index) { const id=this.ids()[index];return this.actions().find(([key])=>key===id)?.[1].label||"Пусто"; }
+  select(index) { this.draft.slot=index;this.refresh(); }
+  change() { this.draft.dirty=!equal(this.draft.value,this.draft.base);this.refresh();this.modal.refresh(); }
+  swap(a,b) {
+    if(this.modal.store.readOnly)return;this.drag.cancel();const ids=this.ids(),label=this.label(a);[ids[a],ids[b]]=[ids[b],ids[a]];this.draft.slot=b;this.change();this.modal.announce(`${label}: слот ${a+1} → ${b+1}. Черновик не применён.`);
+    this.finishMotion();if(!this.modal.motionQuery.matches)for(const index of [a,b]){const node=this.draft.preview.contents?.[index]||this.draft.preview.slots[index];if(node.animate)this.animations.push(node.animate([{opacity:.3,transform:"translateY(5px)"},{opacity:1,transform:"translateY(0)"}],{duration:180,easing:"cubic-bezier(.2,.75,.25,1)"}));}
+  }
+  refresh() {
+    const {modal,draft}=this;if(modal.closed)return;
+    const key=this.isPie?`${draft.value.count}:${draft.page}`:this.primitive;
+    if(key!==this.previewKey){const focused=draft.preview?.slots.some(slot=>slot===modal.ownerDoc.activeElement);this.drag?.unbind();draft.preview?.destroy?.();this.previewHost.replaceChildren();draft.preview=this.isPie?require("../pie-menu").createPieLayoutPreview(this.previewHost,{layout:draft.value,section:draft.page,setIcon:modal.setIcon,selected:draft.slot}):require("./layout-preview").createAlternativeLayoutPreview(this.previewHost,{primitive:this.primitive,ids:this.ids(),actions:modal.plugin.alternativeActions.tools,setIcon:modal.setIcon,motionQuery:modal.motionQuery,selected:draft.slot});this.previewKey=key;if(focused)draft.preview.slots[draft.slot].focus({preventScroll:true});}
+    else draft.preview.update(this.isPie?draft.value:this.ids(),draft.slot);
+    if(!this.boundSlots||this.boundSlots.length!==draft.preview.slots.length||this.boundSlots.some((slot,i)=>slot!==draft.preview.slots[i])){this.drag.bind(draft.preview.slots);this.boundSlots=draft.preview.slots.slice();}
+    this.slotHeading.textContent=`Слот ${draft.slot+1} из ${this.ids().length} · ${this.label(draft.slot)}`;
+    this.picker.setOptions([{value:"",label:"Пусто",description:"Направление остаётся свободным"},...this.actions().filter(([id])=>this.isPie?allowedPieAction(id):actionAllowed(id,this.primitive)).map(([id,action])=>({value:id,label:action.label,icon:action.icon,description:this.ids().includes(id)&&this.ids()[draft.slot]!==id?`Уже в слоте ${this.ids().indexOf(id)+1}`:ACTION_HELP[id]||action.description||"Назначить выбранному слоту",disabled:this.ids().includes(id)&&this.ids()[draft.slot]!==id}))]).setValue(this.ids()[draft.slot]||"").setDisabled(!!modal.store.readOnly);
+    if(this.isPie){this.count.setValue(draft.value.count).setDisabled(!!modal.store.readOnly);this.rendering=true;try{this.mode.setValue(draft.page==="settings");}finally{this.rendering=false;}}
+    this.refreshAvailability();
+    modal.syncPieSandbox?.();
+  }
+  refreshAvailability() {
+    const {modal,draft}=this;
+    for(const button of draft.host.querySelectorAll("[data-settings-write]"))button.disabled=!!modal.store.readOnly;
+    this.picker.setDisabled(!!modal.store.readOnly);this.count?.setDisabled(!!modal.store.readOnly);
+    this.applyButton.disabled=!!modal.store.readOnly||!draft.dirty||!!draft.saving;this.applyButton.textContent=draft.saving?"Сохранение…":"Применить";this.applyButton.setAttribute("aria-busy",String(!!draft.saving));this.cancelButton.disabled=!draft.dirty||!!draft.saving;
+    if(this.isPie)this.factoryButton.textContent=`Заводской профиль ${draft.value.count}`;
+  }
+  finishMotion() { this.drag?.finishMotion();for(const animation of this.animations||[])animation.cancel();this.animations=[]; }
+  destroy() { this.drag.destroy();this.picker.destroy();this.count?.destroy();this.finishMotion();this.draft.preview?.destroy?.(); }
+}
+module.exports={LayoutEditor,SHAPE_LABELS};

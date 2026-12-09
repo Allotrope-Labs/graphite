@@ -3,9 +3,9 @@ const { RECOGNITION_DEFAULTS } = require("../../engine/recognition-options");
 const { FACTORY_DEFAULTS } = require("../default-preferences");
 const CATEGORIES = Object.freeze([
   ["controls","Управление","sliders-horizontal"], ["appearance","Внешний вид","palette"], ["pie","Pie-Menu","pie-chart"],
-  ["alternative","Альт. меню фигур","shapes"],
-  ["ergonomics","Эргономика и форматирование","wand-2"], ["calibration","Калибровка","scan-line"],
-  ["system","Система и оборудование","cpu"], ["vdb","VDB и дополнительно","grid"]
+  ["alternative","Меню фигур","shapes"],
+  ["ergonomics","Распознавание","wand-2"], ["calibration","Калибровка","scan-line"],
+  ["system","Оборудование","cpu"], ["vdb","Поля и VDB","grid"]
 ].map(([id,label,icon]) => Object.freeze({id,label,icon})));
 /** @typedef {{id:string,category:string,label:string,description:string,default:*,type:string,
  * scope:string,apply:string,min?:number,max?:number,step?:number,unit?:string,options?:Object}} SettingDescriptor */

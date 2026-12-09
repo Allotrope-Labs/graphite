@@ -184,6 +184,110 @@
   .graphite-settings *, .graphite-settings-overlays * { scroll-behavior: auto !important; animation-duration: 0s !important; transition-duration: 0s !important; }
 }
 
+/* Shared settings tokens also reach surfaces mounted outside modal-content. */
+.graphite-settings, .graphite-settings-overlays {
+  --graphite-settings-surface: var(--background-primary);
+  --graphite-settings-raised: var(--background-secondary);
+  --graphite-settings-border: var(--background-modifier-border);
+  --graphite-settings-accent: var(--interactive-accent);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-medium);
+}
+.graphite-settings-brand { display: flex; align-items: baseline; gap: 10px; }
+.graphite-settings-version { color: var(--text-muted); font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; }
+.graphite-settings-group { margin: 0 0 24px; }
+.graphite-settings-group-title { color: var(--text-muted); font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); letter-spacing: .035em; margin: 22px 0 8px; }
+.graphite-settings-group:first-child .graphite-settings-group-title { margin-top: 0; }
+.graphite-settings-group .setting-item:first-of-type { border-top: 0; }
+.graphite-setting-details { font-size: var(--font-ui-smaller); margin-top: 6px; color: var(--text-muted); line-height: 1.5; }
+.graphite-setting-details summary { cursor: pointer; width: fit-content; border-radius: var(--radius-s); padding: 4px 0; min-height: 28px; }
+.graphite-setting-details p { margin: 6px 0; }
+.graphite-setting-meta { opacity: .85; }
+.graphite-setting-dependency { font-size: var(--font-ui-smaller); color: var(--text-warning); margin: 8px 0 0; line-height: 1.5; }
+.graphite-settings-row.is-dependent .setting-item-name { color: var(--text-muted); }
+.graphite-settings-row.is-editing .graphite-settings-number { border-color: var(--interactive-accent); }
+.graphite-settings-row.is-failed .setting-item-control { outline: 1px solid var(--text-error); outline-offset: 4px; border-radius: var(--radius-s); }
+.graphite-settings-reset-value { min-height: 36px; min-width: 36px; opacity: .45; }
+.graphite-settings-row.is-modified .graphite-settings-reset-value, .graphite-settings-reset-value:hover, .graphite-settings-reset-value:focus-visible { opacity: 1; }
+.graphite-settings-live { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip-path: inset(50%); white-space: nowrap; }
+.graphite-settings button, .graphite-settings-overlays .graphite-option {
+  border: 1px solid var(--graphite-settings-border); border-radius: var(--radius-s); padding: 8px 12px;
+  box-shadow: none; color: var(--text-normal); background: var(--interactive-normal);
+  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease, opacity 120ms ease;
+}
+.graphite-settings button:hover:not(:disabled), .graphite-settings-overlays .graphite-option:hover { background: var(--interactive-hover); }
+.graphite-settings button:active:not(:disabled) { transform: translateY(1px); }
+.graphite-settings button.mod-cta { background: var(--interactive-accent); border-color: var(--interactive-accent); color: var(--text-on-accent); }
+.graphite-settings button.mod-cta:hover:not(:disabled) { background: var(--interactive-accent-hover); }
+.graphite-settings button.is-quiet { background: transparent; border-color: transparent; }
+.graphite-settings button.is-destructive { color: var(--text-error); background: transparent; }
+.graphite-settings button:disabled { opacity: .45; cursor: default; }
+.graphite-settings button[aria-busy="true"] { cursor: progress; }
+.graphite-settings .graphite-settings-nav button { background: transparent; border-color: transparent; padding: 10px; }
+.graphite-settings .graphite-settings-nav button:hover { background: var(--background-modifier-hover); }
+.graphite-settings .graphite-settings-nav button.is-active { color: var(--text-accent); }
+.graphite-settings-overlays :focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.graphite-settings-overlays [hidden] { display: none !important; }
+.graphite-option-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; max-width: 100%; text-align: left; }
+.graphite-option-picker > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.graphite-option-chevron { display: flex; flex: 0 0 16px; color: var(--text-muted); }
+.graphite-option-chevron svg { width: 16px; height: 16px; }
+.graphite-option-list { position: fixed; z-index: 12000; overflow: auto; overscroll-behavior: contain; padding: 6px; box-sizing: border-box; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); box-shadow: var(--shadow-l); }
+.graphite-settings-overlays .graphite-option { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; height: auto; text-align: left; border-color: transparent; background: transparent; }
+.graphite-option > span:not(.graphite-option-icon):not(.graphite-option-check) { flex: 1; min-width: 0; }
+.graphite-option small { display: block; color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.4; margin-top: 3px; }
+.graphite-settings-overlays .graphite-option[aria-selected="true"] { background: var(--background-modifier-active-hover); }
+.graphite-option[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.graphite-option-icon { display: flex; width: 20px; flex: 0 0 20px; }
+.graphite-option-icon svg { width: 20px; height: 20px; }
+.graphite-option-check { width: 16px; flex: 0 0 16px; color: var(--text-accent); }
+.graphite-segmented { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-secondary); max-width: 100%; flex-wrap: wrap; }
+.graphite-settings .graphite-segmented button { min-height: 36px; border-color: transparent; background: transparent; padding: 6px 10px; }
+.graphite-settings .graphite-segmented [aria-pressed="true"] { border-color: var(--background-modifier-border); background: var(--background-primary); color: var(--text-accent); }
+.graphite-scroll-frame { position: relative; display: flex; min-height: 0; min-width: 0; }
+.graphite-scroll-region { flex: 1; min-height: 0; min-width: 0; scrollbar-width: none; overflow: auto; overscroll-behavior: contain; }
+.graphite-scroll-region::-webkit-scrollbar { display: none; }
+.graphite-scroll-track { position: absolute; top: 4px; right: 2px; bottom: 4px; width: 12px; border-radius: 8px; z-index: 2; touch-action: none; }
+.graphite-scroll-thumb { position: absolute; top: 0; left: 3px; width: 6px; min-height: 28px; background: var(--scrollbar-thumb-bg, var(--text-faint)); border-radius: 8px; opacity: .6; }
+.graphite-scroll-track:hover .graphite-scroll-thumb, .graphite-scroll-track:active .graphite-scroll-thumb { opacity: 1; background: var(--scrollbar-active-thumb-bg, var(--text-muted)); }
+.graphite-settings-pie-grid > .graphite-scroll-frame { position: sticky; top: 0; max-height: max(240px, calc(90vh - 150px)); }
+.graphite-settings-sandbox.graphite-scroll-region { position: relative; top: auto; }
+.graphite-pie-layout-status { color: var(--text-accent); font-size: var(--font-ui-small); margin: 8px 0; }
+.graphite-pie-stages { color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.5; }
+.graphite-calibration-viewport { position: relative; min-width: 0; margin-top: 20px; overflow: clip; isolation: isolate; }
+.graphite-calibration-recording, .graphite-calibration-parameters { position: relative; z-index: 1; }
+.graphite-recorder-files { margin-top: 16px; color: var(--text-muted); }
+.graphite-recorder-files summary { cursor: pointer; padding: 8px 0; }
+.graphite-recorder-files input { max-width: 100%; display: block; margin: 12px 0; }
+.graphite-layout-assignment > .graphite-option-picker { width: 100%; }
+.graphite-layout-reset-note { flex: 1 1 180px; font-size: var(--font-ui-smaller); color: var(--text-muted); line-height: 1.4; margin: 0; }
+.graphite-layout-preview [role="button"] { touch-action: none; user-select: none; }
+.graphite-layout-pie [aria-pressed="true"] .graphite-pie-sector-shape { stroke: var(--interactive-accent); stroke-width: 2; }
+.graphite-layout-pie .is-drag-source { opacity: .4; }
+.graphite-layout-pie .is-drop-target .graphite-pie-sector-shape { stroke: var(--interactive-accent); stroke-width: 3; fill: color-mix(in srgb, var(--interactive-accent) 24%, var(--background-primary)); }
+.graphite-layout-alternative .is-drag-source { opacity: .4; }
+.graphite-layout-alternative .is-drop-target { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.graphite-settings-overlays .graphite-layout-ghost { position: fixed; top: 0; left: 0; z-index: 13000; pointer-events: none; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; box-sizing: border-box; border-radius: var(--radius-m); border: 1px solid var(--interactive-accent); background: var(--background-primary); color: var(--text-normal); box-shadow: var(--shadow-m); }
+.graphite-layout-ghost > svg { width: 24px; height: 24px; }
+.graphite-layout-ghost.is-invalid { border-color: var(--background-modifier-border); color: var(--text-muted); }
+.graphite-settings .graphite-layout-editor .graphite-layout-pie, .graphite-settings-overlays .graphite-pen-panel {
+  --graphite-surface: var(--background-primary); --graphite-surface-raised: var(--background-secondary);
+  --graphite-text: var(--text-normal); --graphite-text-muted: var(--text-muted); --graphite-border: var(--background-modifier-border);
+  color-scheme: normal;
+}
+@media (max-width: 840px) {
+  .graphite-settings-pie-grid > .graphite-scroll-frame { position: relative; max-height: max(240px, calc(94vh - 150px)); }
+  .graphite-settings .graphite-settings-nav button { padding: 8px; }
+  .graphite-layout-toolbar { justify-content: flex-start; margin-left: 0; }
+  .graphite-layout-footer { align-items: flex-start; }
+}
+@media (max-height: 560px) {
+  .graphite-settings-header { padding-top: 10px; padding-bottom: 10px; }
+  .graphite-settings-footer { padding-top: 6px; padding-bottom: 6px; }
+  .graphite-settings-pie-grid > .graphite-scroll-frame { max-height: max(180px, calc(90vh - 130px)); }
+}
+
 .graphite-scroll {
   position: absolute;
   inset: 0;

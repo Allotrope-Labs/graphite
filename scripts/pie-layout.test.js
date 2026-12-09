@@ -47,6 +47,15 @@ test("active gestures freeze layout/settings; reverting a queued layout cancels 
   pie.section="settings";pie.cancel();open();expect(pie.section).toBe("tools");expect(pie.settings.holdDelayMs).toBe(900);expect(pie.layout.count).toBe(6);
   pie.setLayout({...DEFAULT_LAYOUT,count:8});pie.cancel();open();expect(pie.layout.count).toBe(8);pie.destroy();
 });
+
+test("sandbox status follows the displayed layout through active contacts and pending releases",()=>{
+  const {pie,open}=menu(DEFAULT_LAYOUT),Panel=require("../src/pie-settings").createPieSettingsModal(class {}),panel=new Panel({},{});
+  panel.testPie=pie;panel.layoutStatusEl={};pie.onLayoutApplied=()=>panel.refreshLayoutStatus();
+  panel.setLayout({...DEFAULT_LAYOUT,count:8},{draft:true});expect(pie.layout.count).toBe(6);expect(panel.layoutStatusEl.textContent).toContain("со следующего жеста");
+  pie.cancel();pie.pendingRelease={passive:true};panel.setLayout({...DEFAULT_LAYOUT,count:8},{draft:true});expect(pie.layout.count).toBe(6);expect(panel.layoutStatusEl.textContent).toContain("со следующего жеста");
+  pie.pendingRelease=null;open();expect(pie.layout.count).toBe(8);expect(panel.layoutStatusEl.textContent).toBe("Проверяется черновик · не применён");
+  panel.setLayout({...DEFAULT_LAYOUT,count:8});expect(pie.nextLayout).toBeNull();expect(panel.layoutStatusEl.textContent).toBe("Проверяется сохранённая раскладка");pie.destroy();
+});
 test("active pens offer primary pen in either layout without changing their stored assignment",()=>{
   for(const count of [6,8]){const {pie,point}=menu({...DEFAULT_LAYOUT,count});pie.getPenId=()=>"comment-pen";const sector=pie.sectors().find(s=>s.penId==="comment-pen");
     expect(pie.hitTest(point(sector.angle)).penId).toBe("primary-pen");expect(pie.sectors().find(s=>s.id===sector.id).penId).toBe("comment-pen");pie.destroy();}

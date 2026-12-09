@@ -73,7 +73,7 @@ describe("comment ink identity", () => {
   test("recognition cannot consume mixed-kind symbol samples", () => {
     const seed = require("../engine/symbol-catalog").DEFAULT_TEMPLATES.templates.find(item => item.symbol === "≠");
     for (const mixed of [false, true]) {
-      const engine = makeEngine({ deferPrimitives: true, symbols: { enabled: true } });
+      const engine = makeEngine({ deferPrimitives: true, symbols: { enabled: true, packs:["math"] } });
       seed.strokes.forEach((points, i) => engine.addStroke(points.map(([x, y], t) => ({ x: 200 + x * .5, y: 100 + y * .5, t: t * 10 })),
         { comment: !mixed || i === 0, createdAt: 1000 + i * 500, startedAt: 800 + i * 500 }));
       engine.preparePrimitiveStrokes(); engine.compileWetStrokes();

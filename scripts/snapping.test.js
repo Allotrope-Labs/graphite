@@ -107,7 +107,7 @@ describe("directed endpoint snapping", () => {
   test("fitting a crossing glyph stroke cannot manufacture a short-side endpoint join", () => {
     const sample=require("./fixtures/glyphs").templates.find(s=>s.id==="not-equal");
     const instance=new GraphiteEngine({cellSize:sample.cellSize,lineMinVoxels:12,deferPrimitives:true,
-      scratchErase:false,symbols:{enabled:true}});
+      scratchErase:false,symbols:{enabled:true,packs:["math"]}});
     instance.setCanvas(sample.source.canvas);
     for(const source of sample.source.strokes)instance.addStroke(source.points,source);
     expect(instance.getWetStrokes()).toHaveLength(3);

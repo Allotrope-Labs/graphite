@@ -32,6 +32,9 @@ const CATALOG = new Map(legacyDefaults.templates.concat(returnArrow,doubleIntegr
   geometric: item.symbol === "•"
 }]));
 
-function enabledSymbols() { return new Set(ALL_SYMBOLS); }
+function enabledSymbols(settings = {}) {
+  const packs=new Set(settings?.packs||[]);
+  return new Set(CORE_SYMBOLS.concat(PACKS.filter(pack=>packs.has(pack.id)).flatMap(pack=>pack.symbols)));
+}
 
 module.exports = { CORE_STEPS, CORE_SYMBOLS, PACKS, CATALOG, ALL_SYMBOLS, enabledSymbols, DEFAULT_TEMPLATES: defaults };

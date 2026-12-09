@@ -846,8 +846,9 @@ var require_symbol_catalog = __commonJS((exports2, module2) => {
     maxRotation: Math.PI / 12,
     geometric: item.symbol === "•"
   }]));
-  function enabledSymbols() {
-    return new Set(ALL_SYMBOLS);
+  function enabledSymbols(settings = {}) {
+    const packs = new Set(settings?.packs || []);
+    return new Set(CORE_SYMBOLS.concat(PACKS.filter((pack) => packs.has(pack.id)).flatMap((pack) => pack.symbols)));
   }
   module2.exports = { CORE_STEPS, CORE_SYMBOLS, PACKS, CATALOG, ALL_SYMBOLS, enabledSymbols, DEFAULT_TEMPLATES: defaults };
 });
@@ -7834,7 +7835,7 @@ var require_field_profile = __commonJS((exports2, module2) => {
 
 // engine/symbol-templates.js
 var require_symbol_templates = __commonJS((exports2, module2) => {
-  var { CATALOG, CORE_SYMBOLS } = require_symbol_catalog();
+  var { CATALOG, CORE_SYMBOLS, PACKS } = require_symbol_catalog();
   var MIN_EXAMPLES = 5;
   function cleanSample(raw, source = "personal") {
     if (!raw || !CATALOG.has(raw.symbol) || !Array.isArray(raw.strokes) || raw.strokes.length < 1 || raw.strokes.length > 12)
@@ -7877,17 +7878,22 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
       raw = {};
     const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
     return {
-      version: 1,
+      version: 2,
       enabled: mode !== "off",
       mode,
       standaloneBullets: raw.standaloneBullets === true,
       gestureMode: ["off", "veto", "soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
       sensitivity: Number.isFinite(raw.sensitivity) ? Math.max(0.5, Math.min(1, raw.sensitivity)) : 0.75,
-      packs: Array.isArray(raw.packs) ? raw.packs.filter((id) => typeof id === "string") : [],
+      packs: PACKS.filter((pack) => Array.isArray(raw.packs) && raw.packs.includes(pack.id)).map((pack) => pack.id),
       greek: Array.isArray(raw.greek) ? raw.greek.filter((id) => CATALOG.get(id)?.pack === "greek") : [],
       samples: (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
       debugSamples: (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean)
     };
+  }
+  function migrateSymbolSettings(raw = {}, legacy = false) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      raw = {};
+    return normalizeSymbolSettings(legacy && !(raw.version >= 2) ? { ...raw, packs: PACKS.map((pack) => pack.id) } : raw);
   }
   function sampleCounts(samples = []) {
     const counts = new Map;
@@ -7917,7 +7923,7 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
       templates: samples.map((sample) => ({ ...sample, pack: CATALOG.get(sample.symbol)?.pack }))
     }, null, 2);
   }
-  module2.exports = { MIN_EXAMPLES, cleanSample, normalizeSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };
+  module2.exports = { MIN_EXAMPLES, cleanSample, normalizeSymbolSettings, migrateSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };
 });
 
 // engine/document.js
@@ -9239,7 +9245,7 @@ var require_document = __commonJS((exports2, module2) => {
       if (data.recognitionProfile && typeof data.recognitionProfile === "object") {
         document.recognitionProfile = require_recognition_options().normalizeRecognition(data.recognitionProfile);
         if (data.recognitionProfile.symbols)
-          document.recognitionProfile.symbols = require_symbol_templates().normalizeSymbolSettings(data.recognitionProfile.symbols);
+          document.recognitionProfile.symbols = { ...data.recognitionProfile.symbols, ...require_symbol_templates().migrateSymbolSettings(data.recognitionProfile.symbols, true) };
       }
       const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
       document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));

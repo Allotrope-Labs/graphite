@@ -60,7 +60,7 @@ describe("reversible stroke width groups", () => {
   });
   test("real symbol recognition, compilation and source restoration retain the visual assignment", () => {
     const { DEFAULT_TEMPLATES } = require("../engine/symbol-catalog");
-    const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, scratchErase: false, symbols: { enabled: true } });
+    const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, scratchErase: false, symbols: { enabled: true, packs:["math"] } });
     const source = engine.addStroke(DEFAULT_TEMPLATES.templates.find(sample => sample.symbol === "√").strokes[0].map(([x, y], i) =>
       ({ x: 300 + x * .5, y: 300 + y * .5, t: i * 11, pressure: .7 })), { id: "root", createdAt: 1300 });
     const points = source.points; engine.widths.set([source.id], 60); const groupId = engine.widths.all[0].id;

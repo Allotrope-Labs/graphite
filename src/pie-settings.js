@@ -2,6 +2,7 @@ const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings } = require("./pie-m
 const { PenSettingsPopover } = require("./pen-settings-popover");
 const { normalizePenSettings } = require("./pen-settings");
 const { colorLabel } = require("../engine/color-values");
+const { isSettingsControl } = require("./settings/overlays");
 
 const STATE_LABELS = {
   idle: "ожидание",
@@ -34,6 +35,8 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     }
 
     onClose() {
+      const win=this.contentEl.ownerDocument?.defaultView||globalThis;win.clearTimeout(this.pressureTimer);this.pressureTimer=null;
+      this.resizeObserver?.disconnect();
       this.motionQuery?.destroy?.();
       this.smoothingPanel?.destroy(); this.smoothingPanel = null;
       this.removeTestInput?.();
@@ -204,6 +207,9 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         text: "Готово к проверке."
       });
       this.nativeStatusEl = panel.createEl("p", { cls: "graphite-pie-native-status" });
+      this.layoutStatusEl=panel.createEl("p",{cls:"graphite-pie-layout-status"});this.layoutStatusEl.setAttribute("role","status");
+      this.stageStatusEl=panel.createEl("span",{cls:"graphite-settings-live"});this.stageStatusEl.setAttribute("role","status");
+      const stages=panel.createEl("p",{cls:"graphite-pie-stages",text:"Нажим → выдержка → заполнение → выбор"});stages.setAttribute("aria-hidden","true");
 
       const pressureRow = panel.createDiv({ cls: "graphite-pie-test-pressure" });
       const pressureSetting = new Setting(pressureRow).setName(`Давление для мыши: ${this.simulatedPressure.toFixed(2)}`);
@@ -253,6 +259,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         onSectionChange: section => this.setStatus(section === "settings" ? "Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку." : "Основной режим — выберите сектор.")
       });
       this.testPie.layer.style.zIndex = "10000";
+      this.testPie.onLayoutApplied=()=>this.refreshLayoutStatus();
 
       const pressureFor = (event) => {
         if (event.pointerType === "pen") {
@@ -362,14 +369,14 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       pad.addEventListener("pointerout", event => { if (event.relatedTarget === null) end(event); });
       pad.addEventListener("contextmenu", event => { this.testPie.handleContextMenu(event); event.preventDefault(); });
       const keyDown = event => {
-        if(this.isActive?.()===false || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName))return;
+        if(event.defaultPrevented||this.isActive?.()===false || isSettingsControl(event.target))return;
         if (this.smoothingPanel?.keyDown(event)) return;
         if (event.code === "Escape" && (this.testPointerId !== null || this.testPie.pendingRelease?.passive)) {
           event.preventDefault(); event.stopPropagation?.();
           cancelContact({ pointerId: this.testPointerId });
         } else this.testPie?.keyDown(event);
       };
-      const keyUp = event => {if(this.isActive?.()===false || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName))return;return this.smoothingPanel?.keyUp(event) || this.testPie?.keyUp(event);};
+      const keyUp = event => {if(event.defaultPrevented||this.isActive?.()===false || isSettingsControl(event.target))return;return this.smoothingPanel?.keyUp(event) || this.testPie?.keyUp(event);};
       const blur = () => {
         this.smoothingPanel?.reset();
         this.testPie?.cancel();
@@ -381,6 +388,8 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       win.addEventListener("blur", blur);
       const resize = () => { this.smoothingPanel?.reset(); this.testPie?.cancel(); if (this.testPointerId !== null) releasePointer({ pointerId: this.testPointerId }); };
       win.addEventListener("resize", resize);
+      this.resizeObserver=win.ResizeObserver?new win.ResizeObserver(()=>{const box=pad.getBoundingClientRect(),geometry=`${box.left}:${box.top}:${box.width}:${box.height}`;if(this.padGeometry&&this.padGeometry!==geometry)resize();this.padGeometry=geometry;}):null;this.resizeObserver?.observe(pad);
+      const scroll=()=>{if(this.testPointerId!=null||this.testPie?.isActive||this.testPie?.pendingRelease)resize();};doc.addEventListener?.("scroll",scroll,true);
       const pointerEvents = ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"];
       const pointer = event => {
         if(this.isActive?.()===false)return;
@@ -395,6 +404,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         win.removeEventListener("keyup", keyUp, true);
         win.removeEventListener("blur", blur);
         win.removeEventListener("resize", resize);
+        doc.removeEventListener?.("scroll",scroll,true);this.resizeObserver?.disconnect();
         for (const type of pointerEvents) doc.removeEventListener?.(type, pointer, true);
       };
     }
@@ -411,8 +421,13 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     }
 
     setPressureStatus(pressure) {
+      const win=this.contentEl.ownerDocument.defaultView,now=win.performance?.now?.()??Date.now(),state=this.stateLabel();
+      if(this.lastStage!==state){this.lastStage=state;if(this.stageStatusEl)this.stageStatusEl.textContent=`Этап: ${state}`;}
+      this.queuedPressure=pressure;
+      if(now-(this.lastPressureUpdate??-Infinity)<80&&this.lastDisplayedSource===this.pressureSource){if(this.pressureTimer==null)this.pressureTimer=win.setTimeout(()=>{this.pressureTimer=null;this.lastPressureUpdate=-Infinity;this.setPressureStatus(this.queuedPressure);},80);return;}
+      win.clearTimeout(this.pressureTimer);this.pressureTimer=null;this.lastPressureUpdate=now;this.lastDisplayedSource=this.pressureSource;
       const source = this.pressureSource === "native" ? " · Windows Raw Input" : "";
-      this.setStatus(`Давление ${pressure.toFixed(2)} · ${this.stateLabel()}${source}`);
+      if(this.statusEl)this.statusEl.textContent=`Давление ${pressure.toFixed(2)} · ${state}${source}`;
       if (this.pressureSource === "native" && this.nativeStatusEl) {
         this.nativeStatusEl.textContent = "Windows Raw Input: нативное давление принято в активном контакте.";
       }
@@ -438,8 +453,12 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     }
 
     setStatus(text) {
+      const win=this.contentEl.ownerDocument?.defaultView;win?.clearTimeout(this.pressureTimer);this.pressureTimer=null;
       if (this.statusEl) this.statusEl.textContent = text;
+      if(this.stageStatusEl)this.stageStatusEl.textContent=text;
     }
+    setLayout(layout,{draft=false}={}) { this.layoutDraft=draft;this.testPie?.setLayout(layout);this.refreshLayoutStatus(); }
+    refreshLayoutStatus() { if(this.layoutStatusEl)this.layoutStatusEl.textContent=this.testPie?.nextLayout?"Новая раскладка будет использована со следующего жеста":this.layoutDraft?"Проверяется черновик · не применён":"Проверяется сохранённая раскладка"; }
   };
 }
 
@@ -452,6 +471,7 @@ function mountPiePanel(container,plugin,{Setting,setIcon,overlayHost,isActive} =
   sandbox.updatePenSettings = async partial => { sandbox.penSettings = normalizePenSettings({...sandbox.penSettings,...partial}); };
   sandbox.getPenPressureSource = () => plugin.settings.pressureSource === "pointer" ? null : plugin.getPenPressureSource();
   const panel = new Panel(plugin.app,sandbox); panel.overlayHost = overlayHost;panel.isActive=isActive;
+  panel.settings=normalizePieSettings(plugin.settings.pieMenu);
   panel.motionQuery=new (require("./motion-preference").MotionPreference)(container.ownerDocument.defaultView,plugin.settings.animations!==false);
   panel.buildTestPanel(container);
   panel.syncPressureSource=()=>{if(panel.testPointerId==null&&!panel.testPie.isActive&&!panel.testPie.pendingRelease)panel.testPie.pressureInput.setNativeSource(sandbox.getPenPressureSource());};

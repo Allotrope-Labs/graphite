@@ -25,7 +25,9 @@ class HudButtonInput {
     listen(doc, "pointerup", event => this.up(event));
     listen(doc, "pointercancel", event => { if (event.pointerId === this.press?.id) this.reset(); });
     listen(doc, "lostpointercapture", event => { if (event.pointerId === this.press?.id && !this.press.released) this.reset(); });
-    listen(doc.defaultView, "blur", () => this.reset());
+    // Capture also receives focus leaving individual controls. Only an actual
+    // window blur cancels the contact; focusing this button must keep its tap.
+    listen(doc.defaultView, "blur", event => { if (event.target === this.doc.defaultView) this.reset(); });
     listen(doc, "visibilitychange", () => { if (doc.hidden) this.reset(); });
   }
   available() { return !this.button.hidden && !this.button.disabled && !this.doc.hidden && this.enabled(); }
@@ -56,13 +58,13 @@ class HudButtonInput {
     if (this.button.hasPointerCapture?.(press.id)) { try { this.button.releasePointerCapture(press.id); } catch {} }
     const rect = this.button.getBoundingClientRect();
     if (press.valid && event.button === 0 && !(event.buttons & 34) && this.available() &&
-        event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) this.activate(event);
+         event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) return this.activate(event);
   }
   click(event) {
     const keyboard = !event.pointerType && !(event.detail > 0);
     if (!keyboard && (this.penClick || event.pointerType === "pen")) { this.consume(event); return; }
     const press = this.press; this.press = null;
-    if (this.available() && (keyboard || press?.valid && press.released && (event.pointerId == null || event.pointerId === press.id))) this.activate(event);
+    if (this.available() && (keyboard || press?.valid && press.released && (event.pointerId == null || event.pointerId === press.id))) return this.activate(event);
     else event.preventDefault();
   }
   reset() {

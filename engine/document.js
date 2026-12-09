@@ -1411,7 +1411,7 @@ class GraphiteDocument {
       cellSize: Number.isFinite(data.canvas?.cellSize) && data.canvas.cellSize >= 4 && data.canvas.cellSize <= 128 ? data.canvas.cellSize : legacy.cellSize });
     if (data.recognitionProfile && typeof data.recognitionProfile === "object") {
       document.recognitionProfile = require("./recognition-options").normalizeRecognition(data.recognitionProfile);
-      if (data.recognitionProfile.symbols) document.recognitionProfile.symbols = require("./symbol-templates").normalizeSymbolSettings(data.recognitionProfile.symbols);
+      if (data.recognitionProfile.symbols) document.recognitionProfile.symbols = {...data.recognitionProfile.symbols,...require("./symbol-templates").migrateSymbolSettings(data.recognitionProfile.symbols,true)};
     }
     const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
     document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));

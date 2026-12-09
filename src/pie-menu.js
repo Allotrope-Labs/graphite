@@ -297,6 +297,7 @@ class PressurePieMenu {
     this.entryReveal?.destroy?.(); this.menuEl?.remove(); this.menuEl = null;
     this.pages.clear(); this.transitionLayers = [];
     this.sectorEls.clear(); this.sectorContentEls.clear(); this.labelEls.clear(); this.resetBadgeEls.clear();
+    this.onLayoutApplied?.();
   }
 
   get releaseGraceMs() { return this.settings.huionFix ? HUION_RELEASE_GRACE_MS : RELEASE_GRACE_MS; }
@@ -1408,7 +1409,16 @@ function createPieLayoutPreview(container,{layout,section="tools",setIcon,select
     slot.setAttribute("aria-label",`Слот ${index+1}: ${page.labelEls.get(renderer.sectors(section)[index].id).label.textContent||"Пусто"}`);});
   const select=index=>{for(const [i,slot]of slots.entries()){slot.setAttribute("aria-pressed",String(i===index));slot.classList.toggle("is-active",i===index);}
     for(const [i,content]of [...page.contentEls.values()].entries())content.classList.toggle("is-active",i===index);};
-  select(selected);return {element,slots,select};
+  const update=(layout,index=selected)=>{
+    renderer.layout=normalizePieLayout(layout);renderer.refreshPage(page);
+    renderer.sectors(section).forEach((sector,i)=>{
+      const slot=slots[i],content=page.contentEls.get(sector.id);
+      for(const node of [slot,content]){if(sector.reserved)node.setAttribute("data-reserved","true");else node.removeAttribute("data-reserved");}
+      for(const [key,value]of [["data-tool",sector.toolId],["data-setting",sector.settingId]]){if(value)slot.setAttribute(key,value);else slot.removeAttribute(key);}
+      slot.setAttribute("aria-label",`Слот ${i+1}: ${sector.reserved?"Пусто":sector.label}`);
+    });select(index);
+  };
+  update(layout,selected);return {element,slots,select,update,contents:[...page.contentEls.values()],destroy:()=>element.remove()};
 }
 
 module.exports = {

@@ -102,7 +102,7 @@ async function main() {
     checks.push("writing-preview settles only held geometry; resumed writing discards speculative geometry and preserves pen data through compile/reload");
 
     const integralSample=handwriting.find(s=>s.id==="integral");
-    const doubleIntegral=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true}});
+    const doubleIntegral=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,packs:["math"]}});
     for(const [i,p] of integralSample.strokes.concat(integralSample.strokes.map(p=>p.map(([x,y])=>[x+65,y+2]))).entries())
       doubleIntegral.addStroke(p.map(([x,y])=>({x:x+300,y:y+200})),{id:`integral-${i}`,createdAt:1000+i*700});
     const integralOriginals=doubleIntegral.getWetStrokes().map(s=>s.points);
@@ -110,7 +110,7 @@ async function main() {
     assert.deepEqual(doubleIntegral.getContentStrokes().map(s=>s.symbol?.value),["∬"]);
     assert.equal(doubleIntegral.restoreSymbols(),1);
     assert.deepEqual(doubleIntegral.getContentStrokes().map(s=>s.points),integralOriginals);
-    const loops=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true}});
+    const loops=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,packs:["math"]}});
     for(const [i,y] of [200,230].entries())loops.addStroke(Array.from({length:49},(_,j)=>({
       x:300+12*Math.cos(j*Math.PI/24),y:y+12*Math.sin(j*Math.PI/24)})),{createdAt:1000+i*300});
     for(const operation of ["primitive-preview","preview","compile"])await run(loops,operation);
@@ -118,7 +118,7 @@ async function main() {
     checks.push("two adjacent integrals become ∬; two stacked circles do not become an integral");
 
     for(const gestureMode of ["off","veto","soft"])for(const symbol of ["√","∞"]){
-      const current=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,gestureMode}});
+      const current=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,gestureMode,packs:["math"]}});
       const paths=DEFAULT_TEMPLATES.templates.find(s=>s.symbol===symbol).strokes;
       current.addStroke(paths[0].map(([x,y],i)=>({x:300+x*.5,y:300+y*.5,t:i*11,pressure:.7})),{startedAt:1000,createdAt:1300});
       const original=current.getWetStrokes()[0].points;
@@ -219,7 +219,7 @@ async function main() {
     checks.push("standalone bullets are opt-in; default raw markers survive compile and recognize with text added after a long pause");
 
     for(const symbol of ["↵","{","}","≈"]){
-      const current=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true}});
+      const current=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,packs:["arrows","math"]}});
       let paths;
       if(symbol==="≈")paths=[7,4].map((amp,j)=>Array.from({length:41},(_,i)=>({
         x:300+i*1.8+j*8,y:300+j*20+amp*Math.sin(i*Math.PI*2/40)+.05*i,pressure:.6,t:i*12
@@ -267,7 +267,7 @@ async function main() {
     const personalFixtures=require("./fixtures/glyphs").variants;
     for(const sample of personalFixtures){
       const current=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,
-        symbols:{enabled:true,samples:personalFixtures.map(s=>cleanSample(s))}});
+        symbols:{enabled:true,packs:["math"],samples:personalFixtures.map(s=>cleanSample(s))}});
       current.addStroke(sample.strokes[0].map(([x,y],i)=>({x:300+x,y:200+y,pressure:.6,t:i*13})),
         {id:sample.id,startedAt:1000,createdAt:1800});
       const original=current.getWetStrokes()[0].points;

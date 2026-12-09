@@ -6,9 +6,9 @@ const { clone, get } = require("../src/settings/normalize");
 const deferred = () => { let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
 
 class Events {
-  constructor(){this.listeners=new Map();}
-  addEventListener(type,handler){if(!this.listeners.has(type))this.listeners.set(type,new Set());this.listeners.get(type).add(handler);}
-  removeEventListener(type,handler){this.listeners.get(type)?.delete(handler);}
+  constructor(){this.listeners=new Map();this.captures=new Map();}
+  addEventListener(type,handler,options){if(!this.listeners.has(type))this.listeners.set(type,new Set());this.listeners.get(type).add(handler);if(options===true||options?.capture){if(!this.captures.has(type))this.captures.set(type,new Set());this.captures.get(type).add(handler);}}
+  removeEventListener(type,handler){this.listeners.get(type)?.delete(handler);this.captures.get(type)?.delete(handler);}
   emit(type,extra={}){const event={type,target:this,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},stopImmediatePropagation(){this.stopped=true;},...extra};for(const fn of this.listeners.get(type)||[]){fn(event);if(event.stopped)break;}return event;}
 }
 class Element extends Events {
@@ -25,6 +25,8 @@ class Element extends Events {
   remove(){if(this.parentNode){const parent=this.parentNode;parent.children.splice(parent.children.indexOf(this),1);this.parentNode=null;}}
   replaceChildren(...children){for(const child of [...this.children])child.remove();for(const child of children)this.appendChild(child);}
   empty(){this.replaceChildren();}
+  createEl(tag,options={}){const el=this.ownerDocument.createElement(tag);if(options.cls)el.className=options.cls;if(options.text!=null)el.textContent=options.text;if(options.value!=null)el.value=options.value;for(const [key,value]of Object.entries(options.attr||{}))el.setAttribute(key,value);return this.appendChild(el);}
+  createDiv(options){return this.createEl("div",options);}
   setAttribute(key,value){this.attributes[key]=String(value);if(key==="class")this.className=String(value);if(key==="tabindex")this.tabIndex=Number(value);if(key.startsWith("data-"))this.dataset[key.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=String(value);}
   removeAttribute(key){delete this.attributes[key];}
   getAttribute(key){return this.attributes[key]??null;}
@@ -38,10 +40,12 @@ class Element extends Events {
   setPointerCapture(id){this.pointer=id;}
   hasPointerCapture(id){return this.pointer===id;}
   releasePointerCapture(id){if(this.pointer===id){this.pointer=null;this.emit("lostpointercapture",{pointerId:id});}}
+  cloneNode(deep=false){const copy=new Element(this.ownerDocument,this.tagName);copy.className=this.className;copy.attributes={...this.attributes};Object.assign(copy.style,this.style);copy.text=this.text;if(deep)for(const child of this.children)copy.appendChild(child.cloneNode(true));return copy;}
 }
-async function harness(initial={},category="controls",targetView,legacy=false,options){
+async function harness(initial={},category="controls",targetView,legacy=false,options,factory=createSettingsModal){
   const win=new Events();win.setTimeout=setTimeout;win.clearTimeout=clearTimeout;win.performance=performance;win.cancelAnimationFrame=()=>{};
-  const doc={defaultView:win,createElement:tag=>new Element(doc,tag),createElementNS:(ns,tag)=>new Element(doc,tag)};
+  win.innerWidth=1200;win.innerHeight=900;
+  const doc=Object.assign(new Events(),{defaultView:win,createElement:tag=>new Element(doc,tag),createElementNS:(ns,tag)=>new Element(doc,tag)});
   const leaves=targetView?[{view:targetView}]:[],writes=[];let disk=migrateSettings(initial),writeHook;
   const store=new SettingsStore({initial:disk,read:async()=>clone(disk),write:async value=>{if(writeHook)await writeHook(value);disk=clone(value);writes.push(clone(value));},deviceStorage:{scope:"vault",label:"Общее для этого хранилища"}});
   const plugin={settingsStore:store,settingsInputGates:new Set(),alternativeActions:require("../src/alternative-actions").createAlternativeActionRegistry(),manifest:{version:"0.18.0"},getActiveGraphiteView:()=>leaves[0]?.view,getPenPressureSource:()=>null,updateSettings:(...args)=>store.update(...args)};
@@ -49,7 +53,7 @@ async function harness(initial={},category="controls",targetView,legacy=false,op
   class Modal{constructor(app){this.app=app;this.containerEl=doc.createElement("div");this.modalEl=this.containerEl.appendChild(doc.createElement("div"));this.contentEl=this.modalEl.appendChild(doc.createElement("div"));}get doc(){return this.containerEl.ownerDocument;}get win(){return this.doc.defaultView;}close(){this.onClose();}}
   class Scope{register(modifiers,key,handler){this.key=key;this.handler=handler;}}
   const Setting=require("./settings-control-fixture").createSettingFixture(doc,{legacy});
-  const Class=createSettingsModal(Modal,Setting,()=>{},Scope);
+  const Class=factory(Modal,Setting,()=>{},Scope);
   const modal=new Class(app,plugin,category,options);modal.mountPie=()=>{};plugin.settingsModal=modal;modal.onOpen();
   const button=(host,text)=>host.querySelectorAll("button").find(button=>button.textContent===text);
   return {modal,plugin,store,doc,win,leaves,writes,setDisk:value=>{disk=clone(value);},disk:()=>disk,setWrite:fn=>{writeHook=fn;},button,
@@ -89,6 +93,22 @@ test("native keymap Escape cancels the local edit before root-close and is not h
   h.modal.scope.handler({...event,defaultPrevented:false});expect(h.modal.closed).toBe(true);
 });
 
+test("first mouse and pen taps activate navigation, pickers and segmented controls across focus changes exactly once",async()=>{
+  for(const pointerType of ["mouse","pen"]){
+    const h=await harness(),tap=button=>{
+      button.getBoundingClientRect=()=>({left:0,top:0,right:100,bottom:40,width:100,height:40});
+      const event={pointerType,pointerId:1,button:0,buttons:1,isPrimary:true,clientX:20,clientY:20};
+      button.emit("pointerdown",event);for(const fn of h.win.captures.get("blur")||[])fn({target:h.modal.search});button.focus();
+      h.doc.emit("pointerup",{...event,target:button,buttons:0});button.emit("click",{...event,buttons:0,detail:1});
+    };
+    tap(h.modal.navButtons[3]);expect(h.modal.category).toBe("alternative");
+    tap(h.modal.shapePicker.button);expect(h.modal.shapePicker.popup).toBeTruthy();
+    tap(h.modal.shapePicker.items[2]);expect(h.modal.alternativeShape).toBe("rectangle");expect(h.modal.shapePicker.popup).toBeNull();
+    tap(h.modal.navButtons[2]);const draft=h.modal.drafts.get("pieLayout");tap(draft.editor.count.buttons[1]);expect(draft.value.count).toBe(8);expect(h.writes).toHaveLength(0);
+    h.modal.forceClose();
+  }
+});
+
 test("failed values stay retryable and a later edit cannot resurrect an older failed edit",async()=>{
   const h=await harness();h.setWrite(async()=>{throw new Error("disk full");});
   expect(await h.modal.commit({panSpeed:2})).toBe(false);expect(h.store.confirmed.panSpeed).toBe(1);expect(h.modal.failed.get("panSpeed")).toBe(2);expect(h.modal.retry.hidden).toBe(false);
@@ -120,25 +140,25 @@ test("legacy native checkbox receives search focus and click-only reset gains ke
 test("layout drafts survive category navigation, fixed empty slots and independent Pie profiles",async()=>{
   const h=await harness({},"pie"),draft=h.modal.drafts.get("pieLayout");
   h.button(draft.host,"Очистить слот").emit("click");expect(draft.value.profiles[6].tools[0]).toBeNull();expect(draft.dirty).toBe(true);expect(h.writes).toHaveLength(0);
-  const mode=draft.host.querySelector("select");mode.value="8";mode.emit("change");expect(draft.value.profiles[8].tools).toHaveLength(8);expect(draft.value.profiles[6].tools[0]).toBeNull();
+  h.button(draft.host,"8 секторов").emit("click");expect(draft.value.profiles[8].tools).toHaveLength(8);expect(draft.value.profiles[6].tools[0]).toBeNull();
   h.modal.work.scrollTop=129;h.modal.selectCategory("alternative");h.modal.selectCategory("pie");expect(h.modal.drafts.get("pieLayout")).toBe(draft);expect(h.modal.work.scrollTop).toBe(129);
   expect(await h.modal.applyDraft("pieLayout")).toBe(true);expect(h.store.confirmed.pieLayout.count).toBe(8);expect(h.store.confirmed.pieLayout.profiles[6].tools[0]).toBeNull();h.modal.forceClose();
 });
 
-test("one shape field switches with a dropdown, preserves independent drafts and search selects the matching shape",async()=>{
+test("one shape field switches with a picker, preserves independent drafts and search selects the matching shape",async()=>{
   const h=await harness({},"alternative"),panel=h.modal.panels.get("alternative");
-  expect(h.modal.navButtons.map(button=>button.textContent).filter(label=>label.includes("меню")||label.startsWith("Меню:"))).toEqual(["Альт. меню фигур"]);
+  expect(h.modal.navButtons.map(button=>button.textContent).filter(label=>label.includes("меню")||label.startsWith("Меню"))).toEqual(["Меню фигур"]);
   expect(panel.querySelectorAll("h4").map(heading=>heading.textContent)).toEqual(["Раскладка меню"]);
   expect(panel.querySelectorAll(".graphite-layout-sample")).toHaveLength(1);expect(panel.querySelectorAll(".graphite-layout-editor")).toHaveLength(1);
-  expect(h.modal.shapeSelect.children.map(option=>option.textContent)).toEqual(["Эллипс","Волна","Прямоугольник"]);
+  expect(h.modal.shapePicker.options.map(option=>option.label)).toEqual(["Эллипс","Волна","Прямоугольник"]);
   const ellipse=h.modal.drafts.get("alternativeMenus.ellipse"),wave=h.modal.drafts.get("alternativeMenus.wave"),rectangle=h.modal.drafts.get("alternativeMenus.rectangle");
-  h.button(ellipse.host,"Очистить слот").emit("click");ellipse.preview.slots[2].emit("click");h.modal.shapeSelect.value="wave";h.modal.shapeSelect.emit("change");h.button(wave.host,"Очистить слот").emit("click");
-  expect(ellipse.host.parentNode).toBeNull();expect(ellipse.preview).toBeNull();expect(h.modal.alternativeShape).toBe("wave");expect(panel.querySelectorAll(".graphite-layout-sample")).toHaveLength(1);
+  h.button(ellipse.host,"Очистить слот").emit("click");ellipse.preview.slots[2].emit("click");h.modal.shapePicker.onChange("wave");h.button(wave.host,"Очистить слот").emit("click");
+  expect(ellipse.host.parentNode).toBeNull();expect(ellipse.preview.slots).toHaveLength(3);expect(h.modal.alternativeShape).toBe("wave");expect(panel.querySelectorAll(".graphite-layout-sample")).toHaveLength(1);
   expect(rectangle.dirty).toBe(false);expect(h.writes).toHaveLength(0);
   expect(await h.modal.applyDraft("alternativeMenus.wave")).toBe(true);expect(ellipse.dirty).toBe(true);expect(wave.dirty).toBe(false);
   expect(h.store.confirmed.alternativeMenus.ellipse[0]).toBe("stroke-link");expect(h.store.confirmed.alternativeMenus.wave[0]).toBeNull();
   h.modal.selectCategory("controls");h.modal.search.value="прямоугольник";h.modal.search.emit("input");
-  const result=h.modal.results.querySelectorAll("button").find(button=>button.textContent==="Альт. меню фигур → Прямоугольник");
+  const result=h.modal.results.querySelectorAll("button").find(button=>button.textContent==="Меню фигур → Прямоугольник");
   expect(result).toBeTruthy();result.emit("click");expect(h.modal.category).toBe("alternative");expect(h.modal.alternativeShape).toBe("rectangle");expect(rectangle.host.contains(h.doc.activeElement)).toBe(true);
   h.modal.selectAlternative("ellipse");expect(h.modal.drafts.get("alternativeMenus.ellipse")).toBe(ellipse);expect(ellipse.value[0]).toBeNull();expect(ellipse.slot).toBe(2);
   h.modal.selectCategory("controls");h.modal.selectCategory("alternative");expect(h.modal.alternativeShape).toBe("ellipse");expect(ellipse.slot).toBe(2);
@@ -146,9 +166,9 @@ test("one shape field switches with a dropdown, preserves independent drafts and
   expect(h.writes).toHaveLength(1);h.modal.forceClose();
 });
 
-test("shape category reset prepares all three drafts without persisting them before Apply",async()=>{
+test("factory reset prepares each shape draft without persisting it before Apply",async()=>{
   const initial={alternativeMenus:{ellipse:[null,null,null],wave:[null,null,null],rectangle:[null,null,null]}};
-  const h=await harness(initial,"alternative");await h.modal.resetCategory("alternative");
+  const h=await harness(initial,"alternative");for(const primitive of ["ellipse","wave","rectangle"])h.button(h.modal.drafts.get(`alternativeMenus.${primitive}`).host,"Заводская раскладка").emit("click");
   for(const primitive of ["ellipse","wave","rectangle"])expect(h.modal.drafts.get(`alternativeMenus.${primitive}`).dirty).toBe(true);
   expect(h.writes).toHaveLength(0);expect(h.store.confirmed.alternativeMenus).toEqual(initial.alternativeMenus);
   h.modal.close();await h.click(h.modal.prompt,"Применить");
@@ -169,7 +189,7 @@ test("single, category and full resets share the pinned defaults while keeping s
   h.modal.confirmReset();await h.click(h.modal.prompt,"Сбросить");
   expect(h.store.confirmed.pressureSource).toBe("pointer");expect(h.store.confirmed.pieMenu).toMatchObject({huionFix:false,minPressure:.4,holdDelayMs:180,slowMs:160,fastMs:110});
   expect(h.store.confirmed.penSettings).toMatchObject({smoothing:100,width:2});expect(h.store.confirmed.symbols.samples).toEqual([sample]);expect(h.store.confirmed.symbols.debugSamples).toHaveLength(1);
-  expect(h.store.confirmed.legacyFieldDefaults).toEqual(baseline);expect(h.modal.prompt).toBeNull();expect(h.modal.work.parentNode.inert).toBe(false);h.modal.forceClose();
+  expect(h.store.confirmed.legacyFieldDefaults).toEqual(baseline);expect(h.modal.prompt).toBeNull();expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(false);h.modal.forceClose();
 });
 
 test("each external layout conflict needs a fresh explicit Apply, including a change between reload and write",async()=>{
@@ -224,15 +244,15 @@ test("read-only refresh cancels captured input and restores its confirmed value"
 
 test("dirty close prompts trap focus, cancel restores focus and discard releases input gates and listeners",async()=>{
   const h=await harness({},"alternative"),draft=h.modal.drafts.get("alternativeMenus.ellipse");h.button(draft.host,"Очистить слот").emit("click");
-  const focused=h.modal.navButtons[3];focused.focus();h.modal.close();expect(h.modal.prompt).toBeTruthy();expect(h.modal.work.parentNode.inert).toBe(true);expect(h.plugin.settingsInputGates.has(h.doc)).toBe(true);
+  const focused=h.modal.navButtons[3];focused.focus();h.modal.close();expect(h.modal.prompt).toBeTruthy();expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(true);expect(h.plugin.settingsInputGates.has(h.doc)).toBe(true);
   const buttons=h.modal.prompt.querySelectorAll("button");buttons.at(-1).focus();h.win.emit("keydown",{key:"Tab"});expect(h.doc.activeElement).toBe(buttons[0]);
-  h.button(h.modal.prompt,"Вернуться").emit("click");expect(h.doc.activeElement).toBe(focused);expect(h.modal.work.parentNode.inert).toBe(false);
+  h.button(h.modal.prompt,"Вернуться").emit("click");expect(h.doc.activeElement).toBe(focused);expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(false);
   h.modal.close();h.button(h.modal.prompt,"Отбросить").emit("click");expect(h.modal.closed).toBe(true);expect(h.plugin.settingsInputGates.size).toBe(0);expect(h.win.listeners.get("keydown").size).toBe(0);expect(h.store.listeners.size).toBe(0);expect(h.writes).toHaveLength(0);
 });
 
 test("read-only layout assignment and resets do not modify preferences or drafts",async()=>{
   const h=await harness({},"alternative"),draft=h.modal.drafts.get("alternativeMenus.ellipse"),before=clone(draft.value);h.store.readOnly=true;h.modal.refresh();
-  const select=draft.host.querySelector("select");select.value="text-color";select.emit("change");h.button(draft.host,"Очистить слот").emit("click");expect(draft.value).toEqual(before);expect(select.disabled).toBe(true);expect(await h.modal.commit({panSpeed:2})).toBe(false);expect(h.writes).toHaveLength(0);h.modal.forceClose();
+   const picker=draft.editor.picker;picker.onChange("text-color");h.button(draft.host,"Очистить слот").emit("click");expect(draft.value).toEqual(before);expect(picker.button.disabled).toBe(true);expect(await h.modal.commit({panSpeed:2})).toBe(false);expect(h.writes).toHaveLength(0);h.modal.forceClose();
 });
 
 test("search opens the matching category and focuses the real control without replacing the shell",async()=>{
@@ -254,8 +274,8 @@ test("appearance is available without an active drawing and keeps document contr
 test("failed reset keeps the prompt and drafts, cancelling restores interaction and retry completes cleanly",async()=>{
   const h=await harness({panSpeed:2},"alternative"),draft=h.modal.drafts.get("alternativeMenus.ellipse");
   h.button(draft.host,"Очистить слот").emit("click");h.setWrite(async()=>{throw new Error("full");});h.modal.confirmReset();await h.click(h.modal.prompt,"Сбросить");
-  expect(!!h.modal.prompt).toBe(true);expect(h.modal.work.parentNode.inert).toBe(true);expect(draft.dirty).toBe(true);expect(h.store.confirmed.panSpeed).toBe(2);
-  await h.click(h.modal.prompt,"Отменить");expect(h.modal.prompt).toBeNull();expect(h.modal.work.parentNode.inert).toBe(false);expect(h.modal.overlayHost.inert).toBe(false);
+  expect(!!h.modal.prompt).toBe(true);expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(true);expect(draft.dirty).toBe(true);expect(h.store.confirmed.panSpeed).toBe(2);
+  await h.click(h.modal.prompt,"Отменить");expect(h.modal.prompt).toBeNull();expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(false);expect(h.modal.overlayHost.inert).toBe(false);
   h.setWrite(null);h.modal.confirmReset();await h.click(h.modal.prompt,"Сбросить");expect(h.modal.prompt).toBeNull();expect(draft.dirty).toBe(false);expect(h.store.confirmed.panSpeed).toBe(1);h.modal.forceClose();
 });
 
@@ -265,7 +285,7 @@ test("diagnostics respect dirty-close Apply, Discard, Back and failed persistenc
     h.plugin.inputDiagnosticCommand=()=>calls++;h.modal.selectCategory("system");await h.click(h.modal.panels.get("system"),"Диагностика ввода (15 секунд)");
     if(action==="failed"){h.setWrite(async()=>{throw new Error("offline");});await h.click(h.modal.prompt,"Применить");expect(calls).toBe(0);expect(h.modal.closed).not.toBe(true);await h.click(h.modal.prompt,"Вернуться");}
     else await h.click(h.modal.prompt,action);
-    if(action==="Вернуться"||action==="failed"){expect(h.modal.afterClose).toBeNull();expect(h.modal.work.parentNode.inert).toBe(false);h.modal.forceClose();expect(calls).toBe(0);}
+    if(action==="Вернуться"||action==="failed"){expect(h.modal.afterClose).toBeNull();expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(false);h.modal.forceClose();expect(calls).toBe(0);}
     else{expect(h.modal.closed).toBe(true);expect(calls).toBe(1);expect(h.store.confirmed.alternativeMenus.wave[0]).toBe(action==="Применить"?null:"quick-highlight");}
   }
 });
@@ -302,9 +322,9 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   const h=await harness({density:"compact"},"appearance");
   expect(h.modal.controls.has("density")).toBe(false);expect(h.modal.controls.has("showVdb")).toBe(false);
   h.modal.selectCategory("vdb");expect(h.modal.controls.get("showVdb").descriptor.category).toBe("vdb");
-  expect(h.modal.navButtons.at(-1).textContent).toBe("VDB и дополнительно");
+  expect(h.modal.navButtons.at(-1).textContent).toBe("Поля и VDB");
   h.modal.selectCategory("controls");const entry=h.modal.controls.get("zoomSpeed"),children=entry.number.parentNode.children;
-  expect(children.indexOf(entry.reset.extraSettingsEl)).toBe(children.indexOf(entry.number)+1);expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();
+  expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit").textContent).toBe("×");
   await h.modal.commit({zoomSpeed:1.5});expect(h.store.confirmed.density).toBe("compact");h.modal.forceClose();
 });
 
@@ -317,7 +337,7 @@ test("Pie editor leads the controls, switches pages locally and keeps runtime se
     getPenSettings:()=>require("../src/pen-settings").PEN_DEFAULTS,getPenId:()=>"primary-pen",sectors:()=>sectors,refreshPage:PressurePieMenu.prototype.refreshPage};
   const runtime=PressurePieMenu.prototype.buildPage.call(renderer,"tools");
   expect(draft.preview.slots.map(slot=>slot.querySelector("path").getAttribute("d"))).toEqual([...runtime.sectorEls.values()].map(slot=>slot.querySelector("path").getAttribute("d")));
-  expect(draft.host.querySelectorAll(".graphite-layout-select-arrow")).toHaveLength(2);
+  expect(draft.host.querySelectorAll("select")).toHaveLength(0);expect(draft.editor.count.buttons).toHaveLength(2);
   draft.host.querySelector(".checkbox-container").emit("click");expect(draft.page).toBe("settings");expect(draft.dirty).toBe(false);expect(h.writes).toHaveLength(0);
   expect(draft.host.querySelector(".graphite-layout-commit").querySelectorAll("button").map(button=>button.textContent)).toEqual(["Отменить","Применить"]);
   draft.preview.slots[0].focus();draft.preview.slots[0].emit("keydown",{key:"ArrowRight"});expect(draft.slot).toBe(1);expect(h.doc.activeElement).toBe(draft.preview.slots[1]);
@@ -328,8 +348,8 @@ test("both Pie pages offer the complete action list and persist mixed assignment
   const h=await harness({},"pie"),draft=h.modal.drafts.get("pieLayout"),actions=Object.keys(require("../src/pie-layout").PIE_ACTIONS);
   for(const [page,id]of [["tools","width"],["settings","scissors"]]){
     if(draft.page!==page)draft.host.querySelector(".checkbox-container").emit("click");
-    const select=draft.host.querySelector(".graphite-layout-assignment").querySelector("select");
-    expect(select.children.map(option=>option.value)).toEqual(["",...actions]);select.value=id;select.emit("change");
+    const picker=draft.editor.picker;
+    expect(picker.options.map(option=>option.value)).toEqual(["",...actions]);picker.onChange(id);
     expect(draft.value.profiles[6][page][0]).toBe(id);expect(draft.preview.slots[0].getAttribute("aria-label")).toContain(id==="width"?"Ширина":"Ножницы");
   }
   expect(h.writes).toHaveLength(0);expect(await h.modal.applyDraft("pieLayout")).toBe(true);
@@ -355,4 +375,96 @@ test("layout drag exchanges only a confirmed drop and alternative previews never
   h.modal.selectAlternative("wave");
   const wave=h.modal.drafts.get("alternativeMenus.wave"),control=wave.preview.slots[2];expect(control.className).toContain("graphite-width-control");
   const slot=wave.preview.slots[0];slot.emit("pointerdown",{pointerId:9,button:0,clientX:0,clientY:0});h.modal.forceClose();expect(slot.hasPointerCapture(9)).toBe(false);expect(control.parentNode).toBeNull();
+});
+
+test("layout previews keep their DOM and focused slot through selection, assignment and cancellation",async()=>{
+  for(const category of ["pie","alternative"]){
+    const h=await harness({},category),path=category==="pie"?"pieLayout":"alternativeMenus.ellipse",draft=h.modal.drafts.get(path),preview=draft.preview,slots=preview.slots.slice();
+    slots[1].focus();slots[1].emit("keydown",{key:" "});expect(draft.preview.slots.every((slot,i)=>slot===slots[i])).toBe(true);
+    draft.editor.picker.onChange(category==="pie"?"width":"text-color");
+    expect(draft.preview===preview).toBe(true);expect(draft.preview.slots[0]===slots[0]).toBe(true);expect(h.doc.activeElement===draft.preview.slots[1]).toBe(true);expect(draft.slot).toBe(1);
+    h.button(draft.host,"Отменить").emit("click");expect(draft.preview===preview).toBe(true);expect(h.doc.activeElement===draft.preview.slots[1]).toBe(true);expect(draft.dirty).toBe(false);h.modal.forceClose();
+  }
+});
+
+test("layout drag respects its threshold, pointer ownership, invalid drops and compatibility clicks",async()=>{
+  for(const category of ["pie","alternative"]){
+    const h=await harness({},category),draft=h.modal.drafts.get(category==="pie"?"pieLayout":"alternativeMenus.ellipse"),drag=draft.editor.drag,slots=draft.preview.slots,before=clone(draft.value);
+    const event={pointerId:1,pointerType:"pen",button:0,buttons:1,isPrimary:true,clientX:0,clientY:0};h.doc.elementFromPoint=()=>slots[1];
+    slots[0].emit("pointerdown",event);slots[0].emit("pointermove",{...event,clientX:5.9});expect(drag.ghost==null).toBe(true);expect(draft.value).toEqual(before);
+    slots[0].emit("pointermove",{...event,clientX:6});expect(drag.ghost.parentNode).toBe(h.modal.overlayHost);expect(drag.ghost.getAttribute("aria-hidden")).toBe("true");expect(drag.ghost.textContent).toBe("");expect(drag.ghost.querySelector("svg").querySelector("path")).toBeTruthy();expect(draft.value).toEqual(before);
+    slots[2].emit("pointerdown",{...event,pointerId:2});slots[2].emit("pointerup",{...event,pointerId:2,clientX:60});expect(draft.drag.id).toBe(1);expect(draft.value).toEqual(before);
+    slots[0].emit("pointerup",{...event,clientX:60});expect(draft.dirty).toBe(true);expect(draft.slot).toBe(1);expect(slots[0].hasPointerCapture(1)).toBe(false);expect(drag.ghost).toBeNull();
+    const compatibility=slots[0].emit("click",{pointerType:"pen",detail:1});expect(compatibility.defaultPrevented).toBe(true);expect(draft.slot).toBe(1);expect(h.writes).toHaveLength(0);
+    h.button(draft.host,"Отменить").emit("click");h.doc.elementFromPoint=()=>null;slots[0].emit("pointerdown",event);slots[0].emit("pointerup",{...event,clientX:60});expect(draft.value).toEqual(before);expect(draft.drag).toBeNull();
+    for(const type of ["lostpointercapture","pointercancel"]){slots[0].emit("pointerdown",event);slots[0].emit("pointermove",{...event,clientX:60});slots[0].emit(type,event);expect(draft.drag).toBeNull();expect(drag.ghost).toBeNull();expect(draft.value).toEqual(before);}
+    slots[0].emit("pointerdown",{...event,buttons:3});expect(draft.drag).toBeNull();h.modal.forceClose();expect(h.doc.listeners.get("pointerup")?.size||0).toBe(0);
+  }
+});
+
+test("picker supports keyboard selection, disabled actions, typeahead, Escape, Tab and clipped anchors",async()=>{
+  const h=await harness({},"alternative"),picker=h.modal.drafts.get("alternativeMenus.ellipse").editor.picker;
+  picker.button.getBoundingClientRect=()=>({left:100,top:100,right:400,bottom:140,width:300});
+  picker.button.emit("keydown",{key:"ArrowDown"});expect(h.modal.overlays.active).toBe(true);expect(picker.button.getAttribute("aria-expanded")).toBe("true");
+  picker.popup.emit("keydown",{key:"End"});expect(h.doc.activeElement).toBe(picker.items.at(-1));picker.popup.emit("keydown",{key:"Home"});expect(h.doc.activeElement).toBe(picker.items[0]);
+  const disabled=picker.options.findIndex(option=>option.disabled),before=clone(picker.value);picker.choose(disabled);expect(picker.value).toBe(before);expect(picker.popup).toBeTruthy();
+  picker.popup.emit("keydown",{key:"и"});expect(picker.options[picker.index].label.toLocaleLowerCase().startsWith("и")).toBe(true);
+  const selected=picker.options[picker.index].value;picker.popup.emit("keydown",{key:" "});expect(picker.value).toBe(selected);expect(h.doc.activeElement).toBe(picker.button);expect(h.writes).toHaveLength(0);
+  picker.open();h.modal.scope.handler({key:"Escape",preventDefault(){},stopImmediatePropagation(){}});expect(picker.popup).toBeNull();expect(h.modal.closed).not.toBe(true);
+  picker.open();picker.popup.emit("keydown",{key:"Tab"});expect(picker.popup).toBeNull();expect(h.doc.activeElement).toBe(picker.button);
+  picker.open();picker.button.getBoundingClientRect=()=>({left:100,top:-100,right:400,bottom:-60,width:300});h.win.emit("resize");expect(picker.popup).toBeNull();
+  h.modal.forceClose();for(const type of ["pointerdown","scroll","pointerup"])expect(h.doc.listeners.get(type)?.size||0).toBe(0);
+});
+
+test("picker fade-out releases input immediately, starts at the painted opacity and retires on reopen, reduced motion and close",async()=>{
+  const h=await harness({},"alternative"),picker=h.modal.shapePicker,animations=[],timers=new Map();let sequence=0;
+  h.win.setTimeout=fn=>{timers.set(++sequence,fn);return sequence;};h.win.clearTimeout=id=>timers.delete(id);
+  h.win.getComputedStyle=()=>({opacity:"0.6",transform:"none",clipPath:"none",getPropertyValue:()=>""});
+  const animate=Element.prototype.animate,rect=Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect=()=>({left:20,top:20,right:320,bottom:180,width:300,height:160});
+  Element.prototype.animate=function(frames,options){const animation={element:this,frames,options,playState:"running",cancel(){this.playState="idle";}};animations.push(animation);return animation;};
+  try{
+    picker.open();picker.close();const exit=animations.at(-1),shell=exit.element;
+    expect(picker.popup).toBeNull();expect(h.modal.overlays.active).toBe(false);expect(h.doc.activeElement).toBe(picker.button);
+    expect(shell.inert).toBe(true);expect(shell.getAttribute("aria-hidden")).toBe("true");expect(shell.style.pointerEvents).toBe("none");expect(exit.frames).toEqual([{opacity:"0.6"},{opacity:0}]);
+    picker.open();expect(shell.parentNode).toBeNull();expect(exit.playState).toBe("idle");picker.close();const reduced=animations.at(-1).element;
+    h.modal.motionQuery.setEnabled(false);expect(reduced.parentNode).toBeNull();expect(timers.size).toBe(0);
+    h.modal.motionQuery.setEnabled(true);picker.open();picker.close();const closing=animations.at(-1).element;h.modal.forceClose();expect(closing.parentNode).toBeNull();expect(timers.size).toBe(0);expect(h.modal.motionQuery.listeners.size).toBe(0);
+  }finally{if(animate)Element.prototype.animate=animate;else delete Element.prototype.animate;if(rect)Element.prototype.getBoundingClientRect=rect;else delete Element.prototype.getBoundingClientRect;if(!h.modal.closed)h.modal.forceClose();}
+});
+
+test("calibration starts with Parameters and slides directionally without rebuilding ink or retaining animations",async()=>{
+  const fs=require("fs"),path=require("path"),vm=require("vm"),{createRequire}=require("module");
+  const load=(relative,replace)=>{const filename=path.resolve(__dirname,relative),native=createRequire(filename),module={exports:{}};vm.runInNewContext(fs.readFileSync(filename,"utf8"),{module,require:name=>replace(name)??native(name)});return module.exports;};
+  const recorderModule=load("../src/symbol-recorder.js",name=>name==="obsidian"?{Modal:class {},Notice:class {}}:undefined);
+  const factory=load("../src/settings/modal.js",name=>name==="../symbol-recorder"?recorderModule:undefined).createSettingsModal;
+  const h=await harness({},"calibration",undefined,false,undefined,factory),modal=h.modal,viewport=modal.calibrationViewport,animations=[],timers=new Map();let sequence=0;
+  h.win.setTimeout=fn=>{timers.set(++sequence,fn);return sequence;};h.win.clearTimeout=id=>timers.delete(id);
+  h.win.getComputedStyle=()=>({opacity:"1",transform:"none",clipPath:"none",getPropertyValue:()=>""});
+  const animate=Element.prototype.animate,rect=Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect=()=>({left:20,top:20,right:620,bottom:420,width:600,height:400});
+  Element.prototype.animate=function(frames,options){const animation={element:this,frames,options,playState:"running",cancel(){this.playState="idle";}};animations.push(animation);return animation;};
+  try{
+    expect(modal.calibrationTabs.buttons.map(button=>button.textContent)).toEqual(["Параметры","Запись"]);expect(modal.calibrationPage).toBe("parameters");expect(modal.calibrationPanels.recording.hidden).toBe(true);
+    const recorder=modal.recorder.recorder;recorder.strokes=[[{x:20,y:30},{x:50,y:60}]];
+    modal.selectCalibration("recording");const forward=animations.filter(a=>a.element===modal.calibrationPanels.recording).at(-1);
+    expect(forward.frames[0].translate).toBe("100% 0");expect(modal.calibrationTransition).toBeTruthy();expect(viewport.querySelectorAll(".graphite-menu-snapshot")).toHaveLength(1);
+    recorder.down({pointerId:7,clientX:100,clientY:100,pressure:.6,preventDefault(){}});expect(recorder.active).toBeTruthy();
+    modal.selectCalibration("parameters");const backward=animations.filter(a=>a.element===modal.calibrationPanels.parameters).at(-1);
+    expect(backward.frames[0].translate).toBe("-100% 0");expect(forward.playState).toBe("idle");expect(recorder.active).toBeNull();expect(recorder.strokes).toHaveLength(1);expect(modal.recorder.recorder).toBe(recorder);
+    for(const page of ["recording","parameters","recording","parameters"])modal.selectCalibration(page);
+    expect(viewport.querySelectorAll(".graphite-menu-snapshot").length).toBeLessThanOrEqual(2);
+    modal.motionQuery.setEnabled(false);expect(modal.calibrationTransition).toBeNull();expect(viewport.querySelectorAll(".graphite-menu-snapshot")).toHaveLength(0);expect(timers.size).toBe(0);
+    const count=animations.length;modal.selectCalibration("recording");expect(animations).toHaveLength(count);expect(modal.calibrationPage).toBe("recording");
+    modal.motionQuery.setEnabled(true);modal.selectCalibration("parameters");h.win.emit("resize");expect(modal.calibrationTransition).toBeNull();
+    modal.selectCalibration("recording");modal.forceClose();expect(viewport.querySelectorAll(".graphite-menu-snapshot")).toHaveLength(0);expect(timers.size).toBe(0);expect(h.writes).toHaveLength(0);
+  }finally{if(animate)Element.prototype.animate=animate;else delete Element.prototype.animate;if(rect)Element.prototype.getBoundingClientRect=rect;else delete Element.prototype.getBoundingClientRect;if(!modal.closed)modal.forceClose();}
+});
+
+test("sandbox bridge always selects the editor draft across runtime refresh, Cancel and external reload",async()=>{
+  const h=await harness({},"pie"),draft=h.modal.drafts.get("pieLayout"),updates=[];
+  h.plugin.settings=h.store.confirmed;h.modal.piePanel={setLayout:(value,state)=>updates.push({value:clone(value),...state}),onClose(){}};
+  h.button(draft.host,"Очистить слот").emit("click");h.modal.refreshRuntime();expect(updates.at(-1).value.profiles[6].tools[0]).toBeNull();expect(updates.at(-1).draft).toBe(true);expect(h.writes).toHaveLength(0);
+  h.button(draft.host,"Отменить").emit("click");expect(updates.at(-1)).toEqual({value:h.store.confirmed.pieLayout,draft:false});
+  const external=clone(h.disk());external.pieLayout.count=8;h.setDisk(external);await h.store.reload();expect(updates.at(-1).value.count).toBe(8);expect(updates.at(-1).draft).toBe(false);h.modal.forceClose();
 });
