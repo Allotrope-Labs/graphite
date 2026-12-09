@@ -3,6 +3,7 @@ const assert = require("assert/strict");
 const path = require("path");
 const { BackgroundEngine } = require("../engine/background");
 const { GraphiteEngine } = require("../engine");
+const { documentFieldState } = require("../engine/field-profile");
 const { ellipseContainsStroke } = require("../engine/primitives");
 const { ALL_SYMBOLS, DEFAULT_TEMPLATES } = require("../engine/symbol-catalog");
 const { cleanSample } = require("../engine/symbol-templates");
@@ -12,11 +13,10 @@ const handwriting = require("./fixtures/glyphs").templates;
 async function main() {
   const background = new BackgroundEngine(path.resolve(__dirname, "../engine-worker.js"));
   const checks = [];
+  const state = engine => ({ ...engine.document, fieldState:documentFieldState(engine.document),
+    symbolSuggestions:engine.getSymbolSuggestions().map(({points,...item})=>item) });
   const run = async (engine, operation) => {
-    const result = await background.run(operation, engine.options, {
-      wetStrokes: engine.getWetStrokes(), nodes: engine.getNodes(), canvas: engine.document.canvas,
-      separations: engine.document.separations, strokeLinks:engine.document.strokeLinks
-    });
+    const result = await background.run(operation, engine.options, state(engine));
     assert.ok(result);
     engine.applyBackgroundResult(result, operation === "compile" ? "compile" : "preview");
   };
@@ -89,7 +89,7 @@ async function main() {
     assert.equal(held.getWetStrokes().find(s=>s.id==="ordinary-line").primitive,undefined);
     const writing=new GraphiteEngine(writingOptions);
     writing.addStroke(points([[0,0],[30,0],[30,40]]),{id:"writing-corner",startedAt:800,createdAt:1000});
-    const writingState=()=>({wetStrokes:writing.getWetStrokes(),nodes:writing.getNodes(),canvas:writing.document.canvas});
+    const writingState=()=>state(writing);
     const discardedWriting=await background.run("writing-preview",writing.options,writingState());
     assert.equal(discardedWriting.changedStrokes[0].primitive,"angle");
     writing.addStroke(points([[42,0],[47,40],[55,0],[65,40]]),{id:"next-letter",startedAt:1200,createdAt:2400});
@@ -137,7 +137,9 @@ async function main() {
     await run(ellipse,"primitive-preview");
     assert.ok(ellipse.getWetStrokes().find(s=>s.ellipse).ellipse.rx>base.rx);
     await run(ellipse,"compile");const node=ellipse.getNodes().find(n=>n.ellipse),before={...node.ellipse};
-    const crossing=ellipse.addStroke([{x:395,y:310},{x:480,y:310}],{preserveInk:true});
+    // Growth can shift the centre too. Use a long enough owned stroke that the
+    // fitted radius itself must exceed the original geometric-guess limit.
+    const crossing=ellipse.addStroke([{x:395,y:310},{x:600,y:310}],{preserveInk:true});
     assert.ok(node.ellipse.rx>before.rx);assert.equal(ellipse.lastStrokeChange.nodesChanged,true);
     assert.ok(node.ellipse.rx>base.rx*1.6);assert.equal(crossing.ellipseId,node.strokes[0].id);
     assert.ok(ellipseContainsStroke(node.ellipse,crossing));
@@ -155,7 +157,7 @@ async function main() {
     retryEllipse.compileWetStrokes();
     const retryNode=retryEllipse.getNodes()[0];
     retryEllipse.document.addWetStroke(retryEllipse.document.createStroke([{x:390,y:300},{x:420,y:300}]));
-    const retryState=()=>({wetStrokes:retryEllipse.getWetStrokes(),nodes:retryEllipse.getNodes(),canvas:retryEllipse.document.canvas});
+    const retryState=()=>state(retryEllipse);
     const discarded=await background.run("primitive-preview",retryEllipse.options,retryState());
     assert.equal(discarded.nodeGeometry.length,1);
     const retried=await background.run("primitive-preview",retryEllipse.options,retryState());

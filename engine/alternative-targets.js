@@ -1,5 +1,6 @@
 const { computeBBox, strokeSeparation } = require("./geometry");
-const { expandIntersections } = require("./stroke-selection");
+const { expandIntersections, ellipseTargets, visualInk } = require("./stroke-selection");
+const { strokeIdentityIds } = require("./stroke-identity");
 
 const WAVE_INTERACTION_CELLS = 3;
 const INTERIOR_EPSILON = 1e-5;
@@ -9,7 +10,7 @@ function boxesOverlap(a, b) {
 }
 
 function ownStrokeIds(stroke) {
-  return new Set([stroke.id, ...(stroke.primitiveSources || []).map(source => source.id)]);
+  return new Set(strokeIdentityIds(stroke));
 }
 
 function otherStrokes(shape, strokes) {
@@ -59,6 +60,40 @@ function rectangleHasTargets(shape, { strokes = [] } = {}) {
     { x: shape.bbox.maxX, y: shape.bbox.maxY }, { x: shape.bbox.minX, y: shape.bbox.maxY }
   ];
   return hasOtherStroke(shape, strokes, shape.bbox, stroke => strokeInPolygon(stroke, polygon));
+}
+
+// Common rectangle actions select complete logical ink, never intersection
+// chains or the bounding box of a rotated frame. Rectangle primitives are
+// convex, so endpoints strictly inside every half-plane prove containment of
+// each real segment; a `move` jump introduces no extra connecting segment.
+function rectangleTargets(shape, { strokes = [] } = {}) {
+  if (shape.primitive !== "rectangle") return [];
+  const polygon = (shape.points || []).filter((point,index,points) => !index || point.x !== points[index-1].x || point.y !== points[index-1].y);
+  if (polygon.length > 1 && polygon[0].x === polygon.at(-1).x && polygon[0].y === polygon.at(-1).y) polygon.pop();
+  if (polygon.length < 3 || polygon.some(point => point.move)) return [];
+  const area = polygon.reduce((sum,a,i) => { const b=polygon[(i+1)%polygon.length]; return sum+a.x*b.y-a.y*b.x; },0);
+  if (Math.abs(area) < INTERIOR_EPSILON) return [];
+  const sign = Math.sign(area);
+  const inside = point => polygon.every((a,i) => { const b=polygon[(i+1)%polygon.length], dx=b.x-a.x, dy=b.y-a.y;
+    return sign*(dx*(point.y-a.y)-dy*(point.x-a.x)) > INTERIOR_EPSILON*Math.hypot(dx,dy); });
+  const candidates = otherStrokes(shape,strokes), contained = new Set(candidates.filter(stroke => {
+    const ink = visualInk(stroke); return ink.points?.length && ink.points.every(inside);
+  }));
+  // Restored symbols can expose several visible paths of one logical stroke.
+  // A partial selection must never let an identity-based mutation reach the
+  // remaining paths outside the frame.
+  const excluded = new Set(candidates.filter(stroke => !contained.has(stroke)).flatMap(strokeIdentityIds));
+  return candidates.filter(stroke => contained.has(stroke) && !strokeIdentityIds(stroke).some(id => excluded.has(id)));
+}
+
+function alternativeTargets(shape, { strokes = [], cellSize = 16 } = {}) {
+  if (!shape) return [];
+  if (shape.primitive === "rectangle") return rectangleTargets(shape,{strokes});
+  if (shape.primitive === "wave") return waveTargets(shape,{strokes,cellSize});
+  if (shape.primitive !== "ellipse") return [];
+  const box=shape.bbox, ellipse=shape.ellipseBase || shape.ellipse || (box && {
+    cx:(box.minX+box.maxX)/2,cy:(box.minY+box.maxY)/2,rx:(box.maxX-box.minX)/2,ry:(box.maxY-box.minY)/2,rotation:0 });
+  return ellipseTargets(ellipse,otherStrokes(shape,strokes));
 }
 
 function ellipseHasTargets(shape, { strokes = [] } = {}) {
@@ -124,4 +159,4 @@ function inheritWaveColor(shape, context) {
   return true;
 }
 
-module.exports = { rectangleHasTargets, ellipseHasTargets, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
+module.exports = { rectangleHasTargets, rectangleTargets, alternativeTargets, ellipseHasTargets, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };

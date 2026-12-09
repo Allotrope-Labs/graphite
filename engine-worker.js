@@ -3008,6 +3008,56 @@ var require_arrows = __commonJS((exports2, module2) => {
   module2.exports = { ARROW_GAP_MS, continuousArrow, recognizeArrow };
 });
 
+// engine/recognition-options.js
+var require_recognition_options = __commonJS((exports2, module2) => {
+  var RECOGNITION_DEFAULTS = Object.freeze({
+    automaticFormatting: true,
+    recognizeLines: true,
+    recognizeRectangles: true,
+    recognizeAngles: true,
+    recognizeEllipses: true,
+    recognizeWaves: true,
+    angleSnap: true,
+    geometrySnap: true,
+    gridSnap: true,
+    rectanglePreset: "standard",
+    cornerPreset: "standard",
+    wavePreset: "standard",
+    lineSensitivity: 1,
+    ellipseSensitivity: 1,
+    lineMinVoxels: 12,
+    arrowGestures: true,
+    scratchErase: false
+  });
+  function normalizeRecognition(raw = {}) {
+    const value = {};
+    for (const [key, fallback] of Object.entries(RECOGNITION_DEFAULTS)) {
+      const item = raw?.[key];
+      value[key] = typeof fallback === "boolean" ? typeof item === "boolean" ? item : fallback : typeof fallback === "string" ? ["strict", "standard", "soft"].includes(item) ? item : fallback : Number.isFinite(item) ? Math.max(key === "lineMinVoxels" ? 1 : 0.5, Math.min(key === "lineMinVoxels" ? 64 : 2, item)) : fallback;
+    }
+    return value;
+  }
+  function recognitionFor(stroke, options) {
+    return stroke?.recognitionProfile ? { ...options, ...normalizeRecognition(stroke.recognitionProfile) } : options;
+  }
+  function primitiveEnabled(kind, options) {
+    if (options.automaticFormatting === false)
+      return false;
+    const key = {
+      line: "recognizeLines",
+      rectangle: "recognizeRectangles",
+      angle: "recognizeAngles",
+      "open-rectangle": "recognizeAngles",
+      ellipse: "recognizeEllipses",
+      wave: "recognizeWaves",
+      arrow: "arrowGestures"
+    }[kind];
+    return !key || options[key] !== false;
+  }
+  var presetFactor = (preset) => preset === "strict" ? 0.8 : preset === "soft" ? 1.2 : 1;
+  module2.exports = { RECOGNITION_DEFAULTS, normalizeRecognition, recognitionFor, primitiveEnabled, presetFactor };
+});
+
 // engine/ellipse-growth.js
 var require_ellipse_growth = __commonJS((exports2, module2) => {
   function fitEllipseBounds(ellipse, points, clearance) {
@@ -3459,6 +3509,7 @@ var require_primitives = __commonJS((exports2, module2) => {
   var { magnetizeStroke, magnetizeLineEnd } = require_paper();
   var { numericStroke } = require_ink_guard();
   var analysisGeometry = new WeakMap;
+  var { primitiveEnabled, presetFactor } = require_recognition_options();
   function analysisStroke(stroke) {
     if (stroke.points.length <= 1024)
       return stroke;
@@ -3578,6 +3629,8 @@ var require_primitives = __commonJS((exports2, module2) => {
     return normalized === 180 ? 0 : normalized;
   }
   function detectLine(stroke, options = {}) {
+    if (!primitiveEnabled("line", options))
+      return null;
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 2) {
       return null;
     }
@@ -3608,7 +3661,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     }
     const angleStep = PRIMITIVE_DEFAULTS.lineAngleStepDegrees * Math.PI / 180;
     const rawAngle = Math.atan2(last.y - first.y, last.x - first.x);
-    const snappedAngle = Math.round(rawAngle / angleStep) * angleStep;
+    const snappedAngle = options.angleSnap === false ? rawAngle : Math.round(rawAngle / angleStep) * angleStep;
     const half = chord / 2;
     const midX = (first.x + last.x) / 2;
     const midY = (first.y + last.y) / 2;
@@ -3631,7 +3684,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       points = magnetizeLineEnd([
         { ...first },
         { ...last, x: first.x + Math.cos(snappedAngle) * chord, y: first.y + Math.sin(snappedAngle) * chord }
-      ], options.canvas);
+      ], options.gridSnap === false ? null : options.canvas);
     }
     return {
       angle: normalizeLineAngle(snappedAngle * 180 / Math.PI),
@@ -3952,6 +4005,9 @@ var require_primitives = __commonJS((exports2, module2) => {
     return { extrema, amplitude, peakSpread: Math.min(...swings) / Math.max(...swings) };
   }
   function detectWave(stroke, options = {}) {
+    if (!primitiveEnabled("wave", options))
+      return null;
+    const tolerance = presetFactor(options.wavePreset);
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
       return null;
     }
@@ -4030,7 +4086,7 @@ var require_primitives = __commonJS((exports2, module2) => {
         backward += along[index - 1] - along[index];
       }
     }
-    if (backward > span * PRIMITIVE_DEFAULTS.waveMaxBacktrackRatio) {
+    if (backward > span * PRIMITIVE_DEFAULTS.waveMaxBacktrackRatio * tolerance) {
       return null;
     }
     const minAmplitude = Math.max(cellSize * PRIMITIVE_DEFAULTS.waveMinAmplitudeCells, span * PRIMITIVE_DEFAULTS.waveMinAmplitudeRatio);
@@ -4065,11 +4121,11 @@ var require_primitives = __commonJS((exports2, module2) => {
         return null;
       }
       const explained = 1 - fit.sse / linear.sse;
-      if (explained < PRIMITIVE_DEFAULTS.waveMinSineFit) {
+      if (explained < 1 - (1 - PRIMITIVE_DEFAULTS.waveMinSineFit) * tolerance) {
         return null;
       }
       const residual = Math.sqrt(fit.sse / normalized.length);
-      if (residual / fit.amplitude > PRIMITIVE_DEFAULTS.waveMaxResidualRatio) {
+      if (residual / fit.amplitude > PRIMITIVE_DEFAULTS.waveMaxResidualRatio * tolerance) {
         return null;
       }
       const residualSeries = across.map((value, index) => value - (linear.offset + linear.slope * normalized[index]));
@@ -4380,7 +4436,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     }
     return covered / length;
   }
-  function fitRectangleSides(points) {
+  function fitRectangleSides(points, tolerance = 1) {
     const bbox = computeBBox(points);
     const size = Math.min(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
     if (size <= 0)
@@ -4408,7 +4464,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     for (let index = 0;index < 4; index += 1) {
       const [a, b] = segments[index];
       const c = vertices[(index + 2) % 4];
-      if (cornerDeviation(a, b, c) > Math.PI / 5 || axisDeviation(a, b) > Math.PI * 0.21)
+      if (cornerDeviation(a, b, c) > Math.PI / 5 * tolerance || axisDeviation(a, b) > Math.PI * 0.21 * tolerance)
         return null;
       const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
       if (sign && Math.sign(cross) !== sign)
@@ -4440,11 +4496,13 @@ var require_primitives = __commonJS((exports2, module2) => {
       return null;
     distances.sort((a, b) => a - b);
     const mean = distances.reduce((sum, value) => sum + value, 0) / distances.length;
-    if (mean > 0.04 + 0.5 / size || distances[Math.floor(distances.length * 0.85)] > 0.09 + 1 / size)
+    if (mean > (0.04 + 0.5 / size) * tolerance || distances[Math.floor(distances.length * 0.85)] > (0.09 + 1 / size) * tolerance)
       return null;
     return { vertices, score: mean };
   }
   function detectShape(stroke, options = {}) {
+    if (options.automaticFormatting === false || options.recognizeAngles === false && options.recognizeRectangles === false)
+      return null;
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 3) {
       return null;
     }
@@ -4458,8 +4516,8 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (size < cellSize * PRIMITIVE_DEFAULTS.shapeMinSideCells) {
       return null;
     }
-    const rectangle = fitRectangleSides(stroke.points);
-    if (rectangle) {
+    const rectangle = fitRectangleSides(stroke.points, presetFactor(options.rectanglePreset));
+    if (rectangle && primitiveEnabled("rectangle", options)) {
       const snapped2 = snapVertices(rectangle.vertices, computeBBox(rectangle.vertices));
       const points2 = snapped2.concat([{ ...snapped2[0] }]);
       return {
@@ -4474,11 +4532,13 @@ var require_primitives = __commonJS((exports2, module2) => {
     }
     const rawFirst = stroke.points[0];
     const rawLast = stroke.points[stroke.points.length - 1];
-    const closureTolerance = Math.min(cellSize * PRIMITIVE_DEFAULTS.shapeClosureCells * sensitivity.factor, size * 0.2);
+    const closureTolerance = Math.min(cellSize * PRIMITIVE_DEFAULTS.shapeClosureCells * sensitivity.factor * presetFactor(options.rectanglePreset), size * 0.2);
     const closed = Math.hypot(rawLast.x - rawFirst.x, rawLast.y - rawFirst.y) <= closureTolerance;
     if (closed) {
+      if (!primitiveEnabled("rectangle", options))
+        return null;
       const vertices2 = rectangleVertices(stroke.points, rawBBox);
-      const axisTolerance2 = PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * Math.PI / 180;
+      const axisTolerance2 = PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * presetFactor(options.rectanglePreset) * Math.PI / 180;
       if (!vertices2 || vertices2.some((vertex, index) => axisDeviation(vertex, vertices2[(index + 1) % 4]) > axisTolerance2)) {
         return null;
       }
@@ -4496,6 +4556,8 @@ var require_primitives = __commonJS((exports2, module2) => {
         speedFactor: sensitivity.factor
       };
     }
+    if (!primitiveEnabled("angle", options))
+      return null;
     const epsilon = Math.max(2, Math.min(cellSize * PRIMITIVE_DEFAULTS.shapeRdpCells * sensitivity.factor, size * 0.06));
     let vertices = simplifyPoints(stroke.points, epsilon);
     if (vertices.length < 3) {
@@ -4507,7 +4569,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (vertices.length < 3 || vertices.length > 4) {
       return null;
     }
-    const axisTolerance = (PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg + Math.max(0, sensitivity.factor - 1) * 12) * Math.PI / 180;
+    const axisTolerance = (PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * presetFactor(options.cornerPreset) + Math.max(0, sensitivity.factor - 1) * 12) * Math.PI / 180;
     const cornerTolerance = axisTolerance;
     const segments = [];
     for (let index = 1;index < vertices.length; index += 1) {
@@ -4691,6 +4753,8 @@ var require_primitives = __commonJS((exports2, module2) => {
     return (ax * bx + ay * by) / (lengthA * lengthB);
   }
   function detectEllipse(stroke, options = {}) {
+    if (!primitiveEnabled("ellipse", options))
+      return null;
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
       return null;
     }
@@ -4984,8 +5048,26 @@ var require_primitives = __commonJS((exports2, module2) => {
           shapes.push(prepared);
         continue;
       }
+      const signature = JSON.stringify([
+        options.automaticFormatting,
+        options.recognizeLines,
+        options.recognizeAngles,
+        options.recognizeRectangles,
+        options.recognizeEllipses,
+        options.recognizeWaves,
+        options.arrowGestures,
+        options.lineSensitivity,
+        options.ellipseSensitivity,
+        options.lineMinVoxels,
+        options.angleSnap,
+        options.gridSnap,
+        options.rectanglePreset,
+        options.cornerPreset,
+        options.wavePreset,
+        options.cellSize
+      ]);
       const cached = cache?.get(stroke);
-      if (cached && cached.points === stroke.points) {
+      if (cached && cached.points === stroke.points && cached.signature === signature) {
         if (cached.result?.line)
           lines.push(cached.result);
         else if (cached.result?.shape)
@@ -4994,8 +5076,8 @@ var require_primitives = __commonJS((exports2, module2) => {
           textStrokes.push(stroke);
         continue;
       }
-      const remember = (result) => cache?.set(stroke, { points: stroke.points, result });
-      const arrow = options.arrowGestures !== false ? detectArrow(stroke) : null;
+      const remember = (result) => cache?.set(stroke, { points: stroke.points, result, signature });
+      const arrow = primitiveEnabled("arrow", options) ? detectArrow(stroke) : null;
       if (arrow) {
         const result = { stroke: require_ink_style().inheritCanonicalInk({
           ...stroke,
@@ -5038,7 +5120,7 @@ var require_primitives = __commonJS((exports2, module2) => {
         textStrokes.push(stroke);
       }
     }
-    if (options.canvas?.mode === "a4-grid") {
+    if (options.gridSnap !== false && options.canvas?.mode === "a4-grid") {
       for (const item of lines.concat(shapes)) {
         const stroke = magnetizeStroke(item.stroke, options.canvas);
         if (strokes.some((original) => original === item.stroke && original.primitive))
@@ -5478,9 +5560,14 @@ var require_stroke_width_modifiers = __commonJS((exports2, module2) => {
       if (increase)
         next.push({ id: retainedId || createId("stroke-width"), strokeIds: [...selected], increase });
       document.strokeWidthModifiers = next;
-      const wave = document.getContentStrokes().find((stroke) => stroke.id === consumeStrokeId && stroke.primitive === "wave");
+      const wave = document.getContentStrokes().find((stroke) => stroke.id === consumeStrokeId && ["wave", "ellipse"].includes(stroke.primitive));
       if (wave)
         document.removeStrokes([wave.id]);
+      if (wave) {
+        for (const stroke of document.getContentStrokes())
+          if (stroke.ellipseId === wave.id)
+            delete stroke.ellipseId;
+      }
       this.engine.recentGestureStrokes = [];
       if (recordHistory)
         this.engine.history.record({ label: "stroke-width", before, after: document.captureHistoryState() });
@@ -5847,7 +5934,7 @@ var require_stroke_color_groups = __commonJS((exports2, module2) => {
       const strokes = this.resolve(ids).filter((stroke) => stroke.id !== consumeStrokeId);
       if (!strokes.length)
         return false;
-      const document = this.engine.document, wave = document.getContentStrokes().find((stroke) => stroke.id === consumeStrokeId && stroke.primitive === "wave");
+      const document = this.engine.document, wave = document.getContentStrokes().find((stroke) => stroke.id === consumeStrokeId && ["wave", "ellipse"].includes(stroke.primitive));
       if (!wave && strokes.every((stroke) => sameColor(stroke.color, color)))
         return false;
       const before = recordHistory ? document.captureHistoryState() : null, selected = new Set(strokes.flatMap(strokeIdentityIds)), next = [];
@@ -5872,6 +5959,11 @@ var require_stroke_color_groups = __commonJS((exports2, module2) => {
       }
       if (wave)
         document.removeStrokes([wave.id]);
+      if (wave) {
+        for (const stroke of document.getContentStrokes())
+          if (stroke.ellipseId === wave.id)
+            delete stroke.ellipseId;
+      }
       this.engine.recentGestureStrokes = [];
       if (recordHistory)
         this.engine.history.record({ label: "text-color", before, after: document.captureHistoryState() });
@@ -7435,7 +7527,7 @@ var require_highlights = __commonJS((exports2, module2) => {
 // engine/document-format.js
 var require_document_format = __commonJS((exports2, module2) => {
   var DOCUMENT_FORMAT = "graphite";
-  var DOCUMENT_VERSION = 5;
+  var DOCUMENT_VERSION = 6;
   var DOCUMENT_FORMAT_VERSION = DOCUMENT_VERSION;
   module2.exports = { DOCUMENT_FORMAT, DOCUMENT_VERSION, DOCUMENT_FORMAT_VERSION };
 });
@@ -7650,6 +7742,184 @@ var require_field_topology = __commonJS((exports2, module2) => {
   };
 });
 
+// engine/field-profile.js
+var require_field_profile = __commonJS((exports2, module2) => {
+  var FIELD_DEFAULTS = Object.freeze({
+    cellSize: 32,
+    paddingCells: 0,
+    smoothingCells: 2,
+    blockingMaxGapCells: 16,
+    clusterXRadiusFast: 64,
+    clusterXRadiusSlow: 24,
+    clusterYRadius: 20,
+    fastTimeGapMs: 400,
+    lineTolerancePx: 16
+  });
+  var FIELD_KEYS = Object.freeze(Object.keys(FIELD_DEFAULTS).filter((key) => key !== "cellSize"));
+  var LIMITS = Object.freeze({
+    cellSize: [4, 128],
+    paddingCells: [0, 64],
+    smoothingCells: [0, 32],
+    blockingMaxGapCells: [0, 128],
+    clusterXRadiusFast: [1, 4096],
+    clusterXRadiusSlow: [1, 4096],
+    clusterYRadius: [1, 4096],
+    fastTimeGapMs: [0, 60000],
+    lineTolerancePx: [1, 4096]
+  });
+  function normalizeFieldState(raw = {}, fallback = FIELD_DEFAULTS) {
+    const state = {};
+    for (const key of Object.keys(FIELD_DEFAULTS)) {
+      const [min, max] = LIMITS[key];
+      const value = Number.isFinite(raw?.[key]) ? raw[key] : fallback?.[key] ?? FIELD_DEFAULTS[key];
+      state[key] = Math.max(min, Math.min(max, value));
+      if (["paddingCells", "smoothingCells", "blockingMaxGapCells"].includes(key))
+        state[key] = Math.round(state[key]);
+    }
+    return state;
+  }
+  function fieldProfile(raw = {}) {
+    const state = normalizeFieldState(raw);
+    return { version: 1, ...Object.fromEntries(FIELD_KEYS.map((key) => [key, state[key]])) };
+  }
+  function readFieldProfile(raw) {
+    if (!raw || raw.version !== 1 || FIELD_KEYS.some((key) => !Number.isFinite(raw[key]) || raw[key] < LIMITS[key][0] || raw[key] > LIMITS[key][1] || ["paddingCells", "smoothingCells", "blockingMaxGapCells"].includes(key) && !Number.isInteger(raw[key]))) {
+      throw new Error("Некорректный или неподдерживаемый профиль полей Graphite; исходный файл не изменён");
+    }
+    return fieldProfile(raw);
+  }
+  function mergeOptions(state) {
+    return {
+      lineTolerancePx: state.lineTolerancePx,
+      bridgeXRadiusPx: state.clusterXRadiusFast,
+      bridgeXRadiusSlowPx: state.clusterXRadiusSlow,
+      bridgeYRadiusPx: state.clusterYRadius,
+      bridgeTimeGapMs: state.fastTimeGapMs
+    };
+  }
+  function installFieldState(document, raw, { rebuild = false } = {}) {
+    const state = normalizeFieldState(raw);
+    document.fieldProfile = fieldProfile(state);
+    for (const key of ["cellSize", "paddingCells", "smoothingCells", "blockingMaxGapCells"])
+      document[key] = state[key];
+    document.canvas.cellSize = state.cellSize;
+    document.mergeOptions = mergeOptions(state);
+    if (document.grid?.cellSize !== state.cellSize)
+      document.grid = new (require_vdb_grid()).VDBGrid(state.cellSize);
+    if (rebuild) {
+      document.rebuildIndexesAndGrid();
+    }
+    return state;
+  }
+  function documentFieldState(document) {
+    return normalizeFieldState({
+      ...document.fieldProfile,
+      cellSize: document.cellSize,
+      paddingCells: document.paddingCells,
+      smoothingCells: document.smoothingCells,
+      blockingMaxGapCells: document.blockingMaxGapCells
+    });
+  }
+  module2.exports = {
+    FIELD_DEFAULTS,
+    FIELD_KEYS,
+    normalizeFieldState,
+    fieldProfile,
+    readFieldProfile,
+    mergeOptions,
+    installFieldState,
+    documentFieldState
+  };
+});
+
+// engine/symbol-templates.js
+var require_symbol_templates = __commonJS((exports2, module2) => {
+  var { CATALOG, CORE_SYMBOLS } = require_symbol_catalog();
+  var MIN_EXAMPLES = 5;
+  function cleanSample(raw, source = "personal") {
+    if (!raw || !CATALOG.has(raw.symbol) || !Array.isArray(raw.strokes) || raw.strokes.length < 1 || raw.strokes.length > 12)
+      return null;
+    let count = 0;
+    const strokes = raw.strokes.map((stroke) => {
+      if (!Array.isArray(stroke) || !stroke.length || stroke.length > 4096)
+        return null;
+      return stroke.map((point) => {
+        count += 1;
+        const x = Array.isArray(point) ? point[0] : point?.x, y = Array.isArray(point) ? point[1] : point?.y;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e7 || Math.abs(y) > 1e7)
+          return null;
+        const pressure = Array.isArray(point) ? point[2] : point.pressure;
+        return [
+          x,
+          y,
+          Math.max(0, Math.min(1, Number.isFinite(pressure) ? pressure : 0.5)),
+          Number.isFinite(Array.isArray(point) ? point[3] : point.t) ? Array.isArray(point) ? point[3] : point.t : 0
+        ];
+      });
+    });
+    if (count > 8192 || strokes.some((stroke) => !stroke || stroke.some((point) => !point)))
+      return null;
+    if (raw.symbol !== "•") {
+      const points = strokes.flat(), xs = points.map((point) => point[0]), ys = points.map((point) => point[1]);
+      if (Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < 1)
+        return null;
+    }
+    return {
+      id: typeof raw.id === "string" ? raw.id : `sample_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      symbol: raw.symbol,
+      strokes,
+      source,
+      cellSize: Number.isFinite(raw.cellSize) && raw.cellSize >= 4 ? raw.cellSize : 32
+    };
+  }
+  function normalizeSymbolSettings(raw = {}) {
+    if (!raw || typeof raw !== "object")
+      raw = {};
+    const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
+    return {
+      version: 1,
+      enabled: mode !== "off",
+      mode,
+      standaloneBullets: raw.standaloneBullets === true,
+      gestureMode: ["off", "veto", "soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
+      sensitivity: Number.isFinite(raw.sensitivity) ? Math.max(0.5, Math.min(1, raw.sensitivity)) : 0.75,
+      packs: Array.isArray(raw.packs) ? raw.packs.filter((id) => typeof id === "string") : [],
+      greek: Array.isArray(raw.greek) ? raw.greek.filter((id) => CATALOG.get(id)?.pack === "greek") : [],
+      samples: (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
+      debugSamples: (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean)
+    };
+  }
+  function sampleCounts(samples = []) {
+    const counts = new Map;
+    for (const sample of samples)
+      counts.set(sample.symbol, (counts.get(sample.symbol) || 0) + 1);
+    return counts;
+  }
+  function missingCalibration(settings) {
+    const counts = sampleCounts(settings?.samples);
+    return CORE_SYMBOLS.filter((symbol) => (counts.get(symbol) || 0) < MIN_EXAMPLES);
+  }
+  function importSamples(text, source = "personal") {
+    const raw = JSON.parse(text);
+    if (raw?.version !== 1 || !["graphite-templates", "graphite-personal-templates"].includes(raw.format) || !Array.isArray(raw.templates) || raw.templates.length > 5000) {
+      throw new Error("Ожидается JSON-база Graphite версии 1.");
+    }
+    const samples = raw.templates.map((item) => cleanSample(item, source));
+    if (samples.some((sample) => !sample))
+      throw new Error("В базе есть неизвестный символ или некорректные точки.");
+    return samples;
+  }
+  function exportSamples(samples, debug = false) {
+    return JSON.stringify({
+      format: debug ? "graphite-templates" : "graphite-personal-templates",
+      version: 1,
+      provenance: "Recorded pen samples",
+      templates: samples.map((sample) => ({ ...sample, pack: CATALOG.get(sample.symbol)?.pack }))
+    }, null, 2);
+  }
+  module2.exports = { MIN_EXAMPLES, cleanSample, normalizeSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };
+});
+
 // engine/document.js
 var require_document = __commonJS((exports2, module2) => {
   var { VDBGrid } = require_vdb_grid();
@@ -7702,6 +7972,9 @@ var require_document = __commonJS((exports2, module2) => {
   }
   function isBarrierNode(node) {
     return isFieldBarrier(node);
+  }
+  function cloneRecognition(value) {
+    return value ? cloneValue(value) : value;
   }
   function ellipseRhoAt(ellipse, x, y) {
     const dx = x - ellipse.cx;
@@ -7837,6 +8110,7 @@ var require_document = __commonJS((exports2, module2) => {
       };
     }
   }
+  var { fieldProfile, readFieldProfile, normalizeFieldState, installFieldState, documentFieldState } = require_field_profile();
 
   class GraphiteDocument {
     constructor(options = {}) {
@@ -7876,6 +8150,13 @@ var require_document = __commonJS((exports2, module2) => {
       this.canvasHeight = Number.isFinite(options.canvasHeight) ? options.canvasHeight : this.canvas.height;
       this.canvas.cellSize = this.cellSize;
       this.canvas.height = this.canvasHeight;
+      installFieldState(this, normalizeFieldState({
+        ...options,
+        cellSize: this.cellSize,
+        paddingCells: this.paddingCells,
+        smoothingCells: this.smoothingCells,
+        blockingMaxGapCells: this.blockingMaxGapCells
+      }));
     }
     getWetStrokes() {
       return this.wetStrokes;
@@ -7951,6 +8232,7 @@ var require_document = __commonJS((exports2, module2) => {
       if (!changed) {
         return false;
       }
+      this.fieldProfile = fieldProfile({ ...this.fieldProfile, ...options });
       this.grid = new VDBGrid(this.cellSize);
       this.canvas.cellSize = this.cellSize;
       this.rebuildIndexesAndGrid();
@@ -7959,6 +8241,9 @@ var require_document = __commonJS((exports2, module2) => {
     }
     captureState() {
       return {
+        fieldState: documentFieldState(this),
+        canvas: { ...this.canvas },
+        recognitionProfile: cloneRecognition(this.recognitionProfile),
         wetStrokes: cloneValue(this.wetStrokes),
         nodes: cloneValue(this.nodes),
         separations: cloneValue(this.separations),
@@ -7998,6 +8283,9 @@ var require_document = __commonJS((exports2, module2) => {
         return copy;
       };
       return {
+        fieldState: documentFieldState(this),
+        canvas: { ...this.canvas },
+        recognitionProfile: cloneRecognition(this.recognitionProfile),
         wetStrokes: this.wetStrokes.map(copyStroke),
         nodes: this.nodes.map(copyNode),
         separations: cloneValue(this.separations),
@@ -8021,6 +8309,13 @@ var require_document = __commonJS((exports2, module2) => {
       if (!state) {
         return;
       }
+      if (state.canvas) {
+        this.canvas = { ...state.canvas };
+        this.canvasHeight = state.canvas.height;
+      }
+      if (state.fieldState)
+        installFieldState(this, state.fieldState);
+      this.recognitionProfile = cloneRecognition(state.recognitionProfile);
       this.wetStrokes = cloneValue(state.wetStrokes || []);
       this.nodes = cloneValue(state.nodes || []);
       this.separations = normalizeSeparations(state.separations);
@@ -8036,7 +8331,6 @@ var require_document = __commonJS((exports2, module2) => {
       this.highlights = normalizeHighlights(state.highlights);
       this.highlightRevision++;
       this.rebuildIndexesAndGrid();
-      this.mergeContentNodesByFieldOverlap();
       reconcileHighlights(this);
     }
     retractWetAppend(before, after) {
@@ -8847,6 +9141,8 @@ var require_document = __commonJS((exports2, module2) => {
         ...this.extraData,
         format: DOCUMENT_FORMAT,
         version: DOCUMENT_VERSION,
+        fieldProfile: this.fieldProfile,
+        ...this.wetStrokes.length && this.recognitionProfile ? { recognitionProfile: this.recognitionProfile } : {},
         ...this.captureInk ? { captureInk: true } : {},
         canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
         wetStrokes: this.wetStrokes,
@@ -8906,7 +9202,7 @@ var require_document = __commonJS((exports2, module2) => {
       return chunks.join("");
     }
     static fromJSON(raw, options = {}) {
-      const document = new GraphiteDocument(options);
+      let document = new GraphiteDocument(options);
       if (typeof raw !== "string" || raw.trim() === "") {
         return document;
       }
@@ -8917,6 +9213,7 @@ var require_document = __commonJS((exports2, module2) => {
         throw new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause: error });
       }
       if (Array.isArray(data)) {
+        document = new GraphiteDocument(options.legacyFieldDefaults || options);
         for (const rawStroke of data) {
           const stroke = normalizeStroke(rawStroke);
           if (stroke) {
@@ -8930,7 +9227,21 @@ var require_document = __commonJS((exports2, module2) => {
       }
       if (data.format && data.format !== DOCUMENT_FORMAT || data.version != null && data.version > DOCUMENT_VERSION)
         throw new Error("Эта версия документа Graphite пока не поддерживается");
-      const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
+      const legacy = options.legacyFieldDefaults || options;
+      const profile = data.version >= 6 ? readFieldProfile(data.fieldProfile) : data.fieldProfile ? readFieldProfile(data.fieldProfile) : fieldProfile(legacy);
+      if (data.version >= 6 && (!Number.isFinite(data.canvas?.cellSize) || data.canvas.cellSize < 4 || data.canvas.cellSize > 128))
+        throw new Error("Некорректный размер клетки Graphite; исходный файл не изменён");
+      document = new GraphiteDocument({
+        ...legacy,
+        ...profile,
+        cellSize: Number.isFinite(data.canvas?.cellSize) && data.canvas.cellSize >= 4 && data.canvas.cellSize <= 128 ? data.canvas.cellSize : legacy.cellSize
+      });
+      if (data.recognitionProfile && typeof data.recognitionProfile === "object") {
+        document.recognitionProfile = require_recognition_options().normalizeRecognition(data.recognitionProfile);
+        if (data.recognitionProfile.symbols)
+          document.recognitionProfile.symbols = require_symbol_templates().normalizeSymbolSettings(data.recognitionProfile.symbols);
+      }
+      const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
       document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
       document.captureInk = data.captureInk === true;
       document.separations = normalizeSeparations(data.separations);
@@ -8982,6 +9293,7 @@ var require_document = __commonJS((exports2, module2) => {
     }
   }
   module2.exports = {
+    cloneRecognition,
     DEFAULT_BLOCKING_MAX_GAP_CELLS,
     DEFAULT_CELL_SIZE,
     DEFAULT_PADDING_CELLS,
@@ -8995,14 +9307,15 @@ var require_document = __commonJS((exports2, module2) => {
 // engine/alternative-targets.js
 var require_alternative_targets = __commonJS((exports2, module2) => {
   var { computeBBox, strokeSeparation } = require_geometry();
-  var { expandIntersections } = require_stroke_selection();
+  var { expandIntersections, ellipseTargets, visualInk } = require_stroke_selection();
+  var { strokeIdentityIds } = require_stroke_identity();
   var WAVE_INTERACTION_CELLS = 3;
   var INTERIOR_EPSILON = 0.00001;
   function boxesOverlap(a, b) {
     return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
   }
   function ownStrokeIds(stroke) {
-    return new Set([stroke.id, ...(stroke.primitiveSources || []).map((source) => source.id)]);
+    return new Set(strokeIdentityIds(stroke));
   }
   function otherStrokes(shape, strokes) {
     const ownIds = ownStrokeIds(shape);
@@ -9057,6 +9370,50 @@ var require_alternative_targets = __commonJS((exports2, module2) => {
       { x: shape.bbox.minX, y: shape.bbox.maxY }
     ];
     return hasOtherStroke(shape, strokes, shape.bbox, (stroke) => strokeInPolygon(stroke, polygon));
+  }
+  function rectangleTargets(shape, { strokes = [] } = {}) {
+    if (shape.primitive !== "rectangle")
+      return [];
+    const polygon = (shape.points || []).filter((point, index, points) => !index || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
+    if (polygon.length > 1 && polygon[0].x === polygon.at(-1).x && polygon[0].y === polygon.at(-1).y)
+      polygon.pop();
+    if (polygon.length < 3 || polygon.some((point) => point.move))
+      return [];
+    const area = polygon.reduce((sum, a, i) => {
+      const b = polygon[(i + 1) % polygon.length];
+      return sum + a.x * b.y - a.y * b.x;
+    }, 0);
+    if (Math.abs(area) < INTERIOR_EPSILON)
+      return [];
+    const sign = Math.sign(area);
+    const inside = (point) => polygon.every((a, i) => {
+      const b = polygon[(i + 1) % polygon.length], dx = b.x - a.x, dy = b.y - a.y;
+      return sign * (dx * (point.y - a.y) - dy * (point.x - a.x)) > INTERIOR_EPSILON * Math.hypot(dx, dy);
+    });
+    const candidates = otherStrokes(shape, strokes), contained = new Set(candidates.filter((stroke) => {
+      const ink = visualInk(stroke);
+      return ink.points?.length && ink.points.every(inside);
+    }));
+    const excluded = new Set(candidates.filter((stroke) => !contained.has(stroke)).flatMap(strokeIdentityIds));
+    return candidates.filter((stroke) => contained.has(stroke) && !strokeIdentityIds(stroke).some((id) => excluded.has(id)));
+  }
+  function alternativeTargets(shape, { strokes = [], cellSize = 16 } = {}) {
+    if (!shape)
+      return [];
+    if (shape.primitive === "rectangle")
+      return rectangleTargets(shape, { strokes });
+    if (shape.primitive === "wave")
+      return waveTargets(shape, { strokes, cellSize });
+    if (shape.primitive !== "ellipse")
+      return [];
+    const box = shape.bbox, ellipse = shape.ellipseBase || shape.ellipse || box && {
+      cx: (box.minX + box.maxX) / 2,
+      cy: (box.minY + box.maxY) / 2,
+      rx: (box.maxX - box.minX) / 2,
+      ry: (box.maxY - box.minY) / 2,
+      rotation: 0
+    };
+    return ellipseTargets(ellipse, otherStrokes(shape, strokes));
   }
   function ellipseHasTargets(shape, { strokes = [] } = {}) {
     const box = shape.bbox;
@@ -9133,7 +9490,7 @@ var require_alternative_targets = __commonJS((exports2, module2) => {
     shape.color = color;
     return true;
   }
-  module2.exports = { rectangleHasTargets, ellipseHasTargets, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
+  module2.exports = { rectangleHasTargets, rectangleTargets, alternativeTargets, ellipseHasTargets, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
 });
 
 // engine/pipeline.js
@@ -9592,6 +9949,8 @@ var require_snapping = __commonJS((exports2, module2) => {
     return line ? { stroke: line.stroke, targets } : null;
   }
   function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
+    if (options.automaticFormatting === false || options.geometrySnap === false)
+      return null;
     if (rawTargets.length === 0)
       return null;
     const stroke = asPrimitive(rawStroke, options);
@@ -9653,7 +10012,10 @@ var require_snapping = __commonJS((exports2, module2) => {
         const count = Number(Boolean(start)) + Number(Boolean(end));
         const score = count * 100 + (merged ? 25 : 0) - (start ? distance(stroke.points[0], start.point) : 0) - (end ? distance(stroke.points[last], end.point) : 0);
         if (!best || score > best.score) {
-          best = { score, stroke: merged ? merged.stroke : snapped, targets: merged ? merged.targets : [] };
+          const result = merged ? merged.stroke : snapped;
+          if (!require_recognition_options().primitiveEnabled(result.primitive, options))
+            continue;
+          best = { score, stroke: result, targets: merged ? merged.targets : [] };
         }
       }
     }
@@ -13107,6 +13469,8 @@ var require_engine = __commonJS((exports2, module2) => {
   var { originIds, canCombineSources } = require_stroke_identity();
   var { sameInkKind } = require_comment_ink();
   var { isFieldBarrier } = require_field_policy();
+  var { normalizeFieldState, installFieldState, documentFieldState } = require_field_profile();
+  var { normalizeRecognition, RECOGNITION_DEFAULTS } = require_recognition_options();
   var ENGINE_DEFAULTS = {
     cellSize: 32,
     clusterXRadiusFast: 64,
@@ -13133,6 +13497,7 @@ var require_engine = __commonJS((exports2, module2) => {
     constructor(options = {}, { symbolMatcher } = {}) {
       this.options = {
         ...ENGINE_DEFAULTS,
+        ...RECOGNITION_DEFAULTS,
         ...options,
         cellSize: pickNumber(options.cellSize, ENGINE_DEFAULTS.cellSize),
         clusterXRadiusFast: pickNumber(options.clusterXRadiusFast, ENGINE_DEFAULTS.clusterXRadiusFast),
@@ -13151,15 +13516,12 @@ var require_engine = __commonJS((exports2, module2) => {
         arrowGestures: typeof options.arrowGestures === "boolean" ? options.arrowGestures : ENGINE_DEFAULTS.arrowGestures
       };
       this.history = new HistoryStack(this.options.historyLimit);
-      this.document = new GraphiteDocument({
-        cellSize: this.options.cellSize,
-        paddingCells: this.options.paddingCells,
-        smoothingCells: this.options.smoothingCells,
-        blockingMaxGapCells: this.options.blockingMaxGapCells
-      });
+      this.recognitionRevision = 0;
+      this.legacyFieldDefaults = normalizeFieldState(options.legacyFieldDefaults || this.options);
+      this.document = new GraphiteDocument(this.options);
       this.document.mergeOptions = this.getMergeOptions();
       this.primitiveCache = new WeakMap;
-      this.symbolMatcher = symbolMatcher || (options.symbols?.enabled && options.symbols.mode !== "off" ? new SymbolMatcher(options.symbols) : null);
+      this.symbolMatcher = symbolMatcher || (options.symbols?.enabled && options.symbols.mode !== "off" && this.options.automaticFormatting !== false ? new SymbolMatcher(options.symbols) : null);
       this.symbolSuggestions = [];
       this.pipeline = this.createPipeline();
       this.recentGestureStrokes = [];
@@ -13251,6 +13613,12 @@ var require_engine = __commonJS((exports2, module2) => {
       if (Number.isFinite(options.ellipseSensitivity)) {
         this.options.ellipseSensitivity = Math.max(0.5, Math.min(2, options.ellipseSensitivity));
       }
+      Object.assign(this.options, normalizeRecognition({ ...this.options, ...options }));
+      this.document.fieldProfile = require_field_profile().fieldProfile(this.options);
+      if (this.document.wetStrokes.length)
+        this.document.recognitionProfile = this.recognitionSnapshot();
+      this.pendingRecognition = null;
+      this.recognitionRevision++;
       this.document.mergeOptions = this.getMergeOptions();
       const mergeOptionsChanged = Object.keys(this.document.mergeOptions).some((key) => this.document.mergeOptions[key] !== previousMergeOptions[key]);
       let changed = this.document.configure({
@@ -13267,20 +13635,27 @@ var require_engine = __commonJS((exports2, module2) => {
       return changed || previousLineSensitivity !== this.options.lineSensitivity;
     }
     load(raw) {
+      const desired = this.pendingRecognition || this.recognitionSnapshot();
       const document = GraphiteDocument.fromJSON(raw, {
-        cellSize: this.options.cellSize,
-        paddingCells: this.options.paddingCells,
-        smoothingCells: this.options.smoothingCells,
-        blockingMaxGapCells: this.options.blockingMaxGapCells
+        ...documentFieldState(this.document),
+        legacyFieldDefaults: this.legacyFieldDefaults
       });
       this.symbolSuggestions = [];
       this.primitiveCache = new WeakMap;
       this.recentGestureStrokes = [];
       this.document = document;
+      this.recognitionBusy = false;
+      this.pendingRecognition = null;
       if (this.document.captureInk)
         this.enableInkCapture();
-      this.document.mergeOptions = this.getMergeOptions();
-      this.options.cellSize = this.document.cellSize;
+      if (document.recognitionProfile && document.wetStrokes.length) {
+        this.pendingRecognition = desired;
+        Object.assign(this.options, document.recognitionProfile);
+      } else
+        Object.assign(this.options, desired);
+      this.refreshSymbolMatcher();
+      this.recognitionRevision++;
+      this.syncFieldOptions();
       this.document.rebuildIndexesAndGrid();
       this.document.mergeContentNodesByFieldOverlap();
       this.pipeline = this.createPipeline();
@@ -13299,6 +13674,80 @@ var require_engine = __commonJS((exports2, module2) => {
       for (const stroke of this.getContentStrokes())
         if (!stroke.primitive)
           stroke.preserveInk = true;
+    }
+    syncFieldOptions() {
+      Object.assign(this.options, documentFieldState(this.document));
+      this.document.mergeOptions = this.getMergeOptions();
+      this.primitiveCache = new WeakMap;
+      this.pipeline = this.createPipeline();
+    }
+    configureRecognition(partial) {
+      const base = this.pendingRecognition || this.recognitionSnapshot();
+      const next = { ...normalizeRecognition({ ...base, ...partial }), symbols: Object.hasOwn(partial, "symbols") ? partial.symbols : base.symbols };
+      if (JSON.stringify(next) === JSON.stringify(base))
+        return false;
+      this.pendingRecognition = require_document().cloneRecognition(next);
+      this.applyPendingRecognition();
+      return true;
+    }
+    recognitionSnapshot() {
+      return require_document().cloneRecognition({ ...normalizeRecognition(this.options), symbols: this.options.symbols });
+    }
+    refreshSymbolMatcher() {
+      this.symbolMatcher = this.options.symbols?.enabled && this.options.symbols.mode !== "off" && this.options.automaticFormatting !== false ? new SymbolMatcher(this.options.symbols) : null;
+      this.symbolSuggestions = [];
+    }
+    beginRecognitionBatch() {
+      this.applyPendingRecognition();
+      this.recognitionBusy = true;
+      if (!this.document.wetStrokes.length)
+        this.document.recognitionProfile = this.recognitionSnapshot();
+    }
+    endRecognitionBatch() {
+      this.recognitionBusy = false;
+      return this.applyPendingRecognition();
+    }
+    restoreRecognition() {
+      const desired = this.pendingRecognition || this.recognitionSnapshot();
+      if (this.document.wetStrokes.length && this.document.recognitionProfile) {
+        this.pendingRecognition = desired;
+        Object.assign(this.options, this.document.recognitionProfile);
+      } else {
+        this.pendingRecognition = desired;
+        this.applyPendingRecognition();
+      }
+      this.refreshSymbolMatcher();
+      this.recognitionRevision++;
+    }
+    applyPendingRecognition() {
+      if (!this.pendingRecognition || this.document.wetStrokes.length || this.recognitionBusy || this.recognitionReplay)
+        return false;
+      const next = this.pendingRecognition;
+      this.pendingRecognition = null;
+      Object.assign(this.options, next);
+      this.refreshSymbolMatcher();
+      this.recognitionRevision++;
+      this.primitiveCache = new WeakMap;
+      this.recentGestureStrokes = [];
+      this.pipeline = this.createPipeline();
+      return true;
+    }
+    rebuildFields(raw) {
+      const next = normalizeFieldState(raw), current = documentFieldState(this.document);
+      if (JSON.stringify(next) === JSON.stringify(current))
+        return false;
+      const before = this.document.captureHistoryState();
+      try {
+        installFieldState(this.document, next, { rebuild: true });
+        this.document.mergeContentNodesByFieldOverlap();
+        this.syncFieldOptions();
+        this.history.record({ label: "field-profile", before, after: this.document.captureHistoryState() });
+        return true;
+      } catch (error) {
+        this.document.restoreState(before);
+        this.syncFieldOptions();
+        throw error;
+      }
     }
     preparePrimitiveStrokes(options = {}) {
       return require_cooperative().drain(this.preparePrimitiveSteps(options));
@@ -13412,26 +13861,31 @@ var require_engine = __commonJS((exports2, module2) => {
         return 0;
       for (const stroke of pending)
         this.document.removeWetStroke(stroke.id, { preserveHighlights: true });
-      for (const stroke of pending) {
-        yield;
-        const result = this.addStroke(stroke.points, {
-          ...stroke,
-          resolvePrimitives: true,
-          resolveWriting: true,
-          recordHistory: false,
-          skipErase: true,
-          deferLinkPruning: true
-        });
-        if (options.writingOnly && result && !result.primitive && !result.writingText) {
-          const primitive = extractPrimitives([result], { ...this.options, canvas: this.document.canvas });
-          const fitted = primitive.shapes[0];
-          if (fitted && !this.symbolMatcher?.reservesPrimitive(result, fitted.stroke.primitive, this.document.cellSize))
-            Object.assign(result, fitted.stroke);
+      this.recognitionReplay = true;
+      try {
+        for (const stroke of pending) {
+          yield;
+          const result = this.addStroke(stroke.points, {
+            ...stroke,
+            resolvePrimitives: true,
+            resolveWriting: true,
+            recordHistory: false,
+            skipErase: true,
+            deferLinkPruning: true
+          });
+          if (options.writingOnly && result && !result.primitive && !result.writingText) {
+            const primitive = extractPrimitives([result], { ...this.options, canvas: this.document.canvas });
+            const fitted = primitive.shapes[0];
+            if (fitted && !this.symbolMatcher?.reservesPrimitive(result, fitted.stroke.primitive, this.document.cellSize))
+              Object.assign(result, fitted.stroke);
+          }
+          if (result && !result.primitive) {
+            result.points = stroke.points;
+            result.bbox = stroke.bbox;
+          }
         }
-        if (result && !result.primitive) {
-          result.points = stroke.points;
-          result.bbox = stroke.bbox;
-        }
+      } finally {
+        this.recognitionReplay = false;
       }
       this.document.rebuildIndexesAndGrid();
       pruneStrokeLinks(this.document);
@@ -13597,6 +14051,8 @@ var require_engine = __commonJS((exports2, module2) => {
       } else if (result.symbolChanged) {
         this.history.record({ label: "symbols", before, after: document.captureHistoryState() });
       }
+      if (operation === "compile")
+        this.applyPendingRecognition();
       return true;
     }
     getWetVdbPreview(filter) {
@@ -13626,11 +14082,15 @@ var require_engine = __commonJS((exports2, module2) => {
         stroke.ellipseId = peer.ellipseId;
     }
     addStroke(rawPoints, meta = {}) {
+      this.applyPendingRecognition();
+      this.recognitionBusy = false;
       this.lastStrokeChange = { nodesChanged: false };
       let stroke = this.document.createStroke(rawPoints, meta);
       if (!stroke) {
         return null;
       }
+      if (!this.document.wetStrokes.length && !this.recognitionReplay)
+        this.document.recognitionProfile = this.recognitionSnapshot();
       if (meta.manualTransform === true) {
         stroke.manualTransform = true;
         if (typeof meta.ellipseId === "string" && meta.ellipseId)
@@ -13669,7 +14129,7 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
       this.bindStrokeToEllipse(stroke, meta);
-      if (this.document.captureInk || meta.preserveInk) {
+      if (this.document.captureInk || meta.preserveInk || this.options.automaticFormatting === false) {
         stroke.preserveInk = true;
         stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
         this.document.addWetStroke(stroke);
@@ -13754,7 +14214,7 @@ var require_engine = __commonJS((exports2, module2) => {
           targets.push({ node, stroke: { ...node.strokes[0], primitive: node.primitive || node.strokes[0].primitive } });
         }
       }
-      let snapped = arrow && arrow.pending ? null : snapPrimitiveStroke(stroke, targets, {
+      let snapped = arrow && arrow.pending || this.options.geometrySnap === false ? null : snapPrimitiveStroke(stroke, targets, {
         ...this.options,
         deferLines,
         isPendingSymbolPath: this.symbolMatcher ? (item) => this.symbolMatcher.isPendingPath(item, "line", this.document.cellSize) : undefined
@@ -13773,7 +14233,7 @@ var require_engine = __commonJS((exports2, module2) => {
         snapped = null;
       }
       if (snapped) {
-        stroke = magnetizeStroke(snapped.stroke, this.document.canvas);
+        stroke = this.options.gridSnap === false ? snapped.stroke : magnetizeStroke(snapped.stroke, this.document.canvas);
         for (const target of snapped.targets) {
           if (!target.node)
             this.document.removeWetStroke(target.stroke.id, { preserveHighlights: true });
@@ -13931,6 +14391,7 @@ var require_engine = __commonJS((exports2, module2) => {
         before,
         after: this.document.captureHistoryState()
       });
+      this.applyPendingRecognition();
       return record;
     }
     setStrokeColor(strokeIds, color, { consumeStrokeId } = {}) {
@@ -14025,6 +14486,8 @@ var require_engine = __commonJS((exports2, module2) => {
         return null;
       }
       this.document.restoreState(entry.before);
+      this.restoreRecognition();
+      this.syncFieldOptions();
       return entry.label;
     }
     redo() {
@@ -14035,7 +14498,10 @@ var require_engine = __commonJS((exports2, module2) => {
         return null;
       }
       this.document.restoreState(entry.after);
-      this.adaptEllipses();
+      this.restoreRecognition();
+      this.syncFieldOptions();
+      if (entry.label !== "field-profile")
+        this.adaptEllipses();
       return entry.label;
     }
     canUndo() {
@@ -14149,6 +14615,7 @@ var require_background_state = __commonJS((exports2, module2) => {
       geometryVersions,
       incremental,
       removed,
+      fieldState: state.fieldState,
       canvas: state.canvas,
       separations: state.separations || [],
       strokeLinks: state.strokeLinks || [],
@@ -14166,6 +14633,7 @@ var require_background_state = __commonJS((exports2, module2) => {
         nodes: (reserve.nodes || []).map((node) => ({ ...require_retained_content().nodeReferences(node), strokes: [] }))
       })),
       symbolSuggestions: state.symbolSuggestions,
+      recognitionProfile: state.recognitionProfile,
       wetStrokes: state.wetStrokes.map((stroke) => stroke.id),
       nodes: state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((stroke) => stroke.id) }))
     };
@@ -14222,6 +14690,7 @@ var require_background_state = __commonJS((exports2, module2) => {
       }
     }
     return {
+      fieldState: packed.fieldState,
       canvas: packed.canvas,
       separations: packed.separations || [],
       strokeLinks: packed.strokeLinks || [],
@@ -14234,6 +14703,7 @@ var require_background_state = __commonJS((exports2, module2) => {
       contentReserves: packed.contentReserves || [],
       retainedStrokeIds: packed.retainedStrokeIds || [],
       wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
+      recognitionProfile: packed.recognitionProfile,
       nodes: packed.nodes.map((node) => ({ ...node, strokes: node.strokes.map((id) => byId.get(id)) }))
     };
   }
@@ -14266,7 +14736,7 @@ var require_background_processor = __commonJS((exports2, module2) => {
       const cancelled = () => isCancelled?.() || signal && Atomics.load(signal, 0) !== 0;
       try {
         if (options)
-          currentOptions = options;
+          currentOptions = { ...options, ...packed.recognitionProfile };
         const nextKey = JSON.stringify(currentOptions);
         if (!engine || optionsKey !== nextKey) {
           engine = new GraphiteEngine(currentOptions, { symbolMatcher });
@@ -14286,13 +14756,19 @@ var require_background_processor = __commonJS((exports2, module2) => {
         const oldCanvas = document.canvas;
         if (state.canvas)
           document.canvas = { ...state.canvas };
+        const fieldChanged = state.fieldState && !equalValue(require_field_profile().documentFieldState(document), state.fieldState);
+        if (fieldChanged) {
+          require_field_profile().installFieldState(document, state.fieldState);
+          engine.syncFieldOptions();
+        }
+        document.recognitionProfile = state.recognitionProfile;
         const paperChanged = ["mode", "cellSize", "widthCells"].some((k) => oldCanvas[k] !== document.canvas[k]);
         document.wetStrokes = state.wetStrokes;
         document.nodes = state.nodes;
         for (const key of metadataKeys)
           if (!equalValue(document[key], state[key]))
             document[key] = state[key];
-        if (!sameInk || paperChanged)
+        if (!sameInk || paperChanged || fieldChanged)
           document.rebuildIndexesAndGrid();
         engine.pipeline = engine.createPipeline();
         engine.setSymbolSuggestions(packed.symbolSuggestions || []);

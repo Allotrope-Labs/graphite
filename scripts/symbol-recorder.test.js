@@ -16,6 +16,7 @@ class Element {
   setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(name, handler) { this.events[name] = handler; }
   removeEventListener(name) { delete this.events[name]; }
+  querySelectorAll(selector) { return this.children.flatMap(child=>[...(selector.split(",").includes(child.tag)?[child]:[]),...child.querySelectorAll(selector)]); }
   setPointerCapture(id) { this.pointer = id; }
   hasPointerCapture(id) { return this.pointer === id; }
   releasePointerCapture() { this.pointer = null; }
@@ -89,6 +90,35 @@ test("debug recordings remain separate from personal calibration and save failur
   await modal.saveExample(); expect(plugin.symbolSettings.samples).toHaveLength(0);
   expect(plugin.symbolSettings.debugSamples).toHaveLength(1);
   expect(plugin.symbolSettings.debugSamples[0].source).toBe("recorded");
+});
+
+test("failed sample saves keep the current ink, block concurrent actions and recover controls",async()=>{
+  const {plugin,SymbolRecorderModal,event,notices}=harness(),modal=new SymbolRecorderModal({},plugin);modal.onOpen();
+  modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));const recorder=modal.recorder,ink=JSON.stringify(recorder.strokes);
+  let reject;plugin.updateSymbolSettings=()=>new Promise((_,no)=>{reject=no;});const saving=modal.saveExample();
+  expect(recorder.disabled).toBe(true);expect(modal.contentEl.querySelectorAll("button,input,select").every(element=>element.disabled)).toBe(true);
+  const index=modal.index,select=modal.contentEl.querySelectorAll("select")[0];select.value=modal.symbols[(index+1)%modal.symbols.length];select.events.change();
+  expect(modal.index).toBe(index);await modal.saveExample();reject(new Error("offline"));await saving;
+  expect(modal.recorder).toBe(recorder);expect(JSON.stringify(recorder.strokes)).toBe(ink);expect(modal.saveButton.disabled).toBe(false);expect(recorder.disabled).toBe(false);expect(notices).toHaveLength(1);
+  modal.setReadOnly(true);expect(recorder.disabled).toBe(true);modal.setReadOnly(false);expect(modal.saveButton.disabled).toBe(false);modal.close();
+});
+
+test("closing or becoming read-only during import prevents the pending file read from writing samples",async()=>{
+  for(const finish of [modal=>modal.close(),modal=>modal.setReadOnly(true)]){
+    const {plugin,SymbolRecorderModal}=harness(),modal=new SymbolRecorderModal({},plugin);modal.onOpen();let resolve;
+    const input=modal.contentEl.querySelectorAll("input")[0];input.files=[{text:()=>new Promise(yes=>{resolve=yes;})}];
+    const reading=input.events.change();expect(modal.saving).toBe(true);finish(modal);
+    resolve(JSON.stringify({version:1,templates:[DEFAULT_TEMPLATES.templates[0]]}));await reading;expect(plugin.saves).toBe(0);
+    expect(modal.saving).toBe(false);if(!modal.closed)modal.close();
+  }
+});
+
+test("closing during a confirmed sample write does not remount the recorder or leak pointer handlers",async()=>{
+  const {plugin,SymbolRecorderModal,event}=harness(),modal=new SymbolRecorderModal({},plugin);modal.onOpen();
+  modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));const recorder=modal.recorder;let resolve;
+  const save=plugin.updateSymbolSettings.bind(plugin);plugin.updateSymbolSettings=async partial=>{await new Promise(yes=>{resolve=yes;});await save(partial);};
+  const saving=modal.saveExample();modal.close();expect(Object.keys(recorder.svg.events)).toHaveLength(0);resolve();await saving;
+  expect(plugin.saves).toBe(1);expect(modal.contentEl.children).toHaveLength(0);expect(modal.recorder).toBe(recorder);
 });
 
 test("optional recorder saves new symbols and alternate pen order as live personal programs",async()=>{

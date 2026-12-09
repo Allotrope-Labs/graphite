@@ -167,6 +167,7 @@ function mergePaths(stroke, points, start, end, options) {
 }
 
 function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
+  if (options.automaticFormatting === false || options.geometrySnap === false) return null;
   if (rawTargets.length === 0) return null;
   const stroke = asPrimitive(rawStroke, options);
   if (!stroke || !OPEN_KINDS.has(stroke.primitive)) return null;
@@ -225,7 +226,9 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
         (start ? distance(stroke.points[0], start.point) : 0) -
         (end ? distance(stroke.points[last], end.point) : 0);
       if (!best || score > best.score) {
-        best = { score, stroke: merged ? merged.stroke : snapped, targets: merged ? merged.targets : [] };
+        const result = merged ? merged.stroke : snapped;
+        if (!require("./recognition-options").primitiveEnabled(result.primitive,options)) continue;
+        best = { score, stroke: result, targets: merged ? merged.targets : [] };
       }
     }
   }

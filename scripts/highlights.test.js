@@ -96,10 +96,10 @@ test("highlight addition never admits ordinary ink, touches recognition or mutat
   expect(e.setCanvas({mode:"a4-grid"})).toBe(false);
 });
 
-test("v5 highlight-only save/load and cooperative serialization preserve all source data and immutable history",() => {
+test("v6 highlight-only save/load and cooperative serialization preserve all source data and immutable history",() => {
   const e = engine(), mark = e.addHighlight(line(20,30,200),{id:"mark",createdAt:123});
   const saved = e.serialize(), data = JSON.parse(saved);
-  expect(data.version).toBe(5);expect(data.highlightLayer).toEqual({version:1,color:"#5b8def",opacity:.25});
+  expect(data.version).toBe(6);expect(data.highlightLayer).toEqual({version:1,color:"#5b8def",opacity:.25});
   expect(data.highlights[0]).toEqual(mark);expect(data.highlights[0].d).toBeUndefined();
   expect(e.document.captureHistoryState().highlights[0]).toBe(mark);
   expect(drain(e.document.serializeSteps())).toBe(saved);

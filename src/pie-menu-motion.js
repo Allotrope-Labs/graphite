@@ -1,7 +1,6 @@
 const { ENTRY_MOTION } = require("./pie-menu-entry");
 const FAN_MOTION = { duration: 190, easing: "cubic-bezier(.22,.5,.26,1)", fill: "both" };
 const FAN_STAGGER = 46;
-const FAN_ORDER = ["top", "upper-right", "lower-right", "bottom", "lower-left", "upper-left"];
 const FRONT = Object.freeze({ radial: 1, travel: 1, opacity: 1, content: 1 });
 const HIDDEN = Object.freeze({ ...FRONT, travel: 0, opacity: 0 });
 const ENTRY_FOLDED = Object.freeze({ ...FRONT, radial: 0 });
@@ -138,7 +137,7 @@ class PieMenuMotion {
   }
   run(end, mode, overlay = null) {
     const start = new Map(this.states), tracks = [];
-    this.segment = { start, end, mode, overlay, tracks, duration: mode === "entry" ? ENTRY_MOTION.duration : FAN_MOTION.duration + 5 * FAN_STAGGER, startedAt: this.view.now() };
+    this.segment = { start, end, mode, overlay, tracks, duration: mode === "entry" ? ENTRY_MOTION.duration : FAN_MOTION.duration + (this.view.sectors().length-1) * FAN_STAGGER, startedAt: this.view.now() };
     const compositeEntry = mode === "entry" && this.view.entryReveal?.canAnimate();
     let reveal = null;
     const animate = (page, id, first, last, initial, target, motion) => {
@@ -158,9 +157,10 @@ class PieMenuMotion {
       const last = end.get(page);
       const motion = mode === "entry" ? ENTRY_MOTION : FAN_MOTION;
       animate(page, null, { badges: first.badges }, { badges: last.badges }, [[page.badges, { opacity: first.badges }]], [[page.badges, { opacity: last.badges }]], motion);
-      for (const id of FAN_ORDER) {
+      const order = [...page.petals.keys()];
+      for (const id of order) {
         const petal = page.petals.get(id);
-        const timing = mode === "entry" || page !== overlay ? motion : { ...motion, delay: FAN_ORDER.indexOf(id) * FAN_STAGGER };
+        const timing = mode === "entry" || page !== overlay ? motion : { ...motion, delay: order.indexOf(id) * FAN_STAGGER };
         if (compositeEntry && first.petals.get(id).radial !== last.petals.get(id).radial) {
           if (!reveal) {
             const animations = this.view.entryReveal.open(page, motion);

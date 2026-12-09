@@ -1,4 +1,4 @@
-const { normalizePenSettings } = require("./pen-settings");
+const { normalizePenSettings, PEN_DEFAULTS } = require("./pen-settings");
 
 // 1€ Filter (Casiez, Roussel, Vogel, CHI 2012), independently implemented from
 // the equations: https://gery.casiez.net/1euro/. A shared vector cutoff makes
@@ -10,7 +10,7 @@ const GAP_MS = 250;
 const alpha = (seconds, cutoff) => 1 / (1 + 1 / (2 * Math.PI * cutoff * seconds));
 
 class PenSmoothing {
-  constructor(smoothing = 50, options = {}) {
+  constructor(smoothing = PEN_DEFAULTS.smoothing, options = {}) {
     this.influence = normalizePenSettings({ smoothing }).smoothing / 100;
     this.profile = { ...FILTER_PROFILE, ...options };
     for (const key of ["minCutoff", "derivativeCutoff"])

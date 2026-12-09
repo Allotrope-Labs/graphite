@@ -78,7 +78,7 @@ class PenSettingsPopover {
     element.inert = true; element.setAttribute("aria-hidden", "true");
     if (entry.control.slider) entry.control.slider.tabIndex = -1; else entry.control.setInteractive(false);
     entry.control.suspend(); entry.motion = new PenMenuMotion(this.view, element); element.penMenuMotion = entry.motion;
-    element.hidden = true; this.doc.body.appendChild(element); this.controls.set(settingId, entry); return entry;
+    element.hidden = true; (this.view.overlayHost || this.doc.body).appendChild(element); this.controls.set(settingId, entry); return entry;
   }
   entranceDirection() {
     const angle = (this.sector.angle ?? { width: -90, smoothing: -30, color: 30, penType: 90 }[this.settingId]) * Math.PI / 180;

@@ -11,7 +11,7 @@ function harness(saved = {}, options = {}) {
   let modalOpens=0,layoutReady;
   class Plugin {
     constructor() {this.commands=[];this.cleanups=[];}
-    async loadData() {return saved;}
+    async loadData() {return this.saved || saved;}
     saveData(data) {this.saved=data;}
     registerView() {}
     registerExtensions() {}
@@ -32,7 +32,10 @@ function harness(saved = {}, options = {}) {
     addToggle(callback) {
       const toggle={setValue:value=>{this.value=value;return toggle;},onChange:fn=>{this.change=fn;return toggle;}};callback(toggle);return this;
     }
-    addButton() {return this;}
+    addButton(callback) {
+      const button={setButtonText:text=>{this.buttonText=text;return button;},onClick:fn=>{this.click=fn;return button;}};
+      callback?.(button);return this;
+    }
     addDropdown(callback) {
       const dropdown={addOption:()=>dropdown,setValue:value=>{this.value=value;return dropdown;},
         onChange:fn=>{this.change=fn;return dropdown;}};callback(dropdown);return this;
@@ -40,14 +43,12 @@ function harness(saved = {}, options = {}) {
   }
   const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {},Platform:options.platform,
     normalizePath:(value)=>value.replace(/\\/g,"/").replace(/\/+/g,"/")};
-  const debugRequire=createRequire(path.resolve(__dirname,"../src/legacy-settings.js"));
-  const debugContext={module:{exports:{}},require:(name)=>name==="obsidian"?obsidian:debugRequire(name)};
-  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,"../src/legacy-settings.js"),"utf8"),debugContext);
-  const context={module:{exports:{}},console:options.console || console,performance,setTimeout,clearTimeout,Buffer:options.denyNode?undefined:Buffer,process:options.denyNode?undefined:process,
+  const context={module:{exports:{}},console:options.console || console,performance,setTimeout,clearTimeout,Buffer:options.denyNode?undefined:Buffer,process:options.denyNode?undefined:process,...options.globals,
     require:(name)=>{
       if(name==="obsidian")return obsidian;
+      if(name==="./settings/modal"&&options.settingsModal)return {createSettingsModal:()=>options.settingsModal};
       if(options.denyNode)throw new Error(`Node API loaded on mobile: ${name}`);
-      return name==="./symbol-recorder"?{SymbolRecorderModal:class {open(){modalOpens+=1;} close(){}}}:name==="../src/legacy-settings.js"?debugContext.module.exports:nativeRequire(name);
+      return name==="./symbol-recorder"?{SymbolRecorderModal:class {open(){modalOpens+=1;} close(){}}}:nativeRequire(name);
     }};
   vm.runInNewContext(fs.readFileSync(filename,"utf8"),context);
   const plugin=new context.module.exports();
@@ -56,8 +57,8 @@ function harness(saved = {}, options = {}) {
     if(files.has(path)) throw new Error("File exists");
     const file={path,data};files.set(path,file);return file;
   }},workspace:{on:(name,callback)=>{events.set(name,callback);return {};},
-    getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],onLayoutReady:(fn)=>{layoutReady=fn;}}};
-  return {plugin,files,events,opened,TFolder,settings,ready:()=>layoutReady(),modalOpens:()=>modalOpens};
+    getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],getActiveViewOfType:()=>null,onLayoutReady:(fn)=>{layoutReady=fn;}}};
+  return {plugin,files,events,opened,TFolder,settings,context,ready:()=>layoutReady(),modalOpens:()=>modalOpens};
 }
 
 test("file explorer menu creates and opens a Graphite document in the selected folder without overwriting names", async () => {
@@ -95,46 +96,126 @@ test("field tools register independent commands with active-view availability an
   expect(plugin.commands.some(command=>command.id.includes("unlock"))).toBe(false);
 });
 
-test("line sensitivity loads from settings and the slider persists updates", async () => {
+test("the native settings tab contains exactly one launcher and preferences persist through the coordinator", async () => {
   const {plugin,settings}=harness({lineSensitivity:1.6});await plugin.onload();
   expect(plugin.debugSettings.lineSensitivity).toBe(1.6);
   plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
-  const slider=settings.find((setting)=>setting.name==="Прямая линия: чувствительность");
-  expect(slider.value).toBe(1.6);expect(slider.limits).toEqual([0.5,2,0.1]);
-  slider.change(0.8);await plugin.settingsSave;plugin.onunload();
+  expect(settings).toHaveLength(1);expect(settings[0].name).toBe("Открыть настройки плагина");
+  expect(settings[0].buttonText).toBe("Открыть");const opened=[];plugin.openSettings=(...args)=>opened.push(args);settings[0].click();expect(opened).toEqual([["controls",{mainWindow:true}]]);
+  await plugin.updateSettings({lineSensitivity:0.8});plugin.onunload();
   expect(plugin.saved.lineSensitivity).toBe(0.8);
   const defaults=harness();await defaults.plugin.onload();
   expect(defaults.plugin.debugSettings.lineSensitivity).toBe(1);
 });
 
+test("settings opening waits for contact, rereads after a new contact and follows the active window",async()=>{
+  const waits=[],opened=[],secondWaits=[];let busy=true,reloads=0;
+  const first={defaultView:{setTimeout:fn=>waits.push(fn)}},second={defaultView:{setTimeout:fn=>secondWaits.push(fn)}};
+  class SettingsModal{constructor(app,plugin,category){this.category=category;this.doc=app.workspace.activeLeaf.view.containerEl.ownerDocument;}open(){opened.push(this);}selectCategory(value){this.category=value;}}
+  const {plugin}=harness({}, {settingsModal:SettingsModal});await plugin.onload();
+  const view={svg:{ownerDocument:first},settingsContactBusy:()=>busy};plugin.app.workspace.getLeavesOfType=()=>[{view}];
+  plugin.app.workspace.activeLeaf={view:{containerEl:{ownerDocument:first}}};
+  plugin.settingsStore.reload=async()=>{reloads++;if(reloads===1)busy=true;};
+  const opening=plugin.openSettings("pie");expect(waits).toHaveLength(1);expect(reloads).toBe(0);
+  busy=false;waits.shift()();for(let i=0;i<8;i++)await Promise.resolve();expect(waits).toHaveLength(1);expect(opened).toHaveLength(0);
+  const coalesced=plugin.openSettings("alternative");await coalesced;
+  plugin.app.workspace.activeLeaf={view:{containerEl:{ownerDocument:second}}};waits.shift()();await opening;
+  expect(opened).toHaveLength(1);expect(opened[0].category).toBe("alternative");expect(opened[0].doc).toBe(second);expect(reloads).toBe(2);expect(plugin.settingsOpening).toBeNull();
+  plugin.settingsModal=null;plugin.onunload();
+});
+
+test("unloading while settings wait for contact prevents a late modal from opening",async()=>{
+  const waits=[];let opened=0;class SettingsModal{open(){opened++;}}
+  const {plugin}=harness({}, {settingsModal:SettingsModal});await plugin.onload();
+  const doc={defaultView:{setTimeout:fn=>waits.push(fn)}},view={svg:{ownerDocument:doc},settingsContactBusy:()=>true};
+  plugin.app.workspace.getLeavesOfType=()=>[{view}];plugin.app.workspace.activeLeaf={view:{containerEl:{ownerDocument:doc}}};
+  const opening=plugin.openSettings();plugin.onunload();waits.shift()();await opening;expect(opened).toBe(0);expect(plugin.settingsOpening).toBeNull();
+});
+
+test("a separate Settings launcher focuses the main window, waits for its contacts and captures its drawing instead of the active popout",async()=>{
+  const opened=[],focuses=[],listeners=new Map(),timers=new Map();let id=0,busy=true,context;
+  const main={defaultView:{setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),closed:false,
+    addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:(key,fn)=>{if(listeners.get(key)===fn)listeners.delete(key);},
+    focus:()=>focuses.push("dom"),require:name=>{expect(name).toBe("@electron/remote");return {getCurrentWindow:()=>({isMinimized:()=>true,isFocused:()=>false,restore:()=>focuses.push("restore"),focus:()=>focuses.push("native"),webContents:{focus(){focuses.push("contents");context.activeWindow={document:main};listeners.get("focus")();}}})};}}};
+  const popout={defaultView:{}},settings={defaultView:{}};
+  class SettingsModal{constructor(app,plugin,category,options){Object.assign(this,{category,options});}open(){opened.push({modal:this,doc:context.activeWindow.document});}forceClose(){}}
+  const h=harness({}, {settingsModal:SettingsModal,globals:{activeWindow:{document:settings}}});({context}=h);const {plugin}=h;await plugin.onload();
+  const mainView={svg:{ownerDocument:main},containerEl:{ownerDocument:main},settingsContactBusy:()=>busy},mainLeaf={view:mainView};
+  const popoutView={svg:{ownerDocument:popout},containerEl:{ownerDocument:popout}};
+  const workspace=plugin.app.workspace;workspace.activeLeaf={view:popoutView};workspace.rootSplit={doc:main};
+  workspace.getMostRecentLeaf=root=>{expect(root).toBe(workspace.rootSplit);return mainLeaf;};
+  workspace.getActiveViewOfType=()=>popoutView;workspace.getLeavesOfType=()=>[{view:mainView},{view:popoutView}];
+  let reloads=0;plugin.settingsStore.reload=async()=>{reloads++;};
+  const opening=plugin.openSettings("controls",{mainWindow:true});expect(opened).toHaveLength(0);expect(focuses).toEqual([]);expect(reloads).toBe(0);
+  busy=false;const [timer,callback]=[...timers][0];timers.delete(timer);callback();await opening;
+  expect(opened).toHaveLength(1);expect(opened[0].doc).toBe(main);expect(opened[0].modal.options.targetView).toBe(mainView);
+  expect(workspace.activeLeaf.view).toBe(popoutView);expect(focuses).toEqual(["dom","restore","native","contents"]);expect(reloads).toBe(1);
+  expect(listeners.size).toBe(0);expect(timers.size).toBe(0);plugin.onunload();
+});
+
+test("a header request keeps its explicit popout owner and rechecks contact after focus",async()=>{
+  const opened=[],timers=new Map(),listeners=new Map();let id=0,busy=false,context,focusCalls=0;
+  const main={defaultView:{}},popout={defaultView:{setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),
+    addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:key=>listeners.delete(key),focus(){focusCalls++;busy=true;context.activeWindow={document:popout};listeners.get("focus")();}}};
+  class SettingsModal{constructor(app,plugin,category,options){Object.assign(this,{category,options});}open(){opened.push(this);}forceClose(){}}
+  const h=harness({}, {settingsModal:SettingsModal,globals:{activeWindow:{document:main}}});({context}=h);const {plugin}=h;await plugin.onload();
+  const view={svg:{ownerDocument:popout},containerEl:{ownerDocument:popout},settingsContactBusy:()=>busy};view.leaf={view};
+  plugin.app.workspace.activeLeaf={view:{containerEl:{ownerDocument:main}}};plugin.app.workspace.getLeavesOfType=()=>[{view}];
+  let reloads=0;plugin.settingsStore.reload=async()=>{reloads++;};
+  const opening=plugin.openSettings("controls",{targetView:view});for(let i=0;i<8;i++)await Promise.resolve();
+  expect(opened).toHaveLength(0);expect(timers.size).toBe(1);busy=false;
+  const [timer,callback]=[...timers][0];timers.delete(timer);callback();await opening;
+  expect(opened).toHaveLength(1);expect(opened[0].options.targetView).toBe(view);expect(context.activeWindow.document).toBe(popout);
+  expect(reloads).toBe(2);expect(focusCalls).toBe(1);expect(timers.size).toBe(0);expect(listeners.size).toBe(0);plugin.onunload();
+});
+
+test("failed focus and unload during focus cannot open settings in the wrong or closed window",async()=>{
+  for(const unload of [false,true]){
+    const timers=new Map(),listeners=new Map();let id=0,opens=0;
+    const main={defaultView:{setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),focus(){},
+      addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:key=>listeners.delete(key)}};
+    class SettingsModal{open(){opens++;}}
+    const {plugin}=harness({}, {settingsModal:SettingsModal,globals:{activeWindow:{document:{}}}});await plugin.onload();
+    plugin.app.workspace.rootSplit={doc:main};const opening=plugin.openSettings("controls",{mainWindow:true});
+    for(let i=0;i<32;i++)await Promise.resolve();expect(listeners.size).toBe(1);
+    if(unload)plugin.onunload();[...timers.values()][0]();await opening;
+    expect(opens).toBe(0);expect(plugin.settingsOpening).toBeNull();expect(listeners.size).toBe(0);expect(timers.size).toBe(0);
+    if(!unload)plugin.onunload();
+  }
+});
+
+test("settings focus renews a real Electron focus event when native focus and the renderer's active window disagree",async()=>{
+  const timers=new Map(),listeners=new Map();let id=0,blurred=false,context;
+  const main={defaultView:{setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),focus(){},
+    addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:key=>listeners.delete(key),require:()=>({getCurrentWindow:()=>({
+      isMinimized:()=>false,isFocused:()=>true,blur(){blurred=true;},focus(){if(blurred){context.activeWindow={document:main};listeners.get("focus")();}},webContents:{focus(){}}
+    })})}};
+  const h=harness({}, {globals:{activeWindow:{document:{}}}});({context}=h);
+  expect(await h.plugin.focusSettingsWindow(main)).toBe(true);expect(blurred).toBe(true);expect(context.activeWindow.document).toBe(main);
+  expect(timers.size).toBe(0);expect(listeners.size).toBe(0);
+});
+
 test("smooth navigation defaults on, can be switched independently and persists through reload", async () => {
-  const {plugin,settings}=harness(); await plugin.onload();
+  const {plugin}=harness(); await plugin.onload();
   expect(plugin.debugSettings.smoothZoom).toBe(true); expect(plugin.debugSettings.smoothScroll).toBe(true);
-  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
-  const zoom=settings.find(setting=>setting.name==="Плавный зум");
-  const scroll=settings.find(setting=>setting.name==="Плавная прокрутка");
-  expect(zoom.value).toBe(true); expect(scroll.value).toBe(true);
-  zoom.change(false); await plugin.settingsSave;
+  await plugin.updateSettings({smoothZoom:false});
   expect(plugin.saved.smoothZoom).toBe(false); expect(plugin.saved.smoothScroll).toBe(true);
-  scroll.change(false); await plugin.settingsSave;
+  await plugin.updateSettings({smoothScroll:false});
   const loaded=harness(plugin.saved); await loaded.plugin.onload();
   expect(loaded.plugin.debugSettings.smoothZoom).toBe(false); expect(loaded.plugin.debugSettings.smoothScroll).toBe(false);
-  zoom.change(true); await plugin.settingsSave;
+  await plugin.updateSettings({smoothZoom:true});
   expect(plugin.saved.smoothZoom).toBe(true); expect(plugin.saved.smoothScroll).toBe(false);
   plugin.onunload(); loaded.plugin.onunload();
 });
 
 test("Huion Fix defaults off, persists independently and updates every open view and test pad", async () => {
-  const { plugin, settings } = harness({ customSetting: { keep: true }, pieMenu: { fastMs: 180 } }); await plugin.onload();
+  const { plugin } = harness({ customSetting: { keep: true }, pieMenu: { fastMs: 180, slowMs: 400 } }); await plugin.onload();
   expect(plugin.debugSettings.pieMenu.huionFix).toBe(false);
-  plugin.tab.containerEl = { empty() {}, createEl() {} }; plugin.tab.display();
-  const toggle = settings.find(setting => setting.name === "Huion Fix"); expect(toggle.value).toBe(false);
   const applied = [], modal = [];
-  plugin.app.workspace.getLeavesOfType = () => [0, 1].map(id => ({ view: { applyDebugSettings(value) { applied[id] = value.pieMenu; } } }));
-  plugin.pieSettingsModal = { setHuionFix: value => modal.push(value), close() {} };
+  plugin.app.workspace.getLeavesOfType = () => [0, 1].map(id => ({ view: { applyPreferences(value) { applied[id] = value.pieMenu; } } }));
+  plugin.settingsModal = { refreshRuntime: () => modal.push(plugin.settings.pieMenu.huionFix), forceClose() {} };
   for (const huionFix of [true, false]) {
-    toggle.change(huionFix); await plugin.settingsSave;
-    await new Promise(resolve => setTimeout(resolve, 120));
+    await plugin.updatePieSettings({huionFix});
     expect(plugin.saved.pieMenu.huionFix).toBe(huionFix); expect(plugin.saved.pieMenu.fastMs).toBe(180);
     expect(applied.map(pie => pie.huionFix)).toEqual([huionFix, huionFix]); expect(modal.at(-1)).toBe(huionFix);
     const loaded = harness(plugin.saved); await loaded.plugin.onload();
@@ -149,10 +230,10 @@ test("Huion Fix defaults off, persists independently and updates every open view
   }
 });
 
-test("first launch opens mandatory onboarding but completed calibration does not reopen it", async () => {
+test("first launch keeps writing available and calibration commands route to the settings category", async () => {
   const first=harness();await first.plugin.onload();first.ready();
-  expect(first.modalOpens()).toBe(1);expect(first.plugin.runtimeSymbolSettings().enabled).toBe(false);
-  first.plugin.openSymbolRecorder();expect(first.modalOpens()).toBe(1);
+  expect(first.modalOpens()).toBe(0);expect(first.plugin.runtimeSymbolSettings().enabled).toBe(false);
+  let category;first.plugin.openSettings=value=>{category=value;};first.plugin.openSymbolRecorder();expect(category).toBe("calibration");
   const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
   const {cleanSample}=require("../engine/symbol-templates");
   const samples=CORE_SYMBOLS.flatMap((symbol)=>Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find((item)=>item.symbol===symbol))));
@@ -161,15 +242,13 @@ test("first launch opens mandatory onboarding but completed calibration does not
 });
 
 test("three symbol modes persist without disabling primitives or requiring calibration when off", async () => {
-  const {plugin,settings,ready,modalOpens}=harness({symbols:{enabled:false},lineSensitivity:1.6,arrowGestures:true});
+  const {plugin,ready,modalOpens}=harness({symbols:{enabled:false},lineSensitivity:1.6,arrowGestures:true});
   await plugin.onload();ready();
   expect(modalOpens()).toBe(0);expect(plugin.needsSymbolCalibration()).toBe(false);
   expect(plugin.runtimeSymbolSettings().enabled).toBe(false);
-  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
-  const dropdown=settings.find(setting=>setting.name==="Режим значков и символов");
-  expect(dropdown.value).toBe("off");
+  expect(plugin.symbolSettings.mode).toBe("off");
   for (const mode of ["auto", "suggest", "off"]) {
-    await dropdown.change(mode);
+    await plugin.updateSymbolSettings({mode,enabled:mode!=="off"});
     expect(plugin.saved.symbols.enabled).toBe(mode !== "off");
     expect(plugin.saved.symbols.mode).toBe(mode);
     expect(plugin.runtimeSymbolSettings().mode).toBe(mode);
@@ -195,9 +274,9 @@ test("template and slider writes preserve each other and unrelated saved data", 
   expect(plugin.saved.lineSensitivity).toBe(1.7);expect(plugin.saved.symbols.samples[0].id).toBe(sample.id);
 });
 
-test("pen smoothing defaults to 50%, preserves zero across restart and shares updates without engine reconfiguration", async () => {
+test("pen smoothing defaults to 100%, preserves zero across restart and shares updates without engine reconfiguration", async () => {
   for (const penSettings of [undefined, {}, { smoothing: "0" }, { smoothing: null }]) {
-    const { plugin } = harness({ penSettings }); await plugin.onload(); expect(plugin.penSettings.smoothing).toBe(50); plugin.onunload();
+    const { plugin } = harness({ penSettings }); await plugin.onload(); expect(plugin.penSettings.smoothing).toBe(100); plugin.onunload();
   }
   const { plugin } = harness({ customSetting: { keep: true }, symbols: { enabled: false } }); await plugin.onload();
   const refreshed = [0, 0], views = refreshed.map((_, i) => ({ refreshPenSettings() { refreshed[i]++; },
@@ -220,14 +299,14 @@ test("pen settings failure rolls back to the last confirmed value and never over
   plugin.app.workspace.getLeavesOfType = () => [{ view: { refreshPenSettings() { refreshes++; } } }];
   plugin.saveData = async () => { throw new Error("disk full"); };
   await expect(plugin.updatePenSettings({ smoothing: 0 })).rejects.toThrow("disk full");
-  expect(plugin.penSettings.smoothing).toBe(50); expect(refreshes).toBe(2);
+  expect(plugin.penSettings.smoothing).toBe(100); expect(refreshes).toBe(0);
   const writes = [], pending = [];
-  plugin.saveData = data => new Promise((resolve, reject) => { writes.push(data); pending.push({ resolve, reject }); });
-  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  plugin.saveData = data => new Promise((resolve, reject) => { writes.push(data); pending.push({ resolve: () => { plugin.saved = data; resolve(); }, reject }); });
+  const flush = async () => { for (let i = 0; i < 24; i++) await Promise.resolve(); };
   const first = plugin.updatePenSettings({ smoothing: 25 }); const firstError = first.catch(error => error); await flush();
   const second = plugin.updatePenSettings({ smoothing: 75 });
   pending[0].reject(new Error("first failed")); await flush();
-  expect((await firstError).message).toBe("first failed"); expect(plugin.penSettings.smoothing).toBe(75);
+  expect((await firstError).message).toBe("first failed"); expect(plugin.penSettings.smoothing).toBe(100);
   pending[1].resolve(); await second; expect(plugin.confirmedPenSettings.smoothing).toBe(75);
   const third = plugin.updatePenSettings({ smoothing: 100 }); const thirdError = third.catch(error => error); await flush();
   pending[2].reject(new Error("last failed")); await thirdError;
@@ -242,11 +321,11 @@ test("a queued unrelated save cannot resurrect a failed pen preference and confi
     plugin.saved = data;
   };
   const change = plugin.updatePenSettings({ smoothing: 0 }).catch(error => error);
-  for (let i = 0; i < 4; i++) await Promise.resolve();
+   for (let i = 0; i < 24; i++) await Promise.resolve();
   plugin.setDebugSettings({ lineSensitivity: 1.4 }); fail(new Error("failed"));
   await change; await plugin.settingsSave;
-  expect(plugin.penSettings.smoothing).toBe(50); expect(plugin.saved.penSettings.smoothing).toBe(50); expect(plugin.saved.lineSensitivity).toBe(1.4);
-  expect(plugin.confirmedPenSettings.smoothing).toBe(50); plugin.onunload();
+  expect(plugin.penSettings.smoothing).toBe(100); expect(plugin.saved.penSettings.smoothing).toBe(100); expect(plugin.saved.lineSensitivity).toBe(1.4);
+  expect(plugin.confirmedPenSettings.smoothing).toBe(100); plugin.onunload();
 });
 
 test("failed width and color writes rebase newer pen fields across views and unrelated saves", async () => {
@@ -265,21 +344,21 @@ test("failed width and color writes rebase newer pen fields across views and unr
   const color = plugin.updatePenSettings({ color: "#2255aa" });
   const type = plugin.updatePenSettings({ penType: "handwriting" });
   plugin.setDebugSettings({ lineSensitivity: 1.4 });
-  expect(plugin.penSettings).toMatchObject({ width: 5, color: "#2255aa", penType: "handwriting" });
+  expect(plugin.penSettings).toMatchObject({ width: 2, color: null, penType: "standard" });
   pending[0].reject(new Error("width failed")); await flush();
   expect((await failedWidth).message).toBe("width failed");
-  expect(writes[1].penSettings).toEqual({ smoothing: 50, width: 2, color: null, penType: "standard" });
+  expect(writes[1].penSettings).toEqual({ smoothing: 100, width: 2, color: "#2255aa", penType: "standard" });
   pending[1].resolve(); await flush();
-  expect(writes[2].penSettings).toEqual({ smoothing: 50, width: 2, color: "#2255aa", penType: "standard" });
-  pending[2].resolve(); await color; await flush();
-  pending[3].resolve(); await type;
-  expect(plugin.saved.penSettings).toEqual({ smoothing: 50, width: 2, color: "#2255aa", penType: "handwriting" });
+  await color;expect(writes[2].penSettings).toEqual({ smoothing: 100, width: 2, color: "#2255aa", penType: "handwriting" });
+  pending[2].resolve(); await type;await flush();
+  pending[3].resolve();await plugin.settingsSave;
+  expect(plugin.saved.penSettings).toEqual({ smoothing: 100, width: 2, color: "#2255aa", penType: "handwriting" });
   expect(plugin.saved.customSetting).toEqual({ keep: true }); expect(plugin.saved.lineSensitivity).toBe(1.4);
   const failedColor = plugin.updatePenSettings({ color: "#aa5533" }).catch(error => error); await flush();
   const width = plugin.updatePenSettings({ width: 4.25 });
   pending[4].reject(new Error("color failed")); await flush();
   expect((await failedColor).message).toBe("color failed");
-  expect(writes[5].penSettings).toEqual({ smoothing: 50, width: 4.25, color: "#2255aa", penType: "handwriting" });
+  expect(writes[5].penSettings).toEqual({ smoothing: 100, width: 4.25, color: "#2255aa", penType: "handwriting" });
   pending[5].resolve(); await width;
   expect(plugin.confirmedPenSettings).toEqual(plugin.saved.penSettings);
   expect(visible).toEqual([plugin.saved.penSettings, plugin.saved.penSettings]); plugin.onunload();
@@ -290,9 +369,9 @@ test("Pie reset defaults persist one field across restart and failed resets rest
   const initial = { smoothing: 75, width: 4, color: { kind: "theme", role: "blue" }, penType: "handwriting" };
   for (const id of ["width", "smoothing", "color"]) {
     const { plugin } = harness({ penSettings: initial }); await plugin.onload();
-    const visible = [null, null];
+    const visible = [initial, initial];
     plugin.app.workspace.getLeavesOfType = () => visible.map((_, i) => ({ view: { refreshPenSettings() { visible[i] = { ...plugin.penSettings }; } } }));
-    let modalState; plugin.pieSettingsModal = { refreshPenSettings() { modalState = { ...plugin.penSettings }; }, close() {} };
+    let modalState = initial; plugin.pieSettingsModal = { refreshPenSettings() { modalState = { ...plugin.penSettings }; }, close() {} };
     const save = plugin.saveData.bind(plugin); plugin.saveData = async () => { throw new Error("disk full"); };
     await expect(plugin.updatePenSettings({ [id]: PEN_DEFAULTS[id] })).rejects.toThrow("disk full");
     expect(plugin.penSettings).toEqual(initial); expect(visible).toEqual([initial, initial]); expect(modalState).toEqual(initial);
@@ -305,13 +384,10 @@ test("Pie reset defaults persist one field across restart and failed resets rest
 });
 
 test("gesture verification mode defaults to veto and persists through settings and runtime",async()=>{
-  const {plugin,settings}=harness({symbols:{enabled:false}});await plugin.onload();
+  const {plugin}=harness({symbols:{enabled:false}});await plugin.onload();
   expect(plugin.runtimeSymbolSettings().gestureMode).toBe("veto");
-  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
-  const dropdown=settings.find(setting=>setting.name==="Жестовая проверка символов");
-  expect(dropdown.value).toBe("veto");
   for(const mode of ["soft","off","veto"]){
-    await dropdown.change(mode);
+    await plugin.updateSymbolSettings({gestureMode:mode});
     expect(plugin.saved.symbols.gestureMode).toBe(mode);
     expect(plugin.runtimeSymbolSettings().gestureMode).toBe(mode);
     const reloaded=harness(plugin.saved);await reloaded.plugin.onload();
@@ -323,12 +399,10 @@ test("gesture verification mode defaults to veto and persists through settings a
 });
 
 test("standalone bullets are opt-in and persist through UI, runtime and reload",async()=>{
-  const {plugin,settings}=harness({symbols:{enabled:false}});await plugin.onload();
+  const {plugin}=harness({symbols:{enabled:false}});await plugin.onload();
   expect(plugin.runtimeSymbolSettings().standaloneBullets).toBe(false);
-  plugin.tab.containerEl={empty(){},createEl(){}};plugin.tab.display();
-  const toggle=settings.find(s=>s.name==="Самостоятельные буллеты");expect(toggle.value).toBe(false);
   for(const enabled of [true,false]){
-    await toggle.change(enabled);expect(plugin.saved.symbols.standaloneBullets).toBe(enabled);
+    await plugin.updateSymbolSettings({standaloneBullets:enabled});expect(plugin.saved.symbols.standaloneBullets).toBe(enabled);
     expect(plugin.runtimeSymbolSettings().standaloneBullets).toBe(enabled);
     const loaded=harness(plugin.saved);await loaded.plugin.onload();
     expect(loaded.plugin.runtimeSymbolSettings().standaloneBullets).toBe(enabled);loaded.plugin.onunload();

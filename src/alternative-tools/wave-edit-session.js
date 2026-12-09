@@ -43,7 +43,7 @@ class WaveEditSession {
     this.preview = null;
     const changed = this.view.engine.widths.set(this.sourceIds, increase, { consumeStrokeId: this.waveId });
     if (changed) {
-      this.waveId = null; this.view.renderAll(); this.view.playStrokeFade(fade); this.view.markDirty(); this.view.saveNow();
+      this.waveId = null; this.didCommit?.(); this.view.renderAll(); this.view.playStrokeFade(fade); this.view.markDirty(); this.view.saveNow();
     } else this.view.refreshStrokeWidths?.(this.targets);
     return changed;
   }

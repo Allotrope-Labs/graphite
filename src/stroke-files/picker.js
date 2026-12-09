@@ -16,7 +16,8 @@ class StrokeFilePicker extends StrokeTagPicker {
   open(sourceIds, options = {}) {
     this.view.tagPicker?.close(false);
     this.replacing = options.target || null;
-    const result = super.open(sourceIds, { ...options, entrance: false });
+    const result = super.open(sourceIds, { ...options, actionId:options.actionId || "stroke-files", entrance: false });
+    if(!result)return false;
     this.element.classList.add("graphite-file-picker");
     this.headingTitle.textContent = this.replacing ? "Изменить ссылку" : "Ссылки на файлы"; this.clearButton.hidden = true;
     this.element.setAttribute("aria-label", this.replacing ? "Изменить адресата" : "Ссылки на заметки/файлы");

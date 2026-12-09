@@ -5,19 +5,11 @@ const { PieMenuEntry } = require("./pie-menu-entry");
 const { createPieIcon } = require("./pie-menu-icons");
 const { normalizePenSettings, PEN_DEFAULTS, PEN_RESET_FIELDS } = require("./pen-settings");
 const { colorLabel, sameColor } = require("../engine/color-values");
+const { normalizePieLayout, layoutSectors } = require("./pie-layout");
+const { FACTORY_DEFAULTS } = require("./default-preferences");
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const PIE_DEFAULTS = Object.freeze({
-  minPressure: 0.65,
-  maxPressure: 0.95,
-  slowMs: 400,
-  fastMs: 150,
-  holdDelayMs: 350,
-  loadDeadZonePx: 12,
-  holdDeadZonePx: 4.8,
-  menuDeadZonePx: 34,
-  huionFix: false
-});
+const PIE_DEFAULTS = FACTORY_DEFAULTS.pieMenu;
 const PAUSE_GRACE_MS = 140;
 const CLOSE_MS = 220;
 
@@ -51,26 +43,8 @@ const PIE_GEOMETRY = Object.freeze({ innerRadius: INNER_RADIUS, outerRadius: OUT
   resetExpandedRadius: RESET_EXPANDED_RADIUS, pointerRadius: POINTER_RADIUS });
 let menuSequence = 0;
 
-const SECTORS = [
-  { id: "top", label: "Трансформация", shortLabel: "Трансформ.", icon: "move", toolId: "transform", angle: -90, tone: 1 },
-  { id: "upper-right", label: "Ножницы", icon: "scissors", toolId: "scissors", angle: -30, tone: 2 },
-  { id: "lower-right", label: "Скрепка", icon: "paperclip", toolId: "paperclip", angle: 30, tone: 3 },
-  { id: "bottom", label: "Раздвинуть", icon: "between-horizontal-start", toolId: "spacing", angle: 90, tone: 1 },
-  { id: "lower-left", label: "Текстовыделитель", shortLabel: "Маркер", icon: "highlighter", penId: "highlighter-pen", angle: 150, tone: 3 },
-  { id: "upper-left", label: "Перо комментариев", shortLabel: "Коммент.", icon: "message-square", penId: "comment-pen", angle: 210, tone: 2 }
-];
-const SETTINGS_ITEMS = {
-  top: { settingId: "width", label: "Ширина", icon: "width" },
-  "upper-right": { settingId: "smoothing", label: "Сглаживание", shortLabel: "Сглажив.", icon: "smoothing" },
-  "lower-right": { settingId: "color", label: "Цвет", icon: "palette" },
-  bottom: { settingId: "penType", label: "Вид пера", icon: "pen-tool" },
-  "upper-left": { penId: "accent-pen", label: "Акцентная ручка", shortLabel: "Акцент", icon: "pen-line" },
-  "lower-left": { settingId: "pen-slot-5", label: "Резерв", detail: "Скоро", icon: "lock", reserved: true }
-};
-const SETTINGS_SECTORS = SECTORS.map(sector => Object.freeze({
-  id: sector.id, angle: sector.angle, tone: sector.tone,
-  ...SETTINGS_ITEMS[sector.id]
-}));
+const SECTORS = layoutSectors(null,"tools");
+const SETTINGS_SECTORS = layoutSectors(null,"settings");
 // Both pages share these independent targets; a reset never inherits the tool
 // or setting action of the sector in front of it. Paths are prepared off input.
 const RESET_TARGETS = SETTINGS_SECTORS.filter(sector => PEN_RESET_FIELDS.includes(sector.settingId)).map(sector => Object.freeze({
@@ -79,7 +53,6 @@ const RESET_TARGETS = SETTINGS_SECTORS.filter(sector => PEN_RESET_FIELDS.include
   compactPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_COMPACT_RADIUS),
   expandedPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_EXPANDED_RADIUS)
 }));
-const RESET_BY_SECTOR = new Map(RESET_TARGETS.map(target => [target.sectorId, target]));
 
 function customReset(target, settings) {
   return target.resetId === "color" ? !sameColor(settings.color, PEN_DEFAULTS.color)
@@ -160,9 +133,9 @@ function polar(angleDeg, radius) {
   return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
 }
 
-function sectorPath(centerDeg, innerRadius, outerRadius, gap = SECTOR_GAP_DEG) {
-  const start = centerDeg - 30 + gap;
-  const end = centerDeg + 30 - gap;
+function sectorPath(centerDeg, innerRadius, outerRadius, gap = SECTOR_GAP_DEG, halfAngle = 30) {
+  const start = centerDeg - halfAngle + gap;
+  const end = centerDeg + halfAngle - gap;
   const outerStart = polar(start, outerRadius);
   const outerEnd = polar(end, outerRadius);
   const innerStart = polar(start, innerRadius);
@@ -177,15 +150,14 @@ function annulusPath(inner, outer) {
     `M 0 ${-inner} A ${inner} ${inner} 0 1 0 0 ${inner} A ${inner} ${inner} 0 1 0 0 ${-inner} Z`;
 }
 
-const CONTENT_POSITIONS = Object.fromEntries(SECTORS.map(sector => [sector.id, polar(sector.angle, (INNER_RADIUS + OUTER_RADIUS) / 2)]));
 
 function dividerPath(angle, inner = INNER_RADIUS + 3.5, outer = OUTER_RADIUS) {
   const first = polar(angle, inner), last = polar(angle, outer);
   return `M ${first.x} ${first.y} L ${last.x} ${last.y}`;
 }
 
-function sectorRimPath(angle, radius = OUTER_RADIUS - .5) {
-  const first = polar(angle - 30, radius), last = polar(angle + 30, radius);
+function sectorRimPath(angle, radius = OUTER_RADIUS - .5, halfAngle = 30) {
+  const first = polar(angle - halfAngle, radius), last = polar(angle + halfAngle, radius);
   return `M ${first.x} ${first.y} A ${radius} ${radius} 0 0 1 ${last.x} ${last.y}`;
 }
 
@@ -212,22 +184,24 @@ class PressurePieMenu {
     this.setIcon = options.setIcon;
     this.geometry = PIE_GEOMETRY;
     this.onSettingPreview = options.onSettingPreview || (() => {});
-    this.motionQuery = this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
+    this.motionQuery = options.motionQuery||this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
     this.sectionButton = new PieSectionButton(() => {
       if (this.pendingRelease) this.pendingRelease.taps++;
       else this.toggleSection();
     }, () => this.now());
     this.settings = normalizePieSettings(options.settings);
+    this.layout = normalizePieLayout(options.layout);
     this.pressureInput = new PenPressureInput(this.win, sample => {
       const result = this.moveSample(sample);
-      this.onPressure(this.pressure, sample.source || "pointer");
+      this.lastPressureSource=sample.source||"pointer";
+      this.onPressure(this.pressure, this.lastPressureSource);
       return result;
     }, () => this.cancel(), options.nativePressure, () => this.fallbackToPointerPressure());
 
     this.layer = this.doc.createElement("div");
     this.layer.className = "graphite-pie-layer";
     this.layer.setAttribute("aria-hidden", "true");
-    this.doc.body.appendChild(this.layer);
+    (options.overlayHost || this.doc.body).appendChild(this.layer);
 
     this.state = "idle";
     this.anchor = null;
@@ -296,14 +270,33 @@ class PressurePieMenu {
   }
 
   setSettings(settings) {
-    const previous = this.settings;
-    this.settings = normalizePieSettings(settings);
-    if (this.pendingRelease && previous.huionFix !== this.settings.huionFix) {
-      // A mode change never commits a deferred page tap from the old contact.
+    const next = normalizePieSettings(settings);
+    if (this.pendingRelease && (this.nextSettings || this.settings).huionFix !== next.huionFix) {
       this.pendingRelease.cancelSelection = true;
       this.sectionButton.reset({ preserveRelease: true });
       this.confirmRelease();
     }
+    if (this.isActive || this.pendingRelease) { this.nextSettings = next; return; }
+    this.settings = next; this.nextSettings = null;
+  }
+
+  sectors(section = this.section) { return layoutSectors(this.layout,section); }
+
+  setLayout(layout) {
+    const next = normalizePieLayout(layout);
+    if (JSON.stringify(next) === JSON.stringify(this.layout)) {this.nextLayout=null;return;}
+    this.nextLayout = next;
+    if (!this.isActive && !this.pendingRelease) this.applyQueuedSettings();
+  }
+
+  applyQueuedSettings() {
+    if (this.nextSettings) { this.settings = this.nextSettings; this.nextSettings = null; }
+    if (!this.nextLayout) return;
+    this.layout = this.nextLayout; this.nextLayout = null;
+    this.cancelClose(); this.motion.destroy(); this.cancelEntryFade();
+    this.entryReveal?.destroy?.(); this.menuEl?.remove(); this.menuEl = null;
+    this.pages.clear(); this.transitionLayers = [];
+    this.sectorEls.clear(); this.sectorContentEls.clear(); this.labelEls.clear(); this.resetBadgeEls.clear();
   }
 
   get releaseGraceMs() { return this.settings.huionFix ? HUION_RELEASE_GRACE_MS : RELEASE_GRACE_MS; }
@@ -321,6 +314,7 @@ class PressurePieMenu {
   }
 
   arm(sample) {
+    this.applyQueuedSettings();
     this.cancelPendingRelease();
     this.finishSectionTransition();
     if (!this.sectionButton.isHeld) this.sectionButton.reset();
@@ -339,6 +333,7 @@ class PressurePieMenu {
     this.menuCenter = null;
     this.holdAnchor = null;
     this.pressure = pressureValue(sample.pressure);
+    this.lastPressureSource="pointer";
     this.progress = 0;
     this.belowSince = 0;
     this.setActiveSector(null);
@@ -760,10 +755,9 @@ class PressurePieMenu {
       slideDistance: OUTER_RADIUS - INNER_RADIUS + 8, petals: new Map(),
       sectorEls: new Map(), contentEls: new Map(), labelEls: new Map(), resetBadgeEls: new Map() };
     const settings = normalizePenSettings(this.getPenSettings());
-    const sectors = section === "settings" ? SETTINGS_SECTORS : SECTORS;
+    const sectors = this.sectors(section);
     sectors.forEach((definition) => {
-      const sector = section === "tools" ? pieSectorForPen(definition, this.getPenId())
-        : settingSectorLabel(pieSectorForPen(definition, this.getPenId()), settings);
+      const sector = settingSectorLabel(pieSectorForPen(definition, this.getPenId()), settings);
       const group = createSvgElement(this.doc, "g", {
         class: `graphite-pie-sector tone-${sector.tone}`,
         "data-sector": sector.id,
@@ -771,7 +765,7 @@ class PressurePieMenu {
         ...(sector.settingId ? { "data-setting": sector.settingId } : {}),
         ...(sector.reserved ? { "data-reserved": "true", "aria-disabled": "true" } : {})
       });
-      group.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-sector-shape", d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS) }));
+      group.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-sector-shape", d: sectorPath(sector.angle, INNER_RADIUS, OUTER_RADIUS,0,sector.halfAngle) }));
       const petal = createSvgElement(this.doc, "g", { class: "graphite-pie-petal" });
       const artwork = createSvgElement(this.doc, "g", { id: `${this.holeId}-${section}-${sector.id}-artwork` });
       petal.appendChild(artwork);
@@ -780,21 +774,21 @@ class PressurePieMenu {
       revealClip.appendChild(revealCircle); this.menuDefs.appendChild(revealClip);
       const sectorId = `${this.holeId}-${section}-${sector.id}-slot`;
       const sectorClip = createSvgElement(this.doc, "clipPath", { id: sectorId, clipPathUnits: "userSpaceOnUse" });
-      sectorClip.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, page.revealRadius) }));
+      sectorClip.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, page.revealRadius,0,sector.halfAngle) }));
       this.menuDefs.appendChild(sectorClip);
       // The slot stays fixed while the entire leaf (including its icon) slides
       // out from behind the central hole. No moving mask replaces its artwork.
       const sectorSlot = createSvgElement(this.doc, "g", { "clip-path": `url(#${sectorId})` });
       const slot = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId}-${section}-${sector.id})` });
       artwork.appendChild(group); slot.appendChild(petal); sectorSlot.appendChild(slot); surfaces.appendChild(sectorSlot);
-      const divider = createSvgElement(this.doc, "path", { class: "graphite-pie-separator", d: dividerPath(sector.angle - 30) });
-      artwork.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-inner-collar", d: sectorPath(sector.angle, INNER_RADIUS, INNER_RADIUS + 2) }));
+      const divider = createSvgElement(this.doc, "path", { class: "graphite-pie-separator", d: dividerPath(sector.angle - sector.halfAngle) });
+      artwork.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-inner-collar", d: sectorPath(sector.angle, INNER_RADIUS, INNER_RADIUS + 2,0,sector.halfAngle) }));
       artwork.appendChild(divider);
-      const rim = createSvgElement(this.doc, "path", { class: "graphite-pie-rim", d: sectorRimPath(sector.angle) });
+      const rim = createSvgElement(this.doc, "path", { class: "graphite-pie-rim", d: sectorRimPath(sector.angle,OUTER_RADIUS-.5,sector.halfAngle) });
       artwork.appendChild(rim);
       const item = createSvgElement(this.doc, "g", { class: "graphite-pie-sector-content", "data-sector": sector.id,
         ...(sector.reserved ? { "data-reserved": "true" } : {}) });
-      const position = CONTENT_POSITIONS[sector.id];
+      const position = polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2);
       const iconPosition = createSvgElement(this.doc, "g", { class: "graphite-pie-icon-position" });
       const icon = createPieIcon(this.doc, sector, this.setIcon);
       icon.setAttribute("x", position.x - 9.5); icon.setAttribute("y", position.y - 9.5);
@@ -843,7 +837,7 @@ class PressurePieMenu {
     const element = createSvgElement(this.doc, "g", { class: "graphite-pie-trail", "aria-hidden": "true" });
     element.style.display = "none";
     const page = { element, section: null, slideDistance: OUTER_RADIUS - INNER_RADIUS + 8, petals: new Map(), animations: [] };
-    for (const sector of SECTORS) {
+    for (const sector of this.sectors("tools")) {
       const sectorSlot = createSvgElement(this.doc, "g"), revealId = `${this.holeId}-trail-${index}-${sector.id}`;
       const revealClip = createSvgElement(this.doc, "clipPath", { id: revealId, clipPathUnits: "userSpaceOnUse" });
       const revealCircle = createSvgElement(this.doc, "circle", { class: "graphite-pie-reveal-circle", r: OUTER_RADIUS + .5 });
@@ -861,9 +855,9 @@ class PressurePieMenu {
   }
 
   refreshPage(page, settings = normalizePenSettings(this.getPenSettings())) {
-    const sectors = page.section === "settings" ? SETTINGS_SECTORS : SECTORS;
+    const sectors = this.sectors(page.section);
     for (const definition of sectors) {
-      const pen = pieSectorForPen(definition, this.getPenId()), sector = page.section === "settings" ? settingSectorLabel(pen, settings) : pen;
+      const sector = settingSectorLabel(pieSectorForPen(definition, this.getPenId()), settings);
       const entry = page.labelEls.get(sector.id), group = page.sectorEls.get(sector.id);
       const description = [sector.label, sector.description || sector.detail].filter(Boolean).join(" · ");
       group.setAttribute("aria-label", description); entry.item.setAttribute("aria-label", description);
@@ -872,10 +866,10 @@ class PressurePieMenu {
       }
       entry.label.textContent = sector.shortLabel || sector.label;
       entry.item.setAttribute("data-detail", String(Boolean(sector.detail)));
-      entry.label.setAttribute("y", CONTENT_POSITIONS[sector.id].y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11));
+      entry.label.setAttribute("y", polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2).y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11));
       entry.detail.textContent = sector.detail || "";
       if (sector.icon !== entry.iconId) {
-        const icon = createPieIcon(this.doc, sector, this.setIcon), position = CONTENT_POSITIONS[sector.id];
+        const icon = createPieIcon(this.doc, sector, this.setIcon), position = polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2);
         icon.setAttribute("x", position.x - 9.5); icon.setAttribute("y", position.y - 9.5);
         entry.iconPosition.insertBefore(icon, entry.icon); entry.icon.remove(); entry.icon = icon; entry.iconId = sector.icon;
       }
@@ -999,8 +993,9 @@ class PressurePieMenu {
     if (distance < this.settings.menuDeadZonePx) return null;
     let angle = degrees;
     if (angle < 0) angle += 360;
-    const index = Math.floor(((angle + 120) % 360) / 60);
-    const target = RESET_BY_SECTOR.get(SECTORS[index]?.id);
+    const sectors = this.sectors(), step = 360/sectors.length;
+    const index = Math.floor(((angle + 90 + step/2) % 360) / step);
+    const target = RESET_TARGETS.find(item => Math.abs(((angle-item.angle+540)%360)-180) <= 30 + 1e-7);
     const badge = target && this.resetBadgeEls.get(target.resetId);
     if (badge?.wasAvailable && distance > OUTER_RADIUS * SVG_SCALE) {
       // A shared update may remove a badge during this contact. Its former
@@ -1013,7 +1008,8 @@ class PressurePieMenu {
       const hovered = this.activeReset === target || moving && this.resetNavigation;
       return radius >= RESET_INNER_RADIUS * SVG_SCALE && (hovered || distance <= RESET_COMPACT_RADIUS * SVG_SCALE) && delta < 30 - 1e-7 ? target : null;
     }
-    return pieSectorForPen((this.section === "settings" ? SETTINGS_SECTORS : SECTORS)[index], this.getPenId()) || null;
+    const sector = pieSectorForPen(sectors[index], this.getPenId());
+    return sector || null;
   }
 
   pointerLimit(angle) {
@@ -1354,7 +1350,7 @@ class PressurePieMenu {
       for (const [id, element] of page.contentEls) element.classList.toggle("is-active", id === sector?.id);
     }
     if (reset) this.setResetActive(reset, true);
-    this.onSettingPreview(this.section === "settings" && this.state === "open" ? sector : null, this.menuCenter);
+    this.onSettingPreview(sector?.settingId && this.state === "open" ? sector : null, this.menuCenter);
   }
 
   setResetActive(target, active) {
@@ -1394,7 +1390,29 @@ class PressurePieMenu {
   }
 }
 
+// The editor shares the runtime page artwork, without pressure listeners,
+// gesture state, animation pools, actions or a document-backed pen.
+function createPieLayoutPreview(container,{layout,section="tools",setIcon,selected=0}={}) {
+  const doc=container.ownerDocument,element=doc.createElement("div");
+  element.className="graphite-pie graphite-layout-pie is-open";element.setAttribute("data-section",section);
+  const svg=createSvgElement(doc,"svg",{viewBox:"-112 -112 224 224",role:"group","aria-label":"Секторы раскладки Pie"});
+  const defs=createSvgElement(doc,"defs"),holeId=`graphite-pie-editor-${++menuSequence}`;
+  const clip=createSvgElement(doc,"clipPath",{id:holeId,clipPathUnits:"userSpaceOnUse"});
+  clip.appendChild(createSvgElement(doc,"path",{d:annulusPath(INNER_RADIUS,240),"clip-rule":"evenodd"}));defs.appendChild(clip);svg.appendChild(defs);
+  const renderer={doc,setIcon,holeId,menuDefs:defs,getPenSettings:()=>PEN_DEFAULTS,getPenId:()=>"primary-pen",
+    layout:normalizePieLayout(layout),sectors:PressurePieMenu.prototype.sectors,refreshPage:PressurePieMenu.prototype.refreshPage};
+  const page=PressurePieMenu.prototype.buildPage.call(renderer,section);
+  page.element.removeAttribute("aria-hidden");page.badges.remove();svg.appendChild(page.element);element.appendChild(svg);container.appendChild(element);
+  const slots=[...page.sectorEls.values()];
+  slots.forEach((slot,index)=>{slot.removeAttribute("aria-disabled");slot.setAttribute("role","button");slot.setAttribute("tabindex","0");
+    slot.setAttribute("aria-label",`Слот ${index+1}: ${page.labelEls.get(renderer.sectors(section)[index].id).label.textContent||"Пусто"}`);});
+  const select=index=>{for(const [i,slot]of slots.entries()){slot.setAttribute("aria-pressed",String(i===index));slot.classList.toggle("is-active",i===index);}
+    for(const [i,content]of [...page.contentEls.values()].entries())content.classList.toggle("is-active",i===index);};
+  select(selected);return {element,slots,select};
+}
+
 module.exports = {
+  createPieLayoutPreview,
   PressurePieMenu,
   PIE_DEFAULTS,
   PIE_GEOMETRY,

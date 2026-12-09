@@ -1,8 +1,8 @@
-const { waveTargets } = require("../alternative-targets");
-const { StrokeLinkTool } = require("../tools/stroke-link");
-const { ellipseSelection } = require("../stroke-tags/picker");
-const { WaveEditSession } = require("./wave-edit-session");
+const { alternativeTargets } = require("../alternative-targets");
+const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const { StrokeWidthControl } = require("./stroke-width-control");
+const { contextAllowed, candidates } = require("./menu-scope");
+const { COMMON_ACTIONS } = require("../alternative-layout");
 
 const ALTERNATIVE_TOOL_GROUP = "alternative-menu";
 const TEST_TEXT_COLOR = "#e05252";
@@ -11,16 +11,16 @@ const TEST_TEXT_COLOR = "#e05252";
 // definitions separate from the persistent modes exposed by Pie-menu.
 const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({ id: "quick-highlight", group: ALTERNATIVE_TOOL_GROUP, label: "Быстро выделить", icon: "highlighter",
-    feedback: "text-color", resolveTargets: waveTargets,
-    run({ engine, stroke, targets }) {
-      return engine.quickHighlightStrokes(targets.map(stroke => stroke.id), { consumeStrokeId: stroke.id });
+    feedback: "text-color", resolveTargets: alternativeTargets,
+    run({ engine, targets, consumeStrokeId }) {
+      return engine.quickHighlightStrokes(targets.map(stroke => stroke.id), { consumeStrokeId });
     }
   }),
   Object.freeze({ id: "stroke-width", group: ALTERNATIVE_TOOL_GROUP, label: "Толщина штрихов", session: true, keepMenuOpen: true,
     run() { return false; },
-    createControl({ view, stroke }) {
-      if (!view) return null;
-      const session = WaveEditSession.fromWave(view, stroke);
+    createControl({ view, stroke, scope }) {
+      if (!view || !contextAllowed("stroke-width",stroke?.primitive)) return null;
+      const session = scope?.allows("stroke-width") ? scope : null;
       return session ? new StrokeWidthControl(view, session) : null;
     }
   }),
@@ -41,23 +41,23 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
     }
   }),
   Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, label: "Привязать к #tag", icon: "tag", session: true, keepMenuOpen: true,
-    labelFor({view, stroke}) {
-      if (view.tagPicker?.session || view.alternativeMenu?.pickerContext) return "Привязать к #tag";
-      const selected = ellipseSelection(view, stroke);
-      return view.engine.tags.selection(selected).length ? "Удалить #tag" : "Привязать к #tag";
+    labelFor({view, stroke, scope = view.alternativeMenu?.scope}) {
+      const selected = scope?.sourceIds || alternativeTargets(stroke,{strokes:candidates(view),cellSize:view.engine.document.cellSize}).flatMap(strokeIdentityIds);
+      return view.engine.tags.selection(selected).length ? "Изменить #tag" : "Привязать к #tag";
     },
-    run({view, stroke}) {
+    run({view, targets, consumeStrokeId}) {
       if (view.tagPicker?.session) {
-        closePicker(view, view.tagPicker); return true;
+        view.tagPicker.close(false); return true;
       }
-      return view.tagPicker?.fromEllipse(stroke) || false;
+      return view.tagPicker?.open(targets.flatMap(strokeIdentityIds),{ellipseId:consumeStrokeId,parent:view.alternativeMenu?.menuEl}) || false;
     }}),
   Object.freeze({id:"stroke-files",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на заметку/файл",icon:"file-symlink",session:true,keepMenuOpen:true,
-    run({view,stroke}) { return view.filePicker?.fromEllipse(stroke) || false; }}),
+    run({view,targets,consumeStrokeId}) { return view.filePicker?.open(targets.flatMap(strokeIdentityIds),{ellipseId:consumeStrokeId,parent:view.alternativeMenu?.menuEl}) || false; }}),
   Object.freeze({id:"stroke-link",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на штрих",icon:"link",session:true,keepMenuOpen:true,
-    run({view,stroke}) {
-      const context=StrokeLinkTool.context(view,stroke);
-      return context?view.activateTool("stroke-link",context):false;
+    run({view,targets,consumeStrokeId}) {
+      const existing=targets.map(stroke=>view.engine.links.sourceLink(stroke)).find(Boolean);
+      if(existing){view.strokeLinks?.openMenu(existing.id);return false;}
+      return view.activateTool("stroke-link",{sourceIds:targets.flatMap(strokeIdentityIds),ellipseId:consumeStrokeId});
     }}),
   Object.freeze({
     id: "text-color",
@@ -67,9 +67,9 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
     icon: "palette",
     color: TEST_TEXT_COLOR,
     feedback: "text-color",
-    resolveTargets: waveTargets,
-    run({ engine, stroke, targets, slot }) {
-      return engine.setStrokeColor(targets.map(stroke => stroke.id), slot?.color || TEST_TEXT_COLOR, { consumeStrokeId: stroke.id });
+    resolveTargets: alternativeTargets,
+    run({ engine, targets, slot, consumeStrokeId }) {
+      return engine.setStrokeColor(targets.map(stroke => stroke.id), slot?.color || TEST_TEXT_COLOR, { consumeStrokeId });
     }
   })
 ]);
@@ -79,76 +79,50 @@ function registerAlternativeTools(registry) {
   return registry;
 }
 
-function closePicker(view, picker) {
-  const session = picker.session, menu = view.alternativeMenu;
-  picker.close(false);
-  // The first assignment may already have consumed the ellipse. Keep its
-  // frozen source selection for a subsequent press on the same launcher.
-  if (menu && session?.parent === menu.menuEl) {
-    menu.pickerContext = { ...session, sourceIds: [...session.sourceIds] }; menu.pinned = true;
-  }
-}
-
 function runAlternativeTool(tool, context) {
-  const { engine, view } = context;
-  if (tool.id === "text-color" && view?.colorPicker) return view.colorPicker.fromWave(context.stroke, view.widthSession);
-  if (tool.id === "callout" && view?.colorPicker?.session?.strokeId === context.stroke?.id) { view.colorPicker.close(); return true; }
+  const { engine, view } = context, id=tool?.id, scope=context.scope;
+  // Permission precedes every early picker/session branch. A stale or foreign
+  // scope is never a substitute for a permitted live invocation.
+  if (!engine || !contextAllowed(id,context.stroke?.primitive)) return false;
+  if (scope && (scope.view!==view || scope.owner!==view?.alternativeMenu || scope.shapeId!==context.stroke.id || !scope.allows(id))) return false;
+  const strokes = engine.getContentStrokes(),live=strokes.find(item=>item.id===context.stroke?.id);
+  const stroke=live || (scope?.consumed ? context.stroke : null);
+  if (!stroke || view?.isStrokeVisible?.(stroke)===false) return false;
+  const common=COMMON_ACTIONS.includes(id);
+  const targets=common ? scope?.targets || alternativeTargets(stroke,{strokes:view?candidates(view):strokes,cellSize:engine.document.cellSize}) : [stroke];
+  if (!targets.length) return false;
+  const consumeStrokeId=scope ? scope.waveId : stroke.primitive==="rectangle" ? null : stroke.id;
+  const next={...context,stroke,targets,consumeStrokeId};
+  if (id==="text-color" && view?.colorPicker) return scope ? view.colorPicker.openInk(scope,view.alternativeMenu?.menuEl) : view.colorPicker.fromWave(stroke);
   if (view?.colorPicker?.session) view.colorPicker.close(false);
-  if (view?.embedPicker?.session && tool.id !== "markdown-embed") view.embedPicker.close(false);
-  if (["stroke-link", "stroke-files", "stroke-tags"].includes(tool.id) && view?.filePicker?.session) {
-    const { sourceIds, ellipseId, parent } = view.filePicker.session;
-    if (tool.id === "stroke-files") { closePicker(view, view.filePicker); return true; }
-    view.filePicker.close(false);
-    if (tool.id === "stroke-link") { view.alternativeMenu?.close(); return view.activateTool("stroke-link", { sourceIds, ellipseId }); }
-    return view.tagPicker.open(sourceIds, { ellipseId, parent });
+  if (view?.embedPicker?.session && id!=="markdown-embed") view.embedPicker.close(false);
+  if (scope && ["stroke-tags","stroke-files"].includes(id)) {
+    const picker=id==="stroke-tags"?view.tagPicker:view.filePicker;
+    if(picker?.session?.scope===scope){picker.close(false);return true;}
+    if(!picker)return false;
+    return picker.open(scope.sourceIds,{ellipseId:scope.waveId,parent:view.alternativeMenu.menuEl,scope,actionId:id});
   }
-  if (tool.id === "stroke-files" && view?.tagPicker?.session) {
-    const { sourceIds, ellipseId, parent } = view.tagPicker.session;
-    view.tagPicker.close(false); return view.filePicker.open(sourceIds, { ellipseId, parent });
+  if(scope && id==="stroke-link") {
+    const existing=targets.map(stroke=>engine.links.sourceLink(stroke)).find(Boolean);
+    if(existing){view.strokeLinks?.openMenu(existing.id);return false;}
+    return view.activateTool("stroke-link",scope.linkContext());
   }
-  // Only this scoped wave session may survive consumption of its source. Keep
-  // the normal stale-source guard for all other dispatches.
-  const edit = context.editContext;
-  if (["text-color", "quick-highlight"].includes(tool.id) && edit?.document === engine.document) {
-    const targets = engine.widths.resolve(edit.sourceIds), wave = engine.getContentStrokes().find(stroke => stroke.id === edit.waveId);
-    if (!targets.length) return false;
-    view?.cancelPreviewWork();
-    const feedback = wave ? view?.captureColorFeedback(wave, targets) : null;
-    const changed = tool.run({ ...context, stroke: wave || context.stroke, targets });
-    if (changed && view) { view.renderAll(); if (feedback) view.playColorFeedback(feedback); view.markDirty(); view.saveNow(); }
-    return changed;
-  }
-  if (tool.id === "stroke-tags" && view?.tagPicker?.session) return tool.run(context);
-  if (tool.id === "stroke-link" && view?.tagPicker?.session) {
-    const {sourceIds,ellipseId} = view.tagPicker.session;
-    view.tagPicker.close();
-    return view.activateTool("stroke-link", {sourceIds,ellipseId});
-  }
-  const pickerContext = view?.alternativeMenu?.pickerContext;
-  if (pickerContext && tool.id === "stroke-link") {
-    const { sourceIds, ellipseId } = pickerContext;
-    view.alternativeMenu.close(); return view.activateTool("stroke-link", { sourceIds, ellipseId });
-  }
-  if (pickerContext && ["stroke-files", "stroke-tags"].includes(tool.id)) {
-    const picker = tool.id === "stroke-files" ? view.filePicker : view.tagPicker;
-    return picker.open(pickerContext.sourceIds, { ellipseId: pickerContext.ellipseId, parent: pickerContext.parent });
-  }
-  // Recognition and compilation may have replaced the menu's stroke object.
-  const strokes = engine.getContentStrokes();
-  const stroke = strokes.find(item => item.id === context.stroke?.id);
-  if (!stroke) return false;
   if (tool.id === "flashcard") {
     const card = engine.flashcards.forStroke(stroke);
     if (card) { view?.flashcards?.openMenu(card.id); return false; }
   }
-  if(tool.session && (view || tool.id !== "text-color")) {view?.cancelPreviewWork();return view?tool.run({...context,stroke}):false;}
-  const targets = tool.resolveTargets ? tool.resolveTargets(stroke, {
-    strokes: view ? require("../comments/visibility").selectableInk(view, strokes) : strokes, cellSize: engine.document.cellSize
-  }) : [stroke];
-  if (!targets.length) return false;
+  if(tool.session && id !== "text-color") {
+    view?.cancelPreviewWork();const result=view?tool.run(next):false;
+    if(result && scope) {
+      const picker=id==="callout"?view.colorPicker:id==="markdown-embed"?view.embedPicker:null;
+      if(picker?.session)Object.assign(picker.session,{alternativeScope:scope,alternativeAction:id});
+    }
+    return result;
+  }
   view?.cancelPreviewWork();
   const feedback = tool.feedback === "text-color" ? view?.captureColorFeedback(stroke, targets) : null;
-  const changed = tool.run({ ...context, stroke, targets });
+  const changed = tool.run(next);
+  if(changed)scope?.didCommit();
   if (changed && view) {
     if (tool.id === "flashcard") view.flashcards?.appear(changed.id);
     view.renderAll();

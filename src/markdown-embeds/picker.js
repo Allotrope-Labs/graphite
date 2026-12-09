@@ -146,11 +146,12 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
   sourceChanged() { if (this.session && this.mode === "review") { this.confirm.disabled = true; void this.choose(this.target || this.session.current?.target); } }
   async commit() {
     const session = this.session, result = this.result, sequence = this.sequence;
-    if (!session || !result || this.confirm.disabled) return;
+    if (!session || !result || this.confirm.disabled || session.alternativeScope && !session.alternativeScope.allows("markdown-embed")) return;
     this.confirm.disabled = true;
     try {
       const latest = await this.resolver.resolve(this.target, this.view.file?.path || "");
       if (session !== this.session || sequence !== this.sequence || session.document !== this.view.engine.document) return;
+      if(session.alternativeScope && !session.alternativeScope.allows("markdown-embed"))return;
       if (latest.sourceText !== result.sourceText || latest.renderText !== result.renderText || JSON.stringify(latest.headings) !== JSON.stringify(result.headings)) { await this.choose(this.target); this.status("Источник изменился · проверьте предпросмотр", true); return; }
       const owner = this.view.engine.getContentStrokes().find(stroke => stroke.id === session.strokeId);
       if (!owner || JSON.stringify(owner) !== this.ownerSignature || JSON.stringify(this.view.engine.embeds.forStroke(owner)) !== this.currentSignature) { await this.choose(this.target); this.status("Рамка изменилась · проверьте выбор", true); return; }

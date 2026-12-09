@@ -6,9 +6,10 @@ const STROKE_LINK_TOOL = Object.freeze({id:"stroke-link",title:"Ссылка н�
   hint:"Подчеркните, обведите или зачеркните цель · два нажатия нижней кнопки пера / Space: выход"});
 
 class StrokeLinkTool {
-  constructor(host,{sourceIds,ellipseId,linkId}) {
+  constructor(host,{sourceIds,ellipseId,linkId,alternativeGuard}) {
     this.host=host;this.view=host.view;
     this.sourceIds=sourceIds;this.ellipseId=ellipseId;this.linkId=linkId||null;
+    this.alternativeGuard=alternativeGuard;
     this.defersDocumentWork=!this.linkId;
   }
   static context(view,shape) {
@@ -21,6 +22,7 @@ class StrokeLinkTool {
     return {sourceIds:sources.flatMap(strokeIdentityIds),ellipseId:shape.id};
   }
   pointerDown(event) {
+    if(this.alternativeGuard && !this.alternativeGuard()){this.host.deactivate();return true;}
     if(event.button!==0||!event.isPrimary)return false;
     if(this.host.gesture)return true;
     if(this.linkId&&!this.view.engine.links.get(this.linkId)){this.host.deactivate();return true;}
@@ -47,6 +49,7 @@ class StrokeLinkTool {
     this.pointerMove(event);
     const points=gesture.points;
     this.cancelGesture();
+    if(this.alternativeGuard && !this.alternativeGuard()){this.host.deactivate();return true;}
     const engine=this.view.engine,sourceIds=new Set(engine.links.resolve(this.sourceIds).map(stroke=>stroke.id));
     const candidates=engine.links.visibleStrokes().filter(stroke=>stroke.id!==this.ellipseId&&!sourceIds.has(stroke.id));
     const result=selectGestureTargets(points,selectableInk(this.view,candidates),{cellSize:engine.document.cellSize});

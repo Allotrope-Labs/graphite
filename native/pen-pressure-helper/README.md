@@ -22,6 +22,13 @@ or Linux pen tests.
 
 ## Source distribution and runtime compilation
 
+In 0.18.0, **Settings → Graphite Files → Open plugin settings → System and
+hardware** selects Pointer Events (the factory default), Automatic or Windows
+native. Existing explicit selections survive migration. Only Automatic/native
+consumers on Windows retain the helper; source changes wait for input to become
+idle. The same window shows the selected and last actual source, helper status,
+and a reconnect action. If native input is unavailable, Pointer Events remain active.
+
 `bun run build` includes both complete C# files at the top of `main.js` in multiline
 `String.raw` literals. Both JavaScript bundles are emitted without minification.
 No prebuilt executable is required for bundling, and no binary is included in the
@@ -29,7 +36,7 @@ pressure helper's runtime payload. The usual three plugin installation files
 (`main.js`, `manifest.json`, `styles.css`) contain everything this pressure adapter
 needs.
 
-When the first canvas or Pie-menu settings surface is opened on Windows:
+When the first Automatic/native canvas or Pie-menu settings surface is opened on Windows:
 
 1. Graphite queues startup with `requestIdleCallback`, with a 1-second scheduling
    timeout. A deferred timer is used if idle callbacks are unavailable. Loading
@@ -64,8 +71,8 @@ installed or cached, and no source or output file is written into the plugin
 directory. There is no download, dependency installation, elevation or execution
 policy bypass.
 
-All open canvases and the settings pad share one helper process and one pair of
-compilations. Closing the last surface stops that process. Opening a surface later
+All native-enabled canvases and the settings pad share one helper process and one pair of
+compilations. Closing the last consumer or selecting Pointer Events stops that process. Opening a surface later
 starts a new process and recompiles; there is no persistent binary cache. The
 settings pad displays queued startup, compilation, discovered devices, received reports
 and failures under its test area.
@@ -162,7 +169,8 @@ tests use their own processes; they do not terminate Obsidian or a tablet driver
 Physical checks for the current build:
 
 1. Re-enable Graphite in Obsidian.
-2. Open **Настройки pie-menu** and wait for **Windows Raw Input** readiness.
+2. Select **Windows native** or **Автоматически** under **Система и оборудование**,
+   open **Pie-Menu**, and wait for **Windows Raw Input** readiness.
 3. Keep the pen tip stationary while varying force. The value should update with
    the native-input label; exceeding the threshold should open the menu after
    the configured hold. Reducing force before completion must cancel it.

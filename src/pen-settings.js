@@ -1,6 +1,7 @@
 const { normalizeColor, sameColor } = require("../engine/color-values");
-const { BASE_STROKE_WIDTH, PEN_WIDTH_MIN, PEN_WIDTH_MAX, PEN_WIDTH_STEP } = require("../engine/ink-style");
-const PEN_DEFAULTS = Object.freeze({ smoothing: 50, width: BASE_STROKE_WIDTH, color: null, penType: "standard" });
+const { PEN_WIDTH_MIN, PEN_WIDTH_MAX, PEN_WIDTH_STEP } = require("../engine/ink-style");
+const { FACTORY_DEFAULTS } = require("./default-preferences");
+const PEN_DEFAULTS = FACTORY_DEFAULTS.penSettings;
 const PEN_RESET_FIELDS = Object.freeze(["width", "smoothing", "color"]);
 const SMOOTHING_STEP = 5;
 

@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.17.4 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.18.0 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -27,7 +27,7 @@ and document metadata, rather than flattened images.
 
 | Feature | Details |
 | --- | --- |
-| **Pen-first writing** | Pressure-aware ink, pen gestures and a configurable pressure-activated pie menu with tools and a cyan pen-settings page. |
+| **Pen-first writing** | Pressure-aware ink, pen gestures and a pressure-activated pie menu with two independently configurable pages for tools, pens and pen settings. |
 | **From ink to geometry** | Lines, corners, rectangles, ellipses, waves and arrows, with structural snapping. |
 | **Personal symbols** | Calibrated symbol recognition with automatic, suggestion-only and off modes; original ink can be restored. |
 | **Structured ink fields** | Sparse VDB occupancy grids group strokes into editable fields; transform, scale, separate and merge them. |
@@ -46,7 +46,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.17.4**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.18.0**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -55,18 +55,15 @@ Graphite is under active private development. The current plugin version is
   uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
   for pen input, while Windows can also use Raw Input.
 
-Version 0.17.4 adds a flat, icon-led Pie menu with clockwise fan transitions,
-opt-in **Huion Fix** for Pie and Pan, immediate input release on empty Pie lifts,
-and pen-safe zoom/comment buttons. It includes the pen styling, pressure-responsive
-handwriting, persistent highlights, Pie resets and lasso erasing introduced in
-0.17.3. The current working build also fixes Huion false-lift flicker, weak-contact
-false quits, delayed context-menu double switches and stale menu recovery on a
-new contact, and moves the 360 ms entry reveal onto compositor transforms to
-remove repeated SVG repaint work. Post-lift context menus cannot invent page
-gestures, hidden Pie cannot recover, and Pan release recovery is single-use.
-Validation passed 1,343 tests
-in the automated suite;
-physical Huion behavior still needs hardware verification.
+Version 0.18.0 adds a theme-aware settings window with eight categories, search,
+independent 6/8-sector Pie layouts with all actions on either page, and one
+**«Альт. меню фигур»** editor with a shape dropdown. Recognition controls apply at packet boundaries; drawing
+format v6 preserves each document's field profile. Calibration is nonblocking.
+The factory profile uses 100% pen smoothing and 16 px cells, with Windows native
+input and **Huion Fix** initially off; upgrades preserve explicit previous choices.
+It also includes the Huion false-lift, delayed context-menu and single-use Pan
+recovery fixes, and compositor-based Pie entry. Synthetic input scenarios are
+covered automatically; physical Huion behavior still needs hardware verification.
 See the [changelog](docs/CHANGELOG.md) for current changes and limits.
 
 ## Install a development copy
@@ -112,10 +109,11 @@ The separate **backup ZIP** contains the source, tests and documentation. Use th
 - Use the pressure pie menu or Obsidian commands **Режим трансформации**,
   **Ножницы** and **Скрепка** to move/scale, separate or merge fields.
 - With Pie open, tap and release the **lower pen button / `Space`** to switch to
-  the cyan **pen settings** page; tap again to return to tools. The upper-right
-  **Сглаживание** (“Smoothing”) sector previews a slider. Lift to pin it, then
+  the cyan **alternative** page; tap again to return to the main page. Either
+  page accepts tools, pens and pen settings. In the default layout, the alternative
+  upper-right **Сглаживание** (“Smoothing”) sector previews a slider. Lift to pin it, then
   adjust with a separate contact; releasing commits and closes the panel.
-  **1€ Filter smoothing defaults to 50%**, ranges from 0–100% in 5% steps,
+  **1€ Filter smoothing defaults to 100%**, ranges from 0–100% in 5% steps,
   and is shared by all three pens and drawings across restarts. It affects new
   strokes only; 0% bypasses the input filter. See the [Pie-Menu guide](docs/PIE_MENU.md)
   for keyboard controls, cancellation and pen-driver recovery rules.
@@ -131,12 +129,31 @@ The separate **backup ZIP** contains the source, tests and documentation. Use th
   contextual menu. Tap inside to reveal; use the external **×** to hide the answer.
   Double-tap the frame to open its menu, including removal while preserving the frame and ink.
   The frame has a wider, zoom-independent hitbox for easy tapping.
-- Open **Калибровка символов** to record personal symbols and **Настройки pie-menu**
-  to tune the pressure menu.
+- Open **Settings → Graphite Files → Открыть настройки плагина → Открыть**.
+  The **Калибровка символов** and **Настройки pie-menu** commands open their
+  respective categories in the same window.
 - Draw a wave under ink and choose **Быстро выделить** for +75% stroke width and
   the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
   Choose **Добавить заливку** (“Add fill”) on a rectangle for a 12% backdrop. Double-tap an ink
   group's bounding box or a rectangle's frame to edit it again.
+
+### Settings and drawing profiles
+
+The left navigation stays on the left in narrow windows. Ordinary controls save
+when an edit finishes; menu layouts use independent **Apply / Cancel** drafts.
+Closing with an unapplied layout offers Apply, Discard or Back. Search opens and
+focuses the matching control. The Pie test pad has its own pen/tool state.
+
+Missing symbol samples disable symbol recognition temporarily, while writing,
+geometry and tools remain available. Resetting preferences preserves personal
+samples and the immutable legacy drawing baseline.
+
+VDB defaults affect new drawings. Existing drawings retain their own profile;
+**«Применить профиль и перестроить поля текущего рисунка»** explicitly rebuilds
+the current document in one Undo step without scaling ink or re-recognizing it.
+Older files open without being rewritten and become v6 on their next normal save.
+Earlier Graphite versions reject v6. See [settings and migration](docs/SETTINGS.md) for
+the factory profile, device storage and compatibility details.
 
 ### Make room
 
@@ -250,7 +267,7 @@ beside the drawing; **Резервы** (Reserves) restores ink in place or besid
 frames were deleted. Replacing the source keeps existing reserves and annotations;
 live source edits do not move handwriting along with words.
 
-Drawings now save as **document format v4**, with support for older documents.
+Drawings now save as **document format v6**, with support for older documents.
 Markdown text stays in its source note. See [Markdown embeds and reserves](docs/MARKDOWN_EMBEDS.md)
 for source limits, heading ambiguity and the data model.
 
@@ -281,13 +298,14 @@ bun run test
 The test command covers engine behavior, recognition, field tools, links, input
 routing and plugin registration. It does not replace testing inside Obsidian.
 
-Pressure input is selected automatically from Obsidian's platform flags. Windows
-desktop adds a Raw Input helper for stationary pen pressure; macOS and Linux keep
-Pointer Events. `bun run build` includes the complete, readable `Program.cs` and
+Pressure input defaults to **Pointer Events**. **System and hardware** offers
+Pointer Events, Automatic and Windows native; the latter two may use a Raw Input
+helper on Windows for stationary pen pressure. macOS and Linux keep Pointer Events.
+Source changes wait for idle input. `bun run build` includes the complete, readable `Program.cs` and
 `Lifetime.cs` sources from `native/pen-pressure-helper/` at the top of `main.js`
 and leaves both JavaScript bundles unminified. Loading the plugin creates no
-helper process. On Windows only, opening the first canvas or Pie-menu settings
-pad schedules startup with `requestIdleCallback` (a 1-second scheduling timeout,
+helper process. With native input enabled on Windows, the first consuming canvas
+or Pie-menu settings pad schedules startup with `requestIdleCallback` (a 1-second scheduling timeout,
 or a deferred timer on hosts without that API). The system Windows PowerShell
 host then compiles the sources with `Add-Type` and the installed .NET Framework.
 The UI never awaits compilation; Pointer Events stay active while startup is

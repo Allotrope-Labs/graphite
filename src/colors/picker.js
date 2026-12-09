@@ -48,12 +48,15 @@ class ColorPicker {
     }); return el;
   }
   openInk(edit, parent) {
-    if (!edit?.valid) return false;
+    if (!edit?.valid || edit.allows && !edit.allows("text-color")) return false;
     if (this.session?.edit === edit) { this.close(); return true; }
     return this.open({ edit, sourceIds: [...edit.sourceIds], parent });
   }
   fromWave(stroke, edit) {
-    edit ||= this.view.widthSession?.valid ? this.view.widthSession : WaveEditSession.fromWave(this.view, stroke);
+    const scope=this.view.alternativeMenu?.scope;
+    edit = scope?.shapeId===stroke?.id ? scope : edit?.shapeId ? null : edit;
+    edit ||= this.view.widthSession?.valid && !this.view.widthSession.owner && this.view.widthSession.waveId===stroke?.id
+      ? this.view.widthSession : WaveEditSession.fromWave(this.view, stroke);
     return this.openInk(edit, this.view.alternativeMenu?.menuEl);
   }
   openCallout(strokeId, parent) {
@@ -100,7 +103,7 @@ class ColorPicker {
     if (reusable && !reusable.contentKey) {
       this.error.textContent = ""; for (const input of Object.values(this.inputs)) input.removeAttribute("aria-invalid");
     }
-    if (!element.parentNode) this.doc.body.appendChild(element);
+    if (!element.parentNode) (this.view.overlayHost || this.doc.body).appendChild(element);
     const mode = this.view.plugin?.colorEditorMode || "theme";
     this.renderRoles();
     const surface = context.reuse && this.preferenceSurface, contentKey = JSON.stringify([mode, this.value, this.hsv, this.roles.paletteKey]);
@@ -120,7 +123,7 @@ class ColorPicker {
   preparePreferenceSurface(value) {
     if (this.preferenceSurface || this.session) return;
     this.createSurface({ label: "Цвет основной ручки" }); this.retainPreferenceSurface();
-    this.element.hidden = true; this.element.inert = true; this.element.setAttribute("aria-hidden", "true"); this.doc.body.appendChild(this.element);
+    this.element.hidden = true; this.element.inert = true; this.element.setAttribute("aria-hidden", "true"); (this.view.overlayHost || this.doc.body).appendChild(this.element);
     this.session = { reuse: true }; this.value = this.before = normalizeColor(value); this.mixed = false; this.draft = undefined;
     this.hsv = hexToHSV(resolveColor(this.view.contentEl, value));
     this.renderRoles(); this.setMode(this.view.plugin?.colorEditorMode || "theme"); this.updateFields();
@@ -188,7 +191,10 @@ class ColorPicker {
     return this.view.engine.colors.selection(this.session.sourceIds);
   }
   owner() { return this.view.engine.getContentStrokes().find(stroke => stroke.id === this.session?.strokeId); }
-  get valid() { return !!this.session && (this.session.target ? this.session.target.isValid?.() !== false : this.session.document === this.view.engine.document && (this.session.strokeId ? this.owner()?.points === this.session.points : this.session.edit.valid)); }
+  get valid() { return !!this.session && (!this.session.alternativeScope || this.session.alternativeScope.allows(this.session.alternativeAction)) &&
+    (this.session.target ? this.session.target.isValid?.() !== false : this.session.document === this.view.engine.document &&
+      (this.session.strokeId ? this.owner()?.primitive==="rectangle" && this.owner()?.points === this.session.points && this.view.isStrokeVisible?.(this.owner())!==false :
+        this.session.edit.valid && (!this.session.edit.allows || this.session.edit.allows("text-color")))); }
   colorFor(stroke) { return this.session && !this.session.target && !this.session.strokeId && this.draft !== undefined && resolvesStroke(stroke, this.selected) ? this.draft : undefined; }
   calloutColorFor(stroke) { return this.session?.strokeId === stroke.id && this.draft !== undefined ? this.draft : undefined; }
   renderRoles() {
@@ -321,6 +327,7 @@ class ColorPicker {
     const changed = this.session.strokeId ? this.view.engine.setCallout(this.session.strokeId, value == null ? null : { color: value }) : this.view.engine.setStrokeColor(this.session.sourceIds, value, { consumeStrokeId: edit.waveId });
     if (edit && changed) {
       edit.waveId = null;
+      edit.didCommit?.();
       edit.members = edit.targets.map(stroke => ({ id: stroke.id, points: stroke.points, symbol: stroke.symbol, arrow: stroke.arrow }));
     }
     const state = this.state(); this.value = state.color; this.mixed = state.mixed;

@@ -1,6 +1,16 @@
 const { playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits } = require("./menu-motion");
+const { AlternativeMenuScope, actionApplicable } = require("./alternative-tools/menu-scope");
 const INDICATOR_SIZE = 24;
 const INDICATOR_PADDING = 8;
+
+function createAlternativeSlot(doc,{tool,label,setIcon}={}) {
+  const element=doc.createElement("button");element.className="graphite-alternative-slot";
+  element.setAttribute("type","button");element.setAttribute("role","menuitem");element.setAttribute("aria-disabled",String(!tool));
+  element.textContent=tool?label||tool.label:"[None]";
+  let icon;
+  if(tool?.icon&&setIcon){icon=doc.createElement("span");icon.className="graphite-alternative-icon";icon.setAttribute("aria-hidden","true");setIcon(icon,tool.icon);element.prepend(icon);}
+  return {element,icon};
+}
 
 class AlternativeActionMenu {
   constructor(surface, { registry, view, onSelect = () => {}, labelFor = tool => tool?.label, onClose = () => {} }) {
@@ -56,7 +66,7 @@ class AlternativeActionMenu {
   // also handles rectangles assembled from several strokes and compilation.
   sync(strokes, context = {}) {
     if (this.pinned) {
-      if (this.controls.some(control => control.session && !control.session.valid)) this.close();
+      if (this.scope && !this.scope.valid || this.controls.some(control => control.session && !control.session.valid)) this.close();
       else return;
     }
     let next = null;
@@ -94,25 +104,16 @@ class AlternativeActionMenu {
     finishMenuExits(this.view || this);
     this.view?.colorPicker?.clearExits();
     while (this.menuEl.firstChild) this.menuEl.removeChild(this.menuEl.firstChild);
-    this.buttons = menu.slots.filter(slot => menu.id !== "rectangle" || slot.toolId).map(slot => {
-      const tool = this.registry.toolFor(slot);
+    if (this.view) { this.scope=AlternativeMenuScope.create(this,this.view,this.target.stroke);if(!this.scope)return false;this.pinned=true; }
+    this.buttons = menu.slots.map(slot => {
+      const tool = this.availableTool(slot);
       if (tool?.createControl && this.view) {
-        const control = tool.createControl({ view: this.view, stroke: this.target.stroke, slot });
+        const control = tool.createControl({ view: this.view, stroke: this.target.stroke, slot, scope:this.scope });
         if (control) { this.controls.push(control); this.menuEl.appendChild(control.element); this.pinned = true; return { element: control.element, slot, control }; }
       }
-      const button = this.doc.createElement("button");
-      button.className = "graphite-alternative-slot";
-      button.setAttribute("type", "button");
-      button.setAttribute("role", "menuitem");
-      button.setAttribute("aria-disabled", String(!tool));
-      button.textContent = slot.label || this.labelFor(tool, this.target.stroke) || "[None]";
-      let icon;
-      if (tool?.icon && this.view?.setMenuIcon) {
-        icon = this.doc.createElement("span"); icon.className = "graphite-alternative-icon"; icon.setAttribute("aria-hidden", "true");
-        this.view.setMenuIcon(icon, tool.icon); button.prepend(icon);
-      }
-      this.menuEl.appendChild(button);
-      return { element: button, slot, icon };
+      const item=createAlternativeSlot(this.doc,{tool,label:tool&&(slot.label||this.labelFor(tool,this.target.stroke)),setIcon:this.view?.setMenuIcon?.bind(this.view)});
+      this.menuEl.appendChild(item.element);
+      return { ...item, slot };
     });
     this.isOpen = true;
     this.menuEl.hidden = false;
@@ -128,9 +129,26 @@ class AlternativeActionMenu {
     if (!this.isOpen || !this.target) return;
     const stroke = this.view?.engine.getContentStrokes().find(stroke => stroke.id === this.target.stroke.id) || this.target.stroke;
     for (const item of this.buttons) if (!item.control) {
-      item.element.textContent = item.slot.label || this.labelFor(this.registry.toolFor(item.slot), stroke) || "[None]";
+      const tool=this.availableTool(item.slot);
+      item.element.setAttribute("aria-disabled",String(!tool));
+      item.element.textContent = tool ? item.slot.label || this.labelFor(tool, stroke) || tool.label : "[None]";
       if (item.icon) item.element.prepend(item.icon);
     }
+  }
+
+  availableTool(slot) {
+    const shape=this.target?.stroke,tool=this.registry.toolFor(slot,shape);
+    if(!tool)return null;
+    if(this.scope)return this.scope.allows(tool.id)?tool:null;
+    const strokes=this.view?.selectableStrokes?.(this.view.engine.getContentStrokes()) || [];
+    return !this.view || actionApplicable(tool.id,shape,{strokes,cellSize:this.view.engine.document.cellSize}) ? tool : null;
+  }
+
+  select(item,keyboard) {
+    const target=this.target,tool=this.availableTool(item.slot);if(!target || !tool)return false;
+    const scope=this.scope;
+    try { return this.onSelect(tool,{stroke:target.stroke,slot:item.slot,menuId:target.menuId,scope,keyboard}); }
+    finally { if(!tool.keepMenuOpen && this.scope===scope)this.close(); }
   }
 
   positionMenu() {
@@ -154,12 +172,14 @@ class AlternativeActionMenu {
   close({ animate = true } = {}) {
     if (animate && this.isOpen) playMenuExit(this.view || this, this.menuEl, { owner: this });
     finishMenuEntrance(this.menuEl);
-    const controls = this.controls, consumed = controls.some(control => control.session && !control.session.waveId);
+    const scope=this.scope,controls = this.controls, consumed = scope?.consumed || controls.some(control => !scope && control.session && !control.session.waveId);
+    this.scope=null;
     this.controls = []; this.pinned = false; this.pickerContext = null;
     this.isOpen = false;
     this.menuEl.hidden = true;
     this.element.classList.remove("is-open");
-    for (const control of controls) { control.destroy(); control.session?.close(); }
+    for (const control of controls) { control.destroy(); if(control.session!==scope)control.session?.close(); }
+    scope?.close();
     this.onClose();
     if (consumed) { this.target = null; this.element.classList.remove("is-visible"); this.element.setAttribute("aria-hidden", "true"); }
   }
@@ -189,15 +209,8 @@ class AlternativeActionMenu {
         const press = this.pointer;
         const selected = event.type === "pointerup" && press.button?.element.contains(event.target) &&
           Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 8;
-        const target = this.target;
-        const session = this.controls[0]?.session;
-        const editContext = session && { document: session.document, sourceIds: [...session.sourceIds], waveId: session.waveId };
         this.releasePointer();
-        if (selected && target) {
-          const tool = this.registry.toolFor(press.button.slot);
-          if (!tool?.keepMenuOpen) this.close();
-          if (tool) this.onSelect(tool, { stroke: target.stroke, slot: press.button.slot, menuId: target.menuId, editContext, keyboard: false });
-        }
+        if (selected) this.select(press.button,false);
       }
       return true;
     }
@@ -227,10 +240,7 @@ class AlternativeActionMenu {
     if (event.code === "Enter") {
       const item = this.buttons.find(item => !item.control && item.element === this.doc.activeElement), target = this.target;
       if (!item || !target) return false;
-      this.consume(event); const tool = this.registry.toolFor(item.slot); if (!tool) return true;
-      const session = this.controls[0]?.session, editContext = session && { document: session.document, sourceIds: [...session.sourceIds], waveId: session.waveId };
-      if (!tool.keepMenuOpen) this.close();
-      this.onSelect(tool, { stroke: target.stroke, slot: item.slot, menuId: target.menuId, editContext, keyboard: true }); return true;
+      this.consume(event);this.select(item,true);return true;
     }
     return false;
   }
@@ -239,4 +249,4 @@ class AlternativeActionMenu {
   destroy() { this.reset(); this.element.remove(); }
 }
 
-module.exports = { AlternativeActionMenu, INDICATOR_PADDING };
+module.exports = { AlternativeActionMenu, INDICATOR_PADDING, createAlternativeSlot };

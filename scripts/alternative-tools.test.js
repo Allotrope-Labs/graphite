@@ -5,6 +5,8 @@ const { packState, unpackState } = require("../engine/background-state");
 const { waveTargets } = require("../src/alternative-targets");
 const { createAlternativeActionRegistry } = require("../src/alternative-actions");
 const { ALTERNATIVE_TOOL_GROUP, TEST_TEXT_COLOR, runAlternativeTool } = require("../src/alternative-tools");
+const { AlternativeMenuScope } = require("../src/alternative-tools/menu-scope");
+const { rectangleTargets } = require("../engine/alternative-targets");
 
 const ink = (id, vertices) => createStroke(vertices.map(([x,y,move]) => ({x,y,...(move ? {move:true} : {})})), {id,createdAt:1000});
 function wave() {
@@ -14,6 +16,60 @@ function wave() {
 }
 
 describe("alternative tool group", () => {
+  test("configured fixed slots reject rectangle-only actions and all-empty layouts suppress the indicator", () => {
+    const registry=createAlternativeActionRegistry(),shape=wave(),text=ink("text",[[40,70],[40,80]]);
+    registry.configure({wave:["callout","text-color","text-color"],ellipse:[null,null,null],rectangle:[null,"callout",null]});
+    expect(registry.menus.get("wave").slots.map(slot=>slot.toolId)).toEqual([null,"text-color",null]);
+    expect(registry.resolve(shape,{strokes:[shape,text]}).id).toBe("wave");
+    registry.configure({wave:[null,null,null]});expect(registry.resolve(shape,{strokes:[shape,text]})).toBeNull();
+  });
+  test("rectangle common selection excludes crossing, touching, source, bbox-only and partial logical ink", () => {
+    const shape=ink("frame",[[50,0],[100,50],[50,100],[0,50],[50,0]]);shape.primitive="rectangle";
+    const strokes=[shape,ink("inside",[[40,40],[60,60]]),ink("crossing",[[40,40],[120,50]]),
+      ink("touch",[[40,40],[100,50]]),ink("bbox-only",[[2,2],[5,5]]),
+      ink("pen-jump",[[40,40],[150,50,true]]),ink("source",[[45,45],[55,55]]),
+      ink("part-a",[[45,45],[50,50]]),ink("part-b",[[120,50],[130,50]])];
+    shape.primitiveSources=[strokes[6]];strokes[7].originIds=["logical"];strokes[8].originIds=["logical"];
+    expect(rectangleTargets(shape,{strokes}).map(stroke=>stroke.id)).toEqual(["inside"]);
+  });
+  test("rectangle common edits keep the frame and do not expand to crossing intersection chains", () => {
+    const engine=new GraphiteEngine(),shape=ink("frame",[[0,0],[100,0],[100,100],[0,100],[0,0]]);shape.primitive="rectangle";
+    const text=ink("inside",[[40,40],[60,60]]),cross=ink("cross",[[50,50],[150,50]]);
+    for(const stroke of [shape,text,cross])engine.document.addWetStroke(stroke);
+    const registry=createAlternativeActionRegistry();registry.configure({rectangle:["quick-highlight",null,null]});
+    expect(runAlternativeTool(registry.tools.get("quick-highlight"),{engine,stroke:shape})).toBe(true);
+    expect(engine.getContentStrokes()).toContain(shape);expect(text.color).toEqual({kind:"theme",role:"red"});expect(cross.color).toBeUndefined();
+    expect(engine.history.undoCount).toBe(1);engine.undo();expect(engine.widths.all).toEqual([]);
+  });
+  test("rectangle scopes never expose a hidden path through a shared logical identity", () => {
+    const engine=new GraphiteEngine(),shape=ink("frame",[[0,0],[100,0],[100,100],[0,100],[0,0]]);shape.primitive="rectangle";
+    const first=ink("visible",[[20,20],[30,30]]),hidden=ink("hidden",[[40,40],[50,50]]);
+    first.originIds=hidden.originIds=["original"];
+    for(const stroke of [shape,first,hidden])engine.document.addWetStroke(stroke);
+    const owner={},view={engine,alternativeMenu:owner,cancelPreviewWork(){},cancelTimer(){},isStrokeVisible:stroke=>stroke.id!=="hidden"};
+    const scope=owner.scope=AlternativeMenuScope.create(owner,view,shape);
+    expect(scope.targets).toEqual([]);expect(scope.allows("text-color")).toBe(false);expect(scope.allows("callout")).toBe(true);
+    scope.close(false);
+  });
+  test("forbidden actions cannot call dynamic labels, factories, early pickers or dispatch", () => {
+    const engine=new GraphiteEngine(),shape=wave();engine.document.addWetStroke(shape);let calls=0;
+    const registry=createAlternativeActionRegistry();registry.registerTool({id:"callout",run(){calls++;},labelFor(){calls++;},createControl(){calls++;}});
+    const tool=registry.tools.get("callout"),view={engine,colorPicker:{session:{strokeId:shape.id},close(){calls++;}}};
+    expect(tool.labelFor({view,stroke:shape})).toBe("");expect(tool.createControl({view,stroke:shape})).toBe(false);
+    expect(runAlternativeTool(tool,{engine,view,stroke:shape})).toBe(false);expect(tool.run({engine,stroke:shape})).toBe(false);expect(calls).toBe(0);
+  });
+  test("a menu-owned scope survives consumption and compile replacement but rejects geometry, visibility and foreign owners", () => {
+    const engine=new GraphiteEngine({cellSize:16}),shape=wave(),text=ink("text",[[40,70],[40,80]]);text.preserveInk=true;
+    engine.document.addWetStroke(shape);engine.document.addWetStroke(text);
+    const owner={},view={engine,alternativeMenu:owner,cancelPreviewWork(){},cancelTimer(){},isStrokeVisible:()=>true};
+    const scope=owner.scope=AlternativeMenuScope.create(owner,view,shape);expect(scope.valid).toBe(true);
+    const registry=createAlternativeActionRegistry();expect(runAlternativeTool(registry.tools.get("text-color"),{engine,stroke:shape,scope})).toBe(false);
+    engine.setStrokeColor(scope.sourceIds,TEST_TEXT_COLOR,{consumeStrokeId:scope.waveId});scope.didCommit();expect(scope.valid).toBe(true);
+    engine.compileWetStrokes();expect(scope.valid).toBe(true);
+    view.isStrokeVisible=()=>false;expect(scope.valid).toBe(false);view.isStrokeVisible=()=>true;
+    const current=scope.targets[0];current.points=current.points.map(point=>({...point,x:point.x+1}));expect(scope.valid).toBe(false);
+    scope.close(false);expect(view.widthSession).toBeNull();expect(scope.valid).toBe(false);
+  });
   test("empty rectangle action creates one card, cancels stale work and routes existing cards to their persistent menu", () => {
     const engine=new GraphiteEngine({symbols:{enabled:false}}),shape=ink("frame",[[0,0],[200,0],[200,100],[0,100],[0,0]]);
     shape.primitive="rectangle";engine.document.addWetStroke(shape);

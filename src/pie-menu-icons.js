@@ -22,6 +22,7 @@ function createPieIcon(doc, sector, setIcon) {
   const icon = doc.createElementNS(SVG_NS, "svg");
   icon.setAttribute("class", "graphite-pie-icon");
   icon.setAttribute("aria-hidden", "true");
+  if (sector.reserved) return icon;
   const custom = sector.settingId === "width" ? STROKE_WIDTH_ICON : sector.settingId === "smoothing" ? SMOOTHING_ICON : null;
   // Use the host's actual icons on both the canvas and the settings test pad.
   if (!custom && setIcon) setIcon(icon, sector.icon);

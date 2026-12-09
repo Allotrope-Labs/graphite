@@ -38,7 +38,7 @@ class StrokeColorGroups {
     if (!Array.isArray(ids) || value != null && !color) return false;
     const strokes = this.resolve(ids).filter(stroke => stroke.id !== consumeStrokeId);
     if (!strokes.length) return false;
-    const document = this.engine.document, wave = document.getContentStrokes().find(stroke => stroke.id === consumeStrokeId && stroke.primitive === "wave");
+    const document = this.engine.document, wave = document.getContentStrokes().find(stroke => stroke.id === consumeStrokeId && ["wave","ellipse"].includes(stroke.primitive));
     if (!wave && strokes.every(stroke => sameColor(stroke.color, color))) return false;
     const before = recordHistory ? document.captureHistoryState() : null, selected = new Set(strokes.flatMap(strokeIdentityIds)), next = [];
     let retainedId = null;
@@ -52,6 +52,7 @@ class StrokeColorGroups {
     document.strokeColorGroups = next;
     for (const stroke of strokes) { paint(stroke, color); this.engine.primitiveCache.delete(stroke); }
     if (wave) document.removeStrokes([wave.id]);
+    if (wave) for (const stroke of document.getContentStrokes()) if(stroke.ellipseId===wave.id) delete stroke.ellipseId;
     this.engine.recentGestureStrokes = [];
     if (recordHistory) this.engine.history.record({ label: "text-color", before, after: document.captureHistoryState() });
     return true;

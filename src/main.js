@@ -1,4 +1,4 @@
-const { Modal, Plugin, Setting, TextFileView, Notice, TFolder, normalizePath, setIcon, MarkdownRenderer, Component, Platform } = require("obsidian");
+const { Modal, Scope, Plugin, PluginSettingTab, Setting, TextFileView, Notice, TFolder, normalizePath, setIcon, MarkdownRenderer, Component, Platform } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
 const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometry");
@@ -6,7 +6,7 @@ const { InkPath, strokePathData } = require("./stroke-path");
 const { CanvasCursor } = require("./canvas-cursor");
 const { SmoothValue } = require("./smooth-value");
 const { PenSmoothing } = require("./pen-smoothing");
-const { normalizePenSettings, samePenSettings, snapshotPenInk, PenSettingsQueue } = require("./pen-settings");
+const { normalizePenSettings, samePenSettings, snapshotPenInk } = require("./pen-settings");
 const { PenSettingsPopover } = require("./pen-settings-popover");
 const { InkDynamicsSession } = require("./ink-dynamics");
 const { InkPressureInput } = require("./ink-pressure-input");
@@ -24,8 +24,6 @@ const { ColorFeedback } = require("./alternative-tools/color-feedback");
 const { AlternativeActionMenu } = require("./alternative-menu");
 const { AlternativeButtonGesture } = require("./alternative-button");
 const { SymbolSuggestionIndicator } = require("./symbol-suggestion");
-const { createPieSettingsModal } = require("./pie-settings");
-const { SymbolRecorderModal } = require("./symbol-recorder");
 const { captureInputDiagnostics } = require("./input-diagnostics");
 const { ToolHost, TOOL_DEFINITIONS } = require("./tools");
 const { renderJoins } = require("./tools/overlay");
@@ -54,7 +52,14 @@ const { CommentControl } = require("./comments/control");
 const { HudButtonInput } = require("./hud-button-input");
 const { CommentPreferences } = require("./comments/preferences");
 const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
-const { DEFAULT_DEBUG_SETTINGS, GraphiteDebugSettingsTab } = require("../src/legacy-settings.js");
+const { SettingsStore } = require("./settings/store");
+const { createDeviceStorage } = require("./settings/storage");
+const { applySettings } = require("./settings/apply");
+const { createSettingsTab } = require("./settings/tab");
+const { normalizeRecognition } = require("../engine/recognition-options");
+const { documentFieldState } = require("../engine/field-profile");
+const { FACTORY_DEFAULTS } = require("./default-preferences");
+const GraphiteSettingsTab = createSettingsTab(PluginSettingTab,Setting);
 
 const VIEW_TYPE = "graphite-canvas";
 const EXTENSIONS = ["gph", "graphite"];
@@ -86,7 +91,6 @@ const PAN_HUION_RELEASE_GRACE_MS = 140;
 const PAN_RECONTACT_PX = 12;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
 const ACCENT_INK_COLOR = Object.freeze({ kind: "theme", role: "red" });
-const PieSettingsModal = createPieSettingsModal(Modal, Setting, setIcon);
 
 function createSvgElement(tag, attributes) {
   const element = document.createElementNS(SVG_NS, tag);
@@ -139,6 +143,7 @@ class GraphiteView extends TextFileView {
     const settings = plugin && plugin.debugSettings ? plugin.debugSettings : {};
     this.settingsCellSize = settings.cellSize;
     this.engine = new GraphiteEngine({
+      ...normalizeRecognition(settings), legacyFieldDefaults:settings.legacyFieldDefaults,
       cellSize: settings.cellSize,
       paddingCells: settings.paddingCells,
       smoothingCells: settings.smoothingCells,
@@ -156,12 +161,13 @@ class GraphiteView extends TextFileView {
       deferPrimitives: true,
       symbols: plugin?.runtimeSymbolSettings?.()
     });
-    this.engine.setCanvas({ mode: "a4-grid" });
+    this.engine.setCanvas({ mode: settings.newCanvasMode || "a4-grid" });
     this.canvasOrigin = { x: 0, y: 0 };
     this.surfaceWidth = 0;
     this.zoom = 1;
     this.smoothZoom = settings.smoothZoom !== false;
     this.smoothScroll = settings.smoothScroll !== false;
+    this.pressureMode = settings.pressureSource || FACTORY_DEFAULTS.pressureSource;
     this.zoomMotion = null;
     this.zoomFrame = null;
     this.zoomPreview = null;
@@ -398,7 +404,24 @@ class GraphiteView extends TextFileView {
       if (picker?.session?.parent === parent) picker.close(false);
   }
 
+  addSettingsAction() {
+    this.settingsAction?.remove();
+    const open = () => this.plugin.openSettings("controls",{targetView:this});
+    const action = this.settingsAction = this.addAction("settings","Настройки Graphite",open);
+    action.classList.add("graphite-settings-action");
+    const more = action.parentNode.querySelector(".lucide-more-vertical, .lucide-ellipsis-vertical")?.closest(".view-action");
+    if (more) more.parentNode.insertBefore(action,more);
+    // Older hosts return anchors without native button keyboard activation.
+    if (action.tagName !== "BUTTON") {
+      action.tabIndex = 0; action.setAttribute("role","button");
+      this.registerDomEvent(action,"keydown",event => {
+        if (!event.defaultPrevented && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); open(); }
+      });
+    }
+  }
+
   async onOpen() {
+    this.addSettingsAction();
     this.contentEl.empty();
     this.contentEl.classList.add("graphite-view-content");
 
@@ -406,7 +429,7 @@ class GraphiteView extends TextFileView {
     this.canvasInputEvents = [];
     this.scrollEl.setAttribute("tabindex", "0");
     this.scrollEl.setAttribute("aria-label", "Холст Graphite");
-    this.motionQuery = this.scrollEl.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)");
+    this.motionQuery = new (require("./motion-preference").MotionPreference)(this.scrollEl.ownerDocument.defaultView,this.preferences?.animations!==false);
     this.surfaceEl = this.scrollEl.createDiv({ cls: "graphite-surface" });
     this.marginEl = this.surfaceEl.createDiv({ cls: "graphite-paper-margin" });
     this.marginEl.setAttribute("aria-hidden", "true");
@@ -430,6 +453,7 @@ class GraphiteView extends TextFileView {
     this.highlightRenderer = new HighlightRenderer(this);
     this.createInkPressure();
     this.canvasCursor = new CanvasCursor(this.scrollEl, {
+      motionQuery:this.motionQuery,
       isPanning: event => Boolean(this.panState) || this.isPanPointer(event)
     });
 
@@ -439,6 +463,7 @@ class GraphiteView extends TextFileView {
     this.createSmoothingPanel();
     this.setMenuIcon = setIcon;
     this.pieMenu = new PressurePieMenu(this.contentEl, {
+      motionQuery:this.motionQuery,
       setIcon,
       onOpen: () => this.enterPieMode(),
       onRelease: result => this.finishPieRelease(result),
@@ -449,7 +474,8 @@ class GraphiteView extends TextFileView {
       getPenSettings: () => this.plugin?.penSettings,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu,
-      nativePressure: this.plugin?.getPenPressureSource?.()
+      layout: this.plugin?.settings?.pieLayout,
+      nativePressure: this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.()
     });
     this.alternativeMenu = new AlternativeActionMenu(this.surfaceEl, {
       registry: this.plugin.alternativeActions,
@@ -566,13 +592,65 @@ class GraphiteView extends TextFileView {
     this.registerCanvasEvent("window", "keyup", (event) => this.onKeyUp(event), { capture: true });
 
     this.ready = true;
+    this.applyPreferences(this.plugin.settings || this.plugin.debugSettings || {});
     this.applyLoadedDocument();
   }
 
   registerCanvasEvent(scope, type, handler, options) {
     const doc = this.svg.ownerDocument, target = scope === "window" ? doc.defaultView : doc;
-    target.addEventListener(type, handler, options);
-    this.canvasInputEvents.push({ scope, type, handler, options, target });
+    const guarded = event => { if (!this.inputBlocked()) handler(event); };
+    target.addEventListener(type, guarded, options);
+    this.canvasInputEvents.push({ scope, type, handler:guarded, options, target });
+  }
+
+  inputBlocked() { return this.plugin?.settingsInputGates?.has(this.svg?.ownerDocument) === true; }
+
+  settingsContactBusy() {
+    const contact=this.panContact,now=performance.now();
+    const pan=contact&&(contact.tip||now<=(contact.releaseDeadline??(contact.releasedAt??contact.hoverAt??-Infinity)+this.panReleaseGraceMs));
+    return !!(this.drawing||this.panState||pan||this.alternativeButton?.press||this.pieMenu?.pendingRelease||this.toolHost?.gesture);
+  }
+
+  applyPreferences(settings) {
+    settings = this.preferences = {...this.preferences,...settings};
+    this.smoothZoom = settings.smoothZoom !== false; this.smoothScroll = settings.smoothScroll !== false;
+    if (!this.smoothZoom) this.stopSmoothZoom();
+    if (!this.smoothScroll) this.stopWheelScroll();
+    this.contentEl?.classList.toggle("graphite-no-animations",settings.animations === false);
+    this.motionQuery?.setEnabled?.(settings.animations!==false);
+    if (this.hintEl) this.hintEl.hidden = settings.showHints === false;
+    if (this.debugGroup) this.debugGroup.style.display = settings.showVdb === false ? "none" : "";
+    this.pieMenu?.setLayout(settings.pieLayout);
+    // Applied only at idle; neither pressure consumer is replaced mid-contact.
+    this.pendingHardware = settings; this.applyIdleHardware();
+  }
+
+  applyIdleHardware() {
+    if (!this.pendingHardware || this.closing) return;
+    const contact = this.panContact, now = performance.now();
+    const contactBusy = contact && (contact.tip || now <= (contact.releaseDeadline ?? (contact.releasedAt ?? contact.hoverAt ?? -Infinity) + this.panReleaseGraceMs));
+    if (this.drawing || this.panState || contactBusy || this.alternativeButton.press || this.widthSession || this.smoothingPanel?.pinned ||
+        this.colorPicker?.session || this.tagPicker?.session || this.filePicker?.session || this.pieMenu?.isActive || this.pieMenu?.pendingRelease) {
+      if (!this.hardwareTimer) {
+        const win = this.svg?.ownerDocument?.defaultView || globalThis;
+        this.hardwareWindow = win;
+        this.hardwareTimer = win.setTimeout(() => { this.hardwareTimer = null; this.applyIdleHardware(); },80);
+      }
+      return;
+    }
+    const settings = this.pendingHardware; this.pendingHardware = null;
+    if (this.hardwareTimer) this.hardwareWindow.clearTimeout(this.hardwareTimer);
+    this.hardwareTimer = null;
+    const huionChanged = settings.pieMenu && this.huionFix !== (settings.pieMenu.huionFix === true);
+    this.pieMenu?.setSettings(settings.pieMenu);
+    if (huionChanged) { this.panContact = null; this.clearRecentPanInk(); }
+    const mode = settings.pressureSource || FACTORY_DEFAULTS.pressureSource;
+    if (this.pressureMode !== mode) {
+      this.pressureMode = mode;
+      const source = mode === "pointer" ? null : this.plugin.getPenPressureSource?.();
+      if (this.svg?.ownerDocument) this.createInkPressure();
+      if (this.pieMenu?.pressureInput) this.pieMenu.pressureInput.setNativeSource(source);
+    }
   }
 
   bindZoomControl() {
@@ -596,7 +674,7 @@ class GraphiteView extends TextFileView {
 
   createInkPressure() {
     this.inkPressure?.destroy();
-    this.inkPressure = new InkPressureInput(this.svg.ownerDocument.defaultView, this.plugin?.getPenPressureSource?.());
+    this.inkPressure = new InkPressureInput(this.svg.ownerDocument.defaultView, this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.());
   }
 
   refreshPenSettings() { this.pieMenu?.refreshPenSettings(); this.smoothingPanel?.refresh(); }
@@ -615,11 +693,12 @@ class GraphiteView extends TextFileView {
       entry.target = entry.scope === "window" ? doc.defaultView : doc;
       entry.target.addEventListener(entry.type, entry.handler, entry.options);
     }
-    this.motionQuery = doc.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)");
+    this.motionQuery?.setWindow?.(doc.defaultView);
     this.createSmoothingPanel();
     this.createInkPressure();
     this.pieMenu?.destroy();
     this.pieMenu = new PressurePieMenu(this.contentEl, { onOpen: () => this.enterPieMode(), getPenId: () => this.penId,
+      motionQuery:this.motionQuery,
       setIcon,
       onRelease: result => this.finishPieRelease(result),
       onReleasePending: () => this.finishPieRelease(),
@@ -627,13 +706,18 @@ class GraphiteView extends TextFileView {
       onPresentationEnd: () => this.finishPiePresentation(),
       getPenSettings: () => this.plugin?.penSettings,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
-      settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.plugin?.getPenPressureSource?.() });
+      layout:this.plugin?.settings?.pieLayout,
+      settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.() });
     this.canvasCursor?.destroy();
-    this.canvasCursor = new CanvasCursor(this.scrollEl, { isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
+    this.canvasCursor = new CanvasCursor(this.scrollEl, { motionQuery:this.motionQuery,isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
     this.requestThemeRefresh();
   }
 
   async onClose() {
+    this.closing = true;
+    this.settingsAction?.remove(); this.settingsAction = null;
+    if (this.hardwareTimer) this.hardwareWindow.clearTimeout(this.hardwareTimer);
+    this.hardwareTimer = null;
     this.flushPendingHighlight();
     this.smoothingPanel?.destroy(); this.smoothingPanel = null;
     for (const entry of this.canvasInputEvents || []) entry.target.removeEventListener(entry.type, entry.handler, entry.options);
@@ -657,6 +741,7 @@ class GraphiteView extends TextFileView {
     this.inputDiagnostics?.stop(false);
     this.canvasCursor?.destroy();
     this.canvasCursor = null;
+    this.motionQuery?.destroy?.();
     this.spaceHeld = false;
     this.abortActiveStroke();
     this.inkPressure?.destroy(); this.inkPressure = null;
@@ -963,6 +1048,7 @@ class GraphiteView extends TextFileView {
   }
 
   onWheel(event) {
+    if (this.inputBlocked()) return;
     if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
     if (this.foldEditor?.gesture) { event.preventDefault(); event.stopPropagation?.(); return; }
     if (this.markdownEmbeds?.wheel(event)) return;
@@ -975,13 +1061,19 @@ class GraphiteView extends TextFileView {
       if (!Number.isFinite(delta) || !delta) return;
       event.preventDefault();
       event.stopPropagation();
-      this.requestZoom(this.zoomTarget() * Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.002),
+      this.requestZoom(this.zoomTarget() * Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.002 * (this.preferences?.zoomSpeed || 1)),
         { x: event.clientX, y: event.clientY });
       return;
     }
     this.stopSmoothZoom();
-    if (!this.smoothScroll || !this.canAnimateNavigation()) { this.stopWheelScroll(); return; }
+    if (!this.smoothScroll || !this.canAnimateNavigation()) {
+      this.stopWheelScroll();
+      const speed = this.preferences?.scrollSpeed || 1;
+      if (speed !== 1) { event.preventDefault(); this.panBy(-(event.deltaX || 0)*unit*speed,-delta*speed); }
+      return;
+    }
     let x = (event.deltaX || 0) * (event.deltaMode === 2 ? this.scrollEl.clientWidth : unit), y = delta;
+    x *= this.preferences?.scrollSpeed || 1; y *= this.preferences?.scrollSpeed || 1;
     if (event.shiftKey && !x) { x = y; y = 0; }
     if (!Number.isFinite(x) || !Number.isFinite(y) || (!x && !y)) return;
     event.preventDefault();
@@ -1011,7 +1103,7 @@ class GraphiteView extends TextFileView {
   }
 
   canAnimateNavigation() {
-    return !this.drawing && !this.panState && !this.toolHost?.busy && !this.alternativeButton.press &&
+    return this.preferences?.animations !== false && !this.drawing && !this.panState && !this.toolHost?.busy && !this.alternativeButton.press &&
       !(this.motionQuery ||= this.svg.ownerDocument?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)"))?.matches;
   }
 
@@ -1905,6 +1997,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerDown(event) {
+    if (this.inputBlocked()) return;
     if (event.target?.closest?.(".graphite-hud-button")) {
       this.onHudPointerDown(event);
       return;
@@ -1941,11 +2034,6 @@ class GraphiteView extends TextFileView {
       return;
     }
     if (this.flashcards?.begin(event)) { this.markdownEmbeds?.cancelTap(); return; }
-    if (!this.engine.document.captureInk && this.penId !== "highlighter-pen" && this.plugin?.needsSymbolCalibration?.()) {
-      event.preventDefault();
-      this.plugin.openSymbolRecorder();
-      return;
-    }
     event.preventDefault();
 
     const point = this.getPoint(event);
@@ -1965,6 +2053,7 @@ class GraphiteView extends TextFileView {
       if (!this.flashcards?.contact && !this.markdownEmbeds?.tapContact) this.strokeLinks?.begin(event);
     }
     this.drawing = true;
+    this.engine.beginRecognitionBatch();
     this.activeEraseState = { active: false };
     this.activePointerId = event.pointerId;
     this.rememberInkPointer(event);
@@ -2257,6 +2346,10 @@ class GraphiteView extends TextFileView {
     // owner while letting the ordinary pointer-end path close the contact.
     if (this.pieMenu?.isOpen && !this.pieMenu.pendingRelease?.passive && event.pointerType === "pen") return false;
     if (this.colorPicker?.press || this.colorPicker?.element?.contains(event.target)) return false;
+    if (!this.alternativeButton.press && this.nativeBarrel?.id === event.pointerId && this.nativeBarrel.suppressed &&
+        ((event.buttons & 2) !== 0 || event.type === "pointerdown" && event.button === 2)) {
+      event.preventDefault();event.stopPropagation?.();return true;
+    }
     if ((this.widthSession || this.strokeLinks?.menu || this.tagPicker?.session || this.filePicker?.session || this.embedPicker?.session) && this.isPanPointer(event)) {
       this.embedPicker?.close();
       this.alternativeMenu?.close();
@@ -2480,10 +2573,11 @@ class GraphiteView extends TextFileView {
       const gain = distance ? (integral(before + distance) - integral(before)) / distance : 0;
       dx *= gain; dy *= gain;
     }
-    const moved = this.panBy(dx, dy, scrollBatch);
+    const speed = this.preferences?.panSpeed || 1;
+    const moved = this.panBy(dx * speed, dy * speed, scrollBatch);
     pan.x = point.clientX;
     pan.y = point.clientY;
-    const velocityPoint = pan.alternative ? { x:pan.samples.at(-1).x + moved.x, y:pan.samples.at(-1).y + moved.y }
+    const velocityPoint = pan.alternative || speed !== 1 ? { x:pan.samples.at(-1).x + moved.x, y:pan.samples.at(-1).y + moved.y }
       : { x:pan.x, y:pan.y };
     pan.samples.push({ ...velocityPoint, t:now });
     while (pan.samples.length > 2 && pan.samples[1].t < now - PAN_VELOCITY_WINDOW_MS) pan.samples.shift();
@@ -2569,7 +2663,7 @@ class GraphiteView extends TextFileView {
         console.error("Graphite Files: failed to release pan pointer capture", error);
       }
     }
-    const coasting = inertia && this.startPanInertia(pan);
+    const coasting = inertia && this.preferences?.panInertia !== false && this.startPanInertia(pan);
     this.scrollEl.classList.remove("is-panning");
     if (coasting) this.panInertiaResumeTimer = resumeTimer && pan.resumeTimer;
     else if (resumeTimer) this.navigationResumeTimer ||= pan.resumeTimer;
@@ -2895,6 +2989,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerRawUpdate(event) {
+    if (this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
     this.markdownEmbeds?.moveTap(event);
     if (this.handleAlternativePointer(event)) return;
@@ -2919,6 +3014,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerMove(event) {
+    if (this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
     this.markdownEmbeds?.moveTap(event);
     if (this.handleAlternativePointer(event)) return;
@@ -2992,8 +3088,9 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerEnd(event) {
+    if (this.inputBlocked()) return;
     try { return this.handlePointerEnd(event); }
-    finally { if (this.pendingCommentVisibility) this.refreshCommentVisibility(); }
+    finally { if (this.pendingCommentVisibility) this.refreshCommentVisibility(); this.applyIdleHardware(); }
   }
 
   finishPieRelease(result) {
@@ -3135,7 +3232,7 @@ class GraphiteView extends TextFileView {
       this.svg.releasePointerCapture(pointerId);
     }
 
-    if (highlight && points?.length) return this.finishHighlight(points, highlight, startedAt);
+    if (highlight && points?.length) { this.engine.endRecognitionBatch(); return this.finishHighlight(points, highlight, startedAt); }
     let changed = false;
     if (points && points.length > 0) {
       if (points.length === 1) {
@@ -3164,6 +3261,7 @@ class GraphiteView extends TextFileView {
     }
 
     if (!changed && this.pendingCompileRender === this.engine.document) this.renderAll();
+    this.engine.endRecognitionBatch();
     this.updateHint();
     if (changed || this.needsSaveTimer) this.startTimer();
     if (changed) this.scheduleWetPreviewRender();
@@ -3171,6 +3269,7 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyDown(event) {
+    if (this.inputBlocked()) return;
     if (this.app.workspace.activeLeaf !== this.leaf) {
       if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
       this.resetSpaceTaps();
@@ -3315,6 +3414,7 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyPress(event) {
+    if (this.inputBlocked()) return;
     if (this.pieMenu?.sectionButton.spaceDown && (event.code === "Space" || event.key === " ")) {
       event.preventDefault(); event.stopPropagation(); return;
     }
@@ -3326,6 +3426,7 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyUp(event) {
+    if (this.inputBlocked()) return;
     if (this.smoothingPanel?.keyUp(event)) return;
     if (this.pieMenu?.keyUp(event)) { this.resetSpaceTaps(); return; }
     if (this.alternativeMenu?.keyUp(event) || this.strokeLinks?.menu?.control?.keyUp(event)) return;
@@ -3538,7 +3639,7 @@ class GraphiteView extends TextFileView {
 
   async runFallback(operation) {
     if (this.navigationBusy) return null;
-    const job={version:this.changeVersion,document:this.engine.document};this.previewJob=job;
+    const job={version:this.changeVersion,config:this.engine.recognitionRevision,document:this.engine.document};this.previewJob=job;
     // Snapshot/commit isolation is identical to the worker; cancellation never
     // publishes partially recognized geometry or consumes the caller's ink.
     if(!this.fallbackProcessor||this.fallbackMatcher!==this.engine.symbolMatcher){
@@ -3551,11 +3652,11 @@ class GraphiteView extends TextFileView {
     const clone=value=>require("v8").deserialize(require("v8").serialize(value));
     let packed;
     try{packed=clone(require("../engine/background-state").packState({
-      ...this.engine.document, symbolSuggestions:this.engine.getSymbolSuggestions().map(({points,...item})=>item)
+      ...this.engine.document, fieldState:documentFieldState(this.engine.document), symbolSuggestions:this.engine.getSymbolSuggestions().map(({points,...item})=>item)
     },this.fallbackVersions));}
     catch(error){this.fallbackProcessor=null;this.fallbackVersions=null;this.previewJob=null;throw error;}
     const valid=()=>this.previewJob===job&&this.ready&&!this.drawing&&!this.navigationBusy&&!this.widthSession&&!this.colorPicker?.session&&
-      !this.toolHost?.busy&&!this.toolHost?.defersDocumentWork&&job.version===this.changeVersion&&job.document===this.engine.document;
+      !this.toolHost?.busy&&!this.toolHost?.defersDocumentWork&&job.version===this.changeVersion&&job.config===this.engine.recognitionRevision&&job.document===this.engine.document;
     // Serialize fallback executions just like the one-running/one-latest RPC.
     const previous=this.fallbackTask;
     const processor=this.fallbackProcessor,options=this.engine.options;
@@ -3595,13 +3696,14 @@ class GraphiteView extends TextFileView {
     }
     const wet = this.engine.getWetStrokes();
     const nodes = this.engine.getNodes();
-    const job = { operation, version: this.changeVersion, document: this.engine.document };
+    const job = { operation, version: this.changeVersion, config:this.engine.recognitionRevision, document: this.engine.document };
     this.backgroundJob = job;
     return this.backgroundEngine.run(operation, this.engine.options, { wetStrokes: wet, nodes, canvas: this.engine.document.canvas,
+      fieldState:documentFieldState(this.engine.document), recognitionProfile:this.engine.document.recognitionProfile,
       symbolSuggestions: this.engine.getSymbolSuggestions().map(({ points, ...item }) => item),
       separations: this.engine.document.separations, strokeLinks:this.engine.document.strokeLinks, fileLinks:this.engine.document.fileLinks, strokeTags:this.engine.document.strokeTags, strokeWidthModifiers:this.engine.document.strokeWidthModifiers, strokeColorGroups:this.engine.document.strokeColorGroups, flashcards:this.engine.document.flashcards,
       markdownEmbeds: this.engine.document.markdownEmbeds, contentReserves: this.engine.document.contentReserves }).then((result) => {
-      if (this.backgroundJob !== job || this.drawing || this.navigationBusy || this.widthSession || this.colorPicker?.session || this.toolHost?.busy || !this.ready || job.version !== this.changeVersion || job.document !== this.engine.document) return null;
+      if (this.backgroundJob !== job || this.drawing || this.navigationBusy || this.widthSession || this.colorPicker?.session || this.toolHost?.busy || !this.ready || job.version !== this.changeVersion || job.config !== this.engine.recognitionRevision || job.document !== this.engine.document) return null;
       this.backgroundJob = null;
       return result;
     }).catch((error) => {
@@ -3755,12 +3857,12 @@ class GraphiteView extends TextFileView {
       do {
         this.saveRequested = false;
         const version = this.changeVersion;
+        const document = this.engine.document;
         try {
           if (this.drawing || this.navigationBusy) {
             if (this.navigationBusy) this.navigationResumeTimer ||= this.dirty;
             return;
           }
-          const document = this.engine.document;
           const points = this.engine.getContentStrokes().reduce((sum,stroke)=>sum+stroke.points.length+(stroke.inkDynamics?.factors.length || 0),0) +
             this.engine.document.highlights.reduce((sum, mark) => sum + mark.points.length + mark.fragments.length, 0);
           if (points > 4096 && !this.toolHost?.defersDocumentWork) {
@@ -3784,6 +3886,9 @@ class GraphiteView extends TextFileView {
           await this.save(false);
           if (this.plugin.tagIndex && this.file) await this.plugin.tagIndex.read(this.file);
         } catch (error) {
+          // Native TextFileView.save clears dirty before starting its I/O.
+          // Restore the retry signal when that write fails in this document.
+          if(this.engine.document===document)this.dirty=true;
           console.error("Graphite Files: failed to save drawing", error);
           new Notice("Не удалось сохранить файл Graphite");
           return;
@@ -3800,61 +3905,9 @@ class GraphiteView extends TextFileView {
   }
 
   applyDebugSettings(settings) {
-    this.toolHost?.cancelGesture();
-    if (!this.engine || !settings) {
-      return;
-    }
-    if (typeof settings.smoothZoom === "boolean") this.smoothZoom = settings.smoothZoom;
-    if (typeof settings.smoothScroll === "boolean") this.smoothScroll = settings.smoothScroll;
-    if (!this.smoothZoom) this.stopSmoothZoom();
-    if (!this.smoothScroll) this.stopWheelScroll();
-    const huionChanged = settings.pieMenu && this.huionFix !== (settings.pieMenu.huionFix === true);
-    this.pieMenu?.setSettings(settings.pieMenu);
-    if (huionChanged) {
-      this.clearRecentPanInk();
-      if (this.alternativeButton.press) this.alternativeButton.press.panInk = null;
-      if (this.panContact) {
-        this.panContact.ink = this.panContact.inkMotion = null;
-        if (!this.panContact.tip) this.panContact = null;
-      }
-    }
-    const resumeCompile = this.backgroundJob?.operation === "compile";
-    const resumePreview = Boolean(this.previewJob || this.backgroundJob);
-    const previousCellSize = this.engine.document.cellSize;
-    this.cancelPreviewWork();
-    const changed = this.engine.configure({
-      cellSize: settings.cellSize !== this.settingsCellSize ? settings.cellSize : undefined,
-      paddingCells: settings.paddingCells,
-      smoothingCells: settings.smoothingCells,
-      blockingMaxGapCells: settings.blockingMaxGapCells,
-      clusterXRadiusFast: settings.clusterXRadiusFast,
-      clusterXRadiusSlow: settings.clusterXRadiusSlow,
-      clusterYRadius: settings.clusterYRadius,
-      fastTimeGapMs: settings.fastTimeGapMs,
-      lineTolerancePx: settings.lineTolerancePx,
-      lineMinVoxels: settings.lineMinVoxels,
-      lineSensitivity: settings.lineSensitivity,
-      ellipseSensitivity: settings.ellipseSensitivity,
-      scratchErase: settings.scratchErase,
-      arrowGestures: settings.arrowGestures,
-      symbols: this.plugin?.runtimeSymbolSettings?.()
-    });
-    this.symbolSuggestion?.hide();
-    if (Number.isFinite(settings.cellSize)) this.settingsCellSize = settings.cellSize;
-    if (changed && this.ready) {
-      this.applyCanvasLayout();
-      this.renderAll();
-      this.adjustHeightToContent();
-      if (this.engine.document.cellSize !== previousCellSize) {
-        this.markDirty();
-        this.saveNow();
-      }
-    }
-    this.clearErasePreview();
-    if (!this.engine.options.scratchErase) this.activeEraseState = { active: false };
-    if (this.drawing) this.scheduleErasePreview();
-    else if (resumeCompile) this.startTimer();
-    else if (resumePreview) this.prepareVdbPreview();
+    if (!this.engine || !settings) return;
+    this.applyPreferences({...this.preferences,...settings});
+    this.engine.configureRecognition(settings);
   }
 
   applyLoadedDocument() {
@@ -4003,6 +4056,7 @@ class GraphiteView extends TextFileView {
       this.canvasCursor?.setSuspended(false);
     }
     if (hadHighlight) this.syncHighlights();
+    this.engine.endRecognitionBatch();
   }
 
   abortActiveStroke({ deferRender = false } = {}) {
@@ -4026,25 +4080,23 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   async onload() {
     this.colorEditorMode = "theme";
     this.alternativeActions = createAlternativeActionRegistry();
-    this.getPenPressureSource();
-    const saved = await this.loadData();
-    this.savedData = saved || {};
-    this.penSettings = normalizePenSettings(saved?.penSettings);
-    this.confirmedPenSettings = this.penSettings;
+    this.settingsInputGates = new Set();
+    let saved;
+    try { saved = await this.loadData(); }
+    catch (error) { this.settingsLoadError = error; }
+    this.settingsStore = new SettingsStore({initial:saved,
+      read:() => this.loadData(),write:data => this.saveData(data),deviceStorage:createDeviceStorage(this.app),
+      onChange:settings => applySettings(this,settings)});
+    if (this.settingsLoadError) { this.settingsStore.readOnly = true; this.settingsStore.error = this.settingsLoadError; this.settingsStore.status = "error"; }
+    this.settings = this.debugSettings = this.settingsStore.confirmed;
+    this.symbolSettings = this.settings.symbols;
+    this.penSettings = this.confirmedPenSettings = this.settings.penSettings;
     this.penSettingsRevision = 0;
-    this.penSettingsQueue = new PenSettingsQueue({ initial: this.penSettings,
-      write: settings => this.persistSettings(settings),
-      onChange: settings => {
-        this.confirmedPenSettings = this.penSettingsQueue.confirmed;
-        if (samePenSettings(settings, this.penSettings)) return;
-        this.penSettings = settings; this.refreshPenSettings();
-      } });
-    this.commentPreferences = new CommentPreferences(this, saved?.commentVisibility);
+    this.commentPreferences = new CommentPreferences(this, this.settings.commentVisibility);
     if (this.app.vault.on) {
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.commentPreferences.rename(oldPath, file.path)));
       this.registerEvent(this.app.vault.on("delete", file => this.commentPreferences.remove(file.path)));
     }
-    this.symbolSettings = normalizeSymbolSettings(saved?.symbols);
     this.defaultSymbolTemplates = [];
     const directory = this.manifest?.dir || (this.manifest?.id ? `${this.app.vault.configDir || ".obsidian"}/plugins/${this.manifest.id}` : "");
     if (directory && this.app.vault.adapter?.read) {
@@ -4058,52 +4110,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         }
       } catch (error) { console.error("Graphite: failed to load default templates", error); new Notice("Не удалось загрузить default_templates.json; используются встроенные эталоны."); }
     }
-    this.debugSettings = {
-      cellSize: Number.isFinite(saved && saved.cellSize)
-        ? saved.cellSize
-        : DEFAULT_DEBUG_SETTINGS.cellSize,
-      paddingCells: Number.isFinite(saved && saved.paddingCells)
-        ? saved.paddingCells
-        : Number.isFinite(saved && saved.paddingPx) &&
-            Number.isFinite(saved && saved.cellSize)
-          ? Math.max(0, Math.round(saved.paddingPx / saved.cellSize))
-          : DEFAULT_DEBUG_SETTINGS.paddingCells,
-      smoothingCells: Number.isFinite(saved && saved.smoothingCells)
-        ? saved.smoothingCells
-        : DEFAULT_DEBUG_SETTINGS.smoothingCells,
-      blockingMaxGapCells: Number.isFinite(saved && saved.blockingMaxGapCells)
-        ? saved.blockingMaxGapCells
-        : DEFAULT_DEBUG_SETTINGS.blockingMaxGapCells,
-      clusterXRadiusFast: Number.isFinite(saved && saved.clusterXRadiusFast)
-        ? saved.clusterXRadiusFast
-        : DEFAULT_DEBUG_SETTINGS.clusterXRadiusFast,
-      clusterXRadiusSlow: Number.isFinite(saved && saved.clusterXRadiusSlow)
-        ? saved.clusterXRadiusSlow
-        : DEFAULT_DEBUG_SETTINGS.clusterXRadiusSlow,
-      clusterYRadius: Number.isFinite(saved && saved.clusterYRadius)
-        ? saved.clusterYRadius
-        : DEFAULT_DEBUG_SETTINGS.clusterYRadius,
-      fastTimeGapMs: Number.isFinite(saved && saved.fastTimeGapMs)
-        ? saved.fastTimeGapMs
-        : DEFAULT_DEBUG_SETTINGS.fastTimeGapMs,
-      lineTolerancePx: Number.isFinite(saved && saved.lineTolerancePx)
-        ? saved.lineTolerancePx
-        : DEFAULT_DEBUG_SETTINGS.lineTolerancePx,
-      lineMinVoxels: Number.isFinite(saved && saved.lineMinVoxels)
-        ? saved.lineMinVoxels
-        : DEFAULT_DEBUG_SETTINGS.lineMinVoxels,
-      lineSensitivity: Number.isFinite(saved?.lineSensitivity)
-        ? Math.max(0.5, Math.min(2, saved.lineSensitivity))
-        : DEFAULT_DEBUG_SETTINGS.lineSensitivity,
-      ellipseSensitivity: Number.isFinite(saved && saved.ellipseSensitivity)
-        ? saved.ellipseSensitivity
-        : DEFAULT_DEBUG_SETTINGS.ellipseSensitivity,
-      scratchErase: typeof saved?.scratchErase === "boolean" ? saved.scratchErase : DEFAULT_DEBUG_SETTINGS.scratchErase,
-      arrowGestures: typeof saved?.arrowGestures === "boolean" ? saved.arrowGestures : DEFAULT_DEBUG_SETTINGS.arrowGestures,
-      smoothZoom: typeof saved?.smoothZoom === "boolean" ? saved.smoothZoom : DEFAULT_DEBUG_SETTINGS.smoothZoom,
-      smoothScroll: typeof saved?.smoothScroll === "boolean" ? saved.smoothScroll : DEFAULT_DEBUG_SETTINGS.smoothScroll,
-      pieMenu: normalizePieSettings(saved?.pieMenu)
-    };
+    await this.settingsStore.initialize();
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
     this.registerExtensions(EXTENSIONS, VIEW_TYPE);
     if (this.app.vault.getFiles && this.app.metadataCache) {
@@ -4119,7 +4126,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.graphAdapter = new NativeGraphAdapter(this.app, this.tagIndex, this.tagBridge).start();
       this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex, this.commentPreferences).start();
     }
-    this.addSettingTab(new GraphiteDebugSettingsTab(this.app, this));
+    this.addSettingTab(new GraphiteSettingsTab(this.app, this));
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
       menu.addItem((item) => item.setTitle("Создать файл Graphite").setIcon("pencil")
         .onClick(() => this.createGraphiteFile(file)));
@@ -4158,9 +4165,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       id: "record-default-symbols", name: "Отладка: записать встроенную базу символов",
       callback: () => this.openSymbolRecorder({ debug: true })
     });
-    this.addCommand({
-      id: "diagnose-pen-input", name: "Отладка: диагностика кнопки пера (15 секунд)",
-      callback: () => {
+    this.inputDiagnosticCommand = () => {
         const view = this.getActiveGraphiteView();
         if (!view) { new Notice("Откройте файл .gph или .graphite."); return; }
         if (view.inputDiagnostics) { view.inputDiagnostics.stop(); return; }
@@ -4169,7 +4174,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
           if (report) new InputDiagnosticsModal(this.app, report).open();
         });
         new Notice("Диагностика пера: зажмите боковую кнопку, коснитесь холста и перетащите. Отчёт откроется через 15 секунд.");
-      }
+      };
+    this.addCommand({
+      id: "diagnose-pen-input", name: "Отладка: диагностика кнопки пера (15 секунд)",
+      callback: this.inputDiagnosticCommand
     });
     this.addCommand({
       id: "restore-symbol-ink", name: "Вернуть исходную рукопись символов",
@@ -4191,9 +4199,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         new Notice("Откройте файл .gph или .graphite.");
       }
     });
-    this.app.workspace.onLayoutReady?.(() => {
-      if (this.needsSymbolCalibration()) this.openSymbolRecorder();
-    });
+    this.app.workspace.onLayoutReady?.(() => {});
   }
 
   getActiveGraphiteView() {
@@ -4212,15 +4218,74 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   openSymbolRecorder(options = {}) {
-    if (this.symbolRecorder) return;
-    this.symbolRecorder = new SymbolRecorderModal(this.app, this, options);
-    this.symbolRecorder.open();
+    return this.openSettings("calibration",options);
   }
 
   openPieSettings() {
-    if (this.pieSettingsModal) return;
-    this.pieSettingsModal = new PieSettingsModal(this.app, this);
-    this.pieSettingsModal.open();
+    return this.openSettings("pie");
+  }
+
+  async focusSettingsWindow(doc) {
+    const win = doc?.defaultView;
+    if (!win || win.closed) return false;
+    const ownsModal = () => !globalThis.activeWindow || globalThis.activeWindow.document === doc;
+    if (ownsModal()) return true;
+    // Modal.open uses the host's activeWindow, not the active workspace leaf.
+    // DOM focus alone does not focus a separate Electron BrowserWindow.
+    return new Promise(resolve => {
+      const finish = () => { win.clearTimeout(timer); win.removeEventListener("focus",finish); resolve(ownsModal()); };
+      const timer = win.setTimeout(finish,1000);
+      win.addEventListener("focus",finish);
+      win.focus();
+      if (!ownsModal()) {
+        try {
+          const nativeWindow = win.require?.("@electron/remote").getCurrentWindow();
+          if (nativeWindow?.isMinimized()) nativeWindow.restore();
+          // Electron can retain native focus while the renderer still names
+          // another window. Renew the real focus event in that stale state.
+          if (nativeWindow?.isFocused()) nativeWindow.blur();
+          nativeWindow?.focus();
+          nativeWindow?.webContents?.focus();
+        } catch { /* Use the normal focus event, or leave the launcher retryable. */ }
+      }
+      if (ownsModal()) finish();
+    });
+  }
+
+  async openSettings(category = "controls",options = {}) {
+    if (this.settingsModal) { this.settingsModal.selectCategory(category); await this.focusSettingsWindow(this.settingsModal.ownerDoc); return; }
+    if (this.settingsOpening) { this.settingsOpening.category = category; return; }
+    const request = this.settingsOpening = {category};
+    const workspace = this.app.workspace, views = () => workspace.getLeavesOfType(VIEW_TYPE).map(leaf => leaf.view);
+    const target = () => {
+      const leaf = options.mainWindow ? workspace.getMostRecentLeaf?.(workspace.rootSplit) : options.targetView?.leaf || workspace.activeLeaf;
+      const doc = (options.mainWindow ? workspace.rootSplit?.doc : null) || leaf?.view?.containerEl?.ownerDocument || this.getActiveGraphiteView()?.svg?.ownerDocument || globalThis.document;
+      const view = options.targetView || views().find(view => view === leaf?.view) || this.getActiveGraphiteView();
+      return {doc,view:view?.svg?.ownerDocument === doc ? view : null};
+    };
+    const busy = doc => views().some(view => view?.svg?.ownerDocument === doc && (view.settingsContactBusy?.() || view.drawing || view.panState));
+    try{
+      for(;;){
+        const {doc} = target(), win = doc?.defaultView || globalThis;
+        if(this.unloading || options.targetView?.closing || win.closed)return;
+        if(busy(doc)){await new Promise(resolve=>win.setTimeout(resolve,40));continue;}
+        try { await this.settingsStore.reload(); } catch { /* The modal exposes the read-only failure. */ }
+        if(doc!==target().doc || busy(doc))continue;
+        const focused = await this.focusSettingsWindow(doc);
+        if(this.unloading || options.targetView?.closing || win.closed)return;
+        if (!focused) { new Notice("Не удалось открыть настройки Graphite в окне Obsidian. Повторите открытие."); return; }
+        if(doc!==target().doc || globalThis.activeWindow && globalThis.activeWindow.document!==doc || busy(doc))continue;
+        break;
+      }
+      if(this.unloading)return;
+      const SettingsModal = require("./settings/modal").createSettingsModal(Modal,Setting,setIcon,Scope);
+      this.settingsModal = new SettingsModal(this.app,this,request.category,{...options,targetView:target().view});
+      this.settingsModal.open();
+    }finally{if(this.settingsOpening===request)this.settingsOpening=null;}
+  }
+
+  async onExternalSettingsChange() {
+    try { await this.settingsStore?.reload(); } catch (error) { console.error("Graphite: external settings could not be loaded",error); }
   }
 
   getPenPressureSource() {
@@ -4232,41 +4297,30 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   updatePieSettings(partial) {
-    this.setDebugSettings({
-      pieMenu: normalizePieSettings({ ...this.debugSettings.pieMenu, ...partial })
-    });
+    return this.updateSettings(Object.fromEntries(Object.entries(partial).map(([key,value]) => [`pieMenu.${key}`,value])));
   }
 
   async updateSymbolSettings(partial) {
-    const previous = this.symbolSettings;
-    const next = normalizeSymbolSettings({ ...previous, ...partial });
-    this.symbolSettings = next;
-    try { await this.persistSettings(); }
-    catch (error) { if (this.symbolSettings === next) this.symbolSettings = previous; throw error; }
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.applyDebugSettings?.(this.debugSettings);
+    return this.updateSettings(Object.fromEntries(Object.entries(partial).map(([key,value]) => [`symbols.${key}`,value])));
   }
 
   persistSettings(penOverride) {
-    const data = { ...this.savedData, ...this.debugSettings, penSettings: this.penSettings, symbols: this.symbolSettings, commentVisibility: { ...this.commentPreferences?.values } };
-    this.settingsSave = (this.settingsSave || Promise.resolve()).catch(() => {}).then(async () => {
-      // A queued symbol write must not resurrect a pen draft whose own
-      // save has just failed. Confirm the preference actually written to disk.
-      const penSettings = penOverride || this.penSettingsQueue?.confirmed || this.penSettings;
-      await this.saveData({ ...data, penSettings });
-    });
-    return this.settingsSave;
+    return this.updateSettings({commentVisibility:{...this.commentPreferences?.values},...(penOverride ? {penSettings:penOverride} : {})});
   }
+
+  updateSettings(patch, options) { return this.settingsSave = this.settingsStore.update(patch,options); }
 
   refreshPenSettings() {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.refreshPenSettings?.();
     this.pieSettingsModal?.refreshPenSettings?.();
+    this.settingsModal?.refreshPenSettings?.();
   }
 
   async updatePenSettings(partial) {
-    const next = normalizePenSettings({ ...this.penSettings, ...partial });
-    if (samePenSettings(next, this.penSettings)) return false;
-    this.penSettingsRevision++;
-    await this.penSettingsQueue.update(partial);
+    const current = this.settingsStore?.value.penSettings || this.penSettings;
+    const next = normalizePenSettings({ ...current, ...partial });
+    if (samePenSettings(next, current)) return false;
+    await this.updateSettings(Object.fromEntries(Object.entries(partial).map(([key,value]) => [`penSettings.${key}`,value])));
     return true;
   }
 
@@ -4280,7 +4334,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     } while (this.app.vault.getAbstractFileByPath(path));
     try {
       const engine = new GraphiteEngine(this.debugSettings);
-      engine.setCanvas({ mode: "a4-grid" });
+      engine.setCanvas({ mode: this.settings.newCanvasMode });
       const file = await this.app.vault.create(path, engine.serialize());
       await this.app.workspace.getLeaf(false).openFile(file);
       return file;
@@ -4323,24 +4377,11 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   setDebugSettings(partial) {
-    this.debugSettings = { ...this.debugSettings, ...partial };
-    if (partial.pieMenu) this.pieSettingsModal?.setHuionFix?.(this.debugSettings.pieMenu.huionFix);
-    this.persistSettings().catch((error) => { console.error("Graphite settings save failed", error); new Notice("Не удалось сохранить настройки Graphite"); });
-    if (this.debugApplyTimer) {
-      clearTimeout(this.debugApplyTimer);
-    }
-    this.debugApplyTimer = setTimeout(() => {
-      this.debugApplyTimer = null;
-      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
-        const view = leaf.view;
-        if (view && typeof view.applyDebugSettings === "function") {
-          view.applyDebugSettings(this.debugSettings);
-        }
-      }
-    }, 100);
+    return this.updateSettings(partial).catch(error => { console.error("Graphite settings save failed",error); new Notice("Не удалось сохранить настройки Graphite"); });
   }
 
   onunload() {
+    this.unloading = true; this.settingsModal?.forceClose();
     // Native ownership must end even if another component's cleanup throws.
     for (const key of ["penPressureSource", "graphCompatibility", "backlinksAdapter", "graphAdapter",
       "referenceUpdater", "tagIndex", "tagBridge", "symbolRecorder", "pieSettingsModal"]) {

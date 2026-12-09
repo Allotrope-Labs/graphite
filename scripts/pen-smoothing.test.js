@@ -7,7 +7,7 @@ const points = Array.from({ length: 241 }, (_, i) => ({ x: i * 2, y: Math.sin(i 
 const run = (value, input = points, zoom = 1) => { const filter = new PenSmoothing(value); return input.map(p => filter.update(p, p.t, zoom)); };
 
 describe("pen smoothing", () => {
-  test("normalization preserves zero, clamps numbers and defaults invalid saved data to 50%", () => {
+  test("normalization preserves zero, clamps numbers and defaults invalid saved data to 100%", () => {
     for (const value of [undefined, null, "0", NaN, Infinity, {}, true]) expect(normalizePenSettings({ smoothing: value })).toEqual(PEN_DEFAULTS);
     expect(normalizePenSettings()).toEqual(PEN_DEFAULTS);
     for (const [value, expected] of [[0, 0], [-10, 0], [50, 50], [100, 100], [200, 100]]) expect(normalizePenSettings({ smoothing: value }).smoothing).toBe(expected);

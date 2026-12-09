@@ -3,6 +3,7 @@ const { continuousArrow } = require("./arrows");
 const { magnetizeStroke, magnetizeLineEnd } = require("./paper");
 const { numericStroke } = require("./ink-guard");
 const analysisGeometry=new WeakMap();
+const { primitiveEnabled, presetFactor } = require("./recognition-options");
 function analysisStroke(stroke){
   if(stroke.points.length<=1024)return stroke;
   let points=analysisGeometry.get(stroke.points);
@@ -134,6 +135,7 @@ function normalizeLineAngle(degrees) {
 }
 
 function detectLine(stroke, options = {}) {
+  if (!primitiveEnabled("line",options)) return null;
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 2) {
     return null;
   }
@@ -186,7 +188,7 @@ function detectLine(stroke, options = {}) {
 
   const angleStep = (PRIMITIVE_DEFAULTS.lineAngleStepDegrees * Math.PI) / 180;
   const rawAngle = Math.atan2(last.y - first.y, last.x - first.x);
-  const snappedAngle = Math.round(rawAngle / angleStep) * angleStep;
+  const snappedAngle = options.angleSnap === false ? rawAngle : Math.round(rawAngle / angleStep) * angleStep;
   const half = chord / 2;
   const midX = (first.x + last.x) / 2;
   const midY = (first.y + last.y) / 2;
@@ -211,7 +213,7 @@ function detectLine(stroke, options = {}) {
     points = magnetizeLineEnd([
       { ...first },
       { ...last, x: first.x + Math.cos(snappedAngle) * chord, y: first.y + Math.sin(snappedAngle) * chord }
-    ], options.canvas);
+    ], options.gridSnap === false ? null : options.canvas);
   }
 
   return {
@@ -547,6 +549,8 @@ function regularizeWaveBends(bends) {
 }
 
 function detectWave(stroke, options = {}) {
+  if (!primitiveEnabled("wave",options)) return null;
+  const tolerance = presetFactor(options.wavePreset);
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
     return null;
   }
@@ -626,7 +630,7 @@ function detectWave(stroke, options = {}) {
       backward += along[index - 1] - along[index];
     }
   }
-  if (backward > span * PRIMITIVE_DEFAULTS.waveMaxBacktrackRatio) {
+  if (backward > span * PRIMITIVE_DEFAULTS.waveMaxBacktrackRatio * tolerance) {
     return null;
   }
   const minAmplitude = Math.max(
@@ -668,11 +672,11 @@ function detectWave(stroke, options = {}) {
       return null;
     }
     const explained = 1 - fit.sse / linear.sse;
-    if (explained < PRIMITIVE_DEFAULTS.waveMinSineFit) {
+    if (explained < 1 - (1 - PRIMITIVE_DEFAULTS.waveMinSineFit) * tolerance) {
       return null;
     }
     const residual = Math.sqrt(fit.sse / normalized.length);
-    if (residual / fit.amplitude > PRIMITIVE_DEFAULTS.waveMaxResidualRatio) {
+    if (residual / fit.amplitude > PRIMITIVE_DEFAULTS.waveMaxResidualRatio * tolerance) {
       return null;
     }
     const residualSeries = across.map(
@@ -1021,7 +1025,7 @@ function intervalCoverage(intervals, length) {
 
 // Match the ink to four sides, allowing a small gap or overdraw at the seam.
 // Closure distance alone cannot distinguish an unfinished box from an oval.
-function fitRectangleSides(points) {
+function fitRectangleSides(points, tolerance = 1) {
   const bbox = computeBBox(points);
   const size = Math.min(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
   if (size <= 0) return null;
@@ -1050,7 +1054,7 @@ function fitRectangleSides(points) {
   for (let index = 0; index < 4; index += 1) {
     const [a, b] = segments[index];
     const c = vertices[(index + 2) % 4];
-    if (cornerDeviation(a, b, c) > Math.PI / 5 || axisDeviation(a, b) > Math.PI * 0.21) return null;
+    if (cornerDeviation(a, b, c) > Math.PI / 5 * tolerance || axisDeviation(a, b) > Math.PI * 0.21 * tolerance) return null;
     const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
     if (sign && Math.sign(cross) !== sign) return null;
     sign = Math.sign(cross);
@@ -1079,11 +1083,12 @@ function fitRectangleSides(points) {
     coverage.reduce((sum, value, index) => sum + value * lengths[index], 0) / perimeter < 0.87) return null;
   distances.sort((a, b) => a - b);
   const mean = distances.reduce((sum, value) => sum + value, 0) / distances.length;
-  if (mean > 0.04 + 0.5 / size || distances[Math.floor(distances.length * 0.85)] > 0.09 + 1 / size) return null;
+  if (mean > (0.04 + 0.5 / size) * tolerance || distances[Math.floor(distances.length * 0.85)] > (0.09 + 1 / size) * tolerance) return null;
   return { vertices, score: mean };
 }
 
 function detectShape(stroke, options = {}) {
+  if (options.automaticFormatting === false || options.recognizeAngles === false && options.recognizeRectangles === false) return null;
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 3) {
     return null;
   }
@@ -1096,8 +1101,8 @@ function detectShape(stroke, options = {}) {
   if (size < cellSize * PRIMITIVE_DEFAULTS.shapeMinSideCells) {
     return null;
   }
-  const rectangle = fitRectangleSides(stroke.points);
-  if (rectangle) {
+  const rectangle = fitRectangleSides(stroke.points,presetFactor(options.rectanglePreset));
+  if (rectangle && primitiveEnabled("rectangle",options)) {
     const snapped = snapVertices(rectangle.vertices, computeBBox(rectangle.vertices));
     const points = snapped.concat([{ ...snapped[0] }]);
     return {
@@ -1108,13 +1113,14 @@ function detectShape(stroke, options = {}) {
   const rawFirst = stroke.points[0];
   const rawLast = stroke.points[stroke.points.length - 1];
   const closureTolerance = Math.min(
-    cellSize * PRIMITIVE_DEFAULTS.shapeClosureCells * sensitivity.factor,
+    cellSize * PRIMITIVE_DEFAULTS.shapeClosureCells * sensitivity.factor * presetFactor(options.rectanglePreset),
     size * 0.2
   );
   const closed = Math.hypot(rawLast.x - rawFirst.x, rawLast.y - rawFirst.y) <= closureTolerance;
   if (closed) {
+    if (!primitiveEnabled("rectangle",options)) return null;
     const vertices = rectangleVertices(stroke.points, rawBBox);
-    const axisTolerance = PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * Math.PI / 180;
+    const axisTolerance = PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * presetFactor(options.rectanglePreset) * Math.PI / 180;
     if (!vertices || vertices.some((vertex, index) =>
       axisDeviation(vertex, vertices[(index + 1) % 4]) > axisTolerance
     )) {
@@ -1128,6 +1134,7 @@ function detectShape(stroke, options = {}) {
       speed: sensitivity.speed, speedFactor: sensitivity.factor
     };
   }
+  if (!primitiveEnabled("angle",options)) return null;
   const epsilon = Math.max(
     2,
     Math.min(cellSize * PRIMITIVE_DEFAULTS.shapeRdpCells * sensitivity.factor, size * 0.06)
@@ -1144,7 +1151,7 @@ function detectShape(stroke, options = {}) {
     return null;
   }
   const axisTolerance =
-    ((PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg +
+    ((PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * presetFactor(options.cornerPreset) +
       Math.max(0, sensitivity.factor - 1) * 12) *
       Math.PI) /
     180;
@@ -1340,6 +1347,7 @@ function closingTangentDot(points, totalLength, offset, step) {
 }
 
 function detectEllipse(stroke, options = {}) {
+  if (!primitiveEnabled("ellipse",options)) return null;
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
     return null;
   }
@@ -1673,15 +1681,18 @@ function extractPrimitives(strokes, options = {}, cache = null) {
       else shapes.push(prepared);
       continue;
     }
+    const signature = JSON.stringify([options.automaticFormatting,options.recognizeLines,options.recognizeAngles,options.recognizeRectangles,
+      options.recognizeEllipses,options.recognizeWaves,options.arrowGestures,options.lineSensitivity,options.ellipseSensitivity,
+      options.lineMinVoxels,options.angleSnap,options.gridSnap,options.rectanglePreset,options.cornerPreset,options.wavePreset,options.cellSize]);
     const cached = cache?.get(stroke);
-    if (cached && cached.points === stroke.points) {
+    if (cached && cached.points === stroke.points && cached.signature === signature) {
       if (cached.result?.line) lines.push(cached.result);
       else if (cached.result?.shape) shapes.push(cached.result);
       else textStrokes.push(stroke);
       continue;
     }
-    const remember = (result) => cache?.set(stroke, { points: stroke.points, result });
-    const arrow = options.arrowGestures !== false ? detectArrow(stroke) : null;
+    const remember = (result) => cache?.set(stroke, { points: stroke.points, result, signature });
+    const arrow = primitiveEnabled("arrow",options) ? detectArrow(stroke) : null;
     if (arrow) {
       const result = { stroke: require("./ink-style").inheritCanonicalInk({ ...stroke, points: arrow.points, bbox: arrow.bbox,
         originalStrokes:require("./ink-sources").inkSources([stroke]),
@@ -1717,7 +1728,7 @@ function extractPrimitives(strokes, options = {}, cache = null) {
       textStrokes.push(stroke);
     }
   }
-  if (options.canvas?.mode === "a4-grid") {
+  if (options.gridSnap !== false && options.canvas?.mode === "a4-grid") {
     for (const item of lines.concat(shapes)) {
       const stroke = magnetizeStroke(item.stroke, options.canvas);
       if (strokes.some(original => original === item.stroke && original.primitive)) continue;

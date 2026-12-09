@@ -146,7 +146,7 @@ function playMenuExit(view, element, { owner = element, popout = false, zIndex =
     minWidth: "0", minHeight: "0", maxWidth: "none", maxHeight: "none", margin: "0", boxSizing: "border-box",
     transform: "none", transformOrigin: "50% 50%", translate: "0 0", scale: "1", opacity, clipPath, zIndex, pointerEvents: "none" });
   if (popout) shell.style.setProperty("--interactive-accent", style.getPropertyValue("--interactive-accent"));
-  doc.body.appendChild(shell);
+  (view?.overlayHost||doc.body).appendChild(shell);
   snapshot.restoreScroll();
   const motion = popout ? MENU_POPOUT_EXIT_MOTION : MENU_EXIT_MOTION;
   const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity }, { opacity: 0 }];

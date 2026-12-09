@@ -12,15 +12,6 @@ const STATE_LABELS = {
   closing: "закрытие"
 };
 
-const SECTOR_LABELS = {
-  top: "сверху",
-  "upper-right": "справа вверх",
-  "lower-right": "справа вниз",
-  bottom: "снизу",
-  "lower-left": "слева вниз",
-  "upper-left": "слева вверх"
-};
-
 function createPieSettingsModal(Modal, Setting, setIcon) {
   return class PieSettingsModal extends Modal {
     constructor(app, plugin) {
@@ -43,6 +34,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     }
 
     onClose() {
+      this.motionQuery?.destroy?.();
       this.smoothingPanel?.destroy(); this.smoothingPanel = null;
       this.removeTestInput?.();
       this.removeTestInput = null;
@@ -201,11 +193,8 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     buildTestPanel(panel) {
       const heading = panel.createEl("h3", { text: "Тестовое поле" });
       heading.id = "graphite-pie-test-label";
-      panel.createEl("p", {
-        cls: "graphite-pie-test-hint",
-        text: "Нажмите и удерживайте в поле. Перо использует реальное давление; для мыши задайте давление ниже. Нижняя кнопка / Space переключает раздел. Подписи появляются при наведении. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки с крестиком за кольцом сбрасывают изменённые ширину, сглаживание и цвет при отрыве над ними. Настройки общие для всех рисунков; текстовыделитель здесь только показывает выбор инструмента."
-      });
       const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
+      const placeholder=pad.createDiv({cls:"graphite-pie-test-placeholder",text:"Нажмите и удерживайте"});placeholder.setAttribute("aria-hidden","true");
       pad.tabIndex = 0;
       // Obsidian turns aria-label into a hover tooltip. Reference the visible
       // heading instead so the pad stays named without obscuring pen debugging.
@@ -217,25 +206,24 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       this.nativeStatusEl = panel.createEl("p", { cls: "graphite-pie-native-status" });
 
       const pressureRow = panel.createDiv({ cls: "graphite-pie-test-pressure" });
-      const pressureLabel = pressureRow.createSpan({
-        cls: "graphite-pie-test-pressure-label",
-        text: `Давление для мыши: ${this.simulatedPressure.toFixed(2)}`
+      const pressureSetting = new Setting(pressureRow).setName(`Давление для мыши: ${this.simulatedPressure.toFixed(2)}`);
+      pressureSetting.addSlider(slider => {
+        slider.setLimits(.1,1,.01).setValue(this.simulatedPressure);
+        slider.sliderEl.setAttribute("aria-label","Давление для мыши");
+        slider.sliderEl.addEventListener("input", () => {
+          this.simulatedPressure = Number(slider.sliderEl.value);
+          pressureSetting.setName(`Давление для мыши: ${this.simulatedPressure.toFixed(2)}`);
+        });
       });
-      const pressureSlider = pressureRow.createEl("input", {
-        attr: { type: "range", min: "0.1", max: "1", step: "0.01" }
-      });
-      pressureSlider.value = String(this.simulatedPressure);
-      pressureSlider.addEventListener("input", () => {
-        this.simulatedPressure = Number(pressureSlider.value);
-        pressureLabel.textContent = `Давление для мыши: ${this.simulatedPressure.toFixed(2)}`;
-      });
+      const help=panel.createEl("details",{cls:"graphite-pie-test-hint"});help.createEl("summary",{text:"Как проверить жест"});
+      help.createEl("p",{text:"Перо использует реальное давление; для мыши задайте его ползунком. Нижняя кнопка / Space переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Настройки пера и выбор инструмента в тестовом поле изолированы: рисунок и реальные предпочтения не изменяются."});
 
       const nativePressure = this.plugin?.getPenPressureSource?.();
       this.unsubscribeNativeStatus = nativePressure?.subscribeStatus?.(diagnostics => this.setNativeStatus(diagnostics));
       if (!nativePressure) this.setNativeStatus(null);
       const doc = pad.ownerDocument, win = doc.defaultView;
       this.testPenId = "primary-pen";
-      this.smoothingPanel = new PenSettingsPopover({ svg: pad, scrollEl: panel, contentEl: panel, plugin: this.plugin, motionQuery: win.matchMedia?.("(prefers-reduced-motion: reduce)"),
+      this.smoothingPanel = new PenSettingsPopover({ svg: pad, scrollEl: panel, contentEl: panel, overlayHost:this.overlayHost, plugin: this.plugin, motionQuery: this.motionQuery||win.matchMedia?.("(prefers-reduced-motion: reduce)"),
         isPanPointer: event => (event.buttons & 2) !== 0 || event.button === 2 }, {
         getSettings: () => this.plugin?.penSettings,
         commit: async partial => {
@@ -246,8 +234,11 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         onError: () => this.setStatus("Не удалось сохранить настройку пера. Восстановлено сохранённое значение.")
       });
       this.testPie = new PressurePieMenu(this.contentEl, {
+        motionQuery:this.motionQuery,
         setIcon,
         settings: this.settings,
+        layout: this.plugin?.settings?.pieLayout,
+        overlayHost: this.overlayHost,
         nativePressure,
         onRelease: result => finishRelease(result),
         onReleasePending: () => releasePointer({ pointerId: this.testPointerId }),
@@ -258,8 +249,8 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
-        onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — настройки."),
-        onSectionChange: section => this.setStatus(section === "settings" ? "Настройки пера: сверху — ширина, справа вверх — сглаживание, справа вниз — цвет, снизу — вид пера; слева вверх — акцентная ручка. Отрыв закрепляет панель." : "Инструменты — выберите сектор.")
+        onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — другой режим."),
+        onSectionChange: section => this.setStatus(section === "settings" ? "Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку." : "Основной режим — выберите сектор.")
       });
       this.testPie.layer.style.zIndex = "10000";
 
@@ -288,8 +279,8 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
             this.testPenId = result.action.penId;
             this.setStatus(this.testPenId === "highlighter-pen" ? "Выбран текстовыделитель. На рисунке он создаёт отдельные синие пометки; тестовое поле не изменяет документ." : this.testPenId === "accent-pen" ? "Выбрана акцентная ручка. Тестовое поле не изменяет документ." : "Выбрана основная ручка. Тестовое поле не изменяет документ."); return;
           }
-          this.setStatus(result.item?.reserved ? `${result.item.label}: зарезервирован для будущих настроек пера.` : result.selection
-            ? `Выбран сектор: ${SECTOR_LABELS[result.selection] || result.selection}.`
+          this.setStatus(result.item?.reserved ? "Пустой слот — меню закрыто без действия." : result.selection
+             ? `Выбрано действие: ${result.item?.label || result.selection}.`
             : "Меню закрыто без выбора.");
           return;
         }
@@ -313,6 +304,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       };
 
       pad.addEventListener("pointerdown", (event) => {
+        this.syncPressureSource?.();
         if (this.smoothingPanel.handlePointer(event)) return;
         const consumed = buttonPointer(event);
         if (this.testPie.isOpen && !this.testPie.pendingRelease && event.pointerId === this.testPointerId) {
@@ -370,13 +362,14 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       pad.addEventListener("pointerout", event => { if (event.relatedTarget === null) end(event); });
       pad.addEventListener("contextmenu", event => { this.testPie.handleContextMenu(event); event.preventDefault(); });
       const keyDown = event => {
+        if(this.isActive?.()===false || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName))return;
         if (this.smoothingPanel?.keyDown(event)) return;
         if (event.code === "Escape" && (this.testPointerId !== null || this.testPie.pendingRelease?.passive)) {
           event.preventDefault(); event.stopPropagation?.();
           cancelContact({ pointerId: this.testPointerId });
         } else this.testPie?.keyDown(event);
       };
-      const keyUp = event => this.smoothingPanel?.keyUp(event) || this.testPie?.keyUp(event);
+      const keyUp = event => {if(this.isActive?.()===false || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName))return;return this.smoothingPanel?.keyUp(event) || this.testPie?.keyUp(event);};
       const blur = () => {
         this.smoothingPanel?.reset();
         this.testPie?.cancel();
@@ -390,11 +383,14 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       win.addEventListener("resize", resize);
       const pointerEvents = ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"];
       const pointer = event => {
+        if(this.isActive?.()===false)return;
         if (event.type === "pointerdown" && this.testPie.pendingRelease?.passive && !pad.contains(event.target)) this.testPie.cancel();
         this.smoothingPanel?.handlePointer(event);
       };
       for (const type of pointerEvents) doc.addEventListener?.(type, pointer, true);
+      this.suspend=blur;
       this.removeTestInput = () => {
+        if (this.testPointerId !== null) releasePointer({pointerId:this.testPointerId});
         win.removeEventListener("keydown", keyDown, true);
         win.removeEventListener("keyup", keyUp, true);
         win.removeEventListener("blur", blur);
@@ -447,4 +443,18 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
   };
 }
 
-module.exports = { createPieSettingsModal };
+function mountPiePanel(container,plugin,{Setting,setIcon,overlayHost,isActive} = {}) {
+  const Panel = createPieSettingsModal(class { constructor() { this.contentEl = container; } },Setting,setIcon);
+  // Test pen settings are isolated even though the controller is shared with
+  // the real menu. Choosing/resetting a pen in the sandbox writes nothing.
+  const sandbox = Object.create(plugin);
+  sandbox.penSettings = normalizePenSettings(plugin.penSettings);
+  sandbox.updatePenSettings = async partial => { sandbox.penSettings = normalizePenSettings({...sandbox.penSettings,...partial}); };
+  sandbox.getPenPressureSource = () => plugin.settings.pressureSource === "pointer" ? null : plugin.getPenPressureSource();
+  const panel = new Panel(plugin.app,sandbox); panel.overlayHost = overlayHost;panel.isActive=isActive;
+  panel.motionQuery=new (require("./motion-preference").MotionPreference)(container.ownerDocument.defaultView,plugin.settings.animations!==false);
+  panel.buildTestPanel(container);
+  panel.syncPressureSource=()=>{if(panel.testPointerId==null&&!panel.testPie.isActive&&!panel.testPie.pendingRelease)panel.testPie.pressureInput.setNativeSource(sandbox.getPenPressureSource());};
+  return panel;
+}
+module.exports = { createPieSettingsModal, mountPiePanel };

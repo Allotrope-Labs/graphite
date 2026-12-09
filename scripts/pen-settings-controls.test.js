@@ -327,7 +327,7 @@ describe("settings contact ownership", () => {
     host.handlePointer(pointer(control.slider, "pointerup", { clientX: 170 })); expect(writes).toEqual([{ width: 2.25 }]); expect(host.state).toBe("hidden");
   });
   test("width keyboard requires Enter, cancel/blur restore drafts, modifier/smoothing remain integral", () => {
-    const h = harness(); h.open("width"); h.host.keyDown(h.key("ArrowRight")); expect(h.host.draft).toBe(2.25); h.host.keyUp(h.key("ArrowRight")); expect(h.writes).toEqual([]); h.host.keyDown(h.key("Escape")); expect(h.writes).toEqual([]);
+    const h = harness({smoothing:50}); h.open("width"); h.host.keyDown(h.key("ArrowRight")); expect(h.host.draft).toBe(2.25); h.host.keyUp(h.key("ArrowRight")); expect(h.writes).toEqual([]); h.host.keyDown(h.key("Escape")); expect(h.writes).toEqual([]);
     h.open("width"); h.host.keyDown(h.key("Home")); h.host.keyDown(h.key("Enter")); expect(h.writes).toEqual([{ width: .5 }]);
     h.open("smoothing"); h.host.keyDown(h.key("End")); h.host.keyDown(h.key("Enter")); expect(h.writes[1]).toEqual({ smoothing: 100 });
     h.open("width"); h.host.keyDown(h.key("ArrowRight")); h.listeners.get("blur")(); expect(h.host.state).toBe("hidden"); expect(h.writes.length).toBe(2);

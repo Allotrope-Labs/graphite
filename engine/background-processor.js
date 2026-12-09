@@ -12,7 +12,7 @@ function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
   const signal=cancellation&&new Int32Array(cancellation);
   const cancelled=()=>isCancelled?.()||(signal&&Atomics.load(signal,0)!==0);
   try {
-    if(options)currentOptions=options;
+    if(options)currentOptions={...options,...packed.recognitionProfile};
     const nextKey=JSON.stringify(currentOptions);
     // Canvas height and viewport extent cannot invalidate recognition geometry.
     if(!engine||optionsKey!==nextKey){
@@ -28,12 +28,15 @@ function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
     });
     const sameInk=state.wetStrokes.length===document.wetStrokes.length&&state.nodes.length===document.nodes.length&&
       state.wetStrokes.every((s,i)=>s===document.wetStrokes[i])&&state.nodes.every((n,i)=>n===document.nodes[i]);
-    const oldCanvas=document.canvas;
-    if(state.canvas)document.canvas={...state.canvas};
+     const oldCanvas=document.canvas;
+     if(state.canvas)document.canvas={...state.canvas};
+     const fieldChanged=state.fieldState&&!equalValue(require("./field-profile").documentFieldState(document),state.fieldState);
+     if(fieldChanged){require("./field-profile").installFieldState(document,state.fieldState);engine.syncFieldOptions();}
+     document.recognitionProfile=state.recognitionProfile;
     const paperChanged=["mode","cellSize","widthCells"].some(k=>oldCanvas[k]!==document.canvas[k]);
     document.wetStrokes=state.wetStrokes;document.nodes=state.nodes;
     for(const key of metadataKeys)if(!equalValue(document[key],state[key]))document[key]=state[key];
-    if(!sameInk||paperChanged)document.rebuildIndexesAndGrid();
+    if(!sameInk||paperChanged||fieldChanged)document.rebuildIndexesAndGrid();
     engine.pipeline=engine.createPipeline();
     engine.setSymbolSuggestions(packed.symbolSuggestions||[]);
     const before=new Map(document.getContentStrokes().map(stroke=>[stroke.id,{...stroke}]));

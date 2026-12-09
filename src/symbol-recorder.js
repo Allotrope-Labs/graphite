@@ -9,7 +9,8 @@ class PenRecorder {
   constructor(container, onChange = () => {}) {
     this.strokes = [];
     this.onChange = onChange;
-    this.svg = document.createElementNS(NS, "svg");
+    this.doc = container.ownerDocument || document;
+    this.svg = this.doc.createElementNS(NS, "svg");
     this.svg.setAttribute("viewBox", "0 0 384 240");
     this.svg.setAttribute("class", "graphite-recorder-pad");
     this.svg.setAttribute("aria-label", "Поле записи символа пером. Завершите все штрихи и нажмите Сохранить пример.");
@@ -34,7 +35,7 @@ class PenRecorder {
   }
 
   down(event) {
-    if (this.active || event.isPrimary === false || (event.pointerType === "mouse" && event.button !== 0)) return;
+    if (this.disabled || this.active || event.isPrimary === false || (event.pointerType === "mouse" && event.button !== 0)) return;
     const point = this.point(event);
     if (!this.inside(point)) return;
     event.preventDefault();
@@ -81,14 +82,14 @@ class PenRecorder {
 
   render() {
     this.svg.replaceChildren();
-    const grid = document.createElementNS(NS, "path");
+    const grid = this.doc.createElementNS(NS, "path");
     grid.setAttribute("class", "graphite-recorder-grid");
     let data = "";
     for (let x = 16; x < 384; x += 16) data += `M${x} 0V240 `;
     for (let y = 16; y < 240; y += 16) data += `M0 ${y}H384 `;
     grid.setAttribute("d", data); this.svg.appendChild(grid);
     for (const points of this.strokes.concat(this.active ? [this.active] : [])) {
-      const path = document.createElementNS(NS, "path");
+      const path = this.doc.createElementNS(NS, "path");
       path.setAttribute("class", "graphite-stroke");
       path.setAttribute("d", strokePathData(points, true));
       this.svg.appendChild(path);
@@ -101,7 +102,7 @@ class PenRecorder {
   }
 }
 
-class SymbolRecorderModal extends Modal {
+function createSymbolRecorder(Parent) { return class SymbolRecorder extends Parent {
   constructor(app, plugin, options = {}) {
     super(app); this.plugin = plugin; this.options = options;
     this.debug = options.debug === true;
@@ -115,7 +116,15 @@ class SymbolRecorderModal extends Modal {
   }
 
   get sampleKey() { return this.debug ? "debugSamples" : "samples"; }
-  get samples() { return this.plugin.symbolSettings[this.sampleKey] || []; }
+  get samples() { return (this.plugin.settingsStore?.value.symbols || this.plugin.symbolSettings)[this.sampleKey] || []; }
+
+  setReadOnly(value) { this.readOnly=value;this.refreshAvailability(); }
+  refreshAvailability() {
+    const disabled=!!(this.readOnly||this.saving);
+    if(this.recorder)this.recorder.disabled=disabled;
+    for(const element of this.contentEl.querySelectorAll?.("button,input,select")||[])element.disabled=disabled;
+    if(this.saveButton)this.saveButton.disabled=disabled||!this.recorder.strokes.length||!!this.recorder.active;
+  }
 
   onOpen() {
     this.modalEl?.classList.add("graphite-recorder-modal");
@@ -123,6 +132,7 @@ class SymbolRecorderModal extends Modal {
   }
 
   draw() {
+    if(this.closed)return;
     this.recorder?.destroy();
     const el = this.contentEl; el.empty();
     el.createEl("h2", { text: this.debug ? "Запись встроенной базы Graphite" : "Персональная калибровка символов" });
@@ -142,11 +152,11 @@ class SymbolRecorderModal extends Modal {
     const select = controls.createEl("select", { attr: { "aria-label": "Записываемый символ" } });
     for (const symbol of this.symbols) select.createEl("option", { text: `${symbol} · ${counts.get(symbol) || 0}/${this.target}`, value: symbol });
     select.value = current;
-    select.addEventListener("change", () => { this.index = this.symbols.indexOf(select.value); this.draw(); });
+    select.addEventListener("change", () => { if(this.saving||this.readOnly)return;this.index = this.symbols.indexOf(select.value); this.draw(); });
     const target = controls.createEl("select", { attr: { "aria-label": "Количество примеров на символ" } });
     for (const number of this.debug ? [10, 15, 20] : [5, 7, 10]) target.createEl("option", { text: `${number} примеров`, value: String(number) });
     target.value = String(this.target);
-    target.addEventListener("change", () => { this.target = Number(target.value); this.draw(); });
+    target.addEventListener("change", () => { if(this.saving||this.readOnly)return;this.target = Number(target.value); this.draw(); });
     el.createDiv({ cls: "graphite-recorder-glyph", text: current });
     el.createEl("p", { text: current === "•" ? "Поставьте закрашенную точку в своём обычном размере. Её размер будет проверяться до нормализации."
       : current === "◦" ? "Нарисуйте маленький пустой буллет в обычном размере; большой O или 0 — другой знак."
@@ -156,9 +166,9 @@ class SymbolRecorderModal extends Modal {
        : current === "∞" ? "Нарисуйте горизонтальную восьмёрку одним движением, с пересечением в середине. Два отдельных кружка не подходят."
       : current === "{" || current === "}" ? "Запишите эту сторону отдельно. Образцы другой скобки не отражаются автоматически."
       : "Пишите в привычном размере: мелкая сетка — половина клетки, крупная — клетка 32 px. Не требуется обводить знак сверху." });
-    this.recorder = new PenRecorder(el, () => { if (this.saveButton) this.saveButton.disabled = this.saving || !this.recorder.strokes.length || Boolean(this.recorder.active); });
+    this.recorder = new PenRecorder(el, () => this.refreshAvailability());
     const buttons = el.createDiv({ cls: "graphite-recorder-controls" });
-    const button = (text, action) => { const item = buttons.createEl("button", { text }); item.addEventListener("click", action); return item; };
+    const button = (text, action) => { const item = buttons.createEl("button", { text }); item.addEventListener("click", () => {if(!this.closed&&!this.saving&&!this.readOnly)return action();}); return item; };
     button("Убрать штрих", () => this.recorder.undo());
     button("Очистить пример", () => this.recorder.clear());
     this.saveButton = button("Сохранить пример", () => this.saveExample());
@@ -170,34 +180,40 @@ class SymbolRecorderModal extends Modal {
       const index = this.samples.findLastIndex((sample) => sample.symbol === current);
       if (index < 0) return;
       const samples = this.samples.slice(); samples.splice(index, 1);
-      try { await this.plugin.updateSymbolSettings({ [key]: samples }); this.draw(); }
+      try { this.saving=true;this.refreshAvailability();await this.plugin.updateSymbolSettings({ [key]: samples }); this.draw(); }
       catch (error) { new Notice(`Не удалось удалить пример: ${error.message}`); }
+      finally{this.saving=false;if(!this.closed)this.refreshAvailability();}
     });
     button("Экспорт JSON", () => this.export());
     const input = buttons.createEl("input", { type: "file", attr: { accept: ".json,application/json", "aria-label": "Импорт JSON-базы" } });
     input.addEventListener("change", async () => {
+      if(this.closed||this.readOnly||this.saving)return;
+      if(!input.files?.[0])return;
+      this.saving=true;this.refreshAvailability();
       try {
-        if (!input.files?.[0]) return;
         const text = await input.files[0].text();
+        if(this.closed||this.readOnly)return;
         const samples = importSamples(text, this.debug ? "recorded" : "personal");
         const key = this.sampleKey;
         const ids = new Set(this.samples.map((sample) => sample.id));
         await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(samples.filter((sample) => !ids.has(sample.id))) });
         this.draw();
       } catch (error) { new Notice(`Не удалось импортировать базу: ${error.message}`); }
+      finally{this.saving=false;if(!this.closed)this.refreshAvailability();}
     });
     if (!this.debug && !missingCalibration(this.plugin.symbolSettings).length) {
       const finish = button("Завершить калибровку", () => this.close()); finish.classList.add("mod-cta");
     }
+    this.refreshAvailability();
   }
 
   async saveExample() {
-    if (this.saving || this.recorder.active || !this.recorder.strokes.length) return;
+    if (this.closed || this.readOnly || this.saving || this.recorder.active || !this.recorder.strokes.length) return;
     const symbol = this.symbols[this.index];
     const raw = { symbol, strokes: this.recorder.strokes, cellSize: 32 };
     const sample = cleanSample(raw, this.debug ? "recorded" : "personal");
     if (!sample) { new Notice("Слишком большой или некорректный образец."); return; }
-    this.saving = true; this.saveButton.disabled = true;
+    this.saving = true;this.refreshAvailability();
     try {
       const key = this.sampleKey;
       await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(sample) });
@@ -206,25 +222,36 @@ class SymbolRecorderModal extends Modal {
         const next = this.symbols.findIndex((item, index) => index > this.index && (counts.get(item) || 0) < this.target);
         if (next >= 0) this.index = next;
       }
-      this.draw();
+      if(!this.closed)this.draw();
     } catch (error) { new Notice(`Не удалось сохранить пример: ${error.message}`); }
     finally {
       this.saving = false;
-      if (this.saveButton) this.saveButton.disabled = !this.recorder.strokes.length || Boolean(this.recorder.active);
+      if(!this.closed)this.refreshAvailability();
     }
   }
 
   export() {
-    const blob = new Blob([exportSamples(this.samples, this.debug)], { type: "application/json" });
-    const url = URL.createObjectURL(blob), link = document.createElement("a");
+    const doc = this.contentEl.ownerDocument || document, win = doc.defaultView || globalThis;
+    const blob = new win.Blob([exportSamples(this.samples, this.debug)], { type: "application/json" });
+    const url = win.URL.createObjectURL(blob), link = doc.createElement("a");
     link.href = url; link.download = this.debug ? "default_templates.json" : "graphite-personal-templates.json";
-    link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    link.click(); win.setTimeout(() => win.URL.revokeObjectURL(url), 1000);
   }
 
   onClose() {
+    this.closed=true;
     this.recorder?.destroy(); this.contentEl.empty();
-    this.plugin.symbolRecorder = null;
+    if (this.plugin.symbolRecorder === this) this.plugin.symbolRecorder = null;
   }
+}; }
+
+const SymbolRecorderModal = createSymbolRecorder(Modal);
+function mountSymbolRecorder(container,plugin,options = {}) {
+  const Panel = createSymbolRecorder(class {
+    constructor() { this.contentEl = container; }
+    close() { if(this.options.onClose)this.options.onClose();else this.onClose(); }
+  });
+  const panel = new Panel(plugin.app,plugin,options); panel.onOpen(); return panel;
 }
 
-module.exports = { PenRecorder, SymbolRecorderModal };
+module.exports = { PenRecorder, SymbolRecorderModal, mountSymbolRecorder };

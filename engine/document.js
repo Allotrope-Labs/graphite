@@ -53,6 +53,8 @@ function isBarrierNode(node) {
   return isFieldBarrier(node);
 }
 
+function cloneRecognition(value) { return value ? cloneValue(value) : value; }
+
 function ellipseRhoAt(ellipse, x, y) {
   const dx = x - ellipse.cx;
   const dy = y - ellipse.cy;
@@ -220,6 +222,8 @@ function applyNodeMetadata(target, source, fallbackBBox) {
   }
 }
 
+const { fieldProfile, readFieldProfile, normalizeFieldState, installFieldState, documentFieldState } = require("./field-profile");
+
 class GraphiteDocument {
   constructor(options = {}) {
     this.cellSize = Number.isFinite(options.cellSize) ? options.cellSize : DEFAULT_CELL_SIZE;
@@ -264,6 +268,8 @@ class GraphiteDocument {
     this.canvasHeight = Number.isFinite(options.canvasHeight) ? options.canvasHeight : this.canvas.height;
     this.canvas.cellSize = this.cellSize;
     this.canvas.height = this.canvasHeight;
+    installFieldState(this, normalizeFieldState({ ...options, cellSize: this.cellSize,
+      paddingCells: this.paddingCells, smoothingCells: this.smoothingCells, blockingMaxGapCells: this.blockingMaxGapCells }));
   }
 
   getWetStrokes() {
@@ -375,6 +381,7 @@ class GraphiteDocument {
     if (!changed) {
       return false;
     }
+    this.fieldProfile = fieldProfile({ ...this.fieldProfile, ...options });
     this.grid = new VDBGrid(this.cellSize);
     this.canvas.cellSize = this.cellSize;
     this.rebuildIndexesAndGrid();
@@ -384,6 +391,7 @@ class GraphiteDocument {
 
   captureState() {
     return {
+      fieldState: documentFieldState(this), canvas: { ...this.canvas }, recognitionProfile: cloneRecognition(this.recognitionProfile),
       wetStrokes: cloneValue(this.wetStrokes),
       nodes: cloneValue(this.nodes),
       separations: cloneValue(this.separations),
@@ -425,7 +433,7 @@ class GraphiteDocument {
       this.historyNodeCache.set(node, { keys, source, copy });
       return copy;
     };
-    return { wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
+    return { fieldState: documentFieldState(this), canvas: { ...this.canvas }, recognitionProfile: cloneRecognition(this.recognitionProfile), wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
       separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), strokeColorGroups: cloneValue(this.strokeColorGroups), flashcards: cloneValue(this.flashcards),
       markdownEmbeds: cloneValue(this.markdownEmbeds), contentReserves: this.contentReserves.map(reserve => ({ ...cloneValue({ ...reserve, wetStrokes: [], nodes: [] }),
         wetStrokes: reserve.wetStrokes.map(copyStroke), nodes: reserve.nodes.map(copyNode) })),
@@ -436,6 +444,9 @@ class GraphiteDocument {
     if (!state) {
       return;
     }
+    if (state.canvas) { this.canvas = { ...state.canvas }; this.canvasHeight = state.canvas.height; }
+    if (state.fieldState) installFieldState(this,state.fieldState);
+    this.recognitionProfile = cloneRecognition(state.recognitionProfile);
     this.wetStrokes = cloneValue(state.wetStrokes || []);
     this.nodes = cloneValue(state.nodes || []);
     this.separations = normalizeSeparations(state.separations);
@@ -451,7 +462,7 @@ class GraphiteDocument {
     this.highlights = normalizeHighlights(state.highlights);
     this.highlightRevision++;
     this.rebuildIndexesAndGrid();
-    this.mergeContentNodesByFieldOverlap();
+    // Restore exact partitions; Undo must never re-merge using another profile.
     reconcileHighlights(this);
   }
 
@@ -1303,6 +1314,8 @@ class GraphiteDocument {
       ...this.extraData,
       format: DOCUMENT_FORMAT,
       version: DOCUMENT_VERSION,
+      fieldProfile: this.fieldProfile,
+      ...(this.wetStrokes.length && this.recognitionProfile ? {recognitionProfile:this.recognitionProfile} : {}),
       ...(this.captureInk ? { captureInk: true } : {}),
       canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
       wetStrokes: this.wetStrokes,
@@ -1360,7 +1373,7 @@ class GraphiteDocument {
   }
 
   static fromJSON(raw, options = {}) {
-    const document = new GraphiteDocument(options);
+    let document = new GraphiteDocument(options);
     if (typeof raw !== "string" || raw.trim() === "") {
       return document;
     }
@@ -1373,6 +1386,7 @@ class GraphiteDocument {
     }
 
     if (Array.isArray(data)) {
+      document = new GraphiteDocument(options.legacyFieldDefaults || options);
       for (const rawStroke of data) {
         const stroke = normalizeStroke(rawStroke);
         if (stroke) {
@@ -1388,7 +1402,18 @@ class GraphiteDocument {
     if ((data.format && data.format !== DOCUMENT_FORMAT) || (data.version != null && data.version > DOCUMENT_VERSION))
       throw new Error("Эта версия документа Graphite пока не поддерживается");
 
-    const known = new Set(["format", "version", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
+    const legacy = options.legacyFieldDefaults || options;
+    const profile = data.version >= 6 ? readFieldProfile(data.fieldProfile)
+      : data.fieldProfile ? readFieldProfile(data.fieldProfile) : fieldProfile(legacy);
+    if (data.version >= 6 && (!Number.isFinite(data.canvas?.cellSize) || data.canvas.cellSize < 4 || data.canvas.cellSize > 128))
+      throw new Error("Некорректный размер клетки Graphite; исходный файл не изменён");
+    document = new GraphiteDocument({ ...legacy, ...profile,
+      cellSize: Number.isFinite(data.canvas?.cellSize) && data.canvas.cellSize >= 4 && data.canvas.cellSize <= 128 ? data.canvas.cellSize : legacy.cellSize });
+    if (data.recognitionProfile && typeof data.recognitionProfile === "object") {
+      document.recognitionProfile = require("./recognition-options").normalizeRecognition(data.recognitionProfile);
+      if (data.recognitionProfile.symbols) document.recognitionProfile.symbols = require("./symbol-templates").normalizeSymbolSettings(data.recognitionProfile.symbols);
+    }
+    const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
     document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
     document.captureInk = data.captureInk === true;
     document.separations = normalizeSeparations(data.separations);
@@ -1443,6 +1468,7 @@ class GraphiteDocument {
 }
 
 module.exports = {
+  cloneRecognition,
   DEFAULT_BLOCKING_MAX_GAP_CELLS,
   DEFAULT_CELL_SIZE,
   DEFAULT_PADDING_CELLS,

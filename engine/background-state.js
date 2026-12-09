@@ -40,11 +40,12 @@ function packState(state, versions = null) {
    const reserves = state.contentReserves || [];
    const retainedStrokeIds = [...new Set((state.retainedStrokeIds || []).concat(reserves.flatMap(reserve =>
      (reserve.wetStrokes || []).concat((reserve.nodes || []).flatMap(node => node.strokes || [])).flatMap(require("./stroke-identity").strokeIdentityIds))))];
-   return { samples, strokes, geometryVersions, incremental, removed, canvas: state.canvas, separations: state.separations || [], strokeLinks:state.strokeLinks || [], fileLinks:state.fileLinks || [], strokeTags:state.strokeTags || [], strokeWidthModifiers:state.strokeWidthModifiers || [], strokeColorGroups:state.strokeColorGroups || [], flashcards:state.flashcards || [],
+   return { samples, strokes, geometryVersions, incremental, removed, fieldState: state.fieldState, canvas: state.canvas, separations: state.separations || [], strokeLinks:state.strokeLinks || [], fileLinks:state.fileLinks || [], strokeTags:state.strokeTags || [], strokeWidthModifiers:state.strokeWidthModifiers || [], strokeColorGroups:state.strokeColorGroups || [], flashcards:state.flashcards || [],
     markdownEmbeds: state.markdownEmbeds || [], retainedStrokeIds,
     contentReserves: reserves.map(reserve => ({ id: reserve.id, ownerStrokeIds: reserve.ownerStrokeIds, wetStrokes: [],
       nodes: (reserve.nodes || []).map(node => ({ ...require("./retained-content").nodeReferences(node), strokes: [] })) })),
-    symbolSuggestions: state.symbolSuggestions,
+     symbolSuggestions: state.symbolSuggestions,
+     recognitionProfile: state.recognitionProfile,
     wetStrokes: state.wetStrokes.map((stroke) => stroke.id),
     nodes: state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((stroke) => stroke.id) })) };
 }
@@ -107,8 +108,9 @@ function unpackState(packed, previous = null) {
       previous.set(id, { version: versions.get(id)??prior.get(id)?.version, input, stroke, points: stroke.points });
     }
   }
-  return { canvas: packed.canvas, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], fileLinks:packed.fileLinks || [], strokeTags:packed.strokeTags || [], strokeWidthModifiers:packed.strokeWidthModifiers || [], strokeColorGroups:packed.strokeColorGroups || [], flashcards:packed.flashcards || [],
+  return { fieldState: packed.fieldState, canvas: packed.canvas, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], fileLinks:packed.fileLinks || [], strokeTags:packed.strokeTags || [], strokeWidthModifiers:packed.strokeWidthModifiers || [], strokeColorGroups:packed.strokeColorGroups || [], flashcards:packed.flashcards || [],
     markdownEmbeds: packed.markdownEmbeds || [], contentReserves: packed.contentReserves || [], retainedStrokeIds: packed.retainedStrokeIds || [], wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
+    recognitionProfile: packed.recognitionProfile,
     nodes: packed.nodes.map((node) => ({ ...node, strokes: node.strokes.map((id) => byId.get(id)) })) };
 }
 

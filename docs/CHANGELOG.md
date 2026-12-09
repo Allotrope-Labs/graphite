@@ -2,8 +2,76 @@
 
 ## Unreleased
 
+## [0.18.0] - 2026-12-07
+
+Configure Graphite in one native Obsidian settings window, customize both menus,
+and keep drawing-specific field geometry stable across preference changes.
+
+### Added
+
+- A single settings launcher with eight searchable categories, left navigation,
+  native Obsidian controls, keyboard focus management and per-window canvas input
+  isolation. Normal preferences save on completion; menu layouts have independent
+  Apply/Cancel drafts and an explicit dirty-close prompt.
+- A keyboard-accessible settings gear immediately before the drawing header's
+  native More options button, opening the same settings window in that drawing's
+  main or popout window.
+- Independent 6/8-sector Pie profiles and one shape-menu editor with a shape
+  dropdown in **Альт. меню фигур**. Empty directions remain empty; actions are checked against
+  the shape's capabilities before opening or committing a child editor.
+- Recognition switches, snapping controls and strict/standard/soft presets,
+  navigation speeds, appearance preferences and hardware diagnostics. Calibration
+  stays available without blocking writing when personal samples are incomplete.
+- Document format **v6**, with a versioned field profile, one persisted cell size
+  and a saved recognition-packet snapshot. An explicit field rebuild preserves
+  ink coordinates, manual partitions, logical identities and links in one Undo.
+- [Settings documentation](SETTINGS.md) covering defaults, storage scopes,
+  migration, draft conflicts, runtime application and legacy documents.
+
+### Changed
+
+- Add category icons and one smoothly moving selection indicator that respects
+  live reduced-motion preferences. Keep numeric values and their reset arrows
+  together, remove interface density, and move VDB visibility into **VDB и дополнительно**.
+- Put the Pie layout editor first, reuse runtime sector artwork and icons, and
+  replace page buttons with **Альт. Режим**. Add clear dropdown chevrons and
+  right-aligned Cancel/Apply actions, with a square sticky test pad beside the
+  pressure and dwell controls below.
+- Offer the complete tool, pen and pen-setting action list on both Pie pages,
+  with working setting previews and tool selection regardless of the page.
+- Show one **Graphite** shape sample beside its actual-style three-slot alternative
+  menu, including the width control. A dropdown switches shapes in the shared
+  field while preserving each draft and selected slot. Apply/Cancel target the
+  selected shape; dirty-close includes every changed shape.
+- Pin the configured 0.17.4 profile as factory defaults: 100% pen smoothing,
+  16 px VDB cells, the configured field/recognition parameters and faster Pie
+  activation. Windows native pressure and Huion Fix start off. Existing explicit
+  choices survive migration; reset keeps personal samples and the legacy baseline.
+- Serialize settings writes through one confirmed-state queue. Disjoint external
+  edits rebase, layout conflicts need a new Apply, and failed edits remain
+  retryable without silently resurfacing in a later write.
+- Keep pressure-source and hardware preferences local to the device/vault where
+  supported. Presentation updates do not change drawing history; active gestures,
+  pen strokes and recognition packets retain their own settings boundaries.
+- Keep desktop-only support and the Obsidian **1.5.0** minimum. Older documents
+  load without an automatic rewrite and acquire v6 on their next normal save.
+
 ### Fixed
 
+- Respect native Modal ownership and Obsidian's keymap when cancelling a local
+  edit, dismissing a child surface or closing settings, including popout windows.
+- Open the Community Plugins settings launcher in the full main Obsidian window
+  instead of sizing it against a separate Settings window. Capture the drawing
+  belonging to that owner, preserve popout-local input gates and renew native
+  Electron/renderer focus before opening the modal.
+- Restore a drawing's pending-save state after native TextFileView I/O failure,
+  report the unsaved document operation, and allow an ordinary save to retry.
+- Verify local hardware preferences through the public reader after writing,
+  including on older hosts that silently swallow storage failures.
+- Reject stale background results after document, content, configuration or job
+  changes, while preserving in-progress recognition snapshots and cosmetic edits.
+- Freeze shape-menu selections for child actions, reject stale/hidden/changed
+  targets and consume service waves/ellipses only with a confirmed, undoable edit.
 - Keep Pie and its pointer visually continuous across Huion button-induced
   contact gaps while releasing contact/capture immediately. An unassociated lift
   gets at most 100 ms for its late mapped/native button edge; only a current
@@ -34,8 +102,22 @@
 
 ### Validation
 
-- Passed 1,343 tests across 41 files. Physical pen behavior still requires hardware verification.
-
+- Passed **1,451 tests across 46 files** with 251,479 assertions. The release
+  bundles build successfully; the shipped `engine-worker.js` runtime smoke passes.
+- Isolated Obsidian **1.15.1** and **1.5.3** hosts passed native keyboard/control,
+  draft/close, slider cancellation, Pie sandbox, live reduced-motion, failed-write
+  retry and open-settings autosave checks. Each host passed 80 layout-geometry
+  cases across narrow/wide windows, light/dark Material Gruvbox and larger text,
+  including all three shape selections and adjacent slider/number placement.
+- Verified the native shape dropdown, independent hidden drafts, search routing,
+  shared Pie action lists and mixed-page preview/release behavior on both hosts.
+- Rechecked header placement, mouse/Enter/Space activation, main/popout ownership,
+  launcher routing, Escape cleanup and unchanged drawing/Undo state on both hosts.
+  The 1.15.1 separate 900×700 Settings launcher opens Graphite at 1120×810 in the
+  1280×900 main window, including when a drawing popout was previously active.
+- The 1.5.3 compatibility host used the current Electron shell with the older
+  Obsidian application package. Exact 1.5.0 runtime, full visual review and physical
+  tablet/Huion acceptance remain unverified.
 ## [0.17.4] - 2026-12-05
 
 Refresh Pie and free the canvas immediately after an empty lift. This published
@@ -569,6 +651,7 @@ The existing 0.14.5 development tag is retained at its original commit.
 - Included notebook and free dotted canvas modes, smooth navigation, Undo/Redo,
   bilingual documentation, installation archives, and a complete project backup.
 
+[0.18.0]: https://github.com/DM-13-Prod/graphite/compare/0.17.4...0.18.0
 [0.17.4]: https://github.com/DM-13-Prod/graphite/compare/0.17.3...0.17.4
 [0.17.3]: https://github.com/DM-13-Prod/graphite/compare/0.17.0...0.17.3
 [0.17.0]: https://github.com/DM-13-Prod/graphite/compare/0.16.7...0.17.0

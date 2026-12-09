@@ -75,8 +75,9 @@ class StrokeWidthModifiers {
     }
     if (increase) next.push({ id: retainedId || createId("stroke-width"), strokeIds: [...selected], increase });
     document.strokeWidthModifiers = next;
-    const wave = document.getContentStrokes().find(stroke => stroke.id === consumeStrokeId && stroke.primitive === "wave");
+    const wave = document.getContentStrokes().find(stroke => stroke.id === consumeStrokeId && ["wave","ellipse"].includes(stroke.primitive));
     if (wave) document.removeStrokes([wave.id]);
+    if (wave) for (const stroke of document.getContentStrokes()) if(stroke.ellipseId===wave.id) delete stroke.ellipseId;
     this.engine.recentGestureStrokes = [];
     if (recordHistory) this.engine.history.record({ label: "stroke-width", before, after: document.captureHistoryState() });
     return true;

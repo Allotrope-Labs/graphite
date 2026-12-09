@@ -17,7 +17,7 @@ function line(a, b) {
 }
 
 describe("comment ink identity", () => {
-  test("only literal true marks comments; v5 preserves colors and loads legacy v4", () => {
+  test("only literal true marks comments; v6 preserves colors and loads legacy v4", () => {
     for (const value of [undefined, false, 0, 1, "true", {}, []]) {
       const stroke = normalizeStroke({ ...ink("ordinary", 0), comment: value, color: COMMENT_COLOR });
       expect(stroke).not.toHaveProperty("comment"); expect(isComment(stroke)).toBe(false);
@@ -26,7 +26,7 @@ describe("comment ink identity", () => {
     expect(comment.comment).toBe(true); expect(commentColor(comment)).toBe("#123456");
     expect(commentColor(ink("default", 0, true))).toEqual(COMMENT_COLOR);
     const engine = makeEngine(); engine.document.addWetStroke(comment);
-    const raw = JSON.parse(engine.serialize()); expect(raw.version).toBe(5);
+    const raw = JSON.parse(engine.serialize()); expect(raw.version).toBe(6);
     const loaded = makeEngine(); loaded.load(JSON.stringify(raw));
     expect(loaded.getContentStrokes()[0]).toMatchObject({ comment: true, color: "#123456" });
     loaded.load(JSON.stringify({ ...raw, version: 4 }));

@@ -51,7 +51,8 @@ class StrokeTagPicker {
     }
     return this.open(sourceIds, { ellipseId: shape.id, parent: this.view.alternativeMenu.menuEl });
   }
-  open(sourceIds, { ellipseId, parent, entrance = true } = {}) {
+  open(sourceIds, { ellipseId, parent, entrance = true, scope, actionId = "stroke-tags" } = {}) {
+    if(scope && (scope.view!==this.view || !scope.allows(actionId)))return false;
     this.view.colorPicker?.close(false);
     if (this.view.embedPicker !== this) this.view.embedPicker?.close(false);
     if (this.view.filePicker !== this) this.view.filePicker?.close(false);
@@ -59,7 +60,7 @@ class StrokeTagPicker {
     try { this.close(false); } finally { this.opening = false; }
     finishMenuMotion(parent); this.view.cancelPreviewWork(); this.view.cancelTimer();
     this.view.strokeLinks.clearPending(); this.view.strokeLinks.hideHover();
-    this.session = { sourceIds: [...sourceIds], ellipseId, parent, document: this.view.engine.document };
+    this.session = { sourceIds: [...sourceIds], ellipseId, parent, document: this.view.engine.document, scope, actionId };
     if (ellipseId || parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     const el = this.element = this.doc.createElement("div"); el.className = this.pickerClass();
     el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Теги выбранных штрихов");
@@ -123,10 +124,7 @@ class StrokeTagPicker {
     this.hint.textContent = !draft ? "Нажмите тег, чтобы добавить или снять" : !tag ? "Недопустимое имя тега" :
       `Привязать ${tag} · Enter или тап по пустоте`;
     this.renderAssigned(); this.renderRows(added);
-    for (const item of this.view.alternativeMenu?.buttons || []) {
-      const tool = this.view.alternativeMenu.registry.toolFor(item.slot);
-      if (tool?.labelFor && this.session.parent === this.view.alternativeMenu.menuEl) item.element.textContent = tool.labelFor({view:this.view,stroke:this.view.alternativeMenu.target?.stroke});
-    }
+    this.view.alternativeMenu?.refreshLabels?.();
   }
   stopAnimation(element) {
     const animation = this.animations.get(element);
@@ -329,9 +327,12 @@ class StrokeTagPicker {
   }
   changed() { this.view.renderAll(); this.view.markDirty(); void this.view.saveNow(); this.view.strokeLinks?.refreshMenu(); }
   edit(change) {
-    const fade = this.view.captureStrokeFade(this.session.ellipseId);
-    const changed = change({ consumeStrokeId: this.session.ellipseId });
-    if (changed) { this.session.ellipseId = null; this.changed(); this.view.playStrokeFade(fade); }
+    const session=this.session;
+    if(!session || session.document!==this.view.engine.document || session.scope && !session.scope.allows(session.actionId))return false;
+    const consumeStrokeId=session.scope ? session.scope.waveId : session.ellipseId;
+    const fade = this.view.captureStrokeFade(consumeStrokeId);
+    const changed = change({ consumeStrokeId });
+    if (changed) { session.ellipseId = null;session.scope?.didCommit(); this.changed(); this.view.playStrokeFade(fade); }
     return changed;
   }
   apply(value) {
@@ -465,7 +466,7 @@ class StrokeTagPicker {
     this.element?.remove(); this.element = null;
     if (session?.parent) session.parent.style.translate = "";
     const menu = this.view.alternativeMenu;
-    if (session?.parent && session.parent === menu?.menuEl && !menu.controls?.some(control => control.session?.valid) &&
+    if (session?.parent && session.parent === menu?.menuEl && !menu.scope?.valid && !menu.controls?.some(control => control.session?.valid) &&
         this.view.colorPicker?.session?.parent !== menu.menuEl) menu.pinned = false;
     if (closeParent && session) { this.view.alternativeMenu?.close(); this.view.strokeLinks?.closeMenu(); this.view.scrollEl.focus({ preventScroll: true }); }
     else session?.parent?.graphiteMenu?.restoreLauncher();

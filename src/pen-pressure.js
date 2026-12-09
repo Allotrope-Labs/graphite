@@ -46,6 +46,12 @@ class PenPressureInput {
     this.unsubscribeNative = this.nativeSource?.subscribe((sample, reason) => this.consumeNative(sample, reason));
   }
 
+  setNativeSource(source) {
+    if (source === this.nativeSource) return;
+    this.stop(); this.releaseNative?.(); this.nativeSource = source;
+    this.releaseNative = source?.retain();
+  }
+
   update(event) {
     if (this.pointerId === null || event.pointerId !== this.pointerId || event.pointerType !== "pen" ||
         event.isPrimary === false || (event.buttons & 34) !== 0 || this.seen.has(event)) return;

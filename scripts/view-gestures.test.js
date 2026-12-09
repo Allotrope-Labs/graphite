@@ -44,6 +44,7 @@ class Element {
   getBoundingClientRect() { return { left:0, top:0, right:800, bottom:1000 }; }
   matches(selector) { return selector.split(",").some(raw => { const part = raw.trim(); return part === "*" || (part.startsWith("[") ? this.hasAttribute(part.slice(1, -1)) : part.startsWith(".") ? this.classes.has(part.slice(1)) || this.className?.split(" ").includes(part.slice(1)) : this.tagName === part.toUpperCase()); }); }
   querySelectorAll(selector) { return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   closest(selector) { return this.matches(selector) ? this : this.parentNode?.closest(selector); }
   setPointerCapture(id) { this.pointerId = id; }
   hasPointerCapture(id) { return this.pointerId === id; }
@@ -92,14 +93,13 @@ function harness(mode = "free-dots") {
       defaultView:{getComputedStyle:element=>({getPropertyValue:()=>"#222222",stroke:element.style["--graphite-stroke-color"]||"#222222",
         fill:element.classList.contains("graphite-symbol-filled")?element.style["--graphite-stroke-color"]||"#222222":element.attributes.fill||"none",
         overflowX: element.style.overflowX || element.style.overflow || "visible", overflowY: element.style.overflowY || element.style.overflow || "visible"})} },
-    require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, TextFileView:class {}, Notice:class {} }
-      : name === "../src/legacy-settings.js" ? { DEFAULT_DEBUG_SETTINGS:ENGINE_DEFAULTS, GraphiteDebugSettingsTab:class {} }
+    require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, PluginSettingTab:class {}, TextFileView:class {}, Notice:class {} }
       : name === "./symbol-recorder" ? { SymbolRecorderModal:class {} }
       : nativeRequire(name)
   };
   vm.runInNewContext(fs.readFileSync(sourcePath,"utf8") + "\nmodule.exports.GraphiteView = GraphiteView;",context);
   // Legacy geometry/recognition fixtures intentionally exercise the 0% bypass.
-  // The pen smoothing integration group below tests the real 50% default.
+  // The pen smoothing integration group below tests the real 100% default.
   const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
   if (mode) view.engine.setCanvas({mode});
   view.ready = true;
@@ -217,6 +217,24 @@ function harness(mode = "free-dots") {
   return { view, tick, event, draw, frames, advance, settle, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, document:context.document,
     clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
+
+test("the native header settings action stays immediately before More, reuses the current view and supports legacy keyboard activation",()=>{
+  for(const legacy of [false,true]){
+    const {view}=harness(),actions=new Element(),bookmark=new Element(),more=new Element(),icon=new Element(),opened=[];
+    more.classList.add("view-action");icon.classList.add("lucide-more-vertical");more.appendChild(icon);actions.append(bookmark,more);
+    view.addAction=(icon,title,click)=>{const action=new Element();action.tagName=legacy?"A":"BUTTON";action.tabIndex=0;action.setAttribute("aria-label",title);action.icon=icon;action.events.click=click;actions.prepend(action);return action;};
+    view.registerDomEvent=(element,type,fn)=>element.addEventListener(type,fn);
+    view.plugin.openSettings=(...args)=>opened.push(args);
+    const before=view.engine.serialize(),undo=view.engine.history.undoCount;view.addSettingsAction();
+    const action=view.settingsAction;expect(actions.children).toEqual([bookmark,action,more]);expect(action.icon).toBe("settings");
+    expect(action.getAttribute("aria-label")).toBe("Настройки Graphite");action.events.click();
+    expect(opened).toEqual([["controls",{targetView:view}]]);expect(action.tabIndex).toBe(0);
+    if(legacy){let prevented=false;action.events.keydown({key:" ",preventDefault(){prevented=true;}});expect(prevented).toBe(true);expect(opened).toHaveLength(2);expect(action.getAttribute("role")).toBe("button");}
+    else expect(action.events.keydown).toBeUndefined();
+    view.addSettingsAction();expect(actions.children).toEqual([bookmark,view.settingsAction,more]);expect(action.parentNode).toBeNull();
+    expect(view.engine.serialize()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);expect(view.dirty).toBe(false);
+  }
+});
 
 describe("saved pen appearance and marker input", () => {
   function setup(settings = {}) {
@@ -360,13 +378,34 @@ describe("saved pen appearance and marker input", () => {
   });
 });
 
+test("settings gate blocks early capture and canvas handlers only in its owning window",()=>{
+  const {view,event}=harness(),callbacks=new Map(),doc={defaultView:{addEventListener:(type,fn)=>callbacks.set(type,fn)},addEventListener:(type,fn)=>callbacks.set(type,fn)};
+  view.svg.ownerDocument=doc;view.canvasInputEvents=[];view.plugin.settingsInputGates=new Set([doc]);let calls=0;
+  view.registerCanvasEvent("window","keydown",()=>calls++,{capture:true});callbacks.get("keydown")({code:"Space"});expect(calls).toBe(0);
+  view.onPointerDown(event(40,50,"pointerdown"));view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.drawing).toBe(false);expect(view.spaceHeld).not.toBe(true);
+  view.plugin.settingsInputGates=new Set([{}]);callbacks.get("keydown")({code:"Space"});expect(calls).toBe(1);
+});
+
+test("hardware changes wait for live input and child sessions and drain after the last owner releases",()=>{
+  const {view,advance}=harness(),writes=[],doc={defaultView:{setTimeout,clearTimeout}};
+  view.svg.ownerDocument=doc;view.pressureMode="pointer";view.createInkPressure=()=>writes.push("ink");view.plugin.getPenPressureSource=()=>"native-source";
+  view.pieMenu={setSettings:settings=>writes.push(settings.huionFix),pressureInput:{setNativeSource:source=>writes.push(source)}};
+  view.pendingHardware={pressureSource:"native",pieMenu:{huionFix:false}};view.widthSession={};view.applyIdleHardware();expect(writes).toEqual([]);
+  // Retire the owner-window retry explicitly; this harness uses synthetic time
+  // for canvas state and real owner timers for this idle hardware check.
+  clearTimeout(view.hardwareTimer);view.hardwareTimer=null;view.widthSession=null;view.panContact={};view.applyIdleHardware();
+  expect(writes).toEqual([false,"ink","native-source"]);expect(view.pressureMode).toBe("native");expect(view.pendingHardware).toBeNull();
+  view.pendingHardware={pressureSource:"pointer",pieMenu:{huionFix:false}};view.drawing=true;view.applyIdleHardware();expect(writes).toHaveLength(3);
+  clearTimeout(view.hardwareTimer);view.hardwareTimer=null;view.drawing=false;view.applyIdleHardware();expect(writes).toEqual([false,"ink","native-source",false,"ink",null]);
+});
+
 describe("pen smoothing integration", () => {
   const { PenSmoothing } = require("../src/pen-smoothing");
   function setup() {
     const h = harness(); h.attachColors(); const { view, document: doc, event } = h;
     view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
     doc.defaultView.innerWidth = 800; doc.defaultView.innerHeight = 1000;
-    delete view.plugin.penSettings;
+    view.plugin.penSettings={smoothing:50};
     const writes = [];
     view.plugin.updatePenSettings = async partial => { writes.push(partial); view.plugin.penSettings = partial; view.refreshPenSettings(); };
     view.createSmoothingPanel();
@@ -384,11 +423,11 @@ describe("pen smoothing integration", () => {
     const rail = () => { const control = view.smoothingPanel.control; control.rail.getBoundingClientRect = () => ({ left: 400, right: 600, width: 200 }); return control; };
     return { ...h, doc, pie, pen, key, writes, open, pin, rail };
   }
-  test("real default 50% filters every coalesced sample once, excludes rawupdate and persists the displayed geometry", () => {
+  test("real default 100% filters every coalesced sample once, excludes rawupdate and persists the displayed geometry", () => {
     for (const penId of ["primary-pen", "accent-pen", "comment-pen"]) {
       const { view, event, tick } = harness(); view.selectPen(penId); delete view.plugin.penSettings;
       view.engine.configure({ scratchErase: false, arrowGestures: false });
-      const sample = (i, type = "pointermove") => ({ ...event(100 + i * 2, 100 + Math.sin(i * .6) * 4, type), timeStamp: i * 8.125, pressure: .5 });
+      const sample = (i, type = "pointermove") => ({ ...event(100 + i * 10, 100 + Math.sin(i * .6) * 4, type), timeStamp: i * 8.125, pressure: .5 });
       view.onPointerDown(sample(0, "pointerdown")); const reference = new PenSmoothing(); reference.update(view.getPoint(sample(0)));
       const expected = [view.getPoint(sample(0))];
       const packet = { ...sample(4), getCoalescedEvents: () => [1, 2, 3, 4].map(i => sample(i)) };
@@ -422,8 +461,8 @@ describe("pen smoothing integration", () => {
   test("settings are snapshotted per contact; zero/capture bypass and cancellation release all state", () => {
     const { view, event } = harness(); delete view.plugin.penSettings;
     view.onPointerDown({ ...event(50, 50, "pointerdown"), timeStamp: .25 });
-    expect(view.activeSmoothing.influence).toBe(.5); view.plugin.penSettings = { smoothing: 100 }; view.refreshPenSettings();
-    expect(view.activeSmoothing.influence).toBe(.5); view.abortActiveStroke(); expect(view.activeSmoothing).toBeNull();
+    expect(view.activeSmoothing.influence).toBe(1); view.plugin.penSettings = { smoothing: 50 }; view.refreshPenSettings();
+    expect(view.activeSmoothing.influence).toBe(1); view.abortActiveStroke(); expect(view.activeSmoothing).toBeNull();
     for (const capture of [false, true]) {
       view.plugin.penSettings = { smoothing: capture ? 100 : 0 }; view.engine.document.captureInk = capture;
       view.onPointerDown({ ...event(50, 50, "pointerdown"), timeStamp: .25 });
@@ -1507,6 +1546,20 @@ describe("stroke width control and contextual editing", () => {
     view.onPointerDown(pen(200, 20, "pointerdown", control.slider)); view.onPointerEnd(pen(200, 20, "pointerup", control.slider));
     const target = menu.buttons[1].element; view.onPointerDown(pen(10, 10, "pointerdown", target)); view.onPointerEnd(pen(10, 10, "pointerup", target));
     expect(a.color).toBe("#e05252"); expect(view.engine.widths.increase(a)).toBe(75); expect(saves()).toBe(2); expect(menu.isOpen).toBe(true);
+  });
+  test("color-only and reordered layouts own exactly one shared scope without a width factory", () => {
+    for(const slots of [["text-color",null,null],["text-color","stroke-width",null],["stroke-width","text-color",null]]) {
+      const h=setup(),{view,menu,pen,wave,a,b,attachColors}=h,picker=attachColors();
+      menu.registry.configure({wave:slots});view.syncWetPaths();menu.open();const scope=menu.scope;
+      expect(scope.valid).toBe(true);expect(view.widthSession).toBe(scope);
+      for(const control of menu.controls)expect(control.session).toBe(scope);
+      const target=menu.buttons[slots.indexOf("text-color")].element;
+      view.onPointerDown(pen(10,10,"pointerdown",target));view.onPointerEnd(pen(10,10,"pointerup",target));
+      expect(picker.session.edit).toBe(scope);expect(picker.commit("#2255aa")).toBe(true);
+      expect(a.color).toBe("#2255aa");expect(b.color).toBe("#2255aa");expect(view.engine.getContentStrokes()).not.toContain(wave);
+      picker.close(false);expect(menu.scope).toBe(scope);expect(scope.valid).toBe(true);
+      menu.close();expect(scope.closed).toBe(true);expect(view.widthSession).toBeNull();picker.destroy();
+    }
   });
   test("quick highlight works by pointer or Enter, including after wave consumption, and undoes in one step", async () => {
     for (const mode of ["pointer", "keyboard", "consumed"]) {
@@ -6933,6 +6986,22 @@ describe("field tool view integration", () => {
     return { ...h, writes, point, move, release, pointer, cleanup };
   }
 
+  test("mixed Pie pages preview and pin pen settings or select tools by assignment, without editing the drawing",()=>{
+    const {normalizePieLayout}=require("../src/pie-layout");
+    for(const count of [6,8])for(const section of ["tools","settings"])for(const id of ["width","smoothing","color","penType","transform","scissors","paperclip","spacing"]){
+      const h=resetHarness(),{view,pie}=h,before=view.getViewData(),pen={...view.plugin.penSettings};
+      view.abortActiveStroke();const slots=Array(count).fill(null);slots[0]=id;
+      pie.setLayout(normalizePieLayout({count,profiles:{[count]:{[section]:slots}}}));h.open();if(section==="settings")h.tap();
+      const x=pie.menuCenter.x,y=pie.menuCenter.y-65,isSetting=["width","smoothing","color","penType"].includes(id);
+      view.onPointerMove(h.pen(x,y));expect(pie.activeSector.actionId).toBe(id);
+      expect(view.smoothingPanel.state).toBe(isSetting?"preview":"hidden");
+      if(isSetting){expect(view.smoothingPanel.settingId).toBe(id);expect(pie.labelEls.get("top").detail.textContent).not.toBe("");}
+      view.onPointerEnd(h.pen(x,y,"pointerup"));h.advance(pie.releaseGraceMs);
+      expect(view.smoothingPanel.pinned).toBe(isSetting);expect(view.toolHost.mode).toBe(isSetting?null:id);
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);expect(view.plugin.penSettings).toEqual(pen);expect(h.writes).toEqual([]);h.cleanup();
+    }
+  });
+
   test("neutral reset gaps and unhovered badges dismiss Pie and its preview immediately without applying an action", () => {
     for (const huionFix of [false, true]) for (const section of ["tools", "settings"]) for (const ending of ["gap", "unhovered-badge"]) {
       const h = resetHarness(section), { view, pie } = h;
@@ -6954,7 +7023,7 @@ describe("field tool view integration", () => {
       [undefined, []], [{}, []], [{ width: 2.1, smoothing: Infinity, color: "invalid", penType: "handwriting" }, []],
       [{ width: .5 }, ["width"]], [{ smoothing: 0 }, ["smoothing"]], [{ color: "#AABBCC" }, ["color"]],
       [{ color: { kind: "theme", role: "text" } }, ["color"]],
-      [{ width: 6, smoothing: 100, color: { kind: "theme", role: "blue" } }, ["width", "smoothing", "color"]]
+      [{ width: 6, smoothing: 50, color: { kind: "theme", role: "blue" } }, ["width", "smoothing", "color"]]
     ];
     for (const section of ["tools", "settings"]) for (const [settings, expected] of cases) {
       const h = resetHarness(section, settings || {}), { pie } = h;
@@ -8698,7 +8767,7 @@ describe("field tool view integration", () => {
     doc.createElementNS = (_, tag) => doc.createElement(tag); doc.body.ownerDocument = doc;
     win.getComputedStyle = () => ({ color: "rgb(34, 34, 34)", getPropertyValue: () => "#4488cc" });
     win.queueMicrotask = fn => fn();
-    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
+    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, require("./settings-control-fixture").createSettingFixture(doc));
     let writes = 0;
     const plugin = { debugSettings: { pieMenu: { huionFix: true } }, penSettings: { smoothing: 50 }, updatePieSettings() {},
       async updatePenSettings(partial) { writes++; this.penSettings = partial; } };
@@ -8715,7 +8784,7 @@ describe("field tool view integration", () => {
     const open = (extra = {}) => { pad.events.pointerdown(pointer("pointerdown", 200, extra)); advance(0); tick(16); tick(32); expect(modal.testPie.isOpen).toBe(true); };
     doc.activeElement = { tagName: "INPUT" };
     open(); expect(doc.activeElement).toBe(pad); emit("keydown", space); emit("keyup", space); expect(modal.testPie.section).toBe("settings");
-    pad.events.pointerup(pointer("pointerup", 233, { clientX: 144 })); expect(modal.statusEl.textContent).toContain("зарезервирован");
+    pad.events.pointerup(pointer("pointerup", 233, { clientX: 144 })); expect(modal.statusEl.textContent).toContain("Пустой слот");
     open(); emit("keydown", space); emit("keyup", space);
     pad.events.pointercancel(pointer("pointercancel", 135)); expect(modal.statusEl.textContent).toBe("Меню отменено без выбора.");
     open(); emit("keydown", { code: "Escape", preventDefault() {}, stopPropagation() {} });
@@ -8730,7 +8799,7 @@ describe("field tool view integration", () => {
       expect(modal.testPie.isOpen).toBe(true); expect(modal.testPie.section).toBe("settings");
       pad.events.pointermove(pen("pointermove", 233, { clientX: 144 })); pad.events.pointerup(pen("pointerup", 233, { clientX: 144 }));
       advance(pieReleaseGraceMs);
-      expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
+      expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("Пустой слот");
     }
     // The physical pen's Space mapping interrupts the DOM tip on both edges,
     // while real motion can move its next contact far beyond the former point.
@@ -8765,7 +8834,7 @@ describe("field tool view integration", () => {
       expect(modal.testPie.section).toBe("settings"); expect(modal.testPointerId).toBe(3);
       pad.events.pointermove(pointer("pointermove", 233, { pointerType: "pen", clientX: 144, pressure }));
       pad.events.pointerup(pointer("pointerup", 233, { pointerType: "pen", clientX: 144 })); advance(pieReleaseGraceMs);
-      expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("зарезервирован");
+      expect(modal.testPointerId).toBeNull(); expect(modal.statusEl.textContent).toContain("Пустой слот");
     }
     // The same real setting is edited in the pad, without a document or tool.
     open(); pad.events.pointermove(pointer("pointermove", 167, { clientX: 256 }));
@@ -8815,7 +8884,7 @@ describe("field tool view integration", () => {
         if (failed) throw new Error("disk full");
         writes.push(partial); this.penSettings = normalizePenSettings({ ...this.penSettings, ...partial }); modal.refreshPenSettings();
       } };
-      const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {}), modal = new Modal({}, plugin), panel = doc.createElement("div");
+      const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, require("./settings-control-fixture").createSettingFixture(doc)), modal = new Modal({}, plugin), panel = doc.createElement("div");
       modal.contentEl = initial.container; modal.settings = { holdDelayMs: 0, fastMs: 20, maxPressure: .7 }; modal.buildTestPanel(panel);
       const pad = panel.querySelectorAll(".graphite-pie-test-pad")[0], pie = modal.testPie;
       let time = 0;
@@ -9059,7 +9128,7 @@ describe("field tool view integration", () => {
   test("the settings pressure display updates from native input without a pad move", () => {
     const { pie, source, child, pen, report } = nativePressureHarness();
     const plugin = { getPenPressureSource: () => source, debugSettings: {}, updatePieSettings() {} };
-    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
+    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, require("./settings-control-fixture").createSettingFixture(pie.doc));
     const modal = new Modal({}, plugin), panel = new Element(); modal.contentEl = pie.container;
     panel.ownerDocument = pie.doc;
     modal.buildTestPanel(panel); pie.destroy();
@@ -9137,7 +9206,7 @@ describe("field tool view integration", () => {
   test("the settings pad switches from native to DOM pressure after the helper fails", () => {
     const { pie, source, child, pen, report } = nativePressureHarness();
     const plugin = { getPenPressureSource: () => source, debugSettings: {}, updatePieSettings() {} };
-    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, class {});
+    const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, require("./settings-control-fixture").createSettingFixture(pie.doc));
     const modal = new Modal({}, plugin), panel = new Element(); modal.contentEl = pie.container;
     panel.ownerDocument = pie.doc;
     modal.buildTestPanel(panel); pie.destroy();
@@ -9385,7 +9454,7 @@ describe("field tool view integration", () => {
       const {view,event,attachPie,advance,tick}=harness(),pie=attachPie();
       addField(view,"field",40);view.renderAll();view.saveNow=()=>{};view.activateTool("transform");
       view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};
-      const pen=(x,y,type,pressure=.4)=>({...event(x,y,type),pointerType:"pen",pressure});
+      const pen=(x,y,type,pressure=.3)=>({...event(x,y,type),pointerType:"pen",pressure});
       view.onPointerDown(pen(70,60,"pointerdown"));expect(pie.stateName).toBe("armed");
       if(finish==="drag"){
         view.onPointerMove(pen(110,60));advance(500);tick(32);view.onPointerEnd(pen(110,60,"pointerup"));
@@ -9802,11 +9871,12 @@ describe("spacing tool", () => {
 });
 
 describe("gesture view feedback", () => {
-  test("mandatory calibration intercepts drawing until personal samples are complete", () => {
+  test("missing calibration never intercepts ordinary drawing", () => {
     const {view,event}=harness();let opened=0;
     view.plugin.needsSymbolCalibration=()=>true;view.plugin.openSymbolRecorder=()=>{opened+=1;};
     view.onPointerDown(event(20,30,"pointerdown"));
-    expect(opened).toBe(1);expect(view.drawing).toBe(false);expect(view.engine.getWetStrokes()).toHaveLength(0);
+    expect(opened).toBe(0);expect(view.drawing).toBe(true);expect(view.engine.getWetStrokes()).toHaveLength(0);
+    view.onPointerEnd(event(40,35,"pointerup"));expect(view.engine.getWetStrokes()).toHaveLength(1);
   });
 
   test("symbol rendering keeps paths separate and fills the calibrated solid bullet", () => {
@@ -9971,7 +10041,7 @@ describe("gesture view feedback", () => {
       if(finish==="escape") {
         view.leaf={};view.app={workspace:{activeLeaf:view.leaf}};view.onKeyDown({code:"Escape",preventDefault(){}});
       } else if(finish==="disable") {
-        view.applyDebugSettings({scratchErase:false});expect(view.eraseRegionPath).toBeNull();view.abortActiveStroke();
+        view.applyDebugSettings({scratchErase:false});view.abortActiveStroke();expect(view.eraseRegionPath).toBeNull();
       } else view.onPointerEnd(event(120,65,finish));
       expect(view.eraseRegionPath).toBeNull();expect(view.activeGroup.children).toHaveLength(0);expect(frames.size).toBe(0);
       expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(count);
@@ -10031,16 +10101,18 @@ describe("gesture view feedback", () => {
     expect(view.engine.getContentStrokes()).toHaveLength(1);
   });
 
-  test("turning the setting off during a gesture immediately clears deletion feedback", () => {
-    const {view,draw,frames} = harness();
+  test("recognition changes wait until the active stroke and wet packet finish", () => {
+    const {view,draw,frames,tick} = harness();
     const target = view.engine.addStroke([{x:5,y:50},{x:90,y:50}]);
     view.renderAll(); draw();
     view.applyDebugSettings({scratchErase:false});
-    expect(view.strokePaths.get(target.id).classList.contains("graphite-erase-target")).toBe(false);
-    expect(view.erasePreviewIds.size).toBe(0);
-    expect(frames.size).toBe(0);
+    expect(view.engine.options.scratchErase).toBe(true);
+    expect(view.engine.pendingRecognition.scratchErase).toBe(false);
     view.finishStroke();
-    expect(view.engine.getContentStrokes()).toHaveLength(2);
+    expect(view.engine.getContentStrokes()).toHaveLength(0);
+    expect(view.engine.options.scratchErase).toBe(false);
+    tick();
+    expect(frames.size).toBe(0);
   });
 
   test("an activated deletion gesture keeps erasing on one contact after a redraw and resets on the next stroke", () => {
@@ -10330,7 +10402,7 @@ describe("gesture view feedback", () => {
     view.file={};
     const pending=[];
     let calls=0;
-    view.save=() => {calls+=1;return new Promise((resolve)=>pending.push(resolve));};
+    view.save=() => {calls+=1;view.dirty=false;return new Promise((resolve)=>pending.push(resolve));};
     view.markDirty();
     const first=view.saveNow();
     view.markDirty();
@@ -10359,6 +10431,18 @@ describe("gesture view feedback", () => {
     expect(view.saveTask).toBeNull();expect(view.savePromise).toBeNull();expect(view.dirty).toBe(false);
   });
 
+  test("failed native writes restore dirty for retry without marking a replacement document",async()=>{
+    for(const replace of [false,true]){
+      const {view}=harness();view.file={};let reject,calls=0;
+      view.save=()=>{calls++;view.dirty=false;return new Promise((_,fail)=>{reject=fail;});};
+      view.markDirty();const saving=view.saveNow();expect(view.dirty).toBe(false);
+      if(replace){view.engine.document=new view.engine.document.constructor();view.dirty=false;}
+      reject(new Error("Synthetic native disk write failure"));await saving;
+      expect(view.dirty).toBe(!replace);expect(view.saveTask).toBeNull();
+      if(!replace){view.save=async()=>{calls++;view.dirty=false;};await view.saveNow();expect(calls).toBe(2);expect(view.dirty).toBe(false);}
+    }
+  });
+
   test("resuming input cancels background work and rejects its late result", async () => {
     const {view,event} = harness();
     for (let index=0;index<128;index+=1) {
@@ -10375,6 +10459,21 @@ describe("gesture view feedback", () => {
     expect(cancelled).toBe(1);
     expect(view.engine.getWetStrokes()).toHaveLength(128);
     view.abortActiveStroke();
+  });
+
+  test("worker and fallback reject stale configuration, document, content and job responses while accepting cosmetic changes",async()=>{
+    for(const fallback of [false,true])for(const change of ["configuration","document","content","job","cosmetic"]){
+      const {view}=harness();let resolve;
+      if(fallback){view.fallbackMatcher=view.engine.symbolMatcher;view.fallbackVersions={points:new WeakMap(),next:0,sent:new Map()};view.fallbackProcessor=()=>new Promise(done=>{resolve=done;});}
+      else{view.plugin.getPluginDirectory=()=>"plugin";view.backgroundEngine={run:()=>new Promise(done=>{resolve=done;}),cancel(){}};}
+      const pending=fallback?view.runFallback("preview"):view.runBackground("preview");
+      if(change==="configuration")view.engine.configureRecognition({wavePreset:"strict"});
+      else if(change==="document")view.engine.load(new (require("../engine").GraphiteEngine)().serialize());
+      else if(change==="content")view.markDirty();
+      else if(change==="job"){if(fallback)view.previewJob={};else view.backgroundJob={};}
+      else view.engine.configureRecognition({showVdb:true,density:"compact"});
+      resolve({changed:0});expect(await pending).toEqual(change==="cosmetic"?{changed:0}:null);
+    }
   });
 
   test("a contact resumed between compile application and rendering flushes the compiled layer on release, empty erasing or cancel",async()=>{
@@ -10474,7 +10573,7 @@ describe("paper view layout", () => {
     expect(view.canvasHeight()).toBe(height);
   });
 
-  test("document scale survives unrelated settings; explicit resolution updates paper and VDB together", () => {
+  test("document scale survives defaults changes; explicit rebuild updates paper and VDB together", () => {
     const {view}=harness();
     view.engine.setCanvas({mode:"a4-grid",cellSize:28,widthCells:32});view.applyCanvasLayout();
     expect(view.surfaceWidth).toBe(896);
@@ -10483,6 +10582,9 @@ describe("paper view layout", () => {
     expect(view.surfaceWidth).toBe(896);
     expect(view.dirty).toBe(false);
     view.applyDebugSettings({cellSize:32});
+    expect(view.engine.document.cellSize).toBe(28);expect(view.dirty).toBe(false);
+    view.engine.rebuildFields({...require("../engine/field-profile").documentFieldState(view.engine.document),cellSize:32});
+    view.applyCanvasLayout();view.markDirty();
     expect(view.engine.document.canvas.cellSize).toBe(32);
     expect(view.engine.document.grid.cellSize).toBe(32);
     expect(view.surfaceWidth).toBe(1024);
@@ -10914,7 +11016,7 @@ describe("canvas navigation", () => {
     }
   });
 
-  test("switching Huion mode drops pending Pan ink and lifted ownership without changing completed ink or a still-down contact", () => {
+  test("switching Huion mode waits for active Pan ownership without changing document content", () => {
     for (const huionFix of [false, true]) for (const contact of ["ink", "claimed", "lifted", "down"]) {
       const { view, pie, send, space, advance } = panContactHarness({ huionFix });
       send(200, 200, "pointerdown", { button:0 });
@@ -10928,9 +11030,8 @@ describe("canvas navigation", () => {
       }
       const before = view.getViewData(), entries = [...view.engine.history.entries];
       view.applyDebugSettings({ pieMenu:{ huionFix:!huionFix } });
-      expect(view.huionFix).toBe(!huionFix); expect(view.recentPanInk).toBeNull();
-      expect(view.alternativeButton.press?.panInk ?? null).toBeNull();
-      if (contact === "lifted") expect(view.panContact).toBeNull();
+      const busy=Boolean(view.panState || view.panContact || view.alternativeButton.press || view.drawing);
+      expect(view.huionFix).toBe(busy ? huionFix : !huionFix);
       if (contact === "down") expect(view.panContact.tip).toBe(true);
       expect(view.getViewData()).toBe(before); expect(view.engine.history.entries).toEqual(entries);
       pie.destroy(); view.onWindowBlur();

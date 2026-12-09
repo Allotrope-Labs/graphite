@@ -1,0 +1,58 @@
+const { SETTINGS } = require("./schema");
+const { get, put } = require("./normalize");
+const LOCAL_KEY = "graphite-files:device-prefs:v1";
+const DEVICE_PATHS = SETTINGS.filter(item => item.scope === "device").map(item => item.id);
+function deviceValues(settings) {
+  const result = {};
+  for (const path of DEVICE_PATHS) put(result,path,get(settings,path));
+  return result;
+}
+function rootKey(app) {
+  const adapter = app?.vault?.adapter;
+  for (const method of ["getBasePath","getFullPath"]) {
+    try {
+      if (typeof adapter?.[method] !== "function") continue;
+      let root = adapter[method]("");
+      const path = require("path");
+      if (typeof root !== "string" || !path.isAbsolute(root)) continue;
+      root = path.normalize(root).replace(/\\/g,"/").replace(/\/$/,"");
+      if (process.platform === "win32") root = root.toLowerCase();
+      return `${LOCAL_KEY}:${require("crypto").createHash("sha256").update(root).digest("hex")}`;
+    } catch { /* Another public adapter method may still be available. */ }
+  }
+  return null;
+}
+function createDeviceStorage(app, host = globalThis) {
+  const key = rootKey(app);
+  let local;
+  try { local = key && host.localStorage; } catch { local = null; }
+  const validate = value => {
+    if (value == null) return null;
+    if (typeof value !== "object" || Array.isArray(value) || value.version !== 1 || value.initialized !== true ||
+        !value.values || typeof value.values !== "object" || Array.isArray(value.values))
+      throw new Error("Некорректные или неподдерживаемые локальные настройки Graphite");
+    return value;
+  };
+  const fallback = local ? { read: () => validate(JSON.parse(local.getItem(key) || "null")),
+    write: value => local.setItem(key,JSON.stringify(value)) } : null;
+  if (typeof app?.loadLocalStorage === "function" && typeof app?.saveLocalStorage === "function") {
+    const write=async value=>{
+      // Older host implementations swallow storage errors. Confirm the value
+      // through the matching public reader before publishing it to runtime.
+      await app.saveLocalStorage(LOCAL_KEY,value);
+      if(JSON.stringify(validate(await app.loadLocalStorage(LOCAL_KEY)))!==JSON.stringify(value))
+        throw new Error("Не удалось подтвердить локальные настройки Graphite");
+    };
+    return { scope: "device", label: "На этом устройстве и в этом хранилище",
+      async read() {
+        const current = await app.loadLocalStorage(LOCAL_KEY);
+        if (current != null) return validate(current);
+        const previous = fallback?.read();
+        if (previous != null) { await write(previous); return previous; }
+        return null;
+      }, write };
+  }
+  return fallback ? { ...fallback, scope: "device", label: "На этом устройстве (по пути хранилища)" }
+    : { scope: "vault", label: "Общее для этого хранилища", read: () => null, write: () => {} };
+}
+module.exports = { DEVICE_PATHS, LOCAL_KEY, rootKey, deviceValues, createDeviceStorage };

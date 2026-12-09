@@ -10,7 +10,7 @@ class CanvasCursor {
     this.container = container;
     this.doc = container.ownerDocument;
     this.win = this.doc.defaultView;
-    this.motionQuery = this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
+    this.motionQuery = options.motionQuery||this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
     this.isPanning = options.isPanning || (event => event.button === 2 || (event.buttons & 2) !== 0);
     this.element = this.doc.createElement("div");
     this.element.className = "graphite-canvas-cursor";
@@ -30,6 +30,12 @@ class CanvasCursor {
     this.paintedX = this.paintedY = null;
     this.container.classList.add("has-graphite-canvas-cursor");
     this.listeners = [];
+    this.onMotion = () => {
+      if (!this.motionQuery?.matches) return;
+      this.cancelRecovery();
+      if (this.target) this.paint(this.win.performance.now());
+    };
+    this.motionQuery?.addEventListener?.("change",this.onMotion);
     const listen = (target, type, handler) => {
       target.addEventListener(type, handler, true);
       this.listeners.push(() => target.removeEventListener(type, handler, true));
@@ -216,6 +222,7 @@ class CanvasCursor {
 
   destroy() {
     this.hide();
+    this.motionQuery?.removeEventListener?.("change",this.onMotion);
     for (const remove of this.listeners) remove();
     this.listeners = [];
     this.resizeObserver?.disconnect();
