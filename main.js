@@ -16543,6 +16543,7 @@ var require_menu_motion = __commonJS((exports2, module2) => {
   var entrances = new WeakMap;
   var exits = new WeakMap;
   var pages = new WeakMap;
+  var snapshotSequence = 0;
   function finishMenuEntrance(element) {
     entrances.get(element)?.();
   }
@@ -16555,8 +16556,28 @@ var require_menu_motion = __commonJS((exports2, module2) => {
   }
   function cloneMenuSurface(element) {
     const shell = element.cloneNode(true), scroll = [], win = element.ownerDocument.defaultView;
+    const ids = new Map, prefix = `graphite-snapshot-${++snapshotSequence}-`;
+    const collect = (source) => {
+      const id = source.getAttribute("id");
+      if (id && source.closest("svg"))
+        ids.set(id, `${prefix}${ids.size}`);
+      for (const child of source.children)
+        collect(child);
+    };
+    collect(element);
     const copy = (source, target) => {
-      target.removeAttribute("id");
+      const id = source.getAttribute("id");
+      if (ids.has(id))
+        target.setAttribute("id", ids.get(id));
+      else
+        target.removeAttribute("id");
+      for (const attribute of target.getAttributeNames?.() || Object.keys(target.attributes || {})) {
+        const value = target.getAttribute(attribute);
+        if (!value)
+          continue;
+        const replaced = value.replace(/url\(["']?#([^\s)"']+)["']?\)/g, (match, key) => ids.has(key) ? `url(#${ids.get(key)})` : match);
+        target.setAttribute(attribute, ["href", "xlink:href"].includes(attribute) && ids.has(value.slice(1)) ? `#${ids.get(value.slice(1))}` : replaced);
+      }
       if (source.scrollTop || source.scrollLeft)
         scroll.push({ target, top: source.scrollTop, left: source.scrollLeft });
       for (const key of ["value", "checked", "indeterminate"])
@@ -19477,6 +19498,8 @@ var require_pie_menu_motion = __commonJS((exports2, module2) => {
           animate(page, id, first.petals.get(id), last.petals.get(id), petalEffects(page, petal, first.petals.get(id)), petalEffects(page, petal, last.petals.get(id)), timing);
         }
       }
+      if (mode === "fan" && this.view.smoothTrailExit)
+        this.animations.push(this.view.trailLayer.animate([{ opacity: 1 }, { opacity: 1, offset: 0.65 }, { opacity: 0 }], { duration: this.segment.duration, easing: "linear", fill: "both" }));
       const complete = () => {
         this.paint(end);
         this.finish();
@@ -20480,7 +20503,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         this.menuDefs.appendChild(revealClip);
         const sectorId = `${this.holeId}-${section}-${sector.id}-slot`;
         const sectorClip = createSvgElement(this.doc, "clipPath", { id: sectorId, clipPathUnits: "userSpaceOnUse" });
-        sectorClip.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, page.revealRadius, 0, sector.halfAngle) }));
+        const sectorClipPath = createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, page.revealRadius, 0, sector.halfAngle) });
+        sectorClip.appendChild(sectorClipPath);
         this.menuDefs.appendChild(sectorClip);
         const sectorSlot = createSvgElement(this.doc, "g", { "clip-path": `url(#${sectorId})` });
         const slot = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId}-${section}-${sector.id})` });
@@ -20489,7 +20513,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         sectorSlot.appendChild(slot);
         surfaces.appendChild(sectorSlot);
         const divider = createSvgElement(this.doc, "path", { class: "graphite-pie-separator", d: dividerPath(sector.angle - sector.halfAngle) });
-        artwork.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-inner-collar", d: sectorPath(sector.angle, INNER_RADIUS, INNER_RADIUS + 2, 0, sector.halfAngle) }));
+        const collar = createSvgElement(this.doc, "path", { class: "graphite-pie-inner-collar", d: sectorPath(sector.angle, INNER_RADIUS, INNER_RADIUS + 2, 0, sector.halfAngle) });
+        artwork.appendChild(collar);
         artwork.appendChild(divider);
         const rim = createSvgElement(this.doc, "path", { class: "graphite-pie-rim", d: sectorRimPath(sector.angle, OUTER_RADIUS - 0.5, sector.halfAngle) });
         artwork.appendChild(rim);
@@ -20516,7 +20541,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         const content = createSvgElement(this.doc, "g", { class: "graphite-pie-petal-content" });
         content.appendChild(item);
         artwork.appendChild(content);
-        page.petals.set(sector.id, { element: petal, artwork, content, divider, rim, revealCircle, sectorId, angle: sector.angle });
+        page.petals.set(sector.id, { element: petal, artwork, content, divider, rim, collar, sectorClipPath, revealCircle, sectorId, angle: sector.angle });
         page.sectorEls.set(sector.id, group);
         page.contentEls.set(sector.id, item);
         page.labelEls.set(sector.id, { label, detail, icon, iconPosition, item, iconId: sector.icon });
@@ -21125,7 +21150,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.pointerEl.classList.add("is-visible");
     }
   }
-  function createPieLayoutPreview(container, { layout, section = "tools", setIcon, selected = 0 } = {}) {
+  function createPieLayoutPreview(container, { layout, section = "tools", setIcon, motionQuery, selected = 0 } = {}) {
     const doc = container.ownerDocument, element = doc.createElement("div");
     element.className = "graphite-pie graphite-layout-pie is-open";
     element.setAttribute("data-section", section);
@@ -21137,59 +21162,122 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     svg.appendChild(defs);
     const renderer = {
       doc,
+      win: doc.defaultView,
       setIcon,
       holeId,
       menuDefs: defs,
+      motionQuery,
+      section,
+      smoothTrailExit: true,
+      now: () => doc.defaultView.performance.now(),
+      cancelEntryFade() {},
       getPenSettings: () => PEN_DEFAULTS,
       getPenId: () => "primary-pen",
       layout: normalizePieLayout(layout),
+      pages: new Map,
+      transitionLayers: [],
       sectors: PressurePieMenu.prototype.sectors,
       refreshPage: PressurePieMenu.prototype.refreshPage
     };
-    const page = PressurePieMenu.prototype.buildPage.call(renderer, section);
-    page.element.removeAttribute("aria-hidden");
-    page.badges.remove();
-    svg.appendChild(page.element);
+    renderer.trailLayer = createSvgElement(doc, "g", { class: "graphite-pie-trails" });
+    svg.appendChild(renderer.trailLayer);
+    renderer.pageLayer = createSvgElement(doc, "g", { class: "graphite-pie-pages" });
+    svg.appendChild(renderer.pageLayer);
+    for (const name of ["tools", "settings"]) {
+      const page = PressurePieMenu.prototype.buildPage.call(renderer, name);
+      page.badges.style.display = "none";
+      renderer.pages.set(name, page);
+      renderer.pageLayer.appendChild(page.element);
+    }
+    for (let i = 0;i < 8; i++) {
+      const layer = PressurePieMenu.prototype.buildTransitionLayer.call(renderer, i);
+      renderer.transitionLayers.push(layer);
+      renderer.trailLayer.appendChild(layer.element);
+    }
+    const motion = new PieMenuMotion(renderer);
+    motion.finish();
     element.appendChild(svg);
     container.appendChild(element);
-    const slots = [...page.sectorEls.values()];
-    slots.forEach((slot, index) => {
-      slot.removeAttribute("aria-disabled");
-      slot.setAttribute("role", "button");
-      slot.setAttribute("tabindex", "0");
-      slot.setAttribute("aria-label", `Слот ${index + 1}: ${page.labelEls.get(renderer.sectors(section)[index].id).label.textContent || "Пусто"}`);
-    });
+    const preview = { element, svg, slots: [], contents: [], renderer, motion };
     const select = (index) => {
-      for (const [i, slot] of slots.entries()) {
+      selected = index;
+      for (const [i, slot] of preview.slots.entries()) {
         slot.setAttribute("aria-pressed", String(i === index));
         slot.classList.toggle("is-active", i === index);
       }
-      for (const [i, content] of [...page.contentEls.values()].entries())
+      for (const [i, content] of preview.contents.entries())
         content.classList.toggle("is-active", i === index);
     };
-    const update = (layout2, index = selected) => {
+    const update = (layout2, index = selected, nextSection = renderer.section) => {
+      const changed = renderer.section !== nextSection;
       renderer.layout = normalizePieLayout(layout2);
-      renderer.refreshPage(page);
-      renderer.sectors(section).forEach((sector, i) => {
-        const slot = slots[i], content = page.contentEls.get(sector.id);
-        for (const node of [slot, content]) {
-          if (sector.reserved)
-            node.setAttribute("data-reserved", "true");
-          else
-            node.removeAttribute("data-reserved");
-        }
-        for (const [key, value] of [["data-tool", sector.toolId], ["data-setting", sector.settingId]]) {
-          if (value)
-            slot.setAttribute(key, value);
-          else
-            slot.removeAttribute(key);
-        }
-        slot.setAttribute("aria-label", `Слот ${i + 1}: ${sector.reserved ? "Пусто" : sector.label}`);
-      });
+      renderer.section = nextSection;
+      element.setAttribute("data-section", nextSection);
+      for (const [name, page2] of renderer.pages) {
+        renderer.refreshPage(page2);
+        const active = name === nextSection;
+        page2.element.setAttribute("aria-hidden", String(!active));
+        page2.element.style.pointerEvents = active ? "" : "none";
+        renderer.sectors(name).forEach((sector, i) => {
+          const slot = page2.sectorEls.get(sector.id), content = page2.contentEls.get(sector.id);
+          slot.style.pointerEvents = active ? "" : "none";
+          slot.setAttribute("role", "button");
+          slot.setAttribute("tabindex", active ? "0" : "-1");
+          slot.removeAttribute("aria-disabled");
+          for (const node of [slot, content]) {
+            if (sector.reserved)
+              node.setAttribute("data-reserved", "true");
+            else
+              node.removeAttribute("data-reserved");
+          }
+          for (const [key, value] of [["data-tool", sector.toolId], ["data-setting", sector.settingId]]) {
+            if (value)
+              slot.setAttribute(key, value);
+            else
+              slot.removeAttribute(key);
+          }
+          slot.setAttribute("aria-label", `Слот ${i + 1}: ${sector.reserved ? "Пусто" : sector.label}`);
+        });
+      }
+      const page = renderer.pages.get(nextSection);
+      preview.page = page;
+      preview.slots = [...page.sectorEls.values()];
+      preview.contents = [...page.contentEls.values()];
       select(index);
+      if (changed)
+        motion.play(page);
     };
+    const finishCount = () => require_menu_motion().finishMenuPageTransition(element);
+    const transitionCount = (previous) => {
+      finishCount();
+      if (motionQuery?.matches || !element.animate)
+        return;
+      const prior = previous.renderer.sectors(previous.renderer.section), next = renderer.sectors(renderer.section), effects = [], page = preview.page;
+      const snapshot = require_menu_motion().cloneMenuSurface(previous.element), old = snapshot.element;
+      Object.assign(old.style, { position: "absolute", inset: "0", width: "100%", height: "100%", margin: "0", transform: "none", pointerEvents: "none", zIndex: "0" });
+      element.prepend(old);
+      snapshot.restoreScroll();
+      effects.push({ element: old, keyframes: [{ opacity: 1 }, { opacity: 0, offset: 0.85 }, { opacity: 0 }] });
+      for (const sector of next) {
+        const from = prior.find((item) => item.id === sector.id) || { angle: sector.angle, halfAngle: 0 }, petal = page.petals.get(sector.id), slot = page.sectorEls.get(sector.id);
+        for (const [node, path] of [[slot.querySelector("path"), (a, h) => sectorPath(a, INNER_RADIUS, OUTER_RADIUS, 0, h)], [petal.sectorClipPath, (a, h) => sectorPath(a, INNER_RADIUS, page.revealRadius, 0, h)], [petal.collar, (a, h) => sectorPath(a, INNER_RADIUS, INNER_RADIUS + 2, 0, h)], [petal.divider, (a, h) => dividerPath(a - h)], [petal.rim, (a, h) => sectorRimPath(a, OUTER_RADIUS - 0.5, h)]]) {
+          effects.push({ element: node, keyframes: [{ d: `path("${path(from.angle, from.halfAngle)}")` }, { d: `path("${path(sector.angle, sector.halfAngle)}")` }] });
+        }
+        const start = polar(from.angle, 68), end = polar(sector.angle, 68);
+        effects.push({ element: page.contentEls.get(sector.id), keyframes: [{ translate: `${start.x - end.x}px ${start.y - end.y}px`, opacity: from.halfAngle ? 1 : 0 }, { translate: "0px 0px", opacity: 1 }] });
+      }
+      require_menu_motion().playMenuPageTransition(renderer, element, effects, () => old.remove());
+    };
+    Object.assign(preview, { select, update, transitionCount, finishMotion: () => {
+      finishCount();
+      motion.finish();
+    }, destroy: () => {
+      finishCount();
+      motion.destroy();
+      element.remove();
+    } });
     update(layout, selected);
-    return { element, slots, select, update, contents: [...page.contentEls.values()], destroy: () => element.remove() };
+    return preview;
   }
   module2.exports = {
     createPieLayoutPreview,
@@ -36646,7 +36734,7 @@ var require_overlays = __commonJS((exports2, module2) => {
     }
   }
   function isSettingsControl(target) {
-    return !!target?.closest?.("button,input,textarea,select,[role=combobox],[role=listbox],[role=option],[role=switch],[data-settings-keys],[contenteditable=true]");
+    return !!target?.closest?.("button,input,textarea,select,summary,[role=combobox],[role=listbox],[role=option],[role=switch],[data-settings-keys],[contenteditable=true]");
   }
   module2.exports = { SettingsOverlays, isSettingsControl };
 });
@@ -37050,9 +37138,178 @@ var require_option_picker = __commonJS((exports2, module2) => {
   module2.exports = { OptionPicker, segmented };
 });
 
+// src/settings/layout-reorder.js
+var require_layout_reorder = __commonJS((exports2, module2) => {
+  var { createPieIcon } = require_pie_menu_icons();
+  var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
+  var NS = "http://www.w3.org/2000/svg";
+  var sequence = 0;
+  var shortest = (from, to) => (to - from + 540) % 360 - 180;
+
+  class LayoutReorder {
+    constructor(editor, source) {
+      Object.assign(this, { editor, source, modal: editor.modal, preview: editor.draft.preview, items: new Map, target: -1 });
+      this.slots = this.preview.slots.slice();
+      this.contents = this.preview.contents?.slice();
+      this.ids = editor.ids().slice();
+      const { preview } = this, doc = this.modal.ownerDoc;
+      this.pie = editor.isPie;
+      if (this.pie) {
+        this.root = doc.createElementNS(NS, "g");
+        this.root.classList.add("graphite-layout-reorder");
+        this.masks = doc.createElementNS(NS, "g");
+        preview.svg.querySelector("defs").appendChild(this.masks);
+        preview.svg.appendChild(this.root);
+      } else {
+        this.root = doc.createElement("div");
+        this.root.className = "graphite-layout-reorder";
+        preview.element.appendChild(this.root);
+      }
+      this.root.setAttribute("aria-hidden", "true");
+      this.root.style.pointerEvents = "none";
+      preview.element.classList.add("is-reordering");
+      this.hide(source, true);
+    }
+    center(index) {
+      if (this.pie) {
+        const angle = (-90 + index * 360 / this.ids.length) * Math.PI / 180;
+        return { x: 68 * Math.cos(angle), y: 68 * Math.sin(angle) };
+      }
+      const r = this.slots[index].getBoundingClientRect?.(), base = this.preview.element.getBoundingClientRect?.();
+      return r && base ? { x: r.left - base.left + r.width / 2, y: r.top - base.top + r.height / 2 } : { x: 0, y: index * 40 };
+    }
+    hide(index, hidden) {
+      const nodes = this.pie ? [this.contents?.[index], this.preview.contents?.[index]] : [this.slots[index], this.preview.slots[index]];
+      for (const node of new Set(nodes))
+        node?.classList.toggle("is-layout-lifted", hidden);
+    }
+    item(index) {
+      if (this.items.has(index))
+        return this.items.get(index);
+      const doc = this.modal.ownerDoc, id = this.ids[index], action = this.editor.actions().find(([key]) => key === id)?.[1];
+      if (!action)
+        return null;
+      let node;
+      if (this.pie) {
+        node = doc.createElementNS(NS, "g");
+        const icon = createPieIcon(doc, { ...action, settingId: id === "stroke-width" ? "width" : action.settingId }, this.modal.setIcon);
+        for (const [key, value] of Object.entries({ x: -9.5, y: -9.5, width: 19, height: 19 }))
+          icon.setAttribute(key, value);
+        node.appendChild(icon);
+      } else {
+        node = doc.createElement("div");
+        node.className = "graphite-layout-moving-slot";
+        node.appendChild(createPieIcon(doc, { ...action, settingId: id === "stroke-width" ? "width" : action.settingId }, this.modal.setIcon));
+        const label = doc.createElement("span");
+        label.textContent = action.label;
+        node.appendChild(label);
+        const rect = this.slots[index].getBoundingClientRect?.();
+        if (rect)
+          node.style.width = `${rect.width}px`;
+      }
+      this.root.appendChild(node);
+      const point = this.center(index);
+      node.style.transform = `translate(${point.x}px, ${point.y}px)`;
+      const item = { index, node, position: index };
+      if (this.pie) {
+        item.mask = doc.createElementNS(NS, "mask");
+        const id2 = `graphite-layout-orbit-${++sequence}`;
+        item.mask.setAttribute("id", id2);
+        for (const [key, value] of Object.entries({ maskUnits: "userSpaceOnUse", x: -112, y: -112, width: 224, height: 224 }))
+          item.mask.setAttribute(key, value);
+        this.masks.appendChild(item.mask);
+        const layer = doc.createElementNS(NS, "g");
+        layer.setAttribute("mask", `url(#${id2})`);
+        this.root.appendChild(layer);
+        layer.appendChild(node);
+      }
+      this.items.set(index, item);
+      this.hide(index, true);
+      this.updateMasks();
+      return item;
+    }
+    sample(item) {
+      const animation = item.node.getAnimations?.().find((a) => a.effect?.target === item.node), style = animation && this.modal.ownerWin.getComputedStyle(item.node);
+      if (style && this.modal.ownerWin.DOMMatrix) {
+        const m = new this.modal.ownerWin.DOMMatrix(style.transform);
+        return { x: m.m41, y: m.m42 };
+      }
+      return this.center(item.position);
+    }
+    move(item, destination) {
+      if (!item || item.position === destination)
+        return;
+      const { node } = item, start = this.sample(item), end = this.center(destination), frames = [];
+      finishMenuPageTransition(node);
+      item.position = destination;
+      if (this.pie) {
+        const a = Math.atan2(start.y, start.x) * 180 / Math.PI, b = Math.atan2(end.y, end.x) * 180 / Math.PI, delta = shortest(a, b), radius = Math.hypot(start.x, start.y);
+        for (let i = 0;i <= 24; i++) {
+          const t = i / 24, angle = (a + delta * t) * Math.PI / 180, r = radius + (68 - radius) * t;
+          frames.push({ transform: `translate(${r * Math.cos(angle)}px, ${r * Math.sin(angle)}px)` });
+        }
+      } else
+        frames.push({ transform: `translate(${start.x}px, ${start.y}px)` }, { transform: `translate(${end.x}px, ${end.y}px)` });
+      node.style.transform = frames.at(-1).transform;
+      playMenuPageTransition(this.modal, node, [{ element: node, keyframes: frames }], () => {});
+    }
+    land(destination) {
+      const item = this.item(this.source);
+      if (!item)
+        return;
+      const point = this.center(destination);
+      item.position = destination;
+      item.node.style.transform = `translate(${point.x}px, ${point.y}px)`;
+      playMenuPageTransition(this.modal, item.node, [{ element: item.node, keyframes: [{ opacity: 0 }, { opacity: 1 }] }], () => {});
+    }
+    hover(target) {
+      if (this.target === target)
+        return;
+      this.target = target;
+      for (const item of this.items.values())
+        this.move(item, item.index === target ? this.source : item.index);
+      if (target >= 0 && target !== this.source)
+        this.move(this.item(target), this.source);
+      this.updateMasks();
+    }
+    updateMasks() {
+      if (this.pie)
+        for (const item of this.items.values()) {
+          const mask = item.mask;
+          mask.replaceChildren();
+          const doc = this.modal.ownerDoc, background = doc.createElementNS(NS, "rect");
+          for (const [key, value] of Object.entries({ x: -112, y: -112, width: 224, height: 224, fill: "white" }))
+            background.setAttribute(key, value);
+          mask.appendChild(background);
+          this.ids.forEach((id, index) => {
+            if (!id || index === this.source || index === this.target || index === item.index)
+              return;
+            const point = this.center(index), hole = doc.createElementNS(NS, "circle");
+            for (const [key, value] of Object.entries({ cx: point.x, cy: point.y, r: 16, fill: "black" }))
+              hole.setAttribute(key, value);
+            mask.appendChild(hole);
+          });
+        }
+    }
+    destroy() {
+      for (const item of this.items.values())
+        finishMenuPageTransition(item.node);
+      this.root.remove();
+      this.masks?.remove();
+      for (let i = 0;i < this.slots.length; i++)
+        this.hide(i, false);
+      this.preview.element.classList.remove("is-reordering");
+      this.items.clear();
+    }
+  }
+  module2.exports = { LayoutReorder };
+});
+
 // src/settings/layout-drag.js
 var require_layout_drag = __commonJS((exports2, module2) => {
   var { createPieIcon } = require_pie_menu_icons();
+  var { LayoutReorder } = require_layout_reorder();
+  var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
 
   class LayoutDrag {
     constructor(editor) {
@@ -37104,6 +37361,8 @@ var require_layout_drag = __commonJS((exports2, module2) => {
       if (this.press || this.modal.closed || this.modal.store.readOnly || event.button !== 0 || event.isPrimary === false || event.buttons & 34)
         return;
       this.finishMotion();
+      this.editor.finishReorder();
+      this.editor.draft.preview.finishMotion?.();
       this.suppress = false;
       this.win.clearTimeout(this.suppressTimer);
       this.editor.select(index);
@@ -37125,18 +37384,30 @@ var require_layout_drag = __commonJS((exports2, module2) => {
         return;
       event.preventDefault();
       if (!press.active) {
+        const origin = this.iconBox(press.index);
         press.active = true;
         press.button.classList.add("is-drag-source");
+        this.visual = new LayoutReorder(this.editor, press.index);
         const ghost = this.ghost = this.doc.createElement("div"), id = this.editor.ids()[press.index], action = this.editor.actions().find(([key]) => key === id)?.[1];
         ghost.className = "graphite-layout-ghost";
         ghost.setAttribute("aria-hidden", "true");
-        ghost.appendChild(createPieIcon(this.doc, action ? { ...action, settingId: id === "stroke-width" ? "width" : action.settingId } : { icon: "circle-dashed" }, this.modal.setIcon));
+        const surface = this.doc.createElement("div");
+        surface.className = "graphite-layout-ghost-surface";
+        ghost.appendChild(surface);
+        surface.appendChild(createPieIcon(this.doc, action ? { ...action, settingId: id === "stroke-width" ? "width" : action.settingId } : { icon: "circle-dashed" }, this.modal.setIcon));
         this.modal.overlayHost.appendChild(ghost);
         this.modal.announce(`Перенос: ${this.editor.label(press.index)}. Наведите на другой слот для обмена.`);
+        ghost.classList.add("is-lifting");
+        playMenuPageTransition(this.modal, ghost, [{ element: surface, keyframes: [
+          { transform: `translate(${origin.x - event.clientX}px, ${origin.y - event.clientY}px) scale(.55)`, opacity: 0.45 },
+          { transform: "translate(0px, 0px) scale(1.12)", opacity: 1, offset: 0.65 },
+          { transform: "translate(0px, 0px) scale(1)", opacity: 1 }
+        ] }], () => ghost.classList.remove("is-lifting"));
       }
       this.point = { x: event.clientX, y: event.clientY };
       const target = this.doc.elementFromPoint?.(event.clientX, event.clientY), index = this.slots.findIndex((slot) => slot.contains(target));
       press.target = index === press.index ? -1 : index;
+      this.visual.hover(press.target);
       this.slots.forEach((slot, i) => slot.classList.toggle("is-drop-target", i === press.target));
       this.ghost.classList.toggle("is-invalid", press.target < 0);
       this.editor.dropHint.textContent = press.target >= 0 ? `Обменять «${this.editor.label(press.index)}» и «${this.editor.label(press.target)}»` : "Отпустите вне слотов, чтобы отменить";
@@ -37150,7 +37421,7 @@ var require_layout_drag = __commonJS((exports2, module2) => {
     paint() {
       this.raf = null;
       if (this.ghost && this.point)
-        this.ghost.style.transform = `translate3d(${this.point.x + 14}px,${this.point.y + 14}px,0)`;
+        this.ghost.style.transform = `translate3d(${this.point.x - 22}px,${this.point.y - 22}px,0)`;
     }
     up(event) {
       if (this.press?.id !== event.pointerId)
@@ -37165,7 +37436,9 @@ var require_layout_drag = __commonJS((exports2, module2) => {
           this.win.cancelAnimationFrame?.(this.raf);
         this.paint();
       }
-      const returning = press.active && !this.modal.motionQuery.matches ? this.ghost : null, from = returning?.style.transform;
+      const returning = press.active && !this.modal.motionQuery.matches ? this.ghost : null, from = returning?.style.transform, visual = this.visual;
+      this.visual = null;
+      const surface = returning?.firstChild, painted = surface && this.win.getComputedStyle?.(surface), lift = painted ? { transform: painted.transform, opacity: painted.opacity } : null;
       if (press.active) {
         event.preventDefault();
         this.suppress = true;
@@ -37175,26 +37448,51 @@ var require_layout_drag = __commonJS((exports2, module2) => {
       }
       this.cancel();
       if (swap && !this.modal.store.readOnly && !this.modal.closed)
-        this.editor.swap(press.index, press.target);
-      if (returning?.animate) {
-        const box = press.button.getBoundingClientRect();
-        this.returning = returning;
-        this.modal.overlayHost.appendChild(returning);
-        this.returnAnimation = returning.animate([{ transform: from, opacity: 1 }, { transform: swap ? from : `translate3d(${box.left + box.width / 2}px,${box.top + box.height / 2}px,0)`, opacity: 0 }], { duration: swap ? 100 : 120, easing: "ease-out" });
-        this.returnAnimation.onfinish = () => this.finishMotion();
+        this.editor.swap(press.index, press.target, { visual, dragged: true });
+      else if (visual) {
+        visual.hover(-1);
+        visual.land(press.index);
       }
+      if (returning?.animate) {
+        const index = swap ? press.target : press.index, box = this.iconBox(index);
+        this.returning = returning;
+        this.returnVisual = swap ? null : visual;
+        this.modal.overlayHost.appendChild(returning);
+        const effects = [{ element: returning, keyframes: [{ transform: from, opacity: 1 }, { transform: `translate3d(${box.x - 22}px,${box.y - 22}px,0) scale(.6)`, opacity: 0 }] }];
+        if (lift)
+          effects.push({ element: surface, keyframes: [lift, { transform: "none", opacity: 1 }] });
+        playMenuPageTransition(this.modal, returning, effects, () => {
+          returning.remove();
+          if (this.returning === returning) {
+            this.returning = null;
+            this.returnVisual?.destroy();
+            this.returnVisual = null;
+          }
+        });
+      } else if (!swap)
+        visual?.destroy();
+    }
+    iconBox(index) {
+      const preview = this.editor.draft.preview, icon = preview.contents?.[index]?.querySelector(".graphite-pie-icon") || preview.slots[index].querySelector("svg") || preview.slots[index], box = icon.getBoundingClientRect?.();
+      return box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : { x: this.press?.x || 0, y: this.press?.y || 0 };
     }
     finishMotion() {
-      this.returnAnimation?.cancel();
-      this.returnAnimation = null;
+      if (this.ghost)
+        finishMenuPageTransition(this.ghost);
+      if (this.returning)
+        finishMenuPageTransition(this.returning);
       this.returning?.remove();
       this.returning = null;
+      this.returnVisual?.destroy();
+      this.returnVisual = null;
     }
     cancel() {
       this.finishMotion();
       const press = this.press;
       this.press = null;
       this.editor.draft.drag = null;
+      this.visual?.destroy();
+      this.visual = null;
       if (this.raf != null)
         this.win.cancelAnimationFrame?.(this.raf);
       this.raf = null;
@@ -37202,7 +37500,7 @@ var require_layout_drag = __commonJS((exports2, module2) => {
       this.ghost = null;
       for (const slot of this.slots || [])
         slot.classList.remove("is-drag-source", "is-drop-target");
-      this.editor.dropHint.textContent = "Перетащите действие на другой слот или используйте кнопки обмена.";
+      this.editor.dropHint.textContent = "Перетащите действие на другой слот или используйте кнопки перемещения.";
       if (press?.button.hasPointerCapture?.(press.id))
         press.button.releasePointerCapture(press.id);
     }
@@ -37287,15 +37585,15 @@ var require_layout_preview = __commonJS((exports2, module2) => {
       next.forEach((id, i) => {
         if (slots[i] && current[i] === id)
           return;
-        const previous = slots[i], focused = previous?.contains(doc.activeElement);
-        controls.get(i)?.destroy();
+        const previous = slots[i], focused = previous?.contains(doc.activeElement), oldControl = controls.get(i);
         controls.delete(i);
         const slot = makeSlot(id, i);
-        if (previous) {
+        if (previous?.parentNode === menu)
           menu.insertBefore(slot, previous);
-          previous.remove();
-        } else
+        else
           menu.appendChild(slot);
+        oldControl?.destroy();
+        previous?.remove();
         slots[i] = slot;
         if (focused)
           slot.focus({ preventScroll: true });
@@ -37324,6 +37622,8 @@ var require_layout_editor = __commonJS((exports2, module2) => {
   var { DEFAULT_ALTERNATIVE_MENUS, actionAllowed } = require_alternative_layout();
   var { OptionPicker, segmented } = require_option_picker();
   var { LayoutDrag } = require_layout_drag();
+  var { LayoutReorder } = require_layout_reorder();
+  var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
   var equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   var SHAPE_LABELS = { ellipse: "Эллипс", wave: "Волна", rectangle: "Прямоугольник" };
   var ACTION_HELP = {
@@ -37382,6 +37682,7 @@ var require_layout_editor = __commonJS((exports2, module2) => {
             if (this.rendering || modal.closed)
               return;
             this.drag.cancel();
+            this.finishReorder();
             draft.page = value ? "settings" : "tools";
             draft.slot = 0;
             this.refresh();
@@ -37400,14 +37701,13 @@ var require_layout_editor = __commonJS((exports2, module2) => {
         this.change();
       } });
       const actions = modal.el("div", assignment, "graphite-layout-edit-actions");
+      for (const [offset, label] of [[-1, "← Передвинуть"], [1, "Передвинуть →"]])
+        modal.writeButton(actions, label, () => this.swap(draft.slot, (draft.slot + this.ids().length + offset) % this.ids().length));
       modal.writeButton(actions, "Очистить слот", () => {
         this.ids()[draft.slot] = null;
         this.change();
       });
-      const swaps = modal.el("div", actions, "graphite-layout-swaps");
-      for (const [offset, label] of [[-1, "← Обменять"], [1, "Обменять →"]])
-        modal.writeButton(swaps, label, () => this.swap(draft.slot, (draft.slot + this.ids().length + offset) % this.ids().length));
-      this.dropHint = modal.el("p", assignment, "graphite-settings-help", "Перетащите действие на другой слот или используйте кнопки обмена.");
+      this.dropHint = modal.el("p", assignment, "graphite-settings-help", "Перетащите действие на другой слот или используйте кнопки перемещения.");
       const footer = modal.el("div", host, "graphite-layout-footer");
       this.factoryButton = modal.writeButton(footer, this.isPie ? "Заводской профиль 6 / 8" : "Заводская раскладка", () => {
         this.drag.cancel();
@@ -37422,6 +37722,7 @@ var require_layout_editor = __commonJS((exports2, module2) => {
       const commit = modal.el("div", footer, "graphite-layout-commit");
       this.cancelButton = modal.button(commit, "Отменить", () => {
         this.drag.cancel();
+        this.finishMotion();
         draft.base = clone(get(modal.store.confirmed, path));
         draft.value = clone(draft.base);
         draft.dirty = draft.conflict = false;
@@ -37433,6 +37734,8 @@ var require_layout_editor = __commonJS((exports2, module2) => {
       draft.message.setAttribute("role", "status");
       this.drag = new LayoutDrag(this);
       this.refresh();
+      this.previewScroll = () => this.drag.cancel();
+      modal.work.addEventListener("scroll", this.previewScroll);
     }
     ids() {
       const d = this.draft;
@@ -37450,43 +37753,60 @@ var require_layout_editor = __commonJS((exports2, module2) => {
       this.refresh();
     }
     change() {
+      this.finishReorder();
       this.draft.dirty = !equal(this.draft.value, this.draft.base);
       this.refresh();
       this.modal.refresh();
     }
-    swap(a, b) {
+    swap(a, b, { visual, dragged = false } = {}) {
       if (this.modal.store.readOnly)
         return;
       this.drag.cancel();
+      this.finishReorder();
+      if (!visual && !this.modal.motionQuery.matches) {
+        visual = new LayoutReorder(this, a);
+        visual.hover(b);
+        const moving = visual.item(a);
+        visual.move(moving, b);
+      }
       const ids = this.ids(), label = this.label(a);
       [ids[a], ids[b]] = [ids[b], ids[a]];
       this.draft.slot = b;
       this.change();
       this.modal.announce(`${label}: слот ${a + 1} → ${b + 1}. Черновик не применён.`);
-      this.finishMotion();
-      if (!this.modal.motionQuery.matches)
-        for (const index of [a, b]) {
-          const node = this.draft.preview.contents?.[index] || this.draft.preview.slots[index];
-          if (node.animate)
-            this.animations.push(node.animate([{ opacity: 0.3, transform: "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }], { duration: 180, easing: "cubic-bezier(.2,.75,.25,1)" }));
-        }
+      if (visual) {
+        this.reorder = visual;
+        visual.hide(a, true);
+        visual.hide(b, true);
+        if (dragged)
+          visual.land(b);
+        const element = visual.root;
+        playMenuPageTransition(this.modal, element, [{ element, keyframes: [{ opacity: 1 }, { opacity: 1 }] }], () => {
+          visual.destroy();
+          if (this.reorder === visual)
+            this.reorder = null;
+        });
+      }
     }
     refresh() {
       const { modal, draft } = this;
       if (modal.closed)
         return;
-      const key = this.isPie ? `${draft.value.count}:${draft.page}` : this.primitive;
+      const key = this.isPie ? `${draft.value.count}` : this.primitive;
       if (key !== this.previewKey) {
-        const focused = draft.preview?.slots.some((slot) => slot === modal.ownerDoc.activeElement);
+        const previous = draft.preview, focused = previous?.slots.some((slot) => slot === modal.ownerDoc.activeElement);
         this.drag?.unbind();
-        draft.preview?.destroy?.();
+        this.finishReorder();
         this.previewHost.replaceChildren();
-        draft.preview = this.isPie ? require_pie_menu().createPieLayoutPreview(this.previewHost, { layout: draft.value, section: draft.page, setIcon: modal.setIcon, selected: draft.slot }) : require_layout_preview().createAlternativeLayoutPreview(this.previewHost, { primitive: this.primitive, ids: this.ids(), actions: modal.plugin.alternativeActions.tools, setIcon: modal.setIcon, motionQuery: modal.motionQuery, selected: draft.slot });
+        draft.preview = this.isPie ? require_pie_menu().createPieLayoutPreview(this.previewHost, { layout: draft.value, section: draft.page, setIcon: modal.setIcon, motionQuery: modal.motionQuery, selected: draft.slot }) : require_layout_preview().createAlternativeLayoutPreview(this.previewHost, { primitive: this.primitive, ids: this.ids(), actions: modal.plugin.alternativeActions.tools, setIcon: modal.setIcon, motionQuery: modal.motionQuery, selected: draft.slot });
         this.previewKey = key;
+        if (previous && this.isPie)
+          draft.preview.transitionCount(previous);
+        previous?.destroy?.();
         if (focused)
           draft.preview.slots[draft.slot].focus({ preventScroll: true });
       } else
-        draft.preview.update(this.isPie ? draft.value : this.ids(), draft.slot);
+        draft.preview.update(this.isPie ? draft.value : this.ids(), draft.slot, draft.page);
       if (!this.boundSlots || this.boundSlots.length !== draft.preview.slots.length || this.boundSlots.some((slot, i) => slot !== draft.preview.slots[i])) {
         this.drag.bind(draft.preview.slots);
         this.boundSlots = draft.preview.slots.slice();
@@ -37518,13 +37838,21 @@ var require_layout_editor = __commonJS((exports2, module2) => {
       if (this.isPie)
         this.factoryButton.textContent = `Заводской профиль ${draft.value.count}`;
     }
+    finishReorder() {
+      if (this.reorder) {
+        const visual = this.reorder;
+        this.reorder = null;
+        finishMenuPageTransition(visual.root);
+        visual.destroy();
+      }
+    }
     finishMotion() {
       this.drag?.finishMotion();
-      for (const animation of this.animations || [])
-        animation.cancel();
-      this.animations = [];
+      this.finishReorder();
+      this.draft.preview?.finishMotion?.();
     }
     destroy() {
+      this.modal.work.removeEventListener("scroll", this.previewScroll);
       this.drag.destroy();
       this.picker.destroy();
       this.count?.destroy();
@@ -37533,6 +37861,83 @@ var require_layout_editor = __commonJS((exports2, module2) => {
     }
   }
   module2.exports = { LayoutEditor, SHAPE_LABELS };
+});
+
+// src/settings/disclosure.js
+var require_disclosure = __commonJS((exports2, module2) => {
+  var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
+
+  class SettingsCollapse {
+    constructor(modal, element, { details = false } = {}) {
+      Object.assign(this, { modal, element, details, expanded: details ? !!element.open : !element.hidden });
+      if (details) {
+        this.summary = element.querySelector("summary");
+        this.click = (event) => {
+          event.preventDefault();
+          this.setExpanded(!this.expanded);
+        };
+        this.summary.addEventListener("click", this.click);
+      }
+    }
+    setExpanded(expanded, { animate = true } = {}) {
+      if (this.expanded === expanded)
+        return;
+      const { modal, element, details } = this, before = element.getBoundingClientRect?.().height || 0;
+      this.expanded = expanded;
+      finishMenuPageTransition(element);
+      if (details)
+        element.open = expanded;
+      else
+        element.hidden = false;
+      const after = expanded || details ? element.getBoundingClientRect?.().height || 0 : 0;
+      if (details)
+        element.open = true;
+      if (!expanded && !details) {
+        for (const entry of modal.controls.values())
+          if (element.contains(entry.row)) {
+            if (entry.editing)
+              entry.cancel();
+            entry.component.close?.(false);
+          }
+      }
+      if (!expanded && element.contains(element.ownerDocument.activeElement)) {
+        (this.summary || modal.controls.get("automaticFormatting")?.focusEl)?.focus({ preventScroll: true });
+      }
+      if (!details) {
+        element.inert = !expanded;
+        element.setAttribute("aria-hidden", String(!expanded));
+      }
+      const settle = () => {
+        element.style.overflow = "";
+        if (details)
+          element.open = this.expanded;
+        else
+          element.hidden = !this.expanded;
+      };
+      if (!animate || modal.motionQuery.matches || !element.animate || before === after) {
+        settle();
+        return;
+      }
+      element.style.overflow = "clip";
+      playMenuPageTransition(modal, element, [{ element, keyframes: [{ height: `${before}px` }, { height: `${after}px` }] }], settle);
+    }
+    finish() {
+      finishMenuPageTransition(this.element);
+    }
+    destroy() {
+      this.finish();
+      this.summary?.removeEventListener("click", this.click);
+    }
+  }
+  function animateDetails(modal, root) {
+    for (const element of root.querySelectorAll("details")) {
+      if (element.dataset.graphiteDisclosure)
+        return;
+      element.dataset.graphiteDisclosure = "true";
+      modal.disposables.push(new SettingsCollapse(modal, element, { details: true }));
+    }
+  }
+  module2.exports = { SettingsCollapse, animateDetails };
 });
 
 // src/settings/controls.js
@@ -37581,7 +37986,7 @@ var require_controls = __commonJS((exports2, module2) => {
       number.setAttribute("aria-label", d.label);
       for (const key of ["min", "max", "step"])
         number[key] = d[key];
-      if (d.unit)
+      if (d.unit && !(d.category === "controls" && d.unit === "×"))
         modal.el("span", controls, "graphite-settings-unit", d.unit);
     }
     input.id = `graphite-setting-${d.id.replace(/\./g, "-")}`;
@@ -38758,6 +39163,7 @@ var require_modal = __commonJS((exports2, module2) => {
   var { OptionPicker, segmented } = require_option_picker();
   var { LayoutEditor, SHAPE_LABELS } = require_layout_editor();
   var { HudButtonInput } = require_hud_button_input();
+  var { SettingsCollapse, animateDetails } = require_disclosure();
   var { playMenuEntrance, playMenuExit, finishMenuExits, finishMenuMotion, cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
   var equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   function createSettingsModal(Modal, Setting, setIcon, Scope) {
@@ -38844,6 +39250,8 @@ var require_modal = __commonJS((exports2, module2) => {
         this.navIndicator = this.el("div", this.nav, "graphite-settings-nav-indicator");
         this.navIndicator.setAttribute("aria-hidden", "true");
         this.work = this.el("main", body, "graphite-settings-work");
+        this.panelViewport = this.el("div", this.work, "graphite-settings-panel-viewport");
+        this.collapses = [];
         this.disposables.push(new SettingsScrollRegion(this.work, { label: "Содержимое настроек" }), new SettingsScrollRegion(this.nav, { label: "Категории настроек" }));
         this.navButtons = CATEGORIES.map((item) => {
           const button = this.button(this.nav, "", () => this.selectCategory(item.id));
@@ -38856,7 +39264,12 @@ var require_modal = __commonJS((exports2, module2) => {
           return button;
         });
         this.navResize = () => {
+          finishMenuPageTransition(this.panelViewport);
           this.finishCalibrationTransition();
+          for (const draft of this.drafts.values()) {
+            draft.cancelDrag();
+            draft.finishMotion();
+          }
           this.moveNavIndicator(true);
         };
         this.navObserver = this.ownerWin.ResizeObserver ? new this.ownerWin.ResizeObserver(this.navResize) : null;
@@ -38870,7 +39283,10 @@ var require_modal = __commonJS((exports2, module2) => {
           if (this.motionQuery.matches) {
             this.panelAnimation?.cancel();
             this.searchAnimation?.cancel();
+            finishMenuPageTransition(this.panelViewport);
             this.finishCalibrationTransition();
+            for (const disposable of this.disposables)
+              disposable.finish?.();
             for (const draft of this.drafts.values())
               draft.finishMotion?.();
           }
@@ -38925,11 +39341,20 @@ var require_modal = __commonJS((exports2, module2) => {
       }
       groupControls(panel, category) {
         for (const [id, label] of GROUPS[category] || []) {
-          const group = this.el("section", panel, "graphite-settings-group");
+          const dependent = category === "ergonomics" && id !== "automatic", whole = dependent && id !== "gestures";
+          const wrapper = whole ? this.el("div", panel, "graphite-settings-dependent-group") : null;
+          const group = this.el("section", wrapper || panel, "graphite-settings-group");
           group.dataset.group = id;
           this.el("h4", group, "graphite-settings-group-title", label);
+          const dependentRows = dependent && !whole ? this.el("div", group, "graphite-settings-dependent-group") : null;
           for (const d of SETTINGS.filter((item) => item.category === category && presentation(item).group === id))
-            this.addControl(group, d);
+            this.addControl(d.id === "scratchErase" ? group : dependentRows || group, d);
+          if (dependent) {
+            const collapse = new SettingsCollapse(this, wrapper || dependentRows);
+            this.collapses.push(collapse);
+            this.disposables.push(collapse);
+            collapse.setExpanded(this.store.value.automaticFormatting !== false, { animate: false });
+          }
         }
       }
       moveNavIndicator(immediate = false) {
@@ -38969,25 +39394,26 @@ var require_modal = __commonJS((exports2, module2) => {
         }
         if (!CATEGORIES.some((item) => item.id === id))
           id = "controls";
+        if (this.category === id && this.panels.has(id))
+          return;
         const previous = this.panels.get(this.category);
+        if (this.categoryTransitionDepth >= 2)
+          finishMenuPageTransition(this.panelViewport);
+        const before = previous && !this.motionQuery.matches ? { ...cloneMenuSurface(this.panelViewport), rect: this.panelViewport.getBoundingClientRect?.(), scroll: this.work.scrollTop } : null;
+        const depth = (this.categoryTransitionDepth || 0) + 1;
+        finishMenuPageTransition(this.panelViewport);
         if (this.category !== id) {
           this.finishCalibrationTransition();
           finishMenuExits(this);
-          if (previous) {
-            const shell = playMenuExit(this, previous, { owner: this.work, zIndex: "1002" });
-            if (shell) {
-              shell.classList.add("graphite-settings");
-              const box = this.work.getBoundingClientRect(), rect = previous.getBoundingClientRect();
-              shell.style.clipPath = `inset(${Math.max(0, box.top - rect.top)}px ${Math.max(0, rect.right - box.right)}px ${Math.max(0, rect.bottom - box.bottom)}px ${Math.max(0, box.left - rect.left)}px)`;
-            }
-          }
           this.overlays.close(false);
           this.recorder?.suspend?.();
           for (const entry of this.controls.values())
             if (entry.pointer != null)
               entry.cancel();
-          for (const draft of this.drafts.values())
+          for (const draft of this.drafts.values()) {
             draft.cancelDrag();
+            draft.finishMotion();
+          }
           this.piePanel?.suspend?.();
         }
         if (previous)
@@ -38997,7 +39423,7 @@ var require_modal = __commonJS((exports2, module2) => {
           panel2.hidden = key !== id;
         let panel = this.panels.get(id);
         if (!panel) {
-          panel = this.el("section", this.work, "graphite-settings-panel");
+          panel = this.el("section", this.panelViewport, "graphite-settings-panel");
           this.panels.set(id, panel);
           panel.setAttribute("aria-label", CATEGORIES.find((item) => item.id === id).label);
           this.el("h3", panel, "", CATEGORIES.find((item) => item.id === id).label);
@@ -39022,6 +39448,7 @@ var require_modal = __commonJS((exports2, module2) => {
             this.mountPaper(panel);
           if (id !== "alternative")
             this.writeButton(panel, "Сбросить параметры раздела", () => this.resetCategory(id), "graphite-settings-reset is-quiet");
+          animateDetails(this, panel);
         }
         panel.hidden = false;
         this.work.scrollTop = panel.graphiteScrollTop || 0;
@@ -39032,9 +39459,24 @@ var require_modal = __commonJS((exports2, module2) => {
         }
         this.moveNavIndicator();
         this.refresh();
-        this.panelAnimation?.cancel();
-        if (panel.animate && !this.motionQuery.matches)
-          this.panelAnimation = panel.animate([{ opacity: 0.4, transform: "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }], { duration: 180, easing: "cubic-bezier(.2,.75,.25,1)" });
+        if (before && panel.animate && !this.motionQuery.matches) {
+          const old = before.element;
+          old.classList.add("graphite-settings-category-snapshot");
+          const height = Math.max(before.rect?.height || 0, panel.getBoundingClientRect?.().height || 0), after = panel.getBoundingClientRect?.().height || 0;
+          Object.assign(old.style, { position: "absolute", left: "0", top: `${this.work.scrollTop - before.scroll}px`, width: "100%", height: `${height}px`, margin: "0", pointerEvents: "none", zIndex: "2" });
+          this.panelViewport.prepend(old);
+          before.restoreScroll();
+          this.categoryTransitionDepth = depth;
+          this.panelViewport.style.overflow = "clip";
+          playMenuPageTransition(this, this.panelViewport, [
+            { element: old, keyframes: [{ opacity: 1 }, { opacity: 0 }] },
+            { element: this.panelViewport, keyframes: [{ height: `${before.rect?.height || after}px` }, { height: `${after}px` }] }
+          ], () => {
+            old.remove();
+            this.panelViewport.style.overflow = "";
+            this.categoryTransitionDepth = 0;
+          });
+        }
       }
       addControl(panel, d) {
         return require_controls().addControl(this, panel, d, Setting);
@@ -39075,6 +39517,8 @@ var require_modal = __commonJS((exports2, module2) => {
         this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
         for (const element of this.contentEl.querySelectorAll("[data-settings-write]"))
           element.disabled = !!this.store.readOnly;
+        for (const collapse of this.collapses)
+          collapse.setExpanded(this.store.value.automaticFormatting !== false, { animate: this.category === "ergonomics" });
         for (const [path, entry] of this.controls) {
           if (this.store.readOnly && entry.editing)
             entry.cancel();
@@ -39134,8 +39578,10 @@ var require_modal = __commonJS((exports2, module2) => {
               this.selectAlternative(item.id.split(".")[1]);
             if (item.category === "calibration")
               this.selectCalibration(item.id === "recording" ? "recording" : "parameters");
-            const entry = this.controls.get(item.id);
-            const target = entry?.focusEl || this.drafts.get(item.id)?.host.querySelector("button,[role=button]") || (item.id === "recording" ? this.recorder?.symbolPicker?.button : this.packHost?.querySelector("input,[role=switch],button"));
+            const entry = this.controls.get(item.id), collapsed = entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
+            const target = (collapsed ? this.controls.get("automaticFormatting")?.focusEl : entry?.focusEl) || this.drafts.get(item.id)?.host.querySelector("button,[role=button]") || (item.id === "recording" ? this.recorder?.symbolPicker?.button : this.packHost?.querySelector("input,[role=switch],button"));
+            if (collapsed)
+              this.announce("Включите автоформатирование, чтобы открыть найденную настройку.");
             target?.scrollIntoView?.({ block: "center" });
             target?.focus();
             const row = entry?.row || this.drafts.get(item.id)?.host;
@@ -39165,6 +39611,7 @@ var require_modal = __commonJS((exports2, module2) => {
         const previous = this.drafts.get(`alternativeMenus.${this.alternativeShape}`);
         if (previous && this.alternativeShape !== primitive) {
           previous.cancelDrag();
+          previous.finishMotion();
           previous.editor.picker.close(false);
           previous.host.remove();
         }
@@ -39316,8 +39763,8 @@ var require_modal = __commonJS((exports2, module2) => {
         this.calibrationTransitionDepth = depth;
         this.calibrationTransition = playMenuPageTransition(this, viewport, [
           { element: viewport, keyframes: [{ height: `${before.rect.height}px`, maxHeight }, { height: `${rect.height}px`, maxHeight }] },
-          { element: next, keyframes: [{ translate: `${direction * 100}% 0`, opacity: 0.65 }, { translate: "0% 0", opacity: 1 }] },
-          { element: old, keyframes: [{ translate: "0% 0", opacity: 1 }, { translate: `${-direction * 24}% 0`, opacity: 0.65 }] }
+          { element: next, keyframes: [{ translate: `${direction * 100}% 0`, opacity: 1, minHeight: maxHeight }, { translate: "0% 0", opacity: 1, minHeight: maxHeight }] },
+          { element: old, keyframes: [{ translate: "0% 0", opacity: 1 }, { translate: `${-direction * 24}% 0`, opacity: 1 }] }
         ], () => {
           old.remove();
           this.calibrationTransition = null;
@@ -39473,6 +39920,7 @@ ${value.error}` : ""}` : "Windows native недоступен. Использу�
           this.promptFocus = this.ownerDoc.activeElement;
         finishMenuExits(this);
         finishMenuMotion(this.prompt);
+        finishMenuPageTransition(this.panelViewport);
         this.finishCalibrationTransition();
         for (const binding of this.promptBindings || [])
           binding.destroy();
@@ -39593,6 +40041,7 @@ ${value.error}` : ""}` : "Windows native недоступен. Использу�
         this.unsubscribeHardware?.();
         finishMenuExits(this);
         finishMenuMotion(this.prompt);
+        finishMenuPageTransition(this.panelViewport);
         this.finishCalibrationTransition();
         this.navObserver?.disconnect();
         this.navAnimation?.cancel();

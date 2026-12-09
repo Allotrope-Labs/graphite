@@ -30,7 +30,7 @@ function createAlternativeLayoutPreview(container,{primitive,ids,actions,setIcon
   };
   let current=[];
   const update=(next,index=selected)=>{
-    next.forEach((id,i)=>{if(slots[i]&&current[i]===id)return;const previous=slots[i],focused=previous?.contains(doc.activeElement);controls.get(i)?.destroy();controls.delete(i);const slot=makeSlot(id,i);if(previous){menu.insertBefore(slot,previous);previous.remove();}else menu.appendChild(slot);slots[i]=slot;if(focused)slot.focus({preventScroll:true});});current=next.slice();
+    next.forEach((id,i)=>{if(slots[i]&&current[i]===id)return;const previous=slots[i],focused=previous?.contains(doc.activeElement),oldControl=controls.get(i);controls.delete(i);const slot=makeSlot(id,i);if(previous?.parentNode===menu)menu.insertBefore(slot,previous);else menu.appendChild(slot);oldControl?.destroy();previous?.remove();slots[i]=slot;if(focused)slot.focus({preventScroll:true});});current=next.slice();
     anchor.classList.toggle("has-inline-control",controls.size>0);menu.classList.toggle("has-inline-control",controls.size>0);select(index);
   };
   const select=index=>slots.forEach((slot,i)=>slot.setAttribute("aria-pressed",String(i===index)));

@@ -16,8 +16,11 @@ working optional symbol packs.
   search and reasons for unavailable duplicate assignments. Short choices use
   segmented controls; scrolling retains wheel, keyboard and pointer support.
 - Visible drag-and-drop in Pie and shape-menu editors: a 6 CSS px threshold,
-  icon-only drag preview, source/target feedback and one fixed-slot swap on drop.
-  Selection keeps the preview and focus; cancellation leaves the layout intact.
+  centered icon-only preview with pickup/landing/return motion, source/target
+  feedback and one fixed-slot swap on drop. Hover previews the exchange without
+  changing the draft; Pie icons follow the circle beneath occupied icons and
+  above empty slots. Selection keeps the preview and focus; cancellation leaves
+  the layout intact.
 - Automatic use of the current Pie draft in the isolated test pad, with separate
   saved/draft/next-gesture statuses. Testing does not save settings or change the
   drawing, Undo history or working pen.
@@ -31,6 +34,12 @@ working optional symbol packs.
   page changes; add a next-missing-symbol action and move import/export into details.
 - Add interruptible surface exits and directional calibration motion. Closed
   surfaces release input immediately; live reduced-motion changes finish effects.
+- Animate 6/8-sector editor geometry, use runtime Pie motion for alternate pages,
+  and collapse formatting-dependent settings while leaving scratch erase available.
+- Order layout actions as Move left, Move right, then Clear. In wide shape-menu
+  editors, align the buttons with the drag hint and the assignment list above them.
+- Animate details in normal flow and remove standalone multiplier labels beneath
+  navigation-speed sliders.
 - Version settings and symbol preferences as **2**. First-run settings enable the
   13 core signs; upgrading old settings enables all three optional packs to retain
   the previously available 28 signs. Explicit empty v2 packs stay disabled, and
@@ -54,10 +63,16 @@ working optional symbol packs.
   overlays, timers and effects when settings close.
 - Align worker smoke fixtures and recognition diagnostics with explicit pack
   selection and persisted-settings migration.
+- Keep calibration pages opaque, preserve SVG references in transition snapshots,
+  and stabilize the last-frame handoff in editor/category transitions.
+- Contain details text margins throughout disclosure motion, removing the 6 px
+  completion jump in neighboring rows. Rapid reversals retain the current height.
+- Replace shape slots before disposing their inline width controls; interrupt
+  pickup smoothly when a tool is released before its lift animation finishes.
 
 ### Validation
 
-- Passed **1,467 tests across 46 files**, with **251,878 assertions**. Both release
+- Passed **1,473 tests across 46 files**, with **252,036 assertions**. Both release
   bundles build successfully; the shipped-worker smoke check passes.
 - Isolated Obsidian **1.15.1** and **1.5.3** application packages passed native
   input/control, draft, motion, main/popout ownership, autosave, failed-write retry,
@@ -66,6 +81,10 @@ working optional symbol packs.
 - The 1.5.3 compatibility host uses Electron 34.2.0 / Chromium 132, rather than
   that version's original installer. Exact Obsidian 1.5.0, visual design review,
   screen-reader and physical tablet/Huion acceptance remain unverified.
+- Follow-up motion/layout checks passed on **1.15.1**, including 78 disclosure
+  endpoints, mouse/pen pickup and interrupted release, circular hover/drop,
+  reduced-motion cleanup and another 48-case geometry matrix. These follow-up
+  changes were not rerun on the 1.5.3 compatibility host.
 
 ## [0.18.0] - 2026-12-07
 

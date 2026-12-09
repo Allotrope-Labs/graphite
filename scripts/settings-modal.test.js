@@ -324,14 +324,14 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   h.modal.selectCategory("vdb");expect(h.modal.controls.get("showVdb").descriptor.category).toBe("vdb");
   expect(h.modal.navButtons.at(-1).textContent).toBe("Поля и VDB");
   h.modal.selectCategory("controls");const entry=h.modal.controls.get("zoomSpeed"),children=entry.number.parentNode.children;
-  expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit").textContent).toBe("×");
+  expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();
   await h.modal.commit({zoomSpeed:1.5});expect(h.store.confirmed.density).toBe("compact");h.modal.forceClose();
 });
 
 test("Pie editor leads the controls, switches pages locally and keeps runtime sector artwork",async()=>{
   const h=await harness({},"pie"),{modal}=h,draft=modal.drafts.get("pieLayout"),panel=modal.panels.get("pie");
   expect(panel.children.indexOf(draft.host)).toBeLessThan(panel.children.indexOf(panel.querySelector(".graphite-settings-pie-grid")));
-  expect(draft.preview.slots).toHaveLength(6);expect(draft.host.querySelectorAll(".graphite-pie-icon").length).toBe(6);
+  expect(draft.preview.slots).toHaveLength(6);expect(draft.preview.contents.every(content=>content.querySelector(".graphite-pie-icon"))).toBe(true);
   const {PressurePieMenu}=require("../src/pie-menu"),sectors=require("../src/pie-layout").layoutSectors(draft.value,"tools");
   const renderer={doc:h.doc,setIcon:()=>{},holeId:"runtime-parity",menuDefs:h.doc.createElementNS("svg","defs"),
     getPenSettings:()=>require("../src/pen-settings").PEN_DEFAULTS,getPenId:()=>"primary-pen",sectors:()=>sectors,refreshPage:PressurePieMenu.prototype.refreshPage};
@@ -399,6 +399,80 @@ test("layout drag respects its threshold, pointer ownership, invalid drops and c
     h.button(draft.host,"Отменить").emit("click");h.doc.elementFromPoint=()=>null;slots[0].emit("pointerdown",event);slots[0].emit("pointerup",{...event,clientX:60});expect(draft.value).toEqual(before);expect(draft.drag).toBeNull();
     for(const type of ["lostpointercapture","pointercancel"]){slots[0].emit("pointerdown",event);slots[0].emit("pointermove",{...event,clientX:60});slots[0].emit(type,event);expect(draft.drag).toBeNull();expect(drag.ghost).toBeNull();expect(draft.value).toEqual(before);}
     slots[0].emit("pointerdown",{...event,buttons:3});expect(draft.drag).toBeNull();h.modal.forceClose();expect(h.doc.listeners.get("pointerup")?.size||0).toBe(0);
+  }
+});
+
+test("recognition collapses every formatting-dependent block but keeps the independent erase gesture available",async()=>{
+  const h=await harness({automaticFormatting:false},"ergonomics"),{modal}=h;
+  const parents=modal.collapses.map(c=>c.element);
+  expect(parents).toHaveLength(4);expect(parents.every(e=>e.hidden&&e.inert&&e.getAttribute("aria-hidden")==="true")).toBe(true);
+  expect(modal.controls.get("scratchErase").row.closest("[hidden]")).toBeUndefined();
+  expect(modal.controls.get("recognizeLines").row.closest("[hidden]")).toBeTruthy();
+  modal.search.value="Чувствительность линий";modal.search.emit("input");modal.results.querySelector("button").emit("click");
+  expect(h.doc.activeElement).toBe(modal.controls.get("automaticFormatting").focusEl);expect(h.writes).toHaveLength(0);
+  const values=clone(h.store.confirmed);await modal.commit({automaticFormatting:true});
+  expect(parents.every(e=>!e.hidden&&!e.inert)).toBe(true);expect(h.store.confirmed.recognizeLines).toBe(values.recognizeLines);
+  modal.controls.get("lineSensitivity").input.focus();await modal.commit({automaticFormatting:false});
+  expect(h.doc.activeElement).toBe(modal.controls.get("automaticFormatting").focusEl);expect(h.writes).toHaveLength(2);modal.forceClose();
+});
+
+test("details reversals retain normal content and retire their height effects on reduced motion and close",async()=>{
+  const h=await harness(),entry=h.modal.controls.get("zoomSpeed"),details=entry.row.querySelector("details"),summary=details.querySelector("summary"),animations=[];
+  details.getBoundingClientRect=()=>({height:details.open?160:28});summary.getBoundingClientRect=()=>({height:28});
+  details.animate=(frames,options)=>{const animation={frames,options,playState:"running",cancel(){this.playState="idle";}};animations.push(animation);return animation;};
+  summary.emit("click");expect(details.open).toBe(true);expect(animations[0].frames.map(f=>f.height)).toEqual(["28px","160px"]);
+  summary.emit("click");expect(animations[0].playState).toBe("idle");expect(details.open).toBe(true);
+  h.modal.motionQuery.setEnabled(false);expect(details.open).toBe(false);expect(details.style.overflow).toBe("");expect(animations.at(-1).playState).toBe("idle");
+  expect(h.writes).toHaveLength(0);h.modal.forceClose();expect(summary.listeners.get("click").size).toBe(0);
+});
+
+test("hovered layout tools orbit without changing drafts, reverse over gaps and leave no visual layer after cancellation",async()=>{
+  const h=await harness({},"pie"),draft=h.modal.drafts.get("pieLayout"),drag=draft.editor.drag,slots=draft.preview.slots,before=clone(draft.value),animations=[];
+  const animate=Element.prototype.animate;Element.prototype.animate=function(frames,options){const a={element:this,frames,options,playState:"running",cancel(){this.playState="idle";}};animations.push(a);return a;};
+  try{
+    const event={pointerId:1,button:0,buttons:1,clientX:100,clientY:100};let target=slots[3];h.doc.elementFromPoint=()=>target;
+    slots[0].emit("pointerdown",event);slots[0].emit("pointermove",{...event,clientX:160});
+    expect(drag.ghost.style.transform).toBe("translate3d(138px,78px,0)");expect(drag.visual.items.has(3)).toBe(true);
+    const lift=animations.find(a=>a.element===drag.ghost.firstChild);
+    expect(lift.frames[0].transform).toContain("scale(.55)");expect(lift.frames[1].transform).toContain("scale(1.12)");expect(lift.frames.at(-1).transform).toBe("translate(0px, 0px) scale(1)");
+    expect(lift.options.duration).toBe(220);
+    const item=drag.visual.items.get(3),orbit=animations.find(a=>a.element===item.node);
+    expect(orbit.frames.length).toBeGreaterThan(12);
+    for(const frame of orbit.frames){const [x,y]=frame.transform.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/g).map(Number);expect(Math.hypot(x,y)).toBeCloseTo(68,6);}
+    expect(item.mask.querySelectorAll("circle")).toHaveLength(4);expect(draft.value).toEqual(before);expect(h.writes).toHaveLength(0);
+    target=null;slots[0].emit("pointermove",{...event,clientX:180});expect(item.position).toBe(3);expect(orbit.playState).toBe("idle");
+    slots[0].emit("pointercancel",event);expect(drag.visual).toBeNull();expect(drag.ghost).toBeNull();expect(draft.preview.svg.querySelectorAll("mask")).toHaveLength(0);expect(draft.value).toEqual(before);
+    slots[0].emit("pointerdown",event);slots[0].emit("pointermove",{...event,clientX:160});
+    const surface=drag.ghost.firstChild,painted={transform:"matrix(.8, 0, 0, .8, -5, -4)",opacity:".7"};h.win.getComputedStyle=()=>painted;
+    slots[0].emit("pointerup",{...event,clientX:160});
+    expect(animations.filter(a=>a.element===surface).at(-1).frames[0]).toEqual(painted);expect(drag.returning).toBeTruthy();
+    h.modal.motionQuery.setEnabled(false);expect(drag.returning).toBeNull();expect(draft.preview.svg.querySelectorAll("mask")).toHaveLength(0);expect(draft.value).toEqual(before);
+  }finally{if(animate)Element.prototype.animate=animate;else delete Element.prototype.animate;h.modal.forceClose();}
+});
+
+test("surface snapshots remap SVG ids and local references before the original artwork is retired",async()=>{
+  const h=await harness({},"pie"),svg=h.modal.drafts.get("pieLayout").preview.svg;
+  const snapshot=require("../src/menu-motion").cloneMenuSurface(svg).element;
+  const liveIds=new Set(svg.querySelectorAll("[id]").map(e=>e.getAttribute("id"))),ids=new Set(snapshot.querySelectorAll("[id]").map(e=>e.getAttribute("id")));
+  expect(ids.size).toBe(liveIds.size);expect([...ids].some(id=>liveIds.has(id))).toBe(false);
+  for(const element of snapshot.querySelectorAll("[clip-path]")){const id=element.getAttribute("clip-path").slice(5,-1);expect(ids.has(id)).toBe(true);}
+  expect(snapshot.inert).toBe(true);expect(snapshot.getAttribute("aria-hidden")).toBe("true");h.modal.forceClose();
+});
+
+test("moving a shape's inline width control replaces its slot before disposing the old control",async()=>{
+  const h=await harness({},"alternative");h.modal.selectAlternative("wave");
+  const draft=h.modal.drafts.get("alternativeMenus.wave"),menu=draft.preview.slots[2].parentNode,insert=menu.insertBefore.bind(menu);
+  menu.insertBefore=(node,before)=>{if(before.parentNode!==menu)throw Error("insertBefore target was already disposed");return insert(node,before);};
+  draft.preview.slots[2].focus();draft.editor.swap(2,0);
+  expect(draft.value).toEqual(["stroke-width","text-color","quick-highlight"]);expect(draft.preview.slots[0].className).toContain("graphite-width-control");expect(draft.slot).toBe(0);
+  expect(h.writes).toHaveLength(0);h.modal.forceClose();
+});
+
+test("layout action rows end with Clear after both Move buttons",async()=>{
+  for(const category of ["pie","alternative"]){
+    const h=await harness({},category),draft=h.modal.drafts.get(category==="pie"?"pieLayout":"alternativeMenus.ellipse");
+    expect(draft.host.querySelector(".graphite-layout-edit-actions").children.map(button=>button.textContent)).toEqual(["← Передвинуть","Передвинуть →","Очистить слот"]);
+    h.modal.forceClose();
   }
 });
 

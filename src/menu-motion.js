@@ -6,6 +6,7 @@ const MENU_PAGE_MOTION = { duration: 220, easing: "cubic-bezier(.2,.7,.2,1)", fi
 const entrances = new WeakMap();
 const exits = new WeakMap();
 const pages = new WeakMap();
+let snapshotSequence=0;
 
 function finishMenuEntrance(element) { entrances.get(element)?.(); }
 function finishMenuPageTransition(element) { pages.get(element)?.(); }
@@ -15,8 +16,17 @@ function finishMenuMotion(element) { finishMenuEntrance(element); finishMenuPage
 // alone loses scroll/form values and the current Web Animations presentation.
 function cloneMenuSurface(element) {
   const shell = element.cloneNode(true), scroll = [], win = element.ownerDocument.defaultView;
+  const ids=new Map(),prefix=`graphite-snapshot-${++snapshotSequence}-`;
+  const collect=source=>{const id=source.getAttribute("id");if(id&&source.closest("svg"))ids.set(id,`${prefix}${ids.size}`);for(const child of source.children)collect(child);};collect(element);
   const copy = (source, target) => {
-    target.removeAttribute("id");
+    const id=source.getAttribute("id");if(ids.has(id))target.setAttribute("id",ids.get(id));else target.removeAttribute("id");
+    // SVG clips/<use> must resolve inside the snapshot, never against a live
+    // page being hidden or destroyed during this very transition.
+    for(const attribute of target.getAttributeNames?.()||Object.keys(target.attributes||{})){
+      const value=target.getAttribute(attribute);if(!value)continue;
+      const replaced=value.replace(/url\(["']?#([^\s)"']+)["']?\)/g,(match,key)=>ids.has(key)?`url(#${ids.get(key)})`:match);
+      target.setAttribute(attribute,["href","xlink:href"].includes(attribute)&&ids.has(value.slice(1))?`#${ids.get(value.slice(1))}`:replaced);
+    }
     if (source.scrollTop || source.scrollLeft) scroll.push({ target, top: source.scrollTop, left: source.scrollLeft });
     for (const key of ["value", "checked", "indeterminate"]) if (key in source) target[key] = source[key];
     const animations = source.getAnimations?.().filter(animation => animation.effect?.target === source) || [];

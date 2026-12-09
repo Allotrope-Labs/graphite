@@ -21,7 +21,7 @@ function addControl(modal, panel, descriptor, Setting) {
     for(const readout of controls.querySelectorAll(".slider-value"))readout.hidden=true;
     setting.addText(text=>{number=text.inputEl;number.type="number";number.classList.add("graphite-settings-number");});
     number.setAttribute("aria-label",d.label);for(const key of ["min","max","step"])number[key]=d[key];
-    if(d.unit)modal.el("span",controls,"graphite-settings-unit",d.unit);
+    if(d.unit&&!(d.category==="controls"&&d.unit==="×"))modal.el("span",controls,"graphite-settings-unit",d.unit);
   }
   input.id=`graphite-setting-${d.id.replace(/\./g,"-")}`;input.setAttribute("aria-label",d.label);input.setAttribute("aria-describedby",meta.id);
   const entry={input,number,row,component,descriptor:d,editing:false,reason};modal.controls.set(d.id,entry);

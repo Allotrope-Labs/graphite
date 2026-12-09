@@ -1,4 +1,6 @@
 const { createPieIcon } = require("../pie-menu-icons");
+const { LayoutReorder } = require("./layout-reorder");
+const { playMenuPageTransition, finishMenuPageTransition } = require("../menu-motion");
 
 class LayoutDrag {
   constructor(editor) { this.editor=editor;this.modal=editor.modal;this.doc=this.modal.ownerDoc;this.win=this.modal.ownerWin;this.listeners=[]; }
@@ -18,6 +20,7 @@ class LayoutDrag {
   down(event,index) {
     if(this.press||this.modal.closed||this.modal.store.readOnly||event.button!==0||event.isPrimary===false||event.buttons&34)return;
     this.finishMotion();
+    this.editor.finishReorder();this.editor.draft.preview.finishMotion?.();
     this.suppress=false;this.win.clearTimeout(this.suppressTimer);this.editor.select(index);this.press={id:event.pointerId,index,x:event.clientX,y:event.clientY,button:this.slots[index],target:-1,active:false};this.editor.draft.drag=this.press;
     try{this.press.button.setPointerCapture(event.pointerId);}catch{}
   }
@@ -26,36 +29,59 @@ class LayoutDrag {
     if(!press.active&&Math.hypot(event.clientX-press.x,event.clientY-press.y)<6)return;
     event.preventDefault();
     if(!press.active){
+      const origin=this.iconBox(press.index);
       press.active=true;press.button.classList.add("is-drag-source");
+      this.visual=new LayoutReorder(this.editor,press.index);
       const ghost=this.ghost=this.doc.createElement("div"),id=this.editor.ids()[press.index],action=this.editor.actions().find(([key])=>key===id)?.[1];
       ghost.className="graphite-layout-ghost";ghost.setAttribute("aria-hidden","true");
-      ghost.appendChild(createPieIcon(this.doc,action?{...action,settingId:id==="stroke-width"?"width":action.settingId}:{icon:"circle-dashed"},this.modal.setIcon));
+      const surface=this.doc.createElement("div");surface.className="graphite-layout-ghost-surface";ghost.appendChild(surface);
+      surface.appendChild(createPieIcon(this.doc,action?{...action,settingId:id==="stroke-width"?"width":action.settingId}:{icon:"circle-dashed"},this.modal.setIcon));
       this.modal.overlayHost.appendChild(ghost);this.modal.announce(`Перенос: ${this.editor.label(press.index)}. Наведите на другой слот для обмена.`);
+      ghost.classList.add("is-lifting");
+      playMenuPageTransition(this.modal,ghost,[{element:surface,keyframes:[
+        {transform:`translate(${origin.x-event.clientX}px, ${origin.y-event.clientY}px) scale(.55)`,opacity:.45},
+        {transform:"translate(0px, 0px) scale(1.12)",opacity:1,offset:.65},
+        {transform:"translate(0px, 0px) scale(1)",opacity:1}
+      ]}],()=>ghost.classList.remove("is-lifting"));
     }
     this.point={x:event.clientX,y:event.clientY};
     const target=this.doc.elementFromPoint?.(event.clientX,event.clientY),index=this.slots.findIndex(slot=>slot.contains(target));
     press.target=index===press.index?-1:index;
+    this.visual.hover(press.target);
     this.slots.forEach((slot,i)=>slot.classList.toggle("is-drop-target",i===press.target));
     this.ghost.classList.toggle("is-invalid",press.target<0);
     this.editor.dropHint.textContent=press.target>=0?`Обменять «${this.editor.label(press.index)}» и «${this.editor.label(press.target)}»` : "Отпустите вне слотов, чтобы отменить";
     if(this.raf==null){if(this.win.requestAnimationFrame)this.raf=this.win.requestAnimationFrame(()=>this.paint());else this.paint();}
   }
-  paint() { this.raf=null;if(this.ghost&&this.point)this.ghost.style.transform=`translate3d(${this.point.x+14}px,${this.point.y+14}px,0)`; }
+  paint() { this.raf=null;if(this.ghost&&this.point)this.ghost.style.transform=`translate3d(${this.point.x-22}px,${this.point.y-22}px,0)`; }
   up(event) {
     if(this.press?.id!==event.pointerId)return;this.move(event);const press=this.press;if(!press)return;const swap=press.active&&press.target>=0;
     if(press.active){if(this.raf!=null)this.win.cancelAnimationFrame?.(this.raf);this.paint();}
-    const returning=press.active&&!this.modal.motionQuery.matches?this.ghost:null,from=returning?.style.transform;
+    const returning=press.active&&!this.modal.motionQuery.matches?this.ghost:null,from=returning?.style.transform,visual=this.visual;this.visual=null;
+    const surface=returning?.firstChild,painted=surface&&this.win.getComputedStyle?.(surface),lift=painted?{transform:painted.transform,opacity:painted.opacity}:null;
     if(press.active){event.preventDefault();this.suppress=true;this.suppressTimer=this.win.setTimeout(()=>{this.suppress=false;},500);}
-    this.cancel();if(swap&&!this.modal.store.readOnly&&!this.modal.closed)this.editor.swap(press.index,press.target);
-    if(returning?.animate){const box=press.button.getBoundingClientRect();this.returning=returning;this.modal.overlayHost.appendChild(returning);this.returnAnimation=returning.animate([{transform:from,opacity:1},{transform:swap?from:`translate3d(${box.left+box.width/2}px,${box.top+box.height/2}px,0)`,opacity:0}],{duration:swap?100:120,easing:"ease-out"});this.returnAnimation.onfinish=()=>this.finishMotion();}
+    this.cancel();if(swap&&!this.modal.store.readOnly&&!this.modal.closed)this.editor.swap(press.index,press.target,{visual,dragged:true});
+    else if(visual){visual.hover(-1);visual.land(press.index);}
+    if(returning?.animate){
+      const index=swap?press.target:press.index,box=this.iconBox(index);this.returning=returning;this.returnVisual=swap?null:visual;
+      this.modal.overlayHost.appendChild(returning);
+      const effects=[{element:returning,keyframes:[{transform:from,opacity:1},{transform:`translate3d(${box.x-22}px,${box.y-22}px,0) scale(.6)`,opacity:0}]}];
+      if(lift)effects.push({element:surface,keyframes:[lift,{transform:"none",opacity:1}]});
+      playMenuPageTransition(this.modal,returning,effects,()=>{returning.remove();if(this.returning===returning){this.returning=null;this.returnVisual?.destroy();this.returnVisual=null;}});
+    }else if(!swap)visual?.destroy();
   }
-  finishMotion() { this.returnAnimation?.cancel();this.returnAnimation=null;this.returning?.remove();this.returning=null; }
+  iconBox(index) {
+    const preview=this.editor.draft.preview,icon=preview.contents?.[index]?.querySelector(".graphite-pie-icon")||preview.slots[index].querySelector("svg")||preview.slots[index],box=icon.getBoundingClientRect?.();
+    return box?{x:box.left+box.width/2,y:box.top+box.height/2}:{x:this.press?.x||0,y:this.press?.y||0};
+  }
+  finishMotion() { if(this.ghost)finishMenuPageTransition(this.ghost);if(this.returning)finishMenuPageTransition(this.returning);this.returning?.remove();this.returning=null;this.returnVisual?.destroy();this.returnVisual=null; }
   cancel() {
     this.finishMotion();
     const press=this.press;this.press=null;this.editor.draft.drag=null;
+    this.visual?.destroy();this.visual=null;
     if(this.raf!=null)this.win.cancelAnimationFrame?.(this.raf);this.raf=null;this.ghost?.remove();this.ghost=null;
     for(const slot of this.slots||[])slot.classList.remove("is-drag-source","is-drop-target");
-    this.editor.dropHint.textContent="Перетащите действие на другой слот или используйте кнопки обмена.";
+    this.editor.dropHint.textContent="Перетащите действие на другой слот или используйте кнопки перемещения.";
     if(press?.button.hasPointerCapture?.(press.id))press.button.releasePointerCapture(press.id);
   }
   unbind() { this.cancel();for(const remove of this.listeners)remove();this.listeners=[]; }

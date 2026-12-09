@@ -172,6 +172,7 @@ class PieMenuMotion {
         animate(page, id, first.petals.get(id), last.petals.get(id), petalEffects(page, petal, first.petals.get(id)), petalEffects(page, petal, last.petals.get(id)), timing);
       }
     }
+    if(mode==="fan"&&this.view.smoothTrailExit)this.animations.push(this.view.trailLayer.animate([{opacity:1},{opacity:1,offset:.65},{opacity:0}],{duration:this.segment.duration,easing:"linear",fill:"both"}));
     const complete = () => { this.paint(end); this.finish(); }, completed = new Set();
     for (const animation of this.animations) {
       animation.onfinish = () => { completed.add(animation); if (completed.size === this.animations.length) complete(); };

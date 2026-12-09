@@ -775,7 +775,7 @@ class PressurePieMenu {
       revealClip.appendChild(revealCircle); this.menuDefs.appendChild(revealClip);
       const sectorId = `${this.holeId}-${section}-${sector.id}-slot`;
       const sectorClip = createSvgElement(this.doc, "clipPath", { id: sectorId, clipPathUnits: "userSpaceOnUse" });
-      sectorClip.appendChild(createSvgElement(this.doc, "path", { d: sectorPath(sector.angle, INNER_RADIUS, page.revealRadius,0,sector.halfAngle) }));
+      const sectorClipPath=createSvgElement(this.doc,"path",{d:sectorPath(sector.angle,INNER_RADIUS,page.revealRadius,0,sector.halfAngle)});sectorClip.appendChild(sectorClipPath);
       this.menuDefs.appendChild(sectorClip);
       // The slot stays fixed while the entire leaf (including its icon) slides
       // out from behind the central hole. No moving mask replaces its artwork.
@@ -783,7 +783,7 @@ class PressurePieMenu {
       const slot = createSvgElement(this.doc, "g", { "clip-path": `url(#${this.holeId}-${section}-${sector.id})` });
       artwork.appendChild(group); slot.appendChild(petal); sectorSlot.appendChild(slot); surfaces.appendChild(sectorSlot);
       const divider = createSvgElement(this.doc, "path", { class: "graphite-pie-separator", d: dividerPath(sector.angle - sector.halfAngle) });
-      artwork.appendChild(createSvgElement(this.doc, "path", { class: "graphite-pie-inner-collar", d: sectorPath(sector.angle, INNER_RADIUS, INNER_RADIUS + 2,0,sector.halfAngle) }));
+      const collar=createSvgElement(this.doc,"path",{class:"graphite-pie-inner-collar",d:sectorPath(sector.angle,INNER_RADIUS,INNER_RADIUS+2,0,sector.halfAngle)});artwork.appendChild(collar);
       artwork.appendChild(divider);
       const rim = createSvgElement(this.doc, "path", { class: "graphite-pie-rim", d: sectorRimPath(sector.angle,OUTER_RADIUS-.5,sector.halfAngle) });
       artwork.appendChild(rim);
@@ -803,7 +803,7 @@ class PressurePieMenu {
       content.appendChild(item); artwork.appendChild(content);
       // The normal outer rim is also the moving front: one identical stroke
       // travels with the artwork, with no brighter animation-only overlay.
-      page.petals.set(sector.id, { element: petal, artwork, content, divider, rim, revealCircle, sectorId, angle: sector.angle });
+      page.petals.set(sector.id, { element: petal, artwork, content, divider, rim, collar, sectorClipPath, revealCircle, sectorId, angle: sector.angle });
       page.sectorEls.set(sector.id, group); page.contentEls.set(sector.id, item);
       page.labelEls.set(sector.id, { label, detail, icon, iconPosition, item, iconId: sector.icon });
     });
@@ -1391,34 +1391,64 @@ class PressurePieMenu {
   }
 }
 
-// The editor shares the runtime page artwork, without pressure listeners,
-// gesture state, animation pools, actions or a document-backed pen.
-function createPieLayoutPreview(container,{layout,section="tools",setIcon,selected=0}={}) {
+// Only artwork and its visual timeline are shared with the runtime. This view
+// has no pressure input, dispatch, engine or document-backed pen.
+function createPieLayoutPreview(container,{layout,section="tools",setIcon,motionQuery,selected=0}={}) {
   const doc=container.ownerDocument,element=doc.createElement("div");
   element.className="graphite-pie graphite-layout-pie is-open";element.setAttribute("data-section",section);
   const svg=createSvgElement(doc,"svg",{viewBox:"-112 -112 224 224",role:"group","aria-label":"Секторы раскладки Pie"});
   const defs=createSvgElement(doc,"defs"),holeId=`graphite-pie-editor-${++menuSequence}`;
   const clip=createSvgElement(doc,"clipPath",{id:holeId,clipPathUnits:"userSpaceOnUse"});
   clip.appendChild(createSvgElement(doc,"path",{d:annulusPath(INNER_RADIUS,240),"clip-rule":"evenodd"}));defs.appendChild(clip);svg.appendChild(defs);
-  const renderer={doc,setIcon,holeId,menuDefs:defs,getPenSettings:()=>PEN_DEFAULTS,getPenId:()=>"primary-pen",
-    layout:normalizePieLayout(layout),sectors:PressurePieMenu.prototype.sectors,refreshPage:PressurePieMenu.prototype.refreshPage};
-  const page=PressurePieMenu.prototype.buildPage.call(renderer,section);
-  page.element.removeAttribute("aria-hidden");page.badges.remove();svg.appendChild(page.element);element.appendChild(svg);container.appendChild(element);
-  const slots=[...page.sectorEls.values()];
-  slots.forEach((slot,index)=>{slot.removeAttribute("aria-disabled");slot.setAttribute("role","button");slot.setAttribute("tabindex","0");
-    slot.setAttribute("aria-label",`Слот ${index+1}: ${page.labelEls.get(renderer.sectors(section)[index].id).label.textContent||"Пусто"}`);});
-  const select=index=>{for(const [i,slot]of slots.entries()){slot.setAttribute("aria-pressed",String(i===index));slot.classList.toggle("is-active",i===index);}
-    for(const [i,content]of [...page.contentEls.values()].entries())content.classList.toggle("is-active",i===index);};
-  const update=(layout,index=selected)=>{
-    renderer.layout=normalizePieLayout(layout);renderer.refreshPage(page);
-    renderer.sectors(section).forEach((sector,i)=>{
-      const slot=slots[i],content=page.contentEls.get(sector.id);
-      for(const node of [slot,content]){if(sector.reserved)node.setAttribute("data-reserved","true");else node.removeAttribute("data-reserved");}
-      for(const [key,value]of [["data-tool",sector.toolId],["data-setting",sector.settingId]]){if(value)slot.setAttribute(key,value);else slot.removeAttribute(key);}
-      slot.setAttribute("aria-label",`Слот ${i+1}: ${sector.reserved?"Пусто":sector.label}`);
-    });select(index);
+  const renderer={doc,win:doc.defaultView,setIcon,holeId,menuDefs:defs,motionQuery,section,smoothTrailExit:true,now:()=>doc.defaultView.performance.now(),cancelEntryFade(){},getPenSettings:()=>PEN_DEFAULTS,getPenId:()=>"primary-pen",
+    layout:normalizePieLayout(layout),pages:new Map(),transitionLayers:[],sectors:PressurePieMenu.prototype.sectors,refreshPage:PressurePieMenu.prototype.refreshPage};
+  renderer.trailLayer=createSvgElement(doc,"g",{class:"graphite-pie-trails"});svg.appendChild(renderer.trailLayer);
+  renderer.pageLayer=createSvgElement(doc,"g",{class:"graphite-pie-pages"});svg.appendChild(renderer.pageLayer);
+  for(const name of ["tools","settings"]){const page=PressurePieMenu.prototype.buildPage.call(renderer,name);page.badges.style.display="none";renderer.pages.set(name,page);renderer.pageLayer.appendChild(page.element);}
+  for(let i=0;i<8;i++){const layer=PressurePieMenu.prototype.buildTransitionLayer.call(renderer,i);renderer.transitionLayers.push(layer);renderer.trailLayer.appendChild(layer.element);}
+  const motion=new PieMenuMotion(renderer);motion.finish();
+  element.appendChild(svg);container.appendChild(element);
+  const preview={element,svg,slots:[],contents:[],renderer,motion};
+  const select=index=>{selected=index;for(const [i,slot]of preview.slots.entries()){slot.setAttribute("aria-pressed",String(i===index));slot.classList.toggle("is-active",i===index);}
+    for(const [i,content]of preview.contents.entries())content.classList.toggle("is-active",i===index);};
+  const update=(layout,index=selected,nextSection=renderer.section)=>{
+    const changed=renderer.section!==nextSection;renderer.layout=normalizePieLayout(layout);renderer.section=nextSection;element.setAttribute("data-section",nextSection);
+    for(const [name,page]of renderer.pages){
+      renderer.refreshPage(page);const active=name===nextSection;page.element.setAttribute("aria-hidden",String(!active));page.element.style.pointerEvents=active?"":"none";
+      renderer.sectors(name).forEach((sector,i)=>{
+        const slot=page.sectorEls.get(sector.id),content=page.contentEls.get(sector.id);
+        slot.style.pointerEvents=active?"":"none";
+        slot.setAttribute("role","button");slot.setAttribute("tabindex",active?"0":"-1");slot.removeAttribute("aria-disabled");
+        for(const node of [slot,content]){if(sector.reserved)node.setAttribute("data-reserved","true");else node.removeAttribute("data-reserved");}
+        for(const [key,value]of [["data-tool",sector.toolId],["data-setting",sector.settingId]]){if(value)slot.setAttribute(key,value);else slot.removeAttribute(key);}
+        slot.setAttribute("aria-label",`Слот ${i+1}: ${sector.reserved?"Пусто":sector.label}`);
+      });
+    }
+    const page=renderer.pages.get(nextSection);preview.page=page;preview.slots=[...page.sectorEls.values()];preview.contents=[...page.contentEls.values()];select(index);
+    if(changed)motion.play(page);
   };
-  update(layout,selected);return {element,slots,select,update,contents:[...page.contentEls.values()],destroy:()=>element.remove()};
+  const finishCount=()=>require("./menu-motion").finishMenuPageTransition(element);
+  const transitionCount=previous=>{
+    finishCount();if(motionQuery?.matches||!element.animate)return;
+    const prior=previous.renderer.sectors(previous.renderer.section),next=renderer.sectors(renderer.section),effects=[],page=preview.page;
+    // Chromium does not implement inert on SVGElement. Keep the retired SVG
+    // inside its inert HTML surface so its old slots cannot receive focus.
+    const snapshot=require("./menu-motion").cloneMenuSurface(previous.element),old=snapshot.element;
+    Object.assign(old.style,{position:"absolute",inset:"0",width:"100%",height:"100%",margin:"0",transform:"none",pointerEvents:"none",zIndex:"0"});
+    element.prepend(old);snapshot.restoreScroll();
+    effects.push({element:old,keyframes:[{opacity:1},{opacity:0,offset:.85},{opacity:0}]});
+    for(const sector of next){
+      const from=prior.find(item=>item.id===sector.id)||{angle:sector.angle,halfAngle:0},petal=page.petals.get(sector.id),slot=page.sectorEls.get(sector.id);
+      for(const [node,path]of [[slot.querySelector("path"),(a,h)=>sectorPath(a,INNER_RADIUS,OUTER_RADIUS,0,h)],[petal.sectorClipPath,(a,h)=>sectorPath(a,INNER_RADIUS,page.revealRadius,0,h)],[petal.collar,(a,h)=>sectorPath(a,INNER_RADIUS,INNER_RADIUS+2,0,h)],[petal.divider,(a,h)=>dividerPath(a-h)],[petal.rim,(a,h)=>sectorRimPath(a,OUTER_RADIUS-.5,h)]]){
+        effects.push({element:node,keyframes:[{d:`path("${path(from.angle,from.halfAngle)}")`},{d:`path("${path(sector.angle,sector.halfAngle)}")`}]});
+      }
+      const start=polar(from.angle,68),end=polar(sector.angle,68);
+      effects.push({element:page.contentEls.get(sector.id),keyframes:[{translate:`${start.x-end.x}px ${start.y-end.y}px`,opacity:from.halfAngle?1:0},{translate:"0px 0px",opacity:1}]});
+    }
+    require("./menu-motion").playMenuPageTransition(renderer,element,effects,()=>old.remove());
+  };
+  Object.assign(preview,{select,update,transitionCount,finishMotion:()=>{finishCount();motion.finish();},destroy:()=>{finishCount();motion.destroy();element.remove();}});
+  update(layout,selected);return preview;
 }
 
 module.exports = {

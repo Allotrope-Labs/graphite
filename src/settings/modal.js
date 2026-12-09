@@ -10,6 +10,7 @@ const { SettingsScrollRegion } = require("./scroll-region");
 const { OptionPicker, segmented } = require("./option-picker");
 const { LayoutEditor, SHAPE_LABELS } = require("./layout-editor");
 const { HudButtonInput } = require("../hud-button-input");
+const { SettingsCollapse, animateDetails } = require("./disclosure");
 const { playMenuEntrance, playMenuExit, finishMenuExits, finishMenuMotion, cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition } = require("../menu-motion");
 const equal = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -61,6 +62,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.nav = this.el("nav",body,"graphite-settings-nav"); this.nav.setAttribute("aria-label","Категории настроек");
       this.navIndicator = this.el("div",this.nav,"graphite-settings-nav-indicator");this.navIndicator.setAttribute("aria-hidden","true");
       this.work = this.el("main",body,"graphite-settings-work");
+      this.panelViewport=this.el("div",this.work,"graphite-settings-panel-viewport");
+      this.collapses=[];
       this.disposables.push(new SettingsScrollRegion(this.work,{label:"Содержимое настроек"}),new SettingsScrollRegion(this.nav,{label:"Категории настроек"}));
       this.navButtons = CATEGORIES.map(item => {
         const button = this.button(this.nav,"",() => this.selectCategory(item.id));
@@ -68,11 +71,11 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         this.el("span",button,"graphite-settings-nav-label",item.label);button.setAttribute("aria-label",item.label);
         button.dataset.category = item.id; return button;
       });
-      this.navResize=()=>{this.finishCalibrationTransition();this.moveNavIndicator(true);};
+      this.navResize=()=>{finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();for(const draft of this.drafts.values()){draft.cancelDrag();draft.finishMotion();}this.moveNavIndicator(true);};
       this.navObserver=this.ownerWin.ResizeObserver?new this.ownerWin.ResizeObserver(this.navResize):null;
       this.navObserver?.observe(this.nav);for(const button of this.navButtons)this.navObserver?.observe(button);
       this.ownerWin.addEventListener("resize",this.navResize);
-      this.motionChange=()=>{for(const el of [this.contentEl,this.overlayHost])el.classList.toggle("graphite-no-animations",this.motionQuery.matches);if(this.motionQuery.matches){this.panelAnimation?.cancel();this.searchAnimation?.cancel();this.finishCalibrationTransition();for(const draft of this.drafts.values())draft.finishMotion?.();}this.moveNavIndicator(true);};
+      this.motionChange=()=>{for(const el of [this.contentEl,this.overlayHost])el.classList.toggle("graphite-no-animations",this.motionQuery.matches);if(this.motionQuery.matches){this.panelAnimation?.cancel();this.searchAnimation?.cancel();finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();for(const disposable of this.disposables)disposable.finish?.();for(const draft of this.drafts.values())draft.finishMotion?.();}this.moveNavIndicator(true);};
       this.motionQuery.addEventListener("change",this.motionChange);this.motionChange();
       this.nav.addEventListener("keydown",event => {
         const index = this.navButtons.indexOf(this.ownerDoc.activeElement);
@@ -98,7 +101,15 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     announce(text) { if(this.live)this.live.textContent=text; }
     groupControls(panel,category) {
-      for(const [id,label]of GROUPS[category]||[]){const group=this.el("section",panel,"graphite-settings-group");group.dataset.group=id;this.el("h4",group,"graphite-settings-group-title",label);for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id))this.addControl(group,d);}
+      for(const [id,label]of GROUPS[category]||[]){
+        const dependent=category==="ergonomics"&&id!=="automatic",whole=dependent&&id!=="gestures";
+        const wrapper=whole?this.el("div",panel,"graphite-settings-dependent-group"):null;
+        const group=this.el("section",wrapper||panel,"graphite-settings-group");group.dataset.group=id;
+        this.el("h4",group,"graphite-settings-group-title",label);
+        const dependentRows=dependent&&!whole?this.el("div",group,"graphite-settings-dependent-group"):null;
+        for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id))this.addControl(d.id==="scratchErase"?group:dependentRows||group,d);
+        if(dependent){const collapse=new SettingsCollapse(this,wrapper||dependentRows);this.collapses.push(collapse);this.disposables.push(collapse);collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:false});}
+      }
     }
     moveNavIndicator(immediate=false) {
       const button=this.navButtons?.find(button=>button.dataset.category===this.category);
@@ -119,14 +130,18 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     selectCategory(id) {
       if (!this.work) { this.category = id; return; }
       if (!CATEGORIES.some(item => item.id === id)) id = "controls";
+      if(this.category===id&&this.panels.has(id))return;
       const previous=this.panels.get(this.category);
+      if(this.categoryTransitionDepth>=2)finishMenuPageTransition(this.panelViewport);
+      const before=previous&&!this.motionQuery.matches?{...cloneMenuSurface(this.panelViewport),rect:this.panelViewport.getBoundingClientRect?.(),scroll:this.work.scrollTop}:null;
+      const depth=(this.categoryTransitionDepth||0)+1;
+      finishMenuPageTransition(this.panelViewport);
       if(this.category!==id){
         this.finishCalibrationTransition();
         finishMenuExits(this);
-        if(previous){const shell=playMenuExit(this,previous,{owner:this.work,zIndex:"1002"});if(shell){shell.classList.add("graphite-settings");const box=this.work.getBoundingClientRect(),rect=previous.getBoundingClientRect();shell.style.clipPath=`inset(${Math.max(0,box.top-rect.top)}px ${Math.max(0,rect.right-box.right)}px ${Math.max(0,rect.bottom-box.bottom)}px ${Math.max(0,box.left-rect.left)}px)`;}}
         this.overlays.close(false);this.recorder?.suspend?.();
         for(const entry of this.controls.values())if(entry.pointer!=null)entry.cancel();
-        for(const draft of this.drafts.values())draft.cancelDrag();
+        for(const draft of this.drafts.values()){draft.cancelDrag();draft.finishMotion();}
         this.piePanel?.suspend?.();
       }
       if(previous)previous.graphiteScrollTop=this.work.scrollTop;
@@ -134,7 +149,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       for (const [key,panel] of this.panels) panel.hidden = key !== id;
       let panel = this.panels.get(id);
       if (!panel) {
-        panel = this.el("section",this.work,"graphite-settings-panel"); this.panels.set(id,panel);
+        panel = this.el("section",this.panelViewport,"graphite-settings-panel"); this.panels.set(id,panel);
         panel.setAttribute("aria-label",CATEGORIES.find(item => item.id === id).label);
         this.el("h3",panel,"",CATEGORIES.find(item => item.id === id).label);
         if (id === "controls") this.el("p",panel,"graphite-settings-help","Нижняя кнопка пера / Space: перемещение на холсте, альтернативные действия у фигуры; в открытом Pie — смена страницы.");
@@ -150,6 +165,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if (id === "vdb") this.mountVdb(panel);
         if (id === "appearance") this.mountPaper(panel);
         if(id!=="alternative")this.writeButton(panel,"Сбросить параметры раздела",() => this.resetCategory(id),"graphite-settings-reset is-quiet");
+        animateDetails(this,panel);
       }
       panel.hidden = false;
       this.work.scrollTop=panel.graphiteScrollTop||0;
@@ -159,7 +175,18 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       }
       this.moveNavIndicator();
       this.refresh();
-      this.panelAnimation?.cancel();if(panel.animate&&!this.motionQuery.matches)this.panelAnimation=panel.animate([{opacity:.4,transform:"translateY(5px)"},{opacity:1,transform:"translateY(0)"}],{duration:180,easing:"cubic-bezier(.2,.75,.25,1)"});
+      if(before&&panel.animate&&!this.motionQuery.matches){
+        const old=before.element;old.classList.add("graphite-settings-category-snapshot");
+        const height=Math.max(before.rect?.height||0,panel.getBoundingClientRect?.().height||0),after=panel.getBoundingClientRect?.().height||0;
+        Object.assign(old.style,{position:"absolute",left:"0",top:`${this.work.scrollTop-before.scroll}px`,width:"100%",height:`${height}px`,margin:"0",pointerEvents:"none",zIndex:"2"});
+        this.panelViewport.prepend(old);before.restoreScroll();
+        this.categoryTransitionDepth=depth;
+        this.panelViewport.style.overflow="clip";
+        playMenuPageTransition(this,this.panelViewport,[
+          {element:old,keyframes:[{opacity:1},{opacity:0}]},
+          {element:this.panelViewport,keyframes:[{height:`${before.rect?.height||after}px`},{height:`${after}px`}]}
+        ],()=>{old.remove();this.panelViewport.style.overflow="";this.categoryTransitionDepth=0;});
+      }
     }
     addControl(panel,d) {
       return require("./controls").addControl(this,panel,d,Setting);
@@ -179,6 +206,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         ? `Не удалось сохранить: ${this.store.error?.message || "ошибка записи"}` : this.store.status === "saving" ? "Сохранение…" : "Сохранено";
       this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
       for(const element of this.contentEl.querySelectorAll("[data-settings-write]"))element.disabled=!!this.store.readOnly;
+      for(const collapse of this.collapses)collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:this.category==="ergonomics"});
       for (const [path,entry] of this.controls) {
         if(this.store.readOnly&&entry.editing)entry.cancel();
         if (!entry.editing) entry.show(this.failed.has(path) ? this.failed.get(path) : get(this.store.value,path));
@@ -213,7 +241,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         this.selectCategory(item.category); this.results.hidden = true;
         if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
         if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
-        const entry = this.controls.get(item.id); const target = entry?.focusEl || this.drafts.get(item.id)?.host.querySelector("button,[role=button]") || (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));
+        const entry = this.controls.get(item.id),collapsed=entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
+        const target = (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) || this.drafts.get(item.id)?.host.querySelector("button,[role=button]") || (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));
+        if(collapsed)this.announce("Включите автоформатирование, чтобы открыть найденную настройку.");
         target?.scrollIntoView?.({block:"center"}); target?.focus();
         const row=entry?.row||this.drafts.get(item.id)?.host;if(row?.animate&&!this.motionQuery.matches){this.searchAnimation?.cancel();this.searchAnimation=row.animate([{backgroundColor:"var(--background-modifier-hover)"},{backgroundColor:"transparent"}],{duration:600});}
       },undefined,this.searchBindings);
@@ -232,7 +262,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if(this.closed||!Object.hasOwn(SHAPE_LABELS,primitive)||!this.alternativeContent)return;
       const previous=this.drafts.get(`alternativeMenus.${this.alternativeShape}`);
       if(previous&&this.alternativeShape!==primitive){
-        previous.cancelDrag();previous.editor.picker.close(false);previous.host.remove();
+        previous.cancelDrag();previous.finishMotion();previous.editor.picker.close(false);previous.host.remove();
       }
       this.alternativeShape=primitive;this.shapePicker.setValue(primitive);
       const draft=this.drafts.get(`alternativeMenus.${primitive}`);
@@ -323,8 +353,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.calibrationTransitionDepth=depth;
       this.calibrationTransition=playMenuPageTransition(this,viewport,[
         {element:viewport,keyframes:[{height:`${before.rect.height}px`,maxHeight},{height:`${rect.height}px`,maxHeight}]},
-        {element:next,keyframes:[{translate:`${direction*100}% 0`,opacity:.65},{translate:"0% 0",opacity:1}]},
-        {element:old,keyframes:[{translate:"0% 0",opacity:1},{translate:`${-direction*24}% 0`,opacity:.65}]}
+        {element:next,keyframes:[{translate:`${direction*100}% 0`,opacity:1,minHeight:maxHeight},{translate:"0% 0",opacity:1,minHeight:maxHeight}]},
+        {element:old,keyframes:[{translate:"0% 0",opacity:1},{translate:`${-direction*24}% 0`,opacity:1}]}
       ],()=>{old.remove();this.calibrationTransition=null;this.calibrationTransitionDepth=0;});
     }
     finishCalibrationTransition() { if(this.calibrationViewport)finishMenuPageTransition(this.calibrationViewport); }
@@ -401,7 +431,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     showPrompt(message,actions) {
       if(!this.prompt)this.promptFocus=this.ownerDoc.activeElement;
-      finishMenuExits(this);finishMenuMotion(this.prompt);this.finishCalibrationTransition();
+      finishMenuExits(this);finishMenuMotion(this.prompt);finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();
       for(const binding of this.promptBindings||[])binding.destroy();this.promptBindings=[];
       this.overlays.close(false);this.prompt?.remove();this.piePanel?.suspend?.();this.recorder?.suspend?.();for(const draft of this.drafts.values())draft.cancelDrag();const prompt = this.prompt = this.el("div",this.contentEl,"graphite-settings-prompt");
       for(const child of this.contentEl.children)if(child!==prompt)child.inert=true;
@@ -454,7 +484,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     onClose() {
       this.closed=true;
       this.unsubscribe?.(); this.unsubscribeHardware?.();
-      finishMenuExits(this);finishMenuMotion(this.prompt);this.finishCalibrationTransition();
+      finishMenuExits(this);finishMenuMotion(this.prompt);finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();
       this.navObserver?.disconnect();this.navAnimation?.cancel();this.panelAnimation?.cancel();this.searchAnimation?.cancel();this.navAnimation=null;this.motionQuery?.destroy();
       this.ownerWin?.removeEventListener("resize",this.navResize);
       this.ownerWin?.removeEventListener("keydown",this.keyHandler,true);

@@ -7,6 +7,6 @@ class SettingsOverlays {
   destroy() { while(this.close(false)) {} }
 }
 function isSettingsControl(target) {
-  return !!target?.closest?.("button,input,textarea,select,[role=combobox],[role=listbox],[role=option],[role=switch],[data-settings-keys],[contenteditable=true]");
+  return !!target?.closest?.("button,input,textarea,select,summary,[role=combobox],[role=listbox],[role=option],[role=switch],[data-settings-keys],[contenteditable=true]");
 }
 module.exports={SettingsOverlays,isSettingsControl};
