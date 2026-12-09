@@ -82,6 +82,14 @@ describe("settings normalization and migration",()=>{
 });
 
 describe("confirmed settings coordinator",()=>{
+  test("repeated layout assignments round-trip through migration, Apply, disk reload and a new store",async()=>{
+    const model=memory(),layout=clone(model.store.confirmed.pieLayout);
+    for(const count of [6,8])for(const page of ["tools","settings"])layout.profiles[count][page]=Array(count).fill(page==="tools"?"scissors":"smoothing");
+    const alternativeMenus=Object.fromEntries(["ellipse","wave","rectangle"].map(primitive=>[primitive,Array(3).fill("stroke-width")]));
+    await model.store.update({pieLayout:layout,alternativeMenus});await model.store.reload();const reopened=memory(model.disk());
+    for(const store of [model.store,reopened.store]){expect(store.confirmed.pieLayout).toEqual(layout);expect(store.confirmed.alternativeMenus).toEqual(alternativeMenus);}
+    expect(migrateSettings(model.disk())).toEqual(model.disk());
+  });
   test("failed edits never reach runtime or resurrect when a queued disjoint edit succeeds",async()=>{
     const model=memory(),gate=deferred();let count=0;
     model.store.write=async data=>{if(++count===1)await gate.promise;model.setDisk(data);model.writes.push(clone(data));};

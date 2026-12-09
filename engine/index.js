@@ -687,12 +687,29 @@ class GraphiteEngine {
     }
     stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
     this.bindStrokeToEllipse(stroke, meta);
-    if (this.document.captureInk || meta.preserveInk || this.options.automaticFormatting === false) {
+    if (this.document.captureInk || meta.preserveInk) {
       stroke.preserveInk = true;
       stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
       this.document.addWetStroke(stroke);
       record("stroke");
       return stroke;
+    }
+    if (this.options.automaticFormatting === false) {
+      // Raw ink still accepts the independently enabled arrow gesture. Keep
+      // its transient originals eligible without exposing preserved ink to
+      // ordinary geometry/symbol recognition or changing capture mode.
+      const content=this.getContentStrokes(),live=new Map(this.document.wetStrokes.filter(item=>!item.primitive&&!item.manualTransform&&!item.writingText).map(item=>[item.id,item])),startedAt=stroke.startedAt;
+      const recent=this.recentGestureStrokes.filter(item=>live.has(item.id)&&JSON.stringify(live.get(item.id).points)===JSON.stringify(item.points)&&sameInkKind(stroke,live.get(item.id))&&item.createdAt<=startedAt);
+      const windowStart=recent.reduce((earliest,item)=>startedAt-item.createdAt<=ARROW_GAP_MS?Math.min(earliest,item.startedAt??item.createdAt):earliest,startedAt);
+      this.recentGestureStrokes=recent.filter(item=>windowStart-item.createdAt<=ARROW_GAP_MS);
+      const raw={...stroke,points:stroke.points.map(point=>({...point}))},arrow=this.options.arrowGestures?recognizeArrow(stroke,this.recentGestureStrokes,startedAt):null;
+      const originals=arrow?.stroke?[raw,...content.filter(item=>arrow.consumed.includes(item.id))]:[];
+      if(arrow?.stroke&&canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)){
+        stroke=arrow.stroke;stroke.originIds=originIds(originals);this.lastStrokeChange.nodesChanged=true;
+        if(!this.document.removeStrokes(arrow.consumed,stroke))this.document.addWetStroke(stroke);
+        this.recentGestureStrokes=[];record("arrow");return stroke;
+      }
+      stroke.preserveInk=true;this.document.addWetStroke(stroke);this.recentGestureStrokes.push(raw);record("stroke");return stroke;
     }
     const deferLines = this.options.deferPrimitives && !meta.resolvePrimitives;
     const existingIds = new Set(this.getContentStrokes().filter(item =>

@@ -12,8 +12,8 @@ working optional symbol packs.
 - Meaningful groups and detailed help for all 50 settings, including defaults,
   storage scope, application timing and explanations for inactive dependencies.
   Search includes aliases, units, technical IDs, layouts and calibration pages.
-- Keyboard-accessible option lists with action icons, descriptions, type-ahead
-  search and reasons for unavailable duplicate assignments. Short choices use
+- Keyboard-accessible option lists with action icons in both the selected value
+  and available choices, descriptions and type-ahead search. Short choices use
   segmented controls; scrolling retains wheel, keyboard and pointer support.
 - Visible drag-and-drop in Pie and shape-menu editors: a 6 CSS px threshold,
   centered icon-only preview with pickup/landing/return motion, source/target
@@ -35,9 +35,15 @@ working optional symbol packs.
 - Add interruptible surface exits and directional calibration motion. Closed
   surfaces release input immediately; live reduced-motion changes finish effects.
 - Animate 6/8-sector editor geometry, use runtime Pie motion for alternate pages,
-  and collapse formatting-dependent settings while leaving scratch erase available.
+  and collapse formatting-dependent settings while leaving arrow gestures and
+  scratch erase available with their independent switches.
 - Order layout actions as Move left, Move right, then Clear. In wide shape-menu
   editors, align the buttons with the drag hint and the assignment list above them.
+  Match the list's width and both edges to the actual three-button group.
+- Allow repeated tools in every Pie profile/page and shape layout, including
+  persistence and runtime menus. Repeated width controls share the menu's scope
+  and synchronize after an edit.
+- Keep each choice's detailed explanation on a separate line.
 - Animate details in normal flow and remove standalone multiplier labels beneath
   navigation-speed sliders.
 - Version settings and symbol preferences as **2**. First-run settings enable the
@@ -50,6 +56,14 @@ working optional symbol packs.
 
 ### Fixed
 
+- Move the original shape-menu buttons and their text during hover/button swaps
+  while fixed slots retain input and focus. Pickup lifts only the source icon;
+  drop continues from its painted position without replacing the width control.
+- Use the actual custom width and smoothing artwork in assignment pickers.
+- Prevent Obsidian's HTML-only hover tooltips from throwing on settings SVGs
+  while preserving their accessible names.
+- Recognize arrow gestures with automatic formatting off while retaining raw
+  ink for ordinary strokes and respecting explicit capture and gesture switches.
 - Handle the first mouse or pen tap after a focus change. Captured element blur
   no longer cancels a button press intended for the newly focused control.
 - Make optional-pack switches affect both default and personal recognition and

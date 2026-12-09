@@ -19,9 +19,16 @@ describe("alternative tool group", () => {
   test("configured fixed slots reject rectangle-only actions and all-empty layouts suppress the indicator", () => {
     const registry=createAlternativeActionRegistry(),shape=wave(),text=ink("text",[[40,70],[40,80]]);
     registry.configure({wave:["callout","text-color","text-color"],ellipse:[null,null,null],rectangle:[null,"callout",null]});
-    expect(registry.menus.get("wave").slots.map(slot=>slot.toolId)).toEqual([null,"text-color",null]);
+    expect(registry.menus.get("wave").slots.map(slot=>slot.toolId)).toEqual([null,"text-color","text-color"]);
     expect(registry.resolve(shape,{strokes:[shape,text]}).id).toBe("wave");
     registry.configure({wave:[null,null,null]});expect(registry.resolve(shape,{strokes:[shape,text]})).toBeNull();
+  });
+  test("each shape retains three independent slots for the same tool or inline width control",()=>{
+    const registry=createAlternativeActionRegistry();
+    for(const primitive of ["ellipse","wave","rectangle"])for(const id of ["text-color","stroke-width"]){
+      registry.configure({[primitive]:Array(3).fill(id)});const slots=registry.menus.get(primitive).slots;
+      expect(slots.map(slot=>slot.toolId)).toEqual(Array(3).fill(id));expect(new Set(slots.map(slot=>slot.id)).size).toBe(3);expect(slots.every(slot=>registry.toolFor(slot)?.id===id)).toBe(true);
+    }
   });
   test("rectangle common selection excludes crossing, touching, source, bbox-only and partial logical ink", () => {
     const shape=ink("frame",[[50,0],[100,50],[50,100],[0,50],[50,0]]);shape.primitive="rectangle";

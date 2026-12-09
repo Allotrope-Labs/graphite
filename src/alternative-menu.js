@@ -201,7 +201,7 @@ class AlternativeActionMenu {
     if (this.view?.colorPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.tagPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.filePicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
-    for (const control of this.controls) if (control.handlePointer(event)) return true;
+    for (const control of this.controls) if (control.handlePointer(event)) { this.refreshControls(control); return true; }
     if (this.pointer) {
       if (event.pointerId !== this.pointer.id) return false;
       this.consume(event);
@@ -234,9 +234,14 @@ class AlternativeActionMenu {
     if (press?.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
   }
 
+  refreshControls(active) {
+    if(active.pointer || active.keyboard)return;
+    for(const control of this.controls)if(control!==active && control.session===active.session)control.refresh();
+  }
+
   keyDown(event) {
     if (!this.isOpen) return false;
-    for (const control of this.controls) if (control.keyDown(event)) return true;
+    for (const control of this.controls) if (control.keyDown(event)) { this.refreshControls(control); return true; }
     if (event.code === "Enter") {
       const item = this.buttons.find(item => !item.control && item.element === this.doc.activeElement), target = this.target;
       if (!item || !target) return false;
@@ -244,7 +249,7 @@ class AlternativeActionMenu {
     }
     return false;
   }
-  keyUp(event) { return this.controls.some(control => control.keyUp(event)); }
+  keyUp(event) { for(const control of this.controls)if(control.keyUp(event)){this.refreshControls(control);return true;}return false; }
 
   destroy() { this.reset(); this.element.remove(); }
 }

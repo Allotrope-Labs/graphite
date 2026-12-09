@@ -78,6 +78,8 @@
 .graphite-settings-nav-icon svg { width: 18px; height: 18px; }
 .graphite-settings-nav-label { min-width: 0; }
 .graphite-settings :focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
+/* Obsidian's aria-label tooltips call HTMLElement-only methods on SVG nodes. */
+.graphite-settings svg { --no-tooltip: true; }
 .graphite-settings-row { gap: 16px; align-items: center; }
 .graphite-settings-row .setting-item-info { min-width: 0; }
 .graphite-settings-row .setting-item-control { flex-wrap: nowrap; gap: 8px; max-width: 52%; min-width: 0; }
@@ -138,10 +140,14 @@
 .graphite-layout-alternative .graphite-alternative-indicator { position: absolute; left: -30px; bottom: 0; }
 .graphite-layout-alternative .graphite-alternative-menu { position: relative; left: auto; bottom: auto; width: 100%; }
 .graphite-settings .graphite-layout-alternative .graphite-alternative-slot { height: 34px; min-height: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.graphite-layout-alternative [aria-pressed="true"] { border-color: var(--interactive-accent); box-shadow: inset 0 0 0 1px var(--interactive-accent); }
+.graphite-layout-shape-slot { position: relative; height: 34px; outline: none; cursor: pointer; }
+.graphite-layout-shape-slot > * { pointer-events: none; width: 100%; height: 34px; box-sizing: border-box; }
+.graphite-layout-shape-slot > .graphite-width-control { height: 34px; }
+.graphite-layout-alternative [aria-pressed="true"] > * { border-color: var(--interactive-accent); box-shadow: inset 0 0 0 1px var(--interactive-accent); }
+.graphite-layout-shape-slot:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
 .graphite-layout-alternative .graphite-width-control { cursor: pointer; }
 .graphite-layout-alternative .graphite-width-slider { pointer-events: none; }
-.graphite-layout-body:not(.is-pie) .graphite-layout-assignment { display: grid; grid-template-columns: minmax(0, 1fr) minmax(min-content, 1fr); gap: 12px 24px; }
+.graphite-layout-body:not(.is-pie) .graphite-layout-assignment { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 12px 24px; }
 .graphite-layout-body:not(.is-pie) .graphite-layout-slot-heading { grid-column: 1 / -1; margin: 0; }
 .graphite-layout-body:not(.is-pie) .graphite-layout-edit-actions { grid-column: 2; grid-row: 3; margin-top: 0; }
 .graphite-layout-body:not(.is-pie) .graphite-layout-assignment { text-align: right; }
@@ -214,6 +220,7 @@
 .graphite-setting-details { font-size: var(--font-ui-smaller); margin-top: 6px; color: var(--text-muted); line-height: 1.5; }
 .graphite-setting-details summary { cursor: pointer; width: fit-content; border-radius: var(--radius-s); padding: 4px 0; min-height: 28px; }
 .graphite-setting-details p { margin: 6px 0; }
+.graphite-setting-details .graphite-setting-help { white-space: pre-line; }
 .graphite-setting-meta { opacity: .85; }
 .graphite-setting-dependency { font-size: var(--font-ui-smaller); color: var(--text-warning); margin: 8px 0 0; line-height: 1.5; }
 .graphite-settings-row.is-dependent .setting-item-name { color: var(--text-muted); }
@@ -241,7 +248,7 @@
 .graphite-settings-overlays :focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .graphite-settings-overlays [hidden] { display: none !important; }
 .graphite-option-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; max-width: 100%; text-align: left; }
-.graphite-option-picker > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.graphite-option-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .graphite-option-chevron { display: flex; flex: 0 0 16px; color: var(--text-muted); }
 .graphite-option-chevron svg { width: 16px; height: 16px; }
 .graphite-option-list { position: fixed; z-index: 12000; overflow: auto; overscroll-behavior: contain; padding: 6px; box-sizing: border-box; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); box-shadow: var(--shadow-l); }
@@ -251,6 +258,7 @@
 .graphite-settings-overlays .graphite-option[aria-selected="true"] { background: var(--background-modifier-active-hover); }
 .graphite-option[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .graphite-option-icon { display: flex; width: 20px; flex: 0 0 20px; }
+.graphite-option-icon[hidden] { display: none; }
 .graphite-option-icon svg { width: 20px; height: 20px; }
 .graphite-option-check { width: 16px; flex: 0 0 16px; color: var(--text-accent); }
 .graphite-segmented { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-secondary); max-width: 100%; flex-wrap: wrap; }
@@ -271,22 +279,20 @@
 .graphite-recorder-files { margin-top: 16px; color: var(--text-muted); }
 .graphite-recorder-files summary { cursor: pointer; padding: 8px 0; }
 .graphite-recorder-files input { max-width: 100%; display: block; margin: 12px 0; }
-.graphite-layout-assignment > .graphite-option-picker { width: 100%; }
+.graphite-layout-assignment > .graphite-option-picker { width: 100%; margin-left: auto; }
 .graphite-layout-reset-note { flex: 1 1 180px; font-size: var(--font-ui-smaller); color: var(--text-muted); line-height: 1.4; margin: 0; }
 .graphite-layout-preview [role="button"] { touch-action: none; user-select: none; }
 .graphite-layout-pie [aria-pressed="true"] .graphite-pie-sector-shape { stroke: var(--interactive-accent); stroke-width: 2; }
 .graphite-layout-pie .is-drag-source .graphite-pie-sector-shape { fill: var(--graphite-surface-raised); }
 .graphite-layout-pie .is-drop-target .graphite-pie-sector-shape { stroke: var(--interactive-accent); stroke-width: 3; fill: color-mix(in srgb, var(--interactive-accent) 24%, var(--background-primary)); }
-.graphite-layout-alternative .is-drag-source { border-style: dashed; }
+.graphite-layout-alternative .is-drag-source > * { border-style: dashed; }
 .graphite-layout-pie .is-layout-lifted { visibility: hidden; }
 .graphite-layout-pie.is-reordering .graphite-pie-icon-position { transform: none; transition: none; }
-.graphite-layout-alternative .is-layout-lifted { color: transparent; }
-.graphite-layout-alternative .is-layout-lifted > * { visibility: hidden; }
+.graphite-layout-alternative .is-layout-icon-lifted { visibility: hidden; }
+.graphite-layout-alternative.is-reordering .graphite-layout-shape-slot > * { transition: none; }
 .graphite-layout-alternative { position: relative; }
 .graphite-layout-reorder { pointer-events: none; }
 .graphite-layout-alternative > .graphite-layout-reorder { position: absolute; inset: 0; z-index: 2; }
-.graphite-layout-moving-slot { position: absolute; top: 0; left: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px; margin: -17px 0 0; translate: -50% 0; box-sizing: border-box; color: var(--text-normal); background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); font-size: var(--font-ui-small); }
-.graphite-layout-moving-slot > svg { width: 20px; height: 20px; flex: 0 0 20px; }
 .graphite-layout-reorder .graphite-pie-icon { color: var(--text-normal); }
 .graphite-layout-alternative .is-drop-target { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .graphite-settings-overlays .graphite-layout-ghost { position: fixed; top: 0; left: 0; z-index: 13000; pointer-events: none; width: 44px; height: 44px; }

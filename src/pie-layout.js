@@ -26,11 +26,10 @@ function normalizePieLayout(raw) {
   for (const count of [6,8]) {
     profiles[count] = {};
     for (const page of ["tools","settings"]) {
-      const input = raw?.profiles?.[count]?.[page], seen = new Set();
+      const input = raw?.profiles?.[count]?.[page];
       profiles[count][page] = Array.from({ length: count }, (_, index) => {
         const id = Array.isArray(input) ? input[index] ?? null : DEFAULT_LAYOUT.profiles[count][page][index];
-        if (!allowedPieAction(id) || seen.has(id)) return null;
-        seen.add(id); return id;
+        return allowedPieAction(id) ? id : null;
       });
     }
   }

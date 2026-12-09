@@ -1446,6 +1446,16 @@ describe("stroke width control and contextual editing", () => {
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(saves()).toBe(0);
     menu.close(); expect(view.widthSession).toBeNull();
   });
+  test("repeated inline width tools share one scope, synchronize after edits and clean up every control",()=>{
+    const {view,menu,pen,open,saves}=setup();menu.registry.configure({wave:Array(3).fill("stroke-width")});view.syncWetPaths();open();
+    const controls=menu.controls.slice(),scope=menu.scope;expect(controls).toHaveLength(3);expect(new Set(controls.map(control=>control.element)).size).toBe(3);expect(controls.every(control=>control.session===scope)).toBe(true);
+    controls.forEach(control=>control.rail.getBoundingClientRect=()=>({left:100,top:20,right:300,bottom:22,width:200,height:2}));
+    view.onPointerDown(pen(200,20,"pointerdown",controls[1].slider));view.onPointerEnd(pen(200,20,"pointerup",controls[1].slider));
+    expect(saves()).toBe(1);expect(controls.map(control=>control.readout.textContent)).toEqual(Array(3).fill("+75%"));
+    controls[2].slider.focus();const key={code:"ArrowRight",target:controls[2].slider,preventDefault(){},stopPropagation(){}};view.onKeyDown(key);view.onKeyUp(key);
+    expect(saves()).toBe(2);expect(controls.map(control=>control.readout.textContent)).toEqual(Array(3).fill("+90%"));
+    menu.close();expect(controls.every(control=>control.destroyed&&control.element.parentNode===null)).toBe(true);expect(scope.closed).toBe(true);expect(view.widthSession).toBeNull();
+  });
   test("the Alt surface enters like the file catalog once per open and settles before its child is measured", () => {
     const { view, menu, open, document, timers, advance, attachColors } = setup();
     const picker = attachColors();

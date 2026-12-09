@@ -72,7 +72,8 @@ class LayoutDrag {
   }
   iconBox(index) {
     const preview=this.editor.draft.preview,icon=preview.contents?.[index]?.querySelector(".graphite-pie-icon")||preview.slots[index].querySelector("svg")||preview.slots[index],box=icon.getBoundingClientRect?.();
-    return box?{x:box.left+box.width/2,y:box.top+box.height/2}:{x:this.press?.x||0,y:this.press?.y||0};
+    const content=!this.editor.isPie&&preview.contents?.[index]?.getBoundingClientRect?.(),slot=!this.editor.isPie&&preview.slots[index].getBoundingClientRect?.();
+    return box?{x:box.left+box.width/2-(content&&slot?content.left-slot.left:0),y:box.top+box.height/2-(content&&slot?content.top-slot.top:0)}:{x:this.press?.x||0,y:this.press?.y||0};
   }
   finishMotion() { if(this.ghost)finishMenuPageTransition(this.ghost);if(this.returning)finishMenuPageTransition(this.returning);this.returning?.remove();this.returning=null;this.returnVisual?.destroy();this.returnVisual=null; }
   cancel() {

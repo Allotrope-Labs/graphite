@@ -9,11 +9,10 @@ function actionAllowed(id, primitive) {
 function normalizeAlternativeMenus(raw) {
   const result = {};
   for (const primitive of Object.keys(DEFAULT_ALTERNATIVE_MENUS)) {
-    const slots = raw?.[primitive], seen = new Set();
+    const slots = raw?.[primitive];
     result[primitive] = Array.from({length:3}, (_,index) => {
       const id = Array.isArray(slots) ? slots[index] ?? null : DEFAULT_ALTERNATIVE_MENUS[primitive][index];
-      if (!actionAllowed(id,primitive) || seen.has(id)) return null;
-      seen.add(id); return id;
+      return actionAllowed(id,primitive) ? id : null;
     });
   }
   return result;

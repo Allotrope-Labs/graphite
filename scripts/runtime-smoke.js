@@ -39,6 +39,22 @@ async function main() {
     assert.ok(engine.getContentStrokes().every(stroke=>!stroke.symbol));
     checks.push("3 stays ink despite exact brace-labelled calibration");
 
+    const gestureOptions={cellSize:16,automaticFormatting:false,arrowGestures:true,scratchErase:true,symbols:{enabled:true}};
+    const gestures=new GraphiteEngine(gestureOptions);
+    gestures.addStroke(points([[5,300],[90,300]]),{id:"raw-gesture-target",createdAt:1000});
+    const rawPoints=structuredClone(gestures.getContentStrokes()[0].points);
+    gestures.addStroke(points([[0,0],[200,0]]),{id:"raw-arrow-shaft",createdAt:3000});
+    for(const operation of ["primitive-preview","preview"])await run(gestures,operation);
+    const arrow=gestures.addStroke(points([[175,-20],[200,0],[175,20]]),{id:"raw-arrow-head",startedAt:3200,createdAt:3400});
+    assert.equal(arrow.primitive,"arrow");
+    assert.deepEqual(gestures.getContentStrokes().find(stroke=>stroke.id==="raw-gesture-target").points,rawPoints);
+    const erase=points([[0,282],[12,318],[24,282],[36,318],[48,282],[60,318],[72,282],[84,318],[96,282]]);
+    assert.equal(gestures.addStroke(erase).gesture,"erase");assert.equal(gestures.undo(),"erase");assert.equal(gestures.redo(),"erase");
+    for(const operation of ["primitive-preview","preview","compile"])await run(gestures,operation);
+    const gestureReload=new GraphiteEngine(gestureOptions);gestureReload.load(gestures.serialize());
+    assert.equal(gestureReload.getContentStrokes().length,1);assert.deepEqual(gestureReload.getContentStrokes()[0].arrow,arrow.arrow);
+    checks.push("arrow and scratch-erase gestures stay independent of autoformatting through worker previews, Undo, compile and reload");
+
     const linked=new GraphiteEngine({cellSize:16,smoothingCells:0,blockingMaxGapCells:0,symbols:{enabled:false}});
     for(const [id,x]of [["source",100],["target",400]])linked.addStroke([{x,y:100},{x:x+20,y:110}],{id,preserveInk:true});
     const link=linked.links.create(["source"],["target"]);

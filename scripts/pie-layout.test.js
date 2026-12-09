@@ -11,11 +11,17 @@ function menu(layout){
   const point=(angle,radius=70)=>({x:300+radius*Math.cos(angle*Math.PI/180),y:300+radius*Math.sin(angle*Math.PI/180)});
   open();return {pie,point,open};
 }
-test("Pie profiles preserve fixed empty slots, reject forbidden actions and deduplicate per page",()=>{
+test("Pie profiles preserve repeated assignments and fixed empty slots while rejecting forbidden actions",()=>{
   const raw={count:8,profiles:{6:{tools:[null,"scissors",null,null,null,null]},8:{tools:["transform","transform","stroke-link","flashcard","comment-pen",null,null,null],settings:["width","scissors",null,"width",null,null,null,null]}}};
   const normalized=normalizePieLayout(raw);expect(normalized.profiles[6].tools).toEqual(raw.profiles[6].tools);
-  expect(normalized.profiles[8].tools).toEqual(["transform",null,null,null,"comment-pen",null,null,null]);expect(normalized.profiles[8].settings).toEqual(["width","scissors",null,null,null,null,null,null]);
+  expect(normalized.profiles[8].tools).toEqual(["transform","transform",null,null,"comment-pen",null,null,null]);expect(normalized.profiles[8].settings).toEqual(["width","scissors",null,"width",null,null,null,null]);
   expect(normalizePieLayout(normalized)).toEqual(normalized);expect(layoutSectors(normalized)).toHaveLength(8);
+});
+test("repeated actions release independently from every slot in both profiles and pages",()=>{
+  for(const count of [6,8])for(const page of ["tools","settings"])for(const id of ["scissors","width","smoothing"]){
+    const layout=normalizePieLayout({count,profiles:{[count]:{[page]:Array(count).fill(id)}}});
+    for(let index=0;index<count;index++){const {pie,point}=menu(layout);pie.section=page;const sample=point(-90+index*360/count),result=pie.release({clientX:sample.x,clientY:sample.y});expect(result.item.actionId).toBe(id);expect(result.item.id).toBe(layoutSectors(layout,page)[index].id);pie.destroy();}
+  }
 });
 test("six and eight sector centers and both sides of every boundary match their action slots",()=>{
   for(const count of [6,8]){

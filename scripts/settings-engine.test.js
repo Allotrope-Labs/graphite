@@ -109,6 +109,16 @@ test("recognition cache includes options and disabled detectors/master keep raw 
   const oval=createStroke(Array.from({length:81},(_,i)=>({x:150+80*Math.cos(i*Math.PI/40),y:150+50*Math.sin(i*Math.PI/40),t:i*8})));
   expect(detectEllipse(oval,{recognizeEllipses:false})).toBeNull();expect(detectLine(stroke,{recognizeLines:false})).toBeNull();
 });
+test("arrow gestures remain independent of automatic formatting through history, compile and reload",()=>{
+  for(const paths of [[sample([[0,0],[200,0],[170,-20],[200,0],[175,25]])],[sample([[0,0],[200,0]]),sample([[170,-20],[200,0],[175,25]])],[sample([[0,0],[200,0]]),sample([[200,0],[170,-20]]),sample([[200,0],[175,25]])]]){
+    const engine=new GraphiteEngine({...config,automaticFormatting:false,arrowGestures:true});let arrow;
+    paths.forEach((points,index)=>{arrow=engine.addStroke(points,{id:`source-${index}`,createdAt:1000+index*300,startedAt:900+index*300});});
+    expect(arrow.primitive).toBe("arrow");expect(engine.getContentStrokes()).toHaveLength(1);expect(engine.undo()).toBe("arrow");expect(engine.redo()).toBe("arrow");engine.preparePrimitiveStrokes();engine.compileWetStrokes();
+    const reloaded=new GraphiteEngine({...config,automaticFormatting:false,arrowGestures:true});reloaded.load(engine.serialize());expect(reloaded.getContentStrokes()[0].arrow).toEqual(arrow.arrow);
+  }
+  for(const mode of ["disabled","capture","preserve"]){const engine=new GraphiteEngine({...config,automaticFormatting:false,arrowGestures:mode!=="disabled"});if(mode==="capture")engine.document.captureInk=true;const points=sample([[0,0],[200,0],[170,-20],[200,0],[175,25]]),stroke=engine.addStroke(points,{preserveInk:mode==="preserve"});expect(stroke.primitive).toBeUndefined();expect(stroke.preserveInk).toBe(true);}
+  for(const mode of ["compile","moved","timeout"]){const engine=new GraphiteEngine({...config,automaticFormatting:false,arrowGestures:true}),shaft=engine.addStroke(sample([[0,0],[200,0]]),{createdAt:1000});if(mode==="compile")engine.compileWetStrokes();if(mode==="moved")shaft.points=shaft.points.map(point=>({...point,y:point.y+500}));const head=engine.addStroke(sample([[170,-20],[200,0],[175,25]]),{createdAt:mode==="timeout"?10000:1400});expect(head.primitive,mode).toBeUndefined();expect(engine.getContentStrokes()).toHaveLength(2);}
+});
 test("strict, standard and soft presets accept geometric positives and reject non-geometric negatives",()=>{
   const rect=sample([[0,0],[200,0],[200,120],[0,120],[0,0]]),corner=sample([[0,0],[200,0],[200,120]]);
   const triangle=sample([[0,0],[200,0],[100,150],[0,0]]),oval=Array.from({length:81},(_,i)=>({x:150+100*Math.cos(i*Math.PI/40),y:150+70*Math.sin(i*Math.PI/40),t:i*8}));

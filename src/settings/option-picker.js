@@ -3,17 +3,19 @@ const { HudButtonInput } = require("../hud-button-input");
 const { playMenuExit, finishMenuExits } = require("../menu-motion");
 // Native buttons keep Enter/Space semantics; the popup implements a listbox.
 class OptionPicker {
-  constructor(parent,{label,options=[],value="",onChange=()=>{},overlays,motionQuery,setIcon}={}) {
-    this.doc=parent.ownerDocument;this.win=this.doc.defaultView;Object.assign(this,{label,options,value,onChange,overlays,motionQuery,setIcon});this.overlayHost=overlays?.host||this.doc.body;
+  constructor(parent,{label,options=[],value="",onChange=()=>{},overlays,motionQuery,setIcon,createIcon}={}) {
+    this.doc=parent.ownerDocument;this.win=this.doc.defaultView;Object.assign(this,{label,options,value,onChange,overlays,motionQuery,setIcon,createIcon});this.overlayHost=overlays?.host||this.doc.body;
     this.button=this.doc.createElement("button");this.button.type="button";this.button.className="graphite-option-picker";
     this.button.setAttribute("role","combobox");this.button.setAttribute("aria-haspopup","listbox");this.button.setAttribute("aria-expanded","false");this.button.setAttribute("aria-label",label);
-    this.text=this.doc.createElement("span");this.button.appendChild(this.text);
+    this.icon=this.doc.createElement("span");this.icon.className="graphite-option-icon";this.icon.setAttribute("aria-hidden","true");this.button.appendChild(this.icon);
+    this.text=this.doc.createElement("span");this.text.className="graphite-option-value";this.button.appendChild(this.text);
     const chevron=this.doc.createElement("span");chevron.className="graphite-option-chevron";chevron.setAttribute("aria-hidden","true");setIcon?.(chevron,"chevrons-up-down");if(!setIcon)chevron.textContent="⌃⌄";this.button.appendChild(chevron);parent.appendChild(this.button);
     this.input=new HudButtonInput(this.button,{activate:()=>{if(this.popup)this.close();else this.open();}});
     this.key=event=>{if(["ArrowDown","ArrowUp","Home","End"].includes(event.key)){event.preventDefault();this.open(event.key==="ArrowUp"||event.key==="End"?-1:1);}};this.button.addEventListener("keydown",this.key);this.setValue(value);
   }
   setOptions(options) { this.options=options;this.setValue(this.value);if(this.popup)this.close(false);return this; }
-  setValue(value) { this.value=String(value??"");this.text.textContent=this.options.find(item=>String(item.value)===this.value)?.label||"Пусто";return this; }
+  renderIcon(element,option) { element.replaceChildren();const artwork=option&&this.createIcon?.(option,this.doc);if(artwork)element.appendChild(artwork);else if(option?.icon)this.setIcon?.(element,option.icon);element.hidden=!element.firstChild; }
+  setValue(value) { this.value=String(value??"");const option=this.options.find(item=>String(item.value)===this.value);this.text.textContent=option?.label||"Пусто";this.renderIcon(this.icon,option);return this; }
   setDisabled(disabled) { this.button.disabled=disabled;if(disabled)this.close(false);return this; }
   open(direction=1) {
     if(this.button.disabled||this.popup)return;
@@ -22,7 +24,7 @@ class OptionPicker {
     (this.overlays?.host||this.doc.body).appendChild(popup);this.button.setAttribute("aria-controls",popup.id);this.button.setAttribute("aria-expanded","true");
     this.rowInputs=[];this.items=this.options.map((option,index)=>{
       const row=this.doc.createElement("button");row.type="button";row.className="graphite-option";row.id=`${popup.id}-${index}`;row.tabIndex=-1;row.setAttribute("role","option");row.setAttribute("aria-selected",String(String(option.value)===this.value));row.setAttribute("aria-disabled",String(!!option.disabled));
-      if(option.icon&&this.setIcon){const icon=this.doc.createElement("span");icon.className="graphite-option-icon";icon.setAttribute("aria-hidden","true");this.setIcon(icon,option.icon);row.appendChild(icon);}
+      const icon=this.doc.createElement("span");icon.className="graphite-option-icon";icon.setAttribute("aria-hidden","true");this.renderIcon(icon,option);if(!icon.hidden)row.appendChild(icon);
       const content=this.doc.createElement("span"),title=this.doc.createElement("span");title.textContent=option.label;content.appendChild(title);
       if(option.description){const desc=this.doc.createElement("small");desc.textContent=option.description;content.appendChild(desc);}row.appendChild(content);
       const check=this.doc.createElement("span");check.className="graphite-option-check";check.setAttribute("aria-hidden","true");check.textContent=String(option.value)===this.value?"✓":"";row.appendChild(check);

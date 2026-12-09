@@ -15,7 +15,7 @@ function createAlternativeLayoutPreview(container,{primitive,ids,actions,setIcon
   const anchor=doc.createElement("div");anchor.className="graphite-alternative-anchor is-visible is-open";element.appendChild(anchor);
   const indicator=doc.createElement("div");indicator.className="graphite-alternative-indicator";indicator.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)indicator.appendChild(doc.createElement("span"));anchor.appendChild(indicator);
   const menu=doc.createElement("div");menu.className="graphite-alternative-menu";menu.setAttribute("role","group");menu.setAttribute("aria-label","Слоты альтернативного меню");anchor.appendChild(menu);
-  const controls=new Map(),slots=[];
+  const controls=new Map(),slots=[],contents=[];
   const makeSlot=(id,index)=>{
     const tool=actionAllowed(id,primitive)?actions.get(id):null;
     let slot;
@@ -23,18 +23,21 @@ function createAlternativeLayoutPreview(container,{primitive,ids,actions,setIcon
       const session={valid:false,preview:null,state:()=>({count:1,increase:0,mixed:false}),cancel(){}};
       const control=new StrokeWidthControl({svg:container,motionQuery},session);controls.set(index,control);slot=control.element;
       // Selection edits the layout, never the sample's ink width.
-      control.slider.tabIndex=-1;control.slider.setAttribute("aria-hidden","true");slot.tabIndex=0;menu.classList.add("has-inline-control");
+      control.slider.tabIndex=-1;control.slider.setAttribute("aria-hidden","true");menu.classList.add("has-inline-control");
     }else slot=createAlternativeSlot(doc,{tool,setIcon}).element;
-    slot.setAttribute("role","button");slot.removeAttribute("aria-disabled");slot.setAttribute("aria-label",`Слот ${index+1}: ${tool?.label||"Пусто"}`);
+    // Fixed wrappers own focus, capture and hit testing. Only their inert
+    // presentation moves, including the actual inline width control.
+    slot.inert=true;slot.setAttribute("aria-hidden","true");slot.tabIndex=-1;
     return slot;
   };
   let current=[];
   const update=(next,index=selected)=>{
-    next.forEach((id,i)=>{if(slots[i]&&current[i]===id)return;const previous=slots[i],focused=previous?.contains(doc.activeElement),oldControl=controls.get(i);controls.delete(i);const slot=makeSlot(id,i);if(previous?.parentNode===menu)menu.insertBefore(slot,previous);else menu.appendChild(slot);oldControl?.destroy();previous?.remove();slots[i]=slot;if(focused)slot.focus({preventScroll:true});});current=next.slice();
+    next.forEach((id,i)=>{if(!slots[i]){const slot=doc.createElement("div");slot.className="graphite-layout-shape-slot";slot.setAttribute("role","button");slot.tabIndex=0;slots[i]=slot;menu.appendChild(slot);}if(current[i]!==id||!contents[i]){const oldControl=controls.get(i);controls.delete(i);const content=makeSlot(id,i);slots[i].replaceChildren(content);oldControl?.destroy();contents[i]=content;}slots[i].setAttribute("aria-label",`Слот ${i+1}: ${actions.get(id)?.label||"Пусто"}`);});current=next.slice();
     anchor.classList.toggle("has-inline-control",controls.size>0);menu.classList.toggle("has-inline-control",controls.size>0);select(index);
   };
   const select=index=>slots.forEach((slot,i)=>slot.setAttribute("aria-pressed",String(i===index)));
-  update(ids,selected);return {element,slots,select,update,destroy:()=>{for(const control of controls.values())control.destroy();controls.clear();element.remove();}};
+  const exchange=(a,b)=>{[contents[a],contents[b]]=[contents[b],contents[a]];[current[a],current[b]]=[current[b],current[a]];const first=controls.get(a),second=controls.get(b);controls.delete(a);controls.delete(b);if(first)controls.set(b,first);if(second)controls.set(a,second);slots[a].appendChild(contents[a]);slots[b].appendChild(contents[b]);};
+  update(ids,selected);return {element,slots,contents,select,update,exchange,destroy:()=>{for(const control of controls.values())control.destroy();controls.clear();element.remove();}};
 }
 
 module.exports={createAlternativeLayoutPreview};

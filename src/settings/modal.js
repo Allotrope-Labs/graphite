@@ -102,13 +102,12 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     announce(text) { if(this.live)this.live.textContent=text; }
     groupControls(panel,category) {
       for(const [id,label]of GROUPS[category]||[]){
-        const dependent=category==="ergonomics"&&id!=="automatic",whole=dependent&&id!=="gestures";
-        const wrapper=whole?this.el("div",panel,"graphite-settings-dependent-group"):null;
+        const dependent=category==="ergonomics"&&!["automatic","gestures"].includes(id);
+        const wrapper=dependent?this.el("div",panel,"graphite-settings-dependent-group"):null;
         const group=this.el("section",wrapper||panel,"graphite-settings-group");group.dataset.group=id;
         this.el("h4",group,"graphite-settings-group-title",label);
-        const dependentRows=dependent&&!whole?this.el("div",group,"graphite-settings-dependent-group"):null;
-        for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id))this.addControl(d.id==="scratchErase"?group:dependentRows||group,d);
-        if(dependent){const collapse=new SettingsCollapse(this,wrapper||dependentRows);this.collapses.push(collapse);this.disposables.push(collapse);collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:false});}
+        for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id))this.addControl(group,d);
+        if(dependent){const collapse=new SettingsCollapse(this,wrapper);this.collapses.push(collapse);this.disposables.push(collapse);collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:false});}
       }
     }
     moveNavIndicator(immediate=false) {

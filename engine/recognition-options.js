@@ -18,6 +18,7 @@ function recognitionFor(stroke, options) {
   return stroke?.recognitionProfile ? { ...options, ...normalizeRecognition(stroke.recognitionProfile) } : options;
 }
 function primitiveEnabled(kind, options) {
+  if (kind === "arrow") return options.arrowGestures !== false;
   if (options.automaticFormatting === false) return false;
   const key = { line: "recognizeLines", rectangle: "recognizeRectangles", angle: "recognizeAngles",
     "open-rectangle": "recognizeAngles", ellipse: "recognizeEllipses", wave: "recognizeWaves", arrow: "arrowGestures" }[kind];

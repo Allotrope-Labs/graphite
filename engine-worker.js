@@ -3042,6 +3042,8 @@ var require_recognition_options = __commonJS((exports2, module2) => {
     return stroke?.recognitionProfile ? { ...options, ...normalizeRecognition(stroke.recognitionProfile) } : options;
   }
   function primitiveEnabled(kind, options) {
+    if (kind === "arrow")
+      return options.arrowGestures !== false;
     if (options.automaticFormatting === false)
       return false;
     const key = {
@@ -14135,10 +14137,33 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
       this.bindStrokeToEllipse(stroke, meta);
-      if (this.document.captureInk || meta.preserveInk || this.options.automaticFormatting === false) {
+      if (this.document.captureInk || meta.preserveInk) {
         stroke.preserveInk = true;
         stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
         this.document.addWetStroke(stroke);
+        record("stroke");
+        return stroke;
+      }
+      if (this.options.automaticFormatting === false) {
+        const content = this.getContentStrokes(), live = new Map(this.document.wetStrokes.filter((item) => !item.primitive && !item.manualTransform && !item.writingText).map((item) => [item.id, item])), startedAt2 = stroke.startedAt;
+        const recent = this.recentGestureStrokes.filter((item) => live.has(item.id) && JSON.stringify(live.get(item.id).points) === JSON.stringify(item.points) && sameInkKind(stroke, live.get(item.id)) && item.createdAt <= startedAt2);
+        const windowStart2 = recent.reduce((earliest, item) => startedAt2 - item.createdAt <= ARROW_GAP_MS ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest, startedAt2);
+        this.recentGestureStrokes = recent.filter((item) => windowStart2 - item.createdAt <= ARROW_GAP_MS);
+        const raw = { ...stroke, points: stroke.points.map((point) => ({ ...point })) }, arrow2 = this.options.arrowGestures ? recognizeArrow(stroke, this.recentGestureStrokes, startedAt2) : null;
+        const originals = arrow2?.stroke ? [raw, ...content.filter((item) => arrow2.consumed.includes(item.id))] : [];
+        if (arrow2?.stroke && canCombineSources(originals, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves)) {
+          stroke = arrow2.stroke;
+          stroke.originIds = originIds(originals);
+          this.lastStrokeChange.nodesChanged = true;
+          if (!this.document.removeStrokes(arrow2.consumed, stroke))
+            this.document.addWetStroke(stroke);
+          this.recentGestureStrokes = [];
+          record("arrow");
+          return stroke;
+        }
+        stroke.preserveInk = true;
+        this.document.addWetStroke(stroke);
+        this.recentGestureStrokes.push(raw);
         record("stroke");
         return stroke;
       }

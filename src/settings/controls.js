@@ -6,7 +6,7 @@ function addControl(modal, panel, descriptor, Setting) {
   const d=presentation(descriptor),setting=new Setting(panel).setName(d.label).setDesc(d.description);
   const row=setting.settingEl;row.classList.add("graphite-settings-row",`graphite-settings-${d.type}-row`);row.dataset.setting=d.id;
   const controls=setting.controlEl,details=modal.el("details",setting.infoEl,"graphite-setting-details");
-  modal.el("summary",details,"","Подробнее");modal.el("p",details,"",d.help);
+  modal.el("summary",details,"","Подробнее");modal.el("p",details,"graphite-setting-help",d.help);
   const meta=modal.el("p",details,"graphite-setting-meta",`По умолчанию: ${defaultLabel(d)} · ${APPLY_LABELS[d.apply]}. ${d.scope==="device"?modal.store.deviceStorage.label:"Общее для хранилища"}.`);
   meta.id=`graphite-setting-help-${d.id.replace(/\./g,"-")}`;
   const reason=modal.el("p",setting.infoEl,"graphite-setting-dependency");reason.hidden=true;

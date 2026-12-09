@@ -373,7 +373,7 @@ test("layout drag exchanges only a confirmed drop and alternative previews never
   }
   h.modal.selectCategory("alternative");h.modal.selectAlternative("ellipse");drag();expect(draft.value).toEqual([before[1],before[0],before[2]]);expect(draft.dirty).toBe(true);expect(h.writes).toHaveLength(0);
   h.modal.selectAlternative("wave");
-  const wave=h.modal.drafts.get("alternativeMenus.wave"),control=wave.preview.slots[2];expect(control.className).toContain("graphite-width-control");
+  const wave=h.modal.drafts.get("alternativeMenus.wave"),control=wave.preview.contents[2];expect(control.className).toContain("graphite-width-control");
   const slot=wave.preview.slots[0];slot.emit("pointerdown",{pointerId:9,button:0,clientX:0,clientY:0});h.modal.forceClose();expect(slot.hasPointerCapture(9)).toBe(false);expect(control.parentNode).toBeNull();
 });
 
@@ -402,10 +402,11 @@ test("layout drag respects its threshold, pointer ownership, invalid drops and c
   }
 });
 
-test("recognition collapses every formatting-dependent block but keeps the independent erase gesture available",async()=>{
+test("recognition collapses formatting-dependent blocks while both independent gestures stay available",async()=>{
   const h=await harness({automaticFormatting:false},"ergonomics"),{modal}=h;
   const parents=modal.collapses.map(c=>c.element);
-  expect(parents).toHaveLength(4);expect(parents.every(e=>e.hidden&&e.inert&&e.getAttribute("aria-hidden")==="true")).toBe(true);
+  expect(parents).toHaveLength(3);expect(parents.every(e=>e.hidden&&e.inert&&e.getAttribute("aria-hidden")==="true")).toBe(true);
+  const arrow=modal.controls.get("arrowGestures");expect(arrow.row.closest("[hidden]")).toBeUndefined();expect(arrow.reason.hidden).toBe(true);
   expect(modal.controls.get("scratchErase").row.closest("[hidden]")).toBeUndefined();
   expect(modal.controls.get("recognizeLines").row.closest("[hidden]")).toBeTruthy();
   modal.search.value="Чувствительность линий";modal.search.emit("input");modal.results.querySelector("button").emit("click");
@@ -459,12 +460,12 @@ test("surface snapshots remap SVG ids and local references before the original a
   expect(snapshot.inert).toBe(true);expect(snapshot.getAttribute("aria-hidden")).toBe("true");h.modal.forceClose();
 });
 
-test("moving a shape's inline width control replaces its slot before disposing the old control",async()=>{
+test("moving a shape's inline width control keeps fixed slots and the same live presentation",async()=>{
   const h=await harness({},"alternative");h.modal.selectAlternative("wave");
-  const draft=h.modal.drafts.get("alternativeMenus.wave"),menu=draft.preview.slots[2].parentNode,insert=menu.insertBefore.bind(menu);
+  const draft=h.modal.drafts.get("alternativeMenus.wave"),slots=draft.preview.slots.slice(),control=draft.preview.contents[2],menu=slots[2].parentNode,insert=menu.insertBefore.bind(menu);
   menu.insertBefore=(node,before)=>{if(before.parentNode!==menu)throw Error("insertBefore target was already disposed");return insert(node,before);};
   draft.preview.slots[2].focus();draft.editor.swap(2,0);
-  expect(draft.value).toEqual(["stroke-width","text-color","quick-highlight"]);expect(draft.preview.slots[0].className).toContain("graphite-width-control");expect(draft.slot).toBe(0);
+  expect(draft.value).toEqual(["stroke-width","text-color","quick-highlight"]);expect(draft.preview.contents[0]).toBe(control);expect(draft.preview.slots).toEqual(slots);expect(draft.slot).toBe(0);
   expect(h.writes).toHaveLength(0);h.modal.forceClose();
 });
 
@@ -475,13 +476,52 @@ test("layout action rows end with Clear after both Move buttons",async()=>{
     h.modal.forceClose();
   }
 });
+test("layout pickers show the actual selected artwork, including custom width and smoothing icons",async()=>{
+  const {STROKE_WIDTH_ICON}=require("../src/stroke-width-icon");
+  for(const category of ["pie","alternative"]){
+    const h=await harness({},category),draft=h.modal.drafts.get(category==="pie"?"pieLayout":"alternativeMenus.ellipse"),picker=draft.editor.picker;
+    picker.button.getBoundingClientRect=()=>({left:100,top:100,right:450,bottom:140,width:350});picker.open();
+    for(const [index,option]of picker.options.entries())if(option.value){expect(picker.items[index].querySelector("svg").querySelectorAll("path").length).toBeGreaterThan(0);picker.setValue(option.value);expect(picker.icon.hidden).toBe(false);expect(picker.icon.querySelectorAll("path").map(path=>path.getAttribute("d"))).toEqual(picker.items[index].querySelectorAll("path").map(path=>path.getAttribute("d")));}
+    picker.setValue(category==="pie"?"width":"stroke-width");expect(picker.icon.querySelectorAll("path").map(path=>path.getAttribute("d"))).toEqual(STROKE_WIDTH_ICON.map(([d])=>d));
+    picker.setValue("");expect(picker.icon.hidden).toBe(true);expect(picker.icon.children).toHaveLength(0);h.modal.forceClose();
+  }
+});
+test("every editor permits repeated assignments and persists them without disabling another slot",async()=>{
+  const h=await harness({},"pie"),pie=h.modal.drafts.get("pieLayout");
+  for(const count of [6,8]){pie.value.count=count;for(const page of ["tools","settings"]){pie.page=page;pie.editor.refresh();for(let slot=0;slot<2;slot++){pie.editor.select(slot);expect(pie.editor.picker.options.find(option=>option.value==="width").disabled).toBeUndefined();pie.editor.picker.onChange("width");}}}
+  expect(await h.modal.applyDraft("pieLayout")).toBe(true);
+  for(const count of [6,8])for(const page of ["tools","settings"])expect(h.store.confirmed.pieLayout.profiles[count][page].slice(0,2)).toEqual(["width","width"]);
+  h.modal.selectCategory("alternative");
+  for(const primitive of ["ellipse","wave","rectangle"]){h.modal.selectAlternative(primitive);const path=`alternativeMenus.${primitive}`,draft=h.modal.drafts.get(path);for(let slot=0;slot<3;slot++){draft.editor.select(slot);draft.editor.picker.onChange("stroke-width");}expect(draft.preview.contents.every(node=>node.querySelector("svg"))).toBe(true);expect(await h.modal.applyDraft(path)).toBe(true);expect(h.store.confirmed.alternativeMenus[primitive]).toEqual(Array(3).fill("stroke-width"));}
+  h.modal.forceClose();
+});
+test("shape pickup lifts only the source icon and hover moves original buttons with text while hit slots stay fixed",async()=>{
+  const h=await harness({},"alternative"),draft=h.modal.drafts.get("alternativeMenus.ellipse"),preview=draft.preview,slots=preview.slots.slice(),contents=preview.contents.slice(),before=clone(draft.value),animations=[];
+  const animate=Element.prototype.animate;Element.prototype.animate=function(frames){const animation={element:this,frames,playState:"running",cancel(){this.playState="idle";}};animations.push(animation);return animation;};
+  try{
+    slots.forEach((slot,i)=>slot.getBoundingClientRect=()=>({left:0,top:i*38,right:240,bottom:i*38+34,width:240,height:34}));preview.element.getBoundingClientRect=()=>({left:0,top:0});
+    const drag=draft.editor.drag,event={pointerId:2,button:0,buttons:1,clientX:20,clientY:16};let target=slots[0];h.doc.elementFromPoint=()=>target;
+    slots[0].emit("pointerdown",event);slots[0].emit("pointermove",{...event,clientX:30});
+    expect(contents[0].textContent).toContain("Ссылка на штрих");expect(contents[0].querySelector(".graphite-alternative-icon").className).toContain("is-layout-icon-lifted");expect(contents[1].querySelector(".is-layout-icon-lifted")).toBeNull();expect(draft.value).toEqual(before);
+    target=slots[2];slots[0].emit("pointermove",{...event,clientY:90});
+    for(const index of [0,2]){expect(drag.visual.items.get(index).node).toBe(contents[index]);expect(animations.some(a=>a.element===contents[index]&&a.frames.at(-1).transform.includes(index===0?"76px":"-76px"))).toBe(true);}
+    expect(preview.slots).toEqual(slots);expect(preview.contents).toEqual(contents);expect(draft.value).toEqual(before);
+    slots[0].emit("pointerup",{...event,clientY:90});expect(preview.slots).toEqual(slots);expect(preview.contents).toEqual([contents[2],contents[1],contents[0]]);expect(draft.value).toEqual([before[2],before[1],before[0]]);
+    h.modal.motionQuery.setEnabled(false);expect(preview.element.querySelectorAll(".is-layout-icon-lifted")).toHaveLength(0);expect(preview.element.querySelectorAll(".graphite-layout-reorder")).toHaveLength(0);expect(preview.contents.every(node=>!node.style.transform)).toBe(true);
+  }finally{if(animate)Element.prototype.animate=animate;else delete Element.prototype.animate;h.modal.forceClose();}
+});
+test("select setting help gives each option its own line",async()=>{
+  const h=await harness(),{SETTINGS}=require("../src/settings/schema"),{presentation}=require("../src/settings/presentation");
+  for(const descriptor of SETTINGS.filter(item=>item.type==="select")){const help=presentation(descriptor).help,lines=help.split("\n");for(const label of Object.values(descriptor.options))expect(lines.some(line=>line.startsWith(`${label} —`)),descriptor.id).toBe(true);if(descriptor.category!=="calibration"){h.modal.selectCategory(descriptor.category);expect(h.modal.controls.get(descriptor.id).row.querySelector(".graphite-setting-help").textContent).toBe(help);}}
+  h.modal.forceClose();
+});
 
 test("picker supports keyboard selection, disabled actions, typeahead, Escape, Tab and clipped anchors",async()=>{
   const h=await harness({},"alternative"),picker=h.modal.drafts.get("alternativeMenus.ellipse").editor.picker;
   picker.button.getBoundingClientRect=()=>({left:100,top:100,right:400,bottom:140,width:300});
   picker.button.emit("keydown",{key:"ArrowDown"});expect(h.modal.overlays.active).toBe(true);expect(picker.button.getAttribute("aria-expanded")).toBe("true");
   picker.popup.emit("keydown",{key:"End"});expect(h.doc.activeElement).toBe(picker.items.at(-1));picker.popup.emit("keydown",{key:"Home"});expect(h.doc.activeElement).toBe(picker.items[0]);
-  const disabled=picker.options.findIndex(option=>option.disabled),before=clone(picker.value);picker.choose(disabled);expect(picker.value).toBe(before);expect(picker.popup).toBeTruthy();
+  const disabled=1,before=clone(picker.value);picker.options[disabled].disabled=true;picker.choose(disabled);expect(picker.value).toBe(before);expect(picker.popup).toBeTruthy();picker.options[disabled].disabled=false;
   picker.popup.emit("keydown",{key:"и"});expect(picker.options[picker.index].label.toLocaleLowerCase().startsWith("и")).toBe(true);
   const selected=picker.options[picker.index].value;picker.popup.emit("keydown",{key:" "});expect(picker.value).toBe(selected);expect(h.doc.activeElement).toBe(picker.button);expect(h.writes).toHaveLength(0);
   picker.open();h.modal.scope.handler({key:"Escape",preventDefault(){},stopImmediatePropagation(){}});expect(picker.popup).toBeNull();expect(h.modal.closed).not.toBe(true);

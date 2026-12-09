@@ -28,6 +28,12 @@ const transform = (points, angle) => points.map((point) => ({ ...point,
   y: 500 + point.x * Math.sin(angle) + point.y * Math.cos(angle) }));
 
 describe("scratch erasing", () => {
+  test("scratch erase stays independent when automatic formatting is off",()=>{
+    const instance=engine({automaticFormatting:false,scratchErase:true,arrowGestures:true}),target=instance.addStroke(path([[5,0],[90,0]]));
+    expect(target.preserveInk).toBe(true);expect(instance.previewErase(zigzag()).map(stroke=>stroke.id)).toEqual([target.id]);expect(instance.addStroke(zigzag()).gesture).toBe("erase");expect(instance.getContentStrokes()).toHaveLength(0);
+    expect(instance.undo()).toBe("erase");expect(instance.getContentStrokes()[0].points).toEqual(target.points);expect(instance.redo()).toBe("erase");
+    instance.configure({scratchErase:false});expect(instance.addStroke(zigzag()).gesture).toBeUndefined();
+  });
   test("gesture is opt-in and can be toggled live", () => {
     const instance = engine();
     instance.addStroke(path([[0,0],[100,0]]));
@@ -378,6 +384,13 @@ describe("arrow primitive gestures", () => {
         expect(instance.getContentStrokes(),`arrow ${index}, ${mode}`).toHaveLength(1);
         expect(instance.getContentStrokes()[0].primitive,`arrow ${index}, ${mode}`).toBe("arrow");
       }
+    }
+  });
+  test("all saved arrows remain gestures with autoformatting off, including between previews",()=>{
+    for(const [index,contour]of arrowContours.entries())for(const preview of [false,true]){
+      const instance=engine({automaticFormatting:false,arrowGestures:true,scratchErase:false});
+      for(const [createdAt,duration,...vertices]of contour){instance.addStroke(vertices.map(([x,y],sample)=>({x,y,t:duration*sample/(vertices.length-1)})),{createdAt,startedAt:createdAt-duration});if(preview)instance.preparePrimitiveStrokes();}
+      expect(instance.getContentStrokes(),`arrow ${index}, preview ${preview}`).toHaveLength(1);expect(instance.getContentStrokes()[0].primitive).toBe("arrow");instance.compileWetStrokes();expect(instance.getContentStrokes()[0].primitive).toBe("arrow");
     }
   });
 
