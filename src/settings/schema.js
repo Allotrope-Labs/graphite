@@ -21,7 +21,6 @@ setting("smoothScroll","controls","Плавная прокрутка","Инер�
 for (const [id,label] of [["zoomSpeed","Скорость зума"],["scrollSpeed","Скорость прокрутки"],["panSpeed","Скорость pan"]])
   setting(id,"controls",label,"Множитель скорости. Pan применяется после распознавания перемещения, без скачка камеры.",1,{min:.25,max:3,step:.05,unit:"×"});
 setting("panInertia","controls","Инерция pan","Продолжать движение камеры после отпускания.",true);
-setting("showHints","appearance","Подсказки на холсте","Показывать справочные подсказки и статус выбранного инструмента.",true);
 setting("showVdb","vdb","Показывать VDB","Диагностические границы полей; не изменяет рисунок.",true);
 setting("animations","appearance","Анимации","Системное уменьшение движения всегда имеет приоритет.",true);
 setting("newCanvasMode","appearance","Бумага новых рисунков","Только для новых документов. Бумага существующего рисунка хранится в нём.","a4-grid",{apply:"new-document",options:{"a4-grid":"Лист с сеткой","free-dots":"Свободное полотно"}});
@@ -31,7 +30,6 @@ const labels = { automaticFormatting:["Автоформатирование","А
   recognizeAngles:["Распознавать углы","Углы и незамкнутые прямоугольные контуры."],
   recognizeEllipses:["Распознавать эллипсы","Преобразовывать замкнутые овальные контуры."],
   recognizeWaves:["Распознавать волны","Распознавать волнообразные выделяющие жесты."],
-  angleSnap:["Выравнивание направлений","Фиксировать направления линий с шагом 45°."],
   geometrySnap:["Привязка геометрии","Соединять подходящие концы линий и сторон фигур."],
   gridSnap:["Привязка к сетке","Магнитное выравнивание новых геометрических фигур на бумаге с сеткой."],
   arrowGestures:["Жест стрелки","Линия и наконечник распознаются как одна стрелка."],
@@ -52,7 +50,7 @@ for (const [key,label,value,min,max,step,unit] of pieNumbers)
   setting(`pieMenu.${key}`,"pie",label,"Локальная настройка ввода. Проверяется в тестовом поле; применяется со следующего жеста.",value,{min,max,step,unit,scope:"device",apply:"next-gesture"});
 setting("pressureSource","system","Источник давления","По умолчанию Pointer Events; Windows native включается явно. При недоступности native используется Pointer Events.","pointer",{scope:"device",apply:"idle-input",options:{auto:"Автоматически",pointer:"Pointer Events",native:"Windows native"}});
 setting("pieMenu.huionFix","system","Huion Fix","Восстановление после ложных отрывов и запоздавших событий кнопки/Space.",false,{scope:"device",apply:"idle-input"});
-setting("symbols.mode","calibration","Режим символов","Незавершённая калибровка не мешает письму и геометрии.","auto",{apply:"next-batch",options:{auto:"Автоматически",suggest:"Предлагать",off:"Выключено"}});
+setting("symbols.mode","ergonomics","Режим форматирования","Преобразовывать символы автоматически или предлагать варианты.","auto",{apply:"next-batch",options:{auto:"Автоматически",suggest:"Предлагать",off:"Выключено"}});
 setting("symbols.sensitivity","calibration","Чувствительность символов","Порог сходства личных образцов.",.75,{min:.5,max:1,step:.01,apply:"next-batch"});
 setting("symbols.gestureMode","calibration","Проверка порядка движений","Учитывать последовательность штрихов личных примеров.","veto",{apply:"next-batch",options:{off:"Выключено",veto:"Проверять",soft:"Мягко"}});
 setting("symbols.standaloneBullets","calibration","Отдельные буллеты","Распознавать маленькие буллеты вне списка.",false,{apply:"next-batch"});

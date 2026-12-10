@@ -6,13 +6,16 @@ const metadataKeys=["separations","strokeLinks","fileLinks","strokeTags","stroke
 
 function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
  const previousStrokes = new Map();
- let engine, optionsKey, currentOptions = {}, matcherGeneration = 0;
+ let engine, optionsKey, requestedOptions = {}, matcherGeneration = 0;
  return async ({ id, operation, options, packed, cancellation, isCancelled }) => {
   const receivedAt=performance.now();
   const signal=cancellation&&new Int32Array(cancellation);
   const cancelled=()=>isCancelled?.()||(signal&&Atomics.load(signal,0)!==0);
   try {
-    if(options)currentOptions={...options,...packed.recognitionProfile};
+    if(options)requestedOptions=options;
+    // Transport can omit unchanged preferences while a new wet packet carries
+    // a different captured profile. Resolve that profile on every request.
+    const currentOptions={...requestedOptions,...packed.recognitionProfile};
     const nextKey=JSON.stringify(currentOptions);
     // Canvas height and viewport extent cannot invalidate recognition geometry.
     if(!engine||optionsKey!==nextKey){

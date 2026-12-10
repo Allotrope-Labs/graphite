@@ -29,7 +29,7 @@ class LayoutEditor {
     const actions=modal.el("div",assignment,"graphite-layout-edit-actions");
     for(const [offset,label]of [[-1,"← Передвинуть"],[1,"Передвинуть →"]])modal.writeButton(actions,label,()=>this.swap(draft.slot,(draft.slot+this.ids().length+offset)%this.ids().length));
     modal.writeButton(actions,"Очистить слот",()=>{this.ids()[draft.slot]=null;this.change();});
-    this.actionsRow=actions;this.alignPicker=()=>{const boxes=[...actions.children].map(button=>button.getBoundingClientRect?.()).filter(box=>box?.width);if(boxes.length){const width=Math.max(...boxes.map(box=>box.right))-Math.min(...boxes.map(box=>box.left));this.picker.button.style.width=`${width}px`;}};
+    this.actionsRow=actions;this.alignPicker=()=>{const boxes=[...actions.children].map(button=>button.getBoundingClientRect?.()).filter(box=>box?.width);if(boxes.length){const width=`${Math.max(...boxes.map(box=>box.right))-Math.min(...boxes.map(box=>box.left))}px`;this.picker.button.style.width=width;this.slotHeading.style.width=width;if(this.isPie)this.dropHint.style.width=width;}};
     this.actionsObserver=modal.ownerWin.ResizeObserver?new modal.ownerWin.ResizeObserver(this.alignPicker):null;this.actionsObserver?.observe(actions);for(const button of actions.children)this.actionsObserver?.observe(button);modal.ownerWin.addEventListener("resize",this.alignPicker);
     this.dropHint=modal.el("p",assignment,"graphite-settings-help","Перетащите действие на другой слот или используйте кнопки перемещения.");
     const footer=modal.el("div",host,"graphite-layout-footer");this.factoryButton=modal.writeButton(footer,this.isPie?"Заводской профиль 6 / 8":"Заводская раскладка",()=>{this.drag.cancel();if(this.isPie)draft.value.profiles[draft.value.count]=clone(DEFAULT_LAYOUT.profiles[draft.value.count]);else draft.value=clone(DEFAULT_ALTERNATIVE_MENUS[this.primitive]);this.change();},"is-quiet");
@@ -60,7 +60,12 @@ class LayoutEditor {
     else draft.preview.update(this.isPie?draft.value:this.ids(),draft.slot,draft.page);
     if(!this.boundSlots||this.boundSlots.length!==draft.preview.slots.length||this.boundSlots.some((slot,i)=>slot!==draft.preview.slots[i])){this.drag.bind(draft.preview.slots);this.boundSlots=draft.preview.slots.slice();}
     this.slotHeading.textContent=`Слот ${draft.slot+1} из ${this.ids().length} · ${this.label(draft.slot)}`;
-    this.picker.setOptions([{value:"",label:"Пусто",description:"Направление остаётся свободным"},...this.actions().filter(([id])=>this.isPie?allowedPieAction(id):actionAllowed(id,this.primitive)).map(([id,action])=>({value:id,label:action.label,icon:action.icon,description:ACTION_HELP[id]||action.description||"Назначить выбранному слоту"}))]).setValue(this.ids()[draft.slot]||"").setDisabled(!!modal.store.readOnly);
+    const options=this.actions().filter(([id])=>this.isPie?allowedPieAction(id):actionAllowed(id,this.primitive)).map(([id,action])=>{
+      const occupied=this.isPie||this.ids()[draft.slot]===id?-1:this.ids().findIndex((value,index)=>value===id&&index!==draft.slot);
+      return {value:id,label:action.label,icon:action.icon,description:occupied>=0?`Уже в слоте ${occupied+1}`:ACTION_HELP[id]||action.description||"Назначить выбранному слоту",disabled:occupied>=0};
+    });
+    if(!this.isPie)options.sort((a,b)=>Number(a.disabled)-Number(b.disabled));
+    this.picker.setOptions([{value:"",label:"Пусто",description:"Направление остаётся свободным"},...options]).setValue(this.ids()[draft.slot]||"").setDisabled(!!modal.store.readOnly);
     this.alignPicker();
     if(this.isPie){this.count.setValue(draft.value.count).setDisabled(!!modal.store.readOnly);this.rendering=true;try{this.mode.setValue(draft.page==="settings");}finally{this.rendering=false;}}
     this.refreshAvailability();

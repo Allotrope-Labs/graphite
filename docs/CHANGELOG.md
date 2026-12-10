@@ -9,7 +9,7 @@ working optional symbol packs.
 
 ### Added
 
-- Meaningful groups and detailed help for all 50 settings, including defaults,
+- Meaningful groups and detailed help for all 48 settings, including defaults,
   storage scope, application timing and explanations for inactive dependencies.
   Search includes aliases, units, technical IDs, layouts and calibration pages.
 - Keyboard-accessible option lists with action icons in both the selected value
@@ -24,6 +24,9 @@ working optional symbol packs.
 - Automatic use of the current Pie draft in the isolated test pad, with separate
   saved/draft/next-gesture statuses. Testing does not save settings or change the
   drawing, Undo history or working pen.
+- Four symbol-category cards in one horizontally scrolling row: Basic,
+  Mathematics, Arrows and Logic. Accent-colored configuration buttons open a
+  centered dialog with named symbols, compact switches and an icon-only close button.
 
 ### Changed
 
@@ -32,6 +35,13 @@ working optional symbol packs.
 - Open calibration on **Parameters**, followed by **Recording**, with directional
   page transitions. Keep finished unsaved strokes across symbol, target, pack and
   page changes; add a next-missing-symbol action and move import/export into details.
+- Combine all 13 basic signs into one card. Category and individual-symbol choices
+  control both recognition and calibration while retaining saved personal examples.
+- Use **260×320 px** cards with equally sized representative previews, including
+  both braces in Basic. Add a decorative dot-grid background to the scrolling strip,
+  smooth ordinary-wheel scrolling and inertial mouse dragging from the card/background.
+- Move **Formatting mode** directly below **Automatic formatting** in Recognition.
+  Remove Canvas hints and Direction alignment from the visible settings.
 - Add interruptible surface exits and directional calibration motion. Closed
   surfaces release input immediately; live reduced-motion changes finish effects.
 - Animate 6/8-sector editor geometry, use runtime Pie motion for alternate pages,
@@ -40,9 +50,11 @@ working optional symbol packs.
 - Order layout actions as Move left, Move right, then Clear. In wide shape-menu
   editors, align the buttons with the drag hint and the assignment list above them.
   Match the list's width and both edges to the actual three-button group.
-- Allow repeated tools in every Pie profile/page and shape layout, including
-  persistence and runtime menus. Repeated width controls share the menu's scope
-  and synchronize after an edit.
+  Align slot headings with the buttons' left edge, and the Pie drag hint as well.
+- Allow repeated tools in every Pie profile/page. In shape editors, lock tools
+  assigned to other slots and put all locked choices at the very bottom of the list.
+  Previously saved repeated assignments remain supported; repeated width controls
+  share the menu's scope and synchronize after an edit.
 - Keep each choice's detailed explanation on a separate line.
 - Animate details in normal flow and remove standalone multiplier labels beneath
   navigation-speed sliders.
@@ -50,8 +62,8 @@ working optional symbol packs.
   13 core signs; upgrading old settings enables all three optional packs to retain
   the previously available 28 signs. Explicit empty v2 packs stay disabled, and
   unfinished legacy recognition packets retain their original effective set.
-- Keep the required calibration minimum at five examples for each of the 13 core
-  signs. Personal targets of 7/10 and optional packs do not increase that minimum.
+- Require five examples of every selected sign, including selected optional symbols.
+  Deselected signs do not block calibration; personal targets of 7/10 remain optional.
   Drawing format **v6**, sample JSON **v1** and device storage **v1** are unchanged.
 
 ### Fixed
@@ -60,6 +72,8 @@ working optional symbol packs.
   while fixed slots retain input and focus. Pickup lifts only the source icon;
   drop continues from its painted position without replacing the width control.
 - Use the actual custom width and smoothing artwork in assignment pickers.
+- Show accent-pen icons in the theme's red across choices, selected values and
+  layout drag/reorder previews.
 - Prevent Obsidian's HTML-only hover tooltips from throwing on settings SVGs
   while preserving their accessible names.
 - Recognize arrow gestures with automatic formatting off while retaining raw
@@ -79,6 +93,11 @@ working optional symbol packs.
   selection and persisted-settings migration.
 - Keep calibration pages opaque, preserve SVG references in transition snapshots,
   and stabilize the last-frame handoff in editor/category transitions.
+- Refresh each background request's captured recognition profile even when the
+  transport omits unchanged preferences, so later packets use current accuracy and
+  symbol selections. Started packets retain their original settings.
+- Respect disabled symbols on geometric-bullet and brace-reference paths, and handle
+  an empty calibration selection without remounting an inactive drawing pad.
 - Contain details text margins throughout disclosure motion, removing the 6 px
   completion jump in neighboring rows. Rapid reversals retain the current height.
 - Replace shape slots before disposing their inline width controls; interrupt
@@ -86,7 +105,7 @@ working optional symbol packs.
 
 ### Validation
 
-- Passed **1,473 tests across 46 files**, with **252,036 assertions**. Both release
+- Passed **1,505 tests across 46 files**, with **253,255 assertions**. Both release
   bundles build successfully; the shipped-worker smoke check passes.
 - Isolated Obsidian **1.15.1** and **1.5.3** application packages passed native
   input/control, draft, motion, main/popout ownership, autosave, failed-write retry,
@@ -99,6 +118,11 @@ working optional symbol packs.
   endpoints, mouse/pen pickup and interrupted release, circular hover/drop,
   reduced-motion cleanup and another 48-case geometry matrix. These follow-up
   changes were not rerun on the 1.5.3 compatibility host.
+- Symbol-card follow-up passed 12 light/dark and window-size cases on **1.15.1**:
+  one row, equal **226×144 px** previews, **320 px** card height, centered child dialogs,
+  named signs and no horizontal page overflow. Mouse/pen, keyboard focus, ordinary
+  and horizontal wheel scrolling, inertial mouse dragging/cancellation, reduced-motion, selected-only
+  calibration, failed-write retry and read-only behavior passed.
 
 ## [0.18.0] - 2026-12-07
 

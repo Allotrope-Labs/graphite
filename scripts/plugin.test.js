@@ -237,8 +237,39 @@ test("first launch keeps writing available and calibration commands route to the
   const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
   const {cleanSample}=require("../engine/symbol-templates");
   const samples=CORE_SYMBOLS.flatMap((symbol)=>Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find((item)=>item.symbol===symbol))));
-  const complete=harness({symbols:{samples}});await complete.plugin.onload();complete.ready();
+  const complete=harness({settingsVersion:2,symbols:{version:2,samples}});await complete.plugin.onload();complete.ready();
   expect(complete.modalOpens()).toBe(0);expect(complete.plugin.runtimeSymbolSettings().enabled).toBe(true);
+});
+test("selected symbols alone gate calibration and runtime category exclusions survive reload",async()=>{
+  const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog"),{cleanSample}=require("../engine/symbol-templates");
+  const samples=Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="✓")));
+  const {plugin}=harness({settingsVersion:2,symbols:{version:2,samples,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓")}});await plugin.onload();
+  expect(plugin.needsSymbolCalibration()).toBe(false);expect(plugin.runtimeSymbolSettings()).toMatchObject({enabled:true,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓"),disabledCategories:[]});
+  await plugin.updateSymbolSettings({packs:["math"]});expect(plugin.needsSymbolCalibration()).toBe(true);expect(plugin.runtimeSymbolSettings().enabled).toBe(false);
+  await plugin.updateSymbolSettings({packs:[],disabledCategories:["core"]});expect(plugin.needsSymbolCalibration()).toBe(false);
+  const reloaded=harness(plugin.saved);await reloaded.plugin.onload();expect(reloaded.plugin.runtimeSymbolSettings().disabledCategories).toEqual(["core"]);expect(reloaded.plugin.symbolSettings.samples).toHaveLength(5);
+  plugin.onunload();reloaded.plugin.onunload();
+});
+test("saved accuracy presets reach real strokes while started wet packets retain their captured tolerances",async()=>{
+  const {GraphiteEngine}=require("../engine"),{normalizeRecognition}=require("../engine/recognition-options"),{points}=require("./ink-negative-fixtures");
+  const base={settingsVersion:2,cellSize:16,geometrySnap:false,gridSnap:false,arrowGestures:false,scratchErase:false,symbols:{version:2,enabled:false}};
+  const cases=[
+    ["rectanglePreset","rectangle",points([[0,0],[200,0],[200,120],[0,120],[0,0]],1,40*Math.PI/180)],
+    ["cornerPreset","angle",points([[0,0],[200,0],[200,120]],1,28*Math.PI/180).map((point,i)=>({...point,t:i*40}))],
+    ["wavePreset","wave",Array.from({length:321},(_,i)=>{const u=i/320;return {x:640*u+24*Math.sin(10*Math.PI*u),y:40*Math.sin(6*Math.PI*u),t:i*8};})]
+  ];
+  for(const [key,kind,ink]of cases){
+    const {plugin}=harness({...base,[key]:"strict"});await plugin.onload();
+    const engine=new GraphiteEngine({...base,...normalizeRecognition(plugin.settings),symbols:plugin.runtimeSymbolSettings()});
+    plugin.app.workspace.getLeavesOfType=()=>[{view:{engine}}];engine.beginRecognitionBatch();engine.addStroke(ink,{id:"started",deferRecognition:true});
+    await plugin.updateSettings({[key]:"soft"});expect(plugin.saved[key],key).toBe("soft");expect(engine.options[key],key).toBe("strict");expect(engine.pendingRecognition[key],key).toBe("soft");engine.endRecognitionBatch();
+    const reloaded=harness(plugin.saved);await reloaded.plugin.onload();const resumed=new GraphiteEngine({...base,...normalizeRecognition(reloaded.plugin.settings),symbols:reloaded.plugin.runtimeSymbolSettings()});resumed.load(engine.serialize());
+    expect(resumed.options[key],key).toBe("strict");expect(resumed.pendingRecognition[key],key).toBe("soft");resumed.compileWetStrokes();
+    expect(resumed.getContentStrokes().find(stroke=>stroke.id==="started").primitive,key).not.toBe(kind);expect(resumed.options[key],key).toBe("soft");
+    resumed.addStroke(ink.map(point=>({...point,y:point.y+800})),{id:"next"});resumed.preparePrimitiveStrokes();resumed.compileWetStrokes();
+    expect(resumed.getContentStrokes().some(stroke=>stroke.primitive===kind),key).toBe(true);
+    plugin.onunload();reloaded.plugin.onunload();
+  }
 });
 
 test("three symbol modes persist without disabling primitives or requiring calibration when off", async () => {

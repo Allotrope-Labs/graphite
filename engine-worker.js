@@ -836,6 +836,7 @@ var require_symbol_catalog = __commonJS((exports2, module2) => {
     { id: "math", title: "Математика", symbols: ["≈", "≠", "∫", "∬", "∑", "∠", "√", "∞"] },
     { id: "logic", title: "Логика", symbols: ["∀", "∅", "⇔"] }
   ];
+  var SYMBOL_CATEGORIES = [{ id: "core", title: "Базовые", symbols: CORE_SYMBOLS }].concat(["math", "arrows", "logic"].map((id) => ({ ...PACKS.find((pack) => pack.id === id), optional: true })));
   var ALL_SYMBOLS = CORE_SYMBOLS.concat(PACKS.flatMap((pack) => pack.symbols));
   var active = new Set(ALL_SYMBOLS);
   var defaults = { ...legacyDefaults, templates: legacyDefaults.templates.filter((item) => active.has(item.symbol)).concat(returnArrow, legacyReturnArrow, doubleIntegral) };
@@ -847,10 +848,14 @@ var require_symbol_catalog = __commonJS((exports2, module2) => {
     geometric: item.symbol === "•"
   }]));
   function enabledSymbols(settings = {}) {
-    const packs = new Set(settings?.packs || []);
-    return new Set(CORE_SYMBOLS.concat(PACKS.filter((pack) => packs.has(pack.id)).flatMap((pack) => pack.symbols)));
+    const disabled = new Set(settings?.disabledSymbols || []);
+    return new Set(SYMBOL_CATEGORIES.filter((category) => categoryEnabled(settings, category.id)).flatMap((category) => category.symbols).filter((symbol) => !disabled.has(symbol)));
   }
-  module2.exports = { CORE_STEPS, CORE_SYMBOLS, PACKS, CATALOG, ALL_SYMBOLS, enabledSymbols, DEFAULT_TEMPLATES: defaults };
+  function categoryEnabled(settings, id) {
+    const category = SYMBOL_CATEGORIES.find((item) => item.id === id);
+    return !!category && (category.optional ? (settings?.packs || []).includes(id) : !(settings?.disabledCategories || []).includes(id));
+  }
+  module2.exports = { CORE_STEPS, CORE_SYMBOLS, PACKS, SYMBOL_CATEGORIES, CATALOG, ALL_SYMBOLS, enabledSymbols, categoryEnabled, DEFAULT_TEMPLATES: defaults };
 });
 
 // engine/color-values.js
@@ -7837,7 +7842,7 @@ var require_field_profile = __commonJS((exports2, module2) => {
 
 // engine/symbol-templates.js
 var require_symbol_templates = __commonJS((exports2, module2) => {
-  var { CATALOG, CORE_SYMBOLS, PACKS } = require_symbol_catalog();
+  var { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require_symbol_catalog();
   var MIN_EXAMPLES = 5;
   function cleanSample(raw, source = "personal") {
     if (!raw || !CATALOG.has(raw.symbol) || !Array.isArray(raw.strokes) || raw.strokes.length < 1 || raw.strokes.length > 12)
@@ -7887,6 +7892,8 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
       gestureMode: ["off", "veto", "soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
       sensitivity: Number.isFinite(raw.sensitivity) ? Math.max(0.5, Math.min(1, raw.sensitivity)) : 0.75,
       packs: PACKS.filter((pack) => Array.isArray(raw.packs) && raw.packs.includes(pack.id)).map((pack) => pack.id),
+      disabledCategories: SYMBOL_CATEGORIES.filter((category) => !category.optional && Array.isArray(raw.disabledCategories) && raw.disabledCategories.includes(category.id)).map((category) => category.id),
+      disabledSymbols: ALL_SYMBOLS.filter((symbol) => Array.isArray(raw.disabledSymbols) && raw.disabledSymbols.includes(symbol)),
       greek: Array.isArray(raw.greek) ? raw.greek.filter((id) => CATALOG.get(id)?.pack === "greek") : [],
       samples: (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
       debugSamples: (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean)
@@ -7905,7 +7912,7 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
   }
   function missingCalibration(settings) {
     const counts = sampleCounts(settings?.samples);
-    return CORE_SYMBOLS.filter((symbol) => (counts.get(symbol) || 0) < MIN_EXAMPLES);
+    return [...enabledSymbols(settings)].filter((symbol) => (counts.get(symbol) || 0) < MIN_EXAMPLES);
   }
   function importSamples(text, source = "personal") {
     const raw = JSON.parse(text);
@@ -11634,7 +11641,7 @@ var require_symbol_matcher = __commonJS((exports2, module2) => {
         personal: true,
         prepared: template.prepared
       }));
-      this.braceReferences = braceReferences().filter((ref) => ref.negative || this.enabled.has(ref.label)).concat(personal.filter((sample) => BRACES.includes(sample.symbol)).concat(extraDefaults).map(braceReference).filter(Boolean));
+      this.braceReferences = braceReferences().filter((ref) => ref.negative || this.enabled.has(ref.label)).concat(personal.filter((sample) => BRACES.includes(sample.symbol)).concat(extraDefaults.filter((sample) => this.enabled.has(sample.symbol))).map(braceReference).filter(Boolean));
       this.braceCache = new WeakMap;
       this.tallBraceCache = new WeakMap;
       this.personalMinSize = new Map;
@@ -11859,6 +11866,8 @@ var require_symbol_matcher = __commonJS((exports2, module2) => {
     }
     recognize(strokes, options = {}) {
       const match = this.recognizeShape(strokes, options);
+      if (match?.symbol && !this.enabled.has(match.symbol))
+        return null;
       if (!replacementAllowed(strokes, match, options))
         return null;
       if (match && !["◦", "•"].includes(match.symbol) && !topologyCompatible(match.symbol, pathsOf(strokes), metrics(pathsOf(strokes))))
@@ -12023,10 +12032,10 @@ var require_symbol_matcher = __commonJS((exports2, module2) => {
       const simpleLoop = isSimpleLoop(originalPaths, box);
       const hollowBullet = isHollowBullet(originalPaths, box);
       const maxCircleSize = options.bulletLead || options.isolated ? Math.max(cellSize * 0.85, this.calibratedCircleSize, Math.min(cellSize * 1.75, this.hollowBulletSize)) : cellSize * 0.85;
-      if (hollowBullet && motion.loop && options.bulletLead && box.size >= cellSize * 0.18 && box.size <= maxCircleSize) {
+      if (this.enabled.has("◦") && hollowBullet && motion.loop && options.bulletLead && box.size >= cellSize * 0.18 && box.size <= maxCircleSize) {
         return { symbol: "◦", confidence: 1, source: "geometry", distance: 0 };
       }
-      if ((motion.tap || motion.loop) && !hollowBullet && !simpleLoop && bulletCandidate(box, cellSize, options, this.personalBullets, this.filledBulletSize)) {
+      if (this.enabled.has("•") && (motion.tap || motion.loop) && !hollowBullet && !simpleLoop && bulletCandidate(box, cellSize, options, this.personalBullets, this.filledBulletSize)) {
         return { symbol: "•", confidence: 1, source: "geometry", distance: 0 };
       }
       if (options.geometryOnly)
@@ -14760,14 +14769,15 @@ var require_background_processor = __commonJS((exports2, module2) => {
   ];
   function createBackgroundProcessor({ yieldTask, symbolMatcher } = {}) {
     const previousStrokes = new Map;
-    let engine, optionsKey, currentOptions = {}, matcherGeneration = 0;
+    let engine, optionsKey, requestedOptions = {}, matcherGeneration = 0;
     return async ({ id, operation, options, packed, cancellation, isCancelled }) => {
       const receivedAt = performance.now();
       const signal = cancellation && new Int32Array(cancellation);
       const cancelled = () => isCancelled?.() || signal && Atomics.load(signal, 0) !== 0;
       try {
         if (options)
-          currentOptions = { ...options, ...packed.recognitionProfile };
+          requestedOptions = options;
+        const currentOptions = { ...requestedOptions, ...packed.recognitionProfile };
         const nextKey = JSON.stringify(currentOptions);
         if (!engine || optionsKey !== nextKey) {
           engine = new GraphiteEngine(currentOptions, { symbolMatcher });

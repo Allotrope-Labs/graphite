@@ -24,6 +24,24 @@ test("legacy wet symbol packets keep all old packs until compilation, then adopt
   expect(loaded.getContentStrokes().find(stroke=>stroke.id==="v2-integral").symbol).toBeUndefined();
   const v2=new GraphiteEngine({...config,symbols:current});v2.addStroke(points);const roundtrip=new GraphiteEngine({...config,symbols:current});roundtrip.load(v2.serialize());expect(roundtrip.options.symbols.packs).toEqual([]);
 });
+test("category and sign exclusions survive wet snapshots, restart, worker compilation and subsequent packets",async()=>{
+  const {normalizeSymbolSettings}=require("../engine/symbol-templates"),{CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
+  const {createBackgroundProcessor}=require("../engine/background-processor"),{packState}=require("../engine/background-state");
+  const selected=normalizeSymbolSettings({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓")}),disabled={...selected,disabledCategories:["core"]};
+  const paths=DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="✓").strokes.map(path=>path.map(([x,y])=>({x:300+x*.5,y:300+y*.5})));
+  for(const filename of ["../engine/worker.js","../engine-worker.js",null]){
+    const worker=filename?new BackgroundEngine(path.resolve(__dirname,filename)):null,process=createBackgroundProcessor({yieldTask:()=>Promise.resolve()});
+    try{
+      const source=new GraphiteEngine({...config,symbols:selected});for(const points of paths)source.addStroke(points,{deferRecognition:true});source.configureRecognition({symbols:disabled});
+      const resumed=new GraphiteEngine({...config,symbols:disabled});resumed.load(source.serialize());
+      expect(resumed.options.symbols.disabledSymbols).toEqual(selected.disabledSymbols);expect(resumed.options.symbols.disabledCategories).toEqual([]);expect(resumed.pendingRecognition.symbols.disabledCategories).toEqual(["core"]);
+      let sent=false;const compile=async()=>{const state=resumed.document.captureState(),desired={...resumed.options,...resumed.pendingRecognition};const result=worker?await worker.run("compile",desired,state):await process({id:1,operation:"compile",options:sent?undefined:desired,packed:structuredClone(packState(state))});sent=true;expect(result.error).toBeUndefined();resumed.applyBackgroundResult(result,"compile");};
+      await compile();expect(resumed.getContentStrokes().some(stroke=>stroke.symbol?.value==="✓")).toBe(true);expect(resumed.options.symbols.disabledCategories).toEqual(["core"]);
+      for(const points of paths)resumed.addStroke(points.map(point=>({...point,y:point.y+400})),{deferRecognition:true});await compile();
+      expect(resumed.getContentStrokes().filter(stroke=>stroke.symbol?.value==="✓")).toHaveLength(1);
+    }finally{worker?.close();}
+  }
+});
 
 test("v6 roundtrip has one cell-size source and preserves its own profile and unrelated metadata",()=>{
   const engine=new GraphiteEngine({...config,paddingCells:3,clusterXRadiusFast:100});engine.addStroke(line(),{id:"ink",preserveInk:true});
@@ -143,6 +161,24 @@ test("recognition presets have progressively wider measured shape and wave toler
   for(const [distortion,expected] of [[20,[false,true,true]],[24,[false,false,true]]]){
     const wave=createStroke(Array.from({length:321},(_,i)=>{const u=i/320;return {x:640*u+distortion*Math.sin(10*Math.PI*u),y:40*Math.sin(6*Math.PI*u),t:i*8};}));
     expect(presets.map(wavePreset=>!!detectWave(wave,{cellSize:16,wavePreset}))).toEqual(expected);
+  }
+});
+test("warm source and bundled workers refresh accuracy from each packet when transport omits unchanged options",async()=>{
+  const {createBackgroundProcessor}=require("../engine/background-processor"),{packState}=require("../engine/background-state");
+  const cases=[
+    ["rectanglePreset","rectangle",sample([[0,0],[200,0],[200,120],[0,120],[0,0]],1,40*Math.PI/180)],
+    ["cornerPreset","angle",sample([[0,0],[200,0],[200,120]],1,28*Math.PI/180).map((point,i)=>({...point,t:i*40}))],
+    ["wavePreset","wave",Array.from({length:321},(_,i)=>{const u=i/320;return {x:640*u+24*Math.sin(10*Math.PI*u),y:40*Math.sin(6*Math.PI*u),t:i*8};})]
+  ];
+  for(const filename of ["../engine/worker.js","../engine-worker.js",null])for(const [key,kind,points]of cases){
+    const worker=filename?new BackgroundEngine(path.resolve(__dirname,filename)):null,process=createBackgroundProcessor({yieldTask:()=>Promise.resolve()}),desired={...config,[key]:"soft"};
+    try{
+      for(const [index,preset]of ["strict","soft","strict"].entries()){
+        const engine=new GraphiteEngine({...config,[key]:preset});engine.addStroke(points,{deferRecognition:true});const state=engine.document.captureState();
+        const result=worker?await worker.run("compile",desired,state):await process({id:index,operation:"compile",options:index?undefined:desired,packed:structuredClone(packState(state))});
+        expect(result.error).toBeUndefined();engine.applyBackgroundResult(result,"compile");expect(engine.getContentStrokes().some(stroke=>stroke.primitive===kind),`${filename}:${key}:${preset}`).toBe(preset==="soft");
+      }
+    }finally{worker?.close();}
   }
 });
 test("per-kind switches gate raw recognition while already formatted objects retain their geometry",()=>{

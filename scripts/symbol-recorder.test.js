@@ -164,6 +164,23 @@ test("symbol and target navigation preserve unsaved strokes and pack changes kee
   plugin.symbolSettings.packs=[];modal.refreshSymbols();expect(modal.symbols).not.toContain("∫");
   plugin.symbolSettings.packs=["math"];modal.refreshSymbols();modal.symbolPicker.onChange("∫");expect(JSON.stringify(modal.recorder.strokes)).toBe(optional);expect(plugin.saves).toBe(0);modal.close();
 });
+test("deselected symbols leave calibration and empty selection restores unsaved ink when reenabled",async()=>{
+  const {CORE_SYMBOLS}=require("../engine/symbol-catalog"),{plugin,SymbolRecorderModal,event}=harness({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓")});
+  const modal=new SymbolRecorderModal({},plugin);modal.onOpen();expect(modal.symbols).toEqual(["✓"]);
+  expect(modal.contentEl.querySelectorAll("h3")[0].textContent).toBe("Шаг 1 из 1 · Базовые");
+  modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));const ink=JSON.stringify(modal.recorder.strokes),pad=modal.recorder.svg;
+  plugin.symbolSettings.disabledSymbols=CORE_SYMBOLS.slice();modal.refreshSymbols();expect(modal.symbols).toEqual([]);expect(modal.recorder).toBeNull();expect(Object.keys(pad.events)).toHaveLength(0);
+  await modal.saveExample();expect(plugin.saves).toBe(0);expect(modal.contentEl.children.some(element=>element.textContent?.includes("Нет выбранных символов"))).toBe(true);
+  plugin.symbolSettings.disabledSymbols=CORE_SYMBOLS.filter(symbol=>symbol!=="✓");modal.refreshSymbols();expect(modal.symbols).toEqual(["✓"]);expect(JSON.stringify(modal.recorder.strokes)).toBe(ink);
+  await modal.saveExample();expect(plugin.symbolSettings.samples).toHaveLength(1);expect(plugin.symbolSettings.samples[0].symbol).toBe("✓");modal.close();
+});
+test("selection changes during a sample save settle without resurrecting a disabled recorder",async()=>{
+  const {CORE_SYMBOLS}=require("../engine/symbol-catalog"),{plugin,SymbolRecorderModal,event}=harness();
+  const modal=new SymbolRecorderModal({},plugin);modal.onOpen();modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));let resolve;
+  const save=plugin.updateSymbolSettings.bind(plugin);plugin.updateSymbolSettings=async partial=>{await new Promise(yes=>{resolve=yes;});await save(partial);};
+  const saving=modal.saveExample();plugin.symbolSettings.disabledSymbols=CORE_SYMBOLS.slice();modal.refreshSymbols();resolve();await saving;
+  expect(modal.symbols).toEqual([]);expect(modal.recorder).toBeNull();expect(plugin.symbolSettings.samples).toHaveLength(1);modal.close();
+});
 
 test("read-only cancels only the active recorder contact and next missing follows the personal target",()=>{
   const {plugin,SymbolRecorderModal,event}=harness(),modal=new SymbolRecorderModal({},plugin);modal.onOpen();

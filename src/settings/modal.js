@@ -136,6 +136,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       const depth=(this.categoryTransitionDepth||0)+1;
       finishMenuPageTransition(this.panelViewport);
       if(this.category!==id){
+        this.symbolCategories?.scroller.cancel();
         this.finishCalibrationTransition();
         finishMenuExits(this);
         this.overlays.close(false);this.recorder?.suspend?.();
@@ -233,7 +234,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       const entries = SETTINGS.map(presentation).concat([
         {id:"pieLayout",category:"pie",label:"Раскладка Pie 6 / 8",description:"слоты страницы переставить"},
         {id:"recording",category:"calibration",label:"Запись символов",description:"образцы импорт экспорт JSON следующий недостающий пример"},
-        {id:"packs",category:"calibration",label:"Наборы символов",description:"стрелки математика логика дополнительные пакеты"},
+        {id:"packs",category:"calibration",label:"Категории символов",description:"базовые задачи буллеты стрелки переходы акценты структура математика логика выбор знаков"},
         ...Object.entries(SHAPE_LABELS).map(([primitive,label]) => ({id:`alternativeMenus.${primitive}`,category:"alternative",label,description:"альт. меню фигур раскладка слоты действия"}))
       ]).filter(item => `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
       for (const item of entries) this.button(this.results,`${CATEGORIES.find(c => c.id === item.category).label} → ${item.label}`,() => {
@@ -303,25 +304,14 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.disposables.push(this.calibrationTabs);
       this.calibrationViewport=this.el("div",panel,"graphite-calibration-viewport");
       const parameters=this.el("div",this.calibrationViewport,"graphite-calibration-parameters"),recording=this.el("div",this.calibrationViewport,"graphite-calibration-recording");this.calibrationPanels={parameters,recording};
-      this.groupControls(parameters,"calibration");this.packHost=this.el("section",parameters,"graphite-settings-group");this.el("h4",this.packHost,"graphite-settings-group-title","Дополнительные наборы");
-      this.el("p",this.packHost,"graphite-settings-help","Основной набор: 13 знаков, минимум 5 образцов каждого. Дополнительные наборы не увеличивают обязательный минимум; выключение сохраняет личные образцы.");
-      const { PACKS } = require("../../engine/symbol-catalog");
-      const packs=[];
-      for (const {id:pack,title,symbols} of PACKS) {
-        new Setting(this.packHost).setName(`${title} · ${symbols.length}`).setDesc(symbols.join("  ")).addToggle(toggle=>{
-          const entry={pack,toggle,rendering:false};packs.push(entry);
-          toggle.toggleEl.setAttribute("aria-label",`Набор: ${title}`);toggle.toggleEl.querySelector("input")?.setAttribute("aria-label",`Набор: ${title}`);
-          toggle.onChange(value=>{if(!entry.rendering&&!this.closed&&!this.store.readOnly)return this.commit({"symbols.packs":[...new Set(this.store.value.symbols.packs.filter(id => id !== pack).concat(value ? [pack] : []))]});});
-        });
-      }
+      this.groupControls(parameters,"calibration");this.packHost=this.el("section",parameters,"graphite-settings-group");this.el("h4",this.packHost,"graphite-settings-group-title","Категории символов");
+      this.symbolCategories=new (require("./symbol-categories").SymbolCategories)(this,this.packHost);this.disposables.push(this.symbolCategories);
       this.recorder = require("../symbol-recorder").mountSymbolRecorder(recording,this.plugin,{...this.options,overlays:this.overlays,motionQuery:this.motionQuery,setIcon,onClose:()=>this.close()});
       this.refreshCalibration=()=>{
         const symbols=this.store.value.symbols,counts=sampleCounts(symbols.samples),missing=missingCalibration(symbols);
-        summary.textContent=missing.length ? `Символы временно неактивны: не хватает ${missing.reduce((sum,id)=>sum+Math.max(0,MIN_EXAMPLES-(counts.get(id)||0)),0)} образцов для ${missing.length} знаков. Письмо и геометрия доступны.` : `Калибровка готова. ${this.store.value.automaticFormatting===false?"Символы выключены вместе с автоформатированием.":symbols.enabled===false||symbols.mode==="off"?"Распознавание символов выключено в параметрах.":"Распознавание символов доступно."}`;
-        for(const entry of packs){const {pack,toggle}=entry,value=symbols.packs.includes(pack);entry.rendering=true;
-          try{toggle.setValue(value);const checkbox=toggle.toggleEl.querySelector("input");if(checkbox){checkbox.checked=value;checkbox.disabled=!!this.store.readOnly;}toggle.setDisabled(!!this.store.readOnly);}
-          finally{entry.rendering=false;}
-        }
+        const enabled=require("../../engine/symbol-catalog").enabledSymbols(symbols);
+        summary.textContent=!enabled.size?"Символы не выбраны. Включите категорию и нужные знаки для калибровки.":missing.length ? `Символы временно неактивны: не хватает ${missing.reduce((sum,id)=>sum+Math.max(0,MIN_EXAMPLES-(counts.get(id)||0)),0)} образцов для ${missing.length} знаков. Письмо и геометрия доступны.` : `Калибровка готова. ${this.store.value.automaticFormatting===false?"Символы выключены вместе с автоформатированием.":symbols.enabled===false||symbols.mode==="off"?"Распознавание символов выключено в параметрах.":"Распознавание символов доступно."}`;
+        this.symbolCategories.refresh();
         this.recorder.setReadOnly(!!this.store.readOnly);
         this.recorder.refreshSymbols();
       };
@@ -330,6 +320,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     selectCalibration(id) {
       if(this.closed||!this.calibrationPanels?.[id]||id===this.calibrationPage)return;
+      this.symbolCategories?.scroller.cancel();
       this.recorder?.suspend();this.overlays.close(false);
       const viewport=this.calibrationViewport,previous=this.calibrationPanels[this.calibrationPage];
       // Freeze the painted page, including an interrupted slide, before retiring
@@ -414,7 +405,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     resetCategory(category) {
       const patch = Object.fromEntries(SETTINGS.filter(item => item.category === category).map(item => [item.id,item.default]));
-      if (category === "calibration") { patch["symbols.mode"] = "auto"; patch["symbols.enabled"] = true; patch["symbols.sensitivity"] = .75; patch["symbols.packs"] = []; }
+      if(category==="ergonomics")patch["symbols.enabled"]=true;
+      if(category==="calibration"){patch["symbols.packs"]=[];patch["symbols.disabledCategories"]=[];patch["symbols.disabledSymbols"]=[];}
       return this.commit(patch);
     }
     confirmReset() {
@@ -423,7 +415,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
           const defaults = normalizeSettings({});
           const patch = Object.fromEntries(SETTINGS.map(item => [item.id,get(defaults,item.id)]));
           Object.assign(patch,{penSettings:defaults.penSettings,pieLayout:defaults.pieLayout,alternativeMenus:defaults.alternativeMenus});
-          for (const key of ["mode","enabled","sensitivity","packs","greek","gestureMode","standaloneBullets"]) patch[`symbols.${key}`] = defaults.symbols[key];
+          for (const key of ["mode","enabled","sensitivity","packs","disabledCategories","disabledSymbols","greek","gestureMode","standaloneBullets"]) patch[`symbols.${key}`] = defaults.symbols[key];
           if(await this.commit(patch)&&!this.closed){for(const [path,draft] of this.drafts){draft.base=clone(get(this.store.confirmed,path));draft.value=clone(draft.base);draft.dirty=draft.conflict=false;draft.render();}this.dismissPrompt();this.refresh();}
         }],["Отменить",() => this.dismissPrompt()]
       ]);
@@ -455,6 +447,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       const dragging=[...this.drafts.values()].find(draft=>draft.drag);
       const editing = [...this.controls.values()].find(entry => entry.editing && (entry.input === event.target || entry.number === event.target || entry.pointer != null));
       if(this.overlays.active)this.overlays.close();
+      else if(this.symbolCategories?.scroller.press||this.symbolCategories?.scroller.motion)this.symbolCategories.scroller.cancel();
       else if(dragging)dragging.cancelDrag();
       else if (editing) editing.cancel();
       else if(this.piePanel?.smoothingPanel?.keyDown(event))return;

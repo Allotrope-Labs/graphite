@@ -59,6 +59,13 @@ async function harness(initial={},category="controls",targetView,legacy=false,op
   return {modal,plugin,store,doc,win,leaves,writes,setDisk:value=>{disk=clone(value);},disk:()=>disk,setWrite:fn=>{writeHook=fn;},button,
     click:async(host,text)=>{for(const listener of button(host,text).listeners.get("click"))await listener({});}};
 }
+async function calibrationHarness(initial={}) {
+  const fs=require("fs"),path=require("path"),vm=require("vm"),{createRequire}=require("module");
+  const load=(relative,replace)=>{const filename=path.resolve(__dirname,relative),native=createRequire(filename),module={exports:{}};vm.runInNewContext(fs.readFileSync(filename,"utf8"),{module,require:name=>replace(name)??native(name)});return module.exports;};
+  const recorder=load("../src/symbol-recorder.js",name=>name==="obsidian"?{Modal:class {},Notice:class {}}:undefined);
+  const factory=load("../src/settings/modal.js",name=>name==="../symbol-recorder"?recorder:undefined).createSettingsModal;
+  return harness(initial,"calibration",undefined,false,undefined,factory);
+}
 
 test("settings capture an explicit owner drawing, including no drawing, instead of another window's active view",async()=>{
   const active={engine:{document:{id:"popout"}}},target={engine:{document:{id:"main"}}};
@@ -327,6 +334,131 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();
   await h.modal.commit({zoomSpeed:1.5});expect(h.store.confirmed.density).toBe("compact");h.modal.forceClose();
 });
+test("removed controls leave search and formatting mode follows automatic formatting in Recognition",async()=>{
+  const h=await calibrationHarness({showHints:false,angleSnap:false}),modal=h.modal;
+  modal.selectCategory("appearance");modal.selectCategory("ergonomics");
+  expect(modal.controls.has("showHints")).toBe(false);expect(modal.controls.has("angleSnap")).toBe(false);
+  const automatic=modal.controls.get("automaticFormatting"),mode=modal.controls.get("symbols.mode");
+  expect(mode.descriptor.label).toBe("Режим форматирования");expect(mode.row.parentNode).toBe(automatic.row.parentNode);expect(mode.row.parentNode.children.indexOf(mode.row)).toBe(mode.row.parentNode.children.indexOf(automatic.row)+1);
+  expect(modal.calibrationPanels.parameters.contains(mode.row)).toBe(false);
+  mode.component.onChange("suggest");await h.store.io;expect(h.store.confirmed.symbols).toMatchObject({mode:"suggest",enabled:true});
+  for(const query of ["Подсказки на холсте","Выравнивание направлений","Режим символов"]){modal.search.value=query;modal.search.emit("input");expect(modal.results.querySelectorAll("button")).toHaveLength(0);}
+  for(const [key,value]of [["rectanglePreset","soft"],["cornerPreset","strict"],["wavePreset","soft"]]){modal.controls.get(key).component.onChange(value);await h.store.io;expect(h.disk()[key]).toBe(value);}
+  await modal.resetCategory("calibration");expect(h.store.confirmed.symbols.mode).toBe("suggest");await modal.resetCategory("ergonomics");expect(h.store.confirmed.symbols).toMatchObject({mode:"auto",enabled:true});
+  expect(h.store.confirmed).toMatchObject({showHints:false,angleSnap:false});modal.forceClose();
+});
+test("category cards save independent symbol switches, trap child focus and refresh recorder requirements",async()=>{
+  const h=await calibrationHarness(),modal=h.modal,categories=modal.symbolCategories,{SYMBOL_CATEGORIES}=require("../engine/symbol-catalog");
+  expect(categories.cards.size).toBe(4);expect(modal.packHost.textContent).not.toContain("Дополнительные наборы");
+  const {SYMBOL_PREVIEWS}=require("../src/settings/symbol-categories");expect(SYMBOL_PREVIEWS.core).toEqual(expect.arrayContaining(["{","}"]));
+  for(const category of SYMBOL_CATEGORIES){const {card,toggle,configure}=categories.cards.get(category.id),examples=card.querySelector(".graphite-symbol-category-examples");expect(examples.children.map(item=>item.textContent)).toEqual(SYMBOL_PREVIEWS[category.id]);expect(examples.children.length).toBeLessThanOrEqual(4);expect(SYMBOL_PREVIEWS[category.id].every(symbol=>category.symbols.includes(symbol))).toBe(true);expect(toggle.button.getAttribute("role")).toBe("switch");expect(card.contains(configure)).toBe(true);expect(configure.className.split(" ")).toContain("mod-cta");}
+  const math=categories.cards.get("math");math.toggle.button.emit("click");await h.store.io;expect(h.store.confirmed.symbols.packs).toEqual(["math"]);expect(modal.recorder.symbols).toContain("√");
+  math.configure.emit("click");expect(categories.dialog.getAttribute("role")).toBe("dialog");expect(modal.contentEl.inert).toBe(true);expect(modal.overlays.active).toBe(true);
+  expect(categories.closeButton.textContent).toBe("");expect(categories.closeButton.getAttribute("aria-label")).toBe("Закрыть категорию");expect(categories.closeButton.querySelector("svg")).toBeTruthy();
+  const {SYMBOL_NAMES}=require("../src/settings/symbol-categories");expect(Object.keys(SYMBOL_NAMES).sort()).toEqual(require("../engine/symbol-catalog").ALL_SYMBOLS.slice().sort());
+  for(const [symbol,toggle]of categories.symbolToggles){expect(toggle.button.textContent).toBe("");expect(toggle.button.parentNode.querySelector(".graphite-symbol-category-name").textContent).toBe(SYMBOL_NAMES[symbol]);}
+  const root=categories.symbolToggles.get("√").button;root.emit("click");await h.store.io;expect(h.store.confirmed.symbols.disabledSymbols).toEqual(["√"]);expect(modal.recorder.symbols).not.toContain("√");
+  const last=[...categories.symbolToggles.values()].at(-1).button;last.focus();const tab=h.win.emit("keydown",{key:"Tab",target:last});expect(tab.defaultPrevented).toBe(true);expect(h.doc.activeElement).toBe(categories.closeButton);
+  modal.keyDown({key:"Escape",preventDefault(){},stopImmediatePropagation(){}});expect(categories.surface).toBeNull();expect(modal.closed).not.toBe(true);expect(modal.contentEl.inert).toBe(false);expect(h.doc.activeElement).toBe(math.configure);
+  math.toggle.button.emit("click");await h.store.io;math.toggle.button.emit("click");await h.store.io;expect(h.store.confirmed.symbols.disabledSymbols).toEqual(["√"]);expect(modal.recorder.symbols).not.toContain("√");
+  math.configure.emit("click");h.store.readOnly=true;modal.refresh();expect([...categories.symbolToggles.values()].every(toggle=>toggle.button.disabled)).toBe(true);root.emit("click");expect(h.store.confirmed.symbols.disabledSymbols).toEqual(["√"]);
+  modal.selectCategory("controls");expect(categories.surface).toBeNull();expect(modal.contentEl.inert).toBe(false);h.store.readOnly=false;
+  modal.selectCategory("calibration");math.configure.emit("click");modal.forceClose();expect(categories.surface).toBeNull();expect(categories.bindings).toHaveLength(0);expect(h.store.listeners.size).toBe(0);expect(h.plugin.settingsInputGates.size).toBe(0);expect(h.win.listeners.get("keydown").size).toBe(0);
+});
+test("failed symbol selection retries and category reset keeps recorded samples",async()=>{
+  const sample=require("../engine/symbol-templates").cleanSample(require("../default_templates.json").templates[0]),h=await calibrationHarness({settingsVersion:2,symbols:{version:2,samples:[sample],debugSamples:[sample]}}),modal=h.modal,categories=modal.symbolCategories;
+  h.setWrite(async()=>{throw Error("offline");});const core=categories.cards.get("core");core.configure.emit("click");categories.symbolToggles.get("✓").button.emit("click");await h.store.io;await Promise.resolve();
+  expect(modal.failed.get("symbols.disabledSymbols")).toEqual(["✓"]);expect(h.store.confirmed.symbols.disabledSymbols).toEqual([]);expect(modal.recorder.symbols).toContain("✓");
+  h.setWrite(null);expect(await modal.retryChanges()).toBe(true);expect(h.store.confirmed.symbols.disabledSymbols).toEqual(["✓"]);expect(modal.recorder.symbols).not.toContain("✓");
+  categories.close();core.toggle.button.emit("click");await h.store.io;expect(modal.recorder.symbols).toEqual([]);await modal.resetCategory("calibration");expect(h.store.confirmed.symbols).toMatchObject({disabledSymbols:[],disabledCategories:[],packs:[]});expect(h.store.confirmed.symbols.samples).toHaveLength(1);expect(h.store.confirmed.symbols.debugSamples).toHaveLength(1);modal.forceClose();
+});
+test("rapid symbol toggles compose against pending selections and settle to the last requested state",async()=>{
+  const h=await calibrationHarness(),modal=h.modal,categories=modal.symbolCategories,gate=deferred();h.setWrite(()=>gate.promise);
+  categories.cards.get("core").configure.emit("click");categories.symbolToggles.get("✓").button.emit("click");categories.symbolToggles.get("□").button.emit("click");
+  expect(h.store.value.symbols.disabledSymbols).toEqual(["□","✓"]);expect(h.store.confirmed.symbols.disabledSymbols).toEqual([]);
+  categories.symbolToggles.get("✓").button.emit("click");expect(h.store.value.symbols.disabledSymbols).toEqual(["□"]);gate.resolve();while(h.store.pending.length)await h.store.io;
+  expect(h.disk().symbols.disabledSymbols).toEqual(["□"]);expect(modal.recorder.symbols).toContain("✓");expect(modal.recorder.symbols).not.toContain("□");modal.forceClose();
+});
+test("category wheel scroll converts ordinary, horizontal, line and page deltas but leaves edges and zoom native",async()=>{
+  const h=await calibrationHarness(),list=h.modal.symbolCategories.element;Object.assign(list,{clientWidth:400,scrollWidth:1200,scrollLeft:0});
+  for(const [delta,left]of [[{deltaY:90},90],[{deltaX:70,deltaY:1},160],[{deltaY:2,deltaMode:1},192],[{deltaY:1,deltaMode:2},592],[{deltaY:-100},492]]){
+    expect(list.emit("wheel",delta).defaultPrevented).toBe(true);expect(list.scrollLeft).toBe(left);
+  }
+  for(const modifier of ["ctrlKey","metaKey","altKey"]){expect(list.emit("wheel",{deltaY:60,[modifier]:true}).defaultPrevented).not.toBe(true);expect(list.scrollLeft).toBe(492);}
+  list.scrollLeft=800;expect(list.emit("wheel",{deltaY:60}).defaultPrevented).not.toBe(true);
+  list.scrollLeft=0;expect(list.emit("wheel",{deltaY:-60}).defaultPrevented).not.toBe(true);
+  list.scrollWidth=400;expect(list.emit("wheel",{deltaY:60}).defaultPrevented).not.toBe(true);
+  list.scrollWidth=1200;h.modal.selectCalibration("recording");expect(list.emit("wheel",{deltaY:60}).defaultPrevented).not.toBe(true);expect(list.scrollLeft).toBe(0);
+  expect(h.writes).toHaveLength(0);h.modal.forceClose();
+});
+test("category background drag captures after threshold and never activates controls or writes settings",async()=>{
+  const h=await calibrationHarness(),categories=h.modal.symbolCategories,list=categories.element,scroller=categories.scroller;
+  Object.assign(list,{clientWidth:400,scrollWidth:1200,scrollLeft:0});let now=100;scroller.now=()=>now;
+  const event={pointerType:"mouse",pointerId:21,button:0,buttons:1,isPrimary:true,clientX:200,clientY:20};
+  for(const extra of [{pointerType:"pen"},{pointerType:"touch"},{button:2,buttons:2},{isPrimary:false},{buttons:33}]){list.emit("pointerdown",{...event,...extra});expect(scroller.press).toBeNull();}
+  list.emit("pointerdown",{...event,target:categories.cards.get("core").configure});expect(scroller.press).toBeNull();
+  list.emit("pointerdown",event);expect(list.hasPointerCapture(21)).toBe(false);
+  h.doc.emit("pointermove",{...event,clientX:196});expect(list.scrollLeft).toBe(0);expect(list.hasPointerCapture(21)).toBe(false);
+  h.doc.emit("pointermove",{...event,pointerId:22,clientX:100});expect(list.scrollLeft).toBe(0);
+  h.doc.emit("pointermove",{...event,clientX:150});expect(list.scrollLeft).toBe(50);expect(list.hasPointerCapture(21)).toBe(true);expect(list.className).toContain("is-dragging");
+  h.doc.emit("pointerup",{...event,buttons:0,clientX:110});expect(list.scrollLeft).toBe(90);expect(scroller.press).toBeNull();expect(list.hasPointerCapture(21)).toBe(false);
+  expect(list.emit("click",{detail:1,pointerType:"mouse"}).defaultPrevented).toBe(true);expect(list.emit("click",{detail:0}).defaultPrevented).not.toBe(true);
+  now+=501;expect(list.emit("click",{detail:1,pointerType:"mouse"}).defaultPrevented).not.toBe(true);
+  list.emit("pointerdown",event);h.doc.emit("pointermove",{...event,clientX:201,clientY:40});expect(scroller.press).toBeNull();expect(list.scrollLeft).toBe(90);
+  expect(h.writes).toHaveLength(0);expect(categories.surface).toBeUndefined();h.modal.forceClose();
+});
+test("category drag cancels on Escape, navigation, lost capture, blur, resize and close without leaking handlers",async()=>{
+  const h=await calibrationHarness(),categories=h.modal.symbolCategories,list=categories.element,scroller=categories.scroller;
+  Object.assign(list,{clientWidth:400,scrollWidth:1200,scrollLeft:0});const event={pointerType:"mouse",pointerId:9,button:0,buttons:1,isPrimary:true,clientX:200,clientY:20};
+  for(const cancel of [()=>h.modal.keyDown({key:"Escape",preventDefault(){},stopImmediatePropagation(){}}),()=>list.releasePointerCapture(9),()=>h.doc.emit("pointercancel",event),()=>h.win.emit("blur"),()=>h.win.emit("resize"),()=>h.modal.selectCalibration("recording"),()=>h.modal.selectCategory("controls"),()=>categories.open(require("../engine/symbol-catalog").SYMBOL_CATEGORIES[0],categories.cards.get("core").configure)]){
+    h.modal.selectCategory("calibration");h.modal.selectCalibration("parameters");list.emit("pointerdown",event);h.doc.emit("pointermove",{...event,clientX:160});expect(list.hasPointerCapture(9)).toBe(true);
+    cancel();expect(scroller.press).toBeNull();expect(list.hasPointerCapture(9)).toBe(false);expect(list.className).not.toContain("is-dragging");expect(h.modal.closed).not.toBe(true);
+    const left=list.scrollLeft;h.doc.emit("pointermove",{...event,clientX:100});expect(list.scrollLeft).toBe(left);categories.close(false);
+  }
+  h.modal.selectCalibration("parameters");list.emit("pointerdown",event);h.doc.emit("pointermove",{...event,clientX:160});h.modal.forceClose();
+  expect(scroller.press).toBeNull();expect(scroller.listeners).toHaveLength(0);expect(list.hasPointerCapture(9)).toBe(false);
+  for(const type of ["pointermove","pointerup","pointercancel","lostpointercapture"])expect(h.doc.listeners.get(type)?.size||0).toBe(0);
+  expect(h.writes).toHaveLength(0);
+});
+function scrollClock(h) {
+  let time=0,id=0;const frames=new Map();h.win.performance={now:()=>time};
+  h.win.requestAnimationFrame=fn=>{frames.set(++id,fn);return id;};h.win.cancelAnimationFrame=id=>frames.delete(id);
+  return {frames,step(dt=16){time+=dt;for(const [id,fn]of [...frames])if(frames.delete(id))fn(time);},settle(){for(let i=0;i<200&&frames.size;i++)this.step();expect(frames.size).toBe(0);}};
+}
+test("category wheel scroll moves smoothly, accumulates and reverses input, then settles without background frames",async()=>{
+  const h=await calibrationHarness(),s=h.modal.symbolCategories.scroller,list=s.element,clock=scrollClock(h);Object.assign(list,{clientWidth:400,scrollWidth:1400,scrollLeft:0});
+  let painted=0;Object.defineProperty(list,"scrollLeft",{get:()=>painted,set:value=>{painted=Math.round(value);}});
+  list.emit("wheel",{deltaY:180});expect(list.scrollLeft).toBe(0);expect(clock.frames.size).toBe(1);
+  clock.step();expect(list.scrollLeft).toBeGreaterThan(0);expect(list.scrollLeft).toBeLessThan(180);const first=list.scrollLeft;
+  list.emit("wheel",{deltaY:120});expect(list.scrollLeft).toBe(first);expect(clock.frames.size).toBe(1);clock.settle();expect(list.scrollLeft).toBe(300);expect(s.motion).toBeNull();
+  list.emit("wheel",{deltaY:160});clock.step();const forward=list.scrollLeft;list.emit("wheel",{deltaY:-300});clock.step();expect(list.scrollLeft).toBeLessThan(forward);clock.settle();expect(list.scrollLeft).toBe(160);
+  list.emit("wheel",{deltaY:10000});clock.settle();expect(list.scrollLeft).toBe(1000);expect(list.emit("wheel",{deltaY:60}).defaultPrevented).not.toBe(true);expect(clock.frames.size).toBe(0);
+  expect(h.writes).toHaveLength(0);h.modal.forceClose();
+});
+test("category drag coasts after release, slows to rest and stops immediately on a new press or cancellation",async()=>{
+  const h=await calibrationHarness(),s=h.modal.symbolCategories.scroller,list=s.element,clock=scrollClock(h);Object.assign(list,{clientWidth:400,scrollWidth:2400,scrollLeft:0});
+  const event={pointerType:"mouse",pointerId:3,button:0,buttons:1,isPrimary:true,clientX:300,clientY:20};
+  const flick=()=>{list.emit("pointerdown",event);clock.step(24);h.doc.emit("pointermove",{...event,clientX:270});clock.step(24);h.doc.emit("pointermove",{...event,clientX:240});h.doc.emit("pointerup",{...event,buttons:0,clientX:240});};
+  flick();expect(s.press).toBeNull();expect(list.hasPointerCapture(3)).toBe(false);expect(s.motion?.kind).toBe("inertia");const released=list.scrollLeft;
+  clock.step();const firstDelta=list.scrollLeft-released;expect(firstDelta).toBeGreaterThan(0);const next=list.scrollLeft;clock.step();expect(list.scrollLeft-next).toBeLessThan(firstDelta);clock.settle();expect(list.scrollLeft).toBeGreaterThan(released);expect(list.scrollLeft).toBeLessThan(500);expect(s.motion).toBeNull();
+  flick();clock.step();const stopped=list.scrollLeft;list.emit("pointerdown",{...event,target:h.modal.symbolCategories.cards.get("core").configure});expect(s.press).toBeNull();expect(s.motion).toBeNull();clock.step(100);expect(list.scrollLeft).toBe(stopped);
+  for(const cancel of [()=>h.win.emit("blur"),()=>h.modal.keyDown({key:"Escape",preventDefault(){},stopImmediatePropagation(){}}),()=>h.modal.selectCategory("ergonomics"),()=>h.modal.selectCalibration("recording"),()=>h.win.emit("resize")]){
+    h.modal.selectCategory("calibration");h.modal.selectCalibration("parameters");list.scrollLeft=0;flick();expect(s.motion?.kind).toBe("inertia");cancel();const left=list.scrollLeft;clock.step(80);expect(list.scrollLeft).toBe(left);expect(clock.frames.size).toBe(0);expect(s.motion).toBeNull();expect(h.modal.closed).not.toBe(true);
+  }
+  h.modal.selectCalibration("parameters");list.scrollLeft=1900;flick();clock.settle();expect(list.scrollLeft).toBeLessThanOrEqual(2000);expect(s.motion).toBeNull();
+  expect(h.writes).toHaveLength(0);h.modal.forceClose();expect(clock.frames.size).toBe(0);
+});
+test("category scrolling respects reduced motion, held releases, focus and close cleanup",async()=>{
+  const h=await calibrationHarness(),s=h.modal.symbolCategories.scroller,list=s.element,clock=scrollClock(h);Object.assign(list,{clientWidth:400,scrollWidth:1400,scrollLeft:0});
+  list.emit("wheel",{deltaY:180});clock.step();h.modal.motionQuery.setEnabled(false);expect(list.scrollLeft).toBe(180);expect(s.motion).toBeNull();expect(clock.frames.size).toBe(0);
+  list.emit("wheel",{deltaY:120});expect(list.scrollLeft).toBe(300);expect(clock.frames.size).toBe(0);
+  const event={pointerType:"mouse",pointerId:4,button:0,buttons:1,isPrimary:true,clientX:200,clientY:20};
+  const drag=()=>{list.emit("pointerdown",event);clock.step(24);h.doc.emit("pointermove",{...event,clientX:140});};
+  drag();h.doc.emit("pointerup",{...event,buttons:0,clientX:140});expect(s.motion).toBeNull();
+  h.modal.motionQuery.setEnabled(true);drag();clock.step(160);h.doc.emit("pointerup",{...event,buttons:0,clientX:140});expect(s.motion).toBeNull();
+  for(const type of ["keydown","focusin"]){list.emit("wheel",{deltaY:120});clock.step();const left=list.scrollLeft;list.emit(type,{key:"Tab"});clock.step(100);expect(list.scrollLeft).toBe(left);expect(s.motion).toBeNull();}
+  list.emit("wheel",{deltaY:120});expect(clock.frames.size).toBe(1);h.modal.forceClose();expect(clock.frames.size).toBe(0);expect(s.raf).toBeNull();expect(s.listeners).toHaveLength(0);expect(h.writes).toHaveLength(0);
+});
 
 test("Pie editor leads the controls, switches pages locally and keeps runtime sector artwork",async()=>{
   const h=await harness({},"pie"),{modal}=h,draft=modal.drafts.get("pieLayout"),panel=modal.panels.get("pie");
@@ -481,18 +613,43 @@ test("layout pickers show the actual selected artwork, including custom width an
   for(const category of ["pie","alternative"]){
     const h=await harness({},category),draft=h.modal.drafts.get(category==="pie"?"pieLayout":"alternativeMenus.ellipse"),picker=draft.editor.picker;
     picker.button.getBoundingClientRect=()=>({left:100,top:100,right:450,bottom:140,width:350});picker.open();
-    for(const [index,option]of picker.options.entries())if(option.value){expect(picker.items[index].querySelector("svg").querySelectorAll("path").length).toBeGreaterThan(0);picker.setValue(option.value);expect(picker.icon.hidden).toBe(false);expect(picker.icon.querySelectorAll("path").map(path=>path.getAttribute("d"))).toEqual(picker.items[index].querySelectorAll("path").map(path=>path.getAttribute("d")));}
+    for(const [index,option]of picker.options.entries())if(option.value){expect(picker.items[index].querySelector("svg").querySelectorAll("path").length).toBeGreaterThan(0);picker.setValue(option.value);expect(picker.icon.hidden).toBe(false);expect(picker.icon.querySelectorAll("path").map(path=>path.getAttribute("d"))).toEqual(picker.items[index].querySelectorAll("path").map(path=>path.getAttribute("d")));for(const svg of [picker.icon.querySelector("svg"),picker.items[index].querySelector("svg")])expect(svg.getAttribute("data-pen")).toBe(option.value==="accent-pen"?"accent-pen":null);}
     picker.setValue(category==="pie"?"width":"stroke-width");expect(picker.icon.querySelectorAll("path").map(path=>path.getAttribute("d"))).toEqual(STROKE_WIDTH_ICON.map(([d])=>d));
     picker.setValue("");expect(picker.icon.hidden).toBe(true);expect(picker.icon.children).toHaveLength(0);h.modal.forceClose();
   }
 });
-test("every editor permits repeated assignments and persists them without disabling another slot",async()=>{
+test("Pie permits repeated assignments in every profile and page",async()=>{
   const h=await harness({},"pie"),pie=h.modal.drafts.get("pieLayout");
-  for(const count of [6,8]){pie.value.count=count;for(const page of ["tools","settings"]){pie.page=page;pie.editor.refresh();for(let slot=0;slot<2;slot++){pie.editor.select(slot);expect(pie.editor.picker.options.find(option=>option.value==="width").disabled).toBeUndefined();pie.editor.picker.onChange("width");}}}
+  for(const count of [6,8]){pie.value.count=count;for(const page of ["tools","settings"]){pie.page=page;pie.editor.refresh();for(let slot=0;slot<2;slot++){pie.editor.select(slot);expect(pie.editor.picker.options.find(option=>option.value==="width").disabled).toBe(false);pie.editor.picker.onChange("width");}}}
   expect(await h.modal.applyDraft("pieLayout")).toBe(true);
   for(const count of [6,8])for(const page of ["tools","settings"])expect(h.store.confirmed.pieLayout.profiles[count][page].slice(0,2)).toEqual(["width","width"]);
-  h.modal.selectCategory("alternative");
-  for(const primitive of ["ellipse","wave","rectangle"]){h.modal.selectAlternative(primitive);const path=`alternativeMenus.${primitive}`,draft=h.modal.drafts.get(path);for(let slot=0;slot<3;slot++){draft.editor.select(slot);draft.editor.picker.onChange("stroke-width");}expect(draft.preview.contents.every(node=>node.querySelector("svg"))).toBe(true);expect(await h.modal.applyDraft(path)).toBe(true);expect(h.store.confirmed.alternativeMenus[primitive]).toEqual(Array(3).fill("stroke-width"));}
+  h.modal.forceClose();
+});
+test("shape pickers keep tools assigned to other slots locked at the very bottom and unlock cleared tools",async()=>{
+  const h=await harness({},"alternative");
+  for(const primitive of ["ellipse","wave","rectangle"]){
+    h.modal.selectAlternative(primitive);const draft=h.modal.drafts.get(`alternativeMenus.${primitive}`),editor=draft.editor,picker=editor.picker,before=clone(draft.value);
+    picker.button.getBoundingClientRect=()=>({left:100,top:100,right:450,bottom:140,width:350});
+    for(let slot=0;slot<3;slot++){
+      editor.select(slot);const locked=picker.options.filter(option=>option.disabled);
+      expect(locked.map(option=>option.value).sort()).toEqual(before.filter((id,index)=>index!==slot).sort());expect(picker.options.slice(-locked.length)).toEqual(locked);
+      expect(picker.options.find(option=>option.value===before[slot]).disabled).toBe(false);picker.open();
+      for(const option of locked){const index=picker.options.indexOf(option);expect(picker.items[index].getAttribute("aria-disabled")).toBe("true");expect(option.description).toContain("Уже в слоте");picker.choose(index);expect(draft.value).toEqual(before);expect(picker.popup).toBeTruthy();}
+      picker.close(false);
+    }
+    editor.select(0);editor.actionsRow.children[2].emit("click");editor.select(1);const released=picker.options.find(option=>option.value===before[0]);expect(released.disabled).toBe(false);expect(picker.options.indexOf(released)).toBeLessThan(picker.options.findIndex(option=>option.disabled));
+    picker.open();picker.choose(picker.options.indexOf(released));expect(draft.value).toEqual([null,before[0],before[2]]);expect(await h.modal.applyDraft(editor.path)).toBe(true);
+  }
+  h.modal.forceClose();
+});
+test("stored repeated shape tools remain selectable in their own slots without allowing another repeat",async()=>{
+  const before=["stroke-width","stroke-width",null],h=await harness({alternativeMenus:{ellipse:before,wave:before,rectangle:before}},"alternative");
+  for(const primitive of ["ellipse","wave","rectangle"]){
+    h.modal.selectAlternative(primitive);const draft=h.modal.drafts.get(`alternativeMenus.${primitive}`),editor=draft.editor,picker=editor.picker;
+    picker.button.getBoundingClientRect=()=>({left:100,top:100,right:450,bottom:140,width:350});
+    for(let slot=0;slot<2;slot++){editor.select(slot);const index=picker.options.findIndex(option=>option.value==="stroke-width");expect(picker.options[index].disabled).toBe(false);picker.open();picker.choose(index);expect(picker.popup).toBeNull();expect(draft.value).toEqual(before);expect(draft.dirty).toBe(false);}
+    editor.select(2);const index=picker.options.findIndex(option=>option.value==="stroke-width");expect(picker.options[index].disabled).toBe(true);expect(picker.options[index]).toBe(picker.options.at(-1));picker.open();picker.choose(index);expect(picker.popup).toBeTruthy();expect(draft.value).toEqual(before);expect(h.writes).toHaveLength(0);picker.close(false);
+  }
   h.modal.forceClose();
 });
 test("shape pickup lifts only the source icon and hover moves original buttons with text while hit slots stay fixed",async()=>{

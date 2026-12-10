@@ -4213,6 +4213,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if (!settings) return undefined;
     return { version:settings.version, enabled: settings.enabled && !this.needsSymbolCalibration(), mode: settings.mode,
       sensitivity:settings.sensitivity, packs: settings.packs,
+      disabledCategories:settings.disabledCategories, disabledSymbols:settings.disabledSymbols,
       gestureMode: settings.gestureMode, standaloneBullets: settings.standaloneBullets,
       greek: settings.greek, samples: settings.samples, defaultTemplates: this.defaultSymbolTemplates };
   }

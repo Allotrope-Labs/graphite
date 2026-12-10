@@ -29,8 +29,17 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(50);expect(Object.keys(COPY)).toHaveLength(50);
+    expect(SETTINGS).toHaveLength(48);expect(Object.keys(COPY)).toHaveLength(48);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
+  });
+  test("symbol category and per-sign exclusions normalize, persist and preserve every personal sample",async()=>{
+    const {SYMBOL_CATEGORIES}=require("../engine/symbol-catalog"),{cleanSample}=require("../engine/symbol-templates");
+    const sample=cleanSample(require("../default_templates.json").templates[0]),model=memory({symbols:{version:2,samples:[sample],debugSamples:[sample]}});
+    await model.store.update({"symbols.disabledCategories":["core","core","math","unknown"],"symbols.disabledSymbols":["✓","✓","≈","unknown"],"symbols.packs":["math"]});
+    expect(model.disk().symbols).toMatchObject({disabledCategories:["core"],disabledSymbols:["✓","≈"],packs:["math"]});
+    await model.store.reload();const resumed=memory(model.disk());expect(resumed.store.confirmed.symbols).toEqual(model.store.confirmed.symbols);
+    expect(resumed.store.confirmed.symbols.samples).toHaveLength(1);expect(resumed.store.confirmed.symbols.debugSamples).toHaveLength(1);
+    expect(migrateSettings({}).symbols.disabledCategories).toEqual([]);expect(SYMBOL_CATEGORIES.map(category=>category.id)).toEqual(["core","math","arrows","logic"]);
   });
   test("first-run factory preferences reproduce the configured writing experience with native and Huion recovery off",()=>{
     const value=migrateSettings({});

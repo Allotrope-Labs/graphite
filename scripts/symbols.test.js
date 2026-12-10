@@ -24,11 +24,34 @@ test("all eight pack combinations gate real matching while retaining core and pe
   for(let mask=0;mask<8;mask++){
     const packs=PACKS.filter((_,i)=>mask&(1<<i)).map(pack=>pack.id),settings=normalizeSymbolSettings({packs,samples});
     const enabled=enabledSymbols(settings),matcher=new SymbolMatcher(settings);
-    expect([...enabled]).toEqual(CORE_SYMBOLS.concat(PACKS.filter(pack=>packs.includes(pack.id)).flatMap(pack=>pack.symbols)));
+    expect([...enabled]).toEqual(require("../engine/symbol-catalog").SYMBOL_CATEGORIES.filter(category=>!category.optional||packs.includes(category.id)).flatMap(category=>category.symbols));
     expect(matcher.templates.every(template=>enabled.has(template.symbol))).toBe(true);expect(settings.samples).toHaveLength(samples.length);
     expect(matcher.recognize(ink("✓"),{cellSize:32})?.symbol).toBe("✓");
     for(const pack of PACKS){const symbol=pack.symbols[0],result=matcher.recognize(ink(symbol),{cellSize:32})?.symbol;if(packs.includes(pack.id))expect(result).toBe(symbol);else expect(result).not.toBe(symbol);}
   }
+});
+test("per-sign and category switches gate templates, handwriting and geometric bullets without deleting samples",()=>{
+  const {SYMBOL_CATEGORIES}=require("../engine/symbol-catalog"),samples=ALL_SYMBOLS.map(symbol=>cleanSample(seed(symbol)));
+  for(const symbol of ALL_SYMBOLS){
+    const settings=normalizeSymbolSettings({...all,samples,disabledSymbols:[symbol]}),matcher=new SymbolMatcher(settings);
+    expect(enabledSymbols(settings).has(symbol)).toBe(false);expect(matcher.templates.some(template=>template.symbol===symbol)).toBe(false);
+    expect(matcher.recognize(ink(symbol,symbol==="◦"?.16:.5),{cellSize:32,bulletLead:true})?.symbol).not.toBe(symbol);expect(settings.samples).toHaveLength(samples.length);
+  }
+  const bullets=new SymbolMatcher({...all,disabledSymbols:["◦","•"]});
+  expect(bullets.recognize([[{x:20,y:20}]],{cellSize:32,bulletLead:true})).toBeNull();
+  for(const category of SYMBOL_CATEGORIES){
+    const settings=normalizeSymbolSettings({...all,packs:PACKS.filter(pack=>pack.id!==category.id).map(pack=>pack.id),disabledCategories:category.optional?[]:[category.id]});
+    expect(category.symbols.every(symbol=>!enabledSymbols(settings).has(symbol))).toBe(true);
+  }
+});
+test("calibration requires five examples of every selected sign and ignores every deselected sign",()=>{
+  const samples=CORE_SYMBOLS.flatMap(symbol=>Array.from({length:5},()=>cleanSample(seed(symbol))));
+  const settings=normalizeSymbolSettings({samples,packs:["math"],disabledSymbols:PACKS.find(pack=>pack.id==="math").symbols.filter(symbol=>symbol!=="√")});
+  expect(missingCalibration(settings)).toEqual(["√"]);
+  settings.samples.push(...Array.from({length:5},()=>cleanSample(seed("√"))));expect(missingCalibration(settings)).toEqual([]);
+  settings.samples=settings.samples.filter(sample=>sample.symbol!=="✓");expect(missingCalibration(settings)).toEqual(["✓"]);
+  settings.disabledSymbols.push("✓");expect(missingCalibration(settings)).toEqual([]);
+  settings.disabledCategories=["core"];settings.packs=[];expect(missingCalibration(settings)).toEqual([]);expect(enabledSymbols(settings).size).toBe(0);
 });
 
 test("symbol modes migrate old settings and keep suggestions separate from automatic replacement", () => {

@@ -1,4 +1,4 @@
-const { CATALOG, CORE_SYMBOLS, PACKS } = require("./symbol-catalog");
+const { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require("./symbol-catalog");
 
 const MIN_EXAMPLES = 5;
 
@@ -33,6 +33,8 @@ function normalizeSymbolSettings(raw = {}) {
     gestureMode: ["off","veto","soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
     sensitivity: Number.isFinite(raw.sensitivity) ? Math.max(.5,Math.min(1,raw.sensitivity)) : .75,
     packs: PACKS.filter(pack=>Array.isArray(raw.packs)&&raw.packs.includes(pack.id)).map(pack=>pack.id),
+    disabledCategories: SYMBOL_CATEGORIES.filter(category=>!category.optional&&Array.isArray(raw.disabledCategories)&&raw.disabledCategories.includes(category.id)).map(category=>category.id),
+    disabledSymbols: ALL_SYMBOLS.filter(symbol=>Array.isArray(raw.disabledSymbols)&&raw.disabledSymbols.includes(symbol)),
     greek: Array.isArray(raw.greek) ? raw.greek.filter((id) => CATALOG.get(id)?.pack === "greek") : [],
     samples: (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
     debugSamples: (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean) };
@@ -53,7 +55,7 @@ function sampleCounts(samples = []) {
 
 function missingCalibration(settings) {
   const counts = sampleCounts(settings?.samples);
-  return CORE_SYMBOLS.filter((symbol) => (counts.get(symbol) || 0) < MIN_EXAMPLES);
+  return [...enabledSymbols(settings)].filter((symbol) => (counts.get(symbol) || 0) < MIN_EXAMPLES);
 }
 
 function importSamples(text, source = "personal") {

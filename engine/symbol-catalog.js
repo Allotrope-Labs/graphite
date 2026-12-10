@@ -22,6 +22,8 @@ const PACKS = [
   { id: "math", title: "Математика", symbols: ["≈", "≠", "∫", "∬", "∑", "∠", "√", "∞"] },
   { id: "logic", title: "Логика", symbols: ["∀", "∅", "⇔"] }
 ];
+const SYMBOL_CATEGORIES = [{id:"core",title:"Базовые",symbols:CORE_SYMBOLS}]
+  .concat(["math","arrows","logic"].map(id=>({...PACKS.find(pack=>pack.id===id),optional:true})));
 const ALL_SYMBOLS = CORE_SYMBOLS.concat(PACKS.flatMap(pack=>pack.symbols));
 const active = new Set(ALL_SYMBOLS);
 const defaults = {...legacyDefaults,templates:legacyDefaults.templates.filter(item=>active.has(item.symbol)).concat(returnArrow,legacyReturnArrow,doubleIntegral)};
@@ -33,8 +35,13 @@ const CATALOG = new Map(legacyDefaults.templates.concat(returnArrow,doubleIntegr
 }]));
 
 function enabledSymbols(settings = {}) {
-  const packs=new Set(settings?.packs||[]);
-  return new Set(CORE_SYMBOLS.concat(PACKS.filter(pack=>packs.has(pack.id)).flatMap(pack=>pack.symbols)));
+  const disabled=new Set(settings?.disabledSymbols||[]);
+  return new Set(SYMBOL_CATEGORIES.filter(category=>categoryEnabled(settings,category.id))
+    .flatMap(category=>category.symbols).filter(symbol=>!disabled.has(symbol)));
+}
+function categoryEnabled(settings, id) {
+  const category=SYMBOL_CATEGORIES.find(item=>item.id===id);
+  return !!category&&(category.optional?(settings?.packs||[]).includes(id):!(settings?.disabledCategories||[]).includes(id));
 }
 
-module.exports = { CORE_STEPS, CORE_SYMBOLS, PACKS, CATALOG, ALL_SYMBOLS, enabledSymbols, DEFAULT_TEMPLATES: defaults };
+module.exports = { CORE_STEPS, CORE_SYMBOLS, PACKS, SYMBOL_CATEGORIES, CATALOG, ALL_SYMBOLS, enabledSymbols, categoryEnabled, DEFAULT_TEMPLATES: defaults };

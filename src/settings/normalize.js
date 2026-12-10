@@ -30,6 +30,7 @@ function normalizeSettings(raw = {}) {
   result.alternativeMenus = normalizeAlternativeMenus(raw.alternativeMenus);
   result.penSettings = normalizePenSettings(raw.penSettings);
   result.symbols = normalizeSymbolSettings(raw.symbols);
+  for(const key of ["showHints","angleSnap"])result[key]=typeof raw[key]==="boolean"?raw[key]:true;
   result.commentVisibility = Object.fromEntries(Object.entries(raw.commentVisibility || {}).filter(([path,value]) => path && typeof value === "boolean"));
   result.settingsVersion = SCHEMA_VERSION;
   result.legacyFieldDefaults = normalizeFieldState(raw.legacyFieldDefaults || raw);

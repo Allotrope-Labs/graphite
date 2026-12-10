@@ -603,7 +603,7 @@ class SymbolMatcher {
       label:template.symbol,id:template.id,personal:true,prepared:template.prepared
     }));
     this.braceReferences=braceReferences().filter(ref=>ref.negative||this.enabled.has(ref.label))
-      .concat(personal.filter(sample=>BRACES.includes(sample.symbol)).concat(extraDefaults)
+      .concat(personal.filter(sample=>BRACES.includes(sample.symbol)).concat(extraDefaults.filter(sample=>this.enabled.has(sample.symbol)))
         .map(braceReference).filter(Boolean));
     this.braceCache=new WeakMap();
     this.tallBraceCache=new WeakMap();
@@ -806,6 +806,7 @@ class SymbolMatcher {
 
   recognize(strokes, options = {}) {
     const match=this.recognizeShape(strokes,options);
+    if(match?.symbol&&!this.enabled.has(match.symbol))return null;
     if (!replacementAllowed(strokes, match, options)) return null;
     if (match && !["◦", "•"].includes(match.symbol) && !topologyCompatible(match.symbol, pathsOf(strokes), metrics(pathsOf(strokes)))) return null;
     // Apply the floor to every route, including exact/canonical legacy matches
@@ -968,10 +969,10 @@ class SymbolMatcher {
       Math.min(cellSize*1.75,this.hollowBulletSize)) : cellSize * 0.85;
     // Original geometry gates precede all shape comparisons. Dots/commas never
     // enter the expensive matcher; larger O/0 loops cannot become a small bullet.
-    if (hollowBullet && motion.loop && options.bulletLead && box.size >= cellSize*.18 && box.size <= maxCircleSize) {
+    if (this.enabled.has("◦") && hollowBullet && motion.loop && options.bulletLead && box.size >= cellSize*.18 && box.size <= maxCircleSize) {
       return { symbol: "◦", confidence: 1, source: "geometry", distance: 0 };
     }
-    if ((motion.tap||motion.loop) && !hollowBullet && !simpleLoop && bulletCandidate(box, cellSize, options, this.personalBullets,this.filledBulletSize)) {
+    if (this.enabled.has("•") && (motion.tap||motion.loop) && !hollowBullet && !simpleLoop && bulletCandidate(box, cellSize, options, this.personalBullets,this.filledBulletSize)) {
       return { symbol: "•", confidence: 1, source: "geometry", distance: 0 };
     }
     if(options.geometryOnly)return null;
