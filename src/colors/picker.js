@@ -179,10 +179,14 @@ class ColorPicker {
     this.readout = this.el("div", "graphite-color-readout", null, lower); this.readout.setAttribute("aria-live", "polite");
     this.resetButton = this.button(context.strokeId ? "Убрать заливку" : "Вернуть обычный цвет", "reset", lower);
     element.addEventListener("click", event => event.stopPropagation());
-    element.addEventListener("focusout", () => {
+    element.addEventListener("focusout", event => {
       if (!this.session?.target || !this.interactive) return;
+      // Chromium runs microtasks between blur/focusout and focusin. During that
+      // gap activeElement is body even when the next control is in this dialog.
+      if (element.contains(event.relatedTarget)) return;
       const session = this.session;
-      this.win.queueMicrotask(() => { if (this.session === session && !this.element.contains(this.doc.activeElement)) this.close(Boolean(session.entranceOrigin)); });
+      this.win.clearTimeout(this.focusTimer);
+      this.focusTimer=this.win.setTimeout(() => { this.focusTimer=null;if (this.session === session && !this.element.contains(this.doc.activeElement)) this.close(Boolean(session.entranceOrigin)); },0);
     });
   }
   state() {
@@ -312,7 +316,7 @@ class ColorPicker {
     if (!this.previewFrame) this.previewFrame = this.win.requestAnimationFrame(() => { this.previewFrame = null; if (this.session) this.refreshPreview(); });
   }
   refreshPreview() {
-    if (this.session?.target) this.session.target.preview?.(this.draft);
+    if (this.session?.target) this.session.target.preview?.(this.draft,{continuous:!!this.press?.kind});
     else this.view.refreshColors?.();
   }
   commitField() { if (this.fieldDirty && this.fieldValid) this.commit(this.draft); }
@@ -344,7 +348,7 @@ class ColorPicker {
     this.view.flashcards?.refreshMenuActions(); this.view.strokeLinks?.refreshMenu(); return changed;
   }
   commitTarget(value) {
-    const target = this.session.target, next = normalizeColor(value), changed = !sameColor(this.value, next);
+    const target = this.session.target, next = normalizeColor(value), changed = !sameColor(this.value, next) || target.shouldCommit?.(next) === true;
     this.draft = undefined; this.fieldDirty = false; this.error.textContent = "";
     if (this.previewFrame) this.win.cancelAnimationFrame(this.previewFrame); this.previewFrame = null;
     target.cancel?.();
@@ -373,7 +377,7 @@ class ColorPicker {
   refreshTarget() {
     if (!this.session?.target || !this.valid) return;
     if (this.draft !== undefined || this.fieldDirty || this.press) return;
-    const state = this.state(); this.value = state.color; this.mixed = false;
+    const state = this.state(); if(sameColor(this.value,state.color))return;this.value = state.color; this.mixed = false;
     this.hsv = hexToHSV(resolveColor(this.view.contentEl, this.value), this.hsv.h); this.updateFields(); this.renderRoles();
   }
   cancel() {
@@ -428,7 +432,7 @@ class ColorPicker {
       }
       press.lastY = event.clientY;
       if (press.kind && ["pointermove", "pointerrawupdate", "pointerup"].includes(event.type) && this.session) {
-        this.hsv = this.wheel.update(event, this.hsv, press.kind); this.preview(rgbToHex(hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v))); this.updateFields();
+        this.hsv = this.wheel.update(event, this.hsv, press.kind, press.wheelRect); this.preview(rgbToHex(hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v))); this.updateFields();
       }
       if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
         this.press = null;
@@ -460,7 +464,10 @@ class ColorPicker {
     if (inside && /^(INPUT|SELECT)$/.test(event.target.tagName)) { if (this.session.target) this.fieldPointer = { id: event.pointerId }; event.stopImmediatePropagation(); return true; }
     const action = inside ? event.target.closest?.("[data-color-action]")?.dataset.colorAction : null;
     this.suppressBlur = !!action; this.win.queueMicrotask(() => { this.suppressBlur = false; });
-    const kind = event.target === this.wheel.canvas && this.mode === "hex" ? this.wheel.hit(event) : null;
+    // A captured wheel contact keeps its geometry. Reading its live DOM rect
+    // after each preview write forces layout before every raw pointer sample.
+    const wheelRect = event.target === this.wheel.canvas && this.mode === "hex" ? this.wheel.canvas.getBoundingClientRect() : null;
+    const kind = wheelRect ? this.wheel.hit(event,wheelRect) : null;
     const scroll = inside && !kind ? this.scroller(event.target) : null;
     if (inside && !action && !kind && !scroll) { event.stopImmediatePropagation(); return true; }
     event.preventDefault(); event.stopImmediatePropagation();
@@ -468,10 +475,10 @@ class ColorPicker {
     this.clickGuard = { button, at: now };
     if (inside) { this.suppressBlur = true; (button || this.element).focus?.({ preventScroll: true }); this.suppressBlur = false; }
     this.press = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, time: now, action, kind, outside: !inside,
-      scroll, samples: [{ time: now, position: scroll?.scrollTop || 0 }] };
+      scroll, wheelRect, samples: [{ time: now, position: scroll?.scrollTop || 0 }] };
     // A stable surface owns capture, even when a role row or SVG is replaced.
     try { this.element.setPointerCapture(event.pointerId); this.press.capture = this.element; } catch {}
-    if (kind) { this.hsv = this.wheel.update(event, this.hsv, kind); this.preview(rgbToHex(hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v))); this.updateFields(); }
+    if (kind) { this.hsv = this.wheel.update(event, this.hsv, kind, wheelRect); this.preview(rgbToHex(hsvToRGB(this.hsv.h, this.hsv.s, this.hsv.v))); this.updateFields(); }
     return true;
   }
   swallow(event) {
@@ -574,6 +581,7 @@ class ColorPicker {
   }
   clearExits() { for (const finish of [...this.exits.values()]) finish(); }
   close(resume = true, { parents = false, preserveExits = false } = {}) {
+    this.win.clearTimeout(this.focusTimer);this.focusTimer=null;
     if (!preserveExits && !(resume && this.session?.entranceOrigin)) this.clearExits();
     if (!this.session) return;
     const { parent, edit, target, onClose, reuse } = this.session, view = this.view;

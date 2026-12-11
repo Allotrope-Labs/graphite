@@ -113,6 +113,52 @@ describe("pen preferences", () => {
 });
 
 describe("settings contact ownership", () => {
+  test("configured base values move default ticks and labels, and each reset uses the latest base", async () => {
+    const h=harness({width:4,smoothing:75});let defaults=normalizePenSettings({width:3.25,smoothing:65});h.host.getDefaults=()=>defaults;
+    h.open("width");const control=h.host.control;
+    expect(control.options.defaultValue).toBe(3.25);expect(control.defaultLabel.textContent).toBe("3.25 px · по умолчанию");
+    const left=control.defaultTick.style.left;defaults={...defaults,width:4};h.host.refresh();
+    expect(control.defaultTick.style.left).not.toBe(left);expect(control.defaultTick.style.left).toBe(control.defaultLabel.style.left);
+    expect(control.slider.getAttribute("aria-valuetext")).toContain("по умолчанию");
+    await h.host.resetSetting("width");expect(h.writes.at(-1)).toEqual({width:4});
+    h.open("smoothing");expect(h.host.control.defaultLabel.textContent).toBe("65% · по умолчанию");
+    defaults={...defaults,smoothing:35};await h.host.resetSetting("smoothing");expect(h.writes.at(-1)).toEqual({smoothing:35});h.host.destroy();
+  });
+  test("default labels colliding with endpoint text get a bounded lower row and extend the menu downwards", () => {
+    const h=harness();let value=50;h.host.getDefaults=()=>({...PEN_DEFAULTS,smoothing:value});h.open("smoothing");
+    const c=h.host.control,top=h.host.top,rect=(left,width,height=12)=>({left,right:left+width,top:0,bottom:height,width,height});
+    c.element.isConnected=true;c.ends.getBoundingClientRect=()=>rect(100,250);c.rail.getBoundingClientRect=()=>rect(113,224);
+    c.ends.children[0].getBoundingClientRect=()=>rect(100,14);c.ends.children[1].getBoundingClientRect=()=>rect(326,24);c.defaultLabel.getBoundingClientRect=()=>rect(0,90);
+    for(value of [50,100,0,75,50]){
+      h.host.refresh();const stacked=value!==50;expect(c.element.classList.contains("has-default-label-row")).toBe(stacked);
+      expect(c.defaultLabelExtra).toBe(stacked?16:0);expect(h.host.entry.rect.height).toBe(stacked?98:82);expect(h.host.top).toBe(top);
+      const left=parseFloat(c.defaultLabel.style.left);expect(left).toBeGreaterThanOrEqual(0);expect(left+90).toBeLessThanOrEqual(250);
+    }
+    c.ends.children[0].getBoundingClientRect=()=>rect(100,14,24);value=100;h.host.refresh();
+    expect(c.defaultLabel.style.top).toBe("28px");expect(c.defaultLabelExtra).toBe(28);expect(h.host.entry.rect.height).toBe(110);expect(h.host.top).toBe(top);
+    expect(h.writes).toHaveLength(0);h.host.destroy();expect(h.frames.size).toBe(0);
+  });
+  test("reopening a focused retained slider ignores blur from preparing its noninteractive preview", () => {
+    for(const id of ["smoothing","width"]){
+      const h=harness();h.open(id);const control=h.host.control,element=h.host.element;h.host.close(true);
+      let tabIndex=control.slider.tabIndex;
+      Object.defineProperty(control.slider,"tabIndex",{get:()=>tabIndex,set:value=>{
+        tabIndex=value;
+        if(value===-1&&h.doc.activeElement===control.slider){h.doc.activeElement=h.doc.body;for(const listener of control.slider.events.get("blur"))listener();}
+      }});
+      h.host.preview({settingId:id},{x:300,y:300});
+      expect(h.host.state).toBe("preview");expect(h.host.element).toBe(element);expect(control.suspended).toBe(false);
+      h.host.pin({x:300,y:300},id);expect(h.host.pinned).toBe(true);expect(h.doc.activeElement).toBe(control.slider);
+      expect(h.writes).toHaveLength(0);h.host.destroy();expect(h.frames.size).toBe(0);
+    }
+  });
+  test("preference field focus transfers stay open and delayed external focus checks are cancelled on close", () => {
+    const h=harness();h.open("color");const picker=h.host.colorPicker;picker.setMode("hex");
+    const focusout=picker.element.events.get("focusout")[0],session=picker.session;
+    h.doc.activeElement=h.doc.body;focusout({relatedTarget:picker.inputs.hex});h.advance(1);expect(picker.session).toBe(session);
+    focusout({relatedTarget:null});expect(picker.focusTimer).not.toBeNull();picker.inputs.r.focus();h.advance(1);expect(picker.session).toBe(session);
+    focusout({relatedTarget:null});h.host.destroy();expect(picker.focusTimer).toBeNull();expect(h.timers.size).toBe(0);expect(h.frames.size).toBe(0);
+  });
   test("reset saves only the selected default and discards any panel draft; invalid or destroyed targets do nothing", async () => {
     for (const id of ["width", "smoothing", "color"]) {
       const initial = { width: 4, smoothing: 75, color: { kind: "theme", role: "blue" }, penType: "handwriting" }, h = harness(initial);
@@ -355,6 +401,15 @@ describe("settings contact ownership", () => {
 });
 
 describe("preference color target", () => {
+  test("captured wheel drags reuse contact geometry and paint every frame without layout reads or writes", () => {
+    const h=harness(),previews=[],picker=new ColorPicker(h.view);
+    picker.openTarget(createPreferenceColorTarget({getValue:()=>"#ff0000",preview:value=>previews.push(value),commit(){throw Error("cancelled wheel wrote preferences");}}));picker.setMode("hex");h.tick();
+    picker.wheel.canvas.rect={left:0,top:0,width:216,height:216,right:216,bottom:216};
+    picker.pointer(h.pointer(picker.wheel.canvas,"pointerdown",{clientX:206,clientY:108}));
+    picker.wheel.canvas.getBoundingClientRect=()=>{throw Error("wheel contact forced layout");};
+    for(let i=0;i<12;i++){picker.pointer(h.pointer(picker.wheel.canvas,"pointerrawupdate",{clientX:108+Math.cos(i/12*Math.PI*2)*98,clientY:108+Math.sin(i/12*Math.PI*2)*98}));h.tick();expect(previews.at(-1)).toBe(picker.draft);}
+    expect(new Set(previews).size).toBe(12);picker.pointer(h.pointer(picker.wheel.canvas,"pointercancel"));picker.destroy();h.host.destroy();expect(h.frames.size).toBe(0);
+  });
   test("idle preparation leaves a generic picker session alone and document surfaces retain their lifecycle", () => {
     const h = harness(), picker = new ColorPicker(h.view), target = createPreferenceColorTarget({ getValue: () => null, commit() {} });
     picker.openTarget(target); const generic = picker.element;

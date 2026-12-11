@@ -32,12 +32,14 @@ class PenMenuMotion {
     this.preference?.addEventListener?.("change", this.onMotion);
   }
   stop() {
+    this.element.classList.remove("is-animating");
     this.win.clearTimeout(this.timer); this.timer = null;
     this.complete = null;
     for (const animation of this.animations) { animation.onfinish = animation.oncancel = null; animation.cancel(); }
     this.animations = [];
   }
   run(effects, motion, done) {
+    this.element.classList.add("is-animating");
     this.startedAt = this.win.performance.now(); this.motion = motion;
     this.complete = done;
     this.animations = effects.map(({ element, keyframes }) => element.animate(keyframes, motion));

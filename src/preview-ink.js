@@ -7,6 +7,7 @@ const { highlightPolygons } = require("./highlights/renderer");
 const { compoundPath, polygonsBounds, HIGHLIGHT_COLOR, HIGHLIGHT_OPACITY } = require("../engine/highlight-geometry");
 const { prepareStrokePath, inkPaintedBounds } = require("./ink-outline");
 const { themeCSS } = require("./colors/theme-palette");
+const { colorCSS } = require("../engine/color-values");
 let maskSerial = 0;
 
 function widthResolver(raw) {
@@ -18,10 +19,10 @@ function widthResolver(raw) {
   };
 }
 
-function previewStrokeColor(stroke, context, { tagged = false, linked = false, override } = {}) {
+function previewStrokeColor(stroke, context, { tagged = false, linked = false, override, baseInk } = {}) {
   const color = effectiveStrokeColor(stroke, override);
   return color ? themeCSS(context, color) : tagged ? "var(--tag-color, var(--text-accent))" : linked
-    ? "var(--graphite-link-color, var(--link-color, var(--text-accent)))" : "var(--text-normal)";
+    ? "var(--graphite-link-color, var(--link-color, var(--text-accent)))" : colorCSS(baseInk) || context?.style?.getPropertyValue?.("--graphite-base-ink") || "var(--graphite-base-ink, var(--text-normal))";
 }
 
 function previewStroke(stroke, width, context, options = {}) {

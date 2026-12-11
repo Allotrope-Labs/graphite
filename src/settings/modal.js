@@ -1,5 +1,6 @@
 const { CATEGORIES, SETTINGS } = require("./schema");
-const { clone, get, normalizeSettings } = require("./normalize");
+const { clone, get, put, normalizeSettings } = require("./normalize");
+const { applyAppearanceCSS, applyUIAccent, retainDocumentAppearance, releaseDocumentAppearance } = require("../appearance");
 const { normalizePieLayout, DEFAULT_LAYOUT } = require("../pie-layout");
 const { normalizeAlternativeMenus, DEFAULT_ALTERNATIVE_MENUS } = require("../alternative-layout");
 const { FIELD_DEFAULTS } = require("../../engine/field-profile");
@@ -20,6 +21,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       super(app); this.plugin = plugin; this.store = plugin.settingsStore;
       this.category = category; this.options = options || {}; this.panels = new Map();
       this.controls = new Map(); this.drafts = new Map(); this.failed = new Map();
+      this.preferencePreviews=new Map();this.continuousPreferencePreviews=new Set();this.inkPreviews=[];
       this.disposables=[];this.setIcon=setIcon;this.Setting=Setting;
       this.targetView = Object.hasOwn(this.options,"targetView") ? this.options.targetView : plugin.getActiveGraphiteView();
       this.targetDocument = this.targetView?.engine.document;
@@ -102,11 +104,24 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     announce(text) { if(this.live)this.live.textContent=text; }
     groupControls(panel,category) {
       for(const [id,label]of GROUPS[category]||[]){
+        if(category==="appearance"&&id==="pie-alternative")continue;
         const dependent=category==="ergonomics"&&!["automatic","gestures"].includes(id);
         const wrapper=dependent?this.el("div",panel,"graphite-settings-dependent-group"):null;
         const group=this.el("section",wrapper||panel,"graphite-settings-group");group.dataset.group=id;
-        this.el("h4",group,"graphite-settings-group-title",label);
-        for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id))this.addControl(group,d);
+        const appearanceCard=category==="appearance"&&["pie-main","base-ink","quick-highlight","accent-ink"].includes(id);
+        const heading=appearanceCard?this.el("div",group,"graphite-settings-card-heading"):group;
+        this.el("h4",heading,"graphite-settings-group-title",label);
+        if(appearanceCard)group.classList.add("graphite-settings-appearance-card");
+        if(category==="appearance"&&id==="pie-main")this.mountPieColors(group,heading);
+        else {
+          let fields=group;
+          if(category==="appearance"&&["base-ink","quick-highlight","accent-ink"].includes(id)){
+            const body=this.el("div",group,"graphite-settings-appearance-body"),art=this.el("div",body,"graphite-settings-appearance-art");
+            const preview=new (require("./appearance-preview").AppearanceInkPreview)(this,art,id);this.inkPreviews.push(preview);this.disposables.push(preview);
+            fields=this.el("div",body,"graphite-settings-appearance-fields");
+          }
+          for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id))this.addControl(fields,d);
+        }
         if(dependent){const collapse=new SettingsCollapse(this,wrapper);this.collapses.push(collapse);this.disposables.push(collapse);collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:false});}
       }
     }
@@ -199,6 +214,50 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       catch { for (const [path,value] of Object.entries(patch)) if(this.latestCommits.get(path)===sequence)this.failed.set(path,value);this.refresh();return false; }
     }
     retryChanges() { if (this.failed.size) return this.commit(Object.fromEntries(this.failed)); return this.commit({}); }
+    previewPreference(path,value,{immediate=false,continuous=true}={}) {
+      if(this.closed||!(path.startsWith("appearance.")||path.startsWith("penDefaults.")))return;
+      if(value===undefined){
+        if(!this.preferencePreviews.delete(path))return;
+        this.continuousPreferencePreviews.delete(path);
+        if(this.previewFrame!=null)this.ownerWin.cancelAnimationFrame(this.previewFrame);this.previewFrame=null;
+        // Cancellation restores immediately. A following committed color gets
+        // its own outward reveal, including the final choice of a wheel drag.
+        this.restoringPreferencePreview=true;try{this.refreshAppearance();}finally{this.restoringPreferencePreview=false;}return;
+      }
+      this.preferencePreviews.set(path,value);
+      if(continuous)this.continuousPreferencePreviews.add(path);else this.continuousPreferencePreviews.delete(path);
+      // ColorPicker already batches pointer samples into an owner-window frame.
+      // Paint in that frame rather than queueing a second frame behind it.
+      if(immediate){if(this.previewFrame!=null)this.ownerWin.cancelAnimationFrame(this.previewFrame);this.previewFrame=null;this.refreshAppearance();return;}
+      if(this.previewFrame!=null)return;
+      if(!this.ownerWin.requestAnimationFrame){this.refreshAppearance();return;}
+      this.previewFrame=this.ownerWin.requestAnimationFrame(()=>{this.previewFrame=null;if(!this.closed)this.refreshAppearance();});
+    }
+    appearanceValues() {
+      let value=this.store.value;
+      if(this.preferencePreviews.size){value={...value};for(const [path,draft]of this.preferencePreviews)put(value,path,draft);}
+      return value;
+    }
+    refreshAppearance() {
+      const settings=this.appearanceValues(),appearance=settings.appearance;
+      // Pie/ink drafts belong to their small preview surfaces. Invalidating the
+      // whole modal's inherited variables on every pointer sample repaints all
+      // its SVG menus and inactive settings pages as well.
+      const uiAppearance=this.store.value.appearance;
+      for(const host of [this.modalEl,this.overlayHost]){applyAppearanceCSS(host,uiAppearance);applyUIAccent(host,uiAppearance);host.classList.toggle("graphite-settings-live-preview",this.continuousPreferencePreviews.size>0);}
+      retainDocumentAppearance(this.ownerDoc,this,this.store.confirmed.appearance);
+      if(this.appearancePreview&&(this.appearanceLayout!==settings.pieLayout||this.previewPage!==this.appearancePage)){
+        this.appearanceLayout=settings.pieLayout;this.previewPage=this.appearancePage;
+        const section=this.appearancePage==="alternative"?"settings":"tools",previous=this.appearancePreview;
+        if(previous.renderer.layout.count!==settings.pieLayout.count){
+          const preview=this.appearancePreview=this.createAppearancePreview(settings.pieLayout,section);
+          this.disposables.splice(this.disposables.indexOf(previous),1,preview);
+          preview.setAppearance(appearance,{immediate:true});preview.transitionCount(previous);previous.destroy();
+        }else previous.update(settings.pieLayout,1,section);
+      }
+      this.appearancePreview?.setAppearance(appearance,{immediate:this.continuousPreferencePreviews.size>0||this.restoringPreferencePreview});
+      for(const preview of this.inkPreviews)preview.update(settings);
+    }
     refresh() {
       if (this.closed || !this.status) return;
       this.motionQuery.setEnabled(this.store.confirmed.animations!==false);
@@ -224,7 +283,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if (draft.message) draft.message.textContent = draft.conflict ? "Значение изменилось извне. Повторное «Применить» подтвердит ваш черновик." : draft.dirty ? "Есть неприменённые изменения" : "Раскладка сохранена";
         draft.editor?.refreshAvailability();
       }
-      this.refreshCalibration?.();this.refreshPaper?.();this.syncPieSandbox();
+      this.refreshCalibration?.();this.refreshPaper?.();this.refreshAppearance?.();this.syncPieSandbox();
     }
     searchSettings() {
       for(const binding of this.searchBindings||[])binding.destroy();this.searchBindings=[];
@@ -239,6 +298,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       ]).filter(item => `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
       for (const item of entries) this.button(this.results,`${CATEGORIES.find(c => c.id === item.category).label} → ${item.label}`,() => {
         this.selectCategory(item.category); this.results.hidden = true;
+        if(item.id.startsWith("appearance.pie."))this.selectPieColors(item.id.split(".")[2]);
         if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
         if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
         const entry = this.controls.get(item.id),collapsed=entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
@@ -308,7 +368,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.symbolCategories=new (require("./symbol-categories").SymbolCategories)(this,this.packHost);this.disposables.push(this.symbolCategories);
       this.recorder = require("../symbol-recorder").mountSymbolRecorder(recording,this.plugin,{...this.options,overlays:this.overlays,motionQuery:this.motionQuery,setIcon,onClose:()=>this.close()});
       this.refreshCalibration=()=>{
-        const symbols=this.store.value.symbols,counts=sampleCounts(symbols.samples),missing=missingCalibration(symbols);
+        const symbols=this.store.value.symbols,key=[symbols,this.store.value.automaticFormatting,this.store.readOnly];
+        if(this.calibrationRefreshKey?.every((value,i)=>value===key[i]))return;this.calibrationRefreshKey=key;
+        const counts=sampleCounts(symbols.samples),missing=missingCalibration(symbols);
         const enabled=require("../../engine/symbol-catalog").enabledSymbols(symbols);
         summary.textContent=!enabled.size?"Символы не выбраны. Включите категорию и нужные знаки для калибровки.":missing.length ? `Символы временно неактивны: не хватает ${missing.reduce((sum,id)=>sum+Math.max(0,MIN_EXAMPLES-(counts.get(id)||0)),0)} образцов для ${missing.length} знаков. Письмо и геометрия доступны.` : `Калибровка готова. ${this.store.value.automaticFormatting===false?"Символы выключены вместе с автоформатированием.":symbols.enabled===false||symbols.mode==="off"?"Распознавание символов выключено в параметрах.":"Распознавание символов доступно."}`;
         this.symbolCategories.refresh();
@@ -387,6 +449,33 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         for(const button of buttons)button.disabled=!empty;
       };this.refreshPaper();
     }
+    mountPieColors(group,heading) {
+      this.appearanceGroup=group;
+      const header=this.el("div",heading,"graphite-settings-colors-heading"),mode=new Setting(header).setName("Альт. режим");
+      mode.addToggle(toggle=>{this.appearanceMode=toggle;toggle.toggleEl.setAttribute("aria-label","Альтернативный режим цветов Pie-menu");toggle.toggleEl.querySelector("input")?.setAttribute("aria-label","Альтернативный режим цветов Pie-menu");toggle.onChange(value=>{if(!this.renderingAppearance)this.selectPieColors(value?"alternative":"main");});});
+      const body=this.el("div",group,"graphite-settings-colors-body"),art=this.el("div",body,"graphite-settings-colors-preview"),fields=this.el("div",body,"graphite-settings-colors-fields");
+      this.appearancePages={};for(const page of ["main","alternative"]){const host=this.appearancePages[page]=this.el("div",fields,"graphite-settings-colors-page");for(const d of SETTINGS.filter(item=>item.id.startsWith(`appearance.pie.${page}.`)))this.addControl(host,d);}
+      this.appearanceArt=art;this.appearancePreview=this.createAppearancePreview(this.store.value.pieLayout);
+      this.disposables.push(this.appearancePreview);
+      this.selectPieColors("main");
+    }
+    createAppearancePreview(layout,section="tools") {
+      const preview=require("../pie-menu").createPieLayoutPreview(this.appearanceArt,{layout,section,setIcon,motionQuery:this.motionQuery,selected:1,pointer:true});
+      preview.element.inert=true;preview.element.setAttribute("aria-hidden","true");return preview;
+    }
+    selectPieColors(page) {
+      if(!this.appearancePages?.[page])return;
+      this.overlays.close(false);this.appearancePage=page;
+      for(const [key,host]of Object.entries(this.appearancePages)){
+        const inactive=key!==page;
+        if(inactive&&host.contains(this.ownerDoc.activeElement))this.appearanceMode.toggleEl.focus?.({preventScroll:true});
+        // Both pages size the same grid cell; the inactive page contributes its
+        // intrinsic height without being painted, focusable or exposed to AT.
+        host.classList.toggle("is-inactive",inactive);host.inert=inactive;host.setAttribute("aria-hidden",String(inactive));
+      }
+      this.renderingAppearance=true;try{this.appearanceMode.setValue(page==="alternative");}finally{this.renderingAppearance=false;}
+      this.refreshAppearance();
+    }
     mountVdb(panel) {
       this.el("p",panel,"graphite-settings-help","Операция изменяет размер клетки, занятость и барьеры, допускает объединение полей. Сохраняются ручные разделения и связи. Уменьшение радиусов не разделяет ранее скомпилированное поле. Чернила не масштабируются, примитивы и символы не распознаются повторно.");
       const apply = this.button(panel,"Применить профиль и перестроить поля текущего рисунка",async () => {
@@ -435,6 +524,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     dismissPrompt(){const shell=playMenuExit(this,this.prompt,{owner:this.contentEl,zIndex:"1004"});shell?.classList.add("graphite-settings");finishMenuMotion(this.prompt);for(const binding of this.promptBindings||[])binding.destroy();this.promptBindings=[];this.prompt?.remove();this.prompt=null;for(const child of this.contentEl.children)child.inert=false;if(this.overlayHost)this.overlayHost.inert=false;this.afterClose=null;this.promptFocus?.focus?.();}
     keyDown(event) {
       if(event.defaultPrevented)return;
+      if(this.colorEditor?.picker?.session&&(event.key==="Escape"||event.key==="Tab")){this.colorEditor.keyDown(event);return;}
       if(event.key==="Tab"){
         if(this.overlays.active)return;
         const root=this.prompt||this.containerEl;
@@ -468,6 +558,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     forceClose() { if (this.closed) return; this.closed = true; super.close(); }
     refreshRuntime() {
+      this.piePanel?.testPie?.setAppearance(this.plugin.settings.appearance);
+      for(const draft of this.drafts.values())require("../appearance").applyAppearanceCSS(draft.host,this.store.confirmed.appearance);
       if (this.piePanel) { this.piePanel.settings = this.plugin.settings.pieMenu; this.piePanel.testPie?.setSettings(this.piePanel.settings);this.syncPieSandbox();this.piePanel.syncPressureSource?.(); }
       this.updateHardwareStatus?.();
       this.piePanel?.motionQuery?.setEnabled(this.plugin.settings.animations!==false);
@@ -475,6 +567,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     refreshPenSettings() { /* Sandbox pen preferences deliberately remain local. */ }
     onClose() {
       this.closed=true;
+      if(this.previewFrame!=null)this.ownerWin?.cancelAnimationFrame(this.previewFrame);this.previewFrame=null;this.preferencePreviews.clear();this.continuousPreferencePreviews.clear();
+      releaseDocumentAppearance(this.ownerDoc,this);
       this.unsubscribe?.(); this.unsubscribeHardware?.();
       finishMenuExits(this);finishMenuMotion(this.prompt);finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();
       this.navObserver?.disconnect();this.navAnimation?.cancel();this.panelAnimation?.cancel();this.searchAnimation?.cancel();this.navAnimation=null;this.motionQuery?.destroy();

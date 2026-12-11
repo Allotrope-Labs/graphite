@@ -232,4 +232,4 @@ class PieMenuMotion {
   destroy() { this.stop(); this.clearTrails(); this.states.clear(); }
 }
 
-module.exports = { PieMenuMotion };
+module.exports = { PieMenuMotion, FAN_STAGGER };

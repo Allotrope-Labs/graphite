@@ -1,6 +1,8 @@
 const { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require("./symbol-catalog");
+const { freezeSettings } = require("./immutable-settings");
 
 const MIN_EXAMPLES = 5;
+const normalizedSettings = new WeakMap();
 
 function cleanSample(raw, source = "personal") {
   if (!raw || !CATALOG.has(raw.symbol) || !Array.isArray(raw.strokes) || raw.strokes.length < 1 || raw.strokes.length > 12) return null;
@@ -25,10 +27,11 @@ function cleanSample(raw, source = "personal") {
     symbol: raw.symbol, strokes, source, cellSize: Number.isFinite(raw.cellSize) && raw.cellSize >= 4 ? raw.cellSize : 32 };
 }
 
-function normalizeSymbolSettings(raw = {}) {
+function normalizeSymbolSettings(raw = {}, previous) {
   if (!raw || typeof raw !== "object") raw = {};
+  const trusted=previous&&normalizedSettings.get(previous);
   const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
-  return { version: 2, enabled: mode !== "off", mode,
+  const value = { version: 2, enabled: mode !== "off", mode,
     standaloneBullets: raw.standaloneBullets === true,
     gestureMode: ["off","veto","soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
     sensitivity: Number.isFinite(raw.sensitivity) ? Math.max(.5,Math.min(1,raw.sensitivity)) : .75,
@@ -36,8 +39,10 @@ function normalizeSymbolSettings(raw = {}) {
     disabledCategories: SYMBOL_CATEGORIES.filter(category=>!category.optional&&Array.isArray(raw.disabledCategories)&&raw.disabledCategories.includes(category.id)).map(category=>category.id),
     disabledSymbols: ALL_SYMBOLS.filter(symbol=>Array.isArray(raw.disabledSymbols)&&raw.disabledSymbols.includes(symbol)),
     greek: Array.isArray(raw.greek) ? raw.greek.filter((id) => CATALOG.get(id)?.pack === "greek") : [],
-    samples: (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
-    debugSamples: (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean) };
+    samples: trusted && raw.samples === trusted.samples ? trusted.samples : (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
+      debugSamples: trusted && raw.debugSamples === trusted.debugSamples ? trusted.debugSamples : (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean) };
+  freezeSettings(value.samples);freezeSettings(value.debugSamples);
+  normalizedSettings.set(value,{samples:value.samples,debugSamples:value.debugSamples});return value;
 }
 
 // Call only at persisted-data boundaries: an unversioned runtime value is not

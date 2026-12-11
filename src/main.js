@@ -91,6 +91,7 @@ const PAN_HUION_RELEASE_GRACE_MS = 140;
 const PAN_RECONTACT_PX = 12;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
 const ACCENT_INK_COLOR = Object.freeze({ kind: "theme", role: "red" });
+const { normalizeAppearance, applyAppearanceCSS, retainDocumentAppearance, releaseDocumentAppearance } = require("./appearance");
 
 function createSvgElement(tag, attributes) {
   const element = document.createElementNS(SVG_NS, tag);
@@ -256,7 +257,7 @@ class GraphiteView extends TextFileView {
   }
 
   get inkColor() {
-    return !this.engine.document.captureInk && this.penId === "accent-pen" ? ACCENT_INK_COLOR : null;
+    return !this.engine.document.captureInk && this.penId === "accent-pen" ? this.preferences?.appearance?.accentInk || ACCENT_INK_COLOR : null;
   }
 
   get commentInk() { return !this.engine.document.captureInk && this.penId === "comment-pen"; }
@@ -454,6 +455,7 @@ class GraphiteView extends TextFileView {
     this.createInkPressure();
     this.canvasCursor = new CanvasCursor(this.scrollEl, {
       motionQuery:this.motionQuery,
+      isSuppressed:()=>this.pieMenu?.isPresenting||this.pressMode==="pie",
       isPanning: event => Boolean(this.panState) || this.isPanPointer(event)
     });
 
@@ -472,9 +474,11 @@ class GraphiteView extends TextFileView {
       onPresentationEnd: () => this.finishPiePresentation(),
       getPenId: () => this.penId,
       getPenSettings: () => this.plugin?.penSettings,
+      getPenDefaults: () => this.plugin?.settings?.penDefaults,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu,
       layout: this.plugin?.settings?.pieLayout,
+      appearance: this.plugin?.settings?.appearance,
       nativePressure: this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.()
     });
     this.alternativeMenu = new AlternativeActionMenu(this.surfaceEl, {
@@ -612,7 +616,16 @@ class GraphiteView extends TextFileView {
   }
 
   applyPreferences(settings) {
+    const previous=this.preferences;
+    const previousAppearance = JSON.stringify(this.preferences?.appearance?.baseInk ?? null);
     settings = this.preferences = {...this.preferences,...settings};
+    this.preferences.appearance = normalizeAppearance(settings.appearance);
+    applyAppearanceCSS(this.contentEl,this.preferences.appearance);
+    this.pieMenu?.setAppearance?.(this.preferences.appearance);
+    const doc=this.contentEl?.ownerDocument;
+    if(this.appearanceDocument!==doc)releaseDocumentAppearance(this.appearanceDocument,this);
+    this.appearanceDocument=doc;retainDocumentAppearance(doc,this,this.preferences.appearance);
+    if(previousAppearance!==JSON.stringify(this.preferences.appearance.baseInk))this.flashcards?.renderer?.invalidateTheme?.();
     this.smoothZoom = settings.smoothZoom !== false; this.smoothScroll = settings.smoothScroll !== false;
     if (!this.smoothZoom) this.stopSmoothZoom();
     if (!this.smoothScroll) this.stopWheelScroll();
@@ -620,9 +633,9 @@ class GraphiteView extends TextFileView {
     this.motionQuery?.setEnabled?.(settings.animations!==false);
     if (this.hintEl) this.hintEl.hidden = settings.showHints === false;
     if (this.debugGroup) this.debugGroup.style.display = settings.showVdb === false ? "none" : "";
-    this.pieMenu?.setLayout(settings.pieLayout);
+    if(!previous||previous.pieLayout!==settings.pieLayout)this.pieMenu?.setLayout(settings.pieLayout);
     // Applied only at idle; neither pressure consumer is replaced mid-contact.
-    this.pendingHardware = settings; this.applyIdleHardware();
+    if(!previous||previous.pressureSource!==settings.pressureSource||previous.pieMenu!==settings.pieMenu){this.pendingHardware = settings; this.applyIdleHardware();}
   }
 
   applyIdleHardware() {
@@ -667,6 +680,7 @@ class GraphiteView extends TextFileView {
     this.smoothingPanel?.destroy();
     this.smoothingPanel = new PenSettingsPopover(this, {
       getSettings: () => this.plugin?.penSettings,
+      getDefaults: () => this.plugin?.settings?.penDefaults,
       commit: partial => this.plugin.updatePenSettings(partial),
       onError: error => { console.error("Graphite: pen settings save failed", error); new Notice("Не удалось сохранить настройки пера. Восстановлены сохранённые значения."); }
     });
@@ -705,16 +719,19 @@ class GraphiteView extends TextFileView {
       onResume: () => this.resumePieContact(),
       onPresentationEnd: () => this.finishPiePresentation(),
       getPenSettings: () => this.plugin?.penSettings,
+      getPenDefaults: () => this.plugin?.settings?.penDefaults,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       layout:this.plugin?.settings?.pieLayout,
+      appearance:this.plugin?.settings?.appearance,
       settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.() });
     this.canvasCursor?.destroy();
-    this.canvasCursor = new CanvasCursor(this.scrollEl, { motionQuery:this.motionQuery,isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
+    this.canvasCursor = new CanvasCursor(this.scrollEl, { motionQuery:this.motionQuery,isSuppressed:()=>this.pieMenu?.isPresenting||this.pressMode==="pie",isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
     this.requestThemeRefresh();
   }
 
   async onClose() {
     this.closing = true;
+    releaseDocumentAppearance(this.appearanceDocument,this);this.appearanceDocument=null;
     this.settingsAction?.remove(); this.settingsAction = null;
     if (this.hardwareTimer) this.hardwareWindow.clearTimeout(this.hardwareTimer);
     this.hardwareTimer = null;
@@ -1884,7 +1901,7 @@ class GraphiteView extends TextFileView {
         : bbox.maxY - fontSize * 0.18;
       const lineIds = new Set(line.strokeIds || []);
       const lineStrokes = lineIds.size ? node.strokes.filter(stroke => lineIds.has(stroke.id)) : node.strokes;
-      const textColor = themeCSS(this.contentEl, effectiveStrokeColor(lineStrokes.find(stroke => effectiveStrokeColor(stroke)) || lineStrokes[0] || {})) || "var(--text-normal)";
+      const textColor = themeCSS(this.contentEl, effectiveStrokeColor(lineStrokes.find(stroke => effectiveStrokeColor(stroke)) || lineStrokes[0] || {})) || "var(--graphite-base-ink, var(--text-normal))";
       const textElement = createSvgElement("text", {
         class: "graphite-recognized-text",
         x: bbox.minX,
@@ -2040,7 +2057,8 @@ class GraphiteView extends TextFileView {
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
     const settings = normalizePenSettings(this.engine.document.captureInk ? { smoothing: 0 } : this.plugin?.penSettings);
     this.activeHighlight = !this.engine.document.captureInk && this.penId === "highlighter-pen" ? highlightSnapshot() : null;
-    this.activeInk = Object.freeze({ ink: snapshotPenInk(settings, this.penId), color: this.inkColor, comment: this.commentInk });
+    const color = this.inkColor;
+    this.activeInk = Object.freeze({ ink: snapshotPenInk(settings, this.penId), color: color && typeof color === "object" ? Object.freeze({ ...color }) : color, comment: this.commentInk });
     this.activeDynamics = !this.activeHighlight && this.activeInk.ink.penType === "handwriting"
       ? new InkDynamicsSession({ pointerType: event.pointerType, pointerId: event.pointerId }) : null;
     if (this.activeDynamics) {
@@ -2834,7 +2852,7 @@ class GraphiteView extends TextFileView {
 
   isPiePointer(event) {
     return Boolean(this.pieMenu) &&
-      event.pointerType === "pen" &&
+      (event.pointerType === "pen" || event.pointerType === "mouse") &&
       this.toolHost?.mode !== "spacing" &&
       this.engine.document.captureInk !== true;
   }
@@ -2909,7 +2927,7 @@ class GraphiteView extends TextFileView {
 
   handlePiePointer(event) {
     const menu = this.pieMenu;
-    if (!menu || event.pointerType !== "pen" || event.isPrimary === false) return false;
+    if (!menu || !["pen","mouse"].includes(event.pointerType) || event.isPrimary === false) return false;
     const passive = menu.pendingRelease?.passive;
     const releasePoint = event.type === "pointerup" && this.canvasCursor?.hasRecentRawMotion(event) ? this.canvasCursor.getPanAnchor(event) : event;
     const consumed = menu.handleButtonPointer(event, releasePoint);
@@ -4124,7 +4142,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.referenceUpdater.start();
       await this.tagIndex.start();
       this.graphAdapter = new NativeGraphAdapter(this.app, this.tagIndex, this.tagBridge).start();
-      this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex, this.commentPreferences).start();
+      this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex, this.commentPreferences, () => this.settings.appearance?.baseInk).start();
     }
     this.addSettingTab(new GraphiteSettingsTab(this.app, this));
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {

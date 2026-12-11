@@ -13,7 +13,7 @@ class Events {
 }
 class Element extends Events {
   constructor(doc,tag="div"){super();Object.assign(this,{ownerDocument:doc,tagName:tag.toUpperCase(),children:[],attributes:{},dataset:{},style:{setProperty(key,value){this[key]=value;}},value:"",scrollTop:0});
-    this.classList={add:(...names)=>{this.className=[this.className||"",...names].join(" ");},remove:(...names)=>{this.className=(this.className||"").split(" ").filter(name=>!names.includes(name)).join(" ");},toggle:(name,on)=>{const values=new Set((this.className||"").split(" "));on?values.add(name):values.delete(name);this.className=[...values].join(" ");}};
+    this.classList={contains:name=>(this.className||"").split(" ").includes(name),add:(...names)=>{this.className=[this.className||"",...names].join(" ");},remove:(...names)=>{this.className=(this.className||"").split(" ").filter(name=>!names.includes(name)).join(" ");},toggle:(name,on)=>{const values=new Set((this.className||"").split(" "));on?values.add(name):values.delete(name);this.className=[...values].join(" ");}};
   }
   get textContent(){return (this.text||"")+this.children.map(child=>child.textContent).join("");}
   set textContent(value){this.replaceChildren();this.text=String(value);}
@@ -44,7 +44,7 @@ class Element extends Events {
 }
 async function harness(initial={},category="controls",targetView,legacy=false,options,factory=createSettingsModal){
   const win=new Events();win.setTimeout=setTimeout;win.clearTimeout=clearTimeout;win.performance=performance;win.cancelAnimationFrame=()=>{};
-  win.innerWidth=1200;win.innerHeight=900;
+  win.innerWidth=1200;win.innerHeight=900;win.getComputedStyle=element=>({...element.style,getPropertyValue:()=>"#4488cc"});
   const doc=Object.assign(new Events(),{defaultView:win,createElement:tag=>new Element(doc,tag),createElementNS:(ns,tag)=>new Element(doc,tag)});
   const leaves=targetView?[{view:targetView}]:[],writes=[];let disk=migrateSettings(initial),writeHook;
   const store=new SettingsStore({initial:disk,read:async()=>clone(disk),write:async value=>{if(writeHook)await writeHook(value);disk=clone(value);writes.push(clone(value));},deviceStorage:{scope:"vault",label:"Общее для этого хранилища"}});
@@ -65,6 +65,15 @@ async function calibrationHarness(initial={}) {
   const recorder=load("../src/symbol-recorder.js",name=>name==="obsidian"?{Modal:class {},Notice:class {}}:undefined);
   const factory=load("../src/settings/modal.js",name=>name==="../symbol-recorder"?recorder:undefined).createSettingsModal;
   return harness(initial,"calibration",undefined,false,undefined,factory);
+}
+async function appearanceHarness(initial={}) {
+  const h=await harness(initial,"appearance"),frames=new Map();let id=0;
+  h.win.requestAnimationFrame=fn=>{frames.set(++id,fn);return id;};h.win.cancelAnimationFrame=id=>frames.delete(id);h.win.queueMicrotask=queueMicrotask;
+  h.win.getComputedStyle=element=>({color:element.style.color?.startsWith("#")?element.style.color:"rgb(68, 136, 204)",getPropertyValue:()=>"#4488cc"});
+  const create=h.doc.createElement;h.doc.createElement=tag=>{const element=create(tag);element.getBoundingClientRect=()=>({left:300,top:300,right:480,bottom:340,width:180,height:40});if(tag==="canvas")element.getContext=()=>null;return element;};
+  for(const entry of h.modal.controls.values())entry.input.getBoundingClientRect=()=>({left:300,top:300,right:480,bottom:340,width:180,height:40});
+  require("../src/colors/theme-palette").invalidateThemeColors();
+  return {...h,frames,flush:async()=>{for(let i=0;i<16;i++)await Promise.resolve();while(h.store.pending.length)await h.store.io;for(let i=0;i<8;i++)await Promise.resolve();}};
 }
 
 test("settings capture an explicit owner drawing, including no drawing, instead of another window's active view",async()=>{
@@ -195,7 +204,7 @@ test("single, category and full resets share the pinned defaults while keeping s
   expect(h.store.confirmed).toMatchObject({cellSize:16,paddingCells:1,smoothingCells:3,clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:12});
   h.modal.confirmReset();await h.click(h.modal.prompt,"Сбросить");
   expect(h.store.confirmed.pressureSource).toBe("pointer");expect(h.store.confirmed.pieMenu).toMatchObject({huionFix:false,minPressure:.4,holdDelayMs:180,slowMs:160,fastMs:110});
-  expect(h.store.confirmed.penSettings).toMatchObject({smoothing:100,width:2});expect(h.store.confirmed.symbols.samples).toEqual([sample]);expect(h.store.confirmed.symbols.debugSamples).toHaveLength(1);
+  expect(h.store.confirmed.penSettings).toMatchObject({smoothing:50,width:2});expect(h.store.confirmed.symbols.samples).toEqual([sample]);expect(h.store.confirmed.symbols.debugSamples).toHaveLength(1);
   expect(h.store.confirmed.legacyFieldDefaults).toEqual(baseline);expect(h.modal.prompt).toBeNull();expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(false);h.modal.forceClose();
 });
 
@@ -276,6 +285,154 @@ test("Escape gives an active child surface priority over closing the settings mo
 test("appearance is available without an active drawing and keeps document controls unavailable",async()=>{
   const h=await harness({},"appearance");expect(h.modal.category).toBe("appearance");expect(h.modal.panels.get("appearance").textContent).not.toBe("error");
   expect(()=>h.modal.refreshPaper()).not.toThrow();expect(h.button(h.modal.panels.get("appearance"),"Текущий: сетка")).toBeUndefined();h.modal.forceClose();
+});
+
+test("base pen defaults edit the shared Pie settings, preserve other pen fields, and support reset, failure and read-only",async()=>{
+  const h=await appearanceHarness({penSettings:{smoothing:20,width:4,color:"#112233",penType:"handwriting"}}),m=h.modal;
+  for(const [path,value]of [["penDefaults.smoothing",65],["penDefaults.width",3.25]]){
+    const entry=m.controls.get(path);expect(entry.row.closest("section").dataset.group).toBe("base-ink");
+    entry.number.value=String(value);entry.number.emit("input");entry.number.emit("keydown",{key:"Enter"});await h.flush();expect(get(h.store.confirmed,path)).toBe(value);
+  }
+  expect(h.disk().penSettings).toEqual({smoothing:65,width:3.25,color:"#112233",penType:"handwriting"});
+  await h.store.update({"penSettings.width":5});expect(m.controls.get("penDefaults.width").number.value).toBe("3.25");
+  m.search.value="Сглаживание по умолчанию";m.search.emit("input");m.results.querySelector("button").emit("click");expect(h.doc.activeElement).toBe(m.controls.get("penDefaults.smoothing").input);
+  m.controls.get("penDefaults.smoothing").reset.extraSettingsEl.emit("click");await h.flush();expect(h.store.confirmed.penSettings.smoothing).toBe(50);
+  h.setWrite(async()=>{throw new Error("offline");});const width=m.controls.get("penDefaults.width");width.number.value="6";width.number.emit("input");width.number.emit("blur");await h.flush();
+  expect(h.store.confirmed.penSettings.width).toBe(5);expect(h.store.confirmed.penDefaults.width).toBe(3.25);expect(m.failed.get("penDefaults.width")).toBe(6);
+  h.setWrite(null);await m.retryChanges();await m.resetCategory("appearance");expect(h.store.confirmed.penSettings).toEqual({smoothing:50,width:2,color:"#112233",penType:"handwriting"});
+  h.store.readOnly=true;m.refresh();expect(width.number.disabled).toBe(true);expect(width.input.disabled).toBe(true);const count=h.writes.length;width.reset.extraSettingsEl.emit("click");expect(h.writes).toHaveLength(count);m.forceClose();
+});
+
+test("ink previews share live base smoothing and width, cancel locally, and close without retained frames",async()=>{
+  const h=await appearanceHarness(),m=h.modal,base=m.inkPreviews.find(p=>p.kind==="base-ink"),quick=m.inkPreviews.find(p=>p.kind==="quick-highlight"),accent=m.inkPreviews.find(p=>p.kind==="accent-ink");
+  const frame=()=>{const pending=[...h.frames.values()];h.frames.clear();for(const fn of pending)fn();};
+  expect(base.svg.getAttribute("data-smoothing")).toBe("50");expect(base.svg.getAttribute("data-width")).toBe("2");expect(quick.svg.getAttribute("data-width")).toBe("3.5");
+  const original=base.paths[0].getAttribute("d"),entry=m.controls.get("penDefaults.smoothing"),input=entry.input;
+  input.emit("pointerdown",{pointerId:8});input.value="0";input.emit("input");frame();
+  expect(base.paths[0].getAttribute("d")).not.toBe(original);expect(accent.svg.getAttribute("data-smoothing")).toBe("0");expect(h.store.confirmed.penDefaults.smoothing).toBe(50);expect(h.writes).toHaveLength(0);
+  input.emit("pointercancel",{pointerId:8});expect(base.paths[0].getAttribute("d")).toBe(original);expect(m.preferencePreviews.size).toBe(0);
+  const width=m.controls.get("penDefaults.width");width.number.value="4";width.number.emit("input");frame();expect(quick.svg.getAttribute("data-width")).toBe("7");
+  width.number.emit("keydown",{key:"Enter"});await h.flush();expect(h.store.confirmed.penDefaults.width).toBe(4);expect(accent.svg.getAttribute("data-width")).toBe("4");
+  m.previewPreference("appearance.accentInk","#123456");expect(h.frames.size).toBeGreaterThan(0);m.forceClose();expect(h.frames.size).toBe(0);expect(m.preferencePreviews.size).toBe(0);
+});
+
+test("color drag paints its preview in the picker frame without invalidating modal-wide Pie variables",async()=>{
+  const h=await appearanceHarness(),m=h.modal,color=m.controls.get("appearance.pie.main.cursor").component;
+  color.open();const picker=color.picker,frame=()=>{const pending=[...h.frames.values()];h.frames.clear();for(const fn of pending)fn();};frame();
+  const inherited=m.modalEl.style["--graphite-pie-main-cursor"],dot=m.appearancePreview.svg.querySelector(".graphite-pie-pointer-dot"),original=dot.style.fill;
+  picker.press={kind:"hue"};picker.preview("#112233");picker.preview("#445566");expect(h.frames.size).toBe(1);frame();picker.press=null;
+  expect(dot.style.fill).toBe("#445566");expect(m.modalEl.style["--graphite-pie-main-cursor"]).toBe(inherited);
+  expect(h.frames.size).toBe(0);expect(h.writes).toHaveLength(0);expect((m.modalEl.className||"").split(" ")).toContain("graphite-settings-live-preview");
+  picker.cancel();expect(dot.style.fill).toBe(original);expect((m.modalEl.className||"").split(" ")).not.toContain("graphite-settings-live-preview");
+  m.selectPieColors("alternative");expect(m.appearancePages.main.inert).toBe(true);expect(m.appearancePages.main.getAttribute("aria-hidden")).toBe("true");expect(m.appearancePages.alternative.inert).toBe(false);
+  m.forceClose();expect(h.frames.size).toBe(0);
+});
+
+test("separator changes reveal the new color outwards and retire effects on drag, reduced motion and close",async()=>{
+  const h=await appearanceHarness(),m=h.modal,preview=m.appearancePreview,effects=[];
+  for(const page of preview.renderer.pages.values())for(const petal of page.petals.values()){
+    petal.divider.animate=function(){throw new Error("Animate the old-color cover, not the shared divider");};
+  }
+  const create=h.doc.createElementNS;h.doc.createElementNS=(ns,tag)=>{const node=create(ns,tag);node.animate=(frames,options)=>{const effect={node,frames,options,cancelled:false,cancel(){this.cancelled=true;}};effects.push(effect);return effect;};return node;};
+  await h.store.update({"appearance.pie.main.separator":"#112233"});
+  expect(effects).toHaveLength(preview.renderer.sectors("tools").length);
+  for(const effect of effects){expect(effect.frames[0].strokeDashoffset).toBe(1);expect(effect.frames.at(-1).strokeDashoffset).toBe(0);expect(effect.options.duration).toBe(320);expect(effect.node.getAttribute("pathLength")).toBe("1");expect(effect.node.style.stroke).toBe("#112233");}
+  for(const petal of preview.renderer.pages.get("settings").petals.values())expect(petal.divider.style.stroke).toBe("#112233");
+  m.previewPreference("appearance.pie.main.separator","#445566",{immediate:true});
+  expect(effects.every(effect=>effect.cancelled&&!effect.node.parentNode)).toBe(true);const before=effects.length;
+  m.previewPreference("appearance.pie.main.separator",undefined);expect(effects).toHaveLength(before);await h.flush();
+  const control=m.controls.get("appearance.pie.main.separator").component;control.open();const picker=control.picker;
+  picker.press={kind:"hue"};picker.preview("#abcdef");for(const fn of h.frames.values())fn();h.frames.clear();picker.press=null;
+  expect(effects).toHaveLength(before);picker.commit("#abcdef");await h.flush();
+  expect(effects.length).toBeGreaterThan(before);expect(effects.at(-1).node.style.stroke).toBe("#abcdef");control.close(false);
+  await h.store.update({"appearance.pie.main.separator":"#778899"});expect(effects.length).toBeGreaterThan(before);
+  await h.store.update({animations:false});expect(effects.every(effect=>effect.cancelled&&!effect.node.parentNode)).toBe(true);const reduced=effects.length;
+  await h.store.update({"appearance.pie.main.separator":"#8899aa"});expect(effects).toHaveLength(reduced);
+  await h.store.update({animations:true});await h.store.update({"appearance.pie.main.separator":"#aabbcc"});expect(effects.length).toBeGreaterThan(reduced);
+  m.forceClose();expect(effects.every(effect=>effect.cancelled&&!effect.node.parentNode)).toBe(true);expect(h.frames.size).toBe(0);
+});
+
+test("each alternative Pie color detaches even for the same color and relinking forgets its override",async()=>{
+  const h=await appearanceHarness({appearance:{pie:{main:{selection:"#112233",separator:"#224466",cursor:"#335577"}}}}),m=h.modal;
+  expect(m.appearancePage).toBe("main");m.appearanceMode.toggleEl.emit("click");expect(m.appearancePage).toBe("alternative");expect(h.writes).toHaveLength(0);
+  const selection=m.controls.get("appearance.pie.alternative.selection").component,cursor=m.controls.get("appearance.pie.alternative.cursor").component;
+  expect(selection.link.getAttribute("aria-pressed")).toBe("true");selection.open();selection.picker.commit("#112233");await h.flush();
+  expect(h.store.confirmed.appearance.pie.alternative).toEqual({selection:"#112233",separator:null,cursor:null});expect(selection.link.getAttribute("aria-pressed")).toBe("false");selection.close();
+  await cursor.toggleLink();await h.flush();expect(h.store.confirmed.appearance.pie.alternative.cursor).toBe("#335577");
+  selection.toggleLink();await h.flush();await h.store.update({"appearance.pie.main.selection":"#aabbcc"});expect(selection.current()).toBe("#aabbcc");
+  selection.toggleLink();await h.flush();expect(h.store.confirmed.appearance.pie.alternative.selection).toBe("#aabbcc");expect(h.store.confirmed.appearance.pie.alternative.cursor).toBe("#335577");
+  selection.open();selection.picker.action("reset");await h.flush();expect(h.store.confirmed.appearance.pie.alternative.selection).toBeNull();
+  m.selectCategory("controls");m.search.value="appearance.pie.alternative.separator";m.search.emit("input");m.results.querySelector("button").emit("click");
+  expect(m.appearancePage).toBe("alternative");expect(m.appearancePreview.element.getAttribute("data-section")).toBe("settings");expect(h.doc.activeElement).toBe(m.controls.get("appearance.pie.alternative.separator").input);
+  m.forceClose();expect(h.frames.size).toBe(0);
+});
+
+test("real Pie and sandbox page switches reveal prepared colors and retire interrupted or disabled effects",async()=>{
+  const h=await appearanceHarness(),{PressurePieMenu}=require("../src/pie-menu"),effects=[],create=h.doc.createElementNS;
+  h.doc.createElementNS=(ns,tag)=>{const node=create(ns,tag);node.animate=(frames,options)=>{const effect={node,frames,options,cancelled:false,cancel(){this.cancelled=true;}};effects.push(effect);return effect;};return node;};
+  const appearance={pie:{main:{separator:"#cc2222",selection:"#bb3311"},alternative:{separator:"#2288dd",selection:"#3366aa"}}};
+  for(const kind of ["canvas","sandbox"]){
+    const host=h.doc.createElement("div"),pie=new PressurePieMenu(host,{overlayHost:host,motionQuery:h.modal.motionQuery,appearance});
+    pie.arm({clientX:300,clientY:300,pointerType:"mouse",pointerId:1});pie.openMenu();
+    pie.position={x:300,y:230};pie.setActiveSector(pie.hitTest(pie.position));
+    for(const section of ["settings","tools","settings"]){
+      pie.toggleSection();const page=pie.pages.get(section),wipes=page.element.querySelectorAll(".graphite-pie-separator-color-wipe"),color=section==="settings"?"#2288dd":"#cc2222";
+      expect(wipes,kind).toHaveLength(pie.sectors().length);
+      for(const [i,wipe]of wipes.entries()){const effect=effects.find(x=>x.node===wipe);expect(effect.options.duration).toBe(320);expect(effect.options.delay).toBe(i*46);expect(effect.frames[0].strokeDashoffset).toBe(1);expect(wipe.style.stroke).toBe(color);}
+      const tweens=[...pie.colors.tweens];expect(tweens.length).toBeGreaterThanOrEqual(3);
+      pie.refreshPenSettings();expect([...pie.colors.tweens]).toEqual(tweens);
+      const outgoing=pie.pages.get(section==="settings"?"tools":"settings");expect(outgoing.element.querySelectorAll(".graphite-pie-separator-color-wipe")).toHaveLength(0);
+    }
+    h.modal.motionQuery.setEnabled(false);expect(pie.colors.wipes.size).toBe(0);expect(pie.colors.tweens.size).toBe(0);
+    pie.toggleSection();expect(pie.layer.querySelectorAll(".graphite-pie-separator-color-wipe")).toHaveLength(0);
+    h.modal.motionQuery.setEnabled(true);pie.toggleSection();expect(pie.colors.wipes.size).toBeGreaterThan(0);
+    pie.cancel();expect(pie.colors.wipes.size).toBe(0);expect(pie.colors.tweens.size).toBe(0);
+    pie.destroy();expect(effects.filter(x=>x.node.className?.includes("separator-color-wipe")).every(x=>x.cancelled&&!x.node.parentNode)).toBe(true);
+  }
+  h.modal.forceClose();expect(h.frames.size).toBe(0);
+});
+
+test("appearance preview rebuilds six/eight-sector artwork after Apply, external updates and failed writes",async()=>{
+  const h=await appearanceHarness(),m=h.modal;m.selectPieColors("alternative");
+  const initial=m.appearancePreview;m.selectCategory("pie");const draft=m.drafts.get("pieLayout");
+  h.button(draft.host,"8 секторов").emit("click");expect(await m.applyDraft("pieLayout")).toBe(true);
+  expect(m.appearancePreview).not.toBe(initial);expect(initial.element.parentNode).toBeNull();expect(m.disposables).not.toContain(initial);
+  m.selectCategory("appearance");
+  for(const count of [6,8,6]){
+    const previous=m.appearancePreview;await h.store.update({"pieLayout.count":count});
+    expect(m.appearancePreview.slots).toHaveLength(count);expect(m.appearancePreview.renderer.section).toBe("settings");
+    expect(m.appearancePreview.element.inert).toBe(true);expect(m.appearancePreview.element.getAttribute("aria-hidden")).toBe("true");
+    expect(m.appearancePreview.svg.querySelectorAll(".graphite-pie-pointer-dot")).toHaveLength(1);
+    expect(previous.element.parentNode).toBeNull();expect(m.disposables).not.toContain(previous);
+    expect(m.disposables.filter(x=>x===m.appearancePreview)).toHaveLength(1);
+  }
+  h.setWrite(async()=>{throw Error("offline");});expect(await m.commit({"pieLayout.count":8})).toBe(false);
+  expect(m.appearancePreview.slots).toHaveLength(6);expect(h.store.confirmed.pieLayout.count).toBe(6);
+  m.forceClose();expect(h.frames.size).toBe(0);expect(m.motionQuery.listeners.size).toBe(0);
+});
+
+test("settings color editor uses the real fallback, traps focus, cancels drafts and retires listeners on every close path",async()=>{
+  const h=await appearanceHarness(),m=h.modal,color=m.controls.get("appearance.pie.main.cursor").component;
+  m.selectCategory("controls");m.selectCategory("appearance");
+  const listeners=target=>[...target.listeners.values()].reduce((sum,set)=>sum+set.size,0),docCount=listeners(h.doc),winCount=listeners(h.win);
+  color.open();let picker=color.picker;expect(picker.value).toBe("#4488cc");expect(picker.element.getAttribute("aria-modal")).toBe("true");expect(m.contentEl.inert).toBe(true);
+  expect(color.keyDown({key:" ",code:"Space",target:picker.switch})).toBe(false);expect(color.picker).toBe(picker);
+  picker.resetButton.focus();h.win.emit("keydown",{key:"Tab",target:picker.resetButton});expect(h.doc.activeElement.getAttribute("aria-label")).toBe("Закрыть редактор цвета");
+  picker.preview("#123456");h.win.emit("keydown",{key:"Escape",target:picker.switch});expect(color.picker).toBe(picker);expect(picker.draft).toBeUndefined();expect(h.writes).toHaveLength(0);
+  h.win.emit("keydown",{key:"Escape",target:picker.switch});expect(color.picker).toBeNull();expect(m.contentEl.inert).toBe(false);expect(h.doc.activeElement).toBe(color.button);expect(m.closed).not.toBe(true);
+  for(const close of [()=>m.selectCategory("controls"),()=>h.win.emit("blur"),()=>{h.store.readOnly=true;m.refresh();}]){
+    m.selectCategory("appearance");color.open();close();expect(color.picker).toBeNull();expect(m.contentEl.inert).toBe(false);expect(m.overlays.active).toBe(false);expect(h.frames.size).toBe(0);expect(listeners(h.doc)).toBe(docCount);expect(listeners(h.win)).toBe(winCount);h.store.readOnly=false;m.refresh();
+  }
+  m.selectCategory("appearance");color.open();h.win.innerWidth=700;h.win.emit("resize");expect(color.picker.session.viewport.right).toBe(700);m.forceClose();expect(h.frames.size).toBe(0);expect(listeners(h.doc)).toBe(0);expect(listeners(h.win)).toBe(0);
+});
+
+test("color writes stay retryable through failures and finish safely after their editor is closed",async()=>{
+  const h=await appearanceHarness(),m=h.modal,color=m.controls.get("appearance.accentInk").component;
+  color.open();color.picker.commit("#445566");await h.flush();expect(h.store.confirmed.appearance.accentInk).toBe("#445566");color.picker.action("reset");await h.flush();expect(h.store.confirmed.appearance.accentInk).toEqual({kind:"theme",role:"red"});
+  h.setWrite(async()=>{throw new Error("offline");});color.picker.commit("#112233");await h.flush();expect(h.store.confirmed.appearance.accentInk).toEqual({kind:"theme",role:"red"});expect(m.failed.get("appearance.accentInk")).toBe("#112233");
+  h.setWrite(null);await m.retryChanges();expect(h.disk().appearance.accentInk).toBe("#112233");
+  const gate=deferred(),started=deferred();h.setWrite(()=>{started.resolve();return gate.promise;});color.picker.commit({kind:"theme",role:"blue"});await started.promise;m.forceClose();gate.resolve();await h.flush();
+  expect(h.disk().appearance.accentInk).toEqual({kind:"theme",role:"blue"});expect(h.plugin.settingsInputGates.size).toBe(0);expect(h.frames.size).toBe(0);expect(h.store.listeners.size).toBe(0);
 });
 
 test("failed reset keeps the prompt and drafts, cancelling restores interaction and retry completes cleanly",async()=>{

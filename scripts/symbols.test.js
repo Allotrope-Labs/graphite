@@ -48,7 +48,7 @@ test("calibration requires five examples of every selected sign and ignores ever
   const samples=CORE_SYMBOLS.flatMap(symbol=>Array.from({length:5},()=>cleanSample(seed(symbol))));
   const settings=normalizeSymbolSettings({samples,packs:["math"],disabledSymbols:PACKS.find(pack=>pack.id==="math").symbols.filter(symbol=>symbol!=="√")});
   expect(missingCalibration(settings)).toEqual(["√"]);
-  settings.samples.push(...Array.from({length:5},()=>cleanSample(seed("√"))));expect(missingCalibration(settings)).toEqual([]);
+  settings.samples=[...settings.samples,...Array.from({length:5},()=>cleanSample(seed("√")))];expect(missingCalibration(settings)).toEqual([]);
   settings.samples=settings.samples.filter(sample=>sample.symbol!=="✓");expect(missingCalibration(settings)).toEqual(["✓"]);
   settings.disabledSymbols.push("✓");expect(missingCalibration(settings)).toEqual([]);
   settings.disabledCategories=["core"];settings.packs=[];expect(missingCalibration(settings)).toEqual([]);expect(enabledSymbols(settings).size).toBe(0);
@@ -219,7 +219,7 @@ test("reduced catalogue has exactly the requested symbols and resumes existing c
   const samples = CORE_SYMBOLS.flatMap((symbol) => Array.from({ length: 5 }, () => cleanSample(seed(symbol))));
   const settings = normalizeSymbolSettings({ samples });
   expect(missingCalibration(settings)).toEqual([]);
-  settings.samples.pop(); expect(missingCalibration(settings)).toEqual(["}"]);
+  settings.samples=settings.samples.slice(0,-1); expect(missingCalibration(settings)).toEqual(["}"]);
   expect(enabledSymbols({})).not.toContain("λ");
   expect(enabledSymbols({ greek: ["λ"] })).not.toContain("λ");
   expect(enabledSymbols({ greek: ["λ"] })).not.toContain("α");

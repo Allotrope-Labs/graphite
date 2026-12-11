@@ -1,29 +1,37 @@
 const { normalizeRecognition } = require("../../engine/recognition-options");
 const { samePenSettings } = require("../pen-settings");
+const { RECOGNITION_DEFAULTS } = require("../../engine/recognition-options");
+const same = (a,b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 // Presentation, recognition and hardware have distinct lifetimes. In
 // particular no preference notification reconfigures document field geometry.
 function applySettings(plugin, settings) {
   const previous = plugin.settings;
+  const recognitionChanged = !previous || Object.keys(RECOGNITION_DEFAULTS).some(key=>previous[key]!==settings[key]) || !same(previous.symbols,settings.symbols);
+  const presentationChanged = !previous || ["appearance","pieLayout","pieMenu"].some(key=>!same(previous[key],settings[key])) ||
+    ["smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia"].some(key=>previous[key]!==settings[key]);
+  let previewsChanged = JSON.stringify(previous?.appearance?.baseInk ?? null) !== JSON.stringify(settings.appearance?.baseInk ?? null);
   plugin.settings = settings; plugin.debugSettings = settings;
   plugin.savedData = settings; plugin.symbolSettings = settings.symbols;
   plugin.confirmedPenSettings = settings.penSettings;
-  const penChanged = !previous || !samePenSettings(settings.penSettings,previous.penSettings);
+  const penChanged = !previous || !samePenSettings(settings.penSettings,previous.penSettings) || !samePenSettings(settings.penDefaults,previous.penDefaults);
   plugin.penSettings = settings.penSettings;
   if (plugin.commentPreferences) {
     const changed = JSON.stringify(plugin.commentPreferences.values) !== JSON.stringify(settings.commentVisibility);
     plugin.commentPreferences.values = {...settings.commentVisibility};
     if (changed) {
       for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) leaf.view?.refreshCommentVisibility?.();
-      plugin.backlinksAdapter?.refresh();
+      previewsChanged = true;
     }
   }
-  plugin.alternativeActions?.configure?.(settings.alternativeMenus);
+  if (previewsChanged) plugin.backlinksAdapter?.refresh();
+  if (!previous || !same(previous.alternativeMenus,settings.alternativeMenus)) plugin.alternativeActions?.configure?.(settings.alternativeMenus);
+  const recognition = recognitionChanged ? {...normalizeRecognition(settings),symbols:plugin.runtimeSymbolSettings()} : null;
   for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) {
     const view = leaf.view;
-    view?.applyPreferences?.(settings);
-    if (view?.engine?.configureRecognition) {
-      view.engine.configureRecognition({...normalizeRecognition(settings),symbols:plugin.runtimeSymbolSettings()});
+    if(presentationChanged) view?.applyPreferences?.(settings);
+    if (recognition && view?.engine?.configureRecognition) {
+      view.engine.configureRecognition(recognition);
     }
   }
   if (penChanged) { plugin.penSettingsRevision = (plugin.penSettingsRevision || 0)+1; plugin.refreshPenSettings?.(); }

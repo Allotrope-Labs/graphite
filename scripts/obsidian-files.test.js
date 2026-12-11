@@ -198,16 +198,20 @@ test("static styles keep saved base width, modifier factors, semantic colors and
   const handwriting = stroke("hand", 50, { ink: { version: 1, penType: "handwriting", width: 4, color: "#335577" }, inkDynamics: { version: 1, profile: "handwriting-v1", source: "pressure", factors: [.15, 1] } });
   const accent = stroke("accent", 90, { color: "#ff2222", ink: { version: 1, width: 2.5, color: "#000000" } });
   const comment = stroke("comment", 130, { comment: true });
-  const tagged = stroke("tagged", 170), linked = stroke("linked", 210);
-  const data = { version: 5, wetStrokes: [standard, handwriting, accent, comment, tagged, linked], strokeWidthModifiers: [{ id: "width", strokeIds: ["base"], increase: 50 }],
+  const tagged = stroke("tagged", 170), linked = stroke("linked", 210), ordinary = stroke("ordinary", 250);
+  const data = { version: 5, wetStrokes: [standard, handwriting, accent, comment, tagged, linked, ordinary], strokeWidthModifiers: [{ id: "width", strokeIds: ["base"], increase: 50 }],
     strokeTags: [{ id: "tags", strokeIds: ["tagged", "base"], tags: ["#x"] }], fileLinks: [{ id: "files", sourceStrokeIds: ["linked", "base"], targets: [{ id: "target", linkText: "Note" }] }] };
-  const paths = staticPreview(doc, data, ["base", "hand", "accent", "comment", "tagged", "linked"], { commentsVisible: true }).children;
+  const before = structuredClone(data), ids = ["base", "hand", "accent", "comment", "tagged", "linked", "ordinary"];
+  const paths = staticPreview(doc, data, ids, { commentsVisible: true, baseInk: "#6688aa" }).children;
   expect(paths[0].attributes).toMatchObject({ "stroke-width": "4.875", stroke: "#224466" });
   expect(paths[1].attributes).toMatchObject({ d: prepareStrokePath(handwriting, 4).d, fill: "#335577", stroke: "none", "fill-rule": "nonzero" });
   expect(paths[2].attributes).toMatchObject({ stroke: "#ff2222", "stroke-width": "2.5" });
   expect(paths[3].attributes).toMatchObject({ stroke: "var(--text-muted, var(--text-normal))", opacity: "0.5" });
   expect(paths[4].attributes.stroke).toBe("var(--tag-color, var(--text-accent))");
   expect(paths[5].attributes.stroke).toBe("var(--graphite-link-color, var(--link-color, var(--text-accent)))");
+  expect(paths[6].attributes.stroke).toBe("#6688aa");
+  expect(staticPreview(doc, data, ["ordinary"], { baseInk: { kind: "theme", role: "blue" } }).children[0].attributes.stroke).toBe("var(--color-blue, var(--text-normal))");
+  expect(data).toEqual(before);
 });
 test("highlighter-only static files render one compound fill and source bounds include the whole transformed nib", () => {
   const engine = new GraphiteEngine({ symbols: { enabled: false } });

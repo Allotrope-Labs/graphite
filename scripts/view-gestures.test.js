@@ -13,12 +13,12 @@ class Element {
     this.classList = {
       add: (...names) => names.forEach((name) => this.classes.add(name)),
       remove: (...names) => names.forEach((name) => this.classes.delete(name)),
-      contains: (name) => this.classes.has(name),
+      contains: (name) => this.classes.has(name) || !!this.className?.split(" ").includes(name),
       toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name)
     };
     this.scrollTop = 0; this.scrollLeft = 0; this.clientHeight = 800; this.clientWidth = 800; this.events = {};
   }
-  setAttribute(name, value) { this.attributes[name] = value; }
+  setAttribute(name, value) { this.attributes[name] = value; if(name === "class") this.className = String(value); }
   getAttribute(name) { return this.attributes[name] === undefined ? null : String(this.attributes[name]); }
   hasAttribute(name) { return this.attributes[name] !== undefined || name.startsWith("data-") && this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] !== undefined; }
   removeAttribute(name) { delete this.attributes[name]; }
@@ -99,7 +99,7 @@ function harness(mode = "free-dots") {
   };
   vm.runInNewContext(fs.readFileSync(sourcePath,"utf8") + "\nmodule.exports.GraphiteView = GraphiteView;",context);
   // Legacy geometry/recognition fixtures intentionally exercise the 0% bypass.
-  // The pen smoothing integration group below tests the real 100% default.
+  // The pen smoothing integration group below tests the real factory default.
   const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
   if (mode) view.engine.setCanvas({mode});
   view.ready = true;
@@ -272,6 +272,31 @@ describe("saved pen appearance and marker input", () => {
     const loaded = new (require("../engine").GraphiteEngine)(); loaded.load(view.getViewData());
     expect(loaded.getWetStrokes()[0].inkDynamics).toEqual(stroke.inkDynamics);
     view.inkPressure.destroy();
+  });
+  test("appearance preferences update existing fallback ink and preview colors without touching document state or explicit colors",()=>{
+    const {view,attachColors,attachPie}=harness();attachColors();const pie=attachPie();
+    const ordinary=view.engine.addStroke([{x:20,y:20},{x:100,y:40}],{preserveInk:true}),explicit=view.engine.addStroke([{x:20,y:80},{x:100,y:100}],{preserveInk:true,color:"#aabbcc"});
+    view.renderAll();const before=view.engine.serialize(),undo=view.engine.history.undoCount,dirty=view.dirty;let invalidations=0;
+    view.flashcards={renderer:{invalidateTheme:()=>invalidations++}};
+    const settings=require("../src/settings/migrations").migrateSettings({appearance:{baseInk:"#334455",pie:{main:{cursor:"#556677"}}}});
+    view.applyPreferences(settings);expect(view.contentEl.style["--graphite-base-ink"]).toBe("#334455");expect(pie.layer.style["--graphite-pie-alternative-cursor"]).toBe("#556677");
+    expect(view.strokePaths.get(explicit.id).style["--graphite-stroke-color"]).toBe("#aabbcc");expect(view.strokePaths.get(ordinary.id).classList.contains("graphite-own-color")).toBe(false);
+    const {previewStrokeColor}=require("../src/preview-ink");expect(previewStrokeColor(ordinary,view.contentEl)).toBe("#334455");expect(previewStrokeColor(explicit,view.contentEl)).toBe("#aabbcc");
+    expect(previewStrokeColor(ordinary,view.contentEl,{tagged:true})).toBe("var(--tag-color, var(--text-accent))");expect(previewStrokeColor({...ordinary,comment:true},view.contentEl)).toContain("--text-muted");
+    expect(invalidations).toBe(1);view.applyPreferences(settings);expect(invalidations).toBe(1);expect(view.engine.serialize()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);expect(view.dirty).toBe(dirty);pie.destroy();
+  });
+  test("configured accent color is frozen at pointerdown and capture documents still use unstyled raw ink",()=>{
+    for(const capture of [false,true]){
+      const {view,event,attachColors}=harness();attachColors();view.engine.document.captureInk=capture;view.selectPen("accent-pen");
+      const settings=require("../src/settings/migrations").migrateSettings({penSettings:{smoothing:0,width:3.25},appearance:{accentInk:{kind:"theme",role:"blue"}}});
+      view.plugin.penSettings=settings.penSettings;view.applyPreferences(settings);view.onPointerDown(event(20,20,"pointerdown"));
+      const snapshot=view.activeInk,smoothing=view.activeSmoothing;expect(snapshot.color??null).toEqual(capture?null:{kind:"theme",role:"blue"});expect(snapshot.ink.width).toBe(capture?2:3.25);
+      view.preferences.appearance.accentInk.role="green";view.plugin.penSettings={...settings.penSettings,smoothing:100,width:6};view.applyPreferences({...settings,appearance:{accentInk:"#cc2211"}});
+      expect(view.activeInk).toBe(snapshot);expect(view.activeSmoothing).toBe(smoothing);expect(snapshot.color??null).toEqual(capture?null:{kind:"theme",role:"blue"});
+      view.onPointerMove(event(90,50));view.onPointerEnd(event(180,40,"pointerup"));const stroke=view.engine.getWetStrokes()[0];expect(stroke.color??null).toEqual(capture?null:{kind:"theme",role:"blue"});expect(stroke.ink.width).toBe(capture?2:3.25);
+      view.onPointerDown(event(20,120,"pointerdown"));expect(view.activeInk.color??null).toBe(capture?null:"#cc2211");expect(view.activeInk.ink.width).toBe(capture?2:6);view.onPointerEnd(event(100,150,"pointerup"));
+      const loaded=new (require("../engine").GraphiteEngine)();loaded.load(view.getViewData());expect(loaded.getContentStrokes().find(item=>item.id===stroke.id).color??null).toEqual(capture?null:{kind:"theme",role:"blue"});
+    }
   });
   test("standard and handwriting admit identical coalesced geometry and preserve role colors", () => {
     const draw = penType => {
@@ -461,8 +486,8 @@ describe("pen smoothing integration", () => {
   test("settings are snapshotted per contact; zero/capture bypass and cancellation release all state", () => {
     const { view, event } = harness(); delete view.plugin.penSettings;
     view.onPointerDown({ ...event(50, 50, "pointerdown"), timeStamp: .25 });
-    expect(view.activeSmoothing.influence).toBe(1); view.plugin.penSettings = { smoothing: 50 }; view.refreshPenSettings();
-    expect(view.activeSmoothing.influence).toBe(1); view.abortActiveStroke(); expect(view.activeSmoothing).toBeNull();
+    expect(view.activeSmoothing.influence).toBe(.5); view.plugin.penSettings = { smoothing: 100 }; view.refreshPenSettings();
+    expect(view.activeSmoothing.influence).toBe(.5); view.abortActiveStroke(); expect(view.activeSmoothing).toBeNull();
     for (const capture of [false, true]) {
       view.plugin.penSettings = { smoothing: capture ? 100 : 0 }; view.engine.document.captureInk = capture;
       view.onPointerDown({ ...event(50, 50, "pointerdown"), timeStamp: .25 });
@@ -2015,6 +2040,30 @@ describe("shared color picker", () => {
     expect(saves()).toBe(1); expect(a.color).toBeDefined(); expect(Math.round(picker.hsv.h)).toBe(180);
     picker.inputs.hex.value = "#abc"; picker.input("hex"); picker.pointer(event("pointerdown", view.svg, 700, 700)); picker.pointer(event("pointerup", view.svg, 700, 700));
     expect(a.color).toBe("#aabbcc"); expect(picker.session).toBeNull(); expect(saves()).toBe(2); expect(view.engine.getContentStrokes()).toHaveLength(2);
+  });
+  test("wheel drags paint wet and compiled selections before release without mutating history or saved ink", async () => {
+    for (const compiled of [false, true]) {
+      const { view, picker, a, b, event, saves, tick } = setup({ compiled });
+      picker.commit("#cc4422"); picker.setMode("hex");
+      picker.wheel.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 216, height: 216 });
+      const before = view.getViewData(), undo = view.engine.history.undoCount, saved = saves();
+      const paint = color => {
+        for (const stroke of [a, b]) expect(view.strokePaths.get(stroke.id).style["--graphite-stroke-color"]).toBe(color);
+      };
+      picker.pointer(event("pointerdown", picker.wheel.canvas, 108, 10)); tick();
+      const first = picker.draft; paint(first);
+      picker.pointer(event("pointermove", view.svg, 206, 108)); tick();
+      expect(picker.draft).not.toBe(first); paint(picker.draft);
+      expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(saved);
+      picker.pointer(event("pointercancel", view.svg, 206, 108)); paint("#cc4422");
+      expect(view.getViewData()).toBe(before); expect(saves()).toBe(saved);
+      picker.pointer(event("pointerdown", picker.wheel.canvas, 108, 10));
+      picker.pointer(event("pointermove", view.svg, 206, 108)); tick();
+      picker.pointer(event("pointerup", view.svg, 108, 206));
+      expect(saves()).toBe(saved + 1); expect(view.engine.history.undoCount).toBe(undo + 1);
+      expect(view.engine.colors.selection([a.id, b.id]).color).not.toBe("#cc4422");
+      await view.undo(); paint("#cc4422");
+    }
   });
   test("outside short taps close the wave parent and its frozen session without changing the document", () => {
     for (const pointerType of ["mouse", "pen", "touch"]) {
@@ -6763,6 +6812,20 @@ describe("field tool view integration", () => {
     return { ...h, pie, pen, space, open, tap };
   }
 
+  test("mouse uses configured pressure, drift starts ordinary ink, and pan/capture guards bypass Pie",()=>{
+    for(const pressure of [.2,.85]){
+      const {view,event,attachPie,advance,tick}=harness(),pie=attachPie({settings:{mousePressure:pressure,holdDelayMs:0,fastMs:20}});
+      const mouse=(x,y,type="pointermove",extra={})=>({...event(x,y,type),pointerType:"mouse",pressure:.5,buttons:type==="pointerup"?0:1,target:view.svg,stopPropagation(){},...extra});
+      view.onPointerDown(mouse(200,200,"pointerdown"));expect(pie.pressure).toBe(pressure);advance(0);tick(16);tick(200);
+      expect(pie.isOpen).toBe(pressure>.4);view.abortActiveStroke();pie.cancel();
+      view.onPointerDown(mouse(200,200,"pointerdown"));view.onPointerMove(mouse(240,220));view.onPointerEnd(mouse(270,240,"pointerup"));
+      expect(pie.isOpen).toBe(false);expect(view.engine.getWetStrokes()).toHaveLength(1);
+      view.onPointerDown(mouse(300,300,"pointerdown",{button:2,buttons:2}));expect(view.panState).toBeTruthy();expect(pie.isActive).toBe(false);view.onWindowBlur();
+      view.engine.document.captureInk=true;expect(view.isPiePointer(mouse(300,300))).toBe(false);view.engine.document.captureInk=false;
+      view.toolHost.mode="spacing";expect(view.isPiePointer(mouse(300,300))).toBe(false);pie.destroy();
+    }
+  });
+
   test("Huion Fix is strictly opt-in and ordinary tip/button input keeps working at zero force", () => {
     const { normalizePieSettings, PIE_DEFAULTS } = require("../src/pie-menu");
     expect(PIE_DEFAULTS.huionFix).toBe(false);
@@ -7033,7 +7096,7 @@ describe("field tool view integration", () => {
       [undefined, []], [{}, []], [{ width: 2.1, smoothing: Infinity, color: "invalid", penType: "handwriting" }, []],
       [{ width: .5 }, ["width"]], [{ smoothing: 0 }, ["smoothing"]], [{ color: "#AABBCC" }, ["color"]],
       [{ color: { kind: "theme", role: "text" } }, ["color"]],
-      [{ width: 6, smoothing: 50, color: { kind: "theme", role: "blue" } }, ["width", "smoothing", "color"]]
+      [{ width: 6, smoothing: 75, color: { kind: "theme", role: "blue" } }, ["width", "smoothing", "color"]]
     ];
     for (const section of ["tools", "settings"]) for (const [settings, expected] of cases) {
       const h = resetHarness(section, settings || {}), { pie } = h;
@@ -10706,6 +10769,12 @@ function cursorHarness(options = {}) {
 }
 
 describe("canvas cursor recovery", () => {
+  test("Pie suppression keeps the software cursor hidden even after suspension is released",()=>{
+    let open=false;const {cursor,send,listeners,frames}=cursorHarness({isSuppressed:()=>open});
+    send("pointermove");expect(cursor.element.hidden).toBe(false);open=true;cursor.setSuspended(true);
+    cursor.setSuspended(false);send("pointerrawupdate",140,130);expect(cursor.element.hidden).toBe(true);
+    open=false;cursor.setSuspended(false);expect(cursor.element.hidden).toBe(false);expect(cursor.position).toEqual({x:140,y:130});cursor.destroy();expect(frames.size).toBe(0);expect(listeners.size).toBe(0);
+  });
   test("high-rate raw input caches canvas bounds and drops duplicate moves before touching layout or styles", () => {
     const {cursor,container,send,advance,frames}=cursorHarness();let reads=0,writes=0;
     const bounds=container.getBoundingClientRect.bind(container);container.getBoundingClientRect=()=>{reads++;return bounds();};
@@ -10906,6 +10975,27 @@ describe("canvas cursor recovery", () => {
     send("pointermove",200,200);
     expect(cursor.position).toEqual({x:200,y:200});expect(cursor.element.hidden).toBe(false);
     cursor.destroy();
+  });
+
+  test("real Pie release restores a stationary cursor after empty, chosen, cancelled and Huion-held presentations",()=>{
+    for(const huionFix of [false,true])for(const ending of ["empty","chosen","pointercancel","Escape"]){
+      const h=harness(),{view}=h,pie=h.attachPie({settings:{holdDelayMs:0,fastMs:20,huionFix}});
+      view.app={workspace:{activeLeaf:view.leaf}};
+      const c=cursorHarness({isSuppressed:()=>pie.isPresenting||view.pressMode==="pie"});view.canvasCursor=c.cursor;
+      c.send("pointermove",200,200);view.drawing=true;view.pressMode="ink";view.activePointerId=11;
+      pie.arm({clientX:200,clientY:200,pressure:.85,pointerType:"pen",pointerId:11});pie.openMenu();
+      expect(c.cursor.element.hidden).toBe(true);expect(pie.isPresenting).toBe(true);
+      const event={...h.event(ending==="chosen"?270:200,200,"pointerup"),pointerId:11,pointerType:"pen",buttons:0,pressure:0,target:view.svg,stopPropagation(){}};
+      if(ending==="pointercancel")view.onPointerEnd({...event,type:"pointercancel"});
+      else if(ending==="Escape")view.onKeyDown({key:"Escape",code:"Escape",preventDefault(){},stopPropagation(){}});
+      else view.onPointerEnd(event);
+      if(huionFix&&ending==="empty"){expect(c.cursor.element.hidden).toBe(true);h.advance(100);}
+      h.advance(1000);h.advance(1000);
+      expect(pie.isPresenting).toBe(false);expect(c.cursor.suspended).toBe(false);expect(c.cursor.element.hidden).toBe(false);
+      expect(view.svg.classList.contains("is-pie")).toBe(false);expect(view.scrollEl.classList.contains("is-pie")).toBe(false);
+      expect(c.cursor.position).toEqual({x:200,y:200});expect(view.engine.history.undoCount).toBe(0);
+      pie.destroy();c.cursor.destroy();expect(c.frames.size).toBe(0);expect(c.listeners.size).toBe(0);
+    }
   });
 });
 

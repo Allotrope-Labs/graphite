@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+### Added
+
+- Appearance controls for Pie selection, separators and cursor colors, with a
+  live layout preview and independent alternate-page links to each main color.
+  Choosing an alternate color detaches only that link; relinking discards its override.
+- A base handwriting display color for existing and new uncolored ink, plus
+  configurable accent-pen and quick-highlight colors using theme roles or exact HEX.
+- Default pen smoothing and width in Appearance, with a configured reset baseline
+  for Pie controls. Pie adjustments retain their own current values; new contacts
+  use the updated settings while saved ink retains its settings.
+- A shared Graphite UI accent and configurable mouse pressure for Pie activation
+  in both the test pad and the drawing canvas.
+- Quick-highlight thickness from 0–150%, retaining a single Undo operation for
+  color, thickness and any consumed helper shape. Defaults remain theme red and +75%.
+
+### Fixed
+
+- Keep base handwriting colors consistent in detached source/file previews and
+  refresh flashcard color caches when the display color changes.
+- Preserve keyboard Space activation in the settings color editor, with local
+  focus ownership and cleanup on close. Pie color transitions respect reduced motion.
+- Keep each Pie page's own colors while a new page fans over it, including
+  interrupted transitions and their retained artwork layers.
+- Share **320 ms** separator, cursor and selection color effects across the
+  appearance preview, drawing Pie and test pad. Page switches explicitly start
+  the outward separator fill on incoming petals, staggered with their fan motion.
+  Continuous color dragging updates only the relevant artwork without eased lag.
+- Keep Pie color cards the same height across modes and link states, align sliders
+  with their labels, and use ordinary groups for motion, UI accent and paper settings.
+- Restore the canvas crosshair after Pie closes even when the pointer stays still
+  or a driver-recovery ticket briefly remains pending.
+- Move colliding default-value labels below the scale and extend pen panels
+  downwards, keeping labels inside their bounds at endpoint defaults.
+- Remove persistent compositor hints from settled Pie artwork and pen panels,
+  and align menu placement to physical pixels to improve rendering sharpness.
+- Keep retained pen controls suspended while preparing a new preview so delayed
+  focus loss cannot cancel the panel during reopening.
+- Rebuild the appearance preview when the saved Pie profile changes between six
+  and eight sectors, including external updates and failed-save rollback.
+
 ## [0.18.5] - 2026-12-09
 
 Make settings easier to find, explain and test, with stable menu editors and

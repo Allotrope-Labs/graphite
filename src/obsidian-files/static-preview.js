@@ -14,7 +14,7 @@ const { inkPaintedBounds } = require("../ink-outline");
 const { widthResolver, previewStroke, previewInkBounds, mergeBounds, boxPolygon,
   highlightCoverage, renderHighlightCoverage, concealmentMask, highlightFilter } = require("../preview-ink");
 
-function staticPreview(doc, raw, sourceIds, { reserveId, commentsVisible = false } = {}) {
+function staticPreview(doc, raw, sourceIds, { reserveId, commentsVisible = false, baseInk } = {}) {
   // A thumbnail needs normalized ink, not an editable document's VDB raster,
   // node boundaries and topology. Building those here blocks the UI on big files.
   const data = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -57,7 +57,7 @@ function staticPreview(doc, raw, sourceIds, { reserveId, commentsVisible = false
   const tagged = new Set(normalizeStrokeTags(data.strokeTags).flatMap(group => group.strokeIds));
   const linked = new Set(normalizeStrokeLinks(data.strokeLinks).concat(normalizeFileLinks(data.fileLinks)).flatMap(group => group.sourceStrokeIds));
   for (const { stroke, width } of paths) {
-    const path = create("path", previewStroke(stroke, width, doc.body, { tagged: resolvesStroke(stroke, tagged), linked: resolvesStroke(stroke, linked) }));
+    const path = create("path", previewStroke(stroke, width, doc.body, { baseInk, tagged: resolvesStroke(stroke, tagged), linked: resolvesStroke(stroke, linked) }));
     if (mask) path.setAttribute("mask", mask);
     svg.appendChild(path);
   }

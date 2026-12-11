@@ -23,6 +23,16 @@ for (const [id,label] of [["zoomSpeed","Скорость зума"],["scrollSpee
 setting("panInertia","controls","Инерция pan","Продолжать движение камеры после отпускания.",true);
 setting("showVdb","vdb","Показывать VDB","Диагностические границы полей; не изменяет рисунок.",true);
 setting("animations","appearance","Анимации","Системное уменьшение движения всегда имеет приоритет.",true);
+setting("appearance.accent","appearance","Цвет акцента интерфейса","Выделение, селекторы и меню Graphite.",null,{type:"color"});
+for(const [page,title]of [["main","Основной режим"],["alternative","Альтернативный режим"]])
+  for(const [key,label]of [["selection","Выделенный элемент"],["separator","Разделяющие линии"],["cursor","Курсор"]])
+    setting(`appearance.pie.${page}.${key}`,"appearance",`${label} · ${title}`,"Цвет Pie-menu: цвет темы или точный HEX.",null,{type:"color",group:`pie-${page}`,inherit:page==="alternative"?`appearance.pie.main.${key}`:key==="selection"?"appearance.accent":undefined});
+setting("appearance.baseInk","appearance","Цвет базовых штрихов","Цвет обычной рукописи, включая существующие штрихи без собственного цвета.",null,{type:"color"});
+setting("penDefaults.smoothing","appearance","Сглаживание по умолчанию","Базовое сглаживание и отметка сброса в Pie-menu.",50,{min:0,max:100,step:5,unit:"%",apply:"next-gesture"});
+setting("penDefaults.width","appearance","Толщина по умолчанию","Базовая толщина и отметка сброса в Pie-menu.",2,{min:.5,max:6,step:.25,unit:"px холста",apply:"next-gesture"});
+setting("appearance.quickHighlight.color","appearance","Цвет быстрого выделения","Цвет для следующего быстрого выделения.",null,{type:"color",apply:"next-action"});
+setting("appearance.quickHighlight.increase","appearance","Утолщение быстрого выделения","Насколько утолщать выбранные штрихи.",75,{min:0,max:150,step:15,unit:"%",apply:"next-action"});
+setting("appearance.accentInk","appearance","Цвет акцентной ручки","Цвет новых штрихов акцентной ручки.",null,{type:"color",apply:"next-gesture"});
 setting("newCanvasMode","appearance","Бумага новых рисунков","Только для новых документов. Бумага существующего рисунка хранится в нём.","a4-grid",{apply:"new-document",options:{"a4-grid":"Лист с сеткой","free-dots":"Свободное полотно"}});
 const labels = { automaticFormatting:["Автоформатирование","Автоматическая геометрия и символы. Существующие объекты и инструменты доступны независимо."],
   recognizeLines:["Распознавать линии","Преобразовывать новые свободные штрихи в линии."],
@@ -50,6 +60,7 @@ for (const [key,label,value,min,max,step,unit] of pieNumbers)
   setting(`pieMenu.${key}`,"pie",label,"Локальная настройка ввода. Проверяется в тестовом поле; применяется со следующего жеста.",value,{min,max,step,unit,scope:"device",apply:"next-gesture"});
 setting("pressureSource","system","Источник давления","По умолчанию Pointer Events; Windows native включается явно. При недоступности native используется Pointer Events.","pointer",{scope:"device",apply:"idle-input",options:{auto:"Автоматически",pointer:"Pointer Events",native:"Windows native"}});
 setting("pieMenu.huionFix","system","Huion Fix","Восстановление после ложных отрывов и запоздавших событий кнопки/Space.",false,{scope:"device",apply:"idle-input"});
+setting("pieMenu.mousePressure","pie","Давление для мыши","Имитация нажима мышью в тестовом поле и на холсте.",.85,{min:.1,max:1,step:.01,scope:"device",apply:"next-gesture"});
 setting("symbols.mode","ergonomics","Режим форматирования","Преобразовывать символы автоматически или предлагать варианты.","auto",{apply:"next-batch",options:{auto:"Автоматически",suggest:"Предлагать",off:"Выключено"}});
 setting("symbols.sensitivity","calibration","Чувствительность символов","Порог сходства личных образцов.",.75,{min:.5,max:1,step:.01,apply:"next-batch"});
 setting("symbols.gestureMode","calibration","Проверка порядка движений","Учитывать последовательность штрихов личных примеров.","veto",{apply:"next-batch",options:{off:"Выключено",veto:"Проверять",soft:"Мягко"}});

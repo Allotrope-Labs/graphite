@@ -65,11 +65,11 @@ class ColorWheel {
     this.canvas.setAttribute("role", "group"); this.canvas.setAttribute("aria-label", "Оттенок и треугольник насыщенности/яркости. Стрелки: оттенок, Shift: насыщенность, Alt: яркость");
     this.cache = doc.createElement("canvas"); this.cache.width = this.cache.height = 432;
   }
-  point(event) { const r = this.canvas.getBoundingClientRect(); return { x: (event.clientX - r.left) * 216 / r.width, y: (event.clientY - r.top) * 216 / r.height }; }
-  hit(event) { const p = this.point(event), distance = Math.hypot(p.x - 108, p.y - 108);
+  point(event, rect = this.canvas.getBoundingClientRect()) { return { x: (event.clientX - rect.left) * 216 / rect.width, y: (event.clientY - rect.top) * 216 / rect.height }; }
+  hit(event, rect) { const p = this.point(event, rect), distance = Math.hypot(p.x - 108, p.y - 108);
     return distance >= 87 && distance <= 108 ? "hue" : weights(p, triangle()).every(n => n >= -.025) ? "sv" : null; }
-  update(event, hsv, kind) {
-    const p = this.point(event);
+  update(event, hsv, kind, rect) {
+    const p = this.point(event, rect);
     return kind === "hue" ? { ...hsv, h: (Math.atan2(p.y - 108, p.x - 108) * 180 / Math.PI + 450) % 360 } : { ...hsv, ...svAt(p, triangle()) };
   }
   draw(hsv) {

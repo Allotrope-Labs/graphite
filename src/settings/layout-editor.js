@@ -55,6 +55,7 @@ class LayoutEditor {
   }
   refresh() {
     const {modal,draft}=this;if(modal.closed)return;
+    require("../appearance").applyAppearanceCSS(draft.host,modal.store.confirmed.appearance);
     const key=this.isPie?`${draft.value.count}`:this.primitive;
     if(key!==this.previewKey){const previous=draft.preview,focused=previous?.slots.some(slot=>slot===modal.ownerDoc.activeElement);this.drag?.unbind();this.finishReorder();this.previewHost.replaceChildren();draft.preview=this.isPie?require("../pie-menu").createPieLayoutPreview(this.previewHost,{layout:draft.value,section:draft.page,setIcon:modal.setIcon,motionQuery:modal.motionQuery,selected:draft.slot}):require("./layout-preview").createAlternativeLayoutPreview(this.previewHost,{primitive:this.primitive,ids:this.ids(),actions:modal.plugin.alternativeActions.tools,setIcon:modal.setIcon,motionQuery:modal.motionQuery,selected:draft.slot});this.previewKey=key;if(previous&&this.isPie)draft.preview.transitionCount(previous);previous?.destroy?.();if(focused)draft.preview.slots[draft.slot].focus({preventScroll:true});}
     else draft.preview.update(this.isPie?draft.value:this.ids(),draft.slot,draft.page);

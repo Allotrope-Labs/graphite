@@ -7840,10 +7840,26 @@ var require_field_profile = __commonJS((exports2, module2) => {
   };
 });
 
+// engine/immutable-settings.js
+var require_immutable_settings = __commonJS((exports2, module2) => {
+  var frozen = new WeakSet;
+  function freezeSettings(value) {
+    if (!value || typeof value !== "object" || frozen.has(value))
+      return value;
+    frozen.add(value);
+    for (const child of Object.values(value))
+      freezeSettings(child);
+    return Object.freeze(value);
+  }
+  module2.exports = { freezeSettings };
+});
+
 // engine/symbol-templates.js
 var require_symbol_templates = __commonJS((exports2, module2) => {
   var { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require_symbol_catalog();
+  var { freezeSettings } = require_immutable_settings();
   var MIN_EXAMPLES = 5;
+  var normalizedSettings = new WeakMap;
   function cleanSample(raw, source = "personal") {
     if (!raw || !CATALOG.has(raw.symbol) || !Array.isArray(raw.strokes) || raw.strokes.length < 1 || raw.strokes.length > 12)
       return null;
@@ -7880,11 +7896,12 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
       cellSize: Number.isFinite(raw.cellSize) && raw.cellSize >= 4 ? raw.cellSize : 32
     };
   }
-  function normalizeSymbolSettings(raw = {}) {
+  function normalizeSymbolSettings(raw = {}, previous) {
     if (!raw || typeof raw !== "object")
       raw = {};
+    const trusted = previous && normalizedSettings.get(previous);
     const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
-    return {
+    const value = {
       version: 2,
       enabled: mode !== "off",
       mode,
@@ -7895,9 +7912,13 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
       disabledCategories: SYMBOL_CATEGORIES.filter((category) => !category.optional && Array.isArray(raw.disabledCategories) && raw.disabledCategories.includes(category.id)).map((category) => category.id),
       disabledSymbols: ALL_SYMBOLS.filter((symbol) => Array.isArray(raw.disabledSymbols) && raw.disabledSymbols.includes(symbol)),
       greek: Array.isArray(raw.greek) ? raw.greek.filter((id) => CATALOG.get(id)?.pack === "greek") : [],
-      samples: (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
-      debugSamples: (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean)
+      samples: trusted && raw.samples === trusted.samples ? trusted.samples : (Array.isArray(raw.samples) ? raw.samples : []).slice(0, 5000).map((item) => cleanSample(item)).filter(Boolean),
+      debugSamples: trusted && raw.debugSamples === trusted.debugSamples ? trusted.debugSamples : (Array.isArray(raw.debugSamples) ? raw.debugSamples : []).slice(0, 5000).map((item) => cleanSample(item, "recorded")).filter(Boolean)
     };
+    freezeSettings(value.samples);
+    freezeSettings(value.debugSamples);
+    normalizedSettings.set(value, { samples: value.samples, debugSamples: value.debugSamples });
+    return value;
   }
   function migrateSymbolSettings(raw = {}, legacy = false) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
@@ -13539,6 +13560,11 @@ var require_engine = __commonJS((exports2, module2) => {
       this.document.mergeOptions = this.getMergeOptions();
       this.primitiveCache = new WeakMap;
       this.symbolMatcher = symbolMatcher || (options.symbols?.enabled && options.symbols.mode !== "off" && this.options.automaticFormatting !== false ? new SymbolMatcher(options.symbols) : null);
+      if (this.symbolMatcher) {
+        this.preparedSymbolMatcher = this.symbolMatcher;
+        this.preparedSymbolSettings = options.symbols;
+        this.preparedSymbolKey = JSON.stringify({ ...options.symbols, enabled: undefined, mode: undefined });
+      }
       this.symbolSuggestions = [];
       this.pipeline = this.createPipeline();
       this.recentGestureStrokes = [];
@@ -13583,8 +13609,6 @@ var require_engine = __commonJS((exports2, module2) => {
       this.primitiveCache = new WeakMap;
       if (Object.prototype.hasOwnProperty.call(options, "symbols")) {
         this.options.symbols = options.symbols;
-        this.symbolMatcher = options.symbols?.enabled && options.symbols.mode !== "off" ? new SymbolMatcher(options.symbols) : null;
-        this.symbolSuggestions = [];
       }
       for (const key of ["scratchErase", "arrowGestures"]) {
         if (typeof options[key] === "boolean") {
@@ -13631,6 +13655,7 @@ var require_engine = __commonJS((exports2, module2) => {
         this.options.ellipseSensitivity = Math.max(0.5, Math.min(2, options.ellipseSensitivity));
       }
       Object.assign(this.options, normalizeRecognition({ ...this.options, ...options }));
+      this.refreshSymbolMatcher();
       this.document.fieldProfile = require_field_profile().fieldProfile(this.options);
       if (this.document.wetStrokes.length)
         this.document.recognitionProfile = this.recognitionSnapshot();
@@ -13699,11 +13724,12 @@ var require_engine = __commonJS((exports2, module2) => {
       this.pipeline = this.createPipeline();
     }
     configureRecognition(partial) {
-      const base = this.pendingRecognition || this.recognitionSnapshot();
+      const base = this.pendingRecognition || { ...normalizeRecognition(this.options), symbols: this.options.symbols };
       const next = { ...normalizeRecognition({ ...base, ...partial }), symbols: Object.hasOwn(partial, "symbols") ? partial.symbols : base.symbols };
-      if (JSON.stringify(next) === JSON.stringify(base))
+      const sameSymbols = next.symbols === base.symbols || JSON.stringify(next.symbols) === JSON.stringify(base.symbols);
+      if (sameSymbols && Object.keys(normalizeRecognition(next)).every((key) => next[key] === base[key]))
         return false;
-      this.pendingRecognition = require_document().cloneRecognition(next);
+      this.pendingRecognition = { ...next, symbols: sameSymbols ? base.symbols : require_document().cloneRecognition(next.symbols) };
       this.applyPendingRecognition();
       return true;
     }
@@ -13711,7 +13737,19 @@ var require_engine = __commonJS((exports2, module2) => {
       return require_document().cloneRecognition({ ...normalizeRecognition(this.options), symbols: this.options.symbols });
     }
     refreshSymbolMatcher() {
-      this.symbolMatcher = this.options.symbols?.enabled && this.options.symbols.mode !== "off" && this.options.automaticFormatting !== false ? new SymbolMatcher(this.options.symbols) : null;
+      const settings = this.options.symbols;
+      if (settings?.enabled && settings.mode !== "off" && this.options.automaticFormatting !== false) {
+        if (this.preparedSymbolSettings !== settings) {
+          const key = JSON.stringify({ ...settings, enabled: undefined, mode: undefined });
+          if (!this.preparedSymbolMatcher || this.preparedSymbolKey !== key) {
+            this.preparedSymbolMatcher = new SymbolMatcher(settings);
+            this.preparedSymbolKey = key;
+          }
+          this.preparedSymbolSettings = settings;
+        }
+        this.symbolMatcher = this.preparedSymbolMatcher;
+      } else
+        this.symbolMatcher = null;
       this.symbolSuggestions = [];
     }
     beginRecognitionBatch() {
@@ -14437,10 +14475,12 @@ var require_engine = __commonJS((exports2, module2) => {
     setStrokeColor(strokeIds, color, { consumeStrokeId } = {}) {
       return this.colors.set(strokeIds, color, { consumeStrokeId });
     }
-    quickHighlightStrokes(strokeIds, { consumeStrokeId } = {}) {
+    quickHighlightStrokes(strokeIds, { consumeStrokeId, color = { kind: "theme", role: "red" }, increase = 75 } = {}) {
+      if (!require_color_values().normalizeColor(color) || !Number.isInteger(increase) || increase < 0 || increase > 150)
+        return false;
       const before = this.document.captureHistoryState();
-      const colorChanged = this.colors.set(strokeIds, { kind: "theme", role: "red" }, { consumeStrokeId, recordHistory: false });
-      const widthChanged = this.widths.set(strokeIds, 75, { consumeStrokeId, recordHistory: false });
+      const colorChanged = this.colors.set(strokeIds, color, { consumeStrokeId, recordHistory: false });
+      const widthChanged = this.widths.set(strokeIds, increase, { consumeStrokeId, recordHistory: false });
       if (!colorChanged && !widthChanged)
         return false;
       this.history.record({ label: "quick-highlight", before, after: this.document.captureHistoryState() });

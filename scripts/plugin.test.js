@@ -305,9 +305,9 @@ test("template and slider writes preserve each other and unrelated saved data", 
   expect(plugin.saved.lineSensitivity).toBe(1.7);expect(plugin.saved.symbols.samples[0].id).toBe(sample.id);
 });
 
-test("pen smoothing defaults to 100%, preserves zero across restart and shares updates without engine reconfiguration", async () => {
+test("pen smoothing defaults to 50%, preserves zero across restart and shares updates without engine reconfiguration", async () => {
   for (const penSettings of [undefined, {}, { smoothing: "0" }, { smoothing: null }]) {
-    const { plugin } = harness({ penSettings }); await plugin.onload(); expect(plugin.penSettings.smoothing).toBe(100); plugin.onunload();
+    const { plugin } = harness({ penSettings }); await plugin.onload(); expect(plugin.penSettings.smoothing).toBe(50); plugin.onunload();
   }
   const { plugin } = harness({ customSetting: { keep: true }, symbols: { enabled: false } }); await plugin.onload();
   const refreshed = [0, 0], views = refreshed.map((_, i) => ({ refreshPenSettings() { refreshed[i]++; },
@@ -330,14 +330,14 @@ test("pen settings failure rolls back to the last confirmed value and never over
   plugin.app.workspace.getLeavesOfType = () => [{ view: { refreshPenSettings() { refreshes++; } } }];
   plugin.saveData = async () => { throw new Error("disk full"); };
   await expect(plugin.updatePenSettings({ smoothing: 0 })).rejects.toThrow("disk full");
-  expect(plugin.penSettings.smoothing).toBe(100); expect(refreshes).toBe(0);
+  expect(plugin.penSettings.smoothing).toBe(50); expect(refreshes).toBe(0);
   const writes = [], pending = [];
   plugin.saveData = data => new Promise((resolve, reject) => { writes.push(data); pending.push({ resolve: () => { plugin.saved = data; resolve(); }, reject }); });
   const flush = async () => { for (let i = 0; i < 24; i++) await Promise.resolve(); };
   const first = plugin.updatePenSettings({ smoothing: 25 }); const firstError = first.catch(error => error); await flush();
   const second = plugin.updatePenSettings({ smoothing: 75 });
   pending[0].reject(new Error("first failed")); await flush();
-  expect((await firstError).message).toBe("first failed"); expect(plugin.penSettings.smoothing).toBe(100);
+  expect((await firstError).message).toBe("first failed"); expect(plugin.penSettings.smoothing).toBe(50);
   pending[1].resolve(); await second; expect(plugin.confirmedPenSettings.smoothing).toBe(75);
   const third = plugin.updatePenSettings({ smoothing: 100 }); const thirdError = third.catch(error => error); await flush();
   pending[2].reject(new Error("last failed")); await thirdError;
@@ -355,8 +355,8 @@ test("a queued unrelated save cannot resurrect a failed pen preference and confi
    for (let i = 0; i < 24; i++) await Promise.resolve();
   plugin.setDebugSettings({ lineSensitivity: 1.4 }); fail(new Error("failed"));
   await change; await plugin.settingsSave;
-  expect(plugin.penSettings.smoothing).toBe(100); expect(plugin.saved.penSettings.smoothing).toBe(100); expect(plugin.saved.lineSensitivity).toBe(1.4);
-  expect(plugin.confirmedPenSettings.smoothing).toBe(100); plugin.onunload();
+  expect(plugin.penSettings.smoothing).toBe(50); expect(plugin.saved.penSettings.smoothing).toBe(50); expect(plugin.saved.lineSensitivity).toBe(1.4);
+  expect(plugin.confirmedPenSettings.smoothing).toBe(50); plugin.onunload();
 });
 
 test("failed width and color writes rebase newer pen fields across views and unrelated saves", async () => {
@@ -378,18 +378,18 @@ test("failed width and color writes rebase newer pen fields across views and unr
   expect(plugin.penSettings).toMatchObject({ width: 2, color: null, penType: "standard" });
   pending[0].reject(new Error("width failed")); await flush();
   expect((await failedWidth).message).toBe("width failed");
-  expect(writes[1].penSettings).toEqual({ smoothing: 100, width: 2, color: "#2255aa", penType: "standard" });
+  expect(writes[1].penSettings).toEqual({ smoothing: 50, width: 2, color: "#2255aa", penType: "standard" });
   pending[1].resolve(); await flush();
-  await color;expect(writes[2].penSettings).toEqual({ smoothing: 100, width: 2, color: "#2255aa", penType: "handwriting" });
+  await color;expect(writes[2].penSettings).toEqual({ smoothing: 50, width: 2, color: "#2255aa", penType: "handwriting" });
   pending[2].resolve(); await type;await flush();
   pending[3].resolve();await plugin.settingsSave;
-  expect(plugin.saved.penSettings).toEqual({ smoothing: 100, width: 2, color: "#2255aa", penType: "handwriting" });
+  expect(plugin.saved.penSettings).toEqual({ smoothing: 50, width: 2, color: "#2255aa", penType: "handwriting" });
   expect(plugin.saved.customSetting).toEqual({ keep: true }); expect(plugin.saved.lineSensitivity).toBe(1.4);
   const failedColor = plugin.updatePenSettings({ color: "#aa5533" }).catch(error => error); await flush();
   const width = plugin.updatePenSettings({ width: 4.25 });
   pending[4].reject(new Error("color failed")); await flush();
   expect((await failedColor).message).toBe("color failed");
-  expect(writes[5].penSettings).toEqual({ smoothing: 100, width: 4.25, color: "#2255aa", penType: "handwriting" });
+  expect(writes[5].penSettings).toEqual({ smoothing: 50, width: 4.25, color: "#2255aa", penType: "handwriting" });
   pending[5].resolve(); await width;
   expect(plugin.confirmedPenSettings).toEqual(plugin.saved.penSettings);
   expect(visible).toEqual([plugin.saved.penSettings, plugin.saved.penSettings]); plugin.onunload();

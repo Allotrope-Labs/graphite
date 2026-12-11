@@ -20,7 +20,7 @@ class SliderControl {
     this.view = view; this.session = session; this.doc = view.svg.ownerDocument; this.win = this.doc.defaultView;
     this.options = options; this.min = Number.isFinite(options.min) ? options.min : 0;
     this.steps = (options.max - this.min) / options.step;
-    this.frame = null; this.expansionFrame = null; this.expansion = 0;
+    this.frame = null; this.expansionFrame = null; this.labelFrame = null; this.expansion = 0; this.defaultLabelExtra = 0;
     this.pointer = null; this.keyboard = false; this.destroyed = false;
     const el = this.element = this.doc.createElement("div"); el.className = "graphite-width-control";
     el.setAttribute("data-graphite-ui", "true");
@@ -73,6 +73,16 @@ class SliderControl {
     this.motionChange = () => { if (view.motionQuery?.matches) { this.position(this.index, true); this.setExpanded(this.expanded, true); } };
     view.motionQuery?.addEventListener?.("change", this.motionChange);
     this.refresh(); this.setExpanded(false, true);
+    if (this.defaultLabel && this.win.ResizeObserver) {
+      this.labelObserver = new this.win.ResizeObserver(() => {
+        if (this.labelFrame !== null || this.suspended || this.destroyed) return;
+        this.labelFrame = this.win.requestAnimationFrame(() => {
+          this.labelFrame = null;
+          if (!this.destroyed && this.layoutDefaultLabel(true)) this.options.onLayout?.();
+        });
+      });
+      this.labelObserver.observe(this.element);
+    }
   }
   now() { return this.win.performance.now(); }
   clamp(value) { return Math.max(0, Math.min(this.steps, value)); }
@@ -80,9 +90,43 @@ class SliderControl {
   get extraHeight() { return this.expansion * EXPANSION_PX; }
   get expansionHeight() { return EXPANSION_PX; }
   refresh() {
+    if(this.options.getDefault)this.setDefault(this.options.getDefault());
     const state = this.session.state(); this.mixed = state.mixed; this.index = this.clamp((state[this.options.valueKey || "value"] - this.min) / this.options.step);
     this.slider.setAttribute("aria-disabled", String(!state.count));
     this.describe(); this.position(this.index, true);
+    this.layoutDefaultLabel();
+  }
+  setDefault(value) {
+    if(!Number.isFinite(value)||value<this.min||value>this.options.max)return;
+    if(this.options.defaultValue===value&&this.defaultLabel&&this.defaultTick)return;
+    this.options.defaultValue=value;
+    const left=`${(value-this.min)/(this.options.max-this.min)*100}%`;
+    if(!this.defaultTick){this.defaultTick=this.doc.createElement("span");this.defaultTick.className="graphite-width-tick is-default";this.defaultTick.setAttribute("aria-hidden","true");this.rail.appendChild(this.defaultTick);}
+    if(!this.defaultLabel){this.defaultLabel=this.doc.createElement("span");this.defaultLabel.className="graphite-width-default-label";this.ends.appendChild(this.defaultLabel);}
+    this.defaultTick.style.left=this.defaultLabel.style.left=left;
+    this.defaultLabel.textContent=`${this.options.format(value)} · по умолчанию`;
+  }
+  layoutDefaultLabel(force = false) {
+    if (!this.defaultLabel || !this.element.isConnected || this.element.hidden) return false;
+    const key = `${this.element.style.width}:${this.defaultLabel.textContent}`;
+    if (!force && this.defaultLabelLayout === key) return false;
+    const ends = this.ends.getBoundingClientRect(), rail = this.rail.getBoundingClientRect();
+    if (!(ends.width > 0 && rail.width > 0)) return false;
+    this.defaultLabelLayout = key;
+    const label = this.defaultLabel, width = label.getBoundingClientRect().width;
+    const first = this.ends.children[0].getBoundingClientRect(), last = this.ends.children[1].getBoundingClientRect();
+    const fraction = (this.options.defaultValue - this.min) / (this.options.max - this.min);
+    const ideal = rail.left - ends.left + fraction * rail.width - width / 2;
+    const stacked = ideal < first.right - ends.left + 6 || ideal + width > last.left - ends.left - 6;
+    this.element.classList.toggle("has-default-label-row", stacked);
+    label.style.left = `${Math.max(0, Math.min(ends.width - width, ideal))}px`;
+    const offset = stacked ? Math.max(16, first.height + 4, last.height + 4) : 0;
+    label.style.top = `${offset}px`;
+    const extra = stacked ? offset + Math.max(0, label.getBoundingClientRect().height - 12) : 0;
+    if (extra === this.defaultLabelExtra) return false;
+    this.defaultLabelExtra = extra;
+    this.element.style.setProperty("--graphite-width-default-extra", `${extra}px`);
+    return true;
   }
   describe() {
     const value = this.valueAt(this.index);
@@ -223,11 +267,13 @@ class SliderControl {
     this.suspended = true;
     const pointer = this.pointer; this.pointer = null; this.keyboard = false; this.session.cancel();
     if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
-    for (const key of ["frame", "expansionFrame"]) { if (this[key] !== null) this.win.cancelAnimationFrame(this[key]); this[key] = null; }
+    for (const key of ["frame", "expansionFrame", "labelFrame"]) { if (this[key] !== null) this.win.cancelAnimationFrame(this[key]); this[key] = null; }
   }
   resume() { this.suspended = false; this.refresh(); this.setExpanded(true, true); }
   destroy() {
     if (this.destroyed) return; this.cancel(); this.destroyed = true;
+    this.labelObserver?.disconnect();
+    if (this.labelFrame !== null) this.win.cancelAnimationFrame(this.labelFrame); this.labelFrame = null;
     if (this.frame !== null) this.win.cancelAnimationFrame(this.frame); this.frame = null;
     if (this.expansionFrame !== null) this.win.cancelAnimationFrame(this.expansionFrame); this.expansionFrame = null;
     this.paintExpansion(0);

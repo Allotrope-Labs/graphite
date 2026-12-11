@@ -29,7 +29,7 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(48);expect(Object.keys(COPY)).toHaveLength(48);
+    expect(SETTINGS).toHaveLength(62);expect(Object.keys(COPY)).toHaveLength(62);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test("symbol category and per-sign exclusions normalize, persist and preserve every personal sample",async()=>{
@@ -47,9 +47,9 @@ describe("settings normalization and migration",()=>{
       clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:12,fastTimeGapMs:400,lineTolerancePx:16,
       lineMinVoxels:6,lineSensitivity:1,ellipseSensitivity:1.3,scratchErase:true,arrowGestures:true,
       smoothZoom:true,smoothScroll:true,recognitionLanguage:"auto",pressureSource:"pointer"});
-    expect(value.penSettings).toEqual({smoothing:100,width:2,color:null,penType:"standard"});
+    expect(value.penSettings).toEqual({smoothing:50,width:2,color:null,penType:"standard"});expect(value.penDefaults).toEqual(value.penSettings);
     expect(value.pieMenu).toEqual({minPressure:.4,maxPressure:.95,slowMs:160,fastMs:110,holdDelayMs:180,
-      loadDeadZonePx:12,holdDeadZonePx:4.4,menuDeadZonePx:27,huionFix:false});
+      loadDeadZonePx:12,holdDeadZonePx:4.4,menuDeadZonePx:27,huionFix:false,mousePressure:.85});
     expect(value.symbols).toMatchObject({mode:"auto",enabled:true,sensitivity:.75,gestureMode:"veto",standaloneBullets:false,packs:[],greek:[],samples:[],debugSamples:[]});
     expect(value.commentVisibility).toEqual({});
     // New-document preferences must not rewrite the version-pinned fallback
@@ -91,6 +91,77 @@ describe("settings normalization and migration",()=>{
 });
 
 describe("confirmed settings coordinator",()=>{
+  test("normalized branches and sample geometry remain immutable while unrelated patches reuse them",()=>{
+    const sample=require("../engine/symbol-templates").cleanSample(require("../default_templates.json").templates[0]);
+    const base=migrateSettings({symbols:{version:2,samples:[sample],debugSamples:[sample]}}),before=clone(base);
+    const next=applyPatch(base,{"appearance.accent":"#123456"});
+    for(const key of ["symbols","penSettings","penDefaults","pieMenu","pieLayout","alternativeMenus","commentVisibility","legacyFieldDefaults"])expect(next[key]).toBe(base[key]);
+    expect(next.appearance).not.toBe(base.appearance);
+    expect(Reflect.set(base.appearance,"baseInk","bad")).toBe(false);
+    expect(Reflect.set(base.symbols.samples[0].strokes[0][0],0,NaN)).toBe(false);
+    expect(()=>base.symbols.samples.push(sample)).toThrow();expect(base).toEqual(before);
+    const changed=applyPatch(next,{"symbols.sensitivity":.9});expect(changed.symbols).not.toBe(base.symbols);
+    expect(changed.symbols.samples).toBe(base.symbols.samples);expect(changed.symbols.debugSamples).toBe(base.symbols.debugSamples);
+    const replacement=clone(changed.symbols.samples);replacement[0].strokes[0][0][0]=NaN;
+    expect(applyPatch(changed,{"symbols.samples":replacement}).symbols.samples).toHaveLength(0);
+    const {normalizeSymbolSettings}=require("../engine/symbol-templates"),mutable=normalizeSymbolSettings({samples:[sample]});
+    mutable.samples=[{symbol:"invalid",strokes:[]}];expect(normalizeSymbolSettings(mutable,mutable).samples).toHaveLength(0);
+  });
+  test("optimistic cache invalidates on failure, confirmation and external reload without duplicate runtime apply",async()=>{
+    const model=memory(),store=model.store;await store.initialize();const applied=model.applied.length,baseline=store.value,gate=deferred();
+    store.write=async value=>{await gate.promise;model.setDisk(value);};
+    const failed=store.update({"appearance.accent":"#123456"}).catch(error=>error),first=store.value;
+    expect(first).toBe(store.value);expect(first).not.toBe(baseline);expect(model.applied).toHaveLength(applied);
+    const later=store.update({zoomSpeed:2}),second=store.value;
+    expect(second).toBe(store.value);expect(second).not.toBe(first);expect(second.appearance.accent).toBe("#123456");
+    gate.reject(new Error("offline"));await failed;await later.catch(()=>{});
+    expect(store.value).toBe(store.confirmed);expect(store.value.appearance.accent).toBeNull();expect(model.applied).toHaveLength(applied);
+    store.write=async value=>model.setDisk(value);await store.update({zoomSpeed:2});
+    expect(model.applied).toHaveLength(applied+1);expect(store.value.zoomSpeed).toBe(2);
+    const confirmed=store.value;model.setDisk({...model.disk(),zoomSpeed:3});await store.reload();
+    expect(store.value).not.toBe(confirmed);expect(store.value.zoomSpeed).toBe(3);expect(model.applied).toHaveLength(applied+2);
+    model.setDisk({...model.disk(),settingsVersion:3});await store.reload().catch(()=>{});
+    expect(store.readOnly).toBe(true);expect(store.value.zoomSpeed).toBe(3);expect(model.applied).toHaveLength(applied+2);
+  });
+  test("persistence consumers receive detached nested data and base-only changes refresh reset targets",async()=>{
+    const {applySettings}=require("../src/settings/apply"),initial=migrateSettings({}),calls={presentation:0,recognition:0,pen:0};
+    const plugin={settings:initial,app:{workspace:{getLeavesOfType:()=>[{view:{applyPreferences(){calls.presentation++;},engine:{configureRecognition(){calls.recognition++;}}}}]}},runtimeSymbolSettings:()=>{throw Error("cosmetic edits rebuilt symbols");},refreshPenSettings(){calls.pen++;}};
+    const store=new SettingsStore({initial,write:async data=>{data.appearance.baseInk="#badbad";data.penDefaults.width=6;},onChange:value=>applySettings(plugin,value)});
+    await store.initialize();await store.update({"appearance.accent":"#123456"});
+    expect(store.confirmed.appearance.baseInk).toBeNull();expect(store.confirmed.penDefaults.width).toBe(2);
+    expect(calls).toEqual({presentation:1,recognition:0,pen:0});
+    await store.update({"penSettings.width":4});await store.update({"penDefaults.width":4});
+    expect(store.confirmed.penSettings.width).toBe(4);expect(store.confirmed.penDefaults.width).toBe(4);
+    expect(calls).toEqual({presentation:1,recognition:0,pen:2});
+  });
+  test("full settings replacement preserves explicit current pen overrides independently from the reset base",async()=>{
+    const model=memory(),value=clone(model.store.confirmed);value.penDefaults.width=3;value.penDefaults.smoothing=65;value.penSettings.width=5;value.penSettings.smoothing=20;
+    await model.store.update(value);expect(model.store.confirmed.penDefaults).toMatchObject({width:3,smoothing:65});expect(model.store.confirmed.penSettings).toMatchObject({width:5,smoothing:20});
+    await model.store.update({penDefaults:{width:4,smoothing:35}});expect(model.store.confirmed.penSettings).toMatchObject({width:4,smoothing:35});
+  });
+  test("appearance migrates legacy files and independently inherits, overrides and forgets alternative colors",async()=>{
+    const {pieColor,PIE_COLOR_KEYS}=require("../src/appearance"),model=memory({settingsVersion:2,penSettings:{color:"#123456"}});
+    expect(model.store.confirmed.appearance).toMatchObject({baseInk:null,accentInk:{kind:"theme",role:"red"},quickHighlight:{color:{kind:"theme",role:"red"},increase:75}});
+    await model.store.update({"appearance.pie.main.selection":"#ABCDEF","appearance.pie.main.separator":{kind:"theme",role:"cyan"},"appearance.pie.main.cursor":"#224466"});
+    for(const key of PIE_COLOR_KEYS)expect(pieColor(model.store.value.appearance,"alternative",key)).toEqual(model.store.value.appearance.pie.main[key]);
+    await model.store.update({"appearance.pie.alternative.selection":"#765432"});await model.store.update({"appearance.pie.main.selection":"#010203"});
+    expect(pieColor(model.store.value.appearance,"alternative","selection")).toBe("#765432");
+    expect(model.store.confirmed.appearance.pie.alternative).toMatchObject({separator:null,cursor:null});
+    await model.store.update({"appearance.pie.alternative.selection":null});await model.store.update({"appearance.pie.main.selection":"#aabbcc"});
+    await model.store.reload();const reopened=memory(model.disk());
+    expect(pieColor(reopened.store.value.appearance,"alternative","selection")).toBe("#aabbcc");
+    expect(reopened.store.confirmed.appearance.pie.alternative.selection).toBeNull();expect(reopened.store.confirmed.penSettings.color).toBe("#123456");
+    const invalid=applyPatch(reopened.store.value,{"appearance.baseInk":"url(file)","appearance.accentInk":{kind:"theme",role:"invalid"},"appearance.quickHighlight.increase":999});
+    expect(invalid.appearance).toMatchObject({baseInk:null,accentInk:{kind:"theme",role:"red"},quickHighlight:{increase:150}});
+    expect(migrateSettings(invalid)).toEqual(invalid);
+  });
+  test("failed inherited-color edits never leak into confirmed appearance or later unrelated saves",async()=>{
+    const model=memory(),gate=deferred();let attempts=0;
+    model.store.write=async value=>{if(++attempts===1)await gate.promise;model.setDisk(value);};
+    const failed=model.store.update({"appearance.pie.alternative.cursor":"#112233"}).catch(error=>error);
+    const queued=model.store.update({"appearance.baseInk":"#abcdef"});gate.reject(new Error("offline"));await failed;await queued;
+    expect(model.disk().appearance).toMatchObject({baseInk:"#abcdef",pie:{alternative:{cursor:null}}});
+  });
   test("repeated layout assignments round-trip through migration, Apply, disk reload and a new store",async()=>{
     const model=memory(),layout=clone(model.store.confirmed.pieLayout);
     for(const count of [6,8])for(const page of ["tools","settings"])layout.profiles[count][page]=Array(count).fill(page==="tools"?"scissors":"smoothing");

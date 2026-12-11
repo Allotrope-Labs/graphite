@@ -10,6 +10,23 @@ const { points: sample } = require("./ink-negative-fixtures");
 const config={cellSize:16,geometrySnap:false,arrowGestures:false,scratchErase:false,symbols:{enabled:false}};
 const line=()=>sample([[0,0],[400,12]]);
 
+test("prepared symbol matcher survives formatter and mode toggles but refreshes changed recognition inputs",()=>{
+  const {normalizeSymbolSettings}=require("../engine/symbol-templates"),symbols=normalizeSymbolSettings({mode:"auto"});
+  const engine=new GraphiteEngine({...config,symbols}),matcher=engine.symbolMatcher;
+  expect(matcher).toBeTruthy();const document=engine.document,before=engine.serialize();
+  for(let i=0;i<6;i++){
+    engine.configureRecognition({automaticFormatting:false});expect(engine.symbolMatcher).toBeNull();
+    engine.configureRecognition({automaticFormatting:true});expect(engine.symbolMatcher).toBe(matcher);
+    engine.configureRecognition({symbols:{...symbols,mode:"off",enabled:false}});expect(engine.symbolMatcher).toBeNull();
+    engine.configureRecognition({symbols:{...symbols,mode:"suggest"}});expect(engine.symbolMatcher).toBe(matcher);
+  }
+  expect(engine.document).toBe(document);expect(engine.serialize()).toBe(before);expect(engine.history.undoCount).toBe(0);
+  engine.configureRecognition({symbols:{...symbols,sensitivity:.9}});const changed=engine.symbolMatcher;expect(changed).not.toBe(matcher);
+  engine.configure({symbols:{...symbols,sensitivity:.9}});expect(engine.symbolMatcher).toBe(changed);
+  engine.configure({automaticFormatting:false});expect(engine.symbolMatcher).toBeNull();
+  engine.configure({automaticFormatting:true});expect(engine.symbolMatcher).toBe(changed);
+});
+
 test("legacy wet symbol packets keep all old packs until compilation, then adopt the v2 selection",()=>{
   const {PACKS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog"),packs=PACKS.map(pack=>pack.id);
   const source=new GraphiteEngine({...config,deferPrimitives:true,symbols:{enabled:true,mode:"auto",version:1,packs:[]}});

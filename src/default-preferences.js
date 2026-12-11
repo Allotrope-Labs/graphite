@@ -3,7 +3,9 @@
 // preferences are never part of a factory reset or a distributed default.
 // Legacy document reconstruction has its own immutable engine/field-profile
 // fallback and must not follow changes to these new-document preferences.
+const { APPEARANCE_DEFAULTS } = require("./appearance");
 const FACTORY_DEFAULTS = Object.freeze({
+  appearance: APPEARANCE_DEFAULTS,
   cellSize: 16,
   paddingCells: 1,
   smoothingCells: 3,
@@ -22,8 +24,10 @@ const FACTORY_DEFAULTS = Object.freeze({
   smoothZoom: true,
   smoothScroll: true,
   pressureSource: "pointer",
-  penSettings: Object.freeze({ smoothing: 100, width: 2, color: null, penType: "standard" }),
+  penDefaults: Object.freeze({ smoothing: 50, width: 2, color: null, penType: "standard" }),
+  penSettings: Object.freeze({ smoothing: 50, width: 2, color: null, penType: "standard" }),
   pieMenu: Object.freeze({
+    mousePressure: .85,
     minPressure: .4,
     maxPressure: .95,
     slowMs: 160,

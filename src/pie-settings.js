@@ -19,7 +19,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       super(app);
       this.plugin = plugin;
       this.settings = normalizePieSettings(plugin?.debugSettings?.pieMenu);
-      this.simulatedPressure = 0.85;
+      this.simulatedPressure = this.settings.mousePressure;
       this.testPie = null;
       this.testPointerId = null;
       this.saveTimer = null;
@@ -211,16 +211,6 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       this.stageStatusEl=panel.createEl("span",{cls:"graphite-settings-live"});this.stageStatusEl.setAttribute("role","status");
       const stages=panel.createEl("p",{cls:"graphite-pie-stages",text:"Нажим → выдержка → заполнение → выбор"});stages.setAttribute("aria-hidden","true");
 
-      const pressureRow = panel.createDiv({ cls: "graphite-pie-test-pressure" });
-      const pressureSetting = new Setting(pressureRow).setName(`Давление для мыши: ${this.simulatedPressure.toFixed(2)}`);
-      pressureSetting.addSlider(slider => {
-        slider.setLimits(.1,1,.01).setValue(this.simulatedPressure);
-        slider.sliderEl.setAttribute("aria-label","Давление для мыши");
-        slider.sliderEl.addEventListener("input", () => {
-          this.simulatedPressure = Number(slider.sliderEl.value);
-          pressureSetting.setName(`Давление для мыши: ${this.simulatedPressure.toFixed(2)}`);
-        });
-      });
       const help=panel.createEl("details",{cls:"graphite-pie-test-hint"});help.createEl("summary",{text:"Как проверить жест"});
       help.createEl("p",{text:"Перо использует реальное давление; для мыши задайте его ползунком. Нижняя кнопка / Space переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Настройки пера и выбор инструмента в тестовом поле изолированы: рисунок и реальные предпочтения не изменяются."});
 
@@ -232,6 +222,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       this.smoothingPanel = new PenSettingsPopover({ svg: pad, scrollEl: panel, contentEl: panel, overlayHost:this.overlayHost, plugin: this.plugin, motionQuery: this.motionQuery||win.matchMedia?.("(prefers-reduced-motion: reduce)"),
         isPanPointer: event => (event.buttons & 2) !== 0 || event.button === 2 }, {
         getSettings: () => this.plugin?.penSettings,
+        getDefaults: () => this.plugin?.settings?.penDefaults,
         commit: async partial => {
           await this.plugin.updatePenSettings(partial);
           this.refreshPenSettings(); const settings = normalizePenSettings(this.plugin.penSettings);
@@ -244,18 +235,21 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         setIcon,
         settings: this.settings,
         layout: this.plugin?.settings?.pieLayout,
+        appearance: this.plugin?.settings?.appearance,
         overlayHost: this.overlayHost,
         nativePressure,
         onRelease: result => finishRelease(result),
         onReleasePending: () => releasePointer({ pointerId: this.testPointerId }),
         getPenSettings: () => this.plugin?.penSettings,
+        getPenDefaults: () => this.plugin?.settings?.penDefaults,
         getPenId: () => this.testPenId,
         onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
         onPressure: (pressure, source) => {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
-        onOpen: () => this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — другой режим."),
+        onOpen: () => {pad.classList.add("is-pie");this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — другой режим.");},
+        onPresentationEnd: () => pad.classList.remove("is-pie"),
         onSectionChange: section => this.setStatus(section === "settings" ? "Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку." : "Основной режим — выберите сектор.")
       });
       this.testPie.layer.style.zIndex = "10000";
@@ -267,7 +261,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
           if (Number.isFinite(pressure)) return Math.min(1, Math.max(0, pressure));
           return 0;
         }
-        return this.simulatedPressure;
+        return normalizePieSettings(this.settings).mousePressure;
       };
       const releasePointer = (event) => {
         this.testPointerId = null;
@@ -421,6 +415,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     }
 
     setPressureStatus(pressure) {
+      pressure=Number.isFinite(pressure)?pressure:normalizePieSettings(this.settings).mousePressure;
       const win=this.contentEl.ownerDocument.defaultView,now=win.performance?.now?.()??Date.now(),state=this.stateLabel();
       if(this.lastStage!==state){this.lastStage=state;if(this.stageStatusEl)this.stageStatusEl.textContent=`Этап: ${state}`;}
       this.queuedPressure=pressure;

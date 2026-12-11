@@ -15,6 +15,8 @@ function addControl(modal, panel, descriptor, Setting) {
   else if(d.type==="select") {
     component=new OptionPicker(controls,{label:d.label,options:Object.entries(d.options).map(([value,label])=>({value,label})),value:get(modal.store.value,d.id),onChange:value=>save(value),overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon});
     modal.disposables.push(component);input=component.button;
+  } else if(d.type==="color") {
+    component=new (require("./color-control").SettingsColorControl)(modal,controls,d,value=>save(value));modal.disposables.push(component);input=component.button;
   } else {
     setting.addSlider(slider=>{component=slider;input=slider.sliderEl;slider.setLimits(d.min,d.max,d.step);});
     const hitArea=modal.el("div",controls,"graphite-settings-slider");hitArea.appendChild(input.parentNode===controls?input:input.parentNode);
@@ -26,18 +28,20 @@ function addControl(modal, panel, descriptor, Setting) {
   input.id=`graphite-setting-${d.id.replace(/\./g,"-")}`;input.setAttribute("aria-label",d.label);input.setAttribute("aria-describedby",meta.id);
   const entry={input,number,row,component,descriptor:d,editing:false,reason};modal.controls.set(d.id,entry);
   entry.focusEl=d.type==="boolean"&&input.tabIndex<0?input.querySelector("input")||input:input;
-  entry.show=value=>{entry.rendering=true;try{component.setValue(value);if(number)number.value=String(value);const checkbox=d.type==="boolean"?input.querySelector("input"):null;if(checkbox)checkbox.checked=!!value;}finally{entry.rendering=false;}};
+   entry.show=(value,force=false)=>{entry.rendering=true;try{if(force||d.type==="color"||entry.shown!==value){component.setValue(value);entry.shown=value;}if(number)number.value=String(value);const checkbox=d.type==="boolean"?input.querySelector("input"):null;if(checkbox)checkbox.checked=!!value;}finally{entry.rendering=false;}};
   entry.show(get(modal.store.value,d.id));
-  entry.cancel=()=>{const pointer=entry.pointer;entry.editing=false;entry.pointer=null;if(pointer!=null&&input.hasPointerCapture?.(pointer))input.releasePointerCapture(pointer);number?.removeAttribute("aria-invalid");modal.failed.delete(d.id);entry.show(get(modal.store.confirmed,d.id));row.classList.remove("is-editing");};
+   entry.cancel=()=>{const pointer=entry.pointer;entry.editing=false;entry.pointer=null;if(pointer!=null&&input.hasPointerCapture?.(pointer))input.releasePointerCapture(pointer);number?.removeAttribute("aria-invalid");modal.failed.delete(d.id);modal.previewPreference(d.id,undefined);entry.show(get(modal.store.confirmed,d.id),true);row.classList.remove("is-editing");};
   const save=value=>{
     if(entry.rendering||modal.closed||modal.store.readOnly)return;
     entry.editing=false;row.classList.remove("is-editing");
     const patch={[d.id]:value,...(d.id==="symbols.mode"?{"symbols.enabled":value!=="off"}:{})};
     const before=modal.store.value.pieMenu;
-    void modal.commit(patch).then(ok=>{
-      if(!ok||modal.closed)return;
+    const saving=modal.commit(patch);modal.previewPreference(d.id,undefined);
+    return saving.then(ok=>{
+      if(!ok||modal.closed)return ok;
       const after=modal.store.confirmed.pieMenu;
       if(d.id.startsWith("pieMenu.")&&((d.id!=="pieMenu.fastMs"&&after.fastMs!==before.fastMs)||(d.id!=="pieMenu.maxPressure"&&after.maxPressure!==before.maxPressure)))modal.announce("Связанные значения давления и времени скорректированы автоматически.");
+      return ok;
     });
   };
   if(d.type==="boolean")component.onChange(value=>save(value));
@@ -45,11 +49,11 @@ function addControl(modal, panel, descriptor, Setting) {
     const valid=()=>number.value.trim()!==""&&Number.isFinite(Number(number.value))&&Number(number.value)>=d.min&&Number(number.value)<=d.max;
     const editing=()=>{entry.editing=true;row.classList.add("is-editing");};
     input.addEventListener("pointerdown",event=>{if(modal.store.readOnly||entry.pointer!=null||event.isPrimary===false||event.button>0)return;editing();entry.pointer=event.pointerId;try{input.setPointerCapture(event.pointerId);}catch{}});
-    input.addEventListener("input",()=>{if(modal.store.readOnly)return;editing();number.value=input.value;});
+    input.addEventListener("input",()=>{if(modal.store.readOnly)return;editing();number.value=input.value;modal.previewPreference(d.id,Number(input.value));});
     input.addEventListener("pointerup",event=>{if(entry.pointer!==event.pointerId)return;entry.pointer=null;save(Number(input.value));if(input.hasPointerCapture?.(event.pointerId))input.releasePointerCapture(event.pointerId);});
     for(const type of ["pointercancel","lostpointercapture"])input.addEventListener(type,()=>{if(entry.pointer!=null)entry.cancel();});
     input.addEventListener("change",()=>{if(entry.pointer==null&&entry.editing)save(Number(input.value));});
-    number.addEventListener("input",()=>{editing();number.setAttribute("aria-invalid",String(!valid()));});
+    number.addEventListener("input",()=>{if(modal.store.readOnly)return;editing();number.setAttribute("aria-invalid",String(!valid()));modal.previewPreference(d.id,valid()?Number(number.value):undefined);});
     number.addEventListener("blur",()=>{if(entry.editing&&valid())save(Number(number.value));});
     number.addEventListener("keydown",event=>{if(event.key==="Enter"&&valid()){event.preventDefault();save(Number(number.value));}});
   }

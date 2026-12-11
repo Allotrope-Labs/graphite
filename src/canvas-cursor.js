@@ -12,6 +12,7 @@ class CanvasCursor {
     this.win = this.doc.defaultView;
     this.motionQuery = options.motionQuery||this.win.matchMedia?.("(prefers-reduced-motion: reduce)");
     this.isPanning = options.isPanning || (event => event.button === 2 || (event.buttons & 2) !== 0);
+    this.isSuppressed = options.isSuppressed || (()=>false);
     this.element = this.doc.createElement("div");
     this.element.className = "graphite-canvas-cursor";
     this.element.setAttribute("aria-hidden", "true");
@@ -159,7 +160,8 @@ class CanvasCursor {
       this.element.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       this.paintedX = x; this.paintedY = y;
     }
-    if (this.element.hidden !== this.suspended) this.element.hidden = this.suspended;
+    const hidden=this.suspended||this.isSuppressed();
+    if (this.element.hidden !== hidden) this.element.hidden = hidden;
     if (!remaining) this.cancelRecovery();
     else this.schedulePaint();
   }
@@ -193,8 +195,14 @@ class CanvasCursor {
   }
 
   setSuspended(value) {
-    if (this.suspended === value) return;
+    if (this.suspended === value) {
+      // Presentation can end after the contact has already released suspension.
+      // Re-evaluate suppression without waiting for another pointer packet.
+      if (!value && this.target) this.paint(this.win.performance.now());
+      return;
+    }
     this.suspended = value;
+    this.element.hidden=value||!this.target;
     this.cancelRecovery();
     // Keep tracking invisibly while the pie has its own pointer. Restore the
     // crosshair at release without waiting for the next physical movement.

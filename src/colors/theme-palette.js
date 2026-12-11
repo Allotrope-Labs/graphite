@@ -25,11 +25,12 @@ function resolveColor(element, value) {
   if (cached.has(key)) return cached.get(key);
   const hex = resolveComputedColor(element, value); cached.set(key, hex); return hex;
 }
-function resolveComputedColor(element, value) {
+function resolveComputedColor(element, value) { return resolveCSSColor(element,themeCSS(element,value)||"var(--text-normal)"); }
+function resolveCSSColor(element, color) {
   const doc = element.ownerDocument, win = doc.defaultView;
   const probe = doc.createElement("span");
   probe.style.position = "absolute"; probe.style.visibility = "hidden";
-  probe.style.color = themeCSS(element, value) || "var(--text-normal)";
+  probe.style.color = color;
   element.appendChild(probe);
   const computed = win.getComputedStyle(probe).color; probe.remove();
   const channels = computed.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
@@ -52,4 +53,4 @@ function themeKey(element) {
     ...["--background-primary", "--background-secondary", "--background-modifier-border", "--tag-color", "--tag-background", "--link-color", "--text-accent"]
       .map(name => style.getPropertyValue(name))]);
 }
-module.exports = { resolveColor, themePalette, themeCSS, invalidateThemeColors, themeKey };
+module.exports = { resolveColor, resolveCSSColor, themePalette, themeCSS, invalidateThemeColors, themeKey };

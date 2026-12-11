@@ -38,7 +38,7 @@ class StrokeLinkPreview {
         row.addEventListener("click",event=>{event.preventDefault();void view.app.workspace.openLinkText(target.linkText,view.file?.path||"",event.ctrlKey||event.metaKey);});list.appendChild(row);
         const slot=doc.createElement("div");slot.className="graphite-preview-destination";list.appendChild(slot);
         if(exists&&/^(gph|graphite)$/i.test(exists.extension)) {
-           void view.app.vault.cachedRead(exists).then(raw=>{if(this.element===element){slot.appendChild(staticPreview(doc,raw,null,{commentsVisible:view.plugin?.commentPreferences?.get(exists.path)}));this.position();}}).catch(()=>{});
+           void view.app.vault.cachedRead(exists).then(raw=>{if(this.element===element){slot.appendChild(staticPreview(doc,raw,null,{commentsVisible:view.plugin?.commentPreferences?.get(exists.path),baseInk:view.plugin?.settings?.appearance?.baseInk}));this.position();}}).catch(()=>{});
         } else if(exists?.extension==='md') {
           void view.app.vault.cachedRead(exists).then(async raw=>{
             if(this.element!==element)return;

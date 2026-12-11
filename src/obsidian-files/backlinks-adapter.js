@@ -1,6 +1,6 @@
 const { staticPreview } = require("./static-preview");
 class BacklinksAdapter {
-  constructor(app, index, preferences) { this.app = app; this.index = index; this.preferences = preferences; this.items = new Map(); this.restore = []; this.closed = false; }
+  constructor(app, index, preferences, getBaseInk = () => null) { this.app = app; this.index = index; this.preferences = preferences; this.getBaseInk = getBaseInk; this.items = new Map(); this.restore = []; this.closed = false; }
   start() {
     const adapter = this, registry = this.app.viewRegistry?.viewByType;
     if (typeof registry?.backlink === "function") {
@@ -59,7 +59,7 @@ class BacklinksAdapter {
       try {
         const raw = await this.app.vault.cachedRead(entry.file);
         if (this.closed || this.items.get(backlinks) !== state || revision !== state.revision || !row.isConnected) return;
-        row.appendChild(staticPreview(doc, raw, ref.graphite.sourceStrokeIds, { reserveId: ref.graphite.reserveId, commentsVisible: this.preferences?.get(entry.path) }));
+        row.appendChild(staticPreview(doc, raw, ref.graphite.sourceStrokeIds, { reserveId: ref.graphite.reserveId, commentsVisible: this.preferences?.get(entry.path), baseInk: this.getBaseInk() }));
       } catch { /* The path remains usable when a preview is unavailable. */ }
     }
   }

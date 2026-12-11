@@ -4,7 +4,7 @@ const {PressurePieMenu,PIE_GEOMETRY,PIE_DEFAULTS}=require("../src/pie-menu");
 function menu(layout){
   const timers=new Map();let id=0;
   const win={performance:{now:()=>0},setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),cancelAnimationFrame(){}};
-  const layer={style:{},setAttribute(){},remove(){}};
+  const layer={style:{setProperty(key,value){this[key]=value;}},classList:{toggle(){}},setAttribute(){},remove(){}};
   const doc={defaultView:win,body:{appendChild(){}},createElement:()=>layer};
   const pie=new PressurePieMenu({ownerDocument:doc},{layout,getPenSettings:()=>({width:4,smoothing:80,color:"#ff0000"})});
   const open=()=>{pie.arm({clientX:300,clientY:300,pressure:0,pointerId:1,pointerType:"mouse"});pie.menuCenter={x:300,y:300};pie.state="open";};

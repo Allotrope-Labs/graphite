@@ -12,8 +12,9 @@ const TEST_TEXT_COLOR = "#e05252";
 const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({ id: "quick-highlight", group: ALTERNATIVE_TOOL_GROUP, label: "Быстро выделить", icon: "highlighter",
     feedback: "text-color", resolveTargets: alternativeTargets,
-    run({ engine, targets, consumeStrokeId }) {
-      return engine.quickHighlightStrokes(targets.map(stroke => stroke.id), { consumeStrokeId });
+    run({ engine, view, targets, consumeStrokeId }) {
+      const preferences = require("../appearance").normalizeAppearance(view?.plugin?.settings?.appearance).quickHighlight;
+      return engine.quickHighlightStrokes(targets.map(stroke => stroke.id), { consumeStrokeId, ...preferences });
     }
   }),
   Object.freeze({ id: "stroke-width", group: ALTERNATIVE_TOOL_GROUP, label: "Толщина штрихов", session: true, keepMenuOpen: true,

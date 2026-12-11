@@ -12,9 +12,16 @@ class SettingsStore {
     this.lastDisk = clone(initial || {}); this.error = this.loadError || null;
     if (this.error) this.status = "error";
   }
-  get value() { return this.pending.reduce((value,item) => applyPatch(value,item.patch),this.confirmed); }
+  get value() {
+    if (!this.optimistic) this.optimistic = this.pending.reduce((value,item) => applyPatch(value,item.patch),this.confirmed);
+    return this.optimistic;
+  }
   subscribe(listener) { this.listeners.add(listener); listener(this); return () => this.listeners.delete(listener); }
-  notify() { this.onChange(this.confirmed,this); for (const listener of this.listeners) listener(this); }
+  notify() {
+    this.optimistic = null;
+    if (this.applied !== this.confirmed) { this.applied = this.confirmed; this.onChange(this.confirmed,this); }
+    for (const listener of this.listeners) listener(this);
+  }
   exclusive(action) {
     const result = this.io.then(action);
     this.io = result.catch(() => {});
@@ -51,14 +58,16 @@ class SettingsStore {
   update(patch, { expected } = {}) {
     if (this.readOnly) return Promise.reject(this.error || new Error("Настройки доступны только для чтения"));
     patch = {...patch};
+    if(patch.penDefaults)for(const key of ["width","smoothing"])if(Object.hasOwn(patch.penDefaults,key)&&!Object.hasOwn(patch,`penDefaults.${key}`))patch[`penDefaults.${key}`]=patch.penDefaults[key];
+    for(const key of ["width","smoothing"])if(Object.hasOwn(patch,`penDefaults.${key}`)&&!Object.hasOwn(patch,`penSettings.${key}`)&&!Object.hasOwn(patch.penSettings||{},key))patch[`penSettings.${key}`]=patch[`penDefaults.${key}`];
     // Device leaves must remain distinguishable from shared fields even for
     // legacy callers submitting the complete pieMenu object.
     if (patch.pieMenu) {
       for (const [key,value] of Object.entries(patch.pieMenu)) patch[`pieMenu.${key}`] = value;
       delete patch.pieMenu;
     }
-    const normalized = applyPatch(this.value,patch), actual = {};
-    for (const path of Object.keys(patch || {})) if (JSON.stringify(get(normalized,path)) !== JSON.stringify(get(this.value,path))) actual[path] = clone(get(normalized,path));
+    const value = this.value, normalized = applyPatch(value,patch), actual = {};
+    for (const path of Object.keys(patch || {})) if (JSON.stringify(get(normalized,path)) !== JSON.stringify(get(value,path))) actual[path] = clone(get(normalized,path));
     if (!Object.keys(actual).length && !this.migrationPending && !this.deviceInitializationPending) return Promise.resolve(this.value);
     const promise = new Promise((resolve,reject) => this.pending.push({patch:actual,expected:clone(expected),resolve,reject}));
     this.status = "saving"; this.error = null; this.notify(); void this.flush(); return promise;
@@ -69,11 +78,14 @@ class SettingsStore {
     const raw = await this.read() || {};
     if (JSON.stringify(raw) === JSON.stringify(this.lastDisk)) return;
     let external;
-    try { external = migrateSettings(raw); }
+    try {
+      // Build the local overlay before normalization: trusted normalized branches
+      // are immutable and cannot be patched in place after an external reread.
+      const input = {...raw,legacyFieldDefaults:this.confirmed.legacyFieldDefaults};
+      if (this.deviceStorage?.scope === "device") for (const path of DEVICE_PATHS) put(input,path,get(this.confirmed,path));
+      external = migrateSettings(input);
+    }
     catch (error) { this.readOnly = true; this.error = error; this.status = "error"; this.notify(); throw error; }
-    // Local hardware values and the original baseline never follow Sync.
-    external.legacyFieldDefaults = this.confirmed.legacyFieldDefaults;
-    if (this.deviceStorage?.scope === "device") for (const path of DEVICE_PATHS) put(external,path,get(this.confirmed,path));
     this.confirmed = external; this.lastDisk = clone(raw); this.revision++; this.notify();
   }
   async flush() {

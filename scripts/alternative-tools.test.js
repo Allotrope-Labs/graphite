@@ -143,6 +143,21 @@ describe("alternative tool group", () => {
     }
   });
 
+  test("quick highlight takes configured color and width in one reversible action and validates before mutation",()=>{
+    const engine=new GraphiteEngine({cellSize:16}),text=ink("text",[[40,70],[40,80]]),shape=wave();text.preserveInk=true;
+    engine.document.addWetStroke(text);engine.document.addWetStroke(shape);
+    const before=engine.serialize(),points=text.points,count=engine.history.undoCount;
+    for(const options of [{color:"bad"},{color:"#112233",increase:NaN},{increase:151},{increase:1.5}])expect(engine.quickHighlightStrokes([text.id],{...options,consumeStrokeId:shape.id})).toBe(false);
+    expect(engine.serialize()).toBe(before);expect(engine.history.undoCount).toBe(count);
+    const registry=createAlternativeActionRegistry(),slot=registry.menus.get("wave").slots[0];
+    const view={plugin:{settings:{appearance:{quickHighlight:{color:"#338855",increase:120}}}},engine,renderAll(){},markDirty(){},saveNow(){},cancelPreviewWork(){},captureColorFeedback(){}};
+    expect(runAlternativeTool(registry.toolFor(slot),{engine,view,stroke:shape,slot})).toBe(true);
+    expect(text.color).toBe("#338855");expect(engine.widths.increase(text)).toBe(120);expect(text.points).toBe(points);expect(engine.history.undoCount).toBe(count+1);
+    engine.undo();expect(engine.serialize()).toBe(before);engine.redo();
+    const loaded=new GraphiteEngine();loaded.load(engine.serialize());expect(loaded.colors.selection([text.id]).color).toBe("#338855");expect(loaded.widths.increase(loaded.getContentStrokes()[0])).toBe(120);
+    expect(loaded.quickHighlightStrokes([text.id],{color:{kind:"theme",role:"green"},increase:0})).toBe(true);expect(loaded.widths.all).toHaveLength(0);
+  });
+
   test("selection follows intersections transitively without bbox-only hits or pen-up bridges", () => {
     const shape=wave();
     const strokes=[shape,ink("seed",[[40,80],[40,20]]),ink("crossing",[[35,25],[160,25]]),
