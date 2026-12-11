@@ -17,7 +17,7 @@ class Modal{
 }
 const initial=migrateSettings({}),writes=[];
 let disk=clone(initial);
-const plugin={app:{workspace:{getLeavesOfType:()=>[]}},manifest:{version:"0.18.5"},settingsInputGates:new Set(),settings:initial,debugSettings:initial,penSettings:initial.penSettings,symbolSettings:initial.symbols,
+const plugin={app:{workspace:{getLeavesOfType:()=>[]}},manifest:{version:"0.18.7"},settingsInputGates:new Set(),settings:initial,debugSettings:initial,penSettings:initial.penSettings,symbolSettings:initial.symbols,
   alternativeActions:createAlternativeActionRegistry(),getActiveGraphiteView:()=>null,getPenPressureSource:()=>null,
   updateSettings:(...args)=>plugin.settingsStore.update(...args),updateSymbolSettings:patch=>plugin.updateSettings(Object.fromEntries(Object.entries(patch).map(([key,value])=>[`symbols.${key}`,value])))};
 plugin.settingsStore=new SettingsStore({initial,read:async()=>clone(disk),write:async value=>{disk=clone(value);writes.push(clone(value));},deviceStorage:{scope:"vault",label:"Общее для этого хранилища"},onChange:value=>{plugin.settings=plugin.debugSettings=value;plugin.penSettings=value.penSettings;plugin.symbolSettings=value.symbols;plugin.settingsModal?.refreshRuntime();}});

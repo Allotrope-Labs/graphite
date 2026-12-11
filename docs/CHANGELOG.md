@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## [0.18.7] - 2026-12-11
+
+Customize Pie and handwriting with live appearance previews, configurable pen
+defaults and consistent color motion. This published release includes all changes
+since **0.17.4**, including the settings, calibration and drawing-profile work
+documented below under the **0.18.0** and **0.18.5** development versions.
 
 ### Added
 
@@ -16,6 +21,16 @@
   in both the test pad and the drawing canvas.
 - Quick-highlight thickness from 0–150%, retaining a single Undo operation for
   color, thickness and any consumed helper shape. Defaults remain theme red and +75%.
+
+### Changed
+
+- Use **50% smoothing** and **2 px width** as factory pen defaults. Existing saved
+  pen settings become the initial reset baseline, preserving explicit choices.
+- Avoid rebuilding recognition and revalidating personal sample geometry for
+  appearance edits. Live color dragging reuses contact geometry and paints only
+  the relevant preview elements.
+- Keep **Obsidian 1.5.0**, desktop-only support, settings/symbol schemas **2**,
+  drawing format **v6**, and sample/device storage **v1**.
 
 ### Fixed
 
@@ -41,6 +56,21 @@
   focus loss cannot cancel the panel during reopening.
 - Rebuild the appearance preview when the saved Pie profile changes between six
   and eight sectors, including external updates and failed-save rollback.
+
+### Validation
+
+- Passed **1,533 tests across 46 files**, with **254,065 assertions**. Both runtime
+  bundles build successfully and the shipped-worker smoke returns **`valid: true`**.
+- Version 0.18.7 release checks passed another **94 plugin/settings-modal tests**
+  with **1,848 assertions**, including the standard three-file installation.
+- Isolated Obsidian **1.15.1** checks covered canvas/test-pad Pie profiles **6/8**,
+  interrupted color/fan motion, reduced motion, color commit/cancel, cursor recovery,
+  responsive labels, zoom/DPR **1 / 1.25 / 1.5**, and full resource cleanup.
+- Live-drag frame intervals had p50 **16.6–16.7 ms** and p95 **16.9–17.3 ms**, with
+  isolated frame/layout spikes. This is not a guarantee of spike-free rendering.
+- The latest appearance changes were not repeated on the earlier 1.5.3 compatibility
+  host. Exact 1.5.0, subjective visual sharpness and physical Huion remain unverified.
+- Published downloads and upgrade instructions: [0.18.7 release notes](RELEASE-0.18.7.md).
 
 ## [0.18.5] - 2026-12-09
 

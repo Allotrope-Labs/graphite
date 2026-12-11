@@ -40599,7 +40599,7 @@ var require_modal = __commonJS((exports2, module2) => {
         const head = this.el("header", this.contentEl, "graphite-settings-header");
         const brand = this.el("div", head, "graphite-settings-brand");
         this.el("h2", brand, "", "Graphite");
-        this.el("span", brand, "graphite-settings-version", this.plugin.manifest?.version || "0.18.5");
+        this.el("span", brand, "graphite-settings-version", this.plugin.manifest?.version || "0.18.7");
         this.search = this.el("input", head, "graphite-settings-search");
         this.search.type = "search";
         this.search.placeholder = "Поиск настроек…";
