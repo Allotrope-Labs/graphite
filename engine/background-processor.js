@@ -33,6 +33,7 @@ function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
       state.wetStrokes.every((s,i)=>s===document.wetStrokes[i])&&state.nodes.every((n,i)=>n===document.nodes[i]);
      const oldCanvas=document.canvas;
      if(state.canvas)document.canvas={...state.canvas};
+     document.canvasModeStored=state.canvasModeStored === true;
      const fieldChanged=state.fieldState&&!equalValue(require("./field-profile").documentFieldState(document),state.fieldState);
      if(fieldChanged){require("./field-profile").installFieldState(document,state.fieldState);engine.syncFieldOptions();}
      document.recognitionProfile=state.recognitionProfile;
@@ -53,7 +54,7 @@ function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
     if(operation==="compile")await cooperate(engine.pipeline.steps({prepare:false}),{cancelled,budgetMs:4,yieldTask});
     if(cancelled())throw new Cancelled();
     const changedStrokes=document.getContentStrokes().filter(stroke=>!equalValue(before.get(stroke.id),stroke));
-    const updates={wetStrokes:document.wetStrokes.map(s=>s.id)};
+    const updates={wetStrokes:document.wetStrokes.map(s=>s.id),canvasModeStored:document.canvasModeStored};
     for(const key of metadataKeys.filter(k=>!["contentReserves","retainedStrokeIds"].includes(k)))
       if(!equalValue(document[key],state[key]))updates[key]=document[key];
     // Reserve references are small but only sent if the operation changed them.

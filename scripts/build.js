@@ -1,5 +1,12 @@
 const { readFileSync } = require("fs");
 const { resolve } = require("path");
+const { SPLASH_ASSET_FILES } = require("../src/splash/assets");
+
+function splashAssetSource(root) {
+  const assets = Object.fromEntries(Object.entries(SPLASH_ASSET_FILES).map(([key, { path, mime }]) =>
+    [key, `data:${mime};base64,${readFileSync(resolve(root, path)).toString("base64")}`]));
+  return `const GRAPHITE_SPLASH_ASSETS = ${JSON.stringify(assets)};\n`;
+}
 
 function sourceBanner(name, source) {
   // Keep the C# literally readable in the distributed main.js. Only JavaScript
@@ -18,6 +25,7 @@ async function build() {
     .join("\n\n");
   if (notices.includes("*/")) throw new Error("Third-party notices cannot contain a JavaScript comment terminator");
   const noticeBanner = `/*!\n${notices}\n*/\n`;
+  const splashBanner = splashAssetSource(root);
   // Community installs fetch main.js, manifest.json and styles.css. Carry the
   // original C# source instead of a binary or a separately downloaded asset.
   const source = readFileSync(resolve(root, "native/pen-pressure-helper/Program.cs"), "utf8").replace(/\r\n?/g, "\n");
@@ -26,7 +34,7 @@ async function build() {
   for (const config of [
     { entrypoints: [resolve(root, "engine/worker.js")], naming: "engine-worker.js", banner: noticeBanner },
     { entrypoints: [resolve(root, "src/main.js")], naming: "main.js", external: ["obsidian"],
-      banner: noticeBanner + sourceBanner("GRAPHITE_PEN_PRESSURE_LIFETIME_SOURCE", lifetime) + sourceBanner("GRAPHITE_PEN_PRESSURE_SOURCE", source) }
+      banner: noticeBanner + splashBanner + sourceBanner("GRAPHITE_PEN_PRESSURE_LIFETIME_SOURCE", lifetime) + sourceBanner("GRAPHITE_PEN_PRESSURE_SOURCE", source) }
   ]) {
     if (config.naming === "main.js") config.banner +=
       `const GRAPHITE_ENGINE_WORKER_SOURCE = ${JSON.stringify(readFileSync(resolve(root,"engine-worker.js"),"utf8"))};\n`;

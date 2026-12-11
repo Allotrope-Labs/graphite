@@ -79,6 +79,7 @@ function recordAnimations(document, ...factories) {
 }
 
 function harness(mode = "free-dots") {
+  const splashModals = [];
   const frames = new Map(); let frameId = 0;
   const timers = new Map(); let timerId = 0, now = 0;
   const sourcePath = path.resolve(__dirname,"../src/main.js");
@@ -93,8 +94,16 @@ function harness(mode = "free-dots") {
       defaultView:{getComputedStyle:element=>({getPropertyValue:()=>"#222222",stroke:element.style["--graphite-stroke-color"]||"#222222",
         fill:element.classList.contains("graphite-symbol-filled")?element.style["--graphite-stroke-color"]||"#222222":element.attributes.fill||"none",
         overflowX: element.style.overflowX || element.style.overflow || "visible", overflowY: element.style.overflowY || element.style.overflow || "visible"})} },
-    require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, PluginSettingTab:class {}, TextFileView:class {}, Notice:class {} }
+    require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, PluginSettingTab:class {}, TextFileView:class {
+      async onLoadFile(file) { this.setViewData(await this.app.vault.read(file), true); }
+    }, Notice:class {} }
       : name === "./symbol-recorder" ? { SymbolRecorderModal:class {} }
+      : name === "./splash/release-modal" ? { createReleaseModal: () => class {
+        constructor(app, options) { Object.assign(this, options); this.contentEl = { ownerDocument:app.workspace.activeLeaf.view.svg.ownerDocument }; }
+        open() { splashModals.push(this); }
+        close() { this.onClose(); }
+        forceClose() { this.close(); }
+      } }
       : nativeRequire(name)
   };
   vm.runInNewContext(fs.readFileSync(sourcePath,"utf8") + "\nmodule.exports.GraphiteView = GraphiteView;",context);
@@ -103,6 +112,8 @@ function harness(mode = "free-dots") {
   const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
   if (mode) view.engine.setCanvas({mode});
   view.ready = true;
+  // Geometry fixtures start with an already available in-memory document.
+  view.documentLoaded = true;
   for (const key of ["svg","scrollEl","surfaceEl","debugGroup","nodeGroup","wetGroup","activeGroup","hintEl","toolGroup","toolStatusEl"]) view[key] = new Element();
   view.startTimer = () => {}; view.cancelTimer = () => { view.cancelPreviewWork(); };
   const tick = (elapsed=0) => { now+=elapsed; const pending = Array.from(frames.values()); frames.clear(); pending.forEach((fn) => fn()); };
@@ -214,7 +225,19 @@ function harness(mode = "free-dots") {
     doc.addEventListener ||= () => {}; doc.removeEventListener ||= () => {};
     view.saveNow = () => {};
   };
-  return { view, tick, event, draw, frames, advance, settle, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, document:context.document,
+  const attachSplash = () => {
+    const doc = context.document;
+    doc.createElement = tag => { const el = new Element(); el.ownerDocument = doc; el.tagName = tag.toUpperCase(); return el; };
+    doc.addEventListener = () => {}; doc.removeEventListener = () => {};
+    doc.defaultView.addEventListener = () => {}; doc.defaultView.removeEventListener = () => {};
+    doc.defaultView.setTimeout = context.setTimeout; doc.defaultView.clearTimeout = context.clearTimeout;
+    view.contentEl = doc.createElement("div"); view.scrollEl.ownerDocument = doc; view.svg.ownerDocument = doc;
+    view.contentEl.appendChild(view.scrollEl); view.scrollEl.appendChild(view.svg);
+    view.leaf = { view }; view.app = { workspace: { activeLeaf:view.leaf } };
+    view.plugin.focusSettingsWindow = async () => true;
+    view.buildCanvasChooser(); view.applyCanvasLayout(); view.updateHint();
+  };
+  return { view, tick, event, draw, frames, advance, settle, timers, attachPie, attachAlternative, attachSuggestion, attachLinks, attachPicker, attachFlashcards, attachColors, attachSpacingUI, attachSplash, splashModals, document:context.document,
     clock: { setTimeout: context.setTimeout, clearTimeout: context.clearTimeout } };
 }
 
@@ -10623,20 +10646,185 @@ describe("gesture view feedback", () => {
 });
 
 describe("paper view layout", () => {
+  test("the start screen stays hidden until an initialized or new document has actually loaded", async () => {
+    for (const mode of [null, "a4-grid", "free-dots"]) {
+      const { view, attachSplash, advance } = harness(null); attachSplash();
+      const file = { path: "Loading.graphite" }, engine = new (require("../engine").GraphiteEngine)();
+      if (mode) engine.setCanvas({ mode });
+      const data = mode ? engine.serialize() : "";
+      let finishRead; view.app.vault = { read: () => new Promise(resolve => { finishRead = () => resolve(data); }) };
+      view.file = file;
+      const loading = view.onLoadFile(file);
+      expect(view.documentLoaded).toBe(false); expect(view.inputBlocked()).toBe(true);
+      expect(view.splashScreen.visible).toBe(false); expect(view.hintEl.hidden).toBe(true); expect(view.splashScreen.leaving).toBe(false);
+      view.updateHint(); advance(500);
+      expect(view.hintEl.hidden).toBe(true); expect(view.hintEl.classList.contains("is-entering")).toBe(false);
+      finishRead(); await loading;
+      expect(view.documentLoaded).toBe(true); expect(view.loadedFile).toBe(file);
+      expect(view.splashScreen.visible).toBe(!mode); expect(view.hintEl.hidden).toBe(!!mode);
+      expect(view.engine.document.canvas.mode).toBe(mode || "a4-grid");
+      if (!mode) {
+        expect(view.hintEl.classList.contains("is-entering")).toBe(true);
+        // A rejected initial load must also remove an existing chooser at once.
+        view.app.vault.read = async () => "invalid graphite data";
+        await expect(view.onLoadFile(file)).rejects.toThrow();
+        expect(view.documentLoaded).toBe(false); expect(view.hintEl.hidden).toBe(true);
+      }
+      view.splashScreen.destroy(); view.splashInputGate.destroy();
+    }
+  });
+
+  test("a newly opened view never shows its temporary empty engine before setViewData", () => {
+    const { view, attachSplash } = harness(null); view.documentLoaded = false; attachSplash();
+    expect(view.splashScreen.visible).toBe(false); expect(view.hintEl.hidden).toBe(true); expect(view.splashScreen.blocksInput).toBe(false);
+    expect(view.inputBlocked()).toBe(true);
+    view.preferences = { showHints: true }; view.updateHint(); expect(view.hintEl.hidden).toBe(true);
+    view.setViewData("", false); expect(view.splashScreen.visible).toBe(true); expect(view.hintEl.hidden).toBe(false);
+    view.splashScreen.destroy(); view.splashInputGate.destroy();
+  });
+
+  test("changing between byte-identical empty files resets dismiss state and animates the new document only once", () => {
+    const { view, attachSplash, advance } = harness(null); attachSplash();
+    const first = { path: "First.graphite" }, second = { path: "Second.graphite" };
+    view.file = first; view.setViewData("", false);
+    view.splashScreen.finishEnter(); view.updateHint();
+    expect(view.hintEl.classList.contains("is-entering")).toBe(false);
+    view.dismissSplash(); advance(221); expect(view.hintEl.hidden).toBe(true);
+    view.file = second; view.setViewData("", false);
+    expect(view.splashScreen.visible).toBe(true); expect(view.chooserDismissed).toBe(false);
+    expect(view.hintEl.classList.contains("is-entering")).toBe(true);
+    const loaded = view.engine.document;
+    view.splashScreen.finishEnter(); view.setViewData("", false); view.updateHint();
+    expect(view.engine.document).toBe(loaded); expect(view.hintEl.classList.contains("is-entering")).toBe(false);
+    view.file = first; view.setViewData("", false);
+    expect(view.engine.document === loaded).toBe(false); expect(view.hintEl.classList.contains("is-entering")).toBe(true);
+    expect(view.dirty).toBe(false); expect(view.engine.document.canvasModeStored).toBe(false);
+    view.splashScreen.destroy(); view.splashInputGate.destroy();
+  });
+
+  test("the first left/right/pen canvas contact only dismisses splash, with no ink, history, zoom, pan or dirty state", async () => {
+    for (const [pointerType, button] of [["mouse", 0], ["mouse", 2], ["pen", 0]]) {
+      const { view, event, attachSplash, advance } = harness(null); attachSplash();
+      const before = view.engine.serialize(), undo = view.engine.history.undoCount, zoom = view.zoom;
+      const sample = type => ({ ...event(100, 100, type), target: view.svg, pointerType, button, buttons: type === "pointerup" ? 0 : button === 2 ? 2 : 1 });
+      view.onWheel({ type: "wheel", target: view.svg, ctrlKey: true, deltaY: -120, preventDefault() {} });
+      view.onKeyDown({ type: "keydown", target: view.scrollEl, key: " ", code: "Space", preventDefault() {} });
+      expect(view.toggleComments()).toBe(false); expect(view.activateTool("spacing")).toBe(false);
+      view.onPointerDown(sample("pointerdown")); expect(view.splashScreen.leaving).toBe(true);
+      advance(221); expect(view.hintEl.hidden).toBe(true); expect(view.inputBlocked()).toBe(true);
+      view.onPointerRawUpdate(sample("pointerrawupdate")); view.onPointerMove(sample("pointermove"));
+      view.onPointerEnd(sample("pointerup")); view.onContextMenu(sample("contextmenu"));
+      expect(view.inputBlocked()).toBe(false); expect(view.engine.serialize()).toBe(before);
+      expect(view.engine.document.canvasModeStored).toBe(false); expect(view.engine.history.undoCount).toBe(undo);
+      expect(view.zoom).toBe(zoom); expect(view.dirty).toBe(false); expect(view.drawing).toBe(false);
+      expect(view.panState).toBeNull(); expect(view.spaceHeld).toBe(false); expect(view.activePointerId).toBeNull();
+      const ink = type => ({ ...sample(type), button: 0, buttons: type === "pointerup" ? 0 : 1 });
+      view.onPointerDown(ink("pointerdown")); view.onPointerEnd({ ...ink("pointerup"), clientX: 130, clientY: 130 });
+      expect(view.engine.hasContent()).toBe(true); await view.undo(); expect(view.hintEl.hidden).toBe(true);
+      view.splashScreen.destroy(); view.splashInputGate.destroy();
+    }
+  });
+
+  test("release and settings news keep document state unchanged, own the drawing window and restore their source", async () => {
+    const { view, attachSplash, splashModals } = harness(null); attachSplash();
+    const before = view.engine.serialize(), source = view.hintEl.querySelector(".graphite-splash-news-entry");
+    const opened = []; view.plugin.openSettings = (...args) => opened.push(args);
+    await view.runSplashAction({ type:"settings", category:"appearance" }, source);
+    expect(opened).toEqual([["appearance", { targetView:view, returnFocus:source }]]);
+    const docs = []; view.plugin.focusSettingsWindow = async doc => { docs.push(doc); return true; };
+    await view.runSplashAction({ type:"release", releaseId:"0.19.5" }, source);
+    expect(docs).toEqual([view.svg.ownerDocument]); expect(splashModals).toHaveLength(1);
+    expect(splashModals[0].release.version).toBe("0.19.5"); expect(view.inputBlocked()).toBe(true);
+    splashModals[0].contentEl.ownerDocument = {};
+    expect(view.inputBlocked()).toBe(true);
+    splashModals[0].close(); expect(view.modalInputBlocked()).toBe(false); expect(view.inputBlocked()).toBe(true); expect(view.engine.serialize()).toBe(before);
+    expect(view.engine.document.canvasModeStored).toBe(false); expect(view.dirty).toBe(false);
+    view.splashScreen.destroy();
+  });
+
+  test("release focus failure, view close or migration while focusing cannot open a late modal", async () => {
+    for (const kind of ["focus", "close", "migrate", "hide"]) {
+      const {view, attachSplash, splashModals}=harness(null); attachSplash();
+      view.plugin.focusSettingsWindow = async () => {
+        if(kind==="close")view.closing=true;
+        if(kind==="migrate")view.svg.ownerDocument={};
+        if(kind==="hide")view.splashScreen.update({visible:false});
+        return kind!=="focus";
+      };
+      await view.runSplashAction({type:"release",releaseId:"0.19.5"});
+      expect(splashModals).toHaveLength(0); view.splashScreen.destroy();
+    }
+  });
+
   test("blank paper offers two accessible choices, defaults to A4 and dismisses in one click", async () => {
-    const {view}=harness(null); view.contentEl=new Element();
-    view.buildCanvasChooser(); view.applyCanvasLayout(); view.updateHint();
+    const {view,attachSplash,advance}=harness(null); attachSplash();
     expect(view.canvasButtons.size).toBe(2);
     expect(view.canvasButtons.get("a4-grid").attributes["aria-pressed"]).toBe("true");
     expect(view.surfaceWidth).toBe(640);
     expect(view.surfaceEl.style.backgroundSize).toBe("16px 16px, 16px 16px, 8px 8px, 8px 8px");
     await view.chooseCanvasMode("free-dots");
+    expect(view.scrollEl.ownerDocument.activeElement).not.toBe(view.scrollEl);
+    advance(221);
+    expect(view.scrollEl.ownerDocument.activeElement).toBe(view.scrollEl);
     expect(view.engine.document.canvas.mode).toBe("free-dots");
     expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
     expect(JSON.parse(view.getViewData()).canvas.mode).toBe("free-dots");
     await view.chooseCanvasMode("a4-grid");
     expect(view.scrollEl.scrollTop).toBe(0);
     expect(view.scrollEl.scrollLeft).toBe(0);
+  });
+
+  test("choosing either sheet stays dismissed through drawing, Undo to empty, Redo and reopening", async () => {
+    for (const mode of ["a4-grid", "free-dots"]) {
+      const {view, event, attachSplash, advance} = harness(null); attachSplash();
+      expect(view.hintEl.classList.contains("is-hidden")).toBe(false);
+      expect(view.engine.document.canvasModeStored).toBe(false);
+
+      // A new serialized file must still offer the chooser after reopening.
+      view.setViewData(view.getViewData() + " ", false);
+      expect(view.hintEl.classList.contains("is-hidden")).toBe(false);
+      await view.chooseCanvasMode(mode);
+      advance(221);
+      expect(view.engine.document.canvasModeStored).toBe(true);
+      view.onPointerDown(event(100,100,"pointerdown"));
+      view.onPointerMove(event(120,120));
+      view.onPointerEnd(event(140,140,"pointerup"));
+      expect(view.engine.hasContent()).toBe(true);
+
+      await view.undo();
+      expect(view.engine.hasContent()).toBe(false);
+      expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
+      await view.redo();
+      expect(view.engine.hasContent()).toBe(true);
+      await view.undo();
+      expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
+
+      view.setViewData(view.getViewData() + " ", false);
+      expect(view.engine.hasContent()).toBe(false);
+      expect(view.engine.document.canvas.mode).toBe(mode);
+      expect(view.engine.document.canvasModeStored).toBe(true);
+      expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
+      view.setViewData("", false);
+      expect(view.hintEl.classList.contains("is-hidden")).toBe(false);
+    }
+  });
+
+  test("hiding hints still initializes direct drawing and Undo cannot resurrect the chooser", async () => {
+    const {view, event, attachSplash, advance} = harness(null); attachSplash();
+    view.preferences = {showHints:false}; view.updateHint(); advance(221);
+    expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
+    view.preferences.showHints = true; view.updateHint();
+    expect(view.hintEl.classList.contains("is-hidden")).toBe(false);
+    view.preferences.showHints = false;
+    view.updateHint(); advance(221);
+    view.onPointerDown(event(100,100,"pointerdown"));
+    view.onPointerEnd(event(120,120,"pointerup"));
+    await view.undo();
+    expect(view.engine.hasContent()).toBe(false);
+    view.preferences.showHints = true; view.updateHint();
+    expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
+    view.setViewData(view.getViewData() + " ", false);
+    expect(view.hintEl.classList.contains("is-hidden")).toBe(true);
   });
 
   test("free canvas extends left and above without moving the logical writing coordinates", () => {

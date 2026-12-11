@@ -391,7 +391,7 @@ class GraphiteDocument {
 
   captureState() {
     return {
-      fieldState: documentFieldState(this), canvas: { ...this.canvas }, recognitionProfile: cloneRecognition(this.recognitionProfile),
+      fieldState: documentFieldState(this), canvas: { ...this.canvas }, canvasModeStored: this.canvasModeStored, recognitionProfile: cloneRecognition(this.recognitionProfile),
       wetStrokes: cloneValue(this.wetStrokes),
       nodes: cloneValue(this.nodes),
       separations: cloneValue(this.separations),
@@ -445,6 +445,8 @@ class GraphiteDocument {
       return;
     }
     if (state.canvas) { this.canvas = { ...state.canvas }; this.canvasHeight = state.canvas.height; }
+    // Sheet initialization is lifetime metadata, not an undoable content edit.
+    if (state.canvasModeStored === true) this.canvasModeStored = true;
     if (state.fieldState) installFieldState(this,state.fieldState);
     this.recognitionProfile = cloneRecognition(state.recognitionProfile);
     this.wetStrokes = cloneValue(state.wetStrokes || []);
@@ -1315,6 +1317,7 @@ class GraphiteDocument {
       format: DOCUMENT_FORMAT,
       version: DOCUMENT_VERSION,
       fieldProfile: this.fieldProfile,
+      canvasModeStored: this.canvasModeStored,
       ...(this.wetStrokes.length && this.recognitionProfile ? {recognitionProfile:this.recognitionProfile} : {}),
       ...(this.captureInk ? { captureInk: true } : {}),
       canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
@@ -1413,7 +1416,7 @@ class GraphiteDocument {
       document.recognitionProfile = require("./recognition-options").normalizeRecognition(data.recognitionProfile);
       if (data.recognitionProfile.symbols) document.recognitionProfile.symbols = {...data.recognitionProfile.symbols,...require("./symbol-templates").migrateSymbolSettings(data.recognitionProfile.symbols,true)};
     }
-    const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
+    const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvasModeStored", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
     document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
     document.captureInk = data.captureInk === true;
     document.separations = normalizeSeparations(data.separations);
@@ -1428,13 +1431,17 @@ class GraphiteDocument {
     document.highlights = normalizeHighlights(data.highlights);
     document.canvas = normalizeCanvas(data.canvas, document.cellSize);
     if (Number.isFinite(data.canvas?.height)) document.canvasHeight = document.canvas.height;
-    if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
+    if (Object.prototype.hasOwnProperty.call(data, "canvasModeStored")) {
+      document.canvasModeStored = data.canvasModeStored === true;
+    } else if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
+      // Documents written before the explicit marker always treated a stored
+      // canvas mode as an initialized sheet.
       document.canvasModeStored = true;
+    }
+    if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
       document.cellSize = document.canvas.cellSize;
       document.grid = new VDBGrid(document.cellSize);
-    } else {
-      document.canvas.cellSize = document.cellSize;
-    }
+    } else document.canvas.cellSize = document.cellSize;
     document.canvas.height = document.canvasHeight;
 
     const wetList = Array.isArray(data.wetStrokes) ? data.wetStrokes : [];

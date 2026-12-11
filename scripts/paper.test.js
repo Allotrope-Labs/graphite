@@ -62,6 +62,86 @@ describe("notebook paper", () => {
     expect(legacy.setCanvas({mode:"a4-grid"})).toBe(false);
   });
 
+  test("uninitialized files round-trip their paper scale while chosen empty sheets and legacy modes remain initialized", () => {
+    for (const mode of ["a4-grid", "free-dots"]) {
+      const engine = makeEngine();
+      engine.setCanvas({mode, cellSize:28}, {initialized:false});
+      const blank = engine.serialize(), loaded = makeEngine(8);
+      expect(JSON.parse(blank).canvasModeStored).toBe(false);
+      expect(loaded.load(blank).canvasModeStored).toBe(false);
+      expect(loaded.document.canvas.mode).toBe(mode);
+      expect(loaded.document.canvas.cellSize).toBe(28);
+      expect(loaded.document.grid.cellSize).toBe(28);
+
+      loaded.setCanvas({mode});
+      expect(loaded.document.canvasModeStored).toBe(true);
+      const reopened = makeEngine();
+      expect(reopened.load(loaded.serialize()).canvasModeStored).toBe(true);
+      expect(reopened.hasContent()).toBe(false);
+
+      const legacy = JSON.parse(loaded.serialize()); delete legacy.canvasModeStored;
+      expect(reopened.load(JSON.stringify(legacy)).canvasModeStored).toBe(true);
+      expect(reopened.document.canvas.mode).toBe(mode);
+    }
+  });
+
+  test("first ink and highlighting initialize either default sheet through Undo and reload while an empty scratch stays a no-op", () => {
+    const scratch = polyline([[0,-18],[12,18],[24,-18],[36,18],[48,-18],[60,18],[72,-18],[84,18],[96,-18]]);
+    for (const mode of ["a4-grid", "free-dots"]) for (const kind of ["stroke", "highlight"]) {
+      const engine = new GraphiteEngine({cellSize:16,smoothingCells:0,scratchErase:true,symbols:{enabled:false}});
+      engine.setCanvas({mode}, {initialized:false});
+      const blank = engine.serialize();
+      expect(engine.addStroke(scratch)).toMatchObject({gesture:"erase",changed:false});
+      expect(engine.serialize()).toBe(blank);
+      expect(engine.history.canUndo()).toBe(false);
+
+      if (kind === "stroke") engine.addStroke(ink(100), {preserveInk:true});
+      else engine.addHighlight(ink(100));
+      expect(engine.document.canvasModeStored).toBe(true);
+      expect(engine.undo()).toBe(kind);
+      expect(engine.hasContent()).toBe(false);
+      const reopened = makeEngine();
+      expect(reopened.load(engine.serialize()).canvasModeStored).toBe(true);
+      expect(reopened.document.canvas.mode).toBe(mode);
+      expect(reopened.hasContent()).toBe(false);
+      expect(engine.redo()).toBe(kind);
+      expect(engine.hasContent()).toBe(true);
+    }
+  });
+
+  test("source and bundled background work preserve canvas initialization through compile, Undo, Redo and reload", async () => {
+    for (const filename of ["../engine/worker.js", "../engine-worker.js"]) {
+      const engine = makeEngine(), background = new BackgroundEngine(path.resolve(__dirname, filename));
+      try {
+        engine.setCanvas({mode:"a4-grid"});
+        engine.addStroke(ink(100), {id:"initialized-ink", preserveInk:true});
+        const input = engine.document.captureState();
+        for (const operation of ["primitive-preview", "preview", "compile"]) {
+          const result = await background.run(operation, engine.options, input);
+          expect(result.state.canvasModeStored).toBe(true);
+          engine.applyBackgroundResult(result, operation === "compile" ? "compile" : "preview");
+          expect(engine.document.canvasModeStored).toBe(true);
+        }
+        while (engine.history.canUndo()) engine.undo();
+        expect(engine.hasContent()).toBe(false);
+        expect(engine.document.canvasModeStored).toBe(true);
+        while (engine.history.canRedo()) engine.redo();
+        expect(engine.hasContent()).toBe(true);
+        while (engine.history.canUndo()) engine.undo();
+        const reopened = makeEngine();
+        expect(reopened.load(engine.serialize()).canvasModeStored).toBe(true);
+        expect(reopened.hasContent()).toBe(false);
+
+        // A warm worker must not leak one document's lifetime metadata into the next.
+        const blank = makeEngine(); blank.setCanvas({mode:"free-dots"}, {initialized:false});
+        const result = await background.run("preview", blank.options, blank.document.captureState());
+        expect(result.state.canvasModeStored).toBe(false);
+        engine.applyBackgroundResult(result, "preview");
+        expect(engine.document.canvasModeStored).toBe(true);
+      } finally { background.close(); }
+    }
+  });
+
   test("fast main-text and margin strokes never merge, including later bakes and reload", () => {
     const engine=makeEngine(); engine.setCanvas({mode:"a4-grid"});
     engine.addStroke(ink(565),{createdAt:1000});

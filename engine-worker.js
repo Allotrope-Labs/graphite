@@ -7460,6 +7460,7 @@ var require_highlights = __commonJS((exports2, module2) => {
       });
       document.highlights = [...document.highlights, mark];
       document.highlightRevision++;
+      document.canvasModeStored = true;
       if (before)
         this.engine.history.record({ label: "highlight", before, after: document.captureHistoryState() });
       return mark;
@@ -8279,6 +8280,7 @@ var require_document = __commonJS((exports2, module2) => {
       return {
         fieldState: documentFieldState(this),
         canvas: { ...this.canvas },
+        canvasModeStored: this.canvasModeStored,
         recognitionProfile: cloneRecognition(this.recognitionProfile),
         wetStrokes: cloneValue(this.wetStrokes),
         nodes: cloneValue(this.nodes),
@@ -8349,6 +8351,8 @@ var require_document = __commonJS((exports2, module2) => {
         this.canvas = { ...state.canvas };
         this.canvasHeight = state.canvas.height;
       }
+      if (state.canvasModeStored === true)
+        this.canvasModeStored = true;
       if (state.fieldState)
         installFieldState(this, state.fieldState);
       this.recognitionProfile = cloneRecognition(state.recognitionProfile);
@@ -9178,6 +9182,7 @@ var require_document = __commonJS((exports2, module2) => {
         format: DOCUMENT_FORMAT,
         version: DOCUMENT_VERSION,
         fieldProfile: this.fieldProfile,
+        canvasModeStored: this.canvasModeStored,
         ...this.wetStrokes.length && this.recognitionProfile ? { recognitionProfile: this.recognitionProfile } : {},
         ...this.captureInk ? { captureInk: true } : {},
         canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
@@ -9277,7 +9282,7 @@ var require_document = __commonJS((exports2, module2) => {
         if (data.recognitionProfile.symbols)
           document.recognitionProfile.symbols = { ...data.recognitionProfile.symbols, ...require_symbol_templates().migrateSymbolSettings(data.recognitionProfile.symbols, true) };
       }
-      const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
+      const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvasModeStored", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
       document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
       document.captureInk = data.captureInk === true;
       document.separations = normalizeSeparations(data.separations);
@@ -9293,13 +9298,16 @@ var require_document = __commonJS((exports2, module2) => {
       document.canvas = normalizeCanvas(data.canvas, document.cellSize);
       if (Number.isFinite(data.canvas?.height))
         document.canvasHeight = document.canvas.height;
-      if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
+      if (Object.prototype.hasOwnProperty.call(data, "canvasModeStored")) {
+        document.canvasModeStored = data.canvasModeStored === true;
+      } else if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
         document.canvasModeStored = true;
+      }
+      if (data.canvas?.mode === "a4-grid" || data.canvas?.mode === "free-dots") {
         document.cellSize = document.canvas.cellSize;
         document.grid = new VDBGrid(document.cellSize);
-      } else {
+      } else
         document.canvas.cellSize = document.cellSize;
-      }
       document.canvas.height = document.canvasHeight;
       const wetList = Array.isArray(data.wetStrokes) ? data.wetStrokes : [];
       const nodeList = Array.isArray(data.nodes) ? data.nodes : [];
@@ -14043,6 +14051,8 @@ var require_engine = __commonJS((exports2, module2) => {
         return false;
       const before = operation === "compile" || result.symbolChanged ? this.document.captureHistoryState() : null;
       const document = this.document;
+      if (result.state.canvasModeStored === true)
+        document.canvasModeStored = true;
       const { equalValue } = require_cooperative();
       for (const key of ["strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "flashcards", "strokeColorGroups", "markdownEmbeds"])
         if (result.state[key] && !equalValue(document[key], result.state[key]))
@@ -14161,6 +14171,7 @@ var require_engine = __commonJS((exports2, module2) => {
         this.recentGestureStrokes = [];
         return { gesture: "erase", erasedStrokeIds: [], erasedHighlightIds: [], changed: false };
       }
+      this.document.canvasModeStored = true;
       const before = meta.recordHistory === false ? null : this.document.captureHistoryState();
       const record = (label) => {
         if (label !== "erase" && !meta.deferRecognition)
@@ -14614,12 +14625,14 @@ var require_engine = __commonJS((exports2, module2) => {
     setCanvasHeight(height) {
       this.document.setCanvasHeight(height);
     }
-    setCanvas(options) {
+    setCanvas(options, { initialized = true } = {}) {
       if (this.hasContent())
         return false;
       this.history.clear();
       this.recentGestureStrokes = [];
       this.document.canvas = normalizeCanvas({ ...this.document.canvas, ...options }, this.options.cellSize);
+      if (initialized)
+        this.document.canvasModeStored = true;
       this.document.setCanvasHeight(this.document.canvas.height);
       this.options.cellSize = this.document.canvas.cellSize;
       this.primitiveCache = new WeakMap;
@@ -14697,6 +14710,7 @@ var require_background_state = __commonJS((exports2, module2) => {
       removed,
       fieldState: state.fieldState,
       canvas: state.canvas,
+      canvasModeStored: state.canvasModeStored === true,
       separations: state.separations || [],
       strokeLinks: state.strokeLinks || [],
       fileLinks: state.fileLinks || [],
@@ -14772,6 +14786,7 @@ var require_background_state = __commonJS((exports2, module2) => {
     return {
       fieldState: packed.fieldState,
       canvas: packed.canvas,
+      canvasModeStored: packed.canvasModeStored === true,
       separations: packed.separations || [],
       strokeLinks: packed.strokeLinks || [],
       fileLinks: packed.fileLinks || [],
@@ -14837,6 +14852,7 @@ var require_background_processor = __commonJS((exports2, module2) => {
         const oldCanvas = document.canvas;
         if (state.canvas)
           document.canvas = { ...state.canvas };
+        document.canvasModeStored = state.canvasModeStored === true;
         const fieldChanged = state.fieldState && !equalValue(require_field_profile().documentFieldState(document), state.fieldState);
         if (fieldChanged) {
           require_field_profile().installFieldState(document, state.fieldState);
@@ -14869,7 +14885,7 @@ var require_background_processor = __commonJS((exports2, module2) => {
         if (cancelled())
           throw new Cancelled;
         const changedStrokes = document.getContentStrokes().filter((stroke) => !equalValue(before.get(stroke.id), stroke));
-        const updates = { wetStrokes: document.wetStrokes.map((s) => s.id) };
+        const updates = { wetStrokes: document.wetStrokes.map((s) => s.id), canvasModeStored: document.canvasModeStored };
         for (const key of metadataKeys.filter((k) => !["contentReserves", "retainedStrokeIds"].includes(k)))
           if (!equalValue(document[key], state[key]))
             updates[key] = document[key];

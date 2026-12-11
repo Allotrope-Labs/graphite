@@ -138,6 +138,7 @@ class Highlights {
     const mark = freeze({ id,markId:id,geometryVersion:1,createdAt:Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
       points,nib,fragments });
     document.highlights = [...document.highlights,mark]; document.highlightRevision++;
+    document.canvasModeStored = true;
     if (before) this.engine.history.record({label:"highlight",before,after:document.captureHistoryState()});
     return mark;
   }

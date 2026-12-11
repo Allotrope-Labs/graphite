@@ -83,6 +83,15 @@ test("settings capture an explicit owner drawing, including no drawing, instead 
   const empty=await harness({},"controls",active,false,{targetView:null});expect(empty.modal.targetView).toBeNull();expect(empty.modal.targetDocument).toBeUndefined();empty.modal.forceClose();
 });
 
+test("settings opened by splash news return focus only to a connected visible source",async()=>{
+  for(const visible of [true,false]){
+    const h=await harness(),source=h.doc.createElement("button");source.isConnected=true;
+    source.closest=()=>visible?null:{};h.modal.options.returnFocus=source;
+    h.modal.forceClose();
+    expect(h.doc.activeElement===source).toBe(visible);
+  }
+});
+
 test("range previews commit once on release and cancel on capture loss, blur, Escape or category change",async()=>{
   const h=await harness(),entry=h.modal.controls.get("panSpeed"),input=entry.input;
   const drag=value=>{input.emit("pointerdown",{pointerId:7});input.value=String(value);input.emit("input");};

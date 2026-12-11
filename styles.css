@@ -2,6 +2,7 @@
   position: relative;
   padding: 0 !important;
   overflow: hidden;
+  container: graphite-view / inline-size;
 }
 
 /* Settings inherit the live Obsidian theme, including popout windows. */
@@ -929,83 +930,257 @@
 
 .graphite-hint {
   position: absolute;
-  top: 16px;
+  top: 50%;
   left: 50%;
   z-index: 5;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 18px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 12px;
-  background: var(--background-secondary);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
-  text-align: center;
-  pointer-events: none;
-  transform: translateX(-50%);
-  transition: opacity 0.25s ease, transform 0.25s ease;
-}
-
-.graphite-hint.is-hidden {
-  opacity: 0;
-  transform: translateX(-50%) translateY(-6px);
-}
-
-.graphite-canvas-chooser {
-  top: 50%;
-  width: min(420px, calc(100% - 32px));
-  max-height: calc(100% - 32px);
-  overflow-y: auto;
-  padding: 24px;
-  gap: 12px;
+  --graphite-splash-surface: var(--background-primary);
+  --graphite-splash-secondary: var(--background-secondary);
+  --graphite-splash-border: var(--background-modifier-border);
+  --graphite-splash-text: var(--text-normal);
+  --graphite-splash-muted: var(--text-muted);
+  --graphite-splash-accent: var(--graphite-ui-accent, var(--interactive-accent));
+  box-sizing: border-box;
+  width: min(640px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0;
+  display: block;
+  border: 1px solid var(--graphite-splash-border);
+  border-radius: 6px;
+  background: var(--graphite-splash-surface);
+  box-shadow: none;
+  color: var(--graphite-splash-text);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small);
   pointer-events: auto;
   transform: translate(-50%, -50%);
 }
-
-.graphite-canvas-chooser.is-hidden {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translate(-50%, calc(-50% - 6px));
+.graphite-canvas-chooser[hidden], .graphite-canvas-chooser.is-hidden { display: none; }
+.graphite-splash-input-shield { position: absolute; inset: 0; z-index: 4; touch-action: none; cursor: default; }
+.graphite-splash-input-shield[hidden] { display: none; }
+.has-graphite-splash .graphite-scroll { overflow: hidden; pointer-events: none; }
+.has-graphite-splash .graphite-bottom-bar { pointer-events: none; }
+.graphite-canvas-chooser.is-entering { animation: graphite-splash-enter 260ms cubic-bezier(.22, .61, .36, 1) backwards; }
+.graphite-canvas-chooser.is-leaving { pointer-events: none; animation: graphite-splash-exit 220ms cubic-bezier(.22, .61, .36, 1) both; }
+@keyframes graphite-splash-enter {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 12px)) scale(.98); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
-
-.graphite-canvas-choice {
+@keyframes graphite-splash-exit {
+  from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  to { opacity: 0; transform: translate(-50%, calc(-50% + 12px)) scale(.98); }
+}
+.graphite-splash-banner {
+  position: relative;
+  aspect-ratio: 1940 / 500;
+  overflow: hidden;
+  background-color: var(--graphite-splash-secondary);
+  background-image: radial-gradient(var(--graphite-splash-border) 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+.graphite-splash-banner-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.graphite-splash-banner-image:is(.is-light, .is-dark) { display: none; }
+.theme-light .graphite-splash-banner.has-light .is-base,
+.theme-dark .graphite-splash-banner.has-dark .is-base { display: none; }
+.theme-light .graphite-splash-banner-image.is-light,
+.theme-dark .graphite-splash-banner-image.is-dark { display: block; }
+.graphite-splash-content {
+  display: grid;
+  grid-template-columns: minmax(0, 67fr) minmax(0, 33fr);
+  min-height: 336px;
+  border-top: 1px solid var(--graphite-splash-border);
+}
+.graphite-splash-content.has-no-news { grid-template-columns: minmax(0, 1fr); }
+.graphite-splash-actions, .graphite-splash-news { min-width: 0; padding: 20px 16px 24px; }
+.graphite-splash-news { padding-inline: 12px; border-inline-start: 1px solid var(--graphite-splash-border); }
+.graphite-splash-pane-heading { margin-bottom: 24px; }
+.graphite-splash-version { color: var(--graphite-splash-muted, var(--text-muted)); font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; }
+.graphite-splash-pane-heading .graphite-hint-title { margin: 0 0 4px; color: inherit; font-size: var(--font-ui-large); font-weight: var(--font-semibold); }
+.graphite-splash-pane-heading .graphite-hint-text { margin: 0; color: var(--graphite-splash-muted); font-size: var(--font-ui-smaller); line-height: 1.45; }
+.graphite-splash-choices, .graphite-splash-news-feed { display: grid; gap: 4px; }
+.graphite-splash-news-feed { gap: 2px; }
+.graphite-canvas-chooser .graphite-splash-row {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
   height: auto;
-  padding: 14px 16px;
-  text-align: left;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 10px;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px;
+  text-align: start;
+  border: 1px solid transparent;
+  border-radius: 4px;
   white-space: normal;
-  background: var(--background-primary);
+  text-decoration: none;
+  color: var(--graphite-splash-text);
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 100ms ease-out, color 100ms ease-out;
 }
-
-.graphite-canvas-choice.is-selected {
-  border-color: var(--interactive-accent);
-  box-shadow: 0 0 0 1px var(--interactive-accent);
+.graphite-canvas-chooser .graphite-canvas-choice { min-height: 56px; padding: 10px 12px; }
+.graphite-canvas-chooser .graphite-splash-row:hover { color: var(--graphite-splash-text); background: var(--background-modifier-hover); }
+.graphite-canvas-chooser .graphite-splash-row:active { background: var(--background-modifier-active-hover, var(--background-modifier-hover)); }
+.graphite-canvas-chooser .graphite-canvas-choice.is-selected {
+  background: color-mix(in srgb, var(--graphite-splash-accent) 8%, var(--graphite-splash-surface));
 }
-
-.graphite-canvas-choice:focus-visible {
-  outline: 2px solid var(--interactive-accent);
-  outline-offset: 3px;
+.graphite-canvas-choice.is-selected::before { content: ""; position: absolute; inset-inline-start: 0; inset-block: 10px; width: 2px; background: var(--graphite-splash-accent); }
+.graphite-canvas-chooser :is(button, a):focus-visible,
+.graphite-release-modal button:focus-visible { outline: 2px solid var(--graphite-splash-accent, var(--graphite-ui-accent, var(--interactive-accent))); outline-offset: 1px; }
+.graphite-splash-icon {
+  display: inline-flex;
+  flex: 0 0 var(--icon-size, 18px);
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-size, 18px);
+  height: var(--icon-size, 18px);
+  color: var(--icon-color, var(--text-muted));
 }
-
-.graphite-canvas-choice-title {
-  font-weight: 600;
-  color: var(--text-normal);
+.graphite-splash-icon svg { display: block; width: 100%; height: 100%; stroke-width: var(--icon-stroke, 1.75); }
+.graphite-canvas-chooser :is(button, a):hover .graphite-splash-icon { color: var(--icon-color-hover, var(--text-normal)); }
+.graphite-canvas-chooser :is(button, a):active .graphite-splash-icon { color: var(--icon-color-active, var(--graphite-splash-accent)); }
+.graphite-canvas-chooser :is(button, a):focus-visible .graphite-splash-icon { color: var(--icon-color-focused, var(--graphite-splash-accent)); }
+.graphite-splash-row-copy { display: grid; flex: 1; min-width: 0; gap: 2px; line-height: 1.35; overflow-wrap: anywhere; }
+.graphite-splash-row-title { font-weight: var(--font-medium); }
+.graphite-splash-row-summary { color: var(--graphite-splash-muted); font-size: var(--font-ui-smaller); }
+.graphite-splash-row-trailing { --icon-size: 14px; }
+.graphite-canvas-chooser .graphite-splash-news-heading { margin: 0 0 8px; padding-bottom: 8px; border-bottom: 1px solid color-mix(in srgb, var(--graphite-splash-border) 45%, transparent); color: var(--graphite-splash-muted); font-size: var(--font-ui-small); font-weight: var(--font-semibold); }
+.graphite-canvas-chooser .graphite-splash-news-entry { min-height: 30px; gap: 6px; padding: 5px 4px; font-size: var(--font-ui-smaller); }
+.graphite-splash-news-entry > .graphite-splash-icon { --icon-size: 16px; }
+.graphite-splash-news-entry > .graphite-splash-row-trailing { --icon-size: 10px; }
+.graphite-splash-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--graphite-splash-border);
+  background: var(--graphite-splash-secondary);
 }
-
-.graphite-hint-title {
-  color: var(--text-normal);
-  font-weight: 600;
-}
-
-.graphite-hint-text {
-  color: var(--text-muted);
+.graphite-splash-social { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.graphite-splash-social-link, .graphite-splash-support {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 4px;
+  border-radius: 3px;
+  color: var(--graphite-splash-muted);
+  background-color: transparent;
   font-size: var(--font-ui-smaller);
+  text-decoration: none;
+  transition: color 160ms ease-out, background-color 160ms ease-out;
+}
+.graphite-splash-social .graphite-splash-icon, .graphite-splash-support .graphite-splash-icon { --icon-size: 15px; }
+.graphite-splash-footer a:hover { color: var(--graphite-splash-text); background: var(--background-modifier-hover); text-decoration: none; }
+.graphite-canvas-chooser .graphite-splash-social-link:is(:hover, :focus-visible, :active) { color: var(--graphite-splash-accent); }
+.graphite-canvas-chooser .graphite-splash-social-link .graphite-splash-icon,
+.graphite-canvas-chooser .graphite-splash-social-link:is(:hover, :focus-visible, :active) .graphite-splash-icon { color: inherit; }
+.graphite-splash-soon { font-size: var(--font-ui-smaller); }
+.graphite-splash-social-link.is-unavailable { color: var(--text-faint); cursor: default; }
+.graphite-splash-social-link.is-unavailable .graphite-splash-icon { color: inherit; }
+.graphite-splash-support-service { color: var(--text-muted); }
+.graphite-splash-support-label { display: inline-flex; align-items: center; gap: 5px; }
+.graphite-splash-footer .graphite-splash-lavatop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px 3px 6px;
+  border-radius: 6px;
+  background: var(--text-normal);
+  color: var(--background-primary);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+}
+.graphite-splash-lava { font-style: italic; transition: color 160ms ease-out; }
+.graphite-splash-top { padding: 3px 7px; border-radius: 4px; background: var(--background-primary); color: var(--text-normal); font-size: var(--font-ui-smaller); font-style: italic; transition: background-color 160ms ease-out, color 160ms ease-out; }
+.graphite-splash-support-heart { position: relative; display: inline-flex; flex: 0 0 15px; width: 15px; height: 15px; }
+.graphite-splash-support-heart > .graphite-splash-icon { transform-origin: 50% 60%; transition: color 160ms ease-out; }
+.graphite-splash-support-heart > .graphite-splash-icon svg { fill: currentColor; fill-opacity: 0; transition: fill-opacity 160ms ease-out; }
+.graphite-splash-support:is(:hover, :focus-visible, .is-support-active) .graphite-splash-lava { color: var(--graphite-splash-accent); }
+.graphite-splash-support:is(:hover, :focus-visible, .is-support-active) .graphite-splash-top { background: var(--graphite-splash-accent); color: var(--text-on-accent); }
+.graphite-splash-support:is(:hover, :focus-visible, .is-support-active) .graphite-splash-support-heart > .graphite-splash-icon { color: var(--graphite-splash-accent); }
+.graphite-splash-support:is(:hover, :focus-visible, .is-support-active) .graphite-splash-support-heart > .graphite-splash-icon svg { fill-opacity: 1; }
+.graphite-canvas-chooser .graphite-splash-support.is-supported .graphite-splash-support-heart > .graphite-splash-icon { color: var(--graphite-splash-accent); }
+.graphite-splash-support.is-supported .graphite-splash-support-heart > .graphite-splash-icon svg { fill-opacity: 1; }
+.graphite-splash-support-sparks {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--graphite-splash-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(.5);
+}
+.graphite-splash-support-sparks path { stroke-dasharray: 14; stroke-dashoffset: 14; }
+.graphite-splash-support.is-celebrating .graphite-splash-support-heart > .graphite-splash-icon { animation: graphite-support-beat var(--graphite-support-beat-duration) cubic-bezier(.22, .61, .36, 1); }
+.graphite-splash-support.is-celebrating .graphite-splash-support-sparks { animation: graphite-support-sparks var(--graphite-support-beat-duration) ease-out; }
+.graphite-splash-support.is-celebrating .graphite-splash-support-sparks path { animation: graphite-support-spark-stroke var(--graphite-support-beat-duration) ease-out; }
+@keyframes graphite-support-beat {
+  0%, 100% { transform: scale(1) rotate(0); }
+  18% { transform: scale(.82) rotate(-7deg); }
+  42% { transform: scale(1.28) rotate(4deg); }
+  64% { transform: scale(.96) rotate(-2deg); }
+  82% { transform: scale(1.06) rotate(0); }
+}
+@keyframes graphite-support-sparks {
+  0%, 22% { opacity: 0; transform: translate(-50%, -50%) scale(.45); }
+  38% { opacity: 1; transform: translate(-50%, -50%) scale(.7); }
+  72% { opacity: .85; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.2); }
+}
+@keyframes graphite-support-spark-stroke {
+  0%, 22% { stroke-dashoffset: 14; }
+  52% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -14; }
+}
+.modal.graphite-release-modal {
+  width: min(560px, 94vw);
+  max-height: 90vh;
+  padding: 24px;
+  border-radius: 6px;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  font-family: var(--font-interface);
+}
+.graphite-release-container.is-entering { animation: graphite-release-enter 220ms cubic-bezier(.22, .61, .36, 1) both; }
+.graphite-release-container.is-leaving { animation: graphite-release-exit 180ms ease-out both; }
+.graphite-release-container.is-leaving .graphite-release-modal { pointer-events: none; }
+@keyframes graphite-release-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes graphite-release-exit { from { opacity: 1; } to { opacity: 0; } }
+.graphite-canvas-chooser.graphite-no-animations, .graphite-release-container.graphite-no-animations { animation: none !important; transition: none !important; }
+.graphite-release-modal > :is(.modal-close-button, .modal-header-button) { display: none !important; }
+.graphite-release-content { min-height: 0; overflow: auto; margin: 0; font-size: var(--font-ui-small); line-height: 1.5; }
+.graphite-release-content h2 { margin: 8px 28px 16px 0; font-size: var(--font-ui-large); color: var(--text-normal); }
+.graphite-release-content h3 { margin: 20px 0 8px; font-size: var(--font-ui-medium); color: var(--text-normal); }
+.graphite-release-content p, .graphite-release-content ul { margin-block: 8px; }
+.graphite-release-content ul { padding-inline-start: 20px; }
+.graphite-release-content li + li { margin-top: 6px; }
+.graphite-release-content .graphite-release-close { position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 3px; background: transparent; box-shadow: none; }
+.graphite-release-close:hover { background: var(--background-modifier-hover); }
+@container graphite-view (max-width: 640px) {
+  .graphite-splash-content { grid-template-columns: 1fr; min-height: 0; }
+  .graphite-splash-news { border-top: 1px solid var(--graphite-splash-border); border-inline-start: 0; }
+}
+@container graphite-view (max-width: 420px) {
+  .graphite-splash-actions, .graphite-splash-news { padding: 16px 12px; }
+  .graphite-splash-footer { align-items: flex-start; flex-direction: column; padding: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .graphite-canvas-chooser, .graphite-canvas-chooser *, .graphite-release-container, .graphite-release-container * { animation: none !important; transition: none !important; }
 }
 
 .graphite-timer {

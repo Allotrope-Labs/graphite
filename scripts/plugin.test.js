@@ -73,6 +73,7 @@ test("file explorer menu creates and opens a Graphite document in the selected f
   expect(files.get("Notes/Без названия.graphite")).toEqual({existing:true});
   expect(opened).toEqual([file]);
   expect(JSON.parse(file.data).canvas).toMatchObject({mode:"a4-grid",widthCells:40});
+  expect(JSON.parse(file.data).canvasModeStored).toBe(false);
   const sibling=await plugin.createGraphiteFile({parent:folder});
   expect(sibling.path).toBe("Notes/Без названия 2.graphite");
   expect((await plugin.createGraphiteFile()).path).toBe("Без названия.graphite");

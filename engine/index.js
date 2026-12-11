@@ -563,6 +563,7 @@ class GraphiteEngine {
     if (!result) return false;
     const before = operation === "compile" || result.symbolChanged ? this.document.captureHistoryState() : null;
     const document = this.document;
+    if (result.state.canvasModeStored === true) document.canvasModeStored = true;
     const {equalValue}=require("./cooperative");
     for(const key of ["strokeLinks","fileLinks","strokeTags","strokeWidthModifiers","flashcards","strokeColorGroups","markdownEmbeds"])
       if(result.state[key]&&!equalValue(document[key],result.state[key]))document[key]=result.state[key];
@@ -674,6 +675,7 @@ class GraphiteEngine {
       this.recentGestureStrokes = [];
       return { gesture: "erase", erasedStrokeIds: [], erasedHighlightIds: [], changed: false };
     }
+    this.document.canvasModeStored = true;
     const before = meta.recordHistory === false ? null : this.document.captureHistoryState();
     const record = label => {
       // Include enclosure growth in the stroke's own history entry and redraw
@@ -1107,11 +1109,12 @@ class GraphiteEngine {
     this.document.setCanvasHeight(height);
   }
 
-  setCanvas(options) {
+  setCanvas(options, { initialized = true } = {}) {
     if (this.hasContent()) return false;
     this.history.clear();
     this.recentGestureStrokes = [];
     this.document.canvas = normalizeCanvas({ ...this.document.canvas, ...options }, this.options.cellSize);
+    if (initialized) this.document.canvasModeStored = true;
     this.document.setCanvasHeight(this.document.canvas.height);
     this.options.cellSize = this.document.canvas.cellSize;
     this.primitiveCache = new WeakMap();

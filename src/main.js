@@ -50,6 +50,9 @@ const { themeCSS, invalidateThemeColors, themeKey } = require("./colors/theme-pa
 const { COMMENT_OPACITY, isComment } = require("../engine/comment-ink");
 const { CommentControl } = require("./comments/control");
 const { HudButtonInput } = require("./hud-button-input");
+const { SplashScreen } = require("./splash/screen");
+const { SplashInputGate } = require("./splash/input-gate");
+const { supportSessionFor } = require("./splash/support-feedback");
 const { CommentPreferences } = require("./comments/preferences");
 const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { SettingsStore } = require("./settings/store");
@@ -92,7 +95,6 @@ const PAN_RECONTACT_PX = 12;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
 const ACCENT_INK_COLOR = Object.freeze({ kind: "theme", role: "red" });
 const { normalizeAppearance, applyAppearanceCSS, retainDocumentAppearance, releaseDocumentAppearance } = require("./appearance");
-
 function createSvgElement(tag, attributes) {
   const element = document.createElementNS(SVG_NS, tag);
   if (attributes) {
@@ -162,7 +164,7 @@ class GraphiteView extends TextFileView {
       deferPrimitives: true,
       symbols: plugin?.runtimeSymbolSettings?.()
     });
-    this.engine.setCanvas({ mode: settings.newCanvasMode || "a4-grid" });
+    this.engine.setCanvas({ mode: settings.newCanvasMode || "a4-grid" }, { initialized: false });
     this.canvasOrigin = { x: 0, y: 0 };
     this.surfaceWidth = 0;
     this.zoom = 1;
@@ -178,6 +180,7 @@ class GraphiteView extends TextFileView {
     this.wheelScrollFrame = null;
     this.layoutKey = null;
     this.ready = false;
+    this.documentLoaded = false;
     this.penId = "primary-pen";
     this.commentVisibility = false;
     this.commentRevision = 0;
@@ -285,7 +288,7 @@ class GraphiteView extends TextFileView {
     return this.flashcards ? this.flashcards.selectable(visible) : visible;
   }
   toggleComments() {
-    if (this.commentInk || this.drawing || this.panState || this.toolHost?.busy) return false;
+    if (this.inputBlocked() || this.commentInk || this.drawing || this.panState || this.toolHost?.busy) return false;
     const next = !this.commentsVisible;
     if (this.plugin?.commentPreferences && this.file?.path) return this.plugin.commentPreferences.set(this.file.path, next);
     this.commentVisibility = next; this.refreshCommentVisibility(); return true;
@@ -455,7 +458,7 @@ class GraphiteView extends TextFileView {
     this.createInkPressure();
     this.canvasCursor = new CanvasCursor(this.scrollEl, {
       motionQuery:this.motionQuery,
-      isSuppressed:()=>this.pieMenu?.isPresenting||this.pressMode==="pie",
+      isSuppressed:()=>this.inputBlocked()||this.pieMenu?.isPresenting||this.pressMode==="pie",
       isPanning: event => Boolean(this.panState) || this.isPanPointer(event)
     });
 
@@ -511,6 +514,7 @@ class GraphiteView extends TextFileView {
     this.embedPicker = new MarkdownEmbedPicker(this);
     this.reservePanel = new ContentReservePanel(this);
     this.toolStatusEl.hidden = true;
+    this.splashInputGate?.sync();
     this.toolStatusEl.setAttribute("aria-live", "polite");
     this.registerDomEvent(this.toolStatusEl, "click", () => this.toolHost.deactivate());
     this.zoomEl.setAttribute("title", "Масштаб: Ctrl + колесо или Ctrl + +/−. Нажмите для 100% (Ctrl + 0).");
@@ -549,6 +553,7 @@ class GraphiteView extends TextFileView {
       else this.strokeLinks?.menuPointer(event);
     },{capture:true});
     this.registerDomEvent(this.scrollEl, "pointerdown", (event) => {
+      if (this.splashInputGate?.handle(event) || this.inputBlocked()) return;
       const zooming = Boolean(this.zoomPreview);
       this.stopSmoothNavigation();
       if (zooming || this.isPanPointer(event)) this.onPointerDown(event);
@@ -559,6 +564,7 @@ class GraphiteView extends TextFileView {
       if (this.widthSession || this.panState || this.panContact || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerMove(event);
     }, { capture:true });
     this.registerDomEvent(this.scrollEl, "pointerover", event => {
+      if (this.inputBlocked()) return;
       if (!this.drawing && !this.canvasCursor?.hasRecentRawMotion(event)) this.strokeLinks?.hoverMove(event);
     }, { capture:true });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture", "pointerout"]) {
@@ -602,12 +608,22 @@ class GraphiteView extends TextFileView {
 
   registerCanvasEvent(scope, type, handler, options) {
     const doc = this.svg.ownerDocument, target = scope === "window" ? doc.defaultView : doc;
-    const guarded = event => { if (!this.inputBlocked()) handler(event); };
+    const guarded = event => {
+      if (!/^(pointer|key|wheel)/.test(type) || !this.inputBlocked()) handler(event);
+    };
     target.addEventListener(type, guarded, options);
     this.canvasInputEvents.push({ scope, type, handler:guarded, options, target });
   }
 
-  inputBlocked() { return this.plugin?.settingsInputGates?.has(this.svg?.ownerDocument) === true; }
+  inputBlocked() {
+    return !this.documentLoaded || this.modalInputBlocked() || this.splashScreen?.blocksInput === true || this.splashInputGate?.blocked === true;
+  }
+
+  modalInputBlocked() {
+    const releaseModal = this.plugin?.splashReleaseModal;
+    return this.plugin?.settingsInputGates?.has(this.svg?.ownerDocument) === true ||
+      !!(releaseModal && (releaseModal.ownerView === this || releaseModal.contentEl.ownerDocument === this.svg?.ownerDocument));
+  }
 
   settingsContactBusy() {
     const contact=this.panContact,now=performance.now();
@@ -631,7 +647,7 @@ class GraphiteView extends TextFileView {
     if (!this.smoothScroll) this.stopWheelScroll();
     this.contentEl?.classList.toggle("graphite-no-animations",settings.animations === false);
     this.motionQuery?.setEnabled?.(settings.animations!==false);
-    if (this.hintEl) this.hintEl.hidden = settings.showHints === false;
+    this.updateHint();
     if (this.debugGroup) this.debugGroup.style.display = settings.showVdb === false ? "none" : "";
     if(!previous||previous.pieLayout!==settings.pieLayout)this.pieMenu?.setLayout(settings.pieLayout);
     // Applied only at idle; neither pressure consumer is replaced mid-contact.
@@ -669,7 +685,7 @@ class GraphiteView extends TextFileView {
   bindZoomControl() {
     this.zoomEl.type = "button";
     const input = new HudButtonInput(this.zoomEl, {
-      enabled: () => this.ready && !this.drawing && !this.panState && !this.toolHost?.busy,
+      enabled: () => this.ready && !this.inputBlocked() && !this.drawing && !this.panState && !this.toolHost?.busy,
       onPress: event => this.onHudPointerDown(event),
       activate: () => this.requestZoom(1)
     });
@@ -699,6 +715,7 @@ class GraphiteView extends TextFileView {
     this.commentControl?.sync();
     if (doc === this.canvasInputDocument) return;
     this.onWindowBlur();
+    if (this.plugin?.splashReleaseModal?.ownerView === this) this.plugin.splashReleaseModal.forceClose({ restoreFocus: false });
     if (this.colorThemeFrame != null) this.canvasInputDocument.defaultView.cancelAnimationFrame(this.colorThemeFrame);
     this.colorThemeFrame = null;
     this.canvasInputDocument = doc;
@@ -708,6 +725,8 @@ class GraphiteView extends TextFileView {
       entry.target.addEventListener(entry.type, entry.handler, entry.options);
     }
     this.motionQuery?.setWindow?.(doc.defaultView);
+    this.splashScreen?.syncDocument();
+    this.splashInputGate?.syncDocument();
     this.createSmoothingPanel();
     this.createInkPressure();
     this.pieMenu?.destroy();
@@ -725,12 +744,15 @@ class GraphiteView extends TextFileView {
       appearance:this.plugin?.settings?.appearance,
       settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.() });
     this.canvasCursor?.destroy();
-    this.canvasCursor = new CanvasCursor(this.scrollEl, { motionQuery:this.motionQuery,isSuppressed:()=>this.pieMenu?.isPresenting||this.pressMode==="pie",isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
+    this.canvasCursor = new CanvasCursor(this.scrollEl, { motionQuery:this.motionQuery,isSuppressed:()=>this.inputBlocked()||this.pieMenu?.isPresenting||this.pressMode==="pie",isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
     this.requestThemeRefresh();
   }
 
   async onClose() {
     this.closing = true;
+    if (this.plugin?.splashReleaseModal?.ownerView === this) this.plugin.splashReleaseModal.forceClose({ restoreFocus: false });
+    this.splashScreen?.destroy(); this.splashScreen = null;
+    this.splashInputGate?.destroy(); this.splashInputGate = null;
     releaseDocumentAppearance(this.appearanceDocument,this);this.appearanceDocument=null;
     this.settingsAction?.remove(); this.settingsAction = null;
     if (this.hardwareTimer) this.hardwareWindow.clearTimeout(this.hardwareTimer);
@@ -806,19 +828,48 @@ class GraphiteView extends TextFileView {
   }
 
   buildCanvasChooser() {
-    this.hintEl = this.contentEl.createDiv({ cls: "graphite-hint graphite-canvas-chooser" });
-    this.hintEl.createDiv({ cls: "graphite-hint-title", text: "С чего начнём?" });
-    this.hintEl.createDiv({ cls: "graphite-hint-text", text: "Выберите бумагу и начните писать. Формат сохранится в документе." });
-    this.canvasButtons = new Map();
-    for (const [mode, title, description] of [
-      ["a4-grid", "📄 Тетрадный лист", "А4 в клетку · для конспектов"],
-      ["free-dots", "🌌 Свободный холст", "Точки · для идей и больших схем"]
-    ]) {
-      const button = this.hintEl.createEl("button", { cls: "graphite-canvas-choice" });
-      button.createSpan({ cls: "graphite-canvas-choice-title", text: title });
-      button.createSpan({ cls: "graphite-hint-text", text: description });
-      button.addEventListener("click", () => this.chooseCanvasMode(mode));
-      this.canvasButtons.set(mode, button);
+    this.splashScreen?.destroy();
+    this.splashInputGate?.destroy();
+    this.splashScreen = new SplashScreen(this.contentEl, {
+      setIcon, motionQuery: this.motionQuery,
+      supportSession: supportSessionFor(this.app),
+      onAction: (action, source) => this.runSplashAction(action, source),
+      onHideFocus: () => { if (!this.closing) this.scrollEl?.focus({ preventScroll: true }); },
+      onStateChange: () => this.splashInputGate?.sync(),
+      onError: error => { console.error("Graphite: start screen action failed", error); new Notice("Не удалось выполнить действие. Повторите попытку."); }
+    });
+    this.hintEl = this.splashScreen.element;
+    this.canvasButtons = this.splashScreen.canvasButtons;
+    this.splashInputGate = new SplashInputGate(this.contentEl, this.splashScreen, {
+      targets: () => [this.scrollEl, this.bottomBar],
+      isActive: () => this.app.workspace.activeLeaf === this.leaf,
+      canDismiss: () => !this.modalInputBlocked(),
+      onDismiss: () => this.dismissSplash(),
+      onUnblock: () => { if (!this.closing && !this.modalInputBlocked() && this.app.workspace.activeLeaf === this.leaf) this.scrollEl?.focus({ preventScroll: true }); }
+    });
+  }
+
+  dismissSplash() {
+    if (!this.splashScreen?.visible || this.modalInputBlocked()) return;
+    this.chooserDismissed = true;
+    this.updateHint();
+  }
+
+  async runSplashAction(action, source) {
+    if (this.closing || this.modalInputBlocked()) return;
+    if (action.type === "canvas") return this.chooseCanvasMode(action.mode);
+    if (action.type === "settings") return this.plugin.openSettings(action.category, { targetView: this, returnFocus: source });
+    if (action.type === "release") {
+      const release = this.splashScreen?.catalog.releases[action.releaseId]; if (!release) return;
+      const doc = this.svg.ownerDocument;
+      const focused = await this.plugin.focusSettingsWindow(doc);
+      if (this.closing || this.plugin.unloading || !this.splashScreen?.visible || doc !== this.svg.ownerDocument) return;
+      if (!focused) { new Notice("Не удалось открыть новости в окне Obsidian. Повторите открытие."); return; }
+      this.plugin.splashReleaseModal?.forceClose();
+      const ReleaseModal = require("./splash/release-modal").createReleaseModal(Modal, setIcon);
+      const modal = new ReleaseModal(this.app, { release, source, appearance: this.preferences?.appearance, motionQuery: this.motionQuery,
+        onClose: () => { if (this.plugin.splashReleaseModal === modal) this.plugin.splashReleaseModal = null; } });
+      modal.ownerView = this; this.plugin.splashReleaseModal = modal; modal.open();
     }
   }
 
@@ -832,6 +883,8 @@ class GraphiteView extends TextFileView {
     this.layoutKey = null;
     this.applyCanvasLayout();
     this.renderAll();
+    if (this.splashInputGate?.blocked) this.splashInputGate.requestFocus();
+    else this.scrollEl.focus?.({ preventScroll: true });
     this.markDirty();
     await this.saveNow();
   }
@@ -1065,6 +1118,7 @@ class GraphiteView extends TextFileView {
   }
 
   onWheel(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
     if (this.foldEditor?.gesture) { event.preventDefault(); event.stopPropagation?.(); return; }
@@ -2005,7 +2059,15 @@ class GraphiteView extends TextFileView {
       return;
     }
     const hasContent = this.engine.hasContent();
-    this.hintEl.classList.toggle("is-hidden", hasContent || this.drawing || Boolean(this.chooserDismissed));
+    const canvasInitialized = this.engine.document.canvasModeStored === true;
+    const hintsDisabled = this.preferences?.showHints === false;
+    const documentReady = this.documentLoaded && this.loadedFile === this.file;
+    const visible = documentReady && !(hintsDisabled || hasContent || this.drawing || canvasInitialized || this.chooserDismissed);
+    if (this.splashScreen) {
+      this.splashScreen.update({ visible, selectedMode: this.engine.document.canvas.mode, documentKey: this.engine.document, immediate: !documentReady });
+      return;
+    }
+    this.hintEl.classList.toggle("is-hidden", !visible);
     for (const [mode, button] of this.canvasButtons || []) {
       const selected = mode === this.engine.document.canvas.mode;
       button.classList.toggle("is-selected", selected);
@@ -2014,6 +2076,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerDown(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (event.target?.closest?.(".graphite-hud-button")) {
       this.onHudPointerDown(event);
@@ -2076,9 +2139,7 @@ class GraphiteView extends TextFileView {
     this.activePointerId = event.pointerId;
     this.rememberInkPointer(event);
     this.cancelTimer();
-    if (this.hintEl) {
-      this.hintEl.classList.add("is-hidden");
-    }
+    this.updateHint();
     this.svg.classList.add("is-drawing");
 
     this.ensureHeightFor(point.y);
@@ -2979,12 +3040,14 @@ class GraphiteView extends TextFileView {
   }
 
   onContextMenu(event) {
+    if (this.splashInputGate?.handle(event)) return;
+    if (this.inputBlocked()) { event.preventDefault(); event.stopPropagation(); return; }
     this.pieMenu?.handleContextMenu(event);
     event.preventDefault(); event.stopPropagation();
   }
 
   selectPen(id) {
-    if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading ||
+    if (!this.ready || this.inputBlocked() || this.engine.document.captureInk || this.markdownEmbeds?.reading ||
       !["primary-pen", "accent-pen", "comment-pen", "highlighter-pen"].includes(id)) return false;
     this.abortActiveStroke();
     this.toolHost?.deactivate();
@@ -2998,7 +3061,7 @@ class GraphiteView extends TextFileView {
   }
 
   activateTool(id, context) {
-    if (!this.ready || this.engine.document.captureInk || this.markdownEmbeds?.reading) return false;
+    if (!this.ready || this.inputBlocked() || this.engine.document.captureInk || this.markdownEmbeds?.reading) return false;
     this.embedPicker?.close(); this.reservePanel?.close();
     this.alternativeMenu?.hide();
     this.strokeLinks?.closeMenu();
@@ -3007,6 +3070,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerRawUpdate(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
     this.markdownEmbeds?.moveTap(event);
@@ -3032,6 +3096,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerMove(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
     this.markdownEmbeds?.moveTap(event);
@@ -3106,6 +3171,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerEnd(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     try { return this.handlePointerEnd(event); }
     finally { if (this.pendingCommentVisibility) this.refreshCommentVisibility(); this.applyIdleHardware(); }
@@ -3287,6 +3353,7 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyDown(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.app.workspace.activeLeaf !== this.leaf) {
       if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
@@ -3432,6 +3499,7 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyPress(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.pieMenu?.sectionButton.spaceDown && (event.code === "Space" || event.key === " ")) {
       event.preventDefault(); event.stopPropagation(); return;
@@ -3444,6 +3512,7 @@ class GraphiteView extends TextFileView {
   }
 
   onKeyUp(event) {
+    if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.smoothingPanel?.keyUp(event)) return;
     if (this.pieMenu?.keyUp(event)) { this.resetSpaceTaps(); return; }
@@ -3523,7 +3592,6 @@ class GraphiteView extends TextFileView {
       this.flashcards?.resume();
       return;
     }
-    if (!this.engine.getContentStrokes().length) this.chooserDismissed = false;
     this.applyCanvasLayout();
     this.renderAll();
     this.markDirty();
@@ -3550,7 +3618,6 @@ class GraphiteView extends TextFileView {
       this.flashcards?.resume();
       return;
     }
-    if (!this.engine.getContentStrokes().length) this.chooserDismissed = false;
     this.applyCanvasLayout();
     this.renderAll();
     this.markDirty();
@@ -3717,6 +3784,7 @@ class GraphiteView extends TextFileView {
     const job = { operation, version: this.changeVersion, config:this.engine.recognitionRevision, document: this.engine.document };
     this.backgroundJob = job;
     return this.backgroundEngine.run(operation, this.engine.options, { wetStrokes: wet, nodes, canvas: this.engine.document.canvas,
+      canvasModeStored: this.engine.document.canvasModeStored,
       fieldState:documentFieldState(this.engine.document), recognitionProfile:this.engine.document.recognitionProfile,
       symbolSuggestions: this.engine.getSymbolSuggestions().map(({ points, ...item }) => item),
       separations: this.engine.document.separations, strokeLinks:this.engine.document.strokeLinks, fileLinks:this.engine.document.fileLinks, strokeTags:this.engine.document.strokeTags, strokeWidthModifiers:this.engine.document.strokeWidthModifiers, strokeColorGroups:this.engine.document.strokeColorGroups, flashcards:this.engine.document.flashcards,
@@ -3856,6 +3924,7 @@ class GraphiteView extends TextFileView {
   }
 
   markDirty() {
+    if (this.engine.hasContent()) this.engine.document.canvasModeStored = true;
     this.dirty = true;
     this.changeVersion += 1;
   }
@@ -3943,12 +4012,18 @@ class GraphiteView extends TextFileView {
     this.flashcards?.resume();
   }
 
+  async onLoadFile(file) {
+    this.documentLoaded = false;
+    this.updateHint();
+    await super.onLoadFile(file);
+  }
+
   setViewData(data, clear) {
     this.smoothingPanel?.reset();
     if (this.drawing || this.toolHost?.busy) {
       return;
     }
-    if (this.lastSerializedData !== null && data === this.lastSerializedData) {
+    if (this.documentLoaded && this.lastSerializedData !== null && data === this.lastSerializedData && this.loadedFile === this.file) {
       if (this.serializedVersion === this.changeVersion) this.dirty = false;
       this.commentControl?.reset(); this.refreshCommentVisibility();
       return;
@@ -3973,16 +4048,19 @@ class GraphiteView extends TextFileView {
     this.alternativeMenu?.reset();
     let info;
     try { info = this.engine.load(data);this.failedLoadData = null; }
-    catch (error) { this.failedLoadData = data;this.dirty = false;new Notice(error.message);throw error; }
+    catch (error) { this.documentLoaded = false;this.updateHint();this.failedLoadData = data;this.dirty = false;new Notice(error.message);throw error; }
     this.symbolSuggestion?.reset();
     // Older loaded plugin versions may have saved these sheets without the
     // capture header. Preserve their existing raw ink when reopened as samples.
     if (this.file?.path?.startsWith("Образцы значков/")) this.engine.enableInkCapture();
-    if (!info.wetStrokes && !info.nodes && !info.highlights && !info.canvasModeStored) this.engine.setCanvas({ mode: "a4-grid" });
+    if (this.engine.hasContent()) this.engine.document.canvasModeStored = true;
+    if (!this.engine.hasContent() && !info.canvasModeStored) this.engine.setCanvas({ mode: this.plugin?.settings?.newCanvasMode || "a4-grid" }, { initialized: false });
     this.layoutKey = null;
-    this.chooserDismissed = false;
+    this.chooserDismissed = this.engine.document.canvasModeStored;
     this.changeVersion += 1;
     this.lastSerializedData = data;
+    this.loadedFile = this.file;
+    this.documentLoaded = true;
     this.pendingCanvasHeight = info.canvasHeight || 0;
     this.dirty = false;
     if (!this.ready) {
@@ -4353,7 +4431,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     } while (this.app.vault.getAbstractFileByPath(path));
     try {
       const engine = new GraphiteEngine(this.debugSettings);
-      engine.setCanvas({ mode: this.settings.newCanvasMode });
+      engine.setCanvas({ mode: this.settings.newCanvasMode }, { initialized: false });
       const file = await this.app.vault.create(path, engine.serialize());
       await this.app.workspace.getLeaf(false).openFile(file);
       return file;
@@ -4400,6 +4478,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   onunload() {
+    this.splashReleaseModal?.forceClose({ restoreFocus: false });
     this.unloading = true; this.settingsModal?.forceClose();
     // Native ownership must end even if another component's cleanup throws.
     for (const key of ["penPressureSource", "graphCompatibility", "backlinksAdapter", "graphAdapter",
