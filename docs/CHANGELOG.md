@@ -1,5 +1,91 @@
 # Changelog
 
+## [0.19.5] - 2026-12-11
+
+### Added
+
+- Actionable offline news: open built-in release details or go directly to
+  Graphite's Appearance and Pie settings, then return focus to the source news item.
+- A dedicated content catalog, embedded-asset registry and semantic icon fallbacks
+  for older Obsidian versions. News and community destinations can be updated
+  without changing the screen component.
+
+### Changed
+
+- Use a compact, flat start screen with theme tokens, small radii and a maximum
+  width of 640 px, with both columns closer to the banner, paper rows from 56 px and
+  only 4 px between the paper choices.
+  Give the wide content area a 336 px minimum height, keeping both columns
+  top-aligned and extra space below their content (about 559 px overall).
+  The “Новости Allotrope” column occupies 33% of the wide layout; entries show
+  titles with matching newspaper icons, without descriptions or versions. Narrow panels stack sections.
+  Add a subtle 1 px separator below its heading.
+- Start the left column with “Новый лист”, removing the Graphite/version row and
+  moving the heading, description and paper choices up.
+- Show the complete embedded AVIF banner at its original 1940:500 proportions.
+- Keep the Lava top badge alongside the heart and “Поддержать” label. Discord and
+  Telegram display an inactive “Скоро” state until their destinations are available.
+- Fill the support heart and accent the Lava top wordmark on hover/focus. Activate
+  support with a heart beat and curved sparks before opening the link once after
+  a short pause; reduced motion skips the effects. Keep the heart filled after
+  activation throughout the Obsidian session, including other sheets and windows.
+- Tighten the left edge of the Lava top badge and accent both community icons and
+  names on hover/focus.
+- Animate eligible-sheet entry over 260 ms and release details over 220 ms;
+  fade release details out over 180 ms while retaining modal input ownership.
+- Fade the start screen out over 220 ms. A left/right click or pen tap on the
+  surrounding canvas dismisses it without drawing or changing the document.
+- Support native buttons/links, local arrow and Home/End navigation, live reduced
+  motion, increased font sizes, short-panel scrolling and detached windows.
+
+### Fixed
+
+- Show a single close button in release details across Obsidian's modal variants.
+- Block drawing, pan, zoom, wheel, context menus and canvas shortcuts while the
+  start screen or release details are open, including after a window move.
+  Keep a dismissing contact blocked until release, and cancel delayed support
+  navigation and event handlers when the screen hides or moves.
+- Preserve selected blank paper through Undo and reopening. Reading news or
+  settings leaves the drawing and its initialization marker untouched.
+- Refresh the splash when changing between byte-identical blank files; routine
+  hint updates do not replay the entry animation.
+- Start tab-return entry before the first visible frame, avoiding a fully visible
+  flash followed by a delayed animation reset.
+- Wait until the actual document has loaded before showing the splash. Hide the
+  previous screen immediately while reading another file, including an outgoing fade.
+- Smooth community and support hover removal, including interrupted transitions
+  and heart-fill opacity when the cursor moves quickly away.
+
+### Validation
+
+- Passed **1,570 tests across 47 files**, with **254,608 assertions**. Both bundles
+  build successfully and the shipped-worker smoke returns **`valid: true`**.
+- Isolated Obsidian **1.15.1** checks passed **32 theme/size/font combinations**,
+  keyboard and pen activation/cancellation, focus return, offline release details,
+  live reduced motion, UI zoom **1 / 1.25 / 1.5**, and moving the view to a popout.
+  Paper spacing measured **4 px** throughout the layout matrix; the input lock,
+  entry/exit animations and single delayed support activation passed mouse/pen/keyboard checks.
+  Session heart fill, community accents, identical empty files and tab-return entry also passed.
+  First-frame tab-return sampling, six deferred-read cases and fast hover reversals passed.
+- See the [start-screen guide](SPLASH-0.19.5.md).
+
+## [0.19.0] - 2026-12-11
+
+### Added
+
+- A theme-aware start screen for new drawings, with an AVIF banner embedded in
+  `main.js`, a Graphite news panel, SVG community icons and a Lava top button.
+- Responsive notebook/free-canvas choices showing sheet names and SVG icons
+  without emoji or numeric labels.
+
+### Fixed
+
+- Keep the start screen dismissed after Undo removes the last stroke, including
+  after saving and reopening an initialized blank sheet. The initialization
+  marker is persistent metadata outside content Undo history.
+- Distinguish new serialized files from previously initialized documents while
+  retaining compatibility with older saved canvas modes.
+
 ## [0.18.7] - 2026-12-11
 
 Customize Pie and handwriting with live appearance previews, configurable pen

@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.18.7 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.19.5 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -46,7 +46,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.18.7**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.19.5**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -54,6 +54,21 @@ Graphite is under active private development. The current plugin version is
 - The current build targets desktop Obsidian (`isDesktopOnly: true`). Electron
   uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
   for pen input, while Windows can also use Raw Input.
+
+Version 0.19.5 introduces a compact, flat start screen with theme-aware semantic
+icons, a fully visible embedded AVIF banner and actionable offline release news.
+The 640 px screen places both columns close to the banner. “Новости Allotrope” takes
+33% of the wide layout, with matching icons and no descriptions
+or versions. Paper choices are just 4 px apart. The heart and support label remain
+alongside the tighter Lava top badge, with a heart beat and sparks before following the link.
+The heart stays filled for the Obsidian session; community icons and names share the hover accent.
+The canvas stays locked while the screen is open; a left/right click or pen tap on
+the surrounding canvas only fades it out. News opens
+local release details or the relevant Graphite settings. Splash entry and release
+opening/closing animate smoothly and respect reduced motion. Discord and Telegram
+show “Coming soon” until their destinations are available. Choosing a sheet is
+remembered after Undo and reopening an empty file. Content and assets are maintained
+through a dedicated catalog; see the [start-screen guide](docs/SPLASH-0.19.5.md).
 
 Version 0.18.7 groups all 62 settings with detailed help, searchable aliases,
 keyboard-accessible option lists and theme-aware controls. Stable 6/8-sector Pie
@@ -73,7 +88,7 @@ It also includes the Huion false-lift, delayed context-menu and single-use Pan
 recovery fixes, and compositor-based Pie entry. Synthetic input scenarios are
 covered automatically; physical Huion behavior still needs hardware verification.
 See the [changelog](docs/CHANGELOG.md) for current changes and limits.
-See the [0.18.7 release notes](docs/RELEASE-0.18.7.md) for downloads and upgrade details.
+See the [0.19.5 release notes](docs/RELEASE-0.19.5.md) for downloads and upgrade details.
 
 ## Install a development copy
 
@@ -95,7 +110,8 @@ The repository includes the built `main.js` and `engine-worker.js`, `manifest.js
 can use these checked-in assets without rebuilding.
 The current build embeds its renderer worker in `main.js`, so a standard
 three-file install (`main.js`, `manifest.json`, `styles.css`) also supports background
-processing. `engine-worker.js` remains available for standalone engine checks.
+processing. The splash banner is embedded too; it needs no separate runtime asset.
+`engine-worker.js` remains available for standalone engine checks.
 
 ### Install or update from a release
 
