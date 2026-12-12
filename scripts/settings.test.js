@@ -35,8 +35,8 @@ describe("settings normalization and migration",()=>{
   test("symbol category and per-sign exclusions normalize, persist and preserve every personal sample",async()=>{
     const {SYMBOL_CATEGORIES}=require("../engine/symbol-catalog"),{cleanSample}=require("../engine/symbol-templates");
     const sample=cleanSample(require("../default_templates.json").templates[0]),model=memory({symbols:{version:2,samples:[sample],debugSamples:[sample]}});
-    await model.store.update({"symbols.disabledCategories":["core","core","math","unknown"],"symbols.disabledSymbols":["✓","✓","≈","unknown"],"symbols.packs":["math"]});
-    expect(model.disk().symbols).toMatchObject({disabledCategories:["core"],disabledSymbols:["✓","≈"],packs:["math"]});
+    await model.store.update({"symbols.disabledCategories":["core","core","math","unknown"],"symbols.disabledSymbols":["★","★","≈","unknown"],"symbols.packs":["math"]});
+    expect(model.disk().symbols).toMatchObject({disabledCategories:["core"],disabledSymbols:["★","≈"],packs:["math"]});
     await model.store.reload();const resumed=memory(model.disk());expect(resumed.store.confirmed.symbols).toEqual(model.store.confirmed.symbols);
     expect(resumed.store.confirmed.symbols.samples).toHaveLength(1);expect(resumed.store.confirmed.symbols.debugSamples).toHaveLength(1);
     expect(migrateSettings({}).symbols.disabledCategories).toEqual([]);expect(SYMBOL_CATEGORIES.map(category=>category.id)).toEqual(["core","math","arrows","logic"]);

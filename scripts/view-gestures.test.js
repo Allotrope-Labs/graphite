@@ -78,7 +78,7 @@ function recordAnimations(document, ...factories) {
   return animations;
 }
 
-function harness(mode = "free-dots") {
+function harness(mode = "free-dots", { initialZoom = false } = {}) {
   const splashModals = [];
   const frames = new Map(); let frameId = 0;
   const timers = new Map(); let timerId = 0, now = 0;
@@ -110,6 +110,9 @@ function harness(mode = "free-dots") {
   // Legacy geometry/recognition fixtures intentionally exercise the 0% bypass.
   // The pen smoothing integration group below tests the real factory default.
   const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
+  // Existing coordinate fixtures explicitly use 100%; startup cases exercise
+  // the constructor's real notebook default below.
+  if (!initialZoom) view.zoom = 1;
   if (mode) view.engine.setCanvas({mode});
   view.ready = true;
   // Geometry fixtures start with an already available in-memory document.
@@ -445,6 +448,27 @@ test("hardware changes wait for live input and child sessions and drain after th
   expect(writes).toEqual([false,"ink","native-source"]);expect(view.pressureMode).toBe("native");expect(view.pendingHardware).toBeNull();
   view.pendingHardware={pressureSource:"pointer",pieMenu:{huionFix:false}};view.drawing=true;view.applyIdleHardware();expect(writes).toHaveLength(3);
   clearTimeout(view.hardwareTimer);view.hardwareTimer=null;view.drawing=false;view.applyIdleHardware();expect(writes).toEqual([false,"ink","native-source",false,"ink",null]);
+});
+
+test("leaving Native pressure releases both consumers at idle and cancels helper preparation",()=>{
+  for(const mode of ["auto","pointer"]){
+    const h=harness();h.attachColors();const {view}=h,queued=[];let requested=0,prepared=0;
+    const source=new (require("../src/native-pen-pressure").NativePenPressureSource)({platform:"win32",hostWindow:null,hostProcess:null,
+      scheduleStart:callback=>{const task={callback};queued.push(task);return ()=>{task.cancelled=true;};},
+      launch:()=>{prepared++;throw new Error("Cancelled helper must not be prepared");}});
+    view.pressureMode="native";view.plugin.getPenPressureSource=()=>{requested++;return source;};
+    view.createInkPressure();const pie=h.attachPie({nativePressure:source});
+    expect(source.users).toBe(2);expect(source.status).toBe("queued");expect(requested).toBe(1);
+    view.pendingHardware={pressureSource:mode,pieMenu:{huionFix:false}};view.drawing=true;view.applyIdleHardware();
+    expect(source.users).toBe(2);expect(view.pressureMode).toBe("native");
+    view.drawing=false;h.advance(80);
+    expect(view.pressureMode).toBe(mode);expect(source.users).toBe(0);expect(source.status).toBe("idle");
+    expect(view.inkPressure.input.nativeSource).toBeNull();expect(pie.pressureInput.nativeSource).toBeNull();
+    expect(queued[0].cancelled).toBe(true);queued[0].callback();expect(prepared).toBe(0);expect(requested).toBe(1);
+    view.pendingHardware={pressureSource:"native",pieMenu:{huionFix:false}};view.applyIdleHardware();
+    expect(source.users).toBe(2);expect(queued).toHaveLength(2);
+    pie.destroy();view.inkPressure.destroy();source.close();queued[1].callback();expect(prepared).toBe(0);
+  }
 });
 
 describe("pen smoothing integration", () => {
@@ -952,13 +976,21 @@ describe("comment pen and view visibility", () => {
     expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
   });
   test("pen taps activate both HUD buttons on tip-up without click and consume their compatibility click exactly once", () => {
-    for (const kind of ["comments", "zoom"]) {
+    for (const kind of ["comments", "zoom"]) for (const mode of ["free-dots", "a4-grid"]) {
       const h = setup(), { view, control, add, emit, document: doc } = h;
-      add(); view.renderAll(); const disposers = []; let resets = 0;
+      view.engine.setCanvas({ mode });
+      const disposers = []; let resets = 0;
       view.register = remove => disposers.push(remove);
-      view.requestZoom = zoom => { expect(zoom).toBe(1); resets++; };
+      view.requestZoom = zoom => { expect(zoom).toBe(mode === "a4-grid" ? 1.49 : 1); resets++; };
       view.zoomEl = doc.createElement("button"); view.zoomEl.classList.add("graphite-hud-button");
       view.zoomEl.getBoundingClientRect = control.button.getBoundingClientRect;
+      view.updateZoomLabel();
+      expect(view.zoomEl.getAttribute("aria-label")).toBe(`Масштаб 100%. Вернуть ${mode === "a4-grid" ? 149 : 100}%.`);
+      view.engine.setCanvas({ mode:mode === "a4-grid" ? "free-dots" : "a4-grid" });view.updateZoomLabel();
+      expect(view.zoomEl.getAttribute("title")).toContain(`Нажмите для ${mode === "a4-grid" ? 100 : 149}%`);
+      view.engine.setCanvas({ mode });view.updateZoomLabel();
+      expect(view.zoomEl.getAttribute("title")).toContain(`Нажмите для ${mode === "a4-grid" ? 149 : 100}%`);
+      add(); view.renderAll();
       view.bindZoomControl();
       const button = kind === "comments" ? control.button : view.zoomEl;
       const value = () => kind === "comments" ? view.commentsVisible : resets;
@@ -5729,7 +5761,7 @@ describe("independent symbol suggestion indicator", () => {
     const h = zoomHarness(), { view } = h;
     const indicator = h.attachSuggestion(); h.attachAlternative();
     view.engine.configure({ symbols: { enabled: true, mode: "suggest" } });
-    const template = require("../engine/symbol-catalog").DEFAULT_TEMPLATES.templates.find(s => s.symbol === "✓");
+    const template = require("../engine/symbol-catalog").DEFAULT_TEMPLATES.templates.find(s => s.symbol === "★");
     const points = template.strokes[0].map(([x,y]) => ({ x: 200 + x*.5, y: 200 + y*.5 }));
     const stroke = view.engine.addStroke(points, { createdAt: 1000 });
     indicator.strokeCompleted(stroke); view.alternativeMenu.strokeCompleted(stroke);
@@ -5748,7 +5780,7 @@ describe("independent symbol suggestion indicator", () => {
     expect(indicator.element.style.left).toBe(`${(box.maxX-view.canvasOrigin.x)*view.zoom-24}px`);
     expect(indicator.element.style.top).toBe(`${(box.maxY-view.canvasOrigin.y)*view.zoom+8}px`);
     view.onKeyDown(space); advance(600); view.onKeyUp(space);
-    expect(view.engine.getContentStrokes()[0].symbol.value).toBe("✓");
+    expect(view.engine.getContentStrokes()[0].symbol.value).toBe("★");
     expect(indicator.isAvailable).toBe(false); expect(view.alternativeMenu.isOpen).toBe(false);
     await view.undo();
     expect(view.engine.getContentStrokes()[0].points).toEqual(original);
@@ -10570,12 +10602,14 @@ describe("gesture view feedback", () => {
   });
 
   test("worker and fallback reject stale configuration, document, content and job responses while accepting cosmetic changes",async()=>{
-    for(const fallback of [false,true])for(const change of ["configuration","document","content","job","cosmetic"]){
+    for(const fallback of [false,true])for(const change of ["configuration","formatting","symbol-mode","document","content","job","cosmetic"]){
       const {view}=harness();let resolve;
       if(fallback){view.fallbackMatcher=view.engine.symbolMatcher;view.fallbackVersions={points:new WeakMap(),next:0,sent:new Map()};view.fallbackProcessor=()=>new Promise(done=>{resolve=done;});}
       else{view.plugin.getPluginDirectory=()=>"plugin";view.backgroundEngine={run:()=>new Promise(done=>{resolve=done;}),cancel(){}};}
       const pending=fallback?view.runFallback("preview"):view.runBackground("preview");
       if(change==="configuration")view.engine.configureRecognition({wavePreset:"strict"});
+      else if(change==="formatting")view.engine.configureRecognition({automaticFormatting:false});
+      else if(change==="symbol-mode")view.engine.configureRecognition({symbols:{enabled:true,mode:"suggest"}});
       else if(change==="document")view.engine.load(new (require("../engine").GraphiteEngine)().serialize());
       else if(change==="content")view.markDirty();
       else if(change==="job"){if(fallback)view.previewJob={};else view.backgroundJob={};}
@@ -10646,6 +10680,28 @@ describe("gesture view feedback", () => {
 });
 
 describe("paper view layout", () => {
+  test("notebook entry is 149% at the top before the splash and after reopen, with no delayed camera jump", async () => {
+    const { view, attachSplash, tick, advance } = harness(null, { initialZoom:true });
+    expect(view.zoom).toBe(1.49);
+    attachSplash();
+    expect(view.splashScreen.visible).toBe(true);
+    expect(view.scrollEl.scrollTop).toBe(0);
+    expect(view.surfaceEl.style.width).toBe("953.6px");
+    view.zoom = 2.5; view.scrollEl.scrollTop = 1800; view.cameraOffset = {x:.25,y:.75};
+    view.file = {path:"Reopened.graphite"}; view.save = async () => {}; view.setViewData("",false);
+    expect(view.zoom).toBe(1.49); expect(view.scrollEl.scrollTop).toBe(0);
+    expect(view.cameraOffset).toEqual({x:0,y:0}); expect(view.splashScreen.visible).toBe(true);
+    advance(500); tick(500);
+    expect(view.scrollEl.scrollTop).toBe(0); expect(view.zoom).toBe(1.49);
+    await view.chooseCanvasMode("free-dots"); expect(view.zoom).toBe(1);
+    await view.chooseCanvasMode("a4-grid");
+    expect(view.zoom).toBe(1.49); expect(view.scrollEl.scrollTop).toBe(0);
+    view.zoom = 1.8; view.scrollEl.scrollTop = 320;
+    view.applyCanvasLayout(); view.onViewportResize();
+    expect(view.zoom).toBe(1.8); expect(view.scrollEl.scrollTop).toBe(320);
+    view.splashScreen.destroy(); view.splashInputGate.destroy();
+  });
+
   test("the start screen stays hidden until an initialized or new document has actually loaded", async () => {
     for (const mode of [null, "a4-grid", "free-dots"]) {
       const { view, attachSplash, advance } = harness(null); attachSplash();
@@ -11233,6 +11289,79 @@ describe("canvas navigation", () => {
     }
   });
 
+  test("double lower-button taps undo exactly one action with every writing pen and either Huion setting",async()=>{
+    for(const huionFix of [false,true])for(const penId of ["primary-pen","accent-pen","comment-pen","highlighter-pen"])
+      for(const source of ["space","button","space-first","native-first"])for(const stream of ["pointermove","pointerrawupdate"]){
+      const {view,pie,send,space,advance}=panContactHarness({huionFix});view.selectPen(penId);
+      view.engine.addStroke([{x:20,y:20},{x:80,y:40}],{id:"kept",preserveInk:true});
+      const before=view.getViewData();
+      if(penId==="highlighter-pen")view.engine.addHighlight([{x:20,y:20},{x:80,y:40}]);
+      else view.engine.addStroke([{x:200,y:100},{x:230,y:135}],{id:"last",preserveInk:true,color:view.inkColor,comment:view.commentInk});
+      view.renderAll();const count=view.engine.history.undoCount,top=view.scrollEl.scrollTop;
+      let calls=0,pending;const undo=view.undo.bind(view);view.undo=()=>{calls++;return pending=undo();};
+      const hover=buttons=>send(400,300,stream,{button:buttons?2:-1,buttons,pressure:0});
+      const tap=()=>{
+        hover(0);
+        if(source==="space"||source==="space-first")view.onKeyDown(space);
+        if(source!=="space")hover(2);
+        if(source==="native-first")view.onKeyDown(space);
+        advance(40);
+        if(source==="space-first")view.onKeyUp(space);
+        if(source!=="space")hover(0);
+        if(source==="space"||source==="native-first")view.onKeyUp(space);
+        send(400,300,"pointermove",{buttons:0,pressure:0});
+      };
+      tap();expect(calls).toBe(0);expect(view.engine.history.undoCount).toBe(count);
+      advance(80);tap();await pending;
+      expect(calls,`${huionFix}/${penId}/${source}/${stream}`).toBe(1);expect(view.engine.history.undoCount).toBe(count-1);
+      expect(view.getViewData()).toBe(before);expect(view.engine.canRedo()).toBe(true);
+      expect(view.penId).toBe(penId);expect(view.toolHost.mode).toBeNull();expect(view.scrollEl.scrollTop).toBe(top);
+      advance(40);tap();expect(calls).toBe(1);expect(view.alternativeButton.press).toBeNull();
+      pie.destroy();view.onWindowBlur();
+    }
+  });
+
+  test("mapped double taps also work while the pen hovers stationary without fresh pointer packets",async()=>{
+    const {view,pie,send,space,advance}=panContactHarness({huionFix:true});
+    view.engine.addStroke([{x:10,y:10},{x:60,y:30}],{preserveInk:true});
+    send(400,300,"pointermove",{buttons:0,pressure:0});advance(1000);
+    view.onKeyDown(space);advance(40);view.onKeyUp(space);advance(250);
+    view.onKeyDown(space);advance(40);view.onKeyUp(space);
+    expect(view.engine.history.undoCount).toBe(0);expect(view.engine.canRedo()).toBe(true);pie.destroy();view.onWindowBlur();
+  });
+
+  test("writing double taps reject holds, Pan, repeats, interrupted pairs and intervening ink or history",()=>{
+    for(const huionFix of [false,true])for(const reason of ["hold-first","hold-second","gap","pan-first","pan-second","coalesced-pan","repeat","blur","key","eraser","cancel","ink","history","other-pen","capture","reading"]){
+      const {view,pie,send,pen,space,advance}=panContactHarness({huionFix});
+      view.engine.addStroke([{x:10,y:10},{x:60,y:30}],{preserveInk:true});let calls=0;view.undo=()=>{calls++;};
+      const hover=(x=400,extra={})=>send(x,300,"pointerrawupdate",{buttons:0,pressure:0,...extra});
+      const tap=(which)=>{
+        hover();view.onKeyDown(space);
+        if(reason===`pan-${which}`)for(const x of [408,416,424,450])hover(x);
+        if(reason==="coalesced-pan"&&which==="first"){
+          const samples=[408,416,450,400].map(x=>pen(x,300,"pointerrawupdate",{buttons:0,pressure:0}));
+          const packet=samples.at(-1);packet.getCoalescedEvents=()=>samples;view.onPointerRawUpdate(packet);
+        }
+        if(reason==="repeat"&&which==="first")view.onKeyDown({...space,repeat:true});
+        if(reason==="cancel"&&which==="first")send(400,300,"pointercancel",{buttons:0,pressure:0});
+        advance(reason===`hold-${which}`?300:40);view.onKeyUp(space);
+      };
+      tap("first");advance(reason==="gap"?400:80);
+      if(reason==="blur")view.onWindowBlur();
+      if(reason==="key")view.onKeyDown({code:"KeyA",key:"a"});
+      if(reason==="eraser")hover(400,{button:5,buttons:32});
+      if(reason==="ink"){advance(80);send(500,500,"pointerdown",{button:0});send(540,520,"pointerup",{button:0,buttons:0,pressure:0});}
+      if(reason==="history"){view.engine.undo();view.engine.redo();}
+      if(reason==="other-pen")hover(400,{pointerId:14});
+      if(reason==="capture")view.engine.document.captureInk=true;
+      if(reason==="reading")view.markdownEmbeds={reading:true,canvasInput(){return false;},keyDown(){return false;},moveTap(){},cancelTap(){},suspendReading(){}};
+      if(reason==="other-pen"){
+        view.onKeyDown(space);advance(40);view.onKeyUp(space);
+      }else tap("second");
+      expect(calls,`${huionFix}/${reason}`).toBe(0);pie.destroy();view.onWindowBlur();
+    }
+  });
+
   test("Pan release tail uses 125ms and the same nearby pointer by default, with expanded recovery only in Huion mode", () => {
     for (const huionFix of [false, true]) for (const source of ["space", "button", "mixed"])
       for (const delay of [124, 126, 141]) for (const recontact of ["near", "far", "replacement"]) {
@@ -11252,6 +11381,30 @@ describe("canvas navigation", () => {
       expect(view.drawing, `${huionFix}:${source}:${delay}:${recontact}`).toBe(!joined);
       expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(0);
       pie.destroy(); view.onWindowBlur();
+    }
+  });
+
+  test("completed lines, returning loops and deliberate dots survive immediate Pan in ordinary and Huion writing",()=>{
+    for(const huionFix of [false,true])for(const alternative of [false,true])for(const source of ["space","button","mixed"])
+      for(const shape of ["line","loop","held-dot"])for(const zoom of [.5,1,2]){
+      const {view,pie,send,space,advance}=panContactHarness({alternative,huionFix});view.zoom=zoom;
+      send(200,200,"pointerdown",{button:0});
+      if(shape==="line")send(240,225);
+      if(shape==="loop")for(const [x,y]of [[220,200],[220,220],[200,220],[200,200]])send(x,y);
+      if(shape==="held-dot")advance(200);
+      const [x,y]=shape==="line"?[240,225]:[200,200];
+      send(x,y,"pointerup",{button:0,buttons:0,pressure:0});
+      const ink=view.getViewData(),entries=[...view.engine.history.entries],index=view.engine.history.index;
+      expect(view.recentPanInk).toBeNull();advance(20);
+      if(source!=="button")view.onKeyDown(space);
+      const buttons=source==="space"?0:2;
+      send(x,y,"pointerrawupdate",{button:source==="space"?-1:2,buttons,pressure:0});
+      for(const delta of [8,16,24,48])send(x+delta,y+delta,"pointerrawupdate",{buttons,pressure:0});
+      expect(view.panState).not.toBeNull();expect(view.drawing).toBe(false);
+      if(source!=="button")view.onKeyUp(space);
+      if(source!=="space")send(x+48,y+48,"pointerrawupdate",{button:2,buttons:0,pressure:0});
+      expect(view.getViewData()).toBe(ink);expect(view.engine.history.entries).toEqual(entries);expect(view.engine.history.index).toBe(index);
+      pie.destroy();view.onWindowBlur();
     }
   });
 
@@ -11486,7 +11639,7 @@ describe("canvas navigation", () => {
     }
   });
 
-  test("Pan discards its just-finished ink even with delayed Space and a reassigned pen ID, preserving Redo", () => {
+  test("Pan retracts only short contact dots and preserves a completed line", () => {
     for (const trace of [
       {start:[300,300],end:[301,300],pan:[303,302],delay:40,id:1,nextId:1},
       {start:[300,300],end:[300,302],pan:[302,301],delay:60,id:1,nextId:2},
@@ -11499,15 +11652,16 @@ describe("canvas navigation", () => {
       send(...trace.start, "pointerdown", { button: 0, pointerId: trace.id, pressure: .01 });
       send(...trace.end, "pointermove", { pointerId: trace.id });
       advance(128); send(...trace.end, "pointerup", { button: 0, buttons: 0, pressure: 0, pointerId: trace.id });
+      const finished=trace.completed?view.getViewData():null,finishedEntries=[...view.engine.history.entries],finishedIndex=view.engine.history.index;
       advance(trace.delay);
       if (source === "space") view.onKeyDown(space);
       send(...trace.pan, "pointerrawupdate", { pointerId: trace.nextId, button: source === "button" ? 2 : -1, buttons: source === "button" ? 3 : 1 });
       send(...trace.pan, "pointerdown", { pointerId: trace.nextId, button: source === "button" ? 2 : 0, buttons: source === "button" ? 3 : 1 });
       for (const delta of [8, 16, 24, 40]) send(trace.pan[0] + delta, trace.pan[1] + delta, "pointerrawupdate", { pointerId: trace.nextId, buttons: source === "button" ? 3 : 1 });
       expect(view.panState).not.toBeNull(); expect(view.drawing).toBe(false);
-      expect(view.getViewData()).toBe(before); expect(view.dirty).toBe(false);
-      expect(view.engine.history.entries).toEqual(entries); expect(view.engine.history.index).toBe(index);
-      expect(view.engine.canRedo()).toBe(true);
+      expect(view.getViewData()).toBe(trace.completed?finished:before); expect(view.dirty).toBe(Boolean(trace.completed));
+      expect(view.engine.history.entries).toEqual(trace.completed?finishedEntries:entries); expect(view.engine.history.index).toBe(trace.completed?finishedIndex:index);
+      expect(view.engine.canRedo()).toBe(!trace.completed);
       if (source === "space") view.onKeyUp(space);
       else send(trace.pan[0] + 40, trace.pan[1] + 40, "pointermove", { button: 2 });
       pie.destroy(); view.onWindowBlur();
@@ -12841,6 +12995,36 @@ describe("canvas zoom", () => {
     view.setZoom(0.01);expect(view.zoom).toBe(0.25);
     view.onKeyDown(key("Numpad0"));expect(view.zoom).toBe(1);
     expect(prevented).toBe(stopped);
+  });
+
+  test("keyboard zoom keeps the last mouse or pen hover point fixed through immediate and smooth zoom", () => {
+    for(const mode of ["a4-grid","free-dots"])for(const smooth of [false,true])for(const pointerType of ["mouse","pen"]){
+      const {view,event,tick}=zoomHarness(mode);view.smoothZoom=smooth;view.setZoom(2);
+      view.setCameraScroll(360,800);
+      const pointer={...event(680,480),pointerType,buttons:0,pressure:0,target:view.svg};
+      if(pointerType==="pen")view.onPointerRawUpdate({...pointer,type:"pointerrawupdate"});else view.onPointerMove(pointer);
+      const before=view.getPoint(pointer),data=view.getViewData(),requests=[],requestZoom=view.requestZoom.bind(view);
+      view.requestZoom=(target,anchor)=>{requests.push(anchor);requestZoom(target,anchor);};
+      for(const code of ["Equal","NumpadSubtract"]){
+        view.onKeyDown({code,ctrlKey:pointerType==="mouse",metaKey:pointerType==="pen",target:view.scrollEl,preventDefault(){},stopPropagation(){}});
+        tick(1600);expect(requests.at(-1)).toEqual({x:680,y:480});
+        expect(view.getPoint(pointer).x).toBeCloseTo(before.x,8);expect(view.getPoint(pointer).y).toBeCloseTo(before.y,8);
+      }
+      expect(view.zoom).toBeCloseTo(2,10);expect(view.getViewData()).toBe(data);expect(view.dirty).toBe(false);
+    }
+  });
+
+  test("keyboard zoom uses the viewport centre before input or when the last cursor is outside its current bounds", () => {
+    const {view,event}=zoomHarness("free-dots"),anchors=[];
+    view.requestZoom=(target,anchor)=>anchors.push(anchor);
+    const zoom=()=>view.onKeyDown({code:"Equal",ctrlKey:true,preventDefault(){},stopPropagation(){}});
+    zoom();expect(anchors.at(-1)).toEqual({x:440,y:360});
+    view.onPointerMove({...event(620,420),pointerType:"mouse",buttons:0});zoom();expect(anchors.at(-1)).toEqual({x:620,y:420});
+    view.onPointerMove({...event(NaN,Infinity),pointerType:"mouse",buttons:0});zoom();expect(anchors.at(-1)).toEqual({x:620,y:420});
+    view.onPointerMove({...event(900,420),pointerType:"mouse",buttons:0});zoom();expect(anchors.at(-1)).toEqual({x:440,y:360});
+    view.onPointerMove({...event(620,420),pointerType:"mouse",buttons:0});
+    view.scrollEl.getBoundingClientRect=()=>({left:700,top:100,right:1500,bottom:700,width:800,height:600});
+    zoom();expect(anchors.at(-1)).toEqual({x:1100,y:400});
   });
 
   test("smooth zoom eases in and out, anchors every frame and preserves ink, grid and undo history", () => {

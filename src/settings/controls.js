@@ -10,10 +10,12 @@ function addControl(modal, panel, descriptor, Setting) {
   const meta=modal.el("p",details,"graphite-setting-meta",`По умолчанию: ${defaultLabel(d)} · ${APPLY_LABELS[d.apply]}. ${d.scope==="device"?modal.store.deviceStorage.label:"Общее для хранилища"}.`);
   meta.id=`graphite-setting-help-${d.id.replace(/\./g,"-")}`;
   const reason=modal.el("p",setting.infoEl,"graphite-setting-dependency");reason.hidden=true;
-  let input,component,number,reset;
+  let input,component,number,reset,selectOptions;
   if(d.type==="boolean")setting.addToggle(toggle=>{component=toggle;input=toggle.toggleEl;input.querySelector("input")?.setAttribute("aria-label",d.label);});
   else if(d.type==="select") {
-    component=new OptionPicker(controls,{label:d.label,options:Object.entries(d.options).map(([value,label])=>({value,label})),value:get(modal.store.value,d.id),onChange:value=>save(value),overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon});
+    const options=selectOptions=Object.entries(d.options).filter(([value])=>d.id!=="pressureSource"||value!=="native"||modal.plugin?.isWindowsNativeAvailable?.()===true);
+    const stored=get(modal.store.value,d.id),value=options.some(([option])=>option===String(stored))?stored:d.default;
+    component=new OptionPicker(controls,{label:d.label,options:options.map(([value,label])=>({value,label})),value,onChange:value=>save(value),overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon});
     modal.disposables.push(component);input=component.button;
   } else if(d.type==="color") {
     component=new (require("./color-control").SettingsColorControl)(modal,controls,d,value=>save(value));modal.disposables.push(component);input=component.button;
@@ -28,7 +30,7 @@ function addControl(modal, panel, descriptor, Setting) {
   input.id=`graphite-setting-${d.id.replace(/\./g,"-")}`;input.setAttribute("aria-label",d.label);input.setAttribute("aria-describedby",meta.id);
   const entry={input,number,row,component,descriptor:d,editing:false,reason};modal.controls.set(d.id,entry);
   entry.focusEl=d.type==="boolean"&&input.tabIndex<0?input.querySelector("input")||input:input;
-   entry.show=(value,force=false)=>{entry.rendering=true;try{if(force||d.type==="color"||entry.shown!==value){component.setValue(value);entry.shown=value;}if(number)number.value=String(value);const checkbox=d.type==="boolean"?input.querySelector("input"):null;if(checkbox)checkbox.checked=!!value;}finally{entry.rendering=false;}};
+   entry.show=(value,force=false)=>{if(selectOptions&&!selectOptions.some(([option])=>option===String(value)))value=d.default;entry.rendering=true;try{if(force||d.type==="color"||entry.shown!==value){component.setValue(value);entry.shown=value;}if(number)number.value=String(value);const checkbox=d.type==="boolean"?input.querySelector("input"):null;if(checkbox)checkbox.checked=!!value;}finally{entry.rendering=false;}};
   entry.show(get(modal.store.value,d.id));
    entry.cancel=()=>{const pointer=entry.pointer;entry.editing=false;entry.pointer=null;if(pointer!=null&&input.hasPointerCapture?.(pointer))input.releasePointerCapture(pointer);number?.removeAttribute("aria-invalid");modal.failed.delete(d.id);modal.previewPreference(d.id,undefined);entry.show(get(modal.store.confirmed,d.id),true);row.classList.remove("is-editing");};
   const save=value=>{

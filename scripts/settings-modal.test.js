@@ -201,6 +201,38 @@ test("factory reset prepares each shape draft without persisting it before Apply
   expect(h.modal.closed).toBe(true);
 });
 
+test("Windows Native is selectable only on supported hosts and unavailable saved values display Pointer Events",async()=>{
+  for(const available of [true,false,undefined]){
+    const h=await harness({pressureSource:"native"});
+    if(available!==undefined)h.plugin.isWindowsNativeAvailable=()=>available;
+    h.modal.selectCategory("system");
+    const picker=h.modal.controls.get("pressureSource").component;
+    expect(picker.options.map(option=>option.value)).toEqual(available?["auto","pointer","native"]:["auto","pointer"]);
+    expect(picker.value).toBe(available?"native":"pointer");expect(picker.text.textContent).toBe(available?"Windows native":"Pointer Events");
+    h.modal.refresh();expect(picker.value).toBe(available?"native":"pointer");expect(h.writes).toHaveLength(0);
+    picker.choose(picker.options.findIndex(option=>option.value==="auto"));await h.store.io;
+    expect(h.store.confirmed.pressureSource).toBe("auto");expect(picker.value).toBe("auto");
+    h.modal.forceClose();
+  }
+});
+
+test("hardware diagnostics and reconnect follow the explicit pressure mode after settings change",async()=>{
+  const h=await harness(),listeners=new Set();let stops=0,starts=0,selected="pointer";
+  const source={getDiagnostics:()=>({status:"idle",devices:null,receivedPressure:false}),
+    subscribeStatus:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);},stop:()=>stops++,queueStart:()=>starts++};
+  h.plugin.getPenPressureSource=()=>selected==="native"?source:null;
+  h.modal.selectCategory("system");const reconnect=h.button(h.modal.panels.get("system"),"Переподключить helper");
+  expect(reconnect.disabled).toBe(true);expect(listeners.size).toBe(0);
+  selected="native";h.modal.updateHardwareStatus();expect(reconnect.disabled).toBe(false);expect(listeners.size).toBe(1);
+  reconnect.emit("click");expect(stops).toBe(1);expect(starts).toBe(1);
+  for(const mode of ["auto","pointer"]){
+    selected=mode;h.modal.updateHardwareStatus();expect(reconnect.disabled).toBe(true);expect(listeners.size).toBe(0);
+    reconnect.emit("click");expect(starts).toBe(1);
+  }
+  selected="native";h.modal.updateHardwareStatus();expect(listeners.size).toBe(1);
+  h.modal.forceClose();expect(listeners.size).toBe(0);
+});
+
 test("single, category and full resets share the pinned defaults while keeping samples and the legacy profile",async()=>{
   const sample=require("../engine/symbol-templates").cleanSample(require("../default_templates.json").templates[0]);
   const h=await harness({cellSize:64,paddingCells:4,ellipseSensitivity:.5,lineMinVoxels:24,scratchErase:false,
@@ -533,17 +565,17 @@ test("category cards save independent symbol switches, trap child focus and refr
 });
 test("failed symbol selection retries and category reset keeps recorded samples",async()=>{
   const sample=require("../engine/symbol-templates").cleanSample(require("../default_templates.json").templates[0]),h=await calibrationHarness({settingsVersion:2,symbols:{version:2,samples:[sample],debugSamples:[sample]}}),modal=h.modal,categories=modal.symbolCategories;
-  h.setWrite(async()=>{throw Error("offline");});const core=categories.cards.get("core");core.configure.emit("click");categories.symbolToggles.get("✓").button.emit("click");await h.store.io;await Promise.resolve();
-  expect(modal.failed.get("symbols.disabledSymbols")).toEqual(["✓"]);expect(h.store.confirmed.symbols.disabledSymbols).toEqual([]);expect(modal.recorder.symbols).toContain("✓");
-  h.setWrite(null);expect(await modal.retryChanges()).toBe(true);expect(h.store.confirmed.symbols.disabledSymbols).toEqual(["✓"]);expect(modal.recorder.symbols).not.toContain("✓");
+  h.setWrite(async()=>{throw Error("offline");});const core=categories.cards.get("core");core.configure.emit("click");categories.symbolToggles.get("★").button.emit("click");await h.store.io;await Promise.resolve();
+  expect(modal.failed.get("symbols.disabledSymbols")).toEqual(["★"]);expect(h.store.confirmed.symbols.disabledSymbols).toEqual([]);expect(modal.recorder.symbols).toContain("★");
+  h.setWrite(null);expect(await modal.retryChanges()).toBe(true);expect(h.store.confirmed.symbols.disabledSymbols).toEqual(["★"]);expect(modal.recorder.symbols).not.toContain("★");
   categories.close();core.toggle.button.emit("click");await h.store.io;expect(modal.recorder.symbols).toEqual([]);await modal.resetCategory("calibration");expect(h.store.confirmed.symbols).toMatchObject({disabledSymbols:[],disabledCategories:[],packs:[]});expect(h.store.confirmed.symbols.samples).toHaveLength(1);expect(h.store.confirmed.symbols.debugSamples).toHaveLength(1);modal.forceClose();
 });
 test("rapid symbol toggles compose against pending selections and settle to the last requested state",async()=>{
   const h=await calibrationHarness(),modal=h.modal,categories=modal.symbolCategories,gate=deferred();h.setWrite(()=>gate.promise);
-  categories.cards.get("core").configure.emit("click");categories.symbolToggles.get("✓").button.emit("click");categories.symbolToggles.get("□").button.emit("click");
-  expect(h.store.value.symbols.disabledSymbols).toEqual(["□","✓"]);expect(h.store.confirmed.symbols.disabledSymbols).toEqual([]);
-  categories.symbolToggles.get("✓").button.emit("click");expect(h.store.value.symbols.disabledSymbols).toEqual(["□"]);gate.resolve();while(h.store.pending.length)await h.store.io;
-  expect(h.disk().symbols.disabledSymbols).toEqual(["□"]);expect(modal.recorder.symbols).toContain("✓");expect(modal.recorder.symbols).not.toContain("□");modal.forceClose();
+  categories.cards.get("core").configure.emit("click");categories.symbolToggles.get("★").button.emit("click");categories.symbolToggles.get("◦").button.emit("click");
+  expect(h.store.value.symbols.disabledSymbols).toEqual(["◦","★"]);expect(h.store.confirmed.symbols.disabledSymbols).toEqual([]);
+  categories.symbolToggles.get("★").button.emit("click");expect(h.store.value.symbols.disabledSymbols).toEqual(["◦"]);gate.resolve();while(h.store.pending.length)await h.store.io;
+  expect(h.disk().symbols.disabledSymbols).toEqual(["◦"]);expect(modal.recorder.symbols).toContain("★");expect(modal.recorder.symbols).not.toContain("◦");modal.forceClose();
 });
 test("category wheel scroll converts ordinary, horizontal, line and page deltas but leaves edges and zoom native",async()=>{
   const h=await calibrationHarness(),list=h.modal.symbolCategories.element;Object.assign(list,{clientWidth:400,scrollWidth:1200,scrollLeft:0});

@@ -77,6 +77,7 @@ const TIMER_CIRCUMFERENCE = 2 * Math.PI * TIMER_RADIUS;
 const MIN_SURFACE_HEIGHT = 2400;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
+const NOTEBOOK_DEFAULT_ZOOM = 1.49;
 const ZOOM_STEP = 1.2;
 const ZOOM_DECAY_MS = 90;
 const PAN_VELOCITY_WINDOW_MS = 80;
@@ -90,6 +91,8 @@ const SPACE_DOUBLE_TAP_MS = 350;
 // another contact at release. Keep only this brief, spatially linked input.
 const PAN_INK_RETRACT_MS = 350;
 const PAN_INK_RETRACT_PX = 96;
+const PAN_CONTACT_DOT_MS = 150;
+const PAN_CONTACT_DOT_PX = 10;
 const PAN_HUION_RELEASE_GRACE_MS = 140;
 const PAN_RECONTACT_PX = 12;
 const NODE_COLORS = ["#5b8def", "#e07a5f", "#3aa675", "#9b7ede", "#d9a441", "#4aa3c2"];
@@ -109,6 +112,16 @@ function emptyElement(element) {
   while (element && element.firstChild) {
     element.removeChild(element.firstChild);
   }
+}
+
+function panContactDot(points, zoom, elapsed) {
+  if (!points?.length || points.length > 256 || elapsed > PAN_CONTACT_DOT_MS) return false;
+  let length = 0;
+  for (let i = 1; i < points.length; i++) {
+    length += Math.hypot(points[i].x - points[i-1].x, points[i].y - points[i-1].y) * zoom;
+    if (length > PAN_CONTACT_DOT_PX) return false;
+  }
+  return true;
 }
 
 class InputDiagnosticsModal extends Modal {
@@ -167,10 +180,11 @@ class GraphiteView extends TextFileView {
     this.engine.setCanvas({ mode: settings.newCanvasMode || "a4-grid" }, { initialized: false });
     this.canvasOrigin = { x: 0, y: 0 };
     this.surfaceWidth = 0;
-    this.zoom = 1;
+    this.zoom = this.engine.document.canvas.mode === "a4-grid" ? NOTEBOOK_DEFAULT_ZOOM : 1;
     this.smoothZoom = settings.smoothZoom !== false;
     this.smoothScroll = settings.smoothScroll !== false;
     this.pressureMode = settings.pressureSource || FACTORY_DEFAULTS.pressureSource;
+    this.lastCursorPosition = null;
     this.zoomMotion = null;
     this.zoomFrame = null;
     this.zoomPreview = null;
@@ -234,7 +248,7 @@ class GraphiteView extends TextFileView {
     this.alternativeResumeTimer = false;
     this.alternativeButton = new AlternativeButtonGesture({
       onPan: sample => { this.alternativeMenu?.close(); this.startAlternativePan(sample); },
-      onTap: () => { if (!this.toolHost?.mode) this.confirmAlternativeAction(); }
+      onTap: press => { if (!this.toolHost?.mode && !press.writingTap) this.confirmAlternativeAction(); }
     });
     this.activeInkPath = null;
     this.panState = null;
@@ -482,7 +496,7 @@ class GraphiteView extends TextFileView {
       settings: this.plugin?.debugSettings?.pieMenu,
       layout: this.plugin?.settings?.pieLayout,
       appearance: this.plugin?.settings?.appearance,
-      nativePressure: this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.()
+      nativePressure: this.pressureMode === "native" ? this.plugin?.getPenPressureSource?.() : null
     });
     this.alternativeMenu = new AlternativeActionMenu(this.surfaceEl, {
       registry: this.plugin.alternativeActions,
@@ -517,13 +531,15 @@ class GraphiteView extends TextFileView {
     this.splashInputGate?.sync();
     this.toolStatusEl.setAttribute("aria-live", "polite");
     this.registerDomEvent(this.toolStatusEl, "click", () => this.toolHost.deactivate());
-    this.zoomEl.setAttribute("title", "Масштаб: Ctrl + колесо или Ctrl + +/−. Нажмите для 100% (Ctrl + 0).");
-    this.zoomEl.setAttribute("aria-label", "Масштаб 100%. Вернуть 100%.");
+    this.updateZoomLabel();
     this.bindZoomControl();
 
     this.setSurfaceHeight(Math.max(MIN_SURFACE_HEIGHT, Math.round(window.innerHeight * 2.5)));
 
     this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover();this.flashcards?.requestViewport();this.colorPicker?.close(false);this.markdownEmbeds?.sync(); });
+    for (const type of ["pointerover", "pointermove", "pointerdown"]) {
+      this.registerDomEvent(this.scrollEl, type, event => this.rememberCursorPosition(event), { capture:true, passive:true });
+    }
     this.registerDomEvent(this.scrollEl, "wheel", (event) => this.onWheel(event), { passive: false, capture: true });
     for (const type of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) {
       this.registerCanvasEvent("document", type, event => {
@@ -676,7 +692,7 @@ class GraphiteView extends TextFileView {
     const mode = settings.pressureSource || FACTORY_DEFAULTS.pressureSource;
     if (this.pressureMode !== mode) {
       this.pressureMode = mode;
-      const source = mode === "pointer" ? null : this.plugin.getPenPressureSource?.();
+      const source = mode === "native" ? this.plugin.getPenPressureSource?.() : null;
       if (this.svg?.ownerDocument) this.createInkPressure();
       if (this.pieMenu?.pressureInput) this.pieMenu.pressureInput.setNativeSource(source);
     }
@@ -687,7 +703,7 @@ class GraphiteView extends TextFileView {
     const input = new HudButtonInput(this.zoomEl, {
       enabled: () => this.ready && !this.inputBlocked() && !this.drawing && !this.panState && !this.toolHost?.busy,
       onPress: event => this.onHudPointerDown(event),
-      activate: () => this.requestZoom(1)
+      activate: () => this.requestZoom(this.engine.document.canvas.mode === "a4-grid" ? NOTEBOOK_DEFAULT_ZOOM : 1)
     });
     this.register(() => input.destroy());
   }
@@ -704,7 +720,25 @@ class GraphiteView extends TextFileView {
 
   createInkPressure() {
     this.inkPressure?.destroy();
-    this.inkPressure = new InkPressureInput(this.svg.ownerDocument.defaultView, this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.());
+    this.inkPressure = new InkPressureInput(this.svg.ownerDocument.defaultView, this.pressureMode === "native" ? this.plugin?.getPenPressureSource?.() : null);
+  }
+
+  rememberCursorPosition(event) {
+    if (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY)) {
+      this.lastCursorPosition = { x:event.clientX, y:event.clientY };
+    }
+  }
+
+  zoomAnchor() {
+    const rect = this.scrollEl?.getBoundingClientRect?.();
+    const point = this.lastCursorPosition;
+    if (rect && point && point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom) {
+      return { ...point };
+    }
+    const width = Number.isFinite(rect?.width) ? rect.width : this.scrollEl?.clientWidth;
+    const height = Number.isFinite(rect?.height) ? rect.height : this.scrollEl?.clientHeight;
+    return rect && Number.isFinite(width) && Number.isFinite(height)
+      ? { x:rect.left + width / 2, y:rect.top + height / 2 } : null;
   }
 
   refreshPenSettings() { this.pieMenu?.refreshPenSettings(); this.smoothingPanel?.refresh(); }
@@ -742,7 +776,7 @@ class GraphiteView extends TextFileView {
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       layout:this.plugin?.settings?.pieLayout,
       appearance:this.plugin?.settings?.appearance,
-      settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.pressureMode === "pointer" ? null : this.plugin?.getPenPressureSource?.() });
+       settings: this.plugin?.debugSettings?.pieMenu, nativePressure: this.pressureMode === "native" ? this.plugin?.getPenPressureSource?.() : null });
     this.canvasCursor?.destroy();
     this.canvasCursor = new CanvasCursor(this.scrollEl, { motionQuery:this.motionQuery,isSuppressed:()=>this.inputBlocked()||this.pieMenu?.isPresenting||this.pressMode==="pie",isPanning: event => Boolean(this.panState) || this.isPanPointer(event) });
     this.requestThemeRefresh();
@@ -881,7 +915,7 @@ class GraphiteView extends TextFileView {
     if (!this.engine.setCanvas({ mode })) return;
     this.chooserDismissed = true;
     this.layoutKey = null;
-    this.applyCanvasLayout();
+    this.applyCanvasLayout({ resetZoom: true });
     this.renderAll();
     if (this.splashInputGate?.blocked) this.splashInputGate.requestFocus();
     else this.scrollEl.focus?.({ preventScroll: true });
@@ -1003,10 +1037,13 @@ class GraphiteView extends TextFileView {
 
   updateZoomLabel() {
     const percent = Math.round(this.zoom * 100);
-    if (!this.zoomEl || percent === this.zoomLabelPercent) return;
+    const resetPercent = this.engine.document.canvas.mode === "a4-grid" ? NOTEBOOK_DEFAULT_ZOOM * 100 : 100;
+    if (!this.zoomEl || percent === this.zoomLabelPercent && resetPercent === this.zoomLabelResetPercent) return;
     this.zoomLabelPercent = percent;
+    this.zoomLabelResetPercent = resetPercent;
     this.zoomEl.textContent = `${percent}%`;
-    this.zoomEl.setAttribute("aria-label", `Масштаб ${percent}%. Вернуть 100%.`);
+    this.zoomEl.setAttribute("title", `Масштаб: Ctrl + колесо или Ctrl + +/−. Нажмите для ${resetPercent}% (Ctrl + 0 — 100%).`);
+    this.zoomEl.setAttribute("aria-label", `Масштаб ${percent}%. Вернуть ${resetPercent}%.`);
   }
 
   beginZoomPreview(anchor) {
@@ -1118,6 +1155,7 @@ class GraphiteView extends TextFileView {
   }
 
   onWheel(event) {
+    this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
@@ -1258,7 +1296,7 @@ class GraphiteView extends TextFileView {
     this.stopWheelScroll();
   }
 
-  applyCanvasLayout() {
+  applyCanvasLayout({ resetZoom = false } = {}) {
     if (!this.surfaceEl) return;
     const canvas = this.engine.document.canvas;
     const key = `${canvas.mode}:${canvas.widthCells}:${canvas.cellSize}`;
@@ -1267,6 +1305,8 @@ class GraphiteView extends TextFileView {
       this.stopPanInertia();
       this.stopPanning(false);
     }
+    if (resetZoom) this.zoom = canvas.mode === "a4-grid" ? NOTEBOOK_DEFAULT_ZOOM : 1;
+    this.updateZoomLabel();
     this.surfaceEl.classList.toggle("is-a4-grid", canvas.mode === "a4-grid");
     this.scrollEl.classList.toggle("is-a4-grid", canvas.mode === "a4-grid");
     if (key === this.layoutKey) { this.updateCanvasViewport(); return; }
@@ -2076,6 +2116,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerDown(event) {
+    this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (event.target?.closest?.(".graphite-hud-button")) {
@@ -2097,6 +2138,7 @@ class GraphiteView extends TextFileView {
       return;
     }
     this.clearRecentPanInk();
+    this.resetSpaceTaps();
     if (this.drawing) return;
     if (event.button !== 0) return;
     this.flushPendingHighlight();
@@ -2148,6 +2190,7 @@ class GraphiteView extends TextFileView {
     this.activePoints = [point];
     this.activeErasePoints = this.engine.options.scratchErase && !this.engine.document.captureInk && !this.activeHighlight ? [point] : null;
     this.activeStartedAt = Date.now();
+    this.activeContactAt = performance.now();
     this.pressMode = this.activeHighlight ? "highlight" : "ink";
     this.startActivePath();
     this.pieMenu?.cancel();
@@ -2338,13 +2381,20 @@ class GraphiteView extends TextFileView {
 
   beginAlternativePress(source, sample, { panOnly = false } = {}) {
     const mode = this.toolHost?.mode;
-    if (!(panOnly || mode || this.alternativeMenu?.isAvailable || this.symbolSuggestion?.isAvailable) || this.engine.document.captureInk ||
+    const writingTap = !mode && !panOnly && !this.drawing && !this.markdownEmbeds?.reading && sample?.pointerType === "pen" &&
+      !(sample.buttons & 1) && !(sample.pressure > 0) && !this.alternativeMenu?.isAvailable && !this.symbolSuggestion?.isAvailable;
+    if (!(panOnly || mode || writingTap || this.alternativeMenu?.isAvailable || this.symbolSuggestion?.isAvailable) || this.engine.document.captureInk ||
         this.panState || this.pieMenu?.isOpen || this.alternativeButton.press ||
          sample?.button === 5 || (sample?.buttons & 32) !== 0) return false;
     this.strokeLinks?.clearPending();this.strokeLinks?.hideHover();
     const now = performance.now();
     const secondTap = mode && this.lastSpaceTap?.mode === mode && now - this.lastSpaceTap.at <= SPACE_DOUBLE_TAP_MS;
+    const previous = this.lastWritingTap;
+    const secondWritingTap = writingTap && previous && now - previous.at <= SPACE_DOUBLE_TAP_MS &&
+      previous.document === this.engine.document && previous.penId === this.penId && previous.pointerId === sample.pointerId &&
+      previous.history === this.engine.history.revision && previous.version === this.changeVersion;
     this.lastSpaceTap = null;
+    this.lastWritingTap = null;
     const resume = this.drawing || this.navigationResumeTimer || Boolean(this.timerFrame || this.saveTimeout || this.primitivePreviewTimeout ||
       this.writingPreviewTimeout || this.vdbPreviewTimeout || this.previewJob || this.backgroundJob || this.saveTask || this.pendingCompileRender);
     this.navigationResumeTimer = false;
@@ -2356,6 +2406,8 @@ class GraphiteView extends TextFileView {
     this.alternativeResumeTimer = resume;
     this.alternativeButton.begin(source, sample);
     Object.assign(this.alternativeButton.press, { toolMode: mode, startedAt: now, secondTap: Boolean(secondTap), panOnly });
+    if (writingTap) Object.assign(this.alternativeButton.press, { writingTap:true, secondWritingTap:Boolean(secondWritingTap),
+      writingDocument:this.engine.document, writingPen:this.penId, writingHistory:this.engine.history.revision, writingVersion:this.changeVersion });
     this.alternativeButton.press.panInk = this.huionFix ? this.recentPanInk : null;
     if (this.huionFix && this.recentPanInk) {
       this.recentPanInk.edgeAt ??= now;
@@ -2364,13 +2416,13 @@ class GraphiteView extends TextFileView {
     this.clearRecentPanInk();
     if (sample && ((sample.buttons & 1) !== 0 || sample.pressure > 0)) this.alternativeButton.press.panInkSample = sample;
     if (panOnly && sample) this.alternativeButton.startPan(sample);
-    if (mode && !secondTap && sample) this.startToolButtonPan(sample);
+    if ((mode || writingTap) && !secondTap && !secondWritingTap && sample) this.startImmediateButtonPan(sample);
     return true;
   }
 
-  startToolButtonPan(sample) {
+  startImmediateButtonPan(sample) {
     const press = this.alternativeButton.press;
-    if (!press?.toolMode || press.secondTap || !sample || this.panState) return;
+    if (!(press?.toolMode || press?.writingTap) || press.secondTap || press.secondWritingTap || !sample || this.panState) return;
     this.startPanning(sample, press.source === "space" ? "space" : "button", sample);
     if (this.panState) this.panState.resumeTimer ||= this.alternativeResumeTimer;
     this.alternativeResumeTimer = false;
@@ -2380,6 +2432,18 @@ class GraphiteView extends TextFileView {
     const press = this.alternativeButton.press;
     if (press?.source === source && press.panOnly) { this.alternativeButton.cancel(); return { kind: "pan" }; }
     const result = this.alternativeButton.release(source, sample);
+    if (result && press.writingTap) {
+      const valid = result.kind === "tap" && !press.writingTapInvalid && !this.toolHost?.mode &&
+        !this.markdownEmbeds?.reading && !this.engine.document.captureInk && press.writingDocument === this.engine.document &&
+        press.writingPen === this.penId && press.writingHistory === this.engine.history.revision && press.writingVersion === this.changeVersion &&
+        performance.now() - press.startedAt <= SPACE_TAP_MAX_MS;
+      this.lastWritingTap = valid && !press.secondWritingTap ? { at:performance.now(),document:this.engine.document,
+        penId:this.penId,pointerId:press.anchor.pointerId,history:this.engine.history.revision,version:this.changeVersion } : null;
+      if (valid && press.secondWritingTap) {
+        this.stopPanInertia(); this.stopPanning(); this.undo();
+      }
+      return result;
+    }
     if (!result || !press.toolMode) return result;
     const valid = !press.toolTapInvalid && this.toolHost?.mode === press.toolMode;
     const short = performance.now() - press.startedAt <= SPACE_TAP_MAX_MS;
@@ -2442,7 +2506,7 @@ class GraphiteView extends TextFileView {
     if (toolPress?.toolMode && toolPress.source === "space" && event.pointerType === "mouse" && (event.buttons & 1) !== 0) {
       this.resetSpaceTaps();
       if (toolPress.secondTap) this.alternativeButton.startPan(this.alternativePointerSample(event));
-      else this.startToolButtonPan(this.alternativePointerSample(event));
+      else this.startImmediateButtonPan(this.alternativePointerSample(event));
     }
     if (event.pointerType === "mouse" && !this.alternativeButton.press?.toolMode && this.alternativeButton.press?.source === "space" &&
         (event.buttons & 1) !== 0) this.alternativeButton.startPan(this.alternativePointerSample(event));
@@ -2475,6 +2539,7 @@ class GraphiteView extends TextFileView {
       press = this.alternativeButton.press;
     }
     if (!press) return false;
+    if (press.writingTap && ((event.buttons & 1) !== 0 || event.pressure > 0 || press.anchor?.pointerId !== event.pointerId)) press.writingTapInvalid = true;
     if (!press.panInkSample && ((event.buttons & 1) !== 0 || event.pressure > 0)) press.panInkSample = sample;
     if (press.panOnly && !press.anchor) this.alternativeButton.startPan(sample);
     if (press.anchor && press.anchor.pointerId !== event.pointerId) {
@@ -2537,7 +2602,7 @@ class GraphiteView extends TextFileView {
     const motion = event.type === "pointermove" || event.type === "pointerrawupdate";
     if (!this.panState && press.toolMode && !press.secondTap) {
       this.alternativeButton.rebase(sample);
-      this.startToolButtonPan(sample);
+      this.startImmediateButtonPan(sample);
       return true;
     }
     const batch = motion ? event.getCoalescedEvents?.() || [] : [];
@@ -2552,6 +2617,7 @@ class GraphiteView extends TextFileView {
         for (const point of batch) {
           const packet = { ...sample, clientX:point.clientX, clientY:point.clientY, timeStamp:point.timeStamp,
             observedAt:now - Math.max(0, sample.timeStamp - point.timeStamp) };
+          if (this.panState && press.writingTap && !press.secondWritingTap) this.alternativeButton.move(packet);
           if (this.panState) this.movePanning(event, packet, scrollBatch);
           else this.alternativeButton.move(packet);
         }
@@ -2564,6 +2630,7 @@ class GraphiteView extends TextFileView {
       if (motion) this.alternativeButton.move(sample);
       return true;
     }
+    if (motion && press.writingTap && !press.secondWritingTap) this.alternativeButton.move(sample);
     return false;
   }
 
@@ -2572,7 +2639,7 @@ class GraphiteView extends TextFileView {
     this.flashcards?.cancelContact();
     if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
     this.stopSmoothNavigation();
-    if (!this.alternativeButton.press?.toolMode) this.resetSpaceTaps();
+    if (!this.alternativeButton.press?.toolMode && !this.alternativeButton.press?.writingTap) this.resetSpaceTaps();
     this.toolHost?.cancelGesture();
     this.stopPanInertia();
     event.preventDefault();
@@ -3070,6 +3137,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerRawUpdate(event) {
+    this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
@@ -3096,6 +3164,7 @@ class GraphiteView extends TextFileView {
   }
 
   onPointerMove(event) {
+    this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
@@ -3282,7 +3351,10 @@ class GraphiteView extends TextFileView {
     const dynamics = this.activeDynamics;
     const highlight = this.activeHighlight;
     const startedAt = this.activeStartedAt;
-    const retractable = this.huionFix && event?.type === "pointerup" && event.pointerType === "pen" && !highlight && !this.engine.document.captureInk;
+    // A late mapped-button edge can explain a brief contact dot, never a
+    // completed line, loop or deliberate stationary contact preceding Pan.
+    const retractable = this.huionFix && event?.type === "pointerup" && event.pointerType === "pen" && !highlight && !this.engine.document.captureInk &&
+      panContactDot(points, this.zoom, performance.now() - this.activeContactAt);
     const recentInk = retractable ? { document: this.engine.document, history: this.engine.history.checkpoint(),
       recentGestures: this.engine.recentGestureStrokes.slice(), suggestions: this.engine.symbolSuggestions,
       indicators: [this.alternativeMenu, this.symbolSuggestion].filter(Boolean).map(indicator => ({ indicator,
@@ -3440,7 +3512,10 @@ class GraphiteView extends TextFileView {
         return;
       }
       const pen = this.lastPenSample;
-      const alternativeSample = pen && performance.now() - pen.at < 120 ? pen.sample : null;
+      const idlePen = !this.toolHost?.mode && !this.drawing && pen?.sample.pointerType === "pen" &&
+        !(pen.sample.buttons & 1) && !(pen.sample.pressure > 0) && !this.markdownEmbeds?.reading &&
+        !this.alternativeMenu?.isAvailable && !this.symbolSuggestion?.isAvailable;
+      const alternativeSample = pen && (performance.now() - pen.at < 120 || idlePen) ? pen.sample : null;
       if (this.huionFix && !event.repeat && this.recentPanInk && this.recentPanInk.edgeAt == null) {
         // Freeze association at the key edge, not at the first later movement.
         // Keeping the button still may outlast the ordinary candidate timeout.
@@ -3482,7 +3557,7 @@ class GraphiteView extends TextFileView {
     if (!event.altKey && (zoomIn || zoomOut || zoomReset)) {
       event.preventDefault();
       event.stopPropagation();
-      this.requestZoom(zoomReset ? 1 : this.zoomTarget() * (zoomIn ? ZOOM_STEP : 1 / ZOOM_STEP));
+      this.requestZoom(zoomReset ? 1 : this.zoomTarget() * (zoomIn ? ZOOM_STEP : 1 / ZOOM_STEP), this.zoomAnchor());
       return;
     }
     if (event.code === "KeyZ" && !event.shiftKey) {
@@ -3541,7 +3616,9 @@ class GraphiteView extends TextFileView {
 
   resetSpaceTaps() {
     this.lastSpaceTap = null;
+    this.lastWritingTap = null;
     if (this.alternativeButton.press?.toolMode) this.alternativeButton.press.toolTapInvalid = true;
+    if (this.alternativeButton.press?.writingTap) this.alternativeButton.press.writingTapInvalid = true;
   }
 
   onWindowBlur() {
@@ -3574,6 +3651,7 @@ class GraphiteView extends TextFileView {
   }
 
   async undo() {
+    this.resetSpaceTaps();
     this.flushPendingHighlight();
     this.foldEditor?.close();
     this.markdownEmbeds?.exitReading(); this.embedPicker?.close(); this.reservePanel?.close();
@@ -3600,6 +3678,7 @@ class GraphiteView extends TextFileView {
   }
 
   async redo() {
+    this.resetSpaceTaps();
     this.flushPendingHighlight();
     this.foldEditor?.close();
     this.markdownEmbeds?.exitReading(); this.embedPicker?.close(); this.reservePanel?.close();
@@ -4001,7 +4080,8 @@ class GraphiteView extends TextFileView {
     this.commentVisibility = this.plugin?.commentPreferences?.get(this.file?.path) ?? this.commentVisibility;
     this.commentMotionViewport = null;
     this.commentControl?.reset(); this.lastCommentVisibility = this.commentsVisible;
-    this.applyCanvasLayout();
+    this.applyCanvasLayout({ resetZoom: this.resetDocumentZoom === true });
+    this.resetDocumentZoom = false;
     if (this.pendingCanvasHeight > 0) {
       this.setSurfaceHeight(Math.max(this.surfaceHeight, this.pendingCanvasHeight - this.canvasOrigin.y));
     }
@@ -4028,6 +4108,7 @@ class GraphiteView extends TextFileView {
       this.commentControl?.reset(); this.refreshCommentVisibility();
       return;
     }
+    const resetZoom = !this.documentLoaded || this.loadedFile !== this.file;
     this.panContact = null; this.clearRecentPanInk();
     this.cancelPendingHighlight();
     this.colorPicker?.close(false);
@@ -4060,6 +4141,7 @@ class GraphiteView extends TextFileView {
     this.changeVersion += 1;
     this.lastSerializedData = data;
     this.loadedFile = this.file;
+    this.resetDocumentZoom = resetZoom;
     this.documentLoaded = true;
     this.pendingCanvasHeight = info.canvasHeight || 0;
     this.dirty = false;
@@ -4385,7 +4467,15 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     try { await this.settingsStore?.reload(); } catch (error) { console.error("Graphite: external settings could not be loaded",error); }
   }
 
+  isWindowsNativeAvailable() {
+    return Boolean(Platform?.isDesktopApp && Platform?.isWin && !Platform?.isMobileApp &&
+      !Platform?.isIosApp && !Platform?.isAndroidApp);
+  }
+
   getPenPressureSource() {
+    // Merely opening a view, settings or the Pie test surface must never start
+    // the PowerShell/C# helper. It is both platform-gated and opt-in.
+    if (this.settings?.pressureSource !== "native" || !this.isWindowsNativeAvailable()) return null;
     if (this.penPressureSource === undefined) {
       this.penPressureSource = createPenPressureSource(Platform);
       if (this.penPressureSource) this.register?.(() => this.penPressureSource.close());

@@ -2,11 +2,11 @@ const { SYMBOL_CATEGORIES, categoryEnabled } = require("../../engine/symbol-cata
 const { playMenuEntrance, playMenuExit, finishMenuExits, finishMenuMotion } = require("../menu-motion");
 const { HorizontalListInput } = require("./horizontal-list");
 const SYMBOL_PREVIEWS = Object.freeze({
-  core:Object.freeze(["□","✓","{","}"]),math:Object.freeze(["∑","√","∞"]),
+  core:Object.freeze(["◦","•","{","}"]),math:Object.freeze(["∑","√","∞"]),
   arrows:Object.freeze(["←","↑","↓"]),logic:Object.freeze(["∀","∅","⇔"])
 });
 const SYMBOL_NAMES = Object.freeze({
-  "□":"Чекбокс", "✓":"Галочка", "✗":"Крестик", "◦":"Пустой буллет", "•":"Закрашенный буллет",
+  "◦":"Пустой буллет", "•":"Закрашенный буллет",
   "→":"Стрелка вправо", "⇒":"Двойная стрелка вправо", "★":"Звезда", "*":"Звёздочка", "Δ":"Треугольник",
   "#":"Решётка", "{":"Левая фигурная скобка", "}":"Правая фигурная скобка",
   "←":"Стрелка влево", "↑":"Стрелка вверх", "↓":"Стрелка вниз", "↵":"Стрелка с поворотом",

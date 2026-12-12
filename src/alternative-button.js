@@ -100,7 +100,7 @@ class AlternativeButtonGesture {
     const tap = !press.panning && this.distance(point) <= this.settings.clickDriftPx;
     const result = { kind: tap ? "tap" : "pan" };
     this.cancel();
-    if (tap) this.onTap();
+    if (tap) this.onTap(press);
     return result;
   }
 

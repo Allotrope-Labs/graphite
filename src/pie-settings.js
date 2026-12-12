@@ -464,7 +464,7 @@ function mountPiePanel(container,plugin,{Setting,setIcon,overlayHost,isActive} =
   const sandbox = Object.create(plugin);
   sandbox.penSettings = normalizePenSettings(plugin.penSettings);
   sandbox.updatePenSettings = async partial => { sandbox.penSettings = normalizePenSettings({...sandbox.penSettings,...partial}); };
-  sandbox.getPenPressureSource = () => plugin.settings.pressureSource === "pointer" ? null : plugin.getPenPressureSource();
+  sandbox.getPenPressureSource = () => plugin.settings.pressureSource === "native" ? plugin.getPenPressureSource() : null;
   const panel = new Panel(plugin.app,sandbox); panel.overlayHost = overlayHost;panel.isActive=isActive;
   panel.settings=normalizePieSettings(plugin.settings.pieMenu);
   panel.motionQuery=new (require("./motion-preference").MotionPreference)(container.ownerDocument.defaultView,plugin.settings.animations!==false);

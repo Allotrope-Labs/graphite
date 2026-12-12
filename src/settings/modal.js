@@ -413,22 +413,26 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     mountHardware(panel) {
       this.el("p",panel,"graphite-settings-help",this.store.deviceStorage.label);
       this.hardwareStatus = this.el("pre",panel,"graphite-settings-diagnostics");
-      const source = this.plugin.getPenPressureSource();
+      let source;
       const display = value => {
         const view=this.targetView,actual=view?.inkPressure?.history?.at(-1)?.source || view?.pieMenu?.lastPressureSource || "pointer";
         this.hardwareStatus.textContent=`Выбрано: ${this.store.confirmed.pressureSource}\nФактический источник последнего контакта: ${actual === "native" ? "Windows native" : "Pointer Events"}${view?.pendingHardware ? "\nИзменение ожидает завершения контакта." : ""}\n`+(value ? `Windows helper: ${value.status}\nУстройств: ${value.devices ?? "—"}\nДавление: ${value.receivedPressure ? "получено" : "ожидание"}${value.error ? `\n${value.error}` : ""}` : "Windows native недоступен. Используются Pointer Events.");
       };
-      this.updateHardwareStatus=()=>display(source?.getDiagnostics?.());
-      this.unsubscribeHardware = source?.subscribeStatus(display); if (!source) display(null);
+      this.updateHardwareStatus=()=>{
+        const next=this.plugin.getPenPressureSource();
+        if(next!==source){this.unsubscribeHardware?.();source=next;this.unsubscribeHardware=source?.subscribeStatus(display);}
+        reconnect.disabled=!source;display(source?.getDiagnostics?.());
+      };
       const reconnect=this.button(panel,"Переподключить helper",() => {
         const retry=()=>{
           if(this.closed)return;
+          this.updateHardwareStatus();if(!source)return;
           if(this.piePanel?.testPointerId!=null||this.piePanel?.testPie?.isActive||this.app.workspace.getLeavesOfType("graphite-canvas").some(leaf=>leaf.view?.settingsContactBusy?.())){this.reconnectTimer=this.ownerWin.setTimeout(retry,80);return;}
           source?.stop();source?.queueStart();this.updateHardwareStatus();
         };
         this.ownerWin.clearTimeout(this.reconnectTimer);retry();
       });
-      reconnect.disabled=!source;
+      this.updateHardwareStatus();
       this.button(panel,"Диагностика ввода (15 секунд)",() => {
         const command = this.plugin.inputDiagnosticCommand;this.afterClose=command;this.close();
       });

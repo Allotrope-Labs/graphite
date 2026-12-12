@@ -79,6 +79,34 @@ test("file explorer menu creates and opens a Graphite document in the selected f
   expect((await plugin.createGraphiteFile()).path).toBe("Без названия.graphite");
 });
 
+test("the full plugin lifecycle, indexing and file commands work without any community plugins", async () => {
+  for (const bundled of [false, true]) {
+    const { plugin, files } = harness({}, bundled ? { filename:path.resolve(__dirname,"../main.js") } : {});
+    const file = { path:"Drawing.graphite", extension:"graphite", data:JSON.stringify({format:"graphite",version:6,
+      wetStrokes:[{id:"source",points:[{x:0,y:0},{x:12,y:12}]}],nodes:[],
+      fileLinks:[{id:"link",sourceStrokeIds:["source"],targets:[{id:"target",linkText:"Target"}]}]}) };
+    files.set(file.path,file);
+    Object.assign(plugin.app.vault,{getFiles:()=>[file],cachedRead:async file=>file.data,on:()=>({}),offref(){}});
+    plugin.app.workspace.offref = () => {};
+    const cache = plugin.app.metadataCache = {resolvedLinks:{},unresolvedLinks:{},linkUpdaters:{},
+      getCache:()=>null,getFileCache:()=>null,isUserIgnored:()=>false,trigger(){},on:()=>({}),offref(){}};
+    // No app.plugins, no view factories and no core graph/search/backlink leaves.
+    await plugin.onload();
+    expect(plugin.tagIndex.get(file.path).valid).toBe(true);
+    expect(cache.getFileCache(file).links[0].link).toBe("Target");
+    const references = [];
+    cache.linkUpdaters.graphite.iterateReferences((path,reference)=>references.push([path,reference.link]));
+    expect(references).toEqual([[file.path,"Target"]]);
+    expect((await plugin.createGraphiteFile()).path).toBe("Без названия.graphite");
+    expect(plugin.commands.some(command=>command.id==="tool-ink")).toBe(true);
+    const index = plugin.tagIndex;
+    plugin.onunload();
+    expect(index.closed).toBe(true);
+    expect(cache.getFileCache(file)).toBeNull();
+    expect(cache.linkUpdaters.graphite).toBeUndefined();
+  }
+});
+
 test("field tools register independent commands with active-view availability and no unlock command", async () => {
   const {plugin}=harness(); await plugin.onload();
   let active=null,activated=[],exits=0;
@@ -243,9 +271,9 @@ test("first launch keeps writing available and calibration commands route to the
 });
 test("selected symbols alone gate calibration and runtime category exclusions survive reload",async()=>{
   const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog"),{cleanSample}=require("../engine/symbol-templates");
-  const samples=Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="✓")));
-  const {plugin}=harness({settingsVersion:2,symbols:{version:2,samples,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓")}});await plugin.onload();
-  expect(plugin.needsSymbolCalibration()).toBe(false);expect(plugin.runtimeSymbolSettings()).toMatchObject({enabled:true,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓"),disabledCategories:[]});
+  const samples=Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="★")));
+  const {plugin}=harness({settingsVersion:2,symbols:{version:2,samples,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")}});await plugin.onload();
+  expect(plugin.needsSymbolCalibration()).toBe(false);expect(plugin.runtimeSymbolSettings()).toMatchObject({enabled:true,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★"),disabledCategories:[]});
   await plugin.updateSymbolSettings({packs:["math"]});expect(plugin.needsSymbolCalibration()).toBe(true);expect(plugin.runtimeSymbolSettings().enabled).toBe(false);
   await plugin.updateSymbolSettings({packs:[],disabledCategories:["core"]});expect(plugin.needsSymbolCalibration()).toBe(false);
   const reloaded=harness(plugin.saved);await reloaded.plugin.onload();expect(reloaded.plugin.runtimeSymbolSettings().disabledCategories).toEqual(["core"]);expect(reloaded.plugin.symbolSettings.samples).toHaveLength(5);
@@ -457,11 +485,17 @@ test("recorded default_templates.json loads separately from personal calibration
 test("bundled plugin uses Pointer Events on non-Windows hosts without loading Node or Electron APIs", async () => {
   const filename = path.resolve(__dirname, "../main.js");
   for (const platform of [{ isMobileApp: true, isIosApp: true }, { isMobileApp: true, isAndroidApp: true },
-    { isDesktopApp: true, isMacOS: true }, { isDesktopApp: true, isLinux: true }]) {
-    const { plugin } = harness({}, { filename, platform, denyNode: true });
+    { isDesktopApp: true, isMacOS: true }, { isDesktopApp: true, isLinux: true },
+    ...["isMobileApp", "isIosApp", "isAndroidApp"].map(flag => ({ isDesktopApp: true, isWin: true, [flag]: true }))]) {
+    const { plugin } = harness({ pressureSource: "native" }, { filename, platform, denyNode: true });
     await plugin.onload();
-    expect(plugin.getPenPressureSource()).toBeNull();
-    expect(plugin.getPenPressureSource()).toBeNull();
+    expect(plugin.isWindowsNativeAvailable()).toBe(false);
+    for (const pressureSource of ["native", "auto", "pointer"]) {
+      await plugin.updateSettings({ pressureSource });
+      expect(plugin.getPenPressureSource()).toBeNull();
+      expect(plugin.getPenPressureSource()).toBeNull();
+      expect(plugin.penPressureSource).toBeUndefined();
+    }
     const file = await plugin.createGraphiteFile();
     expect(JSON.parse(file.data).canvas.mode).toBe("a4-grid");
     plugin.onunload();
@@ -472,6 +506,8 @@ test("Windows plugin load never launches the helper and unload cancels queued st
   const errors = [], { plugin } = harness({}, { filename: path.resolve(__dirname, "../main.js"),
     platform: { isDesktopApp: true, isWin: true }, console: { ...console, error: (...args) => errors.push(args) } });
   await plugin.onload();
+  expect(plugin.getPenPressureSource()).toBeNull();
+  await plugin.updateSettings({ pressureSource: "native" });
   const source = plugin.getPenPressureSource();
   expect(source.status).toBe("idle"); expect(source.child).toBeNull(); expect(source.pendingStart).toBeNull();
   let launches = 0, queued;
@@ -489,6 +525,26 @@ test("Windows plugin load never launches the helper and unload cancels queued st
   expect(plugin.cleanups).toHaveLength(1); expect(() => plugin.cleanups[0]()).not.toThrow();
 });
 
+test("Windows Native source is opt-in and auto/pointer modes never prepare a helper", async () => {
+  for (const bundled of [false, true]) for (const pressureSource of ["pointer", "auto"]) {
+    const { plugin } = harness({ pressureSource }, { filename: path.resolve(__dirname, bundled ? "../main.js" : "../src/main.js"),
+      platform: { isDesktopApp: true, isWin: true }, denyNode: bundled });
+    await plugin.onload();
+    expect(plugin.debugSettings.pressureSource).toBe(pressureSource);
+    expect(plugin.isWindowsNativeAvailable()).toBe(true);
+    expect(plugin.getPenPressureSource()).toBeNull();
+    expect(plugin.penPressureSource).toBeUndefined();
+    await plugin.updateSettings({ pressureSource: "native" });
+    const source = plugin.getPenPressureSource();
+    expect(source.status).toBe("idle"); expect(source.child).toBeNull(); expect(source.pendingStart).toBeNull();
+    await plugin.updateSettings({ pressureSource });
+    expect(plugin.getPenPressureSource()).toBeNull(); expect(source.status).toBe("idle");
+    await plugin.updateSettings({ pressureSource: "native" });
+    expect(plugin.getPenPressureSource()).toBe(source);
+    plugin.onunload();
+  }
+});
+
 test.skipIf(process.platform !== "win32")("three-file install compiles its readable Windows source and cleans compiler intermediates", async () => {
   const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "Graphite catalogue "));
   const compilerTemp = fs.mkdtempSync(path.join(require("os").tmpdir(), "Graphite compiler "));
@@ -500,6 +556,7 @@ test.skipIf(process.platform !== "win32")("three-file install compiles its reada
     plugin.manifest = { id: "graphite-files", dir: root };
     plugin.app.vault.adapter = { getFullPath: value => value };
     await plugin.onload();
+    await plugin.updateSettings({ pressureSource: "native" });
     const source = plugin.getPenPressureSource();
     expect(plugin.getPenPressureSource()).toBe(source); expect(source.child).toBeNull();
     const launch = source.launch();
