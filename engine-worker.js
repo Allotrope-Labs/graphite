@@ -1486,7 +1486,7 @@ var require_arrows = __commonJS((exports2, module2) => {
     const length = distance(near, outer);
     if (length < 7 || length > Math.min(100, shaft.length * 0.85) || strokeLength({ points }) > length * 1.7 + 4)
       return null;
-    if (distance(near, shaft.tip) > Math.max(3, length * 0.45))
+    if (distance(near, shaft.tip) > Math.max(5, length * 0.62))
       return null;
     const vx = outer.x - near.x, vy = outer.y - near.y;
     let error = 0;
@@ -1494,7 +1494,7 @@ var require_arrows = __commonJS((exports2, module2) => {
       const u = Math.max(0, Math.min(1, ((point.x - near.x) * vx + (point.y - near.y) * vy) / (length * length)));
       error += distance(point, { x: near.x + u * vx, y: near.y + u * vy }) ** 2;
     }
-    if (Math.sqrt(error / 24) > Math.max(4, length * 0.2))
+    if (Math.sqrt(error / 24) > Math.max(4.5, length * 0.24))
       return null;
     const x = outer.x - shaft.tip.x, y = outer.y - shaft.tip.y;
     const back = -x * shaft.tangentX - y * shaft.tangentY;
@@ -1504,7 +1504,7 @@ var require_arrows = __commonJS((exports2, module2) => {
     return { length, back, side, near, far, outer };
   }
   function makeArrow(stroke, shaft, a, b) {
-    if (a.side * b.side >= 0 || Math.max(a.length, b.length) > Math.min(a.length, b.length) * 2.6)
+    if (a.side * b.side >= 0 || Math.max(a.length, b.length) > Math.min(a.length, b.length) * 3)
       return null;
     if (Math.max(a.length, b.length) > shaft.length * 0.72 || a.back < Math.hypot(a.back, a.side) * 0.3 || b.back < Math.hypot(b.back, b.side) * 0.3)
       return null;
@@ -1541,6 +1541,16 @@ var require_arrows = __commonJS((exports2, module2) => {
     tangent.x /= norm;
     tangent.y /= norm;
     const headLength = (a.length + b.length) / 2;
+    const canonicalWing = (wing) => {
+      const back = headLength * Math.cos(Math.PI / 5);
+      const side = Math.sign(wing.side) * headLength * Math.sin(Math.PI / 5);
+      return { length: headLength, side, far: {
+        x: tip.x - tangent.x * back - tangent.y * side,
+        y: tip.y - tangent.y * back + tangent.x * side
+      } };
+    };
+    a = canonicalWing(a);
+    b = canonicalWing(b);
     const control = (wing) => {
       const bow = Math.sign(wing.side) * Math.min(wing.length * 0.06, 3);
       return {
@@ -1643,7 +1653,7 @@ var require_arrows = __commonJS((exports2, module2) => {
     }
     return null;
   }
-  function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
+  function recognizeArrow(stroke, recent, startedAt = stroke.createdAt, lineIds = new Set) {
     if (stroke.primitive || stroke.preserveInk || stroke.points.some((point) => point.move))
       return null;
     const continuous = continuousArrow(stroke);
@@ -1658,7 +1668,8 @@ var require_arrows = __commonJS((exports2, module2) => {
         if (!shaft)
           continue;
         const head = require_primitives().simplifyPoints(stroke.points, 2);
-        if (startedAt - candidate.createdAt <= ARROW_GAP_MS)
+        const originalTip = lineIds.has(candidate.id) && points === candidate.points;
+        if (originalTip || startedAt - candidate.createdAt <= ARROW_GAP_MS)
           for (let apex = 1;apex < head.length - 1; apex += 1) {
             const apexIndex = stroke.points.indexOf(head[apex]);
             const a = fitWing(stroke.points.slice(0, apexIndex + 1), shaft), b = fitWing(stroke.points.slice(apexIndex), shaft);
@@ -1675,7 +1686,7 @@ var require_arrows = __commonJS((exports2, module2) => {
           continue;
         for (const other of candidates.slice(index + 1)) {
           const firstGap = (other.startedAt ?? other.createdAt) - candidate.createdAt;
-          if (firstGap < 0 || firstGap > ARROW_GAP_MS || startedAt - other.createdAt > ARROW_GAP_MS)
+          if (firstGap < 0 || !originalTip && (firstGap > ARROW_GAP_MS || startedAt - other.createdAt > ARROW_GAP_MS))
             continue;
           const previousWing = fitWing(other.points, shaft);
           if (!previousWing)
@@ -1686,7 +1697,7 @@ var require_arrows = __commonJS((exports2, module2) => {
             return { stroke: require_ink_style().inheritCanonicalInk(arrow, [candidate, other, stroke]), consumed: [candidate.id, other.id] };
           }
         }
-        if (startedAt - candidate.createdAt <= ARROW_GAP_MS)
+        if (originalTip || startedAt - candidate.createdAt <= ARROW_GAP_MS)
           pending = true;
       }
       if (startedAt - candidate.createdAt <= ARROW_GAP_MS)
@@ -3298,6 +3309,38 @@ var require_primitives = __commonJS((exports2, module2) => {
       return null;
     return { vertices, score: mean };
   }
+  function fitOpenCorner(points, cellSize, tolerance) {
+    const samples = resamplePath(points, 65);
+    const first = samples[0], last = samples.at(-1);
+    let split = 0, depth = 0;
+    for (let i = 1;i < samples.length - 1; i++) {
+      const d = pointSegmentDistanceSq(samples[i], first, last);
+      if (d > depth) {
+        depth = d;
+        split = i;
+      }
+    }
+    const turn = samples[split];
+    if (!split || axisDeviation(first, turn) > 0.39 * tolerance || axisDeviation(turn, last) > 0.39 * tolerance || cornerDeviation(first, turn, last) > 0.56 * tolerance)
+      return null;
+    for (const [start, end] of [[0, split], [split, samples.length - 1]]) {
+      const a = samples[start], b = samples[end];
+      const length = Math.hypot(b.x - a.x, b.y - a.y);
+      if (length < Math.max(36, 1.5 * cellSize))
+        return null;
+      let error = 0, travel = 0;
+      for (let i = start + 1;i <= end; i++) {
+        const p = samples[i], prev = samples[i - 1];
+        travel += Math.hypot(p.x - prev.x, p.y - prev.y);
+        error += pointSegmentDistanceSq(p, a, b);
+      }
+      if (travel > length * 1.18 || Math.sqrt(error / (end - start)) > length * 0.072 * tolerance)
+        return null;
+    }
+    const vertical = Math.abs(first.y - turn.y) > Math.abs(first.x - turn.x);
+    const corner = vertical ? { ...turn, x: first.x, y: last.y } : { ...turn, x: last.x, y: first.y };
+    return [points[0], corner, points.at(-1)];
+  }
   function detectShape(stroke, options = {}) {
     if (options.automaticFormatting === false || options.recognizeAngles === false && options.recognizeRectangles === false)
       return null;
@@ -3356,6 +3399,19 @@ var require_primitives = __commonJS((exports2, module2) => {
     }
     if (!primitiveEnabled("angle", options))
       return null;
+    if (size >= 36 && stroke.points.length > 4 && !stroke.primitiveSources) {
+      const points2 = fitOpenCorner(stroke.points, cellSize, presetFactor(options.cornerPreset));
+      if (points2)
+        return {
+          kind: "angle",
+          points: points2,
+          vertices: points2,
+          bbox: computeBBox(points2),
+          closed: false,
+          speed: sensitivity.speed,
+          speedFactor: sensitivity.factor
+        };
+    }
     const epsilon = Math.max(2, Math.min(cellSize * PRIMITIVE_DEFAULTS.shapeRdpCells * sensitivity.factor, size * 0.06));
     let vertices = simplifyPoints(stroke.points, epsilon);
     if (vertices.length < 3) {
@@ -9990,6 +10046,19 @@ var require_history = __commonJS((exports2, module2) => {
       this.index -= 1;
       return this.entries[this.index];
     }
+    splitFormatting(count, stroke, raw, formatted) {
+      const ink = { label: "stroke", before: stroke.before, after: raw };
+      const fit = { label: this.entries[this.index - 1].label, before: raw, after: formatted };
+      this.retain(ink);
+      this.retain(fit);
+      for (const entry of this.entries.splice(this.index - count, count, ink, fit))
+        this.release(entry);
+      this.index += 2 - count;
+      while (this.index > 2 && (this.entries.length > this.limit || this.bytes > this.maxBytes)) {
+        this.release(this.entries.shift());
+        this.index--;
+      }
+    }
     redo() {
       if (this.index >= this.entries.length) {
         return null;
@@ -10068,7 +10137,7 @@ var require_snapping = __commonJS((exports2, module2) => {
     const length = Math.hypot(a.x, a.y) * Math.hypot(b.x, b.y);
     return length > 0 ? (a.x * b.x + a.y * b.y) / length : -1;
   }
-  function asPrimitive(stroke, options) {
+  function asPrimitive(stroke, options, finishing = false) {
     if (OPEN_KINDS.has(stroke.primitive) || stroke.primitive === "rectangle") {
       return stroke;
     }
@@ -10082,7 +10151,7 @@ var require_snapping = __commonJS((exports2, module2) => {
     if (shape)
       return shape.stroke;
     const cellSize = options.cellSize || 32;
-    const minimum = Math.max(16, cellSize * 0.5);
+    const minimum = finishing ? 8 : Math.max(16, cellSize * 0.5);
     const line = straightenLineStroke(stroke, { ...options, lineMinVoxels: minimum / cellSize });
     return line ? line.stroke : null;
   }
@@ -10175,6 +10244,18 @@ var require_snapping = __commonJS((exports2, module2) => {
       return null;
     return { ...stroke, primitive: "open-rectangle", primitiveDraft: true, barrier: true, points, bbox: computeBBox(points) };
   }
+  function extendedArms(anchor, tip) {
+    const { points } = anchor.target.stroke;
+    const end = points[anchor.index], bend = neighbour(points, anchor.index);
+    const axis = end.x === bend.x ? "y" : "x";
+    const extended = points.slice();
+    extended[anchor.index] = { ...end, [axis]: tip[axis] };
+    if (points.length === 4) {
+      const opposite = points.length - 1 - anchor.index;
+      extended[opposite] = { ...points[opposite], [axis]: tip[axis] };
+    }
+    return extended;
+  }
   function mergePaths(stroke, points, start, end, options) {
     const a = start && start.join ? start : null;
     const b = end && end.join ? end : null;
@@ -10182,7 +10263,13 @@ var require_snapping = __commonJS((exports2, module2) => {
       return null;
     let joined = points;
     const targets = [];
-    if (a && b && a.target === b.target) {
+    const extension = a?.extend ? a : b?.extend ? b : null;
+    if (extension) {
+      if (a && b)
+        return null;
+      joined = extendedArms(extension, points[a ? 1 : 0]);
+      targets.push(extension.target);
+    } else if (a && b && a.target === b.target) {
       if (a.index === b.index)
         return null;
       joined = joined.concat(oriented(b.target.stroke.points, b.index).slice(1));
@@ -10198,7 +10285,15 @@ var require_snapping = __commonJS((exports2, module2) => {
         targets.push(b.target);
       }
     }
-    const sources = [...new Set(targets.flatMap((target) => target.stroke.primitiveSources || [target.stroke]).concat(stroke.primitiveSources || [stroke]))].sort((a2, b2) => a2.createdAt - b2.createdAt);
+    if (targets.length === 1 && joined.length === 4 && stroke.primitive === "line" && targets[0].stroke.primitive === "angle") {
+      const path = a ? joined : joined.slice().reverse();
+      const opposite = vector(path[1], path[0]);
+      if (distance(path[2], path[3]) < distance(path[0], path[1]) && directionDot(opposite, vector(path[2], path[3])) >= DIRECTION_COS) {
+        const matched = { ...path[3], x: path[2].x + opposite.x, y: path[2].y + opposite.y };
+        joined[a ? 3 : 0] = matched;
+      }
+    }
+    const sources = [...new Set(targets.flatMap((target) => target.stroke.originalStrokes || target.stroke.primitiveSources || [target.stroke]).concat(stroke.primitiveSources || [stroke]))].sort((a2, b2) => a2.createdAt - b2.createdAt);
     const combined = require_ink_style().inheritCanonicalInk({
       ...stroke,
       originIds: originIds(sources),
@@ -10223,14 +10318,19 @@ var require_snapping = __commonJS((exports2, module2) => {
       return null;
     if (rawTargets.length === 0)
       return null;
-    const stroke = asPrimitive(rawStroke, options);
+    const stroke = asPrimitive(rawStroke, options, true);
     if (!stroke || !OPEN_KINDS.has(stroke.primitive))
       return null;
-    if (stroke.primitive === "line" && stroke.anchorStart === true && (!options.deferLines || strokeLength(rawStroke) > 24 * (options.cellSize || 32)))
-      return null;
+    const flick = stroke.primitive === "line" && stroke.anchorStart === true && (!options.deferLines || strokeLength(rawStroke) > 24 * (options.cellSize || 32));
     const radius = Number.isFinite(options.snapDistancePx) ? Math.max(0, options.snapDistancePx) : SNAP_DISTANCE_PX;
     const ends = [stroke.points[0], stroke.points[stroke.points.length - 1]];
+    const short = stroke.primitive === "line" && distance(...ends) <= Math.max(16, (options.cellSize || 32) * 0.5);
     const targets = rawTargets.filter((target) => {
+      const open = ["angle", "open-rectangle"].includes(target.stroke.primitive);
+      if (short && !open)
+        return false;
+      if (flick && !target.stroke.primitiveDraft && !open)
+        return false;
       if (!require_comment_ink().sameInkKind(rawStroke, target.stroke))
         return false;
       const bbox = target.stroke.bbox || computeBBox(target.stroke.points);
@@ -10238,55 +10338,106 @@ var require_snapping = __commonJS((exports2, module2) => {
     }).map((target) => {
       const fitted = asPrimitive(target.stroke, options);
       const assemblyOnly = !target.stroke.primitive && fitted?.primitive === "line" && (!straightenLineStroke(target.stroke, options) || options.isPendingSymbolPath?.(target.stroke));
+      const resume = target.node && stroke.primitive === "line" && !target.stroke.manualTransform && target.stroke.originalStrokes?.length && (target.latest && target.stroke.primitive === "line" || target.stroke.originalStrokes.length > 1 && ["angle", "open-rectangle"].includes(target.stroke.primitive));
+      const draft = target.stroke.primitiveDraft === true || !!resume;
       return {
         ...target,
         assemblyOnly,
-        final: !!target.node || target.expired || !!target.stroke.primitive && target.stroke.primitiveDraft !== true,
+        draft,
+        final: target.expired || !!target.stroke.primitive && !draft,
         stroke: fitted
       };
     }).filter((target) => target.stroke && !(target.assemblyOnly && target.final));
     if (targets.length === 0)
       return null;
     const anchors = targets.flatMap(anchorsFor);
+    for (const anchor of anchors) {
+      const target = anchor.target.stroke;
+      if (!anchor.join || target.primitive !== "open-rectangle" || target.points.length !== 4)
+        continue;
+      const source = target.originalStrokes?.at(-1);
+      if (!source)
+        continue;
+      const adjacent = neighbour(target.points, anchor.index);
+      for (const pair of [[source.points[0], source.points.at(-1)], [source.points.at(-1), source.points[0]]]) {
+        if (distance(pair[0], adjacent) <= radius && directionDot(vector(adjacent, anchor.point), vector(...pair)) >= DIRECTION_COS)
+          anchor.rawPoint = pair[1];
+      }
+    }
     const last = stroke.points.length - 1;
     const choices = [0, last].map((index) => {
       const point = stroke.points[index];
       const away = vector(point, neighbour(stroke.points, index));
-      return anchors.filter((anchor) => {
-        if (distance(point, anchor.point) > Math.min(radius, Math.hypot(away.x, away.y) * 0.4))
-          return false;
+      return anchors.flatMap((anchor) => {
+        const reach = anchor.target.draft ? radius : Math.min(radius, Math.hypot(away.x, away.y) * 0.4);
+        const nearby = distance(point, anchor.point) <= reach;
+        if (!nearby && !(anchor.rawPoint && distance(point, anchor.rawPoint) <= reach))
+          return [];
         const rawEnd = rawStroke.points[index === 0 ? 0 : rawStroke.points.length - 1];
         if (anchor.target.assemblyOnly && distance(rawEnd, anchor.point) > radius)
-          return false;
-        if (!allowsContinuation(anchor.target.stroke, anchor.index, away))
-          return false;
-        return !anchor.join || allowsContinuation(stroke, index, vector(anchor.point, neighbour(anchor.target.stroke.points, anchor.index)));
+          return [];
+        if (!allowsContinuation(anchor.target.stroke, anchor.index, away)) {
+          if (!nearby || !(anchor.target.draft || anchor.target.node) || stroke.primitive !== "line")
+            return [];
+          const target = anchor.target.stroke;
+          const outward = vector(neighbour(target.points, anchor.index), anchor.point);
+          const dot = directionDot(outward, away);
+          if (dot >= DIRECTION_COS && anchor.join && (target.primitive === "angle" || target.primitive === "open-rectangle" && target.points.length === 4)) {
+            return [{ ...anchor, extend: true }];
+          }
+          return dot >= DIRECTION_COS || Math.abs(dot) <= 0.5 ? [{ ...anchor, join: false }] : [];
+        }
+        if (anchor.join && !allowsContinuation(stroke, index, vector(anchor.point, neighbour(anchor.target.stroke.points, anchor.index))))
+          return [];
+        return [anchor];
       }).sort((a, b) => distance(point, a.point) - distance(point, b.point)).slice(0, 6);
     });
-    let best = null;
+    const pairs = [];
     for (const start of choices[0].concat(null)) {
       for (const end of choices[1].concat(null)) {
-        if (!start && !end)
-          continue;
-        if (start && end && distance(start.point, end.point) < 8)
-          continue;
-        const points = snapPoints(stroke, start, end);
-        if (!points)
-          continue;
-        const merged = mergePaths(stroke, points, start, end, options);
-        const snapped = { ...stroke, points, bbox: computeBBox(points) };
-        if ([start, end].some((anchor) => anchor?.target.assemblyOnly) && (!merged || merged.stroke.primitive === "line"))
-          continue;
-        if (options.deferLines && (merged?.stroke || snapped).primitive === "line")
-          continue;
-        const count = Number(Boolean(start)) + Number(Boolean(end));
-        const score = count * 100 + (merged ? 25 : 0) - (start ? distance(stroke.points[0], start.point) : 0) - (end ? distance(stroke.points[last], end.point) : 0);
-        if (!best || score > best.score) {
-          const result = merged ? merged.stroke : snapped;
-          if (!require_recognition_options().primitiveEnabled(result.primitive, options))
+        if (start || end)
+          pairs.push([start, end]);
+      }
+    }
+    if (stroke.primitive === "line" && options.recognizeRectangles !== false) {
+      for (const side of [0, 1]) {
+        for (const anchor of choices[side]) {
+          const target = anchor.target.stroke;
+          if (target.primitive !== "open-rectangle" || ![0, target.points.length - 1].includes(anchor.index) || !allowsContinuation(target, anchor.index, vector(ends[side], ends[1 - side])))
             continue;
-          best = { score, stroke: result, targets: merged ? merged.targets : [] };
+          const other = anchors.find((item) => item.target === anchor.target && item.index === target.points.length - 1 - anchor.index);
+          const length = distance(ends[0], ends[1]);
+          const gap = distance(anchor.point, other.point);
+          if (length > gap * 1.75 || length < Math.min(gap * 0.25, 10))
+            continue;
+          if (!choices[1 - side].includes(other))
+            pairs.push(side ? [other, anchor] : [anchor, other]);
         }
+      }
+    }
+    let best = null;
+    for (const [start, end] of pairs) {
+      if (start && end && (start.extend || end.extend))
+        continue;
+      if (start?.join && end?.join && start.target !== end.target && (start.target.node || end.target.node))
+        continue;
+      if (start && end && distance(start.point, end.point) < 8)
+        continue;
+      const points = snapPoints(stroke, start, end);
+      if (!points)
+        continue;
+      const merged = mergePaths(stroke, points, start, end, options);
+      const result = merged?.stroke || { ...stroke, points, bbox: computeBBox(points) };
+      if ([start, end].some((anchor) => anchor?.target.assemblyOnly) && (!merged || result.primitive === "line"))
+        continue;
+      if (options.deferLines && result.primitive === "line" && ![start, end].some((anchor) => anchor?.target.draft || anchor?.target.final))
+        continue;
+      const count = Number(Boolean(start)) + Number(Boolean(end));
+      const score = count * 100 + (merged ? 25 : 0) - (start ? Math.min(80, distance(stroke.points[0], start.point)) : 0) - (end ? Math.min(80, distance(stroke.points[last], end.point)) : 0);
+      if (!best || score > best.score) {
+        if (!require_recognition_options().primitiveEnabled(result.primitive, options))
+          continue;
+        best = { score, stroke: result, targets: merged ? merged.targets : [] };
       }
     }
     if (best && best.stroke.primitive === "line") {
@@ -14459,7 +14610,7 @@ var require_engine = __commonJS((exports2, module2) => {
           this.highlights.reconcile();
         }
         if (before)
-          this.history.record({ label, before, after: this.document.captureHistoryState() });
+          this.history.record({ label, strokeId: stroke.id, before, after: this.document.captureHistoryState() });
       };
       if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
         this.lastStrokeChange.nodesChanged = true;
@@ -14579,7 +14730,7 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       this.recentGestureStrokes.sort((a, b) => a.createdAt - b.createdAt);
       let writingPending = false;
-      let arrow = this.options.arrowGestures ? recognizeArrow(stroke, this.recentGestureStrokes, startedAt) : null;
+      let arrow = this.options.arrowGestures ? this.matchArrow(stroke, startedAt) : null;
       if (arrow?.stroke && deferLines && !meta.resolveWriting && uncertainPrimitive(arrow.stroke, this.options)) {
         for (const id of arrow.consumed) {
           const source = this.document.getWetStroke(id);
@@ -14606,13 +14757,18 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       if (flow.text && !arrow?.pending)
         return keepWriting();
+      const latestContact = this.getContentStrokes().reduce((last, item) => item.createdAt <= startedAt && (!last || item.createdAt > last.createdAt) ? item : last, null);
       const targets = this.document.wetStrokes.filter((item) => !item.writingText).map((item) => ({
         stroke: item,
-        expired: startedAt - item.createdAt > 4000
+        expired: item.primitive === "line" && item !== latestContact && startedAt - item.createdAt > 4000
       }));
       for (const node of this.document.nodes) {
         if ((node.kind === "line" || node.kind === "shape") && node.strokes.length === 1) {
-          targets.push({ node, stroke: { ...node.strokes[0], primitive: node.primitive || node.strokes[0].primitive } });
+          targets.push({
+            node,
+            latest: node.strokes[0] === latestContact,
+            stroke: { ...node.strokes[0], primitive: node.primitive || node.strokes[0].primitive }
+          });
         }
       }
       let snapped = arrow && arrow.pending || this.options.geometrySnap === false ? null : snapPrimitiveStroke(stroke, targets, {
@@ -14662,6 +14818,8 @@ var require_engine = __commonJS((exports2, module2) => {
       if (saved.length > 0) {
         this.lastStrokeChange.nodesChanged = true;
         const node = saved[0].node;
+        delete stroke.primitiveDraft;
+        delete stroke.primitiveSources;
         node.strokes = [stroke];
         node.bbox = stroke.bbox;
         node.primitive = stroke.primitive;
@@ -14721,6 +14879,32 @@ var require_engine = __commonJS((exports2, module2) => {
     deleteHighlight(id, options) {
       return this.highlights.delete(id, options);
     }
+    matchArrow(stroke, startedAt) {
+      const contacts = [];
+      for (const item of this.getContentStrokes()) {
+        if (item.createdAt > startedAt || contacts.length === 2 && item.createdAt < contacts[0].createdAt)
+          continue;
+        for (const source of item.originalStrokes?.slice(-2) || [item]) {
+          contacts.push({ item, source, createdAt: source.createdAt });
+          contacts.sort((a, b) => a.createdAt - b.createdAt);
+          if (contacts.length > 2)
+            contacts.shift();
+        }
+      }
+      const lineIds = new Set, recent = [];
+      for (const { item, source } of contacts) {
+        if (item.preserveInk || item.writingText || item.manualTransform || !sameInkKind(stroke, item))
+          continue;
+        if (item.primitive === "line" && item.originalStrokes?.length === 1) {
+          if (!item.primitiveDraft && !this.history.entries.slice(0, this.history.index).some((entry) => entry.strokeId === item.id))
+            continue;
+          lineIds.add(item.id);
+          recent.push(source);
+        } else if (!item.primitive)
+          recent.push(item);
+      }
+      return recognizeArrow(stroke, recent, startedAt, lineIds);
+    }
     reprocessArrows() {
       this.resolvePendingPrimitives();
       const before = this.document.captureHistoryState();
@@ -14734,7 +14918,7 @@ var require_engine = __commonJS((exports2, module2) => {
           return gap >= 0 && gap <= ARROW_GAP_MS ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest;
         }, startedAt);
         recent = recent.filter((item) => item.createdAt <= startedAt && windowStart - item.createdAt <= ARROW_GAP_MS);
-        const result = recognizeArrow(stroke, recent, startedAt);
+        const result = recognizeArrow(stroke, recent.slice(-2), startedAt);
         if (!result?.stroke) {
           recent.push({ ...stroke, startedAt });
           continue;
@@ -14881,9 +15065,27 @@ var require_engine = __commonJS((exports2, module2) => {
       });
       return true;
     }
+    prepareFormattingUndo() {
+      const { entries, index } = this.history;
+      const latest = entries[index - 1];
+      const compiled = latest?.label === "compile";
+      const input = entries[index - (compiled ? 2 : 1)];
+      if (!input?.strokeId || !["stroke", "arrow"].includes(input.label))
+        return;
+      const fitted = this.getContentStrokes().find((item) => item.id === input.strokeId);
+      if (!fitted?.primitive || fitted.primitive === "symbol" || fitted.primitive === "checkbox")
+        return;
+      const source = fitted.originalStrokes?.find((item) => item.id === input.strokeId);
+      if (!source)
+        return;
+      const raw = { ...source, bbox: computeBBox(source.points), preserveInk: true };
+      const state = { ...input.before, wetStrokes: input.before.wetStrokes.concat(raw) };
+      this.history.splitFormatting(compiled ? 2 : 1, input, state, this.document.captureHistoryState());
+    }
     undo() {
       this.symbolSuggestions = [];
       this.recentGestureStrokes = [];
+      this.prepareFormattingUndo();
       const entry = this.history.undo();
       if (!entry) {
         return null;
@@ -14895,7 +15097,7 @@ var require_engine = __commonJS((exports2, module2) => {
           continue;
         for (const source of require_ink_sources().inkSources([stroke])) {
           const original = originals.get(source.id);
-          if (original && !original.primitive)
+          if (original && !original.primitive && (source.id === stroke.id || stroke.primitive === "symbol" || entry.label === "arrows"))
             this.rejectedFormattingIds.add(source.id);
         }
       }
@@ -15262,7 +15464,16 @@ var require_background_processor = __commonJS((exports2, module2) => {
             ellipse: node.ellipse,
             bbox: node.bbox,
             strokes: node.strokes.map((s) => s.id)
-          })).map((node) => ({ id: node.id, ellipse: node.ellipse, bbox: node.bbox, strokes: node.strokes.map((s) => s.id) })) : undefined,
+          })).map((node) => ({
+            id: node.id,
+            ellipse: node.ellipse,
+            bbox: node.bbox,
+            kind: node.kind,
+            primitive: node.primitive,
+            closed: node.closed,
+            barrier: node.barrier,
+            strokes: node.strokes.map((s) => s.id)
+          })) : undefined,
           grid: {
             delta: true,
             owners: ownerUpdates,

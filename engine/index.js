@@ -721,7 +721,7 @@ class GraphiteEngine {
       // A pending-ink replay temporarily removes every source in the batch.
       // Resolve lineage only when all replacements exist, just like links.
       if(!meta.deferLinkPruning){pruneStrokeLinks(this.document);this.highlights.reconcile();}
-      if (before) this.history.record({label,before,after:this.document.captureHistoryState()});
+      if (before) this.history.record({label,strokeId:stroke.id,before,after:this.document.captureHistoryState()});
     };
     if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
       this.lastStrokeChange.nodesChanged = true;
@@ -828,7 +828,7 @@ class GraphiteEngine {
     }
     this.recentGestureStrokes.sort((a, b) => a.createdAt - b.createdAt);
     let writingPending=false;
-    let arrow = this.options.arrowGestures ? recognizeArrow(stroke, this.recentGestureStrokes, startedAt) : null;
+    let arrow = this.options.arrowGestures ? this.matchArrow(stroke, startedAt) : null;
     if(arrow?.stroke&&deferLines&&!meta.resolveWriting&&uncertainPrimitive(arrow.stroke,this.options)){
       for(const id of arrow.consumed){
         const source=this.document.getWetStroke(id);
@@ -849,11 +849,14 @@ class GraphiteEngine {
       return stroke;
     }
     if(flow.text&&!arrow?.pending)return keepWriting();
+    const latestContact = this.getContentStrokes().reduce((last,item) =>
+      item.createdAt <= startedAt && (!last || item.createdAt > last.createdAt) ? item : last, null);
     const targets = this.document.wetStrokes.filter(item=>!item.writingText).map((item) => ({ stroke: item,
-      expired: startedAt - item.createdAt > 4000 }));
+      expired: item.primitive === "line" && item !== latestContact && startedAt - item.createdAt > 4000 }));
     for (const node of this.document.nodes) {
       if ((node.kind === "line" || node.kind === "shape") && node.strokes.length === 1) {
-        targets.push({ node, stroke: { ...node.strokes[0], primitive: node.primitive || node.strokes[0].primitive } });
+        targets.push({ node, latest:node.strokes[0] === latestContact,
+          stroke: { ...node.strokes[0], primitive: node.primitive || node.strokes[0].primitive } });
       }
     }
     let snapped = arrow && arrow.pending || this.options.geometrySnap === false ? null : snapPrimitiveStroke(stroke, targets, {
@@ -897,6 +900,8 @@ class GraphiteEngine {
     if (saved.length > 0) {
       this.lastStrokeChange.nodesChanged = true;
       const node = saved[0].node;
+      delete stroke.primitiveDraft;
+      delete stroke.primitiveSources;
       node.strokes = [stroke];
       node.bbox = stroke.bbox;
       node.primitive = stroke.primitive;
@@ -949,6 +954,32 @@ class GraphiteEngine {
   addHighlightSteps(points,options) { return this.highlights.addSteps(points,options); }
   deleteHighlight(id,options) { return this.highlights.delete(id,options); }
 
+  matchArrow(stroke, startedAt) {
+    // Count contacts, including unrelated ink and both sides of a merged
+    // corner. Keep the longer recentGestureStrokes window for digit guards.
+    const contacts = [];
+    for (const item of this.getContentStrokes()) {
+      if (item.createdAt > startedAt || (contacts.length === 2 && item.createdAt < contacts[0].createdAt)) continue;
+      for (const source of item.originalStrokes?.slice(-2) || [item]) {
+        contacts.push({item, source, createdAt:source.createdAt});
+        contacts.sort((a,b) => a.createdAt - b.createdAt);
+        if (contacts.length > 2) contacts.shift();
+      }
+    }
+    const lineIds = new Set(), recent = [];
+    for (const {item,source} of contacts) {
+      if (item.preserveInk || item.writingText || item.manualTransform || !sameInkKind(stroke,item)) continue;
+      if (item.primitive === "line" && item.originalStrokes?.length === 1) {
+        // A preview may have moved the visible endpoint. Only a new line
+        // from this session can be promoted once it has been compiled.
+        if (!item.primitiveDraft && !this.history.entries.slice(0,this.history.index).some(entry => entry.strokeId === item.id)) continue;
+        lineIds.add(item.id);
+        recent.push(source);
+      } else if (!item.primitive) recent.push(item);
+    }
+    return recognizeArrow(stroke, recent, startedAt, lineIds);
+  }
+
   reprocessArrows() {
     this.resolvePendingPrimitives();
     const before = this.document.captureHistoryState();
@@ -965,7 +996,7 @@ class GraphiteEngine {
         return gap >= 0 && gap <= ARROW_GAP_MS ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest;
       }, startedAt);
       recent = recent.filter((item) => item.createdAt <= startedAt && windowStart - item.createdAt <= ARROW_GAP_MS);
-      const result = recognizeArrow(stroke, recent, startedAt);
+      const result = recognizeArrow(stroke, recent.slice(-2), startedAt);
       if (!result?.stroke) {
         recent.push({ ...stroke, startedAt });
         continue;
@@ -1104,9 +1135,27 @@ class GraphiteEngine {
     return true;
   }
 
+  prepareFormattingUndo() {
+    const { entries, index } = this.history;
+    const latest = entries[index - 1];
+    const compiled = latest?.label === "compile";
+    const input = entries[index - (compiled ? 2 : 1)];
+    if (!input?.strokeId || !["stroke", "arrow"].includes(input.label)) return;
+    const fitted = this.getContentStrokes().find(item => item.id === input.strokeId);
+    if (!fitted?.primitive || fitted.primitive === "symbol" || fitted.primitive === "checkbox") return;
+    const source = fitted.originalStrokes?.find(item => item.id === input.strokeId);
+    if (!source) return;
+    // Undo just the latest contact's fit. Earlier sides keep their exact draft
+    // state and can still accept a replacement side from either direction.
+    const raw = { ...source, bbox:computeBBox(source.points), preserveInk:true };
+    const state = { ...input.before, wetStrokes:input.before.wetStrokes.concat(raw) };
+    this.history.splitFormatting(compiled ? 2 : 1, input, state, this.document.captureHistoryState());
+  }
+
   undo() {
     this.symbolSuggestions = [];
     this.recentGestureStrokes = [];
+    this.prepareFormattingUndo();
     const entry = this.history.undo();
     if (!entry) {
       return null;
@@ -1120,7 +1169,8 @@ class GraphiteEngine {
       if(!stroke.primitive)continue;
       for(const source of require("./ink-sources").inkSources([stroke])){
         const original=originals.get(source.id);
-        if(original&&!original.primitive)this.rejectedFormattingIds.add(source.id);
+        if(original&&!original.primitive && (source.id === stroke.id || stroke.primitive === "symbol" || entry.label === "arrows"))
+          this.rejectedFormattingIds.add(source.id);
       }
     }
     this.document.restoreState(entry.before);

@@ -79,7 +79,8 @@ function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
         transferredPoints:packed.samples.length/4,transferredStrokes:packed.strokes.length},
       nodeVdb,
       nodeGeometry:operation!=="compile"?document.nodes.filter(node=>!equalValue(beforeNodes.get(node.id),{
-        ellipse:node.ellipse,bbox:node.bbox,strokes:node.strokes.map(s=>s.id)})).map(node=>({id:node.id,ellipse:node.ellipse,bbox:node.bbox,strokes:node.strokes.map(s=>s.id)})):undefined,
+        ellipse:node.ellipse,bbox:node.bbox,strokes:node.strokes.map(s=>s.id)})).map(node=>({id:node.id,ellipse:node.ellipse,bbox:node.bbox,
+          kind:node.kind,primitive:node.primitive,closed:node.closed,barrier:node.barrier,strokes:node.strokes.map(s=>s.id)})):undefined,
       grid:{delta:true,owners:ownerUpdates,
         barriers:equalValue(beforeBarriers,document.barrierCells)?undefined:document.barrierCells}};
     return result;

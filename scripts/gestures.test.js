@@ -554,7 +554,7 @@ describe("arrow primitive gestures", () => {
     }
   });
 
-  test("the last pen coordinate is retained whether a head finishes at a wing or at the apex", () => {
+  test("the original pen endpoint is retained in the source while the fitted head follows the tangent", () => {
     for(const mode of ["continuous","shaft-wing","v-head","three-apex"]) for(const rotation of [.31,2.1]) {
       const instance=engine(),raw=mode==="continuous" ? [path([[0,0],[200,0],[173,-20],[200,0],[176,23]])]
         : mode==="shaft-wing" ? [path([[0,0],[200,0],[173,-20]]),path([[200,0],[176,23]])]
@@ -566,7 +566,11 @@ describe("arrow primitive gestures", () => {
       expect(arrow.primitive,mode).toBe("arrow");
       expect({x:arrow.points[0].x,y:arrow.points[0].y}).toEqual({x:transformed[0][0].x,y:transformed[0][0].y});
       const last=transformed.at(-1).at(-1);
-      expect({x:arrow.points.at(-1).x,y:arrow.points.at(-1).y}).toEqual({x:last.x,y:last.y});
+      expect(arrow.originalStrokes.at(-1).points.at(-1)).toMatchObject({x:last.x,y:last.y});
+      const [a,,tip,,b]=arrow.arrow.headCurve, control=arrow.arrow.shaftCurve[2];
+      expect(Math.hypot(a.x-tip.x,a.y-tip.y)).toBeCloseTo(arrow.arrow.headLength,8);
+      expect(Math.hypot(b.x-tip.x,b.y-tip.y)).toBeCloseTo(arrow.arrow.headLength,8);
+      expect((a.x-b.x)*(tip.x-control.x)+(a.y-b.y)*(tip.y-control.y)).toBeCloseTo(0,8);
       if(mode==="three-apex")expect(arrow.arrow.shaft.at(-1)).toEqual({x:last.x,y:last.y});
     }
   });
@@ -603,13 +607,14 @@ describe("arrow primitive gestures", () => {
     expect(instance.addStroke(path([[200,0],[175,20]]),{startedAt:6300,createdAt:10000}).primitive).toBe("arrow");
   });
 
-  test("smooth pen head keeps the user's unequal arms, exact apex and stable preview", () => {
+  test("smooth pen head mirrors unequal arms around the shaft and stays stable through preview", () => {
     const instance = engine();
     const arrow = instance.addStroke(path([[0,0],[200,0],[170,-18],[200,0],[176,23]]));
     const head = arrow.arrow.head;
     const a=head[0], b=head.at(-1), tip=arrow.arrow.shaft.at(-1);
-    expect(a).toEqual({x:170,y:-18});
-    expect(b).toEqual({x:176,y:23});
+    expect(a.x).toBeCloseTo(b.x,8);
+    expect(a.y).toBeCloseTo(-b.y,8);
+    expect(arrow.arrow.headLength).toBeCloseTo((Math.hypot(30,18)+Math.hypot(24,23))/2,8);
     expect(head).toContainEqual(tip);
     expect({x:arrow.points.at(-1).x,y:arrow.points.at(-1).y}).toEqual(b);
     expect(head.some((point) => Math.abs(point.y-tip.y)>2 && Math.abs(point.y-tip.y)<8)).toBe(true);
@@ -637,7 +642,8 @@ describe("arrow primitive gestures", () => {
     expect(instance.getWetStrokes()).toHaveLength(0);
     expect(instance.undo()).toBe("compile");
     expect(instance.getNodes()).toHaveLength(0);
-    expect(instance.getWetStrokes()).toHaveLength(1);
+    expect(instance.getWetStrokes()).toHaveLength(3);
+    expect(instance.getWetStrokes().at(-1).preserveInk).toBe(true);
     expect(instance.redo()).toBe("compile");
     const loaded = engine(); loaded.load(instance.serialize());
     expect(loaded.getNodes()[0].arrow).toEqual(arrow.arrow);
@@ -646,18 +652,30 @@ describe("arrow primitive gestures", () => {
     expect(loaded.getNodes()[0].closed).toBe(false);
   });
 
-  test("a compiled line never turns into a later arrow", () => {
-    for (const mode of ["compile"]) {
+  test("the next two contacts can complete a line after a pause, preview or compile", () => {
+    for (const mode of ["compile","preview"]) {
       const instance = engine();
       instance.addStroke(path([[0,0],[200,0]]), {createdAt:1000});
       if (mode === "preview") instance.preparePrimitiveStrokes(); else instance.compileWetStrokes();
-      const original = instance.getContentStrokes()[0], points = original.points;
-      instance.addStroke(path([[200,0],[175,-20]]), {createdAt:1300});
-      instance.addStroke(path([[200,0],[175,20]]), {createdAt:1600});
-      instance.reprocessArrows();
-      expect(instance.getContentStrokes().find(stroke => stroke.id === original.id).primitive).toBe("line");
-      expect(original.points).toBe(points);
-      expect(instance.getContentStrokes().some(stroke => stroke.primitive === "arrow")).toBe(false);
+      expect(instance.getContentStrokes()[0].primitive).toBe("line");
+      instance.addStroke(path([[200,0],[175,-20]]), {createdAt:6500});
+      instance.preparePrimitiveStrokes();
+      instance.addStroke(path([[200,0],[175,20]]), {createdAt:12000});
+      expect(instance.getContentStrokes().map(s=>s.primitive)).toEqual(["arrow"]);
+      instance.undo();expect(instance.getContentStrokes().some(s=>s.primitive==="line")).toBe(true);
+    }
+  });
+
+  test("a loose head at the original pen tip can skip one unrelated contact, but not two", () => {
+    for(const skipped of [0,1,2]) {
+      const instance=engine();
+      instance.addStroke(path([[0,0],[240,55]]),{createdAt:1000});
+      instance.preparePrimitiveStrokes();
+      expect(instance.getContentStrokes()[0].primitive).toBe("line");
+      for(let i=0;i<skipped;i++)instance.addStroke([{x:500,y:500+i}],{createdAt:2000+i});
+      const arrow=instance.addStroke(path([[221,36],[252,56],[218,70]]),{createdAt:7000});
+      expect(arrow.primitive==="arrow").toBe(skipped<2);
+      if (skipped<2) expect(arrow.arrow.shaft.at(-1)).toEqual({x:240,y:55});
     }
   });
 

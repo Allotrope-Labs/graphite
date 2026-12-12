@@ -43,6 +43,21 @@ class HistoryStack {
     return this.entries[this.index];
   }
 
+  // Materialize the intermediate pen state only when formatting is undone.
+  // Keep any later redo entries, including edits made after a preview.
+  splitFormatting(count, stroke, raw, formatted) {
+    const ink = { label:"stroke", before:stroke.before, after:raw };
+    const fit = { label:this.entries[this.index - 1].label, before:raw, after:formatted };
+    this.retain(ink);
+    this.retain(fit);
+    for (const entry of this.entries.splice(this.index - count, count, ink, fit)) this.release(entry);
+    this.index += 2 - count;
+    while (this.index > 2 && (this.entries.length > this.limit || this.bytes > this.maxBytes)) {
+      this.release(this.entries.shift());
+      this.index--;
+    }
+  }
+
   redo() {
     if (this.index >= this.entries.length) {
       return null;

@@ -47,7 +47,8 @@ describe("comment ink identity", () => {
         const angle = engine.getContentStrokes()[0];
         expect(angle).toMatchObject({ primitive: "angle", comment: true });
         expect(angle.primitiveSources.map(isComment)).toEqual([true, true]);
-        engine.undo(); expect(engine.getContentStrokes()).toHaveLength(1);
+        engine.undo(); expect(engine.getContentStrokes()).toHaveLength(2);
+        expect(engine.getContentStrokes()[1]).toMatchObject({id:"b",comment:true,preserveInk:true});
         engine.redo(); const loaded = makeEngine(); loaded.load(engine.serialize());
         expect(loaded.getContentStrokes()[0].primitiveSources.map(isComment)).toEqual([true, true]);
         loaded.preparePrimitiveStrokes(); loaded.compileWetStrokes();

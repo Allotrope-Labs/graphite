@@ -35,7 +35,9 @@ describe("long writing regressions", () => {
     expect(deferred.getContentStrokes()).toEqual(direct.getContentStrokes());
     expect(deferred.getContentStrokes()[0].primitive).toBe("arrow");
     expect(deferred.history.undoCount).toBe(1); expect(deferred.undo()).toBe("stroke");
-    expect(deferred.getContentStrokes()).toHaveLength(0);
+    expect(deferred.getContentStrokes()[0]).toMatchObject({points,preserveInk:true});
+    deferred.undo();expect(deferred.getContentStrokes()).toHaveLength(0);
+    deferred.redo();
     deferred.redo(); deferred.preparePrimitiveStrokes({ symbols: false });
     expect(deferred.getContentStrokes()).toEqual(direct.getContentStrokes());
   });

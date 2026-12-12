@@ -286,7 +286,8 @@ describe("alternative tool group", () => {
       const contour=require("./fixtures/contours").waves[0].map(([x,y])=>({x:300+x,y:300+y}));
       const shape=engine.addStroke(contour,{id:"inherited",createdAt:10000});
       expect(shape.primitive).toBe("wave");expect(shape.color).toBe(TEST_TEXT_COLOR);
-      expect(engine.undo()).toBe("stroke");expect(engine.getContentStrokes().some(stroke=>stroke.id==="inherited")).toBe(false);
+      expect(engine.undo()).toBe("stroke");
+      expect(engine.getContentStrokes().find(stroke=>stroke.id==="inherited")).toMatchObject({preserveInk:true,points:shape.originalStrokes[0].points});
       expect(engine.redo()).toBe("stroke");
       expect(engine.getContentStrokes().find(stroke=>stroke.id==="inherited").color).toBe(TEST_TEXT_COLOR);
       engine.preparePrimitiveStrokes();engine.compileWetStrokes();

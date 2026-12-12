@@ -322,6 +322,22 @@ describe("shape recognition", () => {
     expect(detectShape(createStroke(pathPoints([[0, 0], [200, 0], [200, 120], [0, 120]])))?.kind).toBe("open-rectangle");
   });
 
+  test("a bowed arm, a tilted stem and a short pen-up hook still form right angles", () => {
+    for (const vertices of [
+      [[814,197],[820,250],[815,345],[906,330],[998,337]],
+      [[598,203],[573,288],[628,294],[638,288]],
+      [[701,462],[704,428],[694,387],[638,401],[569,407]],
+      [[1659,635],[1658,729],[1580,736],[1585,734]]
+    ]) {
+      for (const order of [vertices,vertices.slice().reverse()]) {
+        const result=detectShape(createStroke(pathPoints(order)),{cellSize:16});
+        expect(result?.kind).toBe("angle");
+        const [a,b,c]=result.points;
+        expect(Math.abs((a.x-b.x)*(c.x-b.x)+(a.y-b.y)*(c.y-b.y))).toBe(0);
+      }
+    }
+  });
+
   test("arcs, repeated loops and angular closed shapes are not ellipses", () => {
     const hexagon = Array.from({ length: 7 }, (_, index) => [
       120 * Math.cos(index * Math.PI / 3), 120 * Math.sin(index * Math.PI / 3)
@@ -845,7 +861,7 @@ describe("preview and compilation", () => {
       expect(loaded.getContentStrokes().find(stroke => stroke.id === ellipse.id).ellipse).toEqual(expanded);
       expect(engine.undo()).toBe("stroke");
       if (before) expect(engine.getContentStrokes().find(stroke => stroke.id === ellipse.id).ellipse).toEqual(before);
-      else expect(engine.getContentStrokes().some(stroke => stroke.id === ellipse.id)).toBe(false);
+      else expect(engine.getContentStrokes().find(stroke => stroke.id === ellipse.id)).toMatchObject({preserveInk:true,points:ellipse.originalStrokes[0].points});
       expect(engine.redo()).toBe("stroke");
       expect(engine.getContentStrokes().find(stroke => stroke.id === ellipse.id).ellipse).toEqual(expanded);
     }
@@ -906,6 +922,8 @@ describe("preview and compilation", () => {
     expect(record.nodes.find((node) => node.primitive === "ellipse").ellipse).toEqual(before);
     expect(record.nodes.filter((node) => node.kind === "shape")).toHaveLength(1);
     expect(engine.undo()).toBe("compile");
+    expect(engine.getWetStrokes().find(stroke => stroke.id === preview.id).preserveInk).toBe(true);
+    engine.redo();
     engine.compileWetStrokes();
     expect(engine.getNodes().find((node) => node.primitive === "ellipse").ellipse).toEqual(before);
   });

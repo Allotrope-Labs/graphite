@@ -78,14 +78,14 @@ function fitWing(points, shaft) {
   const outer = points.reduce((best, point) => distance(point, shaft.tip) > distance(best, shaft.tip) ? point : best, far);
   const length = distance(near, outer);
   if (length < 7 || length > Math.min(100, shaft.length * 0.85) || strokeLength({ points }) > length * 1.7 + 4) return null;
-  if (distance(near, shaft.tip) > Math.max(3, length * 0.45)) return null;
+  if (distance(near, shaft.tip) > Math.max(5, length * 0.62)) return null;
   const vx = outer.x - near.x, vy = outer.y - near.y;
   let error = 0;
   for (const point of samplePath(points, 24)) {
     const u = Math.max(0, Math.min(1, ((point.x-near.x)*vx+(point.y-near.y)*vy)/(length*length)));
     error += distance(point, {x:near.x+u*vx,y:near.y+u*vy}) ** 2;
   }
-  if (Math.sqrt(error/24) > Math.max(4, length*0.2)) return null;
+  if (Math.sqrt(error/24) > Math.max(4.5, length*0.24)) return null;
   const x = outer.x - shaft.tip.x, y = outer.y - shaft.tip.y;
   const back = -x * shaft.tangentX - y * shaft.tangentY;
   const side = -x * shaft.tangentY + y * shaft.tangentX;
@@ -94,7 +94,7 @@ function fitWing(points, shaft) {
 }
 
 function makeArrow(stroke, shaft, a, b) {
-  if (a.side * b.side >= 0 || Math.max(a.length, b.length) > Math.min(a.length, b.length) * 2.6) return null;
+  if (a.side * b.side >= 0 || Math.max(a.length, b.length) > Math.min(a.length, b.length) * 3) return null;
   // The shaft must dominate the head. Two intersecting strokes of a digit/#
   // can otherwise supply long, shallow "wings" around an arbitrary endpoint.
   if (Math.max(a.length, b.length) > shaft.length * 0.72 ||
@@ -123,6 +123,16 @@ function makeArrow(stroke, shaft, a, b) {
   const norm = Math.hypot(tangent.x, tangent.y);
   tangent.x /= norm; tangent.y /= norm;
   const headLength = (a.length + b.length) / 2;
+  // Mirror a single head about the actual cubic tangent. Only its scale and
+  // traversal order come from the pen, including for strongly curved shafts.
+  const canonicalWing = wing => {
+    const back = headLength * Math.cos(Math.PI / 5);
+    const side = Math.sign(wing.side) * headLength * Math.sin(Math.PI / 5);
+    return { length:headLength, side, far:{ x:tip.x - tangent.x * back - tangent.y * side,
+      y:tip.y - tangent.y * back + tangent.x * side } };
+  };
+  a = canonicalWing(a);
+  b = canonicalWing(b);
   const control = wing => {
     const bow = Math.sign(wing.side) * Math.min(wing.length * .06, 3);
     return { x:(tip.x + wing.far.x) / 2 - tangent.y * 2 * bow,
@@ -137,8 +147,7 @@ function makeArrow(stroke, shaft, a, b) {
   });
   const controlA = control(a), controlB = control(b);
   const left = arm(a, controlA), right = arm(b, controlB);
-  // Each arm is a clean quadratic, with the real apex and outer endpoints
-  // retained. The canonical path and stored ink describe exactly the same head.
+  // Sample the same quadratics used by the vector renderer.
   const head = left.slice().reverse().concat(right.slice(1));
   const all = shaftPoints.concat(left.slice(1), left.slice(0, -1).reverse(), right.slice(1),
     endsAtApex ? right.slice(0, -1).reverse() : []);
@@ -202,7 +211,7 @@ function continuousArrow(stroke) {
   return null;
 }
 
-function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
+function recognizeArrow(stroke, recent, startedAt = stroke.createdAt, lineIds = new Set()) {
   if (stroke.primitive || stroke.preserveInk || stroke.points.some(point=>point.move)) return null;
   const continuous = continuousArrow(stroke);
   if (continuous) return { stroke: continuous, consumed: [] };
@@ -215,7 +224,8 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
       const shaft = fitShaft(points);
       if (!shaft) continue;
       const head = require("./primitives").simplifyPoints(stroke.points, 2);
-      if (startedAt - candidate.createdAt <= ARROW_GAP_MS) for (let apex = 1; apex < head.length - 1; apex += 1) {
+      const originalTip = lineIds.has(candidate.id) && points === candidate.points;
+      if (originalTip || startedAt - candidate.createdAt <= ARROW_GAP_MS) for (let apex = 1; apex < head.length - 1; apex += 1) {
         const apexIndex=stroke.points.indexOf(head[apex]);
         const a = fitWing(stroke.points.slice(0,apexIndex+1), shaft), b = fitWing(stroke.points.slice(apexIndex), shaft);
         if (a && b) {
@@ -227,13 +237,13 @@ function recognizeArrow(stroke, recent, startedAt = stroke.createdAt) {
       if (!wing) continue;
       for (const other of candidates.slice(index + 1)) {
         const firstGap = (other.startedAt ?? other.createdAt) - candidate.createdAt;
-        if (firstGap < 0 || firstGap > ARROW_GAP_MS || startedAt - other.createdAt > ARROW_GAP_MS) continue;
+        if (firstGap < 0 || (!originalTip && (firstGap > ARROW_GAP_MS || startedAt - other.createdAt > ARROW_GAP_MS))) continue;
         const previousWing = fitWing(other.points, shaft);
         if (!previousWing) continue;
         const arrow = makeArrow(stroke, shaft, previousWing, wing);
         if (arrow) {arrow.originalStrokes=require("./ink-sources").inkSources([candidate,other,stroke]);return { stroke: require("./ink-style").inheritCanonicalInk(arrow, [candidate,other,stroke]), consumed: [candidate.id, other.id] };}
       }
-      if (startedAt - candidate.createdAt <= ARROW_GAP_MS) pending = true;
+      if (originalTip || startedAt - candidate.createdAt <= ARROW_GAP_MS) pending = true;
     }
     // A common two-stroke form is shaft + first wing, followed by the other
     // wing. Its shaft is deliberately not a standalone straight line.

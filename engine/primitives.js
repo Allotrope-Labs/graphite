@@ -1088,6 +1088,36 @@ function fitRectangleSides(points, tolerance = 1, { minSideCoverage = .65, minCo
   return { vertices, score: mean };
 }
 
+// A rounded turn, pen-up hook or slight bow can introduce several extra RDP
+// vertices. Test the two arms independently, relative to their own lengths.
+function fitOpenCorner(points, cellSize, tolerance) {
+  const samples = resamplePath(points, 65);
+  const first = samples[0], last = samples.at(-1);
+  let split = 0, depth = 0;
+  for (let i = 1; i < samples.length - 1; i++) {
+    const d = pointSegmentDistanceSq(samples[i], first, last);
+    if (d > depth) { depth = d; split = i; }
+  }
+  const turn = samples[split];
+  if (!split || axisDeviation(first, turn) > .39 * tolerance || axisDeviation(turn, last) > .39 * tolerance ||
+      cornerDeviation(first, turn, last) > .56 * tolerance) return null;
+  for (const [start, end] of [[0, split], [split, samples.length - 1]]) {
+    const a = samples[start], b = samples[end];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length < Math.max(36, 1.5 * cellSize)) return null;
+    let error = 0, travel = 0;
+    for (let i = start + 1; i <= end; i++) {
+      const p = samples[i], prev = samples[i - 1];
+      travel += Math.hypot(p.x - prev.x, p.y - prev.y);
+      error += pointSegmentDistanceSq(p, a, b);
+    }
+    if (travel > length * 1.18 || Math.sqrt(error / (end - start)) > length * .072 * tolerance) return null;
+  }
+  const vertical = Math.abs(first.y - turn.y) > Math.abs(first.x - turn.x);
+  const corner = vertical ? { ...turn, x:first.x, y:last.y } : { ...turn, x:last.x, y:first.y };
+  return [points[0], corner, points.at(-1)];
+}
+
 function detectShape(stroke, options = {}) {
   if (options.automaticFormatting === false || options.recognizeAngles === false && options.recognizeRectangles === false) return null;
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 3) {
@@ -1136,6 +1166,11 @@ function detectShape(stroke, options = {}) {
     };
   }
   if (!primitiveEnabled("angle",options)) return null;
+  if (size >= 36 && stroke.points.length > 4 && !stroke.primitiveSources) {
+    const points = fitOpenCorner(stroke.points, cellSize, presetFactor(options.cornerPreset));
+    if (points) return { kind:"angle", points, vertices:points, bbox:computeBBox(points), closed:false,
+      speed:sensitivity.speed, speedFactor:sensitivity.factor };
+  }
   const epsilon = Math.max(
     2,
     Math.min(cellSize * PRIMITIVE_DEFAULTS.shapeRdpCells * sensitivity.factor, size * 0.06)

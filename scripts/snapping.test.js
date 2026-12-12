@@ -46,6 +46,72 @@ const angle = () => primitive("angle", [[0, 0], [200, 0], [200, 120]]);
 const openBox = () => primitive("open-rectangle", [[0, 0], [200, 0], [200, 120], [0, 120]]);
 
 describe("directed endpoint snapping", () => {
+  test("successive extensions stay in one corner, including closure at the unsnapped pen lift", () => {
+    for (const reverse of [false,true]) for (const save of [false,true]) {
+      let instance = new GraphiteEngine({cellSize:16,lineMinVoxels:6,deferPrimitives:true,scratchErase:false});
+      const sides = [ [[125,150],[125,315]], [[127,315],[276,310]], [[276,315],[342,320]],
+        [[344,316],[398,322]], [[398,318],[398,267]], [[400,265],[284,264]] ];
+      for (const [i,side] of sides.entries()) {
+        instance.addStroke(path(reverse ? side.slice().reverse() : side), {id:`s${i}`,createdAt:1000+i*12000});
+        instance.preparePrimitiveStrokes();
+        if (save) {
+          instance.compileWetStrokes();
+          const loaded = new GraphiteEngine(instance.options); loaded.load(instance.serialize()); instance = loaded;
+        }
+        expect(instance.getContentStrokes()).toHaveLength(1);
+        const current = instance.getContentStrokes()[0];
+        expect(current.primitive).toBe(["line","angle","angle","angle","open-rectangle","rectangle"][i]);
+        expect(current.originalStrokes.map(s=>s.id)).toEqual(sides.slice(0,i+1).map((_,j)=>`s${j}`));
+        if(i>=3) {
+          expect(current.bbox.minY).toBeCloseTo(150,5);
+          expect(current.bbox.maxX).toBeCloseTo(398,0);
+        }
+      }
+    }
+  });
+
+  test("extending either free arm aligns both ends and remains undoable in both drawing directions", () => {
+    for (const x of [120,220]) for (const reverse of [false,true]) for(const rotate of [false,true]) {
+      const instance = new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false});
+      const transform = points => path(points.map(([a,b])=>rotate ? [b,a] : [a,b]));
+      instance.addStroke(transform([[120,210],[120,390],[220,390],[220,210]]),{createdAt:1000});
+      const extension = [[x,209],[x+3,136]];
+      instance.addStroke(transform(reverse ? extension.reverse() : extension),{createdAt:3000});
+      const [box] = instance.getContentStrokes();
+      expect(instance.getContentStrokes()).toHaveLength(1);
+      expect(box.primitive).toBe("open-rectangle");
+      expect(box.points).toHaveLength(4);
+      const axis = rotate ? "x" : "y";
+      expect(box.points[0][axis]).toBeCloseTo(136,0);
+      expect(box.points.at(-1)[axis]).toBe(box.points[0][axis]);
+      instance.undo(); instance.undo();
+      expect(instance.getContentStrokes()[0].points[0][axis]).toBe(210);
+      instance.redo(); instance.redo();
+      instance.addStroke(transform([[122,135],[150,136]]),{createdAt:6000});
+      expect(instance.getContentStrokes().map(s=>s.primitive)).toEqual(["rectangle"]);
+    }
+  });
+  test("Undo rejects only the fitted contact and preserves exact ink through preview and reload", () => {
+    for (const stage of ["immediate", "preview", "compiled"]) {
+      const instance = new GraphiteEngine({cellSize:16, deferPrimitives:true, scratchErase:false});
+      const points = path([[220,200],[225,330],[410,327]]);
+      instance.addStroke(points, {id:"corner", deferRecognition:stage === "preview"});
+      if (stage === "preview") instance.preparePrimitiveStrokes();
+      if (stage === "compiled") instance.compileWetStrokes();
+      expect(instance.getContentStrokes()[0].primitive).toBe("angle");
+      instance.undo();
+      instance.preparePrimitiveStrokes();
+      const loaded = new GraphiteEngine(instance.options); loaded.load(instance.serialize());
+      loaded.preparePrimitiveStrokes(); loaded.compileWetStrokes();
+      for (const current of [instance, loaded]) {
+        expect(current.getContentStrokes()[0]).toMatchObject({preserveInk:true, points:createStroke(points).points});
+        expect(current.getContentStrokes()[0].primitive).toBeUndefined();
+      }
+      instance.undo(); expect(instance.getContentStrokes()).toHaveLength(0);
+      instance.redo(); expect(instance.getContentStrokes()[0].preserveInk).toBe(true);
+      instance.redo(); expect(instance.getContentStrokes()[0].primitive).toBe("angle");
+    }
+  });
   test("two short sides assemble a corner immediately even below the standalone minimum", () => {
     for(const symbols of [{enabled:false},{enabled:true}])for(const deferPrimitives of [false,true]){
       const instance=new GraphiteEngine({cellSize:16,lineMinVoxels:12,symbols,deferPrimitives,scratchErase:false});
@@ -88,6 +154,7 @@ describe("directed endpoint snapping", () => {
       }
       expect(instance.undo()).toBe("stroke");
       expect(instance.getWetStrokes()[0].primitive).toBe("open-rectangle");
+      expect(instance.getWetStrokes()[1]).toMatchObject({preserveInk:true,points:originals[3]});
       expect(instance.redo()).toBe("stroke");
       expect(instance.getWetStrokes()[0].primitive).toBe("rectangle");
     }
@@ -188,6 +255,22 @@ describe("directed endpoint snapping", () => {
     }
   });
 
+  test("an undone side can be redrawn from either end after a pause and closed with a short gesture", () => {
+    for (const reverse of [false,true]) for (const fromStart of [false,true]) {
+      const instance = new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false});
+      const draw = (v,t) => instance.addStroke(path(reverse ? v.slice().reverse() : v), {createdAt:t});
+      draw([[100,200],[100,100],[250,100]],1000);
+      draw([[250,100],[250,190]],1500);
+      instance.undo(); instance.undo();
+      const side = draw(fromStart ? [[103,203],[146,201]] : [[251,102],[254,135]],9000);
+      expect(side.primitive).toBe("open-rectangle");
+      const box = draw(fromStart ? [[254,198],[252,185]] : [[246,203],[219,199]],15000);
+      expect(box.primitive).toBe("rectangle");
+      expect(box.bbox).toEqual({minX:100,minY:100,maxX:250,maxY:200});
+      expect(instance.getWetStrokes()).toHaveLength(1);
+    }
+  });
+
   test("an open rectangle does not attract strokes away from its missing side", () => {
     const target = openBox();
     for (const vertices of [
@@ -277,11 +360,12 @@ describe("finalized figures in documents", () => {
     instance.addStroke(path([[0,0],[200,0]]), {createdAt:1000});
     instance.preparePrimitiveStrokes();
     const original = instance.getWetStrokes()[0], points = original.points;
+    instance.addStroke([{x:500,y:500}], {createdAt:3000,preserveInk:true});
     instance.addStroke(path([[204,3],[204,120]]), {createdAt:6500,startedAt:6000});
-    expect(instance.getWetStrokes()).toHaveLength(2);
+    expect(instance.getWetStrokes()).toHaveLength(3);
     expect(original.points).toBe(points);
     expect(original.primitive).toBe("line");
-    expect(coordinates(instance.getWetStrokes()[1])[0]).toEqual([200,0]);
+    expect(coordinates(instance.getWetStrokes()[2])[0]).toEqual([200,0]);
   });
 
   test("preview keeps line, angle and U drafts open until the fourth side closes the rectangle", () => {
@@ -315,7 +399,10 @@ describe("finalized figures in documents", () => {
     expect(instance.getWetStrokes()).toHaveLength(1);
     expect(instance.undo()).toBe("stroke");
     expect(instance.getNodes()[0].primitive).toBe("angle");
+    expect(instance.getWetStrokes()[0].preserveInk).toBe(true);
+    instance.undo();
     expect(instance.getWetStrokes()).toHaveLength(0);
+    instance.redo();
     instance.redo();
     expect(instance.getNodes()[0].primitive).toBe("angle");
     const loaded = engine();

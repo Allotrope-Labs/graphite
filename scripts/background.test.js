@@ -10,6 +10,30 @@ const state = (engine) => ({ wetStrokes: engine.getWetStrokes(), nodes: engine.g
 const geometry = (engine) => engine.getNodes().map((node) => ({kind:node.kind,primitive:node.primitive,
   strokes:node.strokes, bbox:node.bbox, vdb:node.vdb, arrow:node.arrow}));
 
+test("deferred extensions and closure update a saved corner and its field in place", async () => {
+  const engine = new GraphiteEngine({...options, deferPrimitives:true, lineMinVoxels:6});
+  const background = new BackgroundEngine(workerPath);
+  const sides = [[[100,200],[100,400]], [[100,400],[300,400]], [[300,400],[300,230]],
+    [[300,200],[300,130]], [[100,130],[140,130]]];
+  try {
+    let id;
+    for (const [i,vertices] of sides.entries()) {
+      engine.addStroke(vertices.map(([x,y])=>({x,y})),{createdAt:1000+i*2000,deferRecognition:true});
+      const op=i===0?"compile":"preview";
+      engine.applyBackgroundResult(await background.run(op,engine.options,engine.document.captureState()),op);
+      const [node]=engine.getNodes();
+      id ??= node.id;
+      expect(engine.getWetStrokes()).toHaveLength(0);
+      expect(node.id).toBe(id);
+      expect(node.primitive).toBe(["line","angle","open-rectangle","open-rectangle","rectangle"][i]);
+      expect(node.strokes[0].primitive).toBe(node.primitive);
+      if(i>=3)expect(node.bbox.minY).toBe(130);
+    }
+    expect(engine.getNodes()[0].closed).toBe(true);
+    expect(engine.getNodes()[0].strokes[0].originalStrokes).toHaveLength(5);
+  } finally { background.close(); }
+});
+
 test("source and bundled workers preserve width-only edits, fixed groups and resets", async () => {
   for (const filename of [workerPath, path.resolve(__dirname, "../engine-worker.js")]) {
     const background = new BackgroundEngine(filename);
@@ -340,7 +364,8 @@ test("fast worker previews retain geometric checkboxes and draft metadata across
     const restored = new GraphiteEngine(shaft.options); restored.load(shaft.serialize());
     restored.addStroke([{x:180,y:0},{x:155,y:-20}],{createdAt:1300});
     restored.addStroke([{x:180,y:0},{x:155,y:20}],{createdAt:1600});
-    expect(restored.getContentStrokes().map(stroke => stroke.primitive)).toEqual(["arrow"]);
+    expect(restored.getContentStrokes().find(s=>s.id==="shaft").preserveInk).toBe(true);
+    expect(restored.getContentStrokes().some(s=>s.primitive==="arrow")).toBe(false);
   } finally { background.close(); }
 });
 

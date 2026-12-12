@@ -13014,6 +13014,39 @@ describe("canvas zoom", () => {
     }
   });
 
+  test("keyboard zoom follows the pen cursor even after a stale compatibility mouse packet", () => {
+    const {view}=zoomHarness("free-dots"),anchors=[];
+    view.requestZoom=(target,anchor)=>anchors.push(anchor);
+    view.canvasCursor={target:{x:630,y:210},outOfRange:false,suspended:false};
+    view.rememberCursorPosition({clientX:0,clientY:0});
+    view.onKeyDown({code:"Equal",ctrlKey:true,preventDefault(){},stopPropagation(){}});
+    expect(anchors).toEqual([{x:630,y:210}]);
+  });
+
+  test("tablet dial steps keep the hovering pen fixed through cursor loss, compatibility packets and direction changes", () => {
+    for(const smooth of [true,false]) {
+      const {view,event,tick}=zoomHarness("free-dots");
+      view.smoothZoom=smooth; view.setZoom(1.5); view.setCameraScroll(650,800);
+      const hover=event(715,212),before=view.getPoint(hover);
+      view.onPointerRawUpdate({...hover,pointerType:"pen",type:"pointerrawupdate",buttons:0,pressure:0,
+        clientX:440,clientY:360,getCoalescedEvents:()=>[hover]});
+      const key=code=>view.onKeyDown({code,ctrlKey:true,preventDefault(){},stopPropagation(){}});
+      for(const code of ["NumpadAdd","Equal","NumpadSubtract","Minus","Equal"]) {
+        view.rememberCursorPosition({type:"mousemove",clientX:0,clientY:0});
+        view.rememberCursorPosition({type:"pointermove",pointerType:"mouse",ctrlKey:true,clientX:440,clientY:360,movementX:50});
+        key(code); tick(36);
+        expect(view.getPoint(hover).x).toBeCloseTo(before.x,7);
+        expect(view.getPoint(hover).y).toBeCloseTo(before.y,7);
+      }
+      tick(1600);
+      expect(view.zoom).toBeCloseTo(1.8,8);
+      expect(view.getPoint(hover).x).toBeCloseTo(before.x,7);
+      expect(view.getPoint(hover).y).toBeCloseTo(before.y,7);
+      view.rememberCursorPosition({type:"pointermove",pointerType:"mouse",clientX:210,clientY:190,movementX:-12});
+      expect(view.zoomAnchor()).toEqual({x:210,y:190});
+    }
+  });
+
   test("keyboard zoom uses the viewport centre before input or when the last cursor is outside its current bounds", () => {
     const {view,event}=zoomHarness("free-dots"),anchors=[];
     view.requestZoom=(target,anchor)=>anchors.push(anchor);
