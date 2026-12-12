@@ -265,7 +265,8 @@ class FieldTools {
     if (nodes.length < 2) return null;
     const before = document.captureHistoryState(), topologies = nodes.map(topologyOf);
     const topology = { parts: topologies.flatMap(item => item.parts), joins: topologies.flatMap(item => item.joins) };
-    const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 2;
+    // nearest() measures center to center, one cell more than the empty gap.
+    const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 6;
     for (let i = 1; i < nodes.length; i++) {
       const nearest = this.resolver.nearest(nodes[i - 1], nodes[i]);
       const partAt = (node, parts, p) => parts.reduce((best, part) => {

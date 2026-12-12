@@ -455,7 +455,7 @@ class GraphiteView extends TextFileView {
 
     this.svg = createSvgElement("svg", { class: "graphite-svg" });
     this.canvasInputDocument = this.svg.ownerDocument;
-    this.debugGroup = createSvgElement("g", { class: "graphite-debug-group" });
+    this.debugGroup = createSvgElement("g", { class: "graphite-debug-group", "aria-hidden": "true" });
     this.highlightGroup = createSvgElement("g", { class: "graphite-highlight-layer", "pointer-events": "none" });
     this.nodeGroup = createSvgElement("g", { class: "graphite-node-group" });
     this.wetGroup = createSvgElement("g", { class: "graphite-wet-group" });
@@ -668,10 +668,15 @@ class GraphiteView extends TextFileView {
     this.contentEl?.classList.toggle("graphite-no-animations",settings.animations === false);
     this.motionQuery?.setEnabled?.(settings.animations!==false);
     this.updateHint();
-    if (this.debugGroup) this.debugGroup.style.display = settings.showVdb === false ? "none" : "";
+    this.syncVdbVisibility();
     if(!previous||previous.pieLayout!==settings.pieLayout)this.pieMenu?.setLayout(settings.pieLayout);
     // Applied only at idle; neither pressure consumer is replaced mid-contact.
     if(!previous||previous.pressureSource!==settings.pressureSource||previous.pieMenu!==settings.pieMenu){this.pendingHardware = settings; this.applyIdleHardware();}
+  }
+
+  syncVdbVisibility() {
+    const visible = this.preferences?.showVdb === true || TOOL_DEFINITIONS.some(tool => tool.id === this.toolHost?.mode);
+    this.debugGroup?.classList.toggle("is-vdb-visible", visible);
   }
 
   applyIdleHardware() {
@@ -1923,7 +1928,10 @@ class GraphiteView extends TextFileView {
       }
     }
 
-    if (interactionNode) this.renderBindings(interactionNode, nodeMap, debugLayer, color);
+    if (interactionNode) {
+      this.renderBindings(interactionNode, nodeMap, debugLayer, color);
+      renderJoins(interactionNode, debugLayer, createSvgElement);
+    }
     return debugLayer;
   }
 
@@ -1947,12 +1955,6 @@ class GraphiteView extends TextFileView {
       if (previous.parentNode) previous.parentNode.insertBefore(debug, previous);
       previous.remove(); rendered.debugLayer = debug;
     }
-    for (const join of rendered.joins) join.remove();
-    const count = rendered.nodeLayer.children.length;
-    if (interactionNode) renderJoins(interactionNode, rendered.nodeLayer, createSvgElement);
-    rendered.joins = Array.from(rendered.nodeLayer.children).slice(count);
-    const first = rendered.nodeLayer.firstChild;
-    for (const join of rendered.joins) rendered.nodeLayer.insertBefore(join, first);
   }
 
   renderNode(node, nodeMap, detached = false) {
@@ -1972,11 +1974,10 @@ class GraphiteView extends TextFileView {
     const color = this.colorForNode(node.id), interactionNode = this.engine.tools.resolver.interactionNode(node);
     const debugLayer = this.renderNodeDebug(node, nodeMap, color, interactionNode);
     const nodeLayer = createSvgElement("g", { class: "graphite-node" });
-    if (interactionNode) renderJoins(interactionNode, nodeLayer, createSvgElement);
-    const joins = Array.from(nodeLayer.children), comments = [], entries = [];
+    const comments = [], entries = [];
     if (showText) {
       this.renderRecognizedText(node, nodeLayer, color);
-      if (node.strokes.every(isComment)) for (const path of Array.from(nodeLayer.children).slice(joins.length)) comments.push({ path, stroke: node.strokes[0] });
+      if (node.strokes.every(isComment)) for (const path of nodeLayer.children) comments.push({ path, stroke: node.strokes[0] });
     } else {
       for (const stroke of node.strokes || []) {
         const path = this.createStrokePath(stroke, detached); nodeLayer.appendChild(path);
@@ -1985,7 +1986,7 @@ class GraphiteView extends TextFileView {
       }
     }
     const commentBatches = detached ? [] : this.batchCommentPaths(nodeLayer, entries);
-    const rendered = { references, debugLayer, nodeLayer, comments, commentBatches, joins, commentRevision: this.commentRevision,
+    const rendered = { references, debugLayer, nodeLayer, comments, commentBatches, commentRevision: this.commentRevision,
       commentDebug: new Map([[this.commentsVisible, debugLayer]]) };
     if (!detached) this.renderedNodes.set(node.id, rendered);
     return rendered;

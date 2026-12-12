@@ -6509,6 +6509,34 @@ describe("field tool view integration", () => {
     view.onKeyDown({code,preventDefault(){},stopPropagation(){}});
   }
 
+  test("VDB and joins follow field modes and the permanent preference without touching ink or history", () => {
+    const {view,attachSpacingUI}=harness(); attachSpacingUI();
+    const visible=()=>view.debugGroup.classList.contains("is-vdb-visible");
+    view.applyPreferences({});
+    addField(view,"a",40); addField(view,"b",142);
+    view.engine.tools.mergeFields(["a","b"]);
+    view.engine.document.addWetStroke(require("../engine/geometry").createStroke([{x:500,y:100},{x:560,y:120}]));
+    view.renderAll();
+    expect(visible()).toBe(false);
+    expect(view.debugGroup.querySelector(".graphite-vdb-cell")).toBeTruthy();
+    expect(view.debugGroup.querySelector(".graphite-vdb-preview-cell")).toBeTruthy();
+    expect(view.debugGroup.querySelector(".graphite-field-join")).toBeNull();
+    expect(view.nodeGroup.querySelector(".graphite-field-join")).toBeNull();
+    const before=view.getViewData(), undo=view.engine.history.undoCount, ink=view.nodeGroup.firstChild;
+    for(const id of ["transform","scissors","paperclip","spacing"]) {
+      view.activateTool(id); expect(visible()).toBe(true);
+    }
+    view.toolHost.deactivate(); expect(visible()).toBe(false);
+    view.toolHost.activate("stroke-link",{sourceIds:["a-ink"]}); expect(visible()).toBe(false);
+    view.toolHost.deactivate();
+    view.applyPreferences({showVdb:true}); expect(visible()).toBe(true);
+    view.activateTool("transform"); keyboard(view,"Escape"); expect(visible()).toBe(true);
+    view.activateTool("scissors"); view.applyPreferences({showVdb:false}); expect(visible()).toBe(true);
+    keyboard(view,"Escape"); expect(visible()).toBe(false);
+    expect(view.nodeGroup.firstChild).toBe(ink); expect(view.getViewData()).toBe(before);
+    expect(view.engine.history.undoCount).toBe(undo);
+  });
+
   test("tool routing precedes calibration, previews once per frame, saves only committed state and supports undo", async () => {
     const {view,event,tick,frames} = harness();
     addField(view,"field",40); view.renderAll();
@@ -6779,7 +6807,9 @@ describe("field tool view integration", () => {
     expect(view.toolGroup.children.some(child=>child.attributes.class?.includes("graphite-tool-gesture"))).toBe(true);
     view.onPointerEnd(event(380,60,"pointerup"));
     expect(view.engine.getNodes()).toHaveLength(1);
-    expect(view.nodeGroup.children[0].children[0].attributes.class).toBe("graphite-field-join is-tether");
+    expect(view.debugGroup.querySelector(".graphite-field-join").attributes.class).toBe("graphite-field-join is-tether");
+    expect(view.nodeGroup.querySelector(".graphite-field-join")).toBeNull();
+    view.toolHost.deactivate(); expect(view.debugGroup.classList.contains("is-vdb-visible")).toBe(false);
     view.activateTool("scissors"); view.onPointerDown(event(210,0,"pointerdown")); view.onPointerEnd(event(210,130,"pointerup"));
     expect(view.engine.getNodes()).toHaveLength(2);
     expect(view.toolGroup.children.some(child=>child.attributes.class?.includes("graphite-tool-gesture"))).toBe(false);

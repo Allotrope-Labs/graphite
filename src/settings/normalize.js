@@ -9,7 +9,7 @@ const { FACTORY_DEFAULTS } = require("../default-preferences");
 const { normalizeColor } = require("../../engine/color-values");
 const { normalizeAppearance } = require("../appearance");
 const { freezeSettings } = require("../../engine/immutable-settings");
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const normalizedSettings = new WeakSet();
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const get = (object,path) => path.split(".").reduce((value,key) => value?.[key], object);

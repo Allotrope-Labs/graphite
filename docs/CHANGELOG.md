@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.6] - 2026-12-12
+
+### Changed
+
+- VDB fields, wet previews, bindings, bridges and dotted connections now fade in for Transform, Scissors, Paperclip and Spacing. Fields keep updating while hidden.
+- Permanent display defaults to off on installation and upgrade. Enable “Показывать VDB” in the field settings to keep the overlay visible while writing.
+- Paperclip now fills gaps of up to six voxels with a continuous field, without a solid line over the bridge. Larger gaps use a dotted connection.
+
 ## [0.19.5] - 2026-12-11
 
 ### Added

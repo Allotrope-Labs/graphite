@@ -7,6 +7,9 @@ function migrateSettings(raw) {
   if (raw.settingsVersion != null && (!Number.isInteger(raw.settingsVersion) || raw.settingsVersion < 0)) throw new Error("Некорректная версия настроек Graphite");
   if (raw.settingsVersion > SCHEMA_VERSION) throw new Error("Настройки созданы более новой версией Graphite");
   const input = { ...raw };
+  // Older stores persisted true even when the user never touched the default.
+  // From v3, true is an explicit request for permanent field visibility.
+  if ((raw.settingsVersion ?? 0) < 3) delete input.showVdb;
   input.symbols=migrateSymbolSettings(raw.symbols,Object.keys(raw).length>0&&!(raw.settingsVersion>=2));
   if (!Number.isFinite(input.paddingCells) && Number.isFinite(input.paddingPx) && Number.isFinite(input.cellSize) && input.cellSize > 0)
     input.paddingCells = Math.max(0,Math.round(input.paddingPx/input.cellSize));

@@ -44,6 +44,7 @@ class ToolHost {
     this.view.strokeLinks?.reset({ preserveMenuExit: true });
     this.view.refreshLinkStyles?.();
     this.view.scrollEl.classList.add("has-field-tool");
+    this.view.syncVdbVisibility();
     this.status(); this.render(); this.resumeTimer();
     return true;
   }
@@ -54,7 +55,9 @@ class ToolHost {
     this.cancelGesture(); this.mode = null; this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
     this.adapter?.destroy();this.adapter=null;
     this.view.refreshLinkStyles?.();
-    this.view.scrollEl.classList.remove("has-field-tool"); this.status(); this.render();
+    this.view.scrollEl.classList.remove("has-field-tool");
+    this.view.syncVdbVisibility();
+    this.status(); this.render();
     this.resumeTimer();
   }
 

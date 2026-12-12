@@ -1,6 +1,6 @@
 {
   "name": "graphite-files",
-  "version": "0.19.5",
+  "version": "0.19.6",
   "private": true,
   "scripts": {
     "build": "bun scripts/build.js",

@@ -1,7 +1,7 @@
 const { describe, test, expect } = require("bun:test");
 const { SettingsStore } = require("../src/settings/store");
 const { migrateSettings } = require("../src/settings/migrations");
-const { applyPatch, clone } = require("../src/settings/normalize");
+const { SCHEMA_VERSION, applyPatch, clone } = require("../src/settings/normalize");
 const { createDeviceStorage, rootKey, LOCAL_KEY } = require("../src/settings/storage");
 
 const deferred = () => { let resolve,reject; const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
@@ -14,17 +14,26 @@ function memory(initial={}) {
 }
 
 describe("settings normalization and migration",()=>{
+  test("permanent VDB display is opt-in after upgrade and persists across restarts",async()=>{
+    expect(migrateSettings({}).showVdb).toBe(false);
+    let disk={...migrateSettings({}),settingsVersion:2,showVdb:true};
+    const open=()=>new SettingsStore({initial:disk,read:async()=>disk,write:async value=>{disk=clone(value);}});
+    const store=open();await store.initialize();
+    expect(disk).toMatchObject({settingsVersion:SCHEMA_VERSION,showVdb:false});
+    await store.update({showVdb:true});
+    const reopened=open();await reopened.initialize();expect(reopened.confirmed.showVdb).toBe(true);
+  });
   test("symbol-pack migration distinguishes first run, legacy storage and explicitly disabled v2 packs",async()=>{
     const {PACKS}=require("../engine/symbol-catalog"),ids=PACKS.map(pack=>pack.id);
     expect(migrateSettings(null).symbols).toMatchObject({version:2,packs:[]});
     for(const raw of [{symbols:{packs:[]}},{settingsVersion:1,symbols:{version:1,packs:["math"]}}]){
-      const migrated=migrateSettings(raw);expect(migrated).toMatchObject({settingsVersion:2,symbols:{version:2,packs:ids}});expect(migrateSettings(migrated)).toEqual(migrated);
+      const migrated=migrateSettings(raw);expect(migrated).toMatchObject({settingsVersion:SCHEMA_VERSION,symbols:{version:2,packs:ids}});expect(migrateSettings(migrated)).toEqual(migrated);
       expect(applyPatch(migrated,{"symbols.packs":[]}).symbols.packs).toEqual([]);
     }
     expect(migrateSettings({settingsVersion:2,symbols:{version:2,packs:[]}}).symbols.packs).toEqual([]);
     let disk={...migrateSettings({}),settingsVersion:1,symbols:{version:1,packs:[]}},writes=0;
     const store=new SettingsStore({initial:disk,read:async()=>disk,write:async value=>{disk=clone(value);writes++;}});
-    await store.initialize();expect(writes).toBe(1);expect(disk.symbols.packs).toEqual(ids);expect(disk.settingsVersion).toBe(2);
+    await store.initialize();expect(writes).toBe(1);expect(disk.symbols.packs).toEqual(ids);expect(disk.settingsVersion).toBe(SCHEMA_VERSION);
     await store.initialize();expect(writes).toBe(1);
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
@@ -79,14 +88,14 @@ describe("settings normalization and migration",()=>{
     expect(migrated.legacyFieldDefaults).toMatchObject({cellSize:16,paddingCells:8,smoothingCells:0});expect(migrated.custom).toEqual({value:null});
     expect(migrateSettings(migrated)).toEqual(migrated);
     const edited=applyPatch(migrated,{cellSize:96,"legacyFieldDefaults.cellSize":96,legacyFieldDefaults:{},settingsVersion:100,"__proto__.polluted":true});
-    expect(edited.legacyFieldDefaults).toEqual(migrated.legacyFieldDefaults);expect(edited.settingsVersion).toBe(2);expect({}.polluted).toBeUndefined();
+    expect(edited.legacyFieldDefaults).toEqual(migrated.legacyFieldDefaults);expect(edited.settingsVersion).toBe(SCHEMA_VERSION);expect({}.polluted).toBeUndefined();
     expect(raw.legacyFieldDefaults).toBeUndefined();
   });
   test("legacy baseline uses document bounds before UI bounds and malformed schemas are rejected",()=>{
     const value=migrateSettings({cellSize:128,clusterYRadius:100,smoothingCells:20});
     expect(value.cellSize).toBe(96);expect(value.clusterYRadius).toBe(40);expect(value.smoothingCells).toBe(4);
     expect(value.legacyFieldDefaults).toMatchObject({cellSize:128,clusterYRadius:100,smoothingCells:20});
-    for(const raw of [[],"bad",{settingsVersion:3},{settingsVersion:"1"},{settingsVersion:-1}])expect(()=>migrateSettings(raw)).toThrow();
+    for(const raw of [[],"bad",{settingsVersion:SCHEMA_VERSION+1},{settingsVersion:"1"},{settingsVersion:-1}])expect(()=>migrateSettings(raw)).toThrow();
   });
 });
 
@@ -120,7 +129,7 @@ describe("confirmed settings coordinator",()=>{
     expect(model.applied).toHaveLength(applied+1);expect(store.value.zoomSpeed).toBe(2);
     const confirmed=store.value;model.setDisk({...model.disk(),zoomSpeed:3});await store.reload();
     expect(store.value).not.toBe(confirmed);expect(store.value.zoomSpeed).toBe(3);expect(model.applied).toHaveLength(applied+2);
-    model.setDisk({...model.disk(),settingsVersion:3});await store.reload().catch(()=>{});
+    model.setDisk({...model.disk(),settingsVersion:SCHEMA_VERSION+1});await store.reload().catch(()=>{});
     expect(store.readOnly).toBe(true);expect(store.value.zoomSpeed).toBe(3);expect(model.applied).toHaveLength(applied+2);
   });
   test("persistence consumers receive detached nested data and base-only changes refresh reset targets",async()=>{
@@ -197,9 +206,9 @@ describe("confirmed settings coordinator",()=>{
     expect(model.store.confirmed.zoomSpeed).toBe(2);expect(model.store.pending).toHaveLength(0);
   });
   test("newer external schemas stop all queued writes",async()=>{
-    const model=memory();model.setDisk({...model.disk(),settingsVersion:3});
+    const model=memory();model.setDisk({...model.disk(),settingsVersion:SCHEMA_VERSION+1});
     const first=model.store.update({smoothZoom:false}).catch(error=>error),second=model.store.update({scrollSpeed:2}).catch(error=>error);
-    await first;await second;expect(model.store.readOnly).toBe(true);expect(model.writes).toHaveLength(0);expect(model.disk().settingsVersion).toBe(3);
+    await first;await second;expect(model.store.readOnly).toBe(true);expect(model.writes).toHaveLength(0);expect(model.disk().settingsVersion).toBe(SCHEMA_VERSION+1);
   });
   test("failed baseline initialization retries with the original captured profile",async()=>{
     let disk={cellSize:128,paddingPx:256},fail=true;

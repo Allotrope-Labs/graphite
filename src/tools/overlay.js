@@ -1,10 +1,14 @@
 const { mergeCellRuns, pairsToCellSet } = require("../../engine/geometry");
 
 function renderJoins(node, layer, svg) {
-  for (const join of node.topology?.joins || []) layer.appendChild(svg("line", {
-    class: `graphite-field-join is-${join.kind}`, x1: join.a.x, y1: join.a.y, x2: join.b.x, y2: join.b.y,
-    "aria-hidden": "true", "data-join-id": join.id
-  }));
+  for (const join of node.topology?.joins || []) {
+    // Bridges are already part of the occupied VDB cells.
+    if (join.kind !== "tether") continue;
+    layer.appendChild(svg("line", {
+      class: "graphite-field-join is-tether", x1: join.a.x, y1: join.a.y, x2: join.b.x, y2: join.b.y,
+      "aria-hidden": "true", "data-join-id": join.id
+    }));
+  }
 }
 
 function corners(bbox) {

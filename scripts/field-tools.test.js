@@ -321,6 +321,22 @@ test("scissors redistribute whole strokes, leave no barrier, and prevent fresh i
   expect(loaded.document.separations).toEqual(engine.document.separations);
 });
 
+test("paperclip fills six empty voxels with a cuttable field bridge and leaves seven empty", () => {
+  for (const gap of [6, 7]) {
+    const engine = new GraphiteEngine({cellSize:16, paddingCells:0, smoothingCells:0, blockingMaxGapCells:0});
+    field(engine, "a", [ink("left", 1)]);
+    field(engine, "b", [ink("right", 1 + (gap + 1) * 16)]);
+    const merged = engine.tools.mergeFields(["a", "b"]);
+    expect(engine.getNodes()).toHaveLength(1);
+    expect(merged.topology.joins[0].kind).toBe(gap === 6 ? "bridge" : "tether");
+    for (let x = 1; x <= gap; x++) {
+      expect(merged.vdb.cells.some(([cx, cy]) => cx === x && cy === 1)).toBe(gap === 6);
+    }
+    engine.tools.separateFields([{x:56,y:0},{x:56,y:48}]);
+    expect(engine.getNodes()).toHaveLength(2);
+  }
+});
+
 test("paperclip really merges nodes with a cuttable bridge or tether, preserving geometry and ownership", () => {
   for (const [gap, kind] of [[35, "bridge"], [300, "tether"]]) {
     const engine = makeEngine();

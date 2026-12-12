@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.19.5 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.19.6 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -46,7 +46,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.19.5**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.19.6**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -54,6 +54,8 @@ Graphite is under active private development. The current plugin version is
 - The current build targets desktop Obsidian (`isDesktopOnly: true`). Electron
   uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
   for pen input, while Windows can also use Raw Input.
+
+In 0.19.6, VDB fields and connections appear only while using [field tools](docs/FIELD_TOOLS.md) by default. Paperclip bridges gaps of up to six voxels.
 
 Version 0.19.5 introduces a compact, flat start screen with theme-aware semantic
 icons, a fully visible embedded AVIF banner and actionable offline release news.

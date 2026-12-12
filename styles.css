@@ -784,7 +784,6 @@
   vector-effect: non-scaling-stroke;
 }
 .graphite-field-join.is-tether { stroke-dasharray: 6 5; }
-.graphite-field-join.is-bridge { stroke-width: 5; opacity: 0.35; }
 .graphite-tool-field {
   fill: var(--interactive-accent);
   fill-opacity: 0.15;
@@ -904,6 +903,17 @@
 @media (prefers-reduced-motion: reduce) {
   .graphite-comment-motion, .graphite-comment-motion.is-comment-hidden,
   .graphite-comments-slash, .graphite-comments-toggle.is-visible .graphite-comments-slash { transition: none; }
+}
+
+.graphite-debug-group {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms cubic-bezier(.4,0,.6,1), visibility 120ms linear;
+}
+.graphite-debug-group.is-vdb-visible { opacity: 1; visibility: visible; }
+@media (prefers-reduced-motion: reduce) {
+  .graphite-debug-group { transition: none; }
 }
 
 .graphite-node-debug,
