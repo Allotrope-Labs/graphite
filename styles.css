@@ -1402,6 +1402,11 @@
 .graphite-recorder-modal { width: min(720px, 95vw); }
 .graphite-recorder-modal progress { width: 100%; accent-color: var(--interactive-accent); }
 .graphite-recorder-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.graphite-recorder-symbol-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center; gap: 8px; margin: 12px 0;
+}
+.graphite-recorder-symbol-row > .graphite-option-picker { justify-self: start; }
 .graphite-recorder-glyph { font-size: 48px; line-height: 1.4; text-align: center; }
 .graphite-recorder-pad {
   width: 100%; max-width: 384px; height: 240px; margin-inline: auto; display: block; touch-action: none; user-select: none;

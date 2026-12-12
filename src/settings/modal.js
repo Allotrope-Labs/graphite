@@ -359,11 +359,11 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     syncPieSandbox() { const draft=this.drafts.get("pieLayout");this.piePanel?.setLayout?.(draft?.value||this.store.confirmed.pieLayout,{draft:!!draft?.dirty}); }
     mountCalibration(panel) {
       const { MIN_EXAMPLES, sampleCounts, missingCalibration } = require("../../engine/symbol-templates");
-      const summary=this.el("p",panel,"graphite-settings-help");summary.setAttribute("role","status");
       this.calibrationTabs=segmented(panel,{label:"Калибровка",options:[{value:"parameters",label:"Параметры"},{value:"recording",label:"Запись"}],value:"parameters",onChange:value=>this.selectCalibration(value)});
       this.disposables.push(this.calibrationTabs);
       this.calibrationViewport=this.el("div",panel,"graphite-calibration-viewport");
       const parameters=this.el("div",this.calibrationViewport,"graphite-calibration-parameters"),recording=this.el("div",this.calibrationViewport,"graphite-calibration-recording");this.calibrationPanels={parameters,recording};
+      const summary=this.el("p",parameters,"graphite-settings-help");summary.setAttribute("role","status");
       this.groupControls(parameters,"calibration");this.packHost=this.el("section",parameters,"graphite-settings-group");this.el("h4",this.packHost,"graphite-settings-group-title","Категории символов");
       this.symbolCategories=new (require("./symbol-categories").SymbolCategories)(this,this.packHost);this.disposables.push(this.symbolCategories);
       this.recorder = require("../symbol-recorder").mountSymbolRecorder(recording,this.plugin,{...this.options,overlays:this.overlays,motionQuery:this.motionQuery,setIcon,onClose:()=>this.close()});

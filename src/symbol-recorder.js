@@ -1,8 +1,8 @@
 const { Modal, Notice } = require("obsidian");
-const { SYMBOL_CATEGORIES, ALL_SYMBOLS, enabledSymbols } = require("../engine/symbol-catalog");
+const { ALL_SYMBOLS, enabledSymbols } = require("../engine/symbol-catalog");
 const { MIN_EXAMPLES, sampleCounts, missingCalibration, cleanSample, exportSamples, importSamples } = require("../engine/symbol-templates");
 const { strokePathData } = require("./stroke-path");
-const { OptionPicker, segmented } = require("./settings/option-picker");
+const { OptionPicker } = require("./settings/option-picker");
 const { SettingsOverlays } = require("./settings/overlays");
 const { HudButtonInput } = require("./hud-button-input");
 
@@ -112,7 +112,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     this.debug = options.debug === true;
     this.symbols = options.symbols || (this.debug ? ALL_SYMBOLS : [...enabledSymbols(this.settings)]);
     this.buffers=new Map();this.bindings=[];this.downloads=new Map();
-    this.target = this.debug ? 10 : MIN_EXAMPLES;
+    this.minimum = this.debug ? 10 : MIN_EXAMPLES;
     this.index = 0;
     if (!this.debug && !options.symbols) {
       const missing = missingCalibration(this.settings);
@@ -137,7 +137,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     if(this.recorder)this.recorder.disabled=disabled;
     for(const element of this.contentEl.querySelectorAll?.("button,input,select")||[])element.disabled=disabled;
     if(this.saveButton)this.saveButton.disabled=disabled||!this.recorder.strokes.length||!!this.recorder.active;
-    this.symbolPicker?.setDisabled(disabled);this.targetControl?.setDisabled(disabled);
+    this.symbolPicker?.setDisabled(disabled);
   }
 
   onOpen() {
@@ -148,31 +148,28 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
   draw() {
     if(this.closed)return;
     const active=this.contentEl.ownerDocument?.activeElement;
-    const focusSymbol=active===this.symbolPicker?.button,focusTarget=this.targetControl?.buttons.indexOf(active)??-1,focusAction=active?.dataset?.recorderAction;
-    this.stash();this.symbolPicker?.destroy();this.targetControl?.destroy();this.symbolPicker=null;this.targetControl=null;for(const binding of this.bindings)binding.destroy();this.bindings=[];
+    const focusSymbol=active===this.symbolPicker?.button,focusAction=active?.dataset?.recorderAction;
+    this.stash();this.symbolPicker?.destroy();this.symbolPicker=null;for(const binding of this.bindings)binding.destroy();this.bindings=[];
     this.recorder?.destroy();this.recorder=null;this.saveButton=null;
     const el = this.contentEl; el.empty();
     el.createEl("h2", { text: this.debug ? "Запись встроенной базы Graphite" : "Персональная калибровка символов" });
-    el.createEl("p", { text: this.debug
-      ? "Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера."
-      : "Запишите 5–10 вариантов каждого знака. Порядок движений сохраняется: новый пример добавляет личный вариант жеста. Любое число штрихов до Сохранить пример — один образец. Прогресс сохраняется после каждого примера." });
-    const counts = sampleCounts(this.samples);
-    const total = this.symbols.length * this.target;
-    const done = this.symbols.reduce((sum, symbol) => sum + Math.min(this.target, counts.get(symbol) || 0), 0);
-    const progress = el.createEl("progress"); progress.max = Math.max(1,total); progress.value = done;
-    progress.setAttribute("aria-label", `Записано ${done} из ${total} примеров`);
-    el.createEl("p", { text: `${done} / ${total} примеров · ${this.symbols.length} символов`, attr: { "aria-live": "polite" } });
+    if (this.debug) el.createEl("p", { text: "Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера." });
     if(!this.symbols.length){this.recordingSymbol=null;el.createEl("p",{cls:"graphite-settings-help",text:"Нет выбранных символов. Включите нужные категории и знаки в параметрах калибровки."});return;}
+    const counts = sampleCounts(this.samples);
+    if (this.options.initialCalibration && !this.debug) {
+      const progress = el.createEl("progress");
+      progress.max = this.symbols.length * MIN_EXAMPLES;
+      progress.value = this.symbols.reduce((sum, symbol) => sum + Math.min(MIN_EXAMPLES, counts.get(symbol) || 0), 0);
+      progress.setAttribute("aria-label", "Начальная калибровка символов");
+    }
     const current = this.symbols[this.index];
-    const categories=SYMBOL_CATEGORIES.filter(category=>category.symbols.some(symbol=>this.symbols.includes(symbol)));
-    const step=categories.findIndex(category=>category.symbols.includes(current));
-    if (!this.debug && step >= 0) el.createEl("h3", { text: `Шаг ${step + 1} из ${categories.length} · ${categories[step].title}` });
-    const controls = el.createDiv({ cls: "graphite-recorder-controls" });
+    const controls = el.createDiv({ cls: "graphite-recorder-symbol-row" });
     this.overlays ||= this.options.overlays || new SettingsOverlays(el);
-    this.symbolPicker=new OptionPicker(controls,{label:"Записываемый символ",options:this.symbols.map(symbol=>({value:symbol,label:`${symbol} · ${counts.get(symbol)||0}/${this.target}`,description:(counts.get(symbol)||0)>=this.target?"Личная цель достигнута":"Записать личный вариант"})),value:current,overlays:this.overlays,motionQuery:this.options.motionQuery,setIcon:this.options.setIcon,onChange:value=>{if(this.saving||this.readOnly)return;this.index=this.symbols.indexOf(value);this.draw();}});
-    this.targetControl=segmented(controls,{label:"Личная цель записи",options:(this.debug?[10,15,20]:[5,7,10]).map(value=>({value,label:`${value} примеров`})),value:this.target,onChange:value=>{if(this.saving||this.readOnly)return;this.target=Number(value);this.draw();}});
-    el.createEl("p",{cls:"graphite-settings-help",text:`Личная цель: ${this.target} примеров. Для калибровки нужны минимум ${MIN_EXAMPLES} образцов каждого выбранного символа.`});
-    el.createDiv({ cls: "graphite-recorder-glyph", text: current });
+    this.symbolPicker=new OptionPicker(controls,{label:"Записываемый символ",options:this.symbols.map(symbol=>{
+      const count=counts.get(symbol)||0;
+      return {value:symbol,label:`${symbol} · ${count < this.minimum ? `${count}/${this.minimum}` : `${count} ✓`}`};
+    }),value:current,overlays:this.overlays,motionQuery:this.options.motionQuery,setIcon:this.options.setIcon,onChange:value=>{if(this.saving||this.readOnly)return;this.index=this.symbols.indexOf(value);this.draw();}});
+    controls.createDiv({ cls: "graphite-recorder-glyph", text: current });
     el.createEl("p", { text: current === "•" ? "Поставьте закрашенную точку в своём обычном размере. Её размер будет проверяться до нормализации."
       : current === "◦" ? "Нарисуйте маленький пустой буллет в обычном размере; большой O или 0 — другой знак."
       : current === "⇒" ? "Подходит и слитная стрелка, и ваше обычное написание =>. Чередуйте варианты."
@@ -191,7 +188,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     this.saveButton.classList.add("mod-cta"); this.saveButton.disabled = true;
     button("Предыдущий", () => { this.index = (this.index + this.symbols.length - 1) % this.symbols.length; this.draw(); });
     button("Следующий", () => { this.index = (this.index + 1) % this.symbols.length; this.draw(); });
-    button("Следующий недостающий",()=>{const counts=sampleCounts(this.samples);for(let offset=1;offset<=this.symbols.length;offset++){const next=(this.index+offset)%this.symbols.length;if((counts.get(this.symbols[next])||0)<this.target){this.index=next;this.draw();break;}}});
+    button("Следующий недостающий",()=>{const counts=sampleCounts(this.samples);for(let offset=1;offset<=this.symbols.length;offset++){const next=(this.index+offset)%this.symbols.length;if((counts.get(this.symbols[next])||0)<this.minimum){this.index=next;this.draw();break;}}});
     button("Удалить последний пример", async () => {
       const key = this.sampleKey;
       const index = this.samples.findLastIndex((sample) => sample.symbol === current);
@@ -223,7 +220,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
       const finish = button("Завершить калибровку", () => this.close()); finish.classList.add("mod-cta");
     }
     this.refreshAvailability();
-    const focus=focusSymbol?this.symbolPicker.button:focusTarget>=0?this.targetControl.buttons[focusTarget]:focusAction?[...el.querySelectorAll("button")].find(item=>item.dataset.recorderAction===focusAction):null;
+    const focus=focusSymbol?this.symbolPicker.button:focusAction?[...el.querySelectorAll("button")].find(item=>item.dataset.recorderAction===focusAction):null;
     if(focus&&!focus.disabled)focus.focus?.({preventScroll:true});
   }
 
@@ -239,8 +236,8 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
       await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(sample) });
       this.buffers.delete(symbol);this.recorder.strokes=[];
       const counts = sampleCounts(this.samples);
-      if ((counts.get(symbol) || 0) >= this.target) {
-        const next = this.symbols.findIndex((item, index) => index > this.index && (counts.get(item) || 0) < this.target);
+      if ((counts.get(symbol) || 0) >= this.minimum) {
+        const next = this.symbols.findIndex((item, index) => index > this.index && (counts.get(item) || 0) < this.minimum);
         if (next >= 0) this.index = next;
       }
       if(!this.closed)this.draw();
@@ -261,7 +258,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
 
   onClose() {
     this.closed=true;
-    this.symbolPicker?.destroy();this.targetControl?.destroy();for(const binding of this.bindings)binding.destroy();if(!this.options.overlays)this.overlays?.destroy();
+    this.symbolPicker?.destroy();for(const binding of this.bindings)binding.destroy();if(!this.options.overlays)this.overlays?.destroy();
     const win=this.contentEl.ownerDocument.defaultView;for(const [url,timer]of this.downloads){win.clearTimeout(timer);win.URL.revokeObjectURL(url);}this.downloads.clear();
     this.recorder?.destroy(); this.contentEl.empty();
     if (this.plugin.symbolRecorder === this) this.plugin.symbolRecorder = null;

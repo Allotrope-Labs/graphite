@@ -259,24 +259,31 @@ test("Huion Fix defaults off, persists independently and updates every open view
   }
 });
 
-test("first launch keeps writing available and calibration commands route to the settings category", async () => {
-  const first=harness();await first.plugin.onload();first.ready();
+test("only an explicit calibration command with an empty personal database opens initial recording", async () => {
+  const globals={document:{defaultView:{}}};
+  const first=harness({},{globals});await first.plugin.onload();first.ready();
   expect(first.modalOpens()).toBe(0);expect(first.plugin.runtimeSymbolSettings().enabled).toBe(false);
-  let category;first.plugin.openSettings=value=>{category=value;};first.plugin.openSymbolRecorder();expect(category).toBe("calibration");
+  await first.plugin.commands.find(command=>command.id==="calibrate-symbols").callback();
+  expect(first.modalOpens()).toBe(1);first.plugin.onunload();
   const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
   const {cleanSample}=require("../engine/symbol-templates");
-  const samples=CORE_SYMBOLS.flatMap((symbol)=>Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find((item)=>item.symbol===symbol))));
+  const samples=CORE_SYMBOLS.flatMap((symbol)=>Array.from({length:7},()=>cleanSample(DEFAULT_TEMPLATES.templates.find((item)=>item.symbol===symbol))));
   const complete=harness({settingsVersion:2,symbols:{version:2,samples}});await complete.plugin.onload();complete.ready();
   expect(complete.modalOpens()).toBe(0);expect(complete.plugin.runtimeSymbolSettings().enabled).toBe(true);
+  let category;class SettingsModal { constructor(app,plugin,id){category=id;} open(){} forceClose(){} }
+  const partial=harness({settingsVersion:2,symbols:{version:2,samples:samples.slice(0,-1)}},{globals,settingsModal:SettingsModal});
+  await partial.plugin.onload();expect(partial.plugin.runtimeSymbolSettings().enabled).toBe(false);
+  await partial.plugin.openSymbolRecorder();expect(category).toBe("calibration");expect(partial.modalOpens()).toBe(0);
+  partial.plugin.onunload();complete.plugin.onunload();
 });
 test("selected symbols alone gate calibration and runtime category exclusions survive reload",async()=>{
   const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog"),{cleanSample}=require("../engine/symbol-templates");
-  const samples=Array.from({length:5},()=>cleanSample(DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="★")));
+  const samples=Array.from({length:7},()=>cleanSample(DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="★")));
   const {plugin}=harness({settingsVersion:2,symbols:{version:2,samples,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")}});await plugin.onload();
   expect(plugin.needsSymbolCalibration()).toBe(false);expect(plugin.runtimeSymbolSettings()).toMatchObject({enabled:true,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★"),disabledCategories:[]});
   await plugin.updateSymbolSettings({packs:["math"]});expect(plugin.needsSymbolCalibration()).toBe(true);expect(plugin.runtimeSymbolSettings().enabled).toBe(false);
   await plugin.updateSymbolSettings({packs:[],disabledCategories:["core"]});expect(plugin.needsSymbolCalibration()).toBe(false);
-  const reloaded=harness(plugin.saved);await reloaded.plugin.onload();expect(reloaded.plugin.runtimeSymbolSettings().disabledCategories).toEqual(["core"]);expect(reloaded.plugin.symbolSettings.samples).toHaveLength(5);
+  const reloaded=harness(plugin.saved);await reloaded.plugin.onload();expect(reloaded.plugin.runtimeSymbolSettings().disabledCategories).toEqual(["core"]);expect(reloaded.plugin.symbolSettings.samples).toHaveLength(7);
   plugin.onunload();reloaded.plugin.onunload();
 });
 test("saved accuracy presets reach real strokes while started wet packets retain their captured tolerances",async()=>{

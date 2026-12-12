@@ -435,6 +435,10 @@ test("settings gate blocks early capture and canvas handlers only in its owning 
   view.registerCanvasEvent("window","keydown",()=>calls++,{capture:true});callbacks.get("keydown")({code:"Space"});expect(calls).toBe(0);
   view.onPointerDown(event(40,50,"pointerdown"));view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.drawing).toBe(false);expect(view.spaceHeld).not.toBe(true);
   view.plugin.settingsInputGates=new Set([{}]);callbacks.get("keydown")({code:"Space"});expect(calls).toBe(1);
+  view.plugin.symbolRecorder={contentEl:{ownerDocument:doc}};
+  callbacks.get("keydown")({code:"Space"});expect(calls).toBe(1);
+  view.onPointerDown(event(40,50,"pointerdown"));expect(view.drawing).toBe(false);
+  view.plugin.symbolRecorder=null;callbacks.get("keydown")({code:"Space"});expect(calls).toBe(2);
 });
 
 test("hardware changes wait for live input and child sessions and drain after the last owner releases",()=>{

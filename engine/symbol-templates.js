@@ -1,7 +1,7 @@
 const { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require("./symbol-catalog");
 const { freezeSettings } = require("./immutable-settings");
 
-const MIN_EXAMPLES = 5;
+const MIN_EXAMPLES = 7;
 const normalizedSettings = new WeakMap();
 
 function cleanSample(raw, source = "personal") {

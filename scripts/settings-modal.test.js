@@ -545,6 +545,22 @@ test("removed controls leave search and formatting mode follows automatic format
   await modal.resetCategory("calibration");expect(h.store.confirmed.symbols.mode).toBe("suggest");await modal.resetCategory("ergonomics");expect(h.store.confirmed.symbols).toMatchObject({mode:"auto",enabled:true});
   expect(h.store.confirmed).toMatchObject({showHints:false,angleSnap:false});modal.forceClose();
 });
+test("settings recording keeps initial calibration progress and personal goals out of the tab",async()=>{
+  const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
+  const {cleanSample}=require("../engine/symbol-templates");
+  const complete=CORE_SYMBOLS.flatMap(symbol=>Array.from({length:7},()=>cleanSample(DEFAULT_TEMPLATES.templates.find(item=>item.symbol===symbol))));
+  for(const samples of [[],complete]){
+    const {modal}=await calibrationHarness({settingsVersion:2,symbols:{version:2,samples}});
+    modal.selectCalibration("recording");
+    const {recording}=modal.calibrationPanels;
+    expect(recording.querySelector("progress")).toBeNull();
+    expect(recording.textContent).not.toMatch(/Личная цель|Запишите 5|Шаг \d+ из|примеров ·/);
+    expect(recording.textContent).toContain("Сохранить пример");
+    expect(recording.textContent.includes("Завершить калибровку")).toBe(samples.length>0);
+    modal.forceClose();
+  }
+});
+
 test("category cards save independent symbol switches, trap child focus and refresh recorder requirements",async()=>{
   const h=await calibrationHarness(),modal=h.modal,categories=modal.symbolCategories,{SYMBOL_CATEGORIES}=require("../engine/symbol-catalog");
   expect(categories.cards.size).toBe(4);expect(modal.packHost.textContent).not.toContain("Дополнительные наборы");

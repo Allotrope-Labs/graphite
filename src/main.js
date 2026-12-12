@@ -641,6 +641,7 @@ class GraphiteView extends TextFileView {
   modalInputBlocked() {
     const releaseModal = this.plugin?.splashReleaseModal;
     return this.plugin?.settingsInputGates?.has(this.svg?.ownerDocument) === true ||
+      !!(this.plugin?.symbolRecorder && this.plugin.symbolRecorder.contentEl.ownerDocument === this.svg?.ownerDocument) ||
       !!(releaseModal && (releaseModal.ownerView === this || releaseModal.contentEl.ownerDocument === this.svg?.ownerDocument));
   }
 
@@ -4421,7 +4422,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   openSymbolRecorder(options = {}) {
-    return this.openSettings("calibration",options);
+    return this.openSettings("calibration",{...options,fromCalibrationCommand:true});
   }
 
   openPieSettings() {
@@ -4481,6 +4482,13 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         break;
       }
       if(this.unloading)return;
+      if (request.category === "calibration" && options.fromCalibrationCommand && !options.debug &&
+          !this.settingsStore.readOnly && !this.symbolSettings.samples.length && this.needsSymbolCalibration()) {
+        const { SymbolRecorderModal } = require("./symbol-recorder");
+        this.symbolRecorder ??= new SymbolRecorderModal(this.app,this,{initialCalibration:true,setIcon});
+        this.symbolRecorder.open();
+        return;
+      }
       const SettingsModal = require("./settings/modal").createSettingsModal(Modal,Setting,setIcon,Scope);
       this.settingsModal = new SettingsModal(this.app,this,request.category,{...options,targetView:target().view});
       this.settingsModal.open();

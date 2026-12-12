@@ -45,11 +45,11 @@ test("per-sign and category switches gate templates, handwriting and geometric b
     expect(category.symbols.every(symbol=>!enabledSymbols(settings).has(symbol))).toBe(true);
   }
 });
-test("calibration requires five examples of every selected sign and ignores every deselected sign",()=>{
-  const samples=CORE_SYMBOLS.flatMap(symbol=>Array.from({length:5},()=>cleanSample(seed(symbol))));
+test("calibration requires seven examples of every selected sign and ignores every deselected sign",()=>{
+  const samples=CORE_SYMBOLS.flatMap(symbol=>Array.from({length:7},()=>cleanSample(seed(symbol))));
   const settings=normalizeSymbolSettings({samples,packs:["math"],disabledSymbols:PACKS.find(pack=>pack.id==="math").symbols.filter(symbol=>symbol!=="√")});
   expect(missingCalibration(settings)).toEqual(["√"]);
-  settings.samples=[...settings.samples,...Array.from({length:5},()=>cleanSample(seed("√")))];expect(missingCalibration(settings)).toEqual([]);
+  settings.samples=[...settings.samples,...Array.from({length:7},()=>cleanSample(seed("√")))];expect(missingCalibration(settings)).toEqual([]);
   settings.samples=settings.samples.filter(sample=>sample.symbol!=="★");expect(missingCalibration(settings)).toEqual(["★"]);
   settings.disabledSymbols.push("★");expect(missingCalibration(settings)).toEqual([]);
   settings.disabledCategories=["core"];settings.packs=[];expect(missingCalibration(settings)).toEqual([]);expect(enabledSymbols(settings).size).toBe(0);
@@ -248,7 +248,7 @@ test("reduced catalogue has exactly the requested symbols and resumes existing c
   expect(CORE_SYMBOLS).toHaveLength(10); expect(CORE_SYMBOLS).toContain("*"); expect(CORE_SYMBOLS).toContain("•");
   expect(new Set(ALL_SYMBOLS)).toEqual(new Set(["{","}","◦","•","★","*","⇒","Δ","#","↵","→","←","↑","↓","≈","≠","∫","∬","∑","∠","∀","∅","⇔","√","∞"]));
   for(const symbol of ["□","✓","✗"])expect(enabledSymbols({})).not.toContain(symbol);
-  const samples = CORE_SYMBOLS.flatMap((symbol) => Array.from({ length: 5 }, () => cleanSample(seed(symbol))));
+  const samples = CORE_SYMBOLS.flatMap((symbol) => Array.from({ length: 7 }, () => cleanSample(seed(symbol))));
   const settings = normalizeSymbolSettings({ samples });
   expect(missingCalibration(settings)).toEqual([]);
   settings.samples=settings.samples.slice(0,-1); expect(missingCalibration(settings)).toEqual(["}"]);

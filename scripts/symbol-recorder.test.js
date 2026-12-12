@@ -78,7 +78,7 @@ test("recorder rejects barrel, eraser, auxiliary and secondary contacts and canc
 
 test("calibration resumes saved progress and only explicit save records a multi-stroke example", async () => {
   const filled = require("../engine/symbol-vectors.json").templates.filter((item) => ["□", "◦"].includes(item.symbol))
-    .flatMap((item) => Array.from({ length: 5 }, () => cleanSample(item)));
+    .flatMap((item) => Array.from({ length: 7 }, () => cleanSample(item)));
   const { plugin, SymbolRecorderModal, event } = harness({ samples: filled });
   const modal = new SymbolRecorderModal({}, plugin); modal.onOpen();
   expect(modal.symbols).not.toContain("□");
@@ -90,7 +90,7 @@ test("calibration resumes saved progress and only explicit save records a multi-
   await modal.saveExample(); expect(plugin.saves).toBe(1);
   expect(plugin.symbolSettings.samples.at(-1).symbol).toBe("•");
   expect(plugin.symbolSettings.samples.at(-1).strokes).toHaveLength(2);
-  expect(plugin.symbolSettings.samples).toHaveLength(11);
+  expect(plugin.symbolSettings.samples).toHaveLength(15);
   modal.close();
   const resumed = new SymbolRecorderModal({}, plugin); expect(resumed.symbols[resumed.index]).toBe("•");
 });
@@ -156,20 +156,33 @@ test("optional recorder saves new symbols and alternate pen order as live person
   }
 });
 
-test("symbol and target navigation preserve unsaved strokes and pack changes keep optional buffers",()=>{
+test("only initial calibration shows overall progress and advances after seven samples",async()=>{
+  const {plugin,SymbolRecorderModal,event}=harness();
+  const modal=new SymbolRecorderModal({},plugin,{initialCalibration:true});modal.onOpen();
+  const progress=()=>modal.contentEl.querySelectorAll("progress")[0];
+  expect(progress().max).toBe(70);expect(progress().value).toBe(0);
+  for(let i=1;i<=7;i++){
+    modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));await modal.saveExample();
+    expect(progress().value).toBe(i);expect(modal.index).toBe(i===7?1:0);
+  }
+  modal.symbolPicker.onChange(modal.symbols[0]);
+  modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));await modal.saveExample();
+  expect(plugin.symbolSettings.samples).toHaveLength(8);expect(progress().value).toBe(7);modal.close();
+});
+
+test("symbol navigation preserves unsaved strokes and pack changes keep optional buffers",()=>{
   const {plugin,SymbolRecorderModal,event}=harness({packs:["math"]}),modal=new SymbolRecorderModal({},plugin);modal.onOpen();
   expect(modal.symbols).toContain("∫");expect(modal.symbols).not.toContain("←");
   modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));const first=modal.symbols[modal.index],ink=JSON.stringify(modal.recorder.strokes);
   modal.symbolPicker.onChange("∫");modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));const optional=JSON.stringify(modal.recorder.strokes);
   modal.symbolPicker.onChange(first);expect(JSON.stringify(modal.recorder.strokes)).toBe(ink);
-  modal.targetControl.buttons[1].events.click({});expect(modal.target).toBe(7);expect(JSON.stringify(modal.recorder.strokes)).toBe(ink);
   plugin.symbolSettings.packs=[];modal.refreshSymbols();expect(modal.symbols).not.toContain("∫");
   plugin.symbolSettings.packs=["math"];modal.refreshSymbols();modal.symbolPicker.onChange("∫");expect(JSON.stringify(modal.recorder.strokes)).toBe(optional);expect(plugin.saves).toBe(0);modal.close();
 });
 test("deselected symbols leave calibration and empty selection restores unsaved ink when reenabled",async()=>{
   const {CORE_SYMBOLS}=require("../engine/symbol-catalog"),{plugin,SymbolRecorderModal,event}=harness({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")});
   const modal=new SymbolRecorderModal({},plugin);modal.onOpen();expect(modal.symbols).toEqual(["★"]);
-  expect(modal.contentEl.querySelectorAll("h3")[0].textContent).toBe("Шаг 1 из 1 · Базовые");
+  expect(modal.contentEl.querySelectorAll("h3,progress")).toHaveLength(0);
   modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));const ink=JSON.stringify(modal.recorder.strokes),pad=modal.recorder.svg;
   plugin.symbolSettings.disabledSymbols=CORE_SYMBOLS.slice();modal.refreshSymbols();expect(modal.symbols).toEqual([]);expect(modal.recorder).toBeNull();expect(Object.keys(pad.events)).toHaveLength(0);
   await modal.saveExample();expect(plugin.saves).toBe(0);expect(modal.contentEl.children.some(element=>element.textContent?.includes("Нет выбранных символов"))).toBe(true);
@@ -184,7 +197,7 @@ test("selection changes during a sample save settle without resurrecting a disab
   expect(modal.symbols).toEqual([]);expect(modal.recorder).toBeNull();expect(plugin.symbolSettings.samples).toHaveLength(1);modal.close();
 });
 
-test("read-only cancels only the active recorder contact and next missing follows the personal target",()=>{
+test("read-only cancels only the active recorder contact and next missing follows the minimum",()=>{
   const {plugin,SymbolRecorderModal,event}=harness(),modal=new SymbolRecorderModal({},plugin);modal.onOpen();
   modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));modal.recorder.down(event(20,100));modal.setReadOnly(true);
   expect(modal.recorder.active).toBeNull();expect(modal.recorder.svg.pointer).toBeNull();expect(modal.recorder.strokes).toHaveLength(1);

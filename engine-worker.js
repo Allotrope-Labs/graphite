@@ -8140,7 +8140,7 @@ var require_immutable_settings = __commonJS((exports2, module2) => {
 var require_symbol_templates = __commonJS((exports2, module2) => {
   var { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require_symbol_catalog();
   var { freezeSettings } = require_immutable_settings();
-  var MIN_EXAMPLES = 5;
+  var MIN_EXAMPLES = 7;
   var normalizedSettings = new WeakMap;
   function cleanSample(raw, source = "personal") {
     if (!raw || !CATALOG.has(raw.symbol) || !Array.isArray(raw.strokes) || raw.strokes.length < 1 || raw.strokes.length > 12)
