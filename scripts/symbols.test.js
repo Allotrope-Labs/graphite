@@ -11,7 +11,8 @@ const negativeInk = require("./ink-negative-fixtures");
 const personalInk = require("./fixtures/glyphs").calibration;
 
 const all = { version:2, enabled:true, packs:PACKS.map(pack=>pack.id) };
-const seed = (symbol) => DEFAULT_TEMPLATES.templates.find((item) => item.symbol === symbol);
+const seed = (symbol) => DEFAULT_TEMPLATES.templates.find((item) => item.symbol === symbol) ||
+  require("../engine/symbol-vectors.json").templates.find(item=>item.symbol===symbol);
 function ink(symbol, scale = 0.5, angle = 0) {
   return seed(symbol).strokes.map((stroke) => stroke.map(([x, y], index) => ({
     x: 200 + scale * (x * Math.cos(angle) - y * Math.sin(angle)),
@@ -26,7 +27,7 @@ test("all eight pack combinations gate real matching while retaining core and pe
     const enabled=enabledSymbols(settings),matcher=new SymbolMatcher(settings);
     expect([...enabled]).toEqual(require("../engine/symbol-catalog").SYMBOL_CATEGORIES.filter(category=>!category.optional||packs.includes(category.id)).flatMap(category=>category.symbols));
     expect(matcher.templates.every(template=>enabled.has(template.symbol))).toBe(true);expect(settings.samples).toHaveLength(samples.length);
-    expect(matcher.recognize(ink("✓"),{cellSize:32})?.symbol).toBe("✓");
+    expect(matcher.recognize(ink("★"),{cellSize:32})?.symbol).toBe("★");
     for(const pack of PACKS){const symbol=pack.symbols[0],result=matcher.recognize(ink(symbol),{cellSize:32})?.symbol;if(packs.includes(pack.id))expect(result).toBe(symbol);else expect(result).not.toBe(symbol);}
   }
 });
@@ -49,8 +50,8 @@ test("calibration requires five examples of every selected sign and ignores ever
   const settings=normalizeSymbolSettings({samples,packs:["math"],disabledSymbols:PACKS.find(pack=>pack.id==="math").symbols.filter(symbol=>symbol!=="√")});
   expect(missingCalibration(settings)).toEqual(["√"]);
   settings.samples=[...settings.samples,...Array.from({length:5},()=>cleanSample(seed("√")))];expect(missingCalibration(settings)).toEqual([]);
-  settings.samples=settings.samples.filter(sample=>sample.symbol!=="✓");expect(missingCalibration(settings)).toEqual(["✓"]);
-  settings.disabledSymbols.push("✓");expect(missingCalibration(settings)).toEqual([]);
+  settings.samples=settings.samples.filter(sample=>sample.symbol!=="★");expect(missingCalibration(settings)).toEqual(["★"]);
+  settings.disabledSymbols.push("★");expect(missingCalibration(settings)).toEqual([]);
   settings.disabledCategories=["core"];settings.packs=[];expect(missingCalibration(settings)).toEqual([]);expect(enabledSymbols(settings).size).toBe(0);
 });
 
@@ -60,7 +61,7 @@ test("symbol modes migrate old settings and keep suggestions separate from autom
   expect(normalizeSymbolSettings({ mode: "invalid" }).mode).toBe("auto");
   for (const mode of ["auto", "suggest", "off"]) {
     const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, symbols: { ...all, mode } });
-    for (const points of ink("✓")) engine.addStroke(points, { createdAt: 1000 });
+    for (const points of ink("★")) engine.addStroke(points, { createdAt: 1000 });
     engine.preparePrimitiveStrokes();
     expect(engine.getContentStrokes().filter(stroke => stroke.symbol)).toHaveLength(mode === "auto" ? 1 : 0);
     expect(engine.getSymbolSuggestions()).toHaveLength(mode === "suggest" ? 1 : 0);
@@ -69,10 +70,10 @@ test("symbol modes migrate old settings and keep suggestions separate from autom
     engine.compileWetStrokes();
     engine.preparePrimitiveStrokes(); // Compiled ink keeps its transient offer.
     const suggestion = engine.getSymbolSuggestions()[0];
-    expect(suggestion.match.symbol).toBe("✓");
+    expect(suggestion.match.symbol).toBe("★");
     expect(engine.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
     expect(engine.acceptSymbolSuggestion(suggestion)).toBe(true);
-    expect(engine.getContentStrokes()[0].symbol.value).toBe("✓");
+    expect(engine.getContentStrokes()[0].symbol.value).toBe("★");
     expect(engine.acceptSymbolSuggestion(suggestion)).toBe(false);
     expect(engine.undo()).toBe("symbols");
     expect(engine.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
@@ -81,6 +82,36 @@ test("symbol modes migrate old settings and keep suggestions separate from autom
     const loaded = new GraphiteEngine(engine.options); loaded.load(engine.serialize());
     expect(loaded.restoreSymbols()).toBe(1);
     expect(loaded.getContentStrokes().map(stroke => stroke.points)).toEqual(original);
+  }
+});
+
+test("Undo permanently rejects the restored symbol's autoformatting through writing, history, workers and reload",async()=>{
+  for(const background of [false,true]){
+    const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:all});
+    engine.addStroke(ink("★")[0],{id:"rejected-star",createdAt:1000});
+    const original=engine.getContentStrokes()[0].points;
+    const worker=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
+    const run=async operation=>{
+      const result=await worker.run(operation,engine.options,engine.document.captureState());
+      engine.applyBackgroundResult(result,operation==="compile"?"compile":"preview");
+    };
+    try{
+      if(background)await run("preview");else engine.compileWetStrokes();
+      expect(engine.getContentStrokes()[0].symbol?.value).toBe("★");
+      expect(engine.undo()).toBe(background?"symbols":"compile");
+      expect(engine.getContentStrokes()[0]).toMatchObject({id:"rejected-star",preserveInk:true,points:original});
+      // Crossing an older snapshot must not forget the explicit rejection.
+      engine.undo();engine.redo();
+      engine.addStroke([{x:600,y:400},{x:625,y:430}],{id:"new-writing",createdAt:5000});
+      engine.preparePrimitiveStrokes();await run("preview");await run("compile");
+      const loaded=new GraphiteEngine(engine.options);loaded.load(engine.serialize());
+      loaded.preparePrimitiveStrokes();loaded.compileWetStrokes();
+      const kept=loaded.getContentStrokes().find(stroke=>stroke.id==="rejected-star");
+      expect(kept).toMatchObject({preserveInk:true,points:original});expect(kept.primitive).toBeUndefined();
+      loaded.addStroke(ink("★")[0].map(point=>({...point,x:point.x+700})),{id:"fresh-star",createdAt:10000});
+      loaded.compileWetStrokes();
+      expect(loaded.getContentStrokes().find(stroke=>stroke.symbol)?.symbol.value).toBe("★");
+    }finally{worker.close();}
   }
 });
 
@@ -135,7 +166,7 @@ test("source and bundled workers transfer indicator-only results and accept afte
 
 test("edited or reconfigured suggestion cannot replace stale ink", () => {
   const engine = new GraphiteEngine({ cellSize: 16, symbols: { ...all, mode: "suggest" }, deferPrimitives: true });
-  engine.addStroke(ink("✓")[0]); engine.preparePrimitiveStrokes();
+  engine.addStroke(ink("★")[0]); engine.preparePrimitiveStrokes();
   const suggestion = engine.getSymbolSuggestions()[0];
   engine.getContentStrokes()[0].points = engine.getContentStrokes()[0].points.map(p => ({ ...p, x: p.x + 1 }));
   expect(engine.acceptSymbolSuggestion(suggestion)).toBe(false);
@@ -214,8 +245,9 @@ test("result arrow turns down and right while old leftward ink remains recogniza
 });
 
 test("reduced catalogue has exactly the requested symbols and resumes existing core calibration", () => {
-  expect(CORE_SYMBOLS).toHaveLength(13); expect(CORE_SYMBOLS).toContain("*"); expect(CORE_SYMBOLS).toContain("•");
-  expect(new Set(ALL_SYMBOLS)).toEqual(new Set(["{","}","□","◦","•","✓","✗","★","*","⇒","Δ","#","↵","→","←","↑","↓","≈","≠","∫","∬","∑","∠","∀","∅","⇔","√","∞"]));
+  expect(CORE_SYMBOLS).toHaveLength(10); expect(CORE_SYMBOLS).toContain("*"); expect(CORE_SYMBOLS).toContain("•");
+  expect(new Set(ALL_SYMBOLS)).toEqual(new Set(["{","}","◦","•","★","*","⇒","Δ","#","↵","→","←","↑","↓","≈","≠","∫","∬","∑","∠","∀","∅","⇔","√","∞"]));
+  for(const symbol of ["□","✓","✗"])expect(enabledSymbols({})).not.toContain(symbol);
   const samples = CORE_SYMBOLS.flatMap((symbol) => Array.from({ length: 5 }, () => cleanSample(seed(symbol))));
   const settings = normalizeSymbolSettings({ samples });
   expect(missingCalibration(settings)).toEqual([]);
@@ -231,18 +263,18 @@ test("nonempty defaults recognise core signs and preserve directions", () => {
     const result = matcher.recognize(ink(symbol, symbol === "◦" ? 0.16 : 0.5), { cellSize: 32,bulletLead:symbol==="◦" });
     expect(result?.symbol, symbol).toBe(symbol);
   }
-  for (const symbol of ["→", "←", "↑", "↓", "↵", "✗", "{", "}", "∀", "∅", "⇔"]) {
+  for (const symbol of ["→", "←", "↑", "↓", "↵", "#", "{", "}", "∀", "∅", "⇔"]) {
     expect(matcher.recognize(ink(symbol), { cellSize: 32 })?.symbol, symbol).toBe(symbol);
   }
 });
 
 test("cloud matching survives different stroke order, reverse pen direction and slight tilt", () => {
   const matcher = new SymbolMatcher({...all,sensitivity:1});
-  for (const symbol of ["#", "✗", "*", "→", "⇒", "⇔"]) {
+  for (const symbol of ["#", "*", "→", "⇒", "⇔"]) {
     const strokes = ink(symbol, 0.4, 0.08).reverse().map((stroke) => stroke.reverse());
     expect(matcher.recognize(strokes, { cellSize: 32 })?.symbol, symbol).toBe(symbol);
   }
-  expect(matcher.recognize(ink("✗", 0.5, Math.PI / 2), { cellSize: 32 })?.symbol).toBe("✗");
+  expect(matcher.recognize(ink("✗", 0.5, Math.PI / 2), { cellSize: 32 })?.symbol).toBeUndefined();
   expect(matcher.recognize(ink("→", 0.5, Math.PI / 2), { cellSize: 32 })?.symbol).toBe("↓");
 });
 
@@ -271,7 +303,7 @@ test("intentional => and <=> compositions survive mandatory structure gates whil
 
 test("removed symbols stay excluded even when legacy samples and pack selections exist", () => {
   const text=[[[0,0],[20,18],[40,0]],[[0,24],[20,42],[40,24]],[[0,48],[20,66],[40,48]]];
-  const legacy=require("../engine/symbol-vectors.json").templates.filter(t=>["≡","!","?","∏","λ","↪"].includes(t.symbol));
+  const legacy=require("../engine/symbol-vectors.json").templates.filter(t=>["□","✓","✗","≡","!","?","∏","λ","↪"].includes(t.symbol));
   const samples=legacy.map(t=>cleanSample(t));
   const matcher=new SymbolMatcher({packs:["math","greek","type","journal"],greek:["λ"],samples,sensitivity:1});
   expect(matcher.templates.every(t=>ALL_SYMBOLS.includes(t.symbol))).toBe(true);
@@ -369,10 +401,11 @@ test("size and word context protect punctuation, letters and thin strokes", () =
 });
 
 test("personal samples supplement defaults with priority and JSON round trips reject bad data", () => {
-  const sample = cleanSample(seed("✓"));
+  const sample = cleanSample(seed("★"));
   const matcher = new SymbolMatcher({ samples: [sample] });
-  expect(matcher.templates.some((item) => item.symbol === "□" && !item.personal)).toBe(true);
-  expect(matcher.recognize(ink("✓"), { cellSize: 32 })?.source).toBe("personal");
+  expect(matcher.templates.some((item) => item.symbol === "□")).toBe(false);
+  expect(matcher.templates.some((item) => item.symbol === "★" && !item.personal)).toBe(true);
+  expect(matcher.recognize(ink("★"), { cellSize: 32 })?.source).toBe("personal");
   expect(importSamples(exportSamples([sample]))).toEqual([sample]);
   expect(() => importSamples('{"format":"graphite-templates","version":1,"templates":[{"symbol":"wrong","strokes":[]}]}')).toThrow();
 });
@@ -381,7 +414,7 @@ test("personal connected asterisks, upright checks and narrow root ascents survi
   const fixtures=require("./fixtures/glyphs").variants;
   for(const gestureMode of ["off","veto","soft"]){
     const matcher=new SymbolMatcher({...all,gestureMode,samples:fixtures.map(s=>cleanSample(s))});
-    for(const sample of fixtures)for(const scale of [.8,1,1.2])for(const reverse of [false,true]){
+    for(const sample of fixtures.filter(sample=>ALL_SYMBOLS.includes(sample.symbol)))for(const scale of [.8,1,1.2])for(const reverse of [false,true]){
       const paths=sample.strokes.map(p=>p.map(([x,y],i)=>({x:300+x*scale,y:200+y*scale,t:i*11,pressure:.6})));
       if(reverse)paths.forEach(p=>p.reverse());
       expect(matcher.recognize(paths,{cellSize:16})?.symbol,`${sample.id}/${scale}/${reverse}/${gestureMode}`).toBe(sample.symbol);
@@ -402,7 +435,7 @@ test("personal variants compete against fixed negative profiles without globally
   expect(matcher.recognize(paths,{cellSize:16})?.symbol).toBe("*");
   for(const id of ["small-ring","open-box"]){
     const sample=require("./fixtures/glyphs").test.find(s=>s.id===id);
-    expect(matcher.recognize(sample.strokes,{cellSize:sample.cellSize,bulletLead:true,inferredBullet:true,isolated:true})?.symbol).toBe(sample.label);
+    expect(matcher.recognize(sample.strokes,{cellSize:sample.cellSize,bulletLead:true,inferredBullet:true,isolated:true})?.symbol).toBe(sample.label==="□"?undefined:sample.label);
   }
 });
 
@@ -410,7 +443,7 @@ test("new personal variants survive source worker preview, compile and exact ori
   const fixtures=require("./fixtures/glyphs").variants,symbols={...all,samples:fixtures.map(s=>cleanSample(s))};
   const worker=new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js"));
   try{
-    for(const sample of fixtures){
+    for(const sample of fixtures.filter(sample=>ALL_SYMBOLS.includes(sample.symbol))){
       const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols});
       const points=sample.strokes[0].map(([x,y],i)=>({x:300+x,y:200+y,t:i*11,pressure:.4+(i%3)*.1}));
       engine.addStroke(points,{id:sample.id,startedAt:1000,createdAt:1800});
@@ -953,9 +986,9 @@ test("angular 2 cannot inherit a personal sigma without the central sigma cusp",
 
 test("separate neighboring markers are not swallowed by a larger group", () => {
   const engine=new GraphiteEngine({symbols:all,arrowGestures:false});
-  for(const [offset,symbol] of [[0,"✓"],[85,"✓"],[170,"✓"]])for(const points of ink(symbol)) {
+  for(const [offset,symbol] of [[0,"*"],[85,"*"],[170,"*"]])for(const points of ink(symbol)) {
     engine.addStroke(points.map((point)=>({...point,x:point.x+offset})));
   }
   engine.prepareSymbolStrokes();
-  expect(engine.getContentStrokes().map((stroke)=>stroke.symbol?.value).sort()).toEqual(["✓","✓","✓"]);
+  expect(engine.getContentStrokes().map((stroke)=>stroke.symbol?.value).sort()).toEqual(["*","*","*"]);
 });

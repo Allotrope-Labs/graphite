@@ -95,6 +95,7 @@ function createStroke(rawPoints, options = {}) {
     bbox,
     createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
     ...(options.comment === true ? { comment: true } : {}),
+    ...(typeof options.checkboxId === "string" && options.checkboxId ? { checkboxId:options.checkboxId } : {}),
     ...(Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter(id => typeof id === "string" && id))] } : {}),
     ...(normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {}),
     ...(ink ? { ink } : {}),
@@ -117,11 +118,16 @@ function normalizeStroke(raw) {
     ink: raw.ink,
     inkDynamics: raw.inkDynamics,
     comment: raw.comment,
+    checkboxId: raw.checkboxId,
     originIds: raw.originIds
   });
   if (!stroke) return null;
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
+  }
+  if(stroke.primitive==="checkbox"){
+    const checkbox=require("./checkboxes").normalizeCheckbox(raw.checkbox);
+    if(checkbox)stroke.checkbox=checkbox;
   }
   const callout = normalizeCallout(raw.callout, stroke);
   if (callout) stroke.callout = callout;
@@ -156,7 +162,7 @@ function normalizeStroke(raw) {
   if (stroke.primitive === "line" && raw.anchorStart === true) stroke.anchorStart = true;
   if (raw.barrier === true && require("./field-policy").isFieldBarrier(raw)) {
     stroke.barrier = true;
-  } else if (["wave", "arrow", "symbol"].includes(stroke.primitive)) {
+  } else if (["wave", "arrow", "symbol", "checkbox"].includes(stroke.primitive)) {
     stroke.barrier = false;
   }
   if (Number.isFinite(raw.angle)) {

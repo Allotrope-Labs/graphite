@@ -138,7 +138,7 @@ test("drawing away from an active writing line remains immediate and a small mul
     small.addStroke(ink(v),{id:`side-${i}`,createdAt:1000+i*200});
   expect(small.getWetStrokes().every(s=>!s.primitive)).toBe(true);
   small.preparePrimitiveStrokes({writingOnly:true,symbols:false});
-  expect(small.getWetStrokes().map(s=>s.primitive)).toEqual(["rectangle"]);
+  expect(small.getWetStrokes().map(s=>s.primitive)).toEqual(["checkbox"]);
 });
 
 test("small single- and multi-path arrows wait for settle and writing can still protect their raw paths",()=>{

@@ -42,6 +42,7 @@ class CompilePipeline {
     }
 
     const primitive = extractPrimitives(wetStrokes, {
+      ...this.options,
       cellSize: this.options.cellSize,
       lineMinVoxels: this.options.lineMinVoxels,
       lineSensitivity: this.options.lineSensitivity,

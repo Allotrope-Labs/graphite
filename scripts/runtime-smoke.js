@@ -21,7 +21,8 @@ async function main() {
     engine.applyBackgroundResult(result, operation === "compile" ? "compile" : "preview");
   };
   try {
-    assert.equal(ALL_SYMBOLS.length, 28);
+    assert.equal(ALL_SYMBOLS.length, 25);
+    for(const symbol of ["□","✓","✗"])assert.ok(!ALL_SYMBOLS.includes(symbol));
     const sheet=new GraphiteEngine({cellSize:16});
     sheet.setCanvas({mode:"free-dots",cellSize:16});
     sheet.enableInkCapture();
@@ -281,7 +282,7 @@ async function main() {
     }
     checks.push("bundled handwriting profiles recognise a brace, preserve 0/ж, reject checkbox-to-bullet and restore original metadata");
     const personalFixtures=require("./fixtures/glyphs").variants;
-    for(const sample of personalFixtures){
+    for(const sample of personalFixtures.filter(sample=>ALL_SYMBOLS.includes(sample.symbol))){
       const current=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,
         symbols:{enabled:true,packs:["math"],samples:personalFixtures.map(s=>cleanSample(s))}});
       current.addStroke(sample.strokes[0].map(([x,y],i)=>({x:300+x,y:200+y,pressure:.6,t:i*13})),
@@ -292,7 +293,7 @@ async function main() {
       const loaded=new GraphiteEngine(current.options);loaded.load(current.serialize());
       assert.equal(loaded.restoreSymbols(),1);assert.deepEqual(loaded.getContentStrokes()[0].points,original);
     }
-    checks.push("personal continuous asterisks, upright checks, narrow roots and infinity survive bundled preview/compile and exact ink restoration");
+    checks.push("personal continuous asterisks, narrow roots and infinity survive bundled preview/compile and exact ink restoration");
     const tallBraces=require("./fixtures/glyphs").tallBraces;
     for(const cellSize of [16,32]){
       const current=new GraphiteEngine({cellSize,deferPrimitives:true,scratchErase:false,symbols:{enabled:true,sensitivity:.75,

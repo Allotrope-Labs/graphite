@@ -80,10 +80,12 @@ function unpackState(packed, previous = null) {
         equalValue(cached.stroke.ink, stroke.ink) && equalValue(cached.stroke.inkDynamics, stroke.inkDynamics) &&
        Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) &&
        JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) &&
-      cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform &&
+       cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform &&
+       cached.stroke.checkboxId === stroke.checkboxId &&
       equalValue(cached.stroke.ellipseExclusions, stroke.ellipseExclusions) &&
       equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) &&
       equalValue(cached.stroke.originalStrokes, stroke.originalStrokes) &&
+      equalValue(cached.stroke.checkbox, stroke.checkbox) &&
       equalValue(cached.stroke.symbol, stroke.symbol) && equalValue(cached.stroke.arrow, stroke.arrow)) {
       byId.set(stroke.id, cached.stroke);
       continue;

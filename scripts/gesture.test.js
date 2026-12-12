@@ -9,7 +9,7 @@ const {GraphiteEngine}=require("../engine");
 const {BackgroundEngine}=require("../engine/background");
 const training=require("../engine/handwriting-profiles.json");
 const negative=require("./ink-negative-fixtures");
-const seed=symbol=>DEFAULT_TEMPLATES.templates.find(s=>s.symbol===symbol).strokes;
+const seed=symbol=>(DEFAULT_TEMPLATES.templates.find(s=>s.symbol===symbol)||require("../engine/symbol-vectors.json").templates.find(s=>s.symbol===symbol)).strokes;
 const ink=(symbol,scale=.5,angle=0)=>seed(symbol).map(p=>p.map(([x,y],i)=>({
   x:300+scale*(x*Math.cos(angle)-y*Math.sin(angle)),y:300+scale*(x*Math.sin(angle)+y*Math.cos(angle)),t:i*17,pressure:.7
 })));
@@ -40,9 +40,9 @@ test("all derived programs are valid training/canon trajectories and closed star
     else expect(ref.source).toBe("canon");
   }
   expect(refs.filter(r=>r.source==="training")).toHaveLength(training.templates.length);
-  const g=new GestureGrammar(),square=seed("□")[0].slice(0,-1),shifted=square.slice(1).concat(square.slice(0,1));
+  const g=new GestureGrammar(),square=seed("◦")[0].slice(0,-1),shifted=square.slice(1).concat(square.slice(0,1));
   shifted.push(shifted[0]);
-  expect(g.verify("□",[shifted]).status).toBe("support");
+  expect(g.verify("◦",[shifted]).status).toBe("support");
   expect(new SymbolMatcher().recognize(ink("#"),{cellSize:32})?.symbol).toBe("#");
 });
 

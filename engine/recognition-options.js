@@ -15,7 +15,9 @@ function normalizeRecognition(raw = {}) {
   return value;
 }
 function recognitionFor(stroke, options) {
-  return stroke?.recognitionProfile ? { ...options, ...normalizeRecognition(stroke.recognitionProfile) } : options;
+  if (!stroke?.recognitionProfile) return options;
+  const profile = normalizeRecognition(stroke.recognitionProfile);
+  return { ...options, ...profile, automaticFormatting: options.automaticFormatting ?? profile.automaticFormatting };
 }
 function primitiveEnabled(kind, options) {
   if (kind === "arrow") return options.arrowGestures !== false;

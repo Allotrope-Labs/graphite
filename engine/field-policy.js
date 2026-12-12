@@ -1,6 +1,6 @@
 // Recognition and field ownership are independent: glyphs and waves keep
 // their fitted geometry while participating in the ordinary ink field.
-const CONTENT_PRIMITIVES = new Set(["symbol", "wave"]);
+const CONTENT_PRIMITIVES = new Set(["symbol", "wave", "checkbox"]);
 const BARRIER_PRIMITIVES = new Set(["line", "angle", "open-rectangle", "rectangle", "ellipse"]);
 
 function isFieldBarrier(item) {

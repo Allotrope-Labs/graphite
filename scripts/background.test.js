@@ -304,24 +304,27 @@ test("deferred pen-up replay matches worker geometry, metadata-only updates, com
   } finally {background.close();}
 });
 
-test("fast worker previews reserve raw symbol ink and preserve draft metadata across cached requests", async () => {
+test("fast worker previews retain geometric checkboxes and draft metadata across cached requests", async () => {
   const background = new BackgroundEngine(workerPath);
   const { DEFAULT_TEMPLATES } = require("../engine/symbol-catalog");
   const engine = new GraphiteEngine({...options,symbols:{enabled:true},arrowGestures:false});
   try {
-    const points = DEFAULT_TEMPLATES.templates.find(item => item.symbol === "□").strokes[0]
+    const points = require("../engine/symbol-vectors.json").templates.find(item => item.symbol === "□").strokes[0]
       .map(([x,y],i) => ({x:x*.35+200,y:y*.35+200,t:i*100}));
     engine.addStroke(points, {id:"box",createdAt:1000});
     const fast = await background.run("primitive-preview",engine.options,state(engine));
     expect(fast.symbolChanged).toBe(0);
     engine.applyBackgroundResult(fast,"preview");
-    expect(engine.getWetStrokes()[0].primitive).toBeUndefined();
-    expect(engine.getWetStrokes()[0].points).toEqual(engine.document.createStroke(points).points);
+    expect(engine.getWetStrokes()[0].primitive).toBe("checkbox");
+    const drawnWidth=Math.max(...points.map(point=>point.x))-Math.min(...points.map(point=>point.x));
+    const drawnHeight=Math.max(...points.map(point=>point.y))-Math.min(...points.map(point=>point.y));
+    expect(engine.getWetStrokes()[0].bbox.maxX-engine.getWetStrokes()[0].bbox.minX)
+      .toBe(Math.max(16,Math.round(Math.max(drawnWidth,drawnHeight)/4)*4));
     const preview = await background.run("preview",engine.options,state(engine));
     engine.applyBackgroundResult(preview,"preview");
-    expect(engine.getWetStrokes()[0].symbol?.value).toBe("□");
+    expect(engine.getWetStrokes()[0].checkbox.state).toBe("empty");
     const loaded = new GraphiteEngine(engine.options);loaded.load(engine.serialize());
-    loaded.restoreSymbols();
+    loaded.restoreAutomaticInk();
     expect(loaded.getWetStrokes()[0].points).toEqual(engine.document.createStroke(points).points);
 
     const shaft = new GraphiteEngine({...options,lineMinVoxels:6});

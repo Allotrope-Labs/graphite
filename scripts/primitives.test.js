@@ -81,6 +81,40 @@ const circle = { cx: 0, cy: 0, rx: 100, ry: 100, rotation: 0 };
 const line = (a, b) => createStroke([{ x: a[0], y: a[1] }, { x: b[0], y: b[1] }]);
 
 describe("shape recognition", () => {
+  test("Undo keeps rejected lines, ellipses and waves raw through redo, older history, workers and reload",async()=>{
+    const {BackgroundEngine}=require("../engine/background"),path=require("path");
+    const cases=[["line",pathPoints([[0,0],[200,2]])],["ellipse",ellipsePoints(100,70,{noise:.025})],
+      ["wave",wavePoints({length:160,amplitude:12,cycles:3})]];
+    for(const workerFile of ["../engine/worker.js","../engine-worker.js"]){
+      const worker=new BackgroundEngine(path.resolve(__dirname,workerFile));
+      const run=async(engine,operation)=>engine.applyBackgroundResult(await worker.run(operation,engine.options,engine.document.captureState()),operation==="compile"?"compile":"preview");
+      try{for(const background of [false,true])for(const [kind,points]of cases){
+        const engine=new GraphiteEngine({cellSize:16,deferPrimitives:false,geometrySnap:false,gridSnap:false,scratchErase:false,arrowGestures:false,symbols:{enabled:false},smoothingCells:0,blockingMaxGapCells:0});
+        engine.setCanvas({mode:"free-dots"});
+        engine.addStroke(points.map(point=>({...point,x:point.x+400,y:point.y+300,pressure:.63})),{id:"rejected",createdAt:1000});
+        const original=structuredClone(engine.getContentStrokes()[0].points);
+        expect(engine.getContentStrokes()[0].primitive).toBeUndefined();
+        if(background)await run(engine,"compile");else engine.compileWetStrokes();
+        expect(engine.getContentStrokes()[0].primitive,`${kind}/${workerFile}/${background}`).toBe(kind);
+        const assertRaw=current=>{const stroke=current.getContentStrokes().find(stroke=>stroke.id==="rejected");
+          expect(stroke).toMatchObject({preserveInk:true,points:original});expect(stroke.primitive).toBeUndefined();
+          expect(stroke.pendingPrimitive).toBeUndefined();expect(stroke.writingPending).toBeUndefined();};
+        expect(engine.undo()).toBe("compile");assertRaw(engine);
+        expect(engine.redo()).toBe("compile");expect(engine.getContentStrokes()[0].primitive).toBe(kind);
+        expect(engine.undo()).toBe("compile");assertRaw(engine);
+        expect(engine.undo()).toBe("stroke");expect(engine.getContentStrokes()).toHaveLength(0);
+        expect(engine.redo()).toBe("stroke");assertRaw(engine);
+        engine.addStroke(pathPoints([[900,700],[1100,702]]),{id:"new-line",createdAt:5000});
+        engine.preparePrimitiveStrokes();for(const operation of ["primitive-preview","preview","compile"])await run(engine,operation);
+        assertRaw(engine);expect(engine.getContentStrokes().find(stroke=>stroke.id==="new-line").primitive).toBe("line");
+        const loaded=new GraphiteEngine(engine.options);loaded.load(engine.serialize());assertRaw(loaded);
+        loaded.addStroke([{x:1200,y:900},{x:1215,y:915}],{id:"later-writing",createdAt:9000});
+        loaded.preparePrimitiveStrokes();for(const operation of ["primitive-preview","preview","compile"])await run(loaded,operation);
+        assertRaw(loaded);
+      }}finally{worker.close();}
+    }
+  },30000);
+
   test("personal symbol calibration never disables live primitive recognition", () => {
     const { cleanSample } = require("../engine/symbol-templates");
     const { DEFAULT_TEMPLATES } = require("../engine/symbol-catalog");
@@ -726,6 +760,41 @@ describe("preview and compilation", () => {
       expect(enclosing().ellipse).toEqual(base);
       expect(engine.redo()).toBe("stroke");
       expect(enclosing().ellipse).toEqual(expanded);
+    }
+  });
+
+  test("every dense stroke started in an ellipse immediately owns and expands it after each pen-up",()=>{
+    for(const compiled of [false,true])for(const mode of ["free-dots","a4-grid"]){
+      const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,smoothingCells:0,blockingMaxGapCells:0});
+      engine.setCanvas({mode});
+      engine.addStroke(ellipsePoints(100,60),{id:"enclosure",createdAt:1000});
+      if(compiled)engine.compileWetStrokes();
+      const ellipse=()=>engine.getContentStrokes().find(stroke=>stroke.id==="enclosure");
+      for(let i=0;i<5;i++){
+        const end=130+i*60,start=i?end-80:70;
+        const raw=Array.from({length:257},(_,j)=>({x:start+(end-start)*j/256,y:(i-2)*8+8*Math.sin(j*Math.PI*4/256),t:j*4,pressure:.7}));
+        const stroke=engine.addStroke(raw,{id:`inside-${i}`,startedAt:2000+i*2000,createdAt:3200+i*2000,deferRecognition:true});
+        expect(stroke.ellipseId,`${mode}/${compiled}/${i}`).toBe("enclosure");
+        expect(ellipseContainsStroke(ellipse().ellipse,stroke),`${mode}/${compiled}/${i}`).toBe(true);
+        expect(ellipse().ellipse.cx+ellipse().ellipse.rx).toBeGreaterThan(end);
+        expect(engine.lastStrokeChange.nodesChanged).toBe(compiled);
+      }
+      const geometry={...ellipse().ellipse};
+      engine.preparePrimitiveStrokes();engine.compileWetStrokes();engine.preparePrimitiveStrokes();
+      expect(ellipse().ellipse).toEqual(geometry);
+      expect(engine.getContentStrokes().filter(stroke=>stroke.id.startsWith("inside-")).every(stroke=>stroke.ellipseId==="enclosure")).toBe(true);
+    }
+  });
+
+  test("dense ellipses and waves are recognized on pen-up without pending previews and retain exact sources",()=>{
+    for(const mode of ["free-dots","a4-grid"])for(const kind of ["ellipse","wave"]){
+      const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false});engine.setCanvas({mode});
+      const raw=Array.from({length:513},(_,i)=>kind==="ellipse"
+        ?{x:300+100*Math.cos(i*Math.PI/256),y:300+60*Math.sin(i*Math.PI/256),t:i*4,pressure:.7}
+        :{x:100+i*200/512,y:300+12*Math.sin(i*Math.PI*6/512),t:i*4,pressure:.7});
+      const stroke=engine.addStroke(raw,{id:"immediate",deferRecognition:true,createdAt:4000});
+      expect(stroke.primitive,`${mode}/${kind}`).toBe(kind);expect(stroke.pendingPrimitive).toBeUndefined();expect(stroke.writingPending).toBeUndefined();
+      expect(stroke.originalStrokes[0].points).toEqual(raw);
     }
   });
 

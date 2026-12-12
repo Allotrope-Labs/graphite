@@ -1025,7 +1025,8 @@ function intervalCoverage(intervals, length) {
 
 // Match the ink to four sides, allowing a small gap or overdraw at the seam.
 // Closure distance alone cannot distinguish an unfinished box from an oval.
-function fitRectangleSides(points, tolerance = 1) {
+function fitRectangleSides(points, tolerance = 1, { minSideCoverage = .65, minCoverage = .87, minLengthRatio = .85,
+  axisTolerance = Math.PI * .21 * tolerance } = {}) {
   const bbox = computeBBox(points);
   const size = Math.min(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
   if (size <= 0) return null;
@@ -1054,14 +1055,14 @@ function fitRectangleSides(points, tolerance = 1) {
   for (let index = 0; index < 4; index += 1) {
     const [a, b] = segments[index];
     const c = vertices[(index + 2) % 4];
-    if (cornerDeviation(a, b, c) > Math.PI / 5 * tolerance || axisDeviation(a, b) > Math.PI * 0.21 * tolerance) return null;
+    if (cornerDeviation(a, b, c) > Math.PI / 5 * tolerance || axisDeviation(a, b) > axisTolerance) return null;
     const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
     if (sign && Math.sign(cross) !== sign) return null;
     sign = Math.sign(cross);
   }
   const perimeter = lengths.reduce((sum, length) => sum + length, 0);
   const length = strokeLength({ points });
-  if (length < perimeter * 0.85 || length > perimeter * 1.45) return null;
+  if (length < perimeter * minLengthRatio || length > perimeter * 1.45) return null;
   const samples = resamplePath(points, 160);
   const intervals = [[], [], [], []];
   const distances = [];
@@ -1079,8 +1080,8 @@ function fitRectangleSides(points, tolerance = 1) {
     intervals[side].push([Math.min(from, to), Math.max(from, to)]);
   }
   const coverage = intervals.map((side, index) => intervalCoverage(side, lengths[index]));
-  if (coverage.some((value) => value < 0.65) ||
-    coverage.reduce((sum, value, index) => sum + value * lengths[index], 0) / perimeter < 0.87) return null;
+  if (coverage.some((value) => value < minSideCoverage) ||
+    coverage.reduce((sum, value, index) => sum + value * lengths[index], 0) / perimeter < minCoverage) return null;
   distances.sort((a, b) => a - b);
   const mean = distances.reduce((sum, value) => sum + value, 0) / distances.length;
   if (mean > (0.04 + 0.5 / size) * tolerance || distances[Math.floor(distances.length * 0.85)] > (0.09 + 1 / size) * tolerance) return null;
@@ -1701,6 +1702,11 @@ function extractPrimitives(strokes, options = {}, cache = null) {
       shapes.push(result);
       continue;
     }
+    const checkbox = require("./checkboxes").fitCheckbox(stroke,options);
+    if(checkbox){
+      const result={stroke:checkbox,shape:{kind:"checkbox",points:checkbox.points,bbox:checkbox.bbox,closed:true}};
+      remember(result);shapes.push(result);continue;
+    }
     const shapeResult = straightenShapeStroke(stroke, options);
     if (shapeResult) {
       remember(shapeResult);
@@ -1753,7 +1759,7 @@ function preparedPrimitive(stroke) {
   if (kind === "line") {
     return { stroke, line: { angle: stroke.angle, length: strokeLength(stroke), straightness: 1 } };
   }
-  if (!["ellipse", "rectangle", "angle", "open-rectangle", "wave", "arrow", "symbol"].includes(kind)) {
+  if (!["ellipse", "rectangle", "angle", "open-rectangle", "wave", "arrow", "symbol", "checkbox"].includes(kind)) {
     return null;
   }
   if (kind === "ellipse" && !stroke.ellipse) return null;
@@ -1766,7 +1772,7 @@ function preparedPrimitive(stroke) {
       arrow: stroke.arrow,
       symbol: stroke.symbol,
       angle: stroke.angle,
-      closed: kind === "ellipse" || kind === "rectangle"
+      closed: kind === "ellipse" || kind === "rectangle" || kind === "checkbox"
     }
   };
 }
@@ -1787,6 +1793,7 @@ module.exports = {
   detectEllipse,
   detectLine,
   detectShape,
+  fitRectangleSides,
   detectWave,
   ellipseContainsPoint,
   ellipseContainsStroke,

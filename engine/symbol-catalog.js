@@ -11,7 +11,7 @@ const doubleIntegral={symbol:"∬",pack:"math",strokes:[
 ]};
 
 const CORE_STEPS = [
-  { title: "Задачи и буллеты", symbols: ["□", "✓", "✗", "◦", "•"] },
+  { title: "Буллеты", symbols: ["◦", "•"] },
   { title: "Стрелки и переходы", symbols: ["→", "⇒"] },
   { title: "Акценты", symbols: ["★", "*", "Δ"] },
   { title: "Структура", symbols: ["#", "{", "}"] }

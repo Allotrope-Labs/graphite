@@ -16,6 +16,11 @@ function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
     // Transport can omit unchanged preferences while a new wet packet carries
     // a different captured profile. Resolve that profile on every request.
     const currentOptions={...requestedOptions,...packed.recognitionProfile};
+    // Accuracy and calibration belong to the packet; master/mode switches
+    // belong to the current user choice, including for an older saved packet.
+    if(typeof requestedOptions.automaticFormatting==="boolean")currentOptions.automaticFormatting=requestedOptions.automaticFormatting;
+    if(requestedOptions.symbols)currentOptions.symbols={...currentOptions.symbols,
+      mode:requestedOptions.symbols.mode,enabled:requestedOptions.symbols.enabled};
     const nextKey=JSON.stringify(currentOptions);
     // Canvas height and viewport extent cannot invalidate recognition geometry.
     if(!engine||optionsKey!==nextKey){

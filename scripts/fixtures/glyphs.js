@@ -51,7 +51,7 @@ const templates = [
 ];
 const test = [
   sample('short-arrow','→',[[[0,25],[40,35]],[[28,0],[40,25],[28,50]]]),
-  sample('small-ring','◦',[loop(15)]),sample('open-box','□',[path([[0,0],[22,1],[23,24],[0,23],[0,0]])]),
+  sample('small-ring','◦',[loop(15)]),sample('open-box','□',[path([[0,0],[16,1],[17,34],[0,33],[0,0]])]),
   sample('loop-word','o',[[...loop(30),[38,15],[42,1],[46,28]]],true),
   sample('joined-word','a',[[...loop(27),[29,0],[30,31],[38,27]]],true),
   sample('letter-s','s',[path([[18,2],[6,0],[0,8],[17,18],[15,29],[3,30],[0,25]])],true)

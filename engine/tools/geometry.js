@@ -118,6 +118,7 @@ function transformStroke(stroke, transform) {
     originalStrokes: (stroke.symbol.originalStrokes || []).map(original => transformStroke(original, transform)) };
   if (stroke.primitiveSources) result.primitiveSources = stroke.primitiveSources.map(source => transformStroke(source, transform));
   if (stroke.originalStrokes) result.originalStrokes = stroke.originalStrokes.map(source => transformStroke(source, transform));
+  if(stroke.checkbox)result.checkbox={...stroke.checkbox,...(stroke.checkbox.pending?{pending:transformStroke(stroke.checkbox.pending,transform)}:{})};
   return result;
 }
 

@@ -25,6 +25,8 @@ test("prepared symbol matcher survives formatter and mode toggles but refreshes 
   engine.configure({symbols:{...symbols,sensitivity:.9}});expect(engine.symbolMatcher).toBe(changed);
   engine.configure({automaticFormatting:false});expect(engine.symbolMatcher).toBeNull();
   engine.configure({automaticFormatting:true});expect(engine.symbolMatcher).toBe(changed);
+  expect(new GraphiteEngine({...config,symbols,automaticFormatting:false},{symbolMatcher:matcher}).symbolMatcher).toBeNull();
+  expect(new GraphiteEngine({...config,symbols:{...symbols,enabled:false,mode:"off"}},{symbolMatcher:matcher}).symbolMatcher).toBeNull();
 });
 
 test("legacy wet symbol packets keep all old packs until compilation, then adopt the v2 selection",()=>{
@@ -41,11 +43,68 @@ test("legacy wet symbol packets keep all old packs until compilation, then adopt
   expect(loaded.getContentStrokes().find(stroke=>stroke.id==="v2-integral").symbol).toBeUndefined();
   const v2=new GraphiteEngine({...config,symbols:current});v2.addStroke(points);const roundtrip=new GraphiteEngine({...config,symbols:current});roundtrip.load(v2.serialize());expect(roundtrip.options.symbols.packs).toEqual([]);
 });
+test("wet symbol mode changes use the current mode with a reused matcher and after history or reopening",()=>{
+  const {normalizeSymbolSettings}=require("../engine/symbol-templates"),{DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
+  const symbols=normalizeSymbolSettings({mode:"auto"}),engine=new GraphiteEngine({...config,deferPrimitives:true,symbols});
+  const paths=DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="*").strokes.map(path=>path.map(([x,y])=>({x:300+x*.5,y:300+y*.5})));
+  for(const points of paths)engine.addStroke(points,{deferRecognition:true});
+  const raw=engine.getContentStrokes().map(stroke=>stroke.points),saved=engine.serialize(),matcher=engine.symbolMatcher;
+  for(const mode of ["suggest","off","suggest","auto"]){
+    engine.configureRecognition({symbols:{...symbols,mode,enabled:mode!=="off"}});
+    expect(engine.symbolMatcher).toBe(mode==="off"?null:matcher);engine.prepareSymbolStrokes();
+    expect(engine.getSymbolSuggestions()).toHaveLength(mode==="suggest"?1:0);
+    if(mode!=="auto")expect(engine.getContentStrokes().map(stroke=>stroke.points)).toEqual(raw);
+    else expect(engine.getContentStrokes()[0].symbol?.value).toBe("*");
+  }
+  engine.configureRecognition({symbols:{...symbols,mode:"off",enabled:false}});
+  engine.undo();engine.redo();expect(engine.symbolMatcher).toBeNull();
+  expect(engine.options.symbols.mode).toBe("off");expect(engine.document.recognitionProfile.symbols.mode).toBe("off");
+  for(const mode of ["suggest","off"]){
+    const reopened=new GraphiteEngine({...config,deferPrimitives:true,symbols:{...symbols,mode,enabled:mode!=="off"}});reopened.load(saved);
+    reopened.preparePrimitiveStrokes();expect(reopened.getContentStrokes().some(stroke=>stroke.symbol)).toBe(false);
+    expect(reopened.getSymbolSuggestions()).toHaveLength(mode==="suggest"?1:0);
+  }
+});
+test("formatter off immediately gates existing wet ink, saved stroke profiles and new ink through history and restart",()=>{
+  const engine=new GraphiteEngine({...config,deferPrimitives:true});
+  const stroke=engine.addStroke(line(),{deferRecognition:true,id:"old"});
+  stroke.recognitionProfile={automaticFormatting:true};
+  engine.configureRecognition({automaticFormatting:false});engine.preparePrimitiveStrokes();
+  expect(engine.options.automaticFormatting).toBe(false);expect(stroke.primitive).toBeUndefined();
+  engine.addStroke(line().map(point=>({...point,y:point.y+400})),{id:"new"});
+  engine.undo();engine.redo();engine.preparePrimitiveStrokes();
+  expect(engine.options.automaticFormatting).toBe(false);expect(engine.getContentStrokes().some(stroke=>stroke.primitive)).toBe(false);
+  const reopened=new GraphiteEngine({...config,automaticFormatting:false});reopened.load(engine.serialize());reopened.compileWetStrokes();
+  expect(reopened.getContentStrokes().some(stroke=>stroke.primitive)).toBe(false);
+  expect(extractPrimitives([stroke],{...config,automaticFormatting:false}).lines).toHaveLength(0);
+  engine.configureRecognition({automaticFormatting:true});engine.preparePrimitiveStrokes();
+  expect(engine.getContentStrokes().find(stroke=>stroke.id==="new").primitive).toBeUndefined();
+});
+test("source and bundled workers and fallback apply current master and symbol modes over an old wet profile",async()=>{
+  const {normalizeSymbolSettings}=require("../engine/symbol-templates"),{DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
+  const {createBackgroundProcessor}=require("../engine/background-processor"),{packState}=require("../engine/background-state");
+  const symbols=normalizeSymbolSettings({mode:"auto"}),source=new GraphiteEngine({...config,deferPrimitives:true,symbols});
+  for(const path of DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="*").strokes)source.addStroke(path.map(([x,y])=>({x:300+x*.5,y:300+y*.5})),{deferRecognition:true});
+  source.addStroke(line().map(point=>({...point,y:point.y+700})),{id:"line",deferRecognition:true});
+  const state=source.document.captureState();
+  for(const filename of ["../engine/worker.js","../engine-worker.js",null]){
+    const worker=filename?new BackgroundEngine(path.resolve(__dirname,filename)):null,process=createBackgroundProcessor({yieldTask:()=>Promise.resolve()});
+    try{
+      for(const [index,mode]of ["suggest","off","auto","disabled"].entries()){
+        const desired={...source.options,automaticFormatting:mode!=="disabled",symbols:{...symbols,mode:mode==="disabled"?"auto":mode,enabled:mode!=="off"}};
+        const result=worker?await worker.run("preview",desired,state):await process({id:index,operation:"preview",options:desired,packed:structuredClone(packState(state))});
+        expect(result.error).toBeUndefined();expect(result.symbolChanged,`${filename}/${mode}`).toBe(mode==="auto"?1:0);
+        expect(result.symbolSuggestions).toHaveLength(mode==="suggest"?1:0);
+        expect(result.changedStrokes.some(stroke=>stroke.id==="line"&&stroke.primitive==="line")).toBe(mode!=="disabled");
+      }
+    }finally{worker?.close();}
+  }
+},30000);
 test("category and sign exclusions survive wet snapshots, restart, worker compilation and subsequent packets",async()=>{
   const {normalizeSymbolSettings}=require("../engine/symbol-templates"),{CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
   const {createBackgroundProcessor}=require("../engine/background-processor"),{packState}=require("../engine/background-state");
-  const selected=normalizeSymbolSettings({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓")}),disabled={...selected,disabledCategories:["core"]};
-  const paths=DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="✓").strokes.map(path=>path.map(([x,y])=>({x:300+x*.5,y:300+y*.5})));
+  const selected=normalizeSymbolSettings({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")}),disabled={...selected,disabledCategories:["core"]};
+  const paths=DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="★").strokes.map(path=>path.map(([x,y])=>({x:300+x*.5,y:300+y*.5})));
   for(const filename of ["../engine/worker.js","../engine-worker.js",null]){
     const worker=filename?new BackgroundEngine(path.resolve(__dirname,filename)):null,process=createBackgroundProcessor({yieldTask:()=>Promise.resolve()});
     try{
@@ -53,9 +112,9 @@ test("category and sign exclusions survive wet snapshots, restart, worker compil
       const resumed=new GraphiteEngine({...config,symbols:disabled});resumed.load(source.serialize());
       expect(resumed.options.symbols.disabledSymbols).toEqual(selected.disabledSymbols);expect(resumed.options.symbols.disabledCategories).toEqual([]);expect(resumed.pendingRecognition.symbols.disabledCategories).toEqual(["core"]);
       let sent=false;const compile=async()=>{const state=resumed.document.captureState(),desired={...resumed.options,...resumed.pendingRecognition};const result=worker?await worker.run("compile",desired,state):await process({id:1,operation:"compile",options:sent?undefined:desired,packed:structuredClone(packState(state))});sent=true;expect(result.error).toBeUndefined();resumed.applyBackgroundResult(result,"compile");};
-      await compile();expect(resumed.getContentStrokes().some(stroke=>stroke.symbol?.value==="✓")).toBe(true);expect(resumed.options.symbols.disabledCategories).toEqual(["core"]);
+      await compile();expect(resumed.getContentStrokes().some(stroke=>stroke.symbol?.value==="★")).toBe(true);expect(resumed.options.symbols.disabledCategories).toEqual(["core"]);
       for(const points of paths)resumed.addStroke(points.map(point=>({...point,y:point.y+400})),{deferRecognition:true});await compile();
-      expect(resumed.getContentStrokes().filter(stroke=>stroke.symbol?.value==="✓")).toHaveLength(1);
+      expect(resumed.getContentStrokes().filter(stroke=>stroke.symbol?.value==="★")).toHaveLength(1);
     }finally{worker?.close();}
   }
 });

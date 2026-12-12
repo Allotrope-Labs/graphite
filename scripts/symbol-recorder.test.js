@@ -77,20 +77,22 @@ test("recorder rejects barrel, eraser, auxiliary and secondary contacts and canc
 });
 
 test("calibration resumes saved progress and only explicit save records a multi-stroke example", async () => {
-  const filled = DEFAULT_TEMPLATES.templates.filter((item) => ["□", "✓"].includes(item.symbol))
+  const filled = require("../engine/symbol-vectors.json").templates.filter((item) => ["□", "◦"].includes(item.symbol))
     .flatMap((item) => Array.from({ length: 5 }, () => cleanSample(item)));
   const { plugin, SymbolRecorderModal, event } = harness({ samples: filled });
   const modal = new SymbolRecorderModal({}, plugin); modal.onOpen();
-  expect(modal.symbols[modal.index]).toBe("✗");
+  expect(modal.symbols).not.toContain("□");
+  for(const symbol of ["□","✓","✗"])expect(modal.symbols).not.toContain(symbol);
+  expect(modal.symbols[modal.index]).toBe("•");
   modal.recorder.down(event(20, 100)); modal.recorder.end(event(80, 140));
   modal.recorder.down(event(80, 100)); modal.recorder.end(event(20, 140));
   expect(plugin.saves).toBe(0);
   await modal.saveExample(); expect(plugin.saves).toBe(1);
-  expect(plugin.symbolSettings.samples.at(-1).symbol).toBe("✗");
+  expect(plugin.symbolSettings.samples.at(-1).symbol).toBe("•");
   expect(plugin.symbolSettings.samples.at(-1).strokes).toHaveLength(2);
   expect(plugin.symbolSettings.samples).toHaveLength(11);
   modal.close();
-  const resumed = new SymbolRecorderModal({}, plugin); expect(resumed.symbols[resumed.index]).toBe("✗");
+  const resumed = new SymbolRecorderModal({}, plugin); expect(resumed.symbols[resumed.index]).toBe("•");
 });
 
 test("debug recordings remain separate from personal calibration and save failures allow retry", async () => {
@@ -165,14 +167,14 @@ test("symbol and target navigation preserve unsaved strokes and pack changes kee
   plugin.symbolSettings.packs=["math"];modal.refreshSymbols();modal.symbolPicker.onChange("∫");expect(JSON.stringify(modal.recorder.strokes)).toBe(optional);expect(plugin.saves).toBe(0);modal.close();
 });
 test("deselected symbols leave calibration and empty selection restores unsaved ink when reenabled",async()=>{
-  const {CORE_SYMBOLS}=require("../engine/symbol-catalog"),{plugin,SymbolRecorderModal,event}=harness({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="✓")});
-  const modal=new SymbolRecorderModal({},plugin);modal.onOpen();expect(modal.symbols).toEqual(["✓"]);
+  const {CORE_SYMBOLS}=require("../engine/symbol-catalog"),{plugin,SymbolRecorderModal,event}=harness({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")});
+  const modal=new SymbolRecorderModal({},plugin);modal.onOpen();expect(modal.symbols).toEqual(["★"]);
   expect(modal.contentEl.querySelectorAll("h3")[0].textContent).toBe("Шаг 1 из 1 · Базовые");
   modal.recorder.down(event(20,100));modal.recorder.end(event(80,140));const ink=JSON.stringify(modal.recorder.strokes),pad=modal.recorder.svg;
   plugin.symbolSettings.disabledSymbols=CORE_SYMBOLS.slice();modal.refreshSymbols();expect(modal.symbols).toEqual([]);expect(modal.recorder).toBeNull();expect(Object.keys(pad.events)).toHaveLength(0);
   await modal.saveExample();expect(plugin.saves).toBe(0);expect(modal.contentEl.children.some(element=>element.textContent?.includes("Нет выбранных символов"))).toBe(true);
-  plugin.symbolSettings.disabledSymbols=CORE_SYMBOLS.filter(symbol=>symbol!=="✓");modal.refreshSymbols();expect(modal.symbols).toEqual(["✓"]);expect(JSON.stringify(modal.recorder.strokes)).toBe(ink);
-  await modal.saveExample();expect(plugin.symbolSettings.samples).toHaveLength(1);expect(plugin.symbolSettings.samples[0].symbol).toBe("✓");modal.close();
+  plugin.symbolSettings.disabledSymbols=CORE_SYMBOLS.filter(symbol=>symbol!=="★");modal.refreshSymbols();expect(modal.symbols).toEqual(["★"]);expect(JSON.stringify(modal.recorder.strokes)).toBe(ink);
+  await modal.saveExample();expect(plugin.symbolSettings.samples).toHaveLength(1);expect(plugin.symbolSettings.samples[0].symbol).toBe("★");modal.close();
 });
 test("selection changes during a sample save settle without resurrecting a disabled recorder",async()=>{
   const {CORE_SYMBOLS}=require("../engine/symbol-catalog"),{plugin,SymbolRecorderModal,event}=harness();

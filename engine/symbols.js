@@ -38,6 +38,7 @@ function symbolReplacement(strokes, match, box, cellSize) {
     startedAt: stroke.startedAt ?? stroke.createdAt - Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0)),
     points: stroke.points.map(point => ({ ...point })) }));
   return require("./ink-style").inheritCanonicalInk({ id: strokes[0].id, originIds:originIds(strokes), createdAt: strokes.at(-1).createdAt, points, bbox: computeBBox(points),
+    ...(strokes[0].ellipseId&&strokes.every(stroke=>stroke.ellipseId===strokes[0].ellipseId)?{ellipseId:strokes[0].ellipseId}:{}),
     ...(strokes[0].color ? { color: strokes[0].color } : {}),
     ...(isComment(strokes[0]) ? { comment: true } : {}),
     primitive: "symbol", symbol: { value: match.symbol, paths, originalStrokes: originals,
@@ -48,6 +49,7 @@ function recognizeSymbolStrokes(document, matcher, options = {}) {
   return require("./cooperative").drain(recognizeSymbolSteps(document,matcher,options));
 }
 function* recognizeSymbolSteps(document, matcher, options = {}) {
+  const proposeOnly = options.proposeOnly ?? matcher.settings.mode === "suggest";
   const cellSize = document.cellSize;
   const maxSize = Math.max(cellSize * 5, matcher.calibratedMaxSize);
   const startedAt = (stroke) => stroke.startedAt ?? stroke.createdAt - Math.max(0,
@@ -57,7 +59,7 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
   const raw = document.wetStrokes.filter(stroke => !stroke.primitive && !stroke.preserveInk);
   if (!raw.length) return 0;
   matcher.scanStates ||= new WeakMap();
-  const metadata=[!!options.proposeOnly,document.separations,document.retainedStrokeIds,
+  const metadata=[proposeOnly,document.separations,document.retainedStrokeIds,
     document.strokeLinks,document.strokeTags,document.flashcards,document.strokeWidthModifiers,
     document.fileLinks,document.strokeColorGroups,document.markdownEmbeds,document.contentReserves];
   const scanKey=`${cellSize}:${document.canvas.mode}:${document.canvas.widthCells}:${!!options.final}`;
@@ -93,7 +95,7 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
   const range = (box, margin = 0) => [Math.floor((box.minX - margin) / bucketSize), Math.floor((box.minY - margin) / bucketSize),
     Math.floor((box.maxX + margin) / bucketSize), Math.floor((box.maxY + margin) / bucketSize)];
   const wetIds = new Set(raw.map(stroke => stroke.id));
-  const contextInk = raw.concat(document.getContentStrokes().filter(stroke => (!stroke.primitive||stroke.symbol) && !wetIds.has(stroke.id)));
+  const contextInk = raw.concat(document.getContentStrokes().filter(stroke => (!stroke.primitive||stroke.symbol||stroke.primitive==="wave") && !wetIds.has(stroke.id)));
   for (const ink of contextInk) {
     const [x0, y0, x1, y1] = range(ink.bbox);
     if ((x1 - x0 + 1) * (y1 - y0 + 1) > 1024) { large.push(ink); continue; }
@@ -236,7 +238,7 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
     if (!best) continue;
     if (!replacementAllowed(best.strokes, best.match, context(best.strokes))) continue;
     if (!canCombineSources(best.strokes, document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups, document.markdownEmbeds, document.contentReserves)) continue;
-    if (best.match.nearThreshold || matcher.settings.mode === "suggest" || options.proposeOnly) {
+    if (best.match.nearThreshold || proposeOnly) {
       options.suggestions?.push({ strokeIds: best.strokes.map(stroke => stroke.id), bbox: { ...best.box },
         match: best.match });
       for (const stroke of best.strokes) consumed.add(stroke.id);

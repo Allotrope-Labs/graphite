@@ -394,7 +394,7 @@ describe("arrow primitive gestures", () => {
     }
   });
 
-  test("saved arrows inside text nodes can be reprocessed once and restored with one undo", () => {
+  test("saved arrows inside text nodes reprocess once and Undo permanently restores their exact ink", () => {
     const instance=engine();
     const nodes=arrowContours.map((contour,index)=> {
       const strokes=contour.map(([end,duration,...vertices],part)=>createStroke(vertices.map(([x,y],sample)=>({
@@ -410,7 +410,13 @@ describe("arrow primitive gestures", () => {
     expect(instance.reprocessArrows()).toBe(0);
     const arrows=instance.getContentStrokes().map((stroke)=>stroke.arrow);
     expect(instance.undo()).toBe("arrows");
-    expect(instance.document.captureState()).toEqual(before);
+    const rejected={...before,nodes:before.nodes.map(node=>({...node,strokes:node.strokes.map(stroke=>({...stroke,preserveInk:true}))}))};
+    expect(instance.document.captureState()).toEqual(rejected);
+    expect(instance.reprocessArrows()).toBe(0);
+    const rejectedReload=engine();rejectedReload.load(instance.serialize());
+    expect(rejectedReload.reprocessArrows()).toBe(0);
+    expect(rejectedReload.getContentStrokes().map(stroke=>({id:stroke.id,points:stroke.points,preserveInk:stroke.preserveInk})))
+      .toEqual(rejected.nodes.flatMap(node=>node.strokes.map(stroke=>({id:stroke.id,points:stroke.points,preserveInk:true}))));
     expect(instance.redo()).toBe("arrows");
     const restored=engine();restored.load(instance.serialize());
     expect(restored.getContentStrokes().map((stroke)=>stroke.arrow)).toEqual(arrows);

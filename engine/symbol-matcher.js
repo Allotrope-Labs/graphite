@@ -885,7 +885,8 @@ class SymbolMatcher {
     const negativeBullet=profileNegative&&(!profilePositive||
       profileNegative.distance+.008<profilePositive.distance)&&
       (profileNegative.distance<.035||
-        (profileNegative.distance<.05&&profilePositive&&!['◦','•'].includes(profilePositive.label))||
+        (profileNegative.distance<.05&&profilePositive&&
+          (!['◦','•'].includes(profilePositive.label)||profileNegative.distance+.025<profilePositive.distance))||
         (profileNegative.distance<.2&&profilePositive&&profileNegative.distance+.08<profilePositive.distance));
     if(legacy?.source==="geometry"&&!bulletMotion(strokes,options.cellSize||32).tap&&negativeBullet)return null;
     if(legacy?.source==="geometry"&&options.bulletLead&&!options.inferredBullet){
