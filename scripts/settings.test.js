@@ -38,7 +38,7 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(62);expect(Object.keys(COPY)).toHaveLength(62);
+    expect(SETTINGS).toHaveLength(63);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test("symbol category and per-sign exclusions normalize, persist and preserve every personal sample",async()=>{
@@ -55,7 +55,7 @@ describe("settings normalization and migration",()=>{
     expect(value).toMatchObject({cellSize:16,paddingCells:1,smoothingCells:3,blockingMaxGapCells:16,
       clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:12,fastTimeGapMs:400,lineTolerancePx:16,
       lineMinVoxels:6,lineSensitivity:1,ellipseSensitivity:1.3,scratchErase:true,arrowGestures:true,
-      smoothZoom:true,smoothScroll:true,recognitionLanguage:"auto",pressureSource:"pointer"});
+      smoothZoom:true,smoothScroll:true,quickEditEnabled:true,recognitionLanguage:"auto",pressureSource:"pointer"});
     expect(value.penSettings).toEqual({smoothing:50,width:2,color:null,penType:"standard"});expect(value.penDefaults).toEqual(value.penSettings);
     expect(value.pieMenu).toEqual({minPressure:.4,maxPressure:.95,slowMs:160,fastMs:110,holdDelayMs:180,
       loadDeadZonePx:12,holdDeadZonePx:4.4,menuDeadZonePx:27,huionFix:false,mousePressure:.85});
@@ -142,6 +142,9 @@ describe("confirmed settings coordinator",()=>{
     await store.update({"penSettings.width":4});await store.update({"penDefaults.width":4});
     expect(store.confirmed.penSettings.width).toBe(4);expect(store.confirmed.penDefaults.width).toBe(4);
     expect(calls).toEqual({presentation:1,recognition:0,pen:2});
+    await store.update({quickEditEnabled:false});
+    expect(plugin.settings.quickEditEnabled).toBe(false);
+    expect(calls).toEqual({presentation:2,recognition:0,pen:2});
   });
   test("full settings replacement preserves explicit current pen overrides independently from the reset base",async()=>{
     const model=memory(),value=clone(model.store.confirmed);value.penDefaults.width=3;value.penDefaults.smoothing=65;value.penSettings.width=5;value.penSettings.smoothing=20;

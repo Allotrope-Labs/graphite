@@ -82,11 +82,12 @@ class MarkdownEmbedRenderer {
     host.addEventListener("focusin", () => { if (!this.hasContact) this.focusReading(item, { keyboard: false }); });
     this.items.set(embed.id, item); if (this.reading) this.readingObserver?.observe(foreign); return item;
   }
-  sync(preview = this.preview) {
+  sync(preview = this.preview, cameraBox = null, geometryChanged = true) {
     if (this.closed) return;
     const previousPreview = this.preview;
     this.preview = preview;
-    const readingViewport = this.reading && this.viewport();
+    if (!geometryChanged && !this.pendingRefresh && !this.reading && !this.draft) return;
+    const readingViewport = this.reading && (cameraBox || this.viewport());
     const defer = (this.view.drawing && !preview && !previousPreview) || this.hasContact;
     // Existing page DOM and geometry stay fixed under a contact, but a held
     // canvas pan may bring new pages into reading without waiting for pen-up.
@@ -94,7 +95,7 @@ class MarkdownEmbedRenderer {
       if (readingViewport) this.checkReadingViewport(readingViewport);
       this.pendingRefresh = true; return;
     }
-    const document = this.view.engine.document, viewport = readingViewport || this.viewport(), keep = new Set();
+    const document = this.view.engine.document, viewport = readingViewport || cameraBox || this.viewport(), keep = new Set();
     const records = this.draft ? document.markdownEmbeds.filter(embed => !embed.ownerStrokeIds.some(id => this.draft.ownerStrokeIds.includes(id))).concat(this.draft) : document.markdownEmbeds;
     for (const embed of records) {
       const owner = this.view.engine.embeds.owner(embed), basePolygon = rectanglePolygon(owner); if (!basePolygon) continue;
@@ -123,7 +124,7 @@ class MarkdownEmbedRenderer {
       else item.host.style.removeProperty?.("--graphite-embed-callout");
       if (item.revision !== this.revision || previous.target !== embed.target || item.document !== document || item.source !== this.view.file?.path) this.load(item, document);
     }
-    this.syncVisibility(false);
+    this.syncVisibility(false,viewport);
     if (!defer) for (const [id, item] of this.items) if (!keep.has(id)) this.retire(id, item);
     this.pendingRefresh = defer;
     this.view.foldEditor?.refresh();
@@ -246,7 +247,7 @@ class MarkdownEmbedRenderer {
     for (const item of this.items.values()) if (item.staged) this.apply(item, item.staged);
     if (this.pendingRefresh) this.sync();
   }
-  syncVisibility(refreshReading = true) {
+  syncVisibility(refreshReading = true, viewport = null) {
     if (this.reading) this.maskReadingInk();
     // A viewport update can replace every visible page, including during
     // compositor-only coast. Render newcomers before retiring the old readers.
@@ -261,14 +262,15 @@ class MarkdownEmbedRenderer {
       // page. Never leave a readable snapshot outside that card's aperture.
       if (inaccessible && this.isReading(item)) this.leaveReading(item);
       if (inaccessible) { this.stack.stop(item); this.folds.stop(item); this.surface.stopFocus(item); }
-      const b = bounds(item.polygon); item.mask.setAttribute("x", b.minX - 2); item.mask.setAttribute("y", b.minY - 2); item.mask.setAttribute("width", b.maxX - b.minX + 4); item.mask.setAttribute("height", b.maxY - b.minY + 4);
+      const b = box;
       const blocked = cards.filter(card => (!this.view.flashcards.isOpen(card.id) || this.view.flashcards.transitions.has(card.id)) && overlaps(card.box, b));
       // The upright box already fits inside its frame. A redundant SVG mask
       // forces offscreen raster compositing and softens ordinary Markdown text.
-      if (blocked.length) item.group.setAttribute("mask", `url(#${item.mask.id || item.mask.getAttribute("id")})`);
-      else item.group.removeAttribute("mask");
       const now = this.win.performance.now(), signature = JSON.stringify([item.polygon, blocked.map(card => [card.id, card.polygon, this.view.flashcards.transitions.get(card.id) && now])]);
       if (signature !== item.maskSignature) {
+        item.mask.setAttribute("x", b.minX - 2); item.mask.setAttribute("y", b.minY - 2); item.mask.setAttribute("width", b.maxX - b.minX + 4); item.mask.setAttribute("height", b.maxY - b.minY + 4);
+        if (blocked.length) item.group.setAttribute("mask", `url(#${item.mask.id || item.mask.getAttribute("id")})`);
+        else item.group.removeAttribute("mask");
         item.maskSignature = signature; item.mask.replaceChildren(this.svg("polygon", { points: item.polygon.map(p => `${p.x},${p.y}`).join(" "), fill: "white" }));
         const used = new Set();
         for (const card of blocked) {
@@ -296,12 +298,12 @@ class MarkdownEmbedRenderer {
         }
         for (const [id, entry] of item.cardMasks) if (!used.has(id)) { entry.mask.remove(); item.cardMasks.delete(id); }
       }
+      if (item.inaccessible !== inaccessible) item.host.setAttribute("aria-hidden", String(inaccessible));
       item.inaccessible = inaccessible;
-      item.host.setAttribute("aria-hidden", String(inaccessible));
       item.group.style.visibility = item.foldGeometry?.preview && inaccessible ||
         concealed.some(card => !this.view.flashcards.transitions.has(card.id) && encloses(card.polygon, item.polygon)) ? "hidden" : "";
     }
-    this.checkReadingViewport();
+    this.checkReadingViewport(viewport);
   }
   checkReadingViewport(viewport = null) {
     if (!this.reading) return;

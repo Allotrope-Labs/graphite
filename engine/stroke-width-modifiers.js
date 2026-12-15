@@ -1,5 +1,5 @@
 const { createId, bboxOfStrokes } = require("./geometry");
-const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
+const { strokeIdentityIds } = require("./stroke-identity");
 const { visualInk } = require("./stroke-selection");
 const { BASE_STROKE_WIDTH, baseStrokeWidth } = require("./ink-style");
 
@@ -21,12 +21,12 @@ function normalizeStrokeWidthModifiers(raw) {
 // Called after completed replacements/deletions, never during a wet -> node transfer.
 // A malformed file may address the same live stroke through different aliases.
 // First valid group wins the entire logical stroke, deterministically.
-function pruneStrokeWidthModifiers(document) {
+function pruneStrokeWidthModifiers(document, index) {
   if (!document.strokeWidthModifiers?.length) return;
-  const strokes = require("./retained-content").retainedStrokes(document), claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
+  index ||= require("./retained-content").retainedIndex(document);
+  const claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
   document.strokeWidthModifiers = normalizeStrokeWidthModifiers(document.strokeWidthModifiers).flatMap(group => {
-    const selected = new Set(group.strokeIds), members = strokes.filter(stroke =>
-      resolvesStroke(stroke, selected) && !strokeIdentityIds(stroke).some(id => claimed.has(id)));
+    const members = index.resolve(group.strokeIds).filter(stroke => !strokeIdentityIds(stroke).some(id => claimed.has(id)));
     const strokeIds = uniqueIds(members.flatMap(strokeIdentityIds).concat(group.strokeIds.filter(id => retained.has(id))));
     for (const id of strokeIds) claimed.add(id);
     return strokeIds.length ? [{ ...group, strokeIds }] : [];
@@ -44,7 +44,7 @@ class StrokeWidthModifiers {
   constructor(engine) { this.engine = engine; this.groups = null; this.index = new Map(); }
   get all() { return this.engine.document.strokeWidthModifiers || []; }
   get(id) { return this.all.find(group => group.id === id) || null; }
-  resolve(ids) { const selected = new Set(ids); return this.engine.getContentStrokes().filter(stroke => resolvesStroke(stroke, selected)); }
+  resolve(ids) { return this.engine.document.content.resolve(ids); }
   group(stroke) {
     if (this.groups !== this.all) {
       this.groups = this.all; this.index = new Map();

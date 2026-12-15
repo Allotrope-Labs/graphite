@@ -1,3 +1,4 @@
+const { solidPaint } = require('../ink-paints');
 const TEXT_COLOR_MS = 160 / 1.75;
 const WAVE_FADE_MS = 180 / 1.75;
 
@@ -10,7 +11,8 @@ class ColorFeedback {
   }
 
   style(element) {
-    return element?.ownerDocument?.defaultView?.getComputedStyle(element);
+    const style = element?.ownerDocument?.defaultView?.getComputedStyle(element);
+    return style && {stroke:solidPaint(style.stroke), fill:solidPaint(style.fill), opacity:style.opacity};
   }
 
   capture(stroke, targets) {

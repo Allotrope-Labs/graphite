@@ -1,5 +1,5 @@
 const { WaveEditSession } = require("./wave-edit-session");
-const { alternativeTargets } = require("../../engine/alternative-targets");
+const { alternativeTargets, waveHasTargets } = require("../../engine/alternative-targets");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const { selectableInk } = require("../comments/visibility");
 const { actionAllowed, COMMON_ACTIONS, RECTANGLE_ACTIONS, DEFAULT_ALTERNATIVE_MENUS } = require("../alternative-layout");
@@ -7,17 +7,22 @@ const { actionAllowed, COMMON_ACTIONS, RECTANGLE_ACTIONS, DEFAULT_ALTERNATIVE_ME
 let invocation = 0;
 const geometry = stroke => JSON.stringify([stroke.points,stroke.symbol?.paths,stroke.arrow]);
 
-function candidates(view) {
-  const visible = view.engine.links?.visibleStrokes?.() || view.engine.getContentStrokes();
+function candidates(view, subset) {
+  const index = view.engine.document.content;
+  // Include every sibling of a candidate, even on another page. Mutations
+  // operate on logical IDs, so one invisible sibling vetoes the entire ID.
+  const all = subset && index ? index.resolve(subset.flatMap(strokeIdentityIds)) : view.engine.getContentStrokes();
+  const visible = view.engine.links?.visibleStrokes?.(all) || all;
   const selectable = selectableInk(view,visible), allowed = new Set(selectable);
   // Identity-based mutations resolve all restored paths, including hidden ones.
   // Exclude the entire logical member if any of its paths is not selectable.
-  const hiddenIds = new Set(view.engine.getContentStrokes().filter(stroke => !allowed.has(stroke)).flatMap(strokeIdentityIds));
+  const hiddenIds = new Set(all.filter(stroke => !allowed.has(stroke)).flatMap(strokeIdentityIds));
   return selectable.filter(stroke => !strokeIdentityIds(stroke).some(id => hiddenIds.has(id)));
 }
 function actionApplicable(id, shape, context = {}) {
   if (!contextAllowed(id,shape?.primitive)) return false;
   if (!COMMON_ACTIONS.includes(id)) return true;
+  if (shape.primitive === 'wave') return waveHasTargets(shape,context);
   return alternativeTargets(shape,context).length > 0;
 }
 function contextAllowed(id,primitive) {
@@ -29,9 +34,11 @@ function contextAllowed(id,primitive) {
 // document-work lock. Children borrow it; Back never disposes the selection.
 class AlternativeMenuScope extends WaveEditSession {
   static create(owner,view,shape) {
-    const source = view.engine.getContentStrokes().find(stroke => stroke.id === shape?.id);
+    const index = view.engine.document.content;
+    const source = index ? index.find(shape?.id) : view.engine.getContentStrokes().find(stroke => stroke.id === shape?.id);
     if (!source || view.isStrokeVisible?.(source) === false) return null;
-    const targets = alternativeTargets(source,{strokes:candidates(view),cellSize:view.engine.document.cellSize});
+    const local = source.primitive === 'rectangle' && source.bbox && index ? index.query(source.bbox) : null;
+    const targets = alternativeTargets(source,{strokes:candidates(view,local),cellSize:view.engine.document.cellSize});
     return new AlternativeMenuScope(owner,view,source,targets);
   }
   constructor(owner,view,shape,targets) {
@@ -42,10 +49,10 @@ class AlternativeMenuScope extends WaveEditSession {
   }
   validate({detached=false}={}) {
     if ((!detached && (this.closed || this.owner.scope !== this)) || this.view.engine.document !== this.document) return false;
-    const all=this.view.engine.getContentStrokes(),shape=all.find(stroke=>stroke.id===this.shapeId);
+    const shape=this.document.content ? this.document.content.find(this.shapeId) : this.view.engine.getContentStrokes().find(stroke=>stroke.id===this.shapeId);
     if (!this.consumed && (!shape || shape.primitive!==this.primitive || geometry(shape)!==this.shapeGeometry || this.view.isStrokeVisible?.(shape)===false)) return false;
     if (this.consumed && shape) return false;
-    const targets=this.targets,visible=new Set(candidates(this.view));
+    const targets=this.targets,visible=new Set(candidates(this.view,targets));
     return targets.length===this.frozenMembers.length && targets.every(stroke=>visible.has(stroke) &&
       strokeIdentityIds(stroke).every(id=>this.selected.has(id)) && this.frozenMembers.some(member=>
         member.ids.some(id=>strokeIdentityIds(stroke).includes(id)) && geometry(stroke)===member.geometry));

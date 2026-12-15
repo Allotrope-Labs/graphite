@@ -1,6 +1,7 @@
 const { ALTERNATIVE_TOOL_GROUP, registerAlternativeTools } = require("./alternative-tools");
-const { normalizeAlternativeMenus } = require("./alternative-layout");
+const { normalizeAlternativeMenus, COMMON_ACTIONS } = require("./alternative-layout");
 const { actionApplicable, contextAllowed } = require("./alternative-tools/menu-scope");
+const primitiveMatchers = new WeakSet();
 
 // Menus contain slots, slots refer to tools, and bindings choose a menu for a
 // shape. Neither the renderer nor the input gesture needs to know tool IDs.
@@ -27,7 +28,14 @@ class AlternativeActionRegistry {
   }
 
   bindPrimitive(primitive, menuId, options = {}) {
-    return this.registerBinding({ ...options, id: `primitive:${primitive}`, menuId, matches: shape => shape.primitive === primitive });
+    const matches = shape => shape.primitive === primitive;
+    primitiveMatchers.add(matches);
+    return this.registerBinding({ ...options, id: `primitive:${primitive}`, menuId, matches });
+  }
+
+  get supportsWaveQuery() {
+    // Arbitrary bindings can inspect the whole visible set in their callbacks.
+    return [...this.bindings.values()].every(binding => primitiveMatchers.has(binding.matches) && !binding.hasTargets);
   }
 
   registerBinding(binding) {
@@ -37,11 +45,15 @@ class AlternativeActionRegistry {
   }
 
   resolve(shape, context = {}) {
+    let hasTargets;
     for (const binding of this.bindings.values()) {
       const menu = this.menus.get(binding.menuId);
       if (menu?.slots.length && binding.matches(shape, context) &&
-          (!binding.hasTargets || binding.hasTargets(shape, context)) && menu.slots.some(slot=>
-            this.toolFor(slot,shape) && actionApplicable(slot.toolId,shape,context))) return menu;
+          (!binding.hasTargets || binding.hasTargets(shape, context)) && menu.slots.some(slot=>{
+            if (!this.toolFor(slot,shape)) return false;
+            if (!COMMON_ACTIONS.includes(slot.toolId)) return actionApplicable(slot.toolId,shape,context);
+            return hasTargets ??= actionApplicable(slot.toolId,shape,context);
+          })) return menu;
     }
     return null;
   }

@@ -150,13 +150,14 @@ class ReferenceUpdater {
             (!item.oldLink || item.oldLink === target.linkText));
           return change ? { linkText: change.linkText } : {};
         });
-        for (const state of [view.engine.document, ...view.engine.history.entries.flatMap(entry => [entry.before, entry.after])]) {
-          state.markdownEmbeds = (state.markdownEmbeds || []).map(value => {
+        const rewrite = values => values.map(value => {
             const change = changes.find(item => item.embedId === value.id && (!item.oldLink || item.oldLink === value.target.linkText));
             if (!change) return value;
             const embed = { ...value }; rebaseEmbed(embed, change.linkText, change.locatorRename); return embed;
-          });
-        }
+        });
+        const d=view.engine.document;
+        d.markdownEmbeds=rewrite(d.markdownEmbeds || []);
+        view.engine.history.rebase(state=>state.markdownEmbeds?.length ? {...state,markdownEmbeds:rewrite(state.markdownEmbeds)} : state);
         view.markDirty(); view.renderAll();
       }
       await views[0].saveNow();

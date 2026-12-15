@@ -4,7 +4,7 @@ const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
 const { resolveOwner } = require("./flashcards");
 const { rectanglePolygon } = require("./flashcard-geometry");
 const { markdownLayout } = require("./markdown-geometry");
-const { retainedStrokes } = require("./retained-content");
+const { retainedIndex } = require("./retained-content");
 const { validRect, rectOf, rectPolygon, containsRect, relativeRect, absoluteRect, absolutePoints, relativePoints, pathLength, normalizeFold } = require("./markdown-fold");
 const { computeBBox } = require("./geometry");
 const { refreshNode } = require("./tools/geometry");
@@ -35,10 +35,11 @@ function normalizeMarkdownEmbeds(raw) {
       height: Number.isFinite(value.layout?.height) && value.layout.height > 0 ? value.layout.height : 240 }, ...(fold ? { fold } : {}) }];
   });
 }
-function pruneMarkdownEmbeds(document) {
-  const strokes = retainedStrokes(document), claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
+function pruneMarkdownEmbeds(document, index) {
+  index ||= retainedIndex(document);
+  const claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
   document.markdownEmbeds = normalizeMarkdownEmbeds(document.markdownEmbeds).filter(embed => {
-    const owner = resolveOwner(embed, strokes);
+    const owner = resolveOwner(embed, index.resolve(embed.ownerStrokeIds));
     if (!owner) return embed.ownerStrokeIds.some(id => retained.has(id));
     if (claimed.has(owner.id)) return false;
     claimed.add(owner.id); return true;
@@ -48,8 +49,8 @@ class MarkdownEmbeds {
   constructor(engine) { this.engine = engine; }
   get all() { return this.engine.document.markdownEmbeds; }
   get(id) { return this.all.find(embed => embed.id === id) || null; }
-  owner(embed) { return resolveOwner(embed, this.engine.getContentStrokes()); }
-  forStroke(stroke) { return this.all.find(embed => resolvesStroke(stroke, new Set(embed.ownerStrokeIds))) || null; }
+  owner(embed) { return resolveOwner(embed, this.engine.document.content.resolve(embed?.ownerStrokeIds)); }
+  forStroke(stroke) { return this.engine.document.content.groups(stroke,this.all,'ownerStrokeIds')[0] || null; }
   attach(strokeId, value, { analysis } = {}) {
     const target = normalizeTarget(value), owner = this.engine.getContentStrokes().find(stroke => stroke.id === strokeId), polygon = rectanglePolygon(owner);
     if (!target || !polygon) return false;

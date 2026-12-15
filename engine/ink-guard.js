@@ -11,13 +11,19 @@ function numericStroke(stroke){
   // suppress lines or arrow shafts; reject actual digit contours instead.
   const chord=Math.hypot((points.at(-1).x??points.at(-1)[0])-(points[0].x??points[0][0]),
     (points.at(-1).y??points.at(-1)[1])-(points[0].y??points[0][1]));
-  let length=0;
-  for(let i=1;i<points.length;i++)length+=Math.hypot((points[i].x??points[i][0])-(points[i-1].x??points[i-1][0]),
-    (points[i].y??points[i][1])-(points[i-1].y??points[i-1][1]));
-  if(chord>length*.94){cache.set(points,false);return false;}
+  // Use the same extents and denominator as prepareCloud. The aspect test
+  // does not depend on resampling, turn angles or centroid normalization.
+  let length=0,prevX,prevY,minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for(let i=0;i<points.length;i++){
+    const x=points[i].x??points[i][0],y=points[i].y??points[i][1];
+    if(i)length+=Math.hypot(x-prevX,y-prevY);
+    minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);
+    prevX=x;prevY=y;
+  }
+  if(chord>length*.94||(maxX-minX)/Math.max(.001,maxY-minY)>=1.8){cache.set(points,false);return false;}
   const prepared=prepareCloud([stroke]);
-  let result=false;
-  if(!result&&prepared&&prepared.aspect<1.8){const match=negativeMatch([stroke]);result=!!match&&/^[1-9]$/.test(match.label)&&match.distance<(match.label==="7"?.075:.035);}
+  const match=prepared && matchCloud(prepared,negativeTemplates(),6)[0];
+  const result=!!match&&/^[1-9]$/.test(match.label)&&match.distance<(match.label==="7"?.075:.035);
   cache.set(points,result);return result;
 }
 function numericGroup(strokes) {

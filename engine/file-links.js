@@ -33,9 +33,9 @@ function normalizeFileLinks(raw) {
     seen.add(group.id); return [{ id: group.id, sourceStrokeIds, targets }];
   });
 }
-function pruneFileLinks(document) {
+function pruneFileLinks(document, index) {
   if (!document.fileLinks?.length) return;
-  const available = require("./retained-content").retainedIds(document);
+  const available = index || require("./retained-content").retainedIds(document);
   document.fileLinks = normalizeFileLinks(document.fileLinks).flatMap(group => {
     const sourceStrokeIds = group.sourceStrokeIds.filter(id => available.has(id));
     return sourceStrokeIds.length ? [{ ...group, sourceStrokeIds }] : [];
@@ -46,9 +46,9 @@ class FileLinks {
   constructor(engine) { this.engine = engine; }
   get all() { return this.engine.document.fileLinks || []; }
   get(id) { return this.all.find(group => group.id === id) || null; }
-  resolve(selected) { const set = new Set(selected); return this.engine.getContentStrokes().filter(stroke => resolvesStroke(stroke, set)); }
+  resolve(selected) { return this.engine.document.content.resolve(selected); }
   sources(group) { return this.resolve(group?.sourceStrokeIds || []); }
-  groups(stroke) { return this.all.filter(group => resolvesStroke(stroke, new Set(group.sourceStrokeIds))); }
+  groups(stroke) { return this.engine.document.content.groups(stroke,this.all,'sourceStrokeIds'); }
   selection(selected) {
     const strokes = this.resolve(selected), result = new Map();
     for (const stroke of strokes) for (const group of this.groups(stroke)) for (const target of group.targets) {
@@ -112,10 +112,11 @@ class FileLinks {
   // External renames rebase every snapshot, rather than creating an undoable
   // drawing edit which could resurrect a destination that no longer exists.
   rebase(update) {
-    const apply = state => { if (state?.fileLinks) state.fileLinks = state.fileLinks.map(group => ({ ...group,
-      targets: group.targets.map(target => ({ ...target, ...update(target, group) })) })); };
-    apply(this.engine.document);
-    for (const entry of this.engine.history.entries) { apply(entry.before); apply(entry.after); }
+    const rewrite = links => links.map(group=>({...group,
+      targets:group.targets.map(target=>({...target,...update(target,group)}))}));
+    const d=this.engine.document;
+    d.fileLinks=rewrite(d.fileLinks);
+    this.engine.history.rebase(state=>state.fileLinks?.length ? {...state,fileLinks:rewrite(state.fileLinks)} : state);
   }
 }
 module.exports = { FileLinks, normalizeFileLinks, pruneFileLinks, parseFileLink };

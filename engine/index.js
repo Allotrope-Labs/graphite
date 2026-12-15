@@ -1,4 +1,5 @@
 const { GraphiteDocument } = require("./document");
+const { freezeSettings } = require('./immutable-settings');
 const { CompilePipeline } = require("./pipeline");
 const { HistoryStack } = require("./history");
 const {
@@ -17,7 +18,7 @@ const { numericRetracing } = require("./ink-guard");
 const { FieldTools } = require("./tools");
 const { writingContext, markWriting, uncertainPrimitive } = require("./writing-flow");
 const { inheritWaveColor } = require("./alternative-targets");
-const { StrokeLinks, pruneStrokeLinks } = require("./stroke-links");
+const { StrokeLinks, pruneStrokeLinks, pruneLinkSteps } = require("./stroke-links");
 const { FileLinks } = require("./file-links");
 const { StrokeTags } = require("./stroke-tags");
 const { StrokeWidthModifiers } = require("./stroke-width-modifiers");
@@ -104,6 +105,7 @@ class GraphiteEngine {
       scratchErase: typeof options.scratchErase === "boolean" ? options.scratchErase : ENGINE_DEFAULTS.scratchErase,
       arrowGestures: typeof options.arrowGestures === "boolean" ? options.arrowGestures : ENGINE_DEFAULTS.arrowGestures
     };
+    this.options.symbols = require('./document').cloneRecognition(this.options.symbols);
     this.history = new HistoryStack(this.options.historyLimit);
     this.rejectedFormattingIds = new Set();
     this.recognitionRevision = 0;
@@ -155,7 +157,7 @@ class GraphiteEngine {
     const previousLineSensitivity = this.options.lineSensitivity;
     this.primitiveCache = new WeakMap();
     if (Object.prototype.hasOwnProperty.call(options, "symbols")) {
-      this.options.symbols = options.symbols;
+      this.options.symbols = require('./document').cloneRecognition(options.symbols);
     }
     for (const key of ["scratchErase", "arrowGestures"]) {
       if (typeof options[key] === "boolean") {
@@ -231,26 +233,22 @@ class GraphiteEngine {
   }
 
   load(raw) {
+    return this.installDocument(require('./cooperative').drain(this.prepareLoadSteps(raw,false)));
+  }
+
+  // This generator owns the new page until publication. A cancelled open
+  // must leave the active document, tool references and both undo branches intact.
+  *prepareLoadSteps(raw, sliced=true) {
     const desired = this.pendingRecognition || this.recognitionSnapshot();
-    const document = GraphiteDocument.fromJSON(raw, {
-      ...documentFieldState(this.document), legacyFieldDefaults: this.legacyFieldDefaults
+    const document = yield* GraphiteDocument.readSteps(raw, {
+      ...documentFieldState(this.document), legacyFieldDefaults: this.legacyFieldDefaults, deferGrid:true, sliced
     });
-    this.symbolSuggestions = [];
-    this.primitiveCache = new WeakMap();
-    this.recentGestureStrokes = [];
-    this.document = document;
-    this.rejectedFormattingIds.clear();
-    this.recognitionBusy = false; this.pendingRecognition = null;
-    if (this.document.captureInk) this.enableInkCapture();
-    if (document.recognitionProfile && document.wetStrokes.length) {
-      this.pendingRecognition = desired;
-      Object.assign(this.options,document.recognitionProfile);
-    } else Object.assign(this.options,desired);
-    this.applyRecognitionModes(desired);
-    this.refreshSymbolMatcher(); this.recognitionRevision++;
+    if (document.captureInk) for (const stroke of document.getContentStrokes()) if (!stroke.primitive) stroke.preserveInk = true;
     if (!document.captureInk && desired.automaticFormatting !== false && desired.recognizeRectangles !== false) {
-      const checkboxOptions = { ...this.options, cellSize:document.cellSize };
+      const profile = document.recognitionProfile && document.wetStrokes.length ? document.recognitionProfile : desired;
+      const checkboxOptions = { ...this.options, ...profile, automaticFormatting:desired.automaticFormatting, cellSize:document.cellSize };
       for (const stroke of document.getContentStrokes()) {
+        yield;
         if (stroke.primitive) continue;
         const checkbox = require("./checkboxes").fitCheckbox(stroke,checkboxOptions);
         if (checkbox) Object.assign(stroke,checkbox);
@@ -259,10 +257,41 @@ class GraphiteEngine {
         node.bbox = computeBBox(node.strokes.flatMap(stroke=>stroke.points));
       }
     }
+    document.mergeOptions = require('./field-profile').mergeOptions(documentFieldState(document));
+    yield* document.rebuildGridSteps();
+    yield* document.mergeFieldSteps();
+    // Prepare broad phases before the first pointer event. No enlargement or
+    // other content edits belong to loading a document.
+    if (document.nodes.length) {
+      const index = yield* document.contentSteps();
+      yield* index.spatialSteps();
+      if (index.byPrimitive.has('ellipse')) {
+        yield* index.referenceSteps();
+        yield* this.adaptEllipseSteps(null,true,document);
+      }
+    }
+    // Prime the detached history copies for a pending tablet burst. Bound the
+    // extra allocation for imports containing an entire page of unsettled ink.
+    if (document.wetStrokes.length && document.wetStrokes.length<=512 &&
+        document.wetStrokes.reduce((n,s)=>n+s.points.length,0)<=65536) document.captureHistoryState({contact:true});
+    return document;
+  }
+
+  installDocument(document) {
+    const desired = this.pendingRecognition || this.recognitionSnapshot();
+    this.symbolSuggestions = [];
+    this.recentGestureStrokes = [];
+    this.lastStrokeChange = null;
+    this.document = document;
+    this.rejectedFormattingIds.clear();
+    this.recognitionBusy = false; this.pendingRecognition = null;
+    if (document.recognitionProfile && document.wetStrokes.length) {
+      this.pendingRecognition = desired;
+      Object.assign(this.options,document.recognitionProfile);
+    } else Object.assign(this.options,desired);
+    this.applyRecognitionModes(desired);
+    this.refreshSymbolMatcher(); this.recognitionRevision++;
     this.syncFieldOptions();
-    this.document.rebuildIndexesAndGrid();
-    this.document.mergeContentNodesByFieldOverlap();
-    this.pipeline = this.createPipeline();
     this.history.clear();
     return {
       canvasHeight: this.document.canvasHeight,
@@ -292,13 +321,16 @@ class GraphiteEngine {
     const sameSymbols=next.symbols===base.symbols||JSON.stringify(next.symbols)===JSON.stringify(base.symbols);
     if (sameSymbols&&Object.keys(normalizeRecognition(next)).every(key=>next[key]===base[key])) return false;
     // Wet ink belongs to one immutable multi-stroke recognition packet.
-    this.pendingRecognition = { ...next,symbols:sameSymbols?base.symbols:require("./document").cloneRecognition(next.symbols) };
+    this.pendingRecognition = freezeSettings({ ...next,symbols:sameSymbols?base.symbols:require("./document").cloneRecognition(next.symbols) });
     this.applyPendingRecognition();
     return true;
   }
 
   recognitionSnapshot() {
-    return require("./document").cloneRecognition({ ...normalizeRecognition(this.options), symbols:this.options.symbols });
+    const profile = normalizeRecognition(this.options), previous = this.recognitionCache;
+    if (previous && previous.symbols === this.options.symbols &&
+        Object.keys(profile).every(key=>profile[key]===previous[key])) return previous;
+    return this.recognitionCache = freezeSettings({ ...profile, symbols:this.options.symbols });
   }
 
   refreshSymbolMatcher() {
@@ -352,9 +384,9 @@ class GraphiteEngine {
       symbols?.mode!==next?.mode||symbols?.enabled!==next?.enabled;
     if(!changed)return false;
     this.options.automaticFormatting=desired.automaticFormatting;
-    if(next)this.options.symbols={...symbols,mode:next.mode,enabled:next.enabled};
-    if(this.document.wetStrokes.length&&this.document.recognitionProfile)this.document.recognitionProfile={
-      ...this.document.recognitionProfile,automaticFormatting:this.options.automaticFormatting,symbols:this.options.symbols};
+    if(next)this.options.symbols=freezeSettings({...symbols,mode:next.mode,enabled:next.enabled});
+    if(this.document.wetStrokes.length&&this.document.recognitionProfile)this.document.recognitionProfile=freezeSettings({
+      ...this.document.recognitionProfile,automaticFormatting:this.options.automaticFormatting,symbols:this.options.symbols});
     this.refreshSymbolMatcher();this.recognitionRevision++;
     this.primitiveCache=new WeakMap();this.recentGestureStrokes=[];this.pipeline=this.createPipeline();
     return true;
@@ -378,12 +410,14 @@ class GraphiteEngine {
   }
 
   *preparePrimitiveSteps(options = {}) {
-    let changed = yield* this.protectWritingSteps();
-    changed += yield* this.resolvePendingSteps(options);
+    const writing = yield* this.protectWritingSteps();
+    const replayed = yield* this.resolvePendingSteps(options);
+    let changed = writing + replayed;
     // The 350 ms pass resolves only held candidates, never unrelated lines
     // whose ordinary preview still belongs to the 650 ms timer.
     if(options.writingOnly){
-      if(changed)this.document.rebuildIndexesAndGrid();
+      // resolvePendingSteps already rebuilt the grid after replaying the ink.
+      if (writing && !replayed) yield* this.document.rebuildGridSteps();
       this.lastSymbolChange=0;
       return changed;
     }
@@ -400,40 +434,71 @@ class GraphiteEngine {
       Object.assign(stroke, item.stroke);
       changed += 1;
     }
-    const strokes = this.getContentStrokes();
-    for (const stroke of strokes) if (inheritWaveColor(stroke, { strokes, cellSize: this.document.cellSize })) {
+    // Only symbols and fitted wet paths can have changed geometry since the
+    // replay. Writing flags and inherited wave colors don't affect coverage.
+    const fitted = changed > writing + replayed;
+    if (fitted) this.document.invalidateContent({wetOnly:true});
+    const index = yield* this.document.contentSteps();
+    const waves = index.primitives('wave');
+    if (waves.length) yield* index.spatialSteps();
+    for (const stroke of waves) {
+      yield;
+      if (!inheritWaveColor(stroke, { index, cellSize: this.document.cellSize })) continue;
       this.primitiveCache.delete(stroke);
       changed += 1;
     }
-    changed += this.adaptEllipses();
-    if (changed > 0) this.document.rebuildIndexesAndGrid();
-    return changed;
+    const grown = yield* this.adaptEllipseSteps();
+    if (!grown && (fitted || (writing && !replayed))) yield* this.document.rebuildGridSteps();
+    return changed + grown;
   }
 
-  adaptEllipses() {
-    if (this.document.captureInk) return 0;
-    const ellipses = this.document.getContentStrokes().filter(stroke =>
-      stroke.primitive === "ellipse" && stroke.ellipse && !stroke.preserveInk && !stroke.manualTransform);
+  adaptEllipses(beforeEdit, prepareOnly = false) {
+    return require('./cooperative').drain(this.adaptEllipseSteps(beforeEdit,prepareOnly));
+  }
+
+  *adaptEllipseSteps(beforeEdit, prepareOnly = false, document = this.document) {
+    if (document.captureInk) return 0;
+    const index = yield* document.contentSteps();
+    const ellipses = index.primitives('ellipse').filter(stroke =>
+      stroke.ellipse && !stroke.preserveInk && !stroke.manualTransform);
     if (!ellipses.length) return 0;
-    const groups = this.document.getEllipseContentGroups();
-    const contentStrokes = groups.flatMap(group => group.strokes);
+    const {saved,wet} = yield* document.ellipseGroupSteps(), grown = new Set(), changes=[];
+    saved.settled ||= new WeakSet();
     let changed = 0;
     for (const stroke of ellipses) {
-      stroke.ellipseBase = stroke.ellipseBase || { ...stroke.ellipse };
+      yield;
+      // Only cache proven fixed points. A first growth or creation of the
+      // original-loop descriptor remains an edit with normal undo semantics.
+      if (prepareOnly && (!stroke.ellipseBase || !index.owner.has(stroke))) continue;
+      const local = wet.query(stroke,grown);
+      if (!local.length && saved.settled.has(stroke) && !saved.affected(stroke,grown)) continue;
+      const groups = saved.query(stroke,grown).concat(local);
+      const contentStrokes = groups.flatMap(group => group.strokes);
+      if (!stroke.ellipseBase) {
+        beforeEdit?.(stroke);
+        stroke.ellipseBase = { ...stroke.ellipse };
+      }
       const expanded = expandEllipseToStrokes(stroke.ellipse,
         contentStrokes.filter((item) => item.id !== stroke.id), {
         baseEllipse: stroke.ellipseBase,
         ellipseId: stroke.id,
         enclosurePoints: stroke.originalStrokes?.[0]?.points,
+        coverageCache: saved.coverageCache ||= new WeakMap(),
         groups
       });
       if (expanded.ellipse.rx <= stroke.ellipse.rx + 0.01 && expanded.ellipse.ry <= stroke.ellipse.ry + 0.01) {
+        if (!local.length && !grown.size) saved.settled.add(stroke);
         continue;
       }
+      if (prepareOnly) continue;
+      beforeEdit?.(stroke);
+      grown.add(stroke);
+      const node = this.document.content.owner.get(stroke);
+      changes.push({node,stroke,previous:node?.ellipse,bounds:this.document.content.spatial?.bounds(stroke)});
       stroke.ellipse = expanded.ellipse;
       stroke.points = expanded.points;
       stroke.bbox = computeBBox(expanded.points);
-      for (const node of this.document.nodes) if (node.strokes.includes(stroke)) {
+      if (node) {
         node.ellipse = stroke.ellipse;
         node.bbox = computeBBox(node.strokes.flatMap(item => item.points));
         if (this.lastStrokeChange) this.lastStrokeChange.nodesChanged = true;
@@ -441,7 +506,12 @@ class GraphiteEngine {
       changed += 1;
     }
     if (changed > 0) {
-      this.document.rebuildIndexesAndGrid();
+      const fields=beforeEdit && this.document.updateGrowingEllipses(changes,saved);
+      if (fields) {
+        for (const stroke of ellipses) if (grown.has(stroke) || saved.affected(stroke,grown)) saved.settled.delete(stroke);
+        this.lastStrokeChange.grownFields=fields;
+        this.lastStrokeChange.grownStrokes=changes;
+      } else yield* this.document.rebuildGridSteps();
     }
     return changed;
   }
@@ -451,17 +521,18 @@ class GraphiteEngine {
   }
 
   *protectWritingSteps() {
-    const content=this.getContentStrokes();
+    const index=yield* this.document.contentSteps();
     let changed=0;
     for(const stroke of this.document.wetStrokes){
       yield;
       if(stroke.primitive||stroke.preserveInk||stroke.writingText)continue;
-      const context=writingContext(stroke,content,{...this.options,canvas:this.document.canvas,
+      if (!index.spatial) yield* index.spatialSteps();
+      const context=writingContext(stroke,index.query(stroke.bbox,8*this.options.cellSize),{...this.options,canvas:this.document.canvas,
         symbolPair:(a,b)=>this.symbolMatcher?.isSymbolPair(a,b)});
       if(context.text)changed+=markWriting([stroke,...context.peers]);
     }
     if(changed){
-      const writingIds=new Set(content.filter(stroke=>stroke.writingText).map(stroke=>stroke.id));
+      const writingIds=new Set(this.getContentStrokes().filter(stroke=>stroke.writingText).map(stroke=>stroke.id));
       this.recentGestureStrokes=this.recentGestureStrokes.filter(stroke=>!writingIds.has(stroke.id));
     }
     return changed;
@@ -472,7 +543,7 @@ class GraphiteEngine {
   }
 
   *resolvePendingSteps(options = {}) {
-    const pending = this.document.wetStrokes.filter(stroke=>stroke.pendingPrimitive && !stroke.primitive && !stroke.writingText&&
+    const pending = this.document.wetStrokes.filter(stroke=>!stroke.sketch && stroke.pendingPrimitive && !stroke.primitive && !stroke.writingText&&
       (!options.writingOnly||stroke.writingPending))
       .sort((a,b)=>a.createdAt-b.createdAt);
     if (!pending.length) return 0;
@@ -480,21 +551,28 @@ class GraphiteEngine {
     this.recognitionReplay = true;
     try { for (const stroke of pending) {
       yield;
+      // The synchronous replay below consults both broad phases. Prepare them
+      // on the private document before crossing the atomic addStroke boundary.
+      const index=yield* this.document.contentSteps();
+      yield* index.spatialSteps();
+      if (!this.document._ellipseGroups && index.byPrimitive.has('ellipse')) yield* this.document.ellipseGroupSteps();
       const result=this.addStroke(stroke.points, {
         ...stroke,resolvePrimitives:true,resolveWriting:true,recordHistory:false,skipErase:true,deferLinkPruning:true
       });
       if(options.writingOnly&&result&&!result.primitive&&!result.writingText){
         const primitive=extractPrimitives([result],{...this.options,canvas:this.document.canvas});
         const fitted=primitive.shapes[0];
-        if(fitted&&!this.symbolMatcher?.reservesPrimitive(result,fitted.stroke.primitive,this.document.cellSize))
+        if(fitted&&!this.symbolMatcher?.reservesPrimitive(result,fitted.stroke.primitive,this.document.cellSize)) {
           Object.assign(result,fitted.stroke);
+          this.document.invalidateContent();
+        }
       }
       // Replaying raw ink must preserve its immutable point-array identity.
       if (result && !result.primitive) { result.points=stroke.points;result.bbox=stroke.bbox; }
     }
     } finally { this.recognitionReplay = false; }
-    this.document.rebuildIndexesAndGrid();
-    pruneStrokeLinks(this.document);
+    yield* this.document.rebuildGridSteps();
+    yield* pruneLinkSteps(this.document);
     this.highlights.reconcile();
     return pending.length;
   }
@@ -594,46 +672,80 @@ class GraphiteEngine {
 
   applyBackgroundResult(result, operation) {
     if (!result) return false;
-    const before = operation === "compile" || result.symbolChanged ? this.document.captureHistoryState() : null;
     const document = this.document;
+    const savedNodes=document.nodes, previousWet=document.wetStrokes;
+    const delta = operation === 'compile' && result.state.nodeOrder;
+    let fields = delta ? new Set([...result.state.removedNodes,...result.state.nodes.map(node=>node.id)]) : null;
+    if (fields) {
+      // A worker may reorder unchanged nodes. A sparse patch is valid only
+      // when the unmentioned subsequences on the two sides still agree.
+      const common=document.nodes.filter(node=>!fields.has(node.id));
+      let i=0;
+      if (delta.some(id=>!fields.has(id) && common[i++]?.id!==id) || i!==common.length) fields=null;
+    }
+    const before = operation === "compile" || result.symbolChanged ? document.captureHistoryState({fields}) : null;
     if (result.state.canvasModeStored === true) document.canvasModeStored = true;
     const {equalValue}=require("./cooperative");
     for(const key of ["strokeLinks","fileLinks","strokeTags","strokeWidthModifiers","flashcards","strokeColorGroups","markdownEmbeds"])
       if(result.state[key]&&!equalValue(document[key],result.state[key]))document[key]=result.state[key];
     if (result.state.reserveReferences) require("./retained-content").applyReserveReferences(document, result.state.reserveReferences);
-    const existing = new Map(document.getContentStrokes().map((stroke) => [stroke.id, stroke]));
+    const existing = new Map();
+    const lookup = id => existing.get(id) || document.wetIndex.get(id) || document.content.find(id);
     for (const stroke of result.changedStrokes) {
-      const previous=existing.get(stroke.id);
+      const previous=lookup(stroke.id);
       if(previous&&equalValue(previous.points,stroke.points))stroke.points=previous.points;
       existing.set(stroke.id, stroke);
     }
-    document.wetStrokes = result.state.wetStrokes.map((id) => existing.get(id));
+    const wet = result.state.wetStrokes.map(lookup);
+    let changedSavedInk=false;
     if (operation === "compile") {
       const previousNodes = document.nodeIndex;
-      document.nodes = result.state.nodes.map((node) => {
+      const nodes = result.state.nodes.map((node) => {
         const previous = previousNodes.get(node.id);
-        const next = { ...node, strokes: node.strokes.map((id) => existing.get(id)) };
+        const next = { ...node, strokes: node.strokes.map(lookup) };
         if (previous && equalValue(previous.vdb, next.vdb)) next.vdb = previous.vdb;
         if (previous && equalValue(previous, next)) return previous;
         return next;
       });
+      if (delta) {
+        const changes = new Map(nodes.map(node=>[node.id,node]));
+        document.nodes = delta.map(id=>changes.get(id) || previousNodes.get(id));
+      } else document.nodes = nodes;
       document.separations = result.state.separations || document.separations;
     } else {
-      for(const node of document.nodes)if(node.strokes.some(stroke=>existing.get(stroke.id)!==stroke))
-        node.strokes=node.strokes.map(stroke=>existing.get(stroke.id));
+      if (existing.size) for(const node of document.nodes)if(node.strokes.some(stroke=>existing.has(stroke.id))) {
+        changedSavedInk=true;
+        node.strokes=node.strokes.map(stroke=>existing.get(stroke.id) || stroke);
+      }
       for (const update of result.nodeGeometry || []) {
         const node = document.getNode(update.id);
-        if (node) Object.assign(node, update, { strokes: update.strokes.map(id => existing.get(id)) });
+        if (node) Object.assign(node, update, { strokes: update.strokes.map(lookup) });
       }
       for (const [id, vdb] of result.nodeVdb || []) {
         const node = document.getNode(id);
         if (node&&!equalValue(node.vdb,vdb)) node.vdb = vdb;
       }
     }
-    document.wetIndex = new Map(document.wetStrokes.map((stroke) => [stroke.id, stroke]));
+    document.wetStrokes = wet;
+    document.wetIndex = new Map(wet.map((stroke) => [stroke.id, stroke]));
+    const stableBarriers=result.grid.delta && !result.grid.barriers && !previousWet.some(isFieldBarrier) && !wet.some(isFieldBarrier);
+    if (stableBarriers && delta && document.nodes.length>=savedNodes.length &&
+        savedNodes.every((node,i)=>node===document.nodes[i])) {
+      document.invalidateAppendedFields(savedNodes,savedNodes.length);
+    } else if (stableBarriers && operation!=='compile' && !changedSavedInk && !result.nodeGeometry?.length && !result.nodeVdb?.length) {
+      document.invalidateContent({wetOnly:true});
+    } else document.invalidateContent();
     document.nodeIndex = new Map(document.nodes.map((node) => [node.id, node]));
     if(result.grid.delta){
-      for(const [id,cells] of result.grid.owners){document.grid.unregisterOwner(id);if(cells.size)document.grid.registerCells(id,cells);}
+      const touched = new Set();
+      for (const [id,cells] of result.grid.owners) {
+        document.grid.unregisterOwner(id);
+        if (document.wetIndex.has(id) || document.nodeIndex.has(id)) {
+          document.grid.registerCells(id,cells);
+          for (const key of cells) touched.add(key);
+        }
+      }
+      if (result.grid.owners.size || operation === 'compile') document.orderGridOwners(touched);
     }else{
       document.grid.cells = result.grid.cells;
       document.grid.owners = result.grid.owners;
@@ -644,7 +756,7 @@ class GraphiteEngine {
     // locally; never replace local markers with a stale worker snapshot.
     this.highlights.reconcile();
     if (operation === "compile") {
-      this.history.record({ label: "compile", before, after: document.captureHistoryState() });
+      this.history.record({ label: "compile", before, after: document.captureHistoryState({fields}) });
     } else if (result.symbolChanged) {
       this.history.record({ label: "symbols", before, after: document.captureHistoryState() });
     }
@@ -658,8 +770,8 @@ class GraphiteEngine {
 
   bindStrokeToEllipse(stroke, meta) {
     if (this.document.captureInk || stroke.manualTransform) return;
-    const content = this.getContentStrokes();
-    const ellipses = content.filter(item => item.id !== stroke.id && item.primitive === "ellipse" &&
+    const index = this.document.content;
+    const ellipses = index.primitives('ellipse').filter(item => item.id !== stroke.id &&
       item.ellipse && !item.preserveInk && !item.manualTransform);
     if (!ellipses.length) return;
     if (meta.ellipseId && ellipses.some(item => item.id === meta.ellipseId)) {
@@ -676,7 +788,7 @@ class GraphiteEngine {
     }
     // Separate letters can start outside the boundary. Inherit the enclosure
     // from the same writing run rather than reselecting by its current overlap.
-    const flow = writingContext(stroke, content.map(item=>item.ellipseId&&item.primitive==="wave"?{...item,primitive:undefined}:item),
+    const flow = writingContext(stroke, index.query(stroke.bbox,8*this.options.cellSize).map(item=>item.ellipseId&&item.primitive==="wave"?{...item,primitive:undefined}:item),
       { ...this.options, canvas: this.document.canvas });
     const peer = flow.peers.filter(item => !item.manualTransform && ellipses.some(ellipse => ellipse.id === item.ellipseId))
       .sort((a, b) => b.createdAt - a.createdAt)[0];
@@ -702,9 +814,9 @@ class GraphiteEngine {
       const ids = [...new Set(meta.ellipseExclusions.filter(id => typeof id === "string" && id))];
       if (ids.length) stroke.ellipseExclusions = ids;
     }
-    const checkboxEdit=!this.document.captureInk&&!meta.preserveInk&&this.options.automaticFormatting!==false&&
+    const checkboxEdit=!stroke.sketch&&!this.document.captureInk&&!meta.preserveInk&&this.options.automaticFormatting!==false&&
       require("./checkboxes").checkboxTarget(this.document,stroke,this.strokeInteractionFilter);
-    const eraseTargets = meta.skipErase || checkboxEdit ? {active:false,strokeIds:[],highlightIds:[]} : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState);
+    const eraseTargets = meta.skipErase || checkboxEdit ? {active:false,strokeIds:[],highlightIds:[]} : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState, stroke.sketch);
     if (eraseTargets.active && !eraseTargets.strokeIds.length && !eraseTargets.highlightIds.length) {
       // An empty/protected-only scratch is consumed without saving its path,
       // taking a history snapshot or invalidating an existing Redo branch.
@@ -712,18 +824,56 @@ class GraphiteEngine {
       return { gesture: "erase", erasedStrokeIds: [], erasedHighlightIds: [], changed: false };
     }
     this.document.canvasModeStored = true;
-    const before = meta.recordHistory === false ? null : this.document.captureHistoryState();
+    const d = this.document;
+    const fresh = !d.content.aliases.has(stroke.id) && !d.nodeIndex.has(stroke.id) &&
+      !d.retainedStrokeIds?.includes(stroke.id) && !d.contentReserves.some(r=>r.ownerStrokeIds?.includes(stroke.id));
+    let simple = fresh && !eraseTargets.active && !checkboxEdit && !meta.originIds && !meta.originalStrokes && !meta.primitiveSources;
+    let before = meta.recordHistory === false ? null : d.captureHistoryState({contact:simple});
+    // Promote before the first mutation outside the wet packet. Pending flags
+    // and wet removals may already have changed, so keep the original wet list.
+    const promote = () => {
+      if (!simple) return;
+      simple = false;
+      if (before) before = {...d.captureHistoryState(),wetStrokes:before.wetStrokes};
+    };
+    const ellipseEdits = new Set();
+    const retainEllipse = item => {
+      const index=d.content, owner=index.owner.get(item);
+      if (!owner || !simple || ellipseEdits.has(owner.id)) return;
+      if (d.highlights.length) { promote(); return; }
+      ellipseEdits.add(owner.id);
+      if (!before) return;
+      // The remaining fields only change their derived VDB. Restore recomputes
+      // those from the exact ellipse, its neighbours and the original wet list.
+      // The wet packet is already in before. Only this field is about to change.
+      const indexed=index.ellipseOffsets.get(owner);
+      const offset=d.nodes[indexed] === owner ? indexed : d.nodes.indexOf(owner);
+      const at=before.fieldPatch.offsets.filter(i=>i<offset).length;
+      before.fieldPatch.offsets.splice(at,0,offset);
+      before.fieldPatch.remove.push(owner.id);
+      before.nodes.splice(at,0,d.copyHistoryNode(owner));
+    };
+    const saveContact = label => {
+      if (!before) return;
+      const after = d.captureHistoryState({contact:simple,fields:ellipseEdits.size ? ellipseEdits : null,
+        fieldOffsets:before.fieldPatch?.offsets});
+      this.history.record({label,strokeId:stroke.id,before,after});
+      d.lastContactSnapshot = simple ? after : null;
+      if (simple && (!ellipseEdits.size || this.lastStrokeChange.grownFields) && (!stroke.primitive || stroke.primitive==='wave') && !stroke.barrier && after.wetStrokes.length===before.wetStrokes.length+1 &&
+          before.wetStrokes.every((item,i)=>item===after.wetStrokes[i] || item.id===after.wetStrokes[i].id)) this.lastStrokeChange.appended = stroke;
+    };
     const record = label => {
       // Include enclosure growth in the stroke's own history entry and redraw
       // saved ellipses at pen-up, without waiting for a cancellable preview.
-      if (label !== "erase") this.adaptEllipses();
-      inheritWaveColor(stroke, { strokes: this.getContentStrokes(), cellSize: this.document.cellSize });
+      if (label !== "erase") this.adaptEllipses(retainEllipse);
+      if (stroke.primitive === 'wave') inheritWaveColor(stroke, { index:this.document.content, cellSize: this.document.cellSize });
       // A pending-ink replay temporarily removes every source in the batch.
       // Resolve lineage only when all replacements exist, just like links.
-      if(!meta.deferLinkPruning){pruneStrokeLinks(this.document);this.highlights.reconcile();}
-      if (before) this.history.record({label,strokeId:stroke.id,before,after:this.document.captureHistoryState()});
+      if(!simple && !meta.deferLinkPruning){pruneStrokeLinks(this.document);this.highlights.reconcile();}
+      saveContact(label);
     };
     if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
+      promote();
       this.lastStrokeChange.nodesChanged = true;
       if (eraseTargets.strokeIds.length) this.document.removeStrokes(eraseTargets.strokeIds);
       this.highlights.delete(eraseTargets.highlightIds,{recordHistory:false});
@@ -732,6 +882,13 @@ class GraphiteEngine {
       return { gesture: "erase", erasedStrokeIds: eraseTargets.strokeIds, erasedHighlightIds:eraseTargets.highlightIds };
     }
     stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
+    // Erasing is the only gesture interpreted on the sketch layer.
+    if (stroke.sketch) {
+      this.recentGestureStrokes = [];
+      this.document.addWetStroke(stroke);
+      saveContact('stroke');
+      return stroke;
+    }
     this.bindStrokeToEllipse(stroke, meta);
     if (this.document.captureInk || meta.preserveInk) {
       stroke.preserveInk = true;
@@ -744,13 +901,18 @@ class GraphiteEngine {
       // Raw ink still accepts the independently enabled arrow gesture. Keep
       // its transient originals eligible without exposing preserved ink to
       // ordinary geometry/symbol recognition or changing capture mode.
-      const content=this.getContentStrokes(),live=new Map(this.document.wetStrokes.filter(item=>!item.primitive&&!item.manualTransform&&!item.writingText).map(item=>[item.id,item])),startedAt=stroke.startedAt;
-      const recent=this.recentGestureStrokes.filter(item=>live.has(item.id)&&JSON.stringify(live.get(item.id).points)===JSON.stringify(item.points)&&sameInkKind(stroke,live.get(item.id))&&item.createdAt<=startedAt);
+      const startedAt=stroke.startedAt;
+      const recent=this.recentGestureStrokes.filter(item=>{
+        const live=d.wetIndex.get(item.id);
+        return live && !live.primitive && !live.manualTransform && !live.writingText && item.createdAt<=startedAt &&
+          sameInkKind(stroke,live) && require('./cooperative').equalValue(live.points,item.points);
+      });
       const windowStart=recent.reduce((earliest,item)=>startedAt-item.createdAt<=ARROW_GAP_MS?Math.min(earliest,item.startedAt??item.createdAt):earliest,startedAt);
       this.recentGestureStrokes=recent.filter(item=>windowStart-item.createdAt<=ARROW_GAP_MS);
       const raw={...stroke,points:stroke.points.map(point=>({...point}))},arrow=this.options.arrowGestures?recognizeArrow(stroke,this.recentGestureStrokes,startedAt):null;
-      const originals=arrow?.stroke?[raw,...content.filter(item=>arrow.consumed.includes(item.id))]:[];
+      const originals=arrow?.stroke?[raw,...d.content.resolve(arrow.consumed,true)]:[];
       if(arrow?.stroke&&canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)){
+        promote();
         stroke=arrow.stroke;stroke.originIds=originIds(originals);this.lastStrokeChange.nodesChanged=true;
         if(!this.document.removeStrokes(arrow.consumed,stroke))this.document.addWetStroke(stroke);
         this.recentGestureStrokes=[];record("arrow");return stroke;
@@ -770,14 +932,15 @@ class GraphiteEngine {
     const checkbox=require("./checkboxes").fitCheckbox(stroke,this.options);
     if(checkbox){stroke=checkbox;this.document.addWetStroke(stroke);this.recentGestureStrokes=[];record("stroke");return stroke;}
     const deferLines = this.options.deferPrimitives && !meta.resolvePrimitives;
-    const existingIds = new Set(this.getContentStrokes().filter(item =>
-      (!item.primitive || item.primitiveDraft === true) && !item.preserveInk && !item.writingText).map((item) => item.id));
+    const existing = id => this.document.content.direct.get(id)?.some(item =>
+      (!item.primitive || item.primitiveDraft === true) && !item.preserveInk && !item.writingText);
     const startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
     stroke.startedAt = startedAt;
     if(meta.writingText)stroke.writingText=true;
-    const flow=writingContext(stroke,this.getContentStrokes(),{...this.options,canvas:this.document.canvas,
+    const flow=writingContext(stroke,this.document.content.query(stroke.bbox,8*this.options.cellSize),{...this.options,canvas:this.document.canvas,
       symbolPair:(a,b)=>this.symbolMatcher?.isSymbolPair(a,b)});
     const keepWriting=()=>{
+      if (flow.peers.some(item=>!item.writingText && d.content.owner.has(item))) promote();
       markWriting([stroke,...flow.peers]);
       this.recentGestureStrokes=this.recentGestureStrokes.filter(item=>
         !flow.peers.some(peer=>peer.id===item.id));
@@ -786,11 +949,13 @@ class GraphiteEngine {
       return stroke;
     };
     if((flow.text&&flow.peers.some(peer=>peer.writingText))||stroke.writingText)return keepWriting();
+    let curvesRejected = false;
     if(deferLines&&!flow.text){
       // Enclosures and waves settle at pen-up even for dense tablet streams;
       // both detectors bound their analysis independently of source density.
       const {straightenEllipseStroke,straightenWaveStroke}=require("./primitives");
       const immediate=straightenEllipseStroke(stroke,this.options)||straightenWaveStroke(stroke,this.options);
+      curvesRejected = !immediate;
       if(immediate&&!this.symbolMatcher?.reservesPrimitive(stroke,immediate.stroke.primitive,this.document.cellSize)){
         stroke=this.options.gridSnap===false?immediate.stroke:magnetizeStroke(immediate.stroke,this.document.canvas);
         delete stroke.pendingPrimitive;delete stroke.writingPending;
@@ -815,7 +980,7 @@ class GraphiteEngine {
       return gap >= 0 && gap <= ARROW_GAP_MS
         ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest;
     }, startedAt);
-    this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => existingIds.has(item.id) &&
+    this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => existing(item.id) &&
       item.createdAt <= startedAt && windowStart - item.createdAt <= ARROW_GAP_MS);
     // Preview/reload/undo may replace the stroke objects. Pending raw ink and
     // draft lines remain eligible, using originals rather than the display.
@@ -839,6 +1004,7 @@ class GraphiteEngine {
     }
     if (arrow?.stroke && !canCombineSources([stroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)) arrow=null;
     if (arrow && arrow.stroke) {
+      promote();
       this.lastStrokeChange.nodesChanged = true;
       stroke = arrow.stroke;
       stroke.originIds = originIds([rawStroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))]);
@@ -849,18 +1015,21 @@ class GraphiteEngine {
       return stroke;
     }
     if(flow.text&&!arrow?.pending)return keepWriting();
-    const latestContact = this.getContentStrokes().reduce((last,item) =>
-      item.createdAt <= startedAt && (!last || item.createdAt > last.createdAt) ? item : last, null);
-    const targets = this.document.wetStrokes.filter(item=>!item.writingText).map((item) => ({ stroke: item,
-      expired: item.primitive === "line" && item !== latestContact && startedAt - item.createdAt > 4000 }));
-    for (const node of this.document.nodes) {
-      if ((node.kind === "line" || node.kind === "shape") && node.strokes.length === 1) {
-        targets.push({ node, latest:node.strokes[0] === latestContact,
-          stroke: { ...node.strokes[0], primitive: node.primitive || node.strokes[0].primitive } });
-      }
-    }
+    const targets = (ends,radius) => {
+      const index = this.document.content, candidates = index.query(computeBBox(ends),radius);
+      if (!candidates.length) return [];
+      const latestContact = index.latestInkAt(startedAt);
+      return candidates.flatMap(item => {
+        const node = index.owner.get(item);
+        if (!node) return item.writingText ? [] : [{stroke:item,
+          expired:item.primitive === 'line' && item !== latestContact && startedAt-item.createdAt > 4000}];
+        if ((node.kind !== 'line' && node.kind !== 'shape') || node.strokes.length !== 1) return [];
+        return [{node,latest:item === latestContact,stroke:{...item,primitive:node.primitive || item.primitive}}];
+      });
+    };
     let snapped = arrow && arrow.pending || this.options.geometrySnap === false ? null : snapPrimitiveStroke(stroke, targets, {
       ...this.options,
+      fitProfile: this.primitiveCache,
       deferLines,
       isPendingSymbolPath: this.symbolMatcher
         ? item => this.symbolMatcher.isPendingPath(item, "line", this.document.cellSize) : undefined
@@ -876,6 +1045,7 @@ class GraphiteEngine {
       snapped=null;
     }
     if (snapped) {
+      if (snapped.targets.length) promote();
       stroke = require("./checkboxes").fitCheckbox(snapped.stroke,this.options) ||
         (this.options.gridSnap === false ? snapped.stroke : magnetizeStroke(snapped.stroke, this.document.canvas));
       for (const target of snapped.targets) {
@@ -886,7 +1056,10 @@ class GraphiteEngine {
       // Large standalone shapes are confident at pen-up. Letter-scale shapes
       // get a short look-ahead; unrelated lines retain their ordinary preview,
       // except the deliberate >24-cell flourish.
+      // The standalone pass changes only line length and grid snapping. Reuse
+      // a negative curve test, but reconsider fits reserved for symbols.
       const primitive = extractPrimitives([stroke], { ...this.options,
+        ...(curvesRejected ? {recognizeWaves:false,recognizeEllipses:false} : {}),
         lineMinVoxels: 24, canvas: this.document.canvas });
       const fitted = primitive.shapes[0] || primitive.lines[0];
       if (fitted && !this.symbolMatcher?.reservesPrimitive(stroke, fitted.stroke.primitive, this.document.cellSize)) {
@@ -930,21 +1103,24 @@ class GraphiteEngine {
     return stroke;
   }
 
-  previewErase(points, state = null) {
+  previewErase(points, state = null, sketchOnly = false) {
     // Visibility/protection filters the victims, never the gesture itself.
-    return this.options.scratchErase && !this.document.captureInk ? findEraseTargets(points, () => this.getContentStrokes().filter(stroke => !this.eraseTargetFilter || this.eraseTargetFilter(stroke)), state, stroke => this.widths.width(stroke)) : [];
+    if (!this.options.scratchErase || this.document.captureInk) return [];
+    const maxWidth = require('./ink-style').PEN_WIDTH_MAX * (1 + require('./stroke-width-modifiers').STROKE_WIDTH_MAX/100);
+    return findEraseTargets(points, box => this.document.content.query(box, 3 + (maxWidth - 2)/2).filter(stroke =>
+      (!sketchOnly || stroke.sketch) && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, stroke => this.widths.width(stroke));
   }
 
-  previewEraseTargets(points,state = null) {
+  previewEraseTargets(points,state = null, sketchOnly = false) {
     const result = {active:false,strokeIds:[],highlightIds:[],regions:[],revision:this.highlights.revision};
     if (!this.options.scratchErase || this.document.captureInk) return result;
     state ||= {active:false};
-    result.strokeIds = this.previewErase(points,state).map(stroke => stroke.id);
+    result.strokeIds = this.previewErase(points,state,sketchOnly).map(stroke => stroke.id);
     result.active = state.active === true;
     result.highlightIds = findHighlightEraseTargets(points,this.highlights,state,{
       // Painting and protection are independent. An explicit erase filter must
       // never override hidden comments or closed-answer interaction protection.
-      isFragmentVisible:(fragment,mark) => this.highlightInteractionFilter?.(fragment,mark) !== false &&
+      isFragmentVisible:(fragment,mark) => (!sketchOnly || !!mark.sketch) && this.highlightInteractionFilter?.(fragment,mark) !== false &&
         this.highlightEraseFilter?.(fragment,mark) !== false});
     result.regions = previewEraseRegions(points,state);
     return result;
@@ -958,13 +1134,21 @@ class GraphiteEngine {
     // Count contacts, including unrelated ink and both sides of a merged
     // corner. Keep the longer recentGestureStrokes window for digit guards.
     const contacts = [];
-    for (const item of this.getContentStrokes()) {
-      if (item.createdAt > startedAt || (contacts.length === 2 && item.createdAt < contacts[0].createdAt)) continue;
-      for (const source of item.originalStrokes?.slice(-2) || [item]) {
-        contacts.push({item, source, createdAt:source.createdAt});
-        contacts.sort((a,b) => a.createdAt - b.createdAt);
-        if (contacts.length > 2) contacts.shift();
-      }
+    const push = (item,source) => {
+      contacts.push({item,source,createdAt:source.createdAt});
+      contacts.sort((a,b)=>a.createdAt-b.createdAt);
+      if (contacts.length>2) contacts.shift();
+    };
+    const visit = item => {
+      if (item.createdAt > startedAt || (contacts.length === 2 && item.createdAt < contacts[0].createdAt)) return;
+      for (const source of item.originalStrokes?.slice(-2) || [item]) push(item,source);
+    }
+    for (const item of this.document.wetStrokes) visit(item);
+    const index=this.document.content;
+    if (index.savedContacts && startedAt>=index.lastSavedTime) {
+      for (const {item,offset} of index.savedContacts) push(item,offset<0 ? item : item.originalStrokes[offset]);
+    } else if (contacts.length < 2 || !(contacts[0].createdAt > index.lastSavedTime)) {
+      for (const node of this.document.nodes) for (const item of node.strokes) visit(item);
     }
     const lineIds = new Set(), recent = [];
     for (const {item,source} of contacts) {
@@ -1043,6 +1227,11 @@ class GraphiteEngine {
       after: this.document.captureHistoryState()
     });
     this.applyPendingRecognition();
+    // Synchronous clients do not have the view's post-compile preparation.
+    if (this.document.nodes.length>256) {
+      this.document.content.prepareSpatial();
+      if (!this.document._ellipseGroups) this.adaptEllipses(null,true);
+    }
     return record;
   }
 
@@ -1141,15 +1330,21 @@ class GraphiteEngine {
     const compiled = latest?.label === "compile";
     const input = entries[index - (compiled ? 2 : 1)];
     if (!input?.strokeId || !["stroke", "arrow"].includes(input.label)) return;
-    const fitted = this.getContentStrokes().find(item => item.id === input.strokeId);
+    const fitted = this.document.content.find(input.strokeId);
     if (!fitted?.primitive || fitted.primitive === "symbol" || fitted.primitive === "checkbox") return;
     const source = fitted.originalStrokes?.find(item => item.id === input.strokeId);
     if (!source) return;
     // Undo just the latest contact's fit. Earlier sides keep their exact draft
     // state and can still accept a replacement side from either direction.
     const raw = { ...source, bbox:computeBBox(source.points), preserveInk:true };
-    const state = { ...input.before, wetStrokes:input.before.wetStrokes.concat(raw) };
-    this.history.splitFormatting(compiled ? 2 : 1, input, state, this.document.captureHistoryState());
+    const { expandFields } = require('./history');
+    const formatted = this.document.captureHistoryState();
+    const pending = compiled ? expandFields(latest.before,formatted.nodes) : formatted;
+    const before = expandFields(input.before,pending.nodes);
+    const original = before.contact ? {...pending,...before} : {...before};
+    delete original.contact;
+    const state = { ...original, wetStrokes:original.wetStrokes.concat(raw) };
+    this.history.splitFormatting(compiled ? 2 : 1, {...input,before:original}, state, formatted);
   }
 
   undo() {
@@ -1198,6 +1393,7 @@ class GraphiteEngine {
   }
 
   preserveRejectedFormatting() {
+    if (!this.rejectedFormattingIds.size) return;
     for(const stroke of require("./retained-content").retainedStrokes(this.document)){
       if(stroke.primitive||!this.rejectedFormattingIds.has(stroke.id))continue;
       stroke.preserveInk=true;
@@ -1227,7 +1423,7 @@ class GraphiteEngine {
 
   getHighlights() { return this.document.highlights; }
 
-  hasContent() { return this.getContentStrokes().length > 0 || this.document.highlights.length > 0 || this.document.contentReserves.length > 0; }
+  hasContent() { return !!(this.document.wetStrokes.length || this.document.nodes.some(node=>node.strokes.length) || this.document.highlights.length || this.document.contentReserves.length); }
 
   queryNearPoint(x, y, radius) {
     return this.document.grid.queryNearPoint(x, y, radius);

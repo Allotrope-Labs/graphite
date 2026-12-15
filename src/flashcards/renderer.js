@@ -1,7 +1,8 @@
 const { bounds, overlaps, clipSegment, contains } = require("../../engine/flashcard-geometry");
-const { visualInk, StrokeSpatialIndex } = require("../../engine/stroke-selection");
+const { visualInk } = require("../../engine/stroke-selection");
 const { resolvesStroke } = require("../../engine/stroke-identity");
-const { baseStrokeWidth, effectiveStrokeColor } = require("../../engine/ink-style");
+const { baseStrokeWidth, effectiveStrokeColor, PEN_WIDTH_MAX } = require("../../engine/ink-style");
+const { STROKE_WIDTH_MAX } = require("../../engine/stroke-width-modifiers");
 const { sourceIndex, resolveAnchor } = require("../../engine/highlight-anchors");
 const { fragmentPolygons, polygonsBounds, compoundPath, HIGHLIGHT_COLOR, HIGHLIGHT_OPACITY } = require("../../engine/highlight-geometry");
 const { highlightPolygons } = require("../highlights/renderer");
@@ -24,11 +25,13 @@ const rgb = color => `rgb(${color.join(",")})`;
 function attribute(element, key, value) { value = String(value); if (element.getAttribute(key) !== value) element.setAttribute(key, value); }
 function style(element, key, value) { if (element.style[key] !== value) element.style[key] = value; }
 
+const { solidPaint } = require('../ink-paints');
 class FlashcardRenderer {
   constructor(controller, svg) {
     this.controller = controller; this.view = controller.view; this.doc = this.view.svg.ownerDocument;
     this.win = this.doc.defaultView; this.svg = svg; this.items = new Map(); this.guards = new Map(); this.cache = new Map(); this.frame = null; this.lastPaint = -Infinity;
     this.layer = svg("g", { class: "graphite-flashcard-layer", "pointer-events": "none", "aria-hidden": "true" });
+    this.view.inkPaints?.bind(this.layer);
     this.view.toolGroup.parentNode?.insertBefore(this.layer, this.view.toolGroup);
     this.colors = new Map(); this.themeRevision = 0; this.pool = []; this.contentRevision = 0; this.particles = new ParticleCache(); this.uncachedParticles = new ParticleCache(0);
     this.metrics = { paints: 0, dustPaints: 0, coveragePaints: 0, textureBuilds: 0, textureHits: 0, allocations: 0, resizes: 0, draws: 0 };
@@ -50,16 +53,13 @@ class FlashcardRenderer {
   background() { return this.style(this.view.surfaceEl)?.backgroundColor || "#282828"; }
   snapshot() {
     if (this.content) return this.content;
-    const engine = this.view.engine, strokes = engine.getContentStrokes(), visible = engine.links.visibleStrokes().filter(stroke => this.view.isStrokeVisible?.(stroke) !== false);
-    const order = new Map(strokes.map((stroke, i) => [stroke, i]));
-    let padding = 0;
-    for (const stroke of strokes) padding = Math.max(padding, this.strokeWidth(stroke) / 2);
-    return this.content = { index: new StrokeSpatialIndex(strokes), padding, visible: new Set(visible), order, styles: new Map(),
+    const engine = this.view.engine;
+    return this.content = { index:engine.document.content, visible:new Set(), styles:new Map(),
       nodes: engine.getNodes().filter(node => node.renderMode === "text") };
   }
   strokeWidth(stroke) { return this.view.strokeWidth?.(stroke) ?? this.view.engine.widths?.width(stroke) ?? baseStrokeWidth(stroke); }
   strokeColor(stroke, computed) {
-    if (computed && computed !== "none") return computed;
+    if (computed && computed !== "none") return solidPaint(computed);
     const value = effectiveStrokeColor(stroke);
     return value && typeof value !== "string" && this.view.contentEl ? resolveColor(this.view.contentEl, value) : value;
   }
@@ -69,16 +69,21 @@ class FlashcardRenderer {
     if (!previous || previous.path !== path || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
       const style = this.style(path);
       // Palette weights describe settled ink, never an intermediate CSS fade.
-      const outline = handwritingStroke(stroke), alpha = parseFloat(style?.opacity);
+      const outline = handwritingStroke(stroke);
       styles.set(stroke, { path, ink: stroke.ink, color: stroke.color, width, stroke: this.strokeColor(stroke, outline ? style?.fill : style?.stroke),
         strokeWidth: outline ? width : parseFloat(style?.strokeWidth) || width,
-        opacity: stroke.comment === true ? .5 : Number.isFinite(alpha) ? alpha : 1 });
+        opacity: stroke.comment === true ? .5 : 1 });
     }
     return styles.get(stroke);
   }
   candidates(card) {
-    const snapshot = this.snapshot();
-    return snapshot.index.query(bounds(card.basePolygon), snapshot.padding).sort((a, b) => snapshot.order.get(a) - snapshot.order.get(b));
+    const snapshot = this.snapshot(), box=bounds(card.basePolygon);
+    const padding=PEN_WIDTH_MAX*(1+STROKE_WIDTH_MAX/100)/2;
+    const candidates=snapshot.index.query(box,padding);
+    for (const stroke of this.view.engine.links.visibleStrokes(candidates)) {
+      if (this.view.isStrokeVisible?.(stroke)!==false) snapshot.visible.add(stroke);
+    }
+    return candidates;
   }
   highlightCoverage() {
     this.highlightSamples ||= new WeakMap();
@@ -131,7 +136,7 @@ class FlashcardRenderer {
     const box = bounds(card.basePolygon);
     for (const entry of this.highlightCoverage()) if (overlaps(entry.box, box)) signature.push(entry.mark, entry.flags);
     for (const node of this.snapshot().nodes) if (overlaps(node.bbox, card.box))
-      signature.push(node, this.view.renderedNodes.get(node.id)?.nodeLayer, this.style(this.view.renderedNodes.get(node.id)?.nodeLayer?.firstChild)?.fill);
+      signature.push(node, this.view.renderedNodes.get(node.id)?.nodeLayer, solidPaint(this.style(this.view.renderedNodes.get(node.id)?.nodeLayer?.firstChild)?.fill));
     return signature;
   }
   texture(card) {
@@ -220,7 +225,7 @@ class FlashcardRenderer {
     for (const node of this.snapshot().nodes) {
       if (node.renderMode !== "text" || this.view.nodeHasLinkedInk(node) || node.strokes.every(stroke => this.view.isStrokeVisible?.(stroke) === false) || !overlaps(node.bbox, box)) continue;
       const layer = this.view.renderedNodes.get(node.id)?.nodeLayer;
-      const color = this.color(this.style(layer?.firstChild)?.fill || rgb(fallback));
+      const color = this.color(solidPaint(this.style(layer?.firstChild)?.fill) || rgb(fallback));
       const x = Math.max(box.minX, (node.bbox.minX + node.bbox.maxX) / 2), y = Math.max(box.minY, (node.bbox.minY + node.bbox.maxY) / 2);
       add({ x: Math.min(box.maxX, x), y: Math.min(box.maxY, y) }, (node.strokes.every(stroke => stroke.comment === true) ? .5 : 1) * Math.max(1, (node.recognizedText || "").length * 8), color);
     }
@@ -307,9 +312,17 @@ class FlashcardRenderer {
       // Keep cheap opaque SVG coverage even offscreen. Compositor scrolling can
       // expose a card before JS allocates its visible Canvas on the scroll event.
       if (reorder) this.layer.appendChild(guard.group);
+      const mounted = keep.has(card.id);
+      if (guard.mounted !== mounted) {
+        guard.group.classList.toggle('graphite-card-mounted', mounted);
+        guard.mounted = mounted;
+      }
       attribute(guard.polygon, "points", card.polygon.map(p => `${p.x},${p.y}`).join(" "));
       attribute(guard.polygon, "fill", this.base);
-      style(guard.polygon, "display", keep.has(card.id) || this.controller.isOpen(card.id) ? "none" : "");
+      // Keep paper behind the fading texture. A translucent card must never
+      // expose the answer. Only the card's own reveal/hide owns that aperture.
+      const transitioning = this.controller.transitions.has(card.id);
+      style(guard.polygon, "display", this.controller.isOpen(card.id) || (keep.has(card.id) && transitioning) ? "none" : "");
       const framePath = this.view.strokePaths.get(card.owner.id);
       const ownerWidth = this.view.strokeWidth(card.owner);
       if (!guard.frame || guard.owner !== card.owner || guard.points !== card.owner.points || guard.path !== framePath || guard.color !== card.owner.color ||
@@ -354,6 +367,7 @@ class FlashcardRenderer {
       if (item.group.parentNode !== guard.group) guard.group.insertBefore(item.group, guard.frame); item.card = card; item.frame = guard.frame;
       const transition = this.controller.transitions.get(card.id);
       const open = this.controller.isOpen(card.id);
+      item.foreign.classList.toggle("graphite-card-texture", !open && !transition);
       // Dirty means a repaint is wanted, not that the existing pixels vanished.
       // Only a transparent/reused/resized or geometrically stale surface needs
       // the opaque guard. Preserve a valid colored cover during refresh/Undo.
@@ -579,7 +593,8 @@ class FlashcardRenderer {
       ctx.restore();
       item.dirty = false;
     }
-    this.view.markdownEmbeds?.syncVisibility();
+    if (this.controller.transitions.size || this.hadTransitions) this.view.markdownEmbeds?.syncVisibility();
+    this.hadTransitions = this.controller.transitions.size > 0;
     this.prepareIdle();
   }
   schedule() {

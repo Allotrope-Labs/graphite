@@ -270,6 +270,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       const finishRelease = result => {
         if (!result?.passive) releasePointer({ pointerId: this.testPointerId });
         if (result?.kind === "menu") {
+          if (result.action?.kind === "noti") { this.setStatus("Noti"); return; }
           if (result.resetId) {
             void this.smoothingPanel.resetSetting(result.resetId).catch(() => {}); return;
           }

@@ -46,6 +46,23 @@ const angle = () => primitive("angle", [[0, 0], [200, 0], [200, 120]]);
 const openBox = () => primitive("open-rectangle", [[0, 0], [200, 0], [200, 120], [0, 120]]);
 
 describe("directed endpoint snapping", () => {
+  test("cached neighbour fits keep live sources, profile changes and the exact uncached snap result",()=>{
+    const e=engine(),raw=createStroke(path([[200,2],[200,120]]),{id:'vertical'});
+    const target=createStroke(path([[0,0],[200,0]]),{id:'horizontal'});
+    const check=()=>{
+      const options={...e.options,fitProfile:e.primitiveCache};
+      const reference=snapPrimitiveStroke(raw,[{stroke:target}],e.options);
+      expect(snapPrimitiveStroke(raw,[{stroke:target}],options)).toEqual(reference);
+      return reference;
+    };
+    expect(check()?.stroke.primitive).toBe('angle');
+    target.color='#123456';target.originIds=['original'];target.createdAt+=37;check();
+    target.writingText=true;expect(check()).toBeNull();delete target.writingText;
+    e.configure({recognizeLines:false});expect(check()).toBeNull();
+    e.configure({recognizeLines:true,angleSnap:false});check();
+    Object.assign(target,createStroke(path([[0,120],[0,0],[200,0]]),{id:'corner'}));check();check();
+    Object.assign(target,createStroke(path([[0,0],[200,0]]),{id:'replaced'}));check();
+  });
   test("successive extensions stay in one corner, including closure at the unsnapped pen lift", () => {
     for (const reverse of [false,true]) for (const save of [false,true]) {
       let instance = new GraphiteEngine({cellSize:16,lineMinVoxels:6,deferPrimitives:true,scratchErase:false});

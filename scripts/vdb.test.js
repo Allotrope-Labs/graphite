@@ -14,6 +14,89 @@ test("an additional voxel requires 40% of a cell side in ink, including the exac
   }
 });
 
+test("sketch mode requires 75% coverage in the wet grid, preview, compiled field and after reload", () => {
+  const options = {cellSize:16,paddingCells:1,smoothingCells:0,blockingMaxGapCells:0};
+  for (const [x,count] of [[27.99,1],[28,2]]) {
+    const engine = new GraphiteEngine(options);
+    const points = path([[0,8],[16,8],[22,8],[x,8]]);
+    const stroke = engine.addStroke(points,{sketch:true});
+    expect(engine.document.grid.getOwnerCells(stroke.id).size).toBe(count);
+    expect(engine.document.getWetVdbPreview().boundary).toHaveLength(count);
+    engine.compileWetStrokes();
+    expect(engine.getNodes()[0].vdb.cells).toHaveLength(count);
+    engine.load(engine.serialize());
+    expect(engine.getNodes()[0].vdb.boundary).toHaveLength(count);
+    expect(rasterizeStroke(points.reverse(),16,true).size).toBe(count);
+  }
+  expect(rasterizeStroke(path([[8,8],[9,8]]),16,true).size).toBe(1);
+});
+
+test('incremental wet boundaries match a fresh preview across overlapping layers, cuts and paper margins', () => {
+  for (const mode of ['free-dots', 'a4-grid']) for (const paddingCells of [0, 1, 3]) {
+    const engine = new GraphiteEngine({ cellSize: 16, paddingCells });
+    engine.setCanvas({ mode, widthCells: 12, cellSize: 16 });
+    const d = engine.document;
+    const barrier = mark('saved-line', [[72,-32], [72,128]], { primitive:'line', barrier:true });
+    addField(engine, 'saved', [barrier], { primitive:'line', barrier:true });
+    let last, snapshot;
+    const check = filter => {
+      const actual = d.getWetVdbPreview(filter);
+      const fresh = Object.create(d);
+      fresh.wetFieldCache = null;
+      expect(actual).toEqual(fresh.getWetVdbPreview(filter));
+      expect(d.getWetVdbPreview(filter)).toBe(actual);
+      if (last) expect(last).toEqual(snapshot);
+      last = actual;
+      snapshot = structuredClone(actual);
+    };
+    const add = (id, vertices, attributes) => d.addWetStroke(mark(id, vertices, attributes));
+    check();
+    add('crossing', [[-16,8], [156,8]]); check();
+    add('sketch', [[-16,8], [160,8]], { sketch:true }); check();
+    add('margin', [[120,8], [180,8]]); check();
+    add('above', [[-16,-8], [132,-8]]);
+    add('below', [[-16,24], [132,24]]); check();
+    add('cut', [[24,-32], [24,96]], { primitive:'line', barrier:true }); check();
+    add('bridge', [[8,8], [56,56]]); check();
+    check(s => !s.sketch && s.id !== 'cut'); check();
+    d.grid.registerCells('crossing', ['-4,9']); check();
+    d.removeWetStroke('cut'); check();
+    d.removeWetStroke('above'); check();
+    d.wetStrokes.reverse(); check();
+    d.configure({ paddingCells:paddingCells + 1 }); check();
+    d.rebuildIndexesAndGrid(); check();
+  }
+});
+
+test('a retracted Pan dot stays out of the next incremental preview', () => {
+  const d = new GraphiteEngine({ cellSize:16, paddingCells:1 }).document;
+  d.addWetStroke(mark('first', [[8,8], [24,8]]));
+  const before = d.getWetVdbPreview(), checkpoint = d.wetFieldCache;
+  d.addWetStroke(mark('dot', [[1608,808]]));
+  expect(d.getWetVdbPreview().boundary).not.toEqual(before.boundary);
+  d.removeWetStroke('dot');
+  d.wetFieldCache = checkpoint;
+  expect(d.getWetVdbPreview()).toBe(before);
+  d.addWetStroke(mark('later', [[24,8], [56,8]]));
+  const actual = d.getWetVdbPreview();
+  d.wetFieldCache = null;
+  expect(actual).toEqual(d.getWetVdbPreview());
+});
+
+test("sketch mode narrows both proximity and voxel overlap merging across compile boundaries", () => {
+  for (const split of [false,true]) for (const sketch of [true,false]) {
+    for (const [dx,dy,delay,joinSketch] of [[30,0,100,true],[48,0,100,false],[18,0,1000,false],[0,15,100,false]]) {
+      const engine = new GraphiteEngine({cellSize:16,paddingCells:1,smoothingCells:0,blockingMaxGapCells:0,
+        clusterXRadiusFast:64,clusterXRadiusSlow:24,clusterYRadius:20,fastTimeGapMs:400});
+      const draw = (x,y,t) => engine.addStroke([{x,y,t},{x:x+1,y,t:t+1}],{sketch,preserveInk:true,createdAt:t+1,startedAt:t});
+      draw(2,2,1000);
+      if (split) engine.compileWetStrokes();
+      draw(2+dx,2+dy,1000+delay); engine.compileWetStrokes();
+      expect(engine.getNodes()).toHaveLength(!sketch || joinSketch ? 1 : 2);
+    }
+  }
+});
+
 test("voxel coverage is independent of sample count, direction and negative world coordinates", () => {
   const sparse=path([[-32,-8],[54,-8]]);
   const dense=Array.from({length:431},(_,index)=>({x:-32+index*0.2,y:-8}));
@@ -50,6 +133,34 @@ test("wet grid, compiled VDB and reload apply the same voxel admission threshold
   expect(loaded.document.grid.getOwnerCells(loaded.getNodes()[0].id)).toEqual(expected);
   const grid=new VDBGrid(16);grid.registerStroke("stroke",stroke.points);
   expect(grid.isFree({minX:16,minY:0,maxX:31,maxY:15})).toBe(true);
+});
+
+test('grid snapshots keep the last document order and subsequent edits across a worker transfer', () => {
+  const engine = new GraphiteEngine({ cellSize:16, smoothingCells:0 }), d = engine.document;
+  const ink = id => mark(id, [[2,8],[30,8]]);
+  addField(engine, 'saved', [ink('path')]);
+  d.addWetStroke(ink('a'));
+  d.addWetStroke(ink('b'));
+  d.orderGridOwners(d.grid.cells.keys(), d.content);
+  expect([...d.grid.queryNearPoint(8,8,0)]).toEqual(['a','b','saved']);
+
+  d.removeWetStroke('a');
+  d.addWetStroke(ink('c'));
+  d.addWetStroke(ink('a'));
+  d.addWetStroke(ink('temporary'));
+  d.removeWetStroke('temporary');
+  d.getWetVdbPreview();
+  const copy = Object.assign(new VDBGrid(), structuredClone(d.grid));
+  expect([...copy.owners.keys()]).toEqual(['b','saved','c','a']);
+  expect([...copy.queryNearPoint(8,8,0)]).toEqual(['b','saved','c','a']);
+  expect(copy.owners).toEqual(d.grid.owners);
+  d.orderGridOwners(d.grid.cells.keys());
+  expect([...d.grid.owners.keys()]).toEqual(['b','c','a','saved']);
+  expect([...d.grid.queryNearPoint(8,8,0)]).toEqual(['b','c','a','saved']);
+  d.orderGridOwners(d.grid.cells.keys());
+  d.grid.clear();
+  d.grid.registerCells('replacement', ['0,0']);
+  expect([...d.grid.owners.keys()]).toEqual(['replacement']);
 });
 
 const fieldOptions = { cellSize:16, paddingCells:0, smoothingCells:0, blockingMaxGapCells:16 };

@@ -1,5 +1,9 @@
-const { STROKE_WIDTH_ICON } = require("./stroke-width-icon");
+import notiSvg from "./noti.svg" with { type: "text" };
+import { STROKE_WIDTH_ICON } from "./stroke-width-icon";
 const SVG_NS = "http://www.w3.org/2000/svg";
+// The export has a single group of filled paths. Keep the original coordinates
+// and let the menu supply the ink colour, including its hover state.
+const NOTI_PATHS = Array.from(notiSvg.matchAll(/<path d="([^"]+)"/g), match => match[1]);
 
 // The same outline vocabulary as Graphite's context menus. The small fallback
 // set also makes the settings test surface independent of Obsidian's icon DOM.
@@ -25,6 +29,23 @@ function createPieIcon(doc, sector, setIcon) {
   icon.setAttribute("aria-hidden", "true");
   if (sector.penId === "accent-pen") icon.setAttribute("data-pen", sector.penId);
   if (sector.reserved) return icon;
+  if (sector.icon === "noti") {
+    icon.setAttribute("viewBox", "0 0 5200 4150");
+    icon.setAttribute("width", "19"); icon.setAttribute("height", "19");
+    const art = doc.createElementNS(SVG_NS, "g");
+    art.setAttribute("transform", "translate(0 4150) scale(1 -1)");
+    art.setAttribute("fill", "currentColor");
+    art.setAttribute("stroke", "currentColor");
+    art.setAttribute("stroke-width", "70");
+    art.setAttribute("stroke-linejoin", "round");
+    for (const d of NOTI_PATHS) {
+      const path = doc.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", d);
+      art.appendChild(path);
+    }
+    icon.appendChild(art);
+    return icon;
+  }
   const custom = sector.settingId === "width" ? STROKE_WIDTH_ICON : sector.settingId === "smoothing" ? SMOOTHING_ICON : null;
   // Use the host's actual icons on both the canvas and the settings test pad.
   if (!custom && setIcon) setIcon(icon, sector.icon);
@@ -46,4 +67,4 @@ function createPieIcon(doc, sector, setIcon) {
   return icon;
 }
 
-module.exports = { createPieIcon };
+export { createPieIcon };

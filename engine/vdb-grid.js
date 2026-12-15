@@ -9,38 +9,69 @@ const {
 } = require("./geometry");
 
 class VDBGrid {
+  #owners = new Map();
+  #pendingOrder = null;
+
   constructor(cellSize = 8) {
     this.cellSize = cellSize;
     this.cells = new Map();
-    this.owners = new Map();
+    // Keep the public Map enumerable so structuredClone and worker transfers
+    // see exactly the same ordered entries as a full grid rebuild.
+    Object.defineProperty(this, 'owners', {
+      enumerable: true,
+      get: () => this.orderedOwners(),
+      set: owners => { this.#owners = owners; this.#pendingOrder = null; }
+    });
+  }
+
+  // A keyed read during clustering or preview never needs the page's order.
+  get ownerLookup() { return this.#owners; }
+
+  deferOwnerOrder(...sequences) {
+    this.#pendingOrder = { sequences, appended: new Set() };
+  }
+
+  orderedOwners() {
+    if (!this.#pendingOrder) return this.#owners;
+    const { sequences, appended } = this.#pendingOrder;
+    const ordered = new Map();
+    for (const ids of sequences) for (const id of ids) {
+      const cells = this.#owners.get(id);
+      if (cells && !appended.has(id)) ordered.set(id, cells);
+    }
+    for (const id of appended) ordered.set(id, this.#owners.get(id));
+    this.owners = ordered;
+    return ordered;
   }
 
   registerCells(ownerId, cells) {
-    let ownerCells = this.owners.get(ownerId);
+    let ownerCells = this.#owners.get(ownerId);
     if (!ownerCells) {
       ownerCells = new Set();
-      this.owners.set(ownerId, ownerCells);
+      this.#owners.set(ownerId, ownerCells);
+      this.#pendingOrder?.appended.add(ownerId);
     }
+    // Most cells belong to just this owner. Share one read-only singleton
+    // across them, and detach a bucket only where another owner crosses it.
+    let singleton;
     for (const key of cells) {
       if (ownerCells.has(key)) {
         continue;
       }
       ownerCells.add(key);
-      let bucket = this.cells.get(key);
-      if (!bucket) {
-        bucket = new Set();
-        this.cells.set(key, bucket);
-      }
-      bucket.add(ownerId);
+      const bucket = this.cells.get(key);
+      if (!bucket) this.cells.set(key, singleton ||= new Set([ownerId]));
+      else if (bucket.size === 1) this.cells.set(key, new Set(bucket).add(ownerId));
+      else bucket.add(ownerId);
     }
   }
 
-  registerStroke(ownerId, points) {
-    this.registerCells(ownerId, rasterizeStroke(points, this.cellSize));
+  registerStroke(ownerId, points, sketch = false) {
+    this.registerCells(ownerId, rasterizeStroke(points, this.cellSize, sketch));
   }
 
   unregisterOwner(ownerId) {
-    const ownerCells = this.owners.get(ownerId);
+    const ownerCells = this.#owners.get(ownerId);
     if (!ownerCells) {
       return;
     }
@@ -49,20 +80,19 @@ class VDBGrid {
       if (!bucket) {
         continue;
       }
-      bucket.delete(ownerId);
-      if (bucket.size === 0) {
-        this.cells.delete(key);
-      }
+      if (bucket.size === 1) this.cells.delete(key);
+      else bucket.delete(ownerId);
     }
-    this.owners.delete(ownerId);
+    this.#owners.delete(ownerId);
+    this.#pendingOrder?.appended.delete(ownerId);
   }
 
   hasOwner(ownerId) {
-    return this.owners.has(ownerId);
+    return this.#owners.has(ownerId);
   }
 
   getOwnerCells(ownerId) {
-    return new Set(this.owners.get(ownerId) || []);
+    return new Set(this.#owners.get(ownerId) || []);
   }
 
   getOwnerCellPairs(ownerId) {
@@ -118,7 +148,8 @@ class VDBGrid {
 
   clear() {
     this.cells.clear();
-    this.owners.clear();
+    this.#owners.clear();
+    this.#pendingOrder = null;
   }
 
   get cellCount() {

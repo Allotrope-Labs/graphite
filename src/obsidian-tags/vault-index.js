@@ -1,71 +1,43 @@
 const { normalizeTag, tagKey } = require("../../engine/tag-names");
-const { normalizeStrokeTags } = require("../../engine/stroke-tags");
-const { normalizeFileLinks } = require("../../engine/file-links");
-const { normalizeMarkdownEmbeds } = require("../../engine/markdown-embeds");
-const { strokeIdentityIds } = require("../../engine/stroke-identity");
-const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("../../engine/document-format");
+const { tagProjection } = require('../../engine/tag-projection');
 const EXTENSIONS = new Set(["gph", "graphite"]);
 
 function isGraphite(file) { return !!file && EXTENSIONS.has(file.extension?.toLowerCase()); }
 
-function tagProjection(raw) {
-  let data;
-  try { data = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return { text: "", cache: {}, groups: [], fileLinks: [], valid: false }; }
-  if (!data || typeof data !== "object" || (data.format && data.format !== DOCUMENT_FORMAT) ||
-      (data.version != null && data.version > DOCUMENT_VERSION)) return { text: "", cache: {}, groups: [], fileLinks: [], valid: false };
-  const strokes = [...(Array.isArray(data?.wetStrokes) ? data.wetStrokes : []),
-    ...(Array.isArray(data?.nodes) ? data.nodes.flatMap(node => Array.isArray(node?.strokes) ? node.strokes : []) : [])];
-  const available = new Set(strokes.filter(stroke => stroke && typeof stroke.id === "string").flatMap(strokeIdentityIds));
-  const reserves = Array.isArray(data.contentReserves) ? data.contentReserves : [], reserveIds = new Map();
-  for (const reserve of reserves) for (const stroke of (reserve.wetStrokes || []).concat((reserve.nodes || []).flatMap(node => node.strokes || []))) {
-    for (const id of strokeIdentityIds(stroke)) reserveIds.set(id, reserve.id);
-  }
-  const retained = new Set([...available, ...reserveIds.keys()]);
-  const groups = normalizeStrokeTags(data?.strokeTags).flatMap(group => {
-    const strokeIds = group.strokeIds.filter(id => available.has(id));
-    return strokeIds.length ? [{ ...group, strokeIds }] : [];
-  });
-  const tags = new Map();
-  for (const group of groups) {
-    if (!Array.isArray(group?.strokeIds) || !group.strokeIds.some(id => typeof id === "string" && id)) continue;
-    for (const value of Array.isArray(group.tags) ? group.tags : []) {
-      const tag = normalizeTag(value);
-      if (tag && !tags.has(tagKey(tag))) tags.set(tagKey(tag), tag);
+async function sameLocalFile(fs,name,before) {
+  const after = await fs.stat(name, {bigint:true});
+  return ['dev','ino','size','mtimeNs','ctimeNs'].every(key => before[key] === after[key]);
+}
+
+// A local readBinary can materialize two more page-sized buffers in Electron.
+// The consumer must finish with each block before the next read reuses it.
+async function readLocal({fs, adapter}, path, size, current, consume) {
+  const name = adapter.getFullPath(path);
+  const handle = await fs.open(name, 'r');
+  try {
+    const before = await handle.stat({bigint:true});
+    if (!before.isFile() || before.size !== BigInt(size)) return false;
+    const block = new Uint8Array(Math.min(524288, size));
+    for (let offset=0; offset<size;) {
+      if (!current()) return false;
+      const length = Math.min(block.length, size-offset);
+      const {bytesRead} = await handle.read(block, 0, length, offset);
+      if (!bytesRead || !current() || !consume(block.subarray(0,bytesRead),offset)) return false;
+      offset += bytesRead;
     }
-  }
-  const entries = [], lines = [];
-  let offset = 0;
-  for (const tag of tags.values()) {
-    const line = lines.length;
-    entries.push({ tag, position: { start: { line, col: 0, offset }, end: { line, col: tag.length, offset: offset + tag.length } } });
-    lines.push(tag); offset += tag.length + 1;
-  }
-  const fileLinks = normalizeFileLinks(data.fileLinks).filter(group => group.sourceStrokeIds.some(id => retained.has(id)));
-  const embeds = normalizeMarkdownEmbeds(data.markdownEmbeds).filter(embed => embed.ownerStrokeIds.some(id => retained.has(id)));
-  const links = [];
-  for (const group of fileLinks) for (const target of group.targets) {
-    const original = `[[${target.linkText}${target.alias ? `|${target.alias}` : ""}]]`, line = lines.length;
-    links.push({ link: target.linkText, original, displayText: target.alias || target.linkText,
-       graphite: { groupId: group.id, targetId: target.id, sourceStrokeIds: group.sourceStrokeIds,
-         ...(!group.sourceStrokeIds.some(id => available.has(id)) ? { reserveId: reserveIds.get(group.sourceStrokeIds.find(id => reserveIds.has(id))) } : {}) },
-      position: { start: { line, col: 0, offset }, end: { line, col: original.length, offset: offset + original.length } } });
-    lines.push(original); offset += original.length + 1;
-  }
-  for (const embed of embeds) {
-    const original = `![[${embed.target.linkText}]]`, line = lines.length;
-    links.push({ link: embed.target.linkText, original, displayText: embed.target.linkText,
-      graphite: { groupId: embed.id, targetId: embed.id, embedId: embed.id, sourceStrokeIds: embed.ownerStrokeIds, locator: embed.target.locator,
-        ...(!embed.ownerStrokeIds.some(id => available.has(id)) ? { reserveId: reserveIds.get(embed.ownerStrokeIds.find(id => reserveIds.has(id))) } : {}) },
-      position: { start: { line, col: 0, offset }, end: { line, col: original.length, offset: offset + original.length } } });
-    lines.push(original); offset += original.length + 1;
-  }
-  return { text: lines.join("\n"), cache: { ...(entries.length ? { tags: entries } : {}), ...(links.length ? { links } : {}) }, groups, fileLinks, valid: true };
+    // A rename over the open handle, or an edit behind the read cursor, can
+    // precede the vault's next modify event. Recheck the path, not just the fd.
+    return await sameLocalFile(fs,name,before) ? {name,before} : null;
+  } finally { await handle.close(); }
 }
 
 class VaultTagIndex {
-  constructor(app, onChange = () => {}) {
+  constructor(app, onChange = () => {}, local = null) {
     this.app = app; this.onChange = onChange; this.entries = new Map();
+    this.local = local;
+    this.projectionQueue = Promise.resolve();
     this.revisions = new Map(); this.events = []; this.closed = false;
+    this.writes = new WeakMap();
     this.cachedCatalog = null;
   }
   async start() {
@@ -73,7 +45,12 @@ class VaultTagIndex {
     const listen = (name, callback) => this.events.push(vault.on(name, callback));
     this.metadataEvent = this.app.metadataCache?.on?.("changed", () => { this.cachedCatalog = null; });
     listen("create", file => { this.cachedCatalog = null; if (isGraphite(file)) void this.read(file); });
-    listen("modify", file => { if (isGraphite(file)) void this.read(file); });
+    listen("modify", file => {
+      if (!isGraphite(file)) return;
+      const saved=this.writes.get(file)?.deref();
+      const task=this.read(file);
+      if (saved) saved.pending=task;
+    });
     listen("rename", (file, oldPath) => {
       this.cachedCatalog = null;
       this.remove(oldPath, file);
@@ -95,14 +72,102 @@ class VaultTagIndex {
       while (!this.closed && cursor < files.length) await this.read(files[cursor++]);
     }));
   }
+  prepareWrite(file, raw, document, binary=null) {
+    // The open view owns this snapshot for exactly as long as its last text.
+    // Neither a failed save nor an external edit may publish speculative tags.
+    const index = document._content;
+    const projection = tagProjection(document.serializationData(),index?.valid(document) ? index.aliases : null);
+    const snapshot = {path:file.path,raw,projection,binary};
+    this.writes.set(file,new WeakRef(snapshot));
+    return snapshot;
+  }
+  async projectLocal(path, size, current) {
+    if (!current() || this.local.adapter!==this.app.vault.adapter) return null;
+    const worker=this.local.createWorker();
+    let stopped=false, finish;
+    const result=new Promise(resolve=>{ finish=projection=>{ stopped=true; resolve(projection); }; });
+    const cancel=()=>finish(null);
+    this.activeProjection={path,cancel};
+    const timeout=setTimeout(cancel,30000);
+    try {
+      worker.on('message',message=>finish(message.projection));
+      worker.on('error',cancel);
+      worker.on('exit',cancel);
+      const valid=()=>!stopped && current() && this.local.adapter===this.app.vault.adapter;
+      // postMessage takes a snapshot of the scratch block synchronously.
+      const complete=await readLocal(this.local,path,size,valid,chunk=>{
+        worker.postMessage({operation:'indexTags',chunk});
+        return true;
+      });
+      if (!complete || !valid()) return null;
+      worker.postMessage({operation:'indexTags'});
+      const projection=await result;
+      // Parsing can outlast a replacement on disk, before the modify event.
+      if (!projection || !current() || this.local.adapter!==this.app.vault.adapter ||
+          !await sameLocalFile(this.local.fs,complete.name,complete.before)) return null;
+      return current() && this.local.adapter===this.app.vault.adapter ? projection : null;
+    } finally {
+      clearTimeout(timeout);
+      this.activeProjection=null;
+      worker.terminate();
+    }
+  }
   async read(file) {
     const path = file.path, revision = (this.revisions.get(path) || 0) + 1;
     this.revisions.set(path, revision);
+    if (this.activeProjection?.path===path) this.activeProjection.cancel();
     try {
-      const raw = await this.app.vault.cachedRead(file);
-      if (this.closed || this.revisions.get(path) !== revision || file.path !== path ||
-          this.app.vault.getAbstractFileByPath(path) !== file) return;
-      const entry = { ...tagProjection(raw), file, path, revision };
+      const saved = this.writes.get(file)?.deref();
+      const current=()=>!this.closed && this.revisions.get(path)===revision && file.path===path &&
+        this.app.vault.getAbstractFileByPath(path)===file;
+      let projection, readFresh=false;
+      if (saved?.path===path && saved.binary && this.app.vault.readBinary) {
+        const {Buffer}=require('buffer');
+        const expected=Buffer.from(saved.binary);
+        let equal;
+        try {
+          if (this.local && this.local.adapter===this.app.vault.adapter) {
+            try { equal=!!await readLocal(this.local,path,expected.length,current,(block,offset)=>
+              expected.compare(block,0,block.length,offset,offset+block.length)===0); }
+            catch { /* Local reads are optional. Retry through the Vault API. */ }
+            if (!current()) return;
+            if (this.local.adapter!==this.app.vault.adapter) equal=undefined;
+          }
+          if (equal===undefined) {
+            const actual=Buffer.from(await this.app.vault.readBinary(file));
+            if (!current()) return;
+            equal=actual.length===expected.length;
+            let deadline=performance.now()+3;
+            for (let i=0;equal && i<expected.length;i+=262144) {
+              const end=Math.min(i+262144,expected.length);
+              equal=expected.compare(actual,i,end,i,end)===0;
+              if (performance.now()>=deadline) {
+                await new Promise(resolve=>require('timers').setTimeout(resolve,0));
+                if (!current()) return;
+                deadline=performance.now()+3;
+              }
+            }
+          }
+        } finally { if (current()) saved.binary=null; }
+        if (equal) projection=saved.projection;
+        else readFresh=true;
+      }
+      if (!projection && this.local?.createWorker && file.stat?.size>=8*1024*1024) {
+        // Bound peak memory during a rescan to one large JSON parse at a time.
+        const size=file.stat.size;
+        const task=this.projectionQueue.then(()=>this.projectLocal(path,size,current)).catch(()=>null);
+        this.projectionQueue=task.then(()=>{});
+        projection=await task;
+        if (!current()) return;
+        if (!projection) readFresh=true;
+      }
+      if (!projection) {
+        const vault=this.app.vault;
+        const raw = readFresh && vault.read ? await vault.read(file) : await vault.cachedRead(file);
+        if (!current()) return;
+        projection = saved?.path === path && saved.raw === raw ? saved.projection : tagProjection(raw);
+      }
+      const entry = { ...projection, file, path, revision };
       const previous = this.entries.get(path);
       this.entries.set(path, entry);
       if (!previous || previous.text !== entry.text || JSON.stringify(previous.fileLinks) !== JSON.stringify(entry.fileLinks) || JSON.stringify(previous.cache.links) !== JSON.stringify(entry.cache.links)) {
@@ -111,6 +176,7 @@ class VaultTagIndex {
     } catch (error) { if (!this.closed && this.revisions.get(path) === revision) console.error(`Graphite: tag index could not read ${path}`, error); }
   }
   remove(path, file) {
+    if (this.activeProjection?.path===path) this.activeProjection.cancel();
     this.revisions.set(path, (this.revisions.get(path) || 0) + 1);
     this.cachedCatalog = null;
     if (this.entries.delete(path)) this.onChange(file, null);
@@ -135,6 +201,7 @@ class VaultTagIndex {
   }
   close() {
     this.closed = true;
+    this.activeProjection?.cancel();
     for (const event of this.events) this.app.vault.offref(event);
     if (this.metadataEvent) this.app.metadataCache.offref(this.metadataEvent);
     this.events = []; this.entries.clear(); this.revisions.clear();

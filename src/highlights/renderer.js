@@ -41,8 +41,8 @@ function highlightsPath(marks,{live = null,moving = null,document = null,...opti
   return compoundPath(polygons);
 }
 
-// One SVG fill is the complete composition (saved + wet + moving). Applying
-// opacity to individual fragments, marks or a second live path is forbidden.
+// Apply marker opacity once, after combining saved, wet and moving coverage.
+// With sketches, two opaque fills share that pass so overlaps stay uniform.
 class HighlightRenderer {
   constructor(view,{group,isFragmentVisible} = {}) {
     this.view = view; this.isFragmentVisible = isFragmentVisible; this.marks = new WeakMap();
@@ -60,6 +60,26 @@ class HighlightRenderer {
     for (const [key,value] of Object.entries({class:"graphite-highlights",fill:HIGHLIGHT_COLOR,opacity:HIGHLIGHT_OPACITY,
       "fill-rule":"nonzero",stroke:"none","pointer-events":"none","aria-hidden":"true"})) this.path.setAttribute(key,value);
     this.group.appendChild(this.path);
+  }
+  setSplit(split) {
+    if (split === !!this.composite) return;
+    if (split) {
+      const create = tag => this.path.ownerDocument.createElementNS("http://www.w3.org/2000/svg",tag);
+      this.composite = create("g");
+      this.composite.setAttribute("opacity",String(HIGHLIGHT_OPACITY));
+      this.sketchPath = create("path");
+      this.sketchPath.setAttribute("class","graphite-highlights graphite-sketch-ink");
+      this.sketchPath.setAttribute("fill",HIGHLIGHT_COLOR);
+      this.sketchPath.setAttribute("stroke","none");
+      this.group.insertBefore(this.composite,this.path);
+      this.composite.appendChild(this.path);
+      this.composite.appendChild(this.sketchPath);
+    } else {
+      this.group.insertBefore(this.path,this.composite);
+      this.composite.remove();
+      this.composite = this.sketchPath = this.sketchD = null;
+    }
+    this.path.style?.setProperty("opacity",split ? "1" : String(HIGHLIGHT_OPACITY));
   }
   markPaths(mark,ids,transform,visible) {
     const flags = mark.fragments.map(fragment => fragmentVisible(fragment) && visible?.(fragment,mark) !== false);
@@ -100,24 +120,32 @@ class HighlightRenderer {
     if (moving?.closed || moving?.document && moving.document !== document ||
       moving?.highlightOriginals && moving.highlightOriginals !== document.highlights) moving = null;
     const marks = moving?.highlightOriginals || document.highlights || [];
-    const ids = movingFragmentIds(marks,moving,document), parts = [];
+    const ids = movingFragmentIds(marks,moving,document), parts = [], sketches = [];
     const visible = isFragmentVisible || this.isFragmentVisible || this.view.isHighlightFragmentVisible?.bind(this.view) || this.view.engine.highlightVisibilityFilter;
-    for (const mark of marks) parts.push(this.markPaths(mark,ids,moving?.transform,visible));
-    let settled = this.settled;
+    for (const mark of marks) (mark.sketch ? sketches : parts).push(this.markPaths(mark,ids,moving?.transform,visible));
+    this.setSplit(!!(sketches.length || live?.sketch));
+    const tail = this.livePaths(live);
+    const d = this.coverage("settled",parts,live?.sketch ? [] : tail);
+    if (d !== this.d) { this.path.setAttribute("d",d); this.d = d; }
+    this.path.style?.setProperty("fill",HIGHLIGHT_COLOR);
+    if (this.sketchPath) {
+      const sketchD = this.coverage("sketchSettled",sketches,live?.sketch ? tail : []);
+      if (sketchD !== this.sketchD) { this.sketchPath.setAttribute("d",sketchD); this.sketchD = sketchD; }
+    } else this.sketchSettled = null;
+    return d;
+  }
+  coverage(key,parts,live) {
+    let settled = this[key];
     if (!settled || settled.parts.length !== parts.length || parts.some((part,i)=>part!==settled.parts[i])) {
       const paths = new Set(parts.flat());
-      this.settled = settled = {parts,paths,d:[...paths].join("")};
+      this[key] = settled = {parts,paths,d:[...paths].join("")};
     }
     // Static coverage is assembled only after a document/visibility/transform
     // change. A live sample appends its cached tail without walking saved paths.
-    const tail = [...new Set(this.livePaths(live))].filter(path=>!settled.paths.has(path)).join("");
-    const d = settled.d+tail;
-    if (d !== this.d) { this.path.setAttribute("d",d); this.d = d; }
-    this.path.style?.setProperty("fill",HIGHLIGHT_COLOR);
-    this.path.style?.setProperty("opacity",String(HIGHLIGHT_OPACITY));
-    return d;
+    return live.length ? settled.d + [...new Set(live)].filter(path=>!settled.paths.has(path)).join("") : settled.d;
   }
   clear() {
+    this.setSplit(false); this.sketchSettled = null;
     this.marks = new WeakMap(); this.liveCache = null; this.settled = null;
     this.d = ""; this.path.setAttribute("d", "");
   }

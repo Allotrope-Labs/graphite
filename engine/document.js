@@ -1,5 +1,6 @@
 const { VDBGrid } = require("./vdb-grid");
-const { CLUSTER_DEFAULTS, clusterStrokes, shouldMerge, summarizeCluster } = require("./clustering");
+const { drain } = require('./cooperative');
+const { CLUSTER_DEFAULTS, clusterSteps, shouldMerge, summarizeCluster } = require("./clustering");
 const { ellipseContainsStroke } = require("./primitives");
 const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
 const { normalizeSymbol } = require("./symbol-data");
@@ -12,7 +13,7 @@ const { normalizeStrokeColorGroups } = require("./stroke-color-groups");
 const { normalizeMarkdownEmbeds } = require("./markdown-embeds");
 const { normalizeReserves } = require("./content-reserves");
 const { isFieldBarrier, isFieldContent, fieldContentStrokes } = require("./field-policy");
-const { arrowFieldCandidates } = require("./arrow-fields");
+const { arrowFieldSteps } = require("./arrow-fields");
 const { HIGHLIGHT_LAYER, normalizeHighlights } = require("./highlights");
 const { reconcileHighlights } = require("./highlight-anchors");
 const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("./document-format");
@@ -27,6 +28,7 @@ const {
   createId,
   createStroke,
   dilateCellSet,
+  extendCellBoundary,
   extractBoundary,
   isValidBBox,
   normalizeStroke,
@@ -53,7 +55,16 @@ function isBarrierNode(node) {
   return isFieldBarrier(node);
 }
 
-function cloneRecognition(value) { return value ? cloneValue(value) : value; }
+const { freezeSettings, isImmutableSettings, accountSamples } = require('./immutable-settings');
+function cloneRecognition(value) {
+  return !value || isImmutableSettings(value) ? value : freezeSettings(cloneValue(value));
+}
+
+function subtractCells(dest, blocked) {
+  if (dest.size <= blocked.size) {
+    for (const key of dest) if (blocked.has(key)) dest.delete(key);
+  } else for (const key of blocked) dest.delete(key);
+}
 
 function ellipseRhoAt(ellipse, x, y) {
   const dx = x - ellipse.cx;
@@ -260,6 +271,7 @@ class GraphiteDocument {
     this.historyStrokeCache = new WeakMap();
     this.historyNodeCache = new WeakMap();
     this.nodeCellCache = new WeakMap();
+    this.enclosureCellCache = new WeakMap();
     this.nodeFieldCache = new WeakMap();
     this.normalizedTopologies = new WeakMap();
     this.canvas = normalizeCanvas(options.canvas, this.cellSize);
@@ -337,8 +349,12 @@ class GraphiteDocument {
     }
   }
 
-  getPaddingCells() {
-    return this.paddingCells;
+  getPaddingCells(sketch = false, padding = this.paddingCells) {
+    return sketch ? Math.floor(padding / 2) : padding;
+  }
+
+  fieldPadding(strokes, padding) {
+    return this.getPaddingCells(strokes.length > 0 && strokes.every(stroke => stroke.sketch), padding);
   }
 
   configure(options = {}) {
@@ -407,33 +423,50 @@ class GraphiteDocument {
     };
   }
 
-  captureHistoryState() {
+  copyHistoryStroke(stroke) {
     // Geometry is replaced, never edited in place. Retain one detached copy
     // per geometry version instead of cloning every pen sample for every undo.
-    const copyStroke = (stroke) => {
-      const cached = this.historyStrokeCache.get(stroke);
-      const keys = Object.keys(stroke);
-      if (cached && keys.length === cached.keys.length &&
-        keys.every((key) => cached.source[key] === stroke[key])) return cached.copy;
-      const source = { ...stroke };
-      const copy = cloneValue(stroke);
-      this.historyStrokeCache.set(stroke, { keys, source, copy });
-      return copy;
-    };
-    const copyNode = (node) => {
-      const strokes = node.strokes.map(copyStroke);
-      const keys = Object.keys(node).filter((key) => key !== "strokes");
-      const cached = this.historyNodeCache.get(node);
-      if (cached && keys.length === cached.keys.length && keys.every((key) => cached.source[key] === node[key]) &&
-        strokes.length === cached.copy.strokes.length && strokes.every((stroke, index) => stroke === cached.copy.strokes[index])) {
-        return cached.copy;
-      }
-      const source = Object.fromEntries(keys.map((key) => [key, node[key]]));
-      const copy = { ...cloneValue(source), strokes };
-      this.historyNodeCache.set(node, { keys, source, copy });
-      return copy;
-    };
-    return { fieldState: documentFieldState(this), canvas: { ...this.canvas }, recognitionProfile: cloneRecognition(this.recognitionProfile), wetStrokes: this.wetStrokes.map(copyStroke), nodes: this.nodes.map(copyNode),
+    const cached = this.historyStrokeCache.get(stroke);
+    const keys = Object.keys(stroke);
+    if (cached && keys.length === cached.keys.length &&
+      keys.every((key,i) => key===cached.keys[i] && cached.source[key] === stroke[key])) return cached.copy;
+    const source = { ...stroke };
+    const copy = cloneValue(stroke);
+    accountSamples(copy.points);
+    accountSamples(copy.inkDynamics?.factors);
+    this.historyStrokeCache.set(stroke, { keys, source, copy });
+    return copy;
+  }
+
+  copyHistoryNode(node) {
+    const strokes = node.strokes.map(this.copyHistoryStroke,this);
+    const keys = Object.keys(node);
+    const cached = this.historyNodeCache.get(node);
+    if (cached && keys.length === cached.keys.length && keys.every((key,i) => key===cached.keys[i] && (key==='strokes'||cached.source[key] === node[key])) &&
+      strokes.length === cached.copy.strokes.length && strokes.every((stroke, index) => stroke === cached.copy.strokes[index])) {
+      return cached.copy;
+    }
+    const source = Object.fromEntries(keys.filter(key=>key!=='strokes').map((key) => [key, node[key]]));
+    const detached = cloneValue(source);
+    const copy = Object.fromEntries(keys.map(key=>[key,key==='strokes'?strokes:detached[key]]));
+    this.historyNodeCache.set(node, { keys, source, copy });
+    return copy;
+  }
+
+  captureHistoryState({contact = false, fields = null, fieldOffsets = null} = {}) {
+    const copyStroke = stroke=>this.copyHistoryStroke(stroke);
+    const copyNode = node=>this.copyHistoryNode(node);
+    const base = { fieldState: documentFieldState(this), canvas: { ...this.canvas }, recognitionProfile: cloneRecognition(this.recognitionProfile), wetStrokes: this.wetStrokes.map(copyStroke) };
+    if (contact && !fields) return {...base, nodes:[], fieldPatch:{offsets:[],remove:[]}, contact:true};
+    const nodes = fields ? [] : this.nodes, offsets=[];
+    // A growing ellipse changes geometry in place. Reuse the pre-edit positions
+    // only while they still identify the whole patch in document order.
+    if (contact && fieldOffsets?.length === fields.size &&
+        fieldOffsets.every((i,k) => (!k || i > fieldOffsets[k-1]) && fields.has(this.nodes[i]?.id))) {
+      for (const i of fieldOffsets) { nodes.push(this.nodes[i]); offsets.push(i); }
+    } else if (fields) this.nodes.forEach((node,i)=>{if (fields.has(node.id)) {nodes.push(node);offsets.push(i);}});
+    if (contact) return {...base,nodes:nodes.map(copyNode),fieldPatch:{offsets,remove:[...fields]},contact:true};
+    return { ...base, nodes: nodes.map(copyNode), ...(fields ? {fieldPatch:{offsets,remove:[...fields]}} : {}),
       separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), strokeColorGroups: cloneValue(this.strokeColorGroups), flashcards: cloneValue(this.flashcards),
       markdownEmbeds: cloneValue(this.markdownEmbeds), contentReserves: this.contentReserves.map(reserve => ({ ...cloneValue({ ...reserve, wetStrokes: [], nodes: [] }),
         wetStrokes: reserve.wetStrokes.map(copyStroke), nodes: reserve.nodes.map(copyNode) })),
@@ -444,13 +477,41 @@ class GraphiteDocument {
     if (!state) {
       return;
     }
+    const {equalValue} = require('./cooperative');
+    const sameGrid = equalValue(state.fieldState,documentFieldState(this)) && equalValue(this.canvas,state.canvas);
+    const localWet = state.contact && !state.nodes.length && sameGrid && !this.wetStrokes.some(isFieldBarrier) && !state.wetStrokes.some(isFieldBarrier);
     if (state.canvas) { this.canvas = { ...state.canvas }; this.canvasHeight = state.canvas.height; }
     // Sheet initialization is lifetime metadata, not an undoable content edit.
     if (state.canvasModeStored === true) this.canvasModeStored = true;
     if (state.fieldState) installFieldState(this,state.fieldState);
     this.recognitionProfile = cloneRecognition(state.recognitionProfile);
-    this.wetStrokes = cloneValue(state.wetStrokes || []);
-    this.nodes = cloneValue(state.nodes || []);
+    if (localWet) {
+      const next = state.wetStrokes.map(stroke => {
+        const live = this.wetIndex.get(stroke.id);
+        return live && equalValue(live,stroke) ? live : cloneValue(stroke);
+      });
+      const live = new Set(next);
+      for (const stroke of this.wetStrokes) if (!live.has(stroke)) this.grid.unregisterOwner(stroke.id);
+      this.wetStrokes = next;
+      this.wetIndex = new Map(next.map(stroke=>[stroke.id,stroke]));
+      const touched = new Set();
+      for (const stroke of next) if (!this.grid.hasOwner(stroke.id)) {
+        this.grid.registerStroke(stroke.id,stroke.points,stroke.sketch);
+        for (const key of this.grid.ownerLookup.get(stroke.id)) touched.add(key);
+      }
+      this.orderGridOwners(touched);
+      this.invalidateContent({wetOnly:true});
+      return;
+    }
+    const localFields = !state.contact && state.fieldPatch && sameGrid && equalValue(this.wetStrokes,state.wetStrokes);
+    const previous = localFields && state.fieldPatch.remove.map(id=>this.nodeIndex.get(id)).filter(Boolean);
+    if (!localFields) this.wetStrokes = cloneValue(state.wetStrokes || []);
+    const restored = cloneValue(state.nodes || []);
+    this.nodes = state.fieldPatch ? require('./history').expandFields({...state,nodes:restored},this.nodes).nodes : restored;
+    if (state.contact) {
+      this.rebuildIndexesAndGrid();
+      return;
+    }
     this.separations = normalizeSeparations(state.separations);
     this.strokeLinks = normalizeStrokeLinks(state.strokeLinks);
     this.fileLinks = normalizeFileLinks(state.fileLinks);
@@ -463,7 +524,8 @@ class GraphiteDocument {
     this.highlightLayer = HIGHLIGHT_LAYER;
     this.highlights = normalizeHighlights(state.highlights);
     this.highlightRevision++;
-    this.rebuildIndexesAndGrid();
+    if (localFields) this.updateFields(previous,restored);
+    else this.rebuildIndexesAndGrid();
     // Restore exact partitions; Undo must never re-merge using another profile.
     reconcileHighlights(this);
   }
@@ -472,8 +534,9 @@ class GraphiteDocument {
     // A tablet's synthetic tip-up usually appended one dot. Keep stationary
     // ink, VDB owners and renderer caches intact instead of restoring the page.
     if (!before || !after || after.wetStrokes.length !== before.wetStrokes.length + 1 ||
-      this.wetStrokes.length !== after.wetStrokes.length || this.nodes.length !== after.nodes.length ||
+      this.wetStrokes.length !== after.wetStrokes.length || !before.contact && this.nodes.length !== after.nodes.length ||
       before.nodes.length !== after.nodes.length) return false;
+    if (before.contact && (!after.contact || this.lastContactSnapshot !== after)) return false;
     const unchanged = (items, snapshots, cache, node = false) => items.length === snapshots.length && items.every((item, i) => {
       const saved = cache.get(item);
       return saved?.copy === snapshots[i] && Object.keys(saved.source).length === Object.keys(item).length - Number(node) &&
@@ -482,7 +545,7 @@ class GraphiteDocument {
     });
     if (before.nodes.some((node, i) => node !== after.nodes[i]) ||
       before.wetStrokes.some((stroke, i) => stroke !== after.wetStrokes[i]) ||
-      !unchanged(this.nodes, after.nodes, this.historyNodeCache, true) ||
+      !before.contact && !unchanged(this.nodes, after.nodes, this.historyNodeCache, true) ||
       !unchanged(this.wetStrokes, after.wetStrokes, this.historyStrokeCache)) return false;
     const stroke = this.wetStrokes.at(-1);
     if (stroke.barrier || stroke.primitive) return false;
@@ -493,23 +556,38 @@ class GraphiteDocument {
   }
 
   rebuildIndexesAndGrid() {
+    return drain(this.rebuildGridSteps());
+  }
+
+  // Only a private background document may suspend between these steps.
+  // Public edits on a live document always drain the same iterator atomically.
+  *rebuildGridSteps() {
+    const previousRefs = this.ellipseRefs, previousFields = this.ellipseFields;
+    this.invalidateContent();
     this.wetIndex.clear();
     this.nodeIndex.clear();
     this.grid.clear();
     const previousBarriers = this.barrierCells;
     this.barrierCells = new Set();
+    const counts = this.barrierCounts = new Map();
+    const addBarrier = key => {
+      this.barrierCells.add(key);
+      counts.set(key,(counts.get(key)||0)+1);
+    };
 
     for (const stroke of this.wetStrokes) {
+      yield;
       this.wetIndex.set(stroke.id, stroke);
-      this.grid.registerStroke(stroke.id, stroke.points);
+      this.grid.registerStroke(stroke.id, stroke.points, stroke.sketch);
       if (isFieldBarrier(stroke)) {
         for (const key of this.grid.getOwnerCells(stroke.id)) {
-          this.barrierCells.add(key);
+          addBarrier(key);
         }
       }
     }
 
     for (const node of this.nodes) {
+      yield;
       const normalized = this.normalizedTopologies.get(node);
       if (node.topology && (!normalized || normalized.topology !== node.topology ||
         normalized.strokeIds.length !== node.strokes.length || normalized.strokeIds.some((id,index) => id !== node.strokes[index].id))) {
@@ -519,14 +597,14 @@ class GraphiteDocument {
       if (node.topology) {
         for (const part of node.topology.parts) {
           const descriptor = partNode(node, part, node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)));
-          if (isBarrierNode(descriptor)) for (const key of this.computeNodeCells(descriptor, { applyBarriers: false })) this.barrierCells.add(key);
+          if (isBarrierNode(descriptor)) for (const key of this.computeNodeCells(descriptor, { applyBarriers: false })) addBarrier(key);
         }
       }
       if (!isBarrierNode(node)) {
         continue;
       }
       for (const key of this.computeNodeCells(node, { applyBarriers: false })) {
-        this.barrierCells.add(key);
+        addBarrier(key);
       }
     }
 
@@ -534,15 +612,28 @@ class GraphiteDocument {
       this.barrierCells = previousBarriers;
     }
     const ellipses = this.nodes.filter(node => node.primitive === "ellipse" && node.ellipse);
-    const paddingCells = this.getPaddingCells();
+    const refs = ellipses.flatMap(node=>[node,node.ellipse]);
+    if (previousRefs && previousRefs.length === refs.length && refs.every((x,i)=>x===previousRefs[i])) {
+      this.ellipseRefs = previousRefs;
+      this.ellipseFields = previousFields;
+    } else {
+      this.ellipseRefs = refs;
+      this.ellipseFields = new (require('./stroke-selection').StrokeSpatialIndex)(ellipses,128,node=>{
+        const {cx,cy,rx,ry}=node.ellipse, r=Math.max(rx,ry)*1.000001;
+        return {minX:cx-r,minY:cy-r,maxX:cx+r,maxY:cy+r};
+      });
+    }
     for (const node of this.nodes) {
+      yield;
+      const paddingCells = this.fieldPadding(node.strokes);
       this.nodeIndex.set(node.id, node);
       // Only geometry/configuration and global clipping can change an occupied
       // field. Reuse the complete VDB of stationary nodes during local edits.
       const references = [this.cellSize, paddingCells, this.smoothingCells, this.blockingMaxGapCells,
         this.canvas.mode, this.canvas.widthCells, this.canvas.cellSize, this.barrierCells,
-        node.kind, node.barrier, node.topology, node.bbox, ...node.strokes.map(stroke => stroke.points),
-        ...ellipses.flatMap(ellipse => [ellipse, ellipse.ellipse])];
+        node.kind, node.primitive, node.barrier, node.topology, node.bbox,
+        ...node.strokes.flatMap(stroke => [stroke.points,stroke.sketch,stroke.symbol,stroke.arrow]),
+        this.ellipseRefs];
       const cached = this.nodeFieldCache.get(node);
       if (cached && references.length === cached.references.length && references.every((value,index) => value === cached.references[index]) &&
         (node.strokes.some(stroke => stroke.points.length) || node.vdb === cached.vdb)) {
@@ -564,20 +655,162 @@ class GraphiteDocument {
     }
   }
 
-  computeNodeCells(node, options = {}) {
+  orderGridOwners(keys, index = null) {
+    // Hit testing observes bucket order immediately. The full owners Map is
+    // only enumerated for snapshots, so keep the order as a list until then.
+    const rank = new Map();
+    const overlaps = [];
+    for (const key of keys) {
+      const bucket = this.grid.cells.get(key);
+      if (!bucket || bucket.size < 2) continue;
+      overlaps.push(key);
+      for (const id of bucket) rank.set(id,undefined);
+    }
+    const wetIds = this.wetStrokes.map(stroke => stroke.id);
+    const fieldIds = index?.nodeIds ?? this.nodes.map(node => node.id);
+    this.grid.deferOwnerOrder(wetIds, fieldIds);
+    if (index) {
+      // Local growth keeps all saved fields nonempty and in document order.
+      for (const id of rank.keys()) {
+        const first = this.wetIndex.get(id) || this.nodeIndex.get(id).strokes[0];
+        rank.set(id, index.rank.get(first));
+      }
+    } else if (rank.size) {
+      let position = 0;
+      for (const ids of [wetIds, fieldIds]) for (const id of ids) {
+        if (rank.has(id)) rank.set(id, position);
+        position++;
+      }
+    }
+    for (const key of overlaps) {
+      const bucket = this.grid.cells.get(key);
+      this.grid.cells.set(key,new Set([...bucket].sort((a,b)=>rank.get(a)-rank.get(b))));
+    }
+  }
+
+  // Enclosure growth changes both clipping and barrier occupancy. Start with
+  // the *uncut* field extents so a completely hidden field can reappear. The
+  // extra padding covers boundary dilation as well as cell quantization.
+  updateGrowingEllipses(changes, saved) {
+    if (!this.barrierCounts || !this.ellipseFields || this.wetStrokes.some(isFieldBarrier) ||
+        !this._ellipseGroups?.local || changes.some(({node,stroke,previous})=>!node || !previous || node.topology ||
+          node.primitive!=='ellipse' || node.strokes.length!==1 || node.strokes[0]!==stroke ||
+          !saved.memberships.has(stroke) || !this.grid.hasOwner(node.id))) return null;
+    const affected=new Set(), touched=new Set(), index=this.content;
+    const padding=(this.paddingCells+2)*this.cellSize;
+    const extent=({cx,cy,rx,ry})=>{
+      const r=Math.max(rx,ry)*1.000001;
+      return {minX:cx-r,maxX:cx+r,minY:cy-r,maxY:cy+r};
+    };
+    const collect=box=>{
+      for (const group of saved.spatial.query(box,padding)) affected.add(index.owner.get(group.strokes[0]));
+      for (const node of this._ellipseGroups.mixed.query(box,padding)) affected.add(node);
+    };
+    for (const {node,stroke,previous,bounds} of changes) {
+      const old=extent(previous), next=extent(node.ellipse);
+      collect(old); collect(next); affected.add(node);
+      const [group]=saved.memberships.get(stroke);
+      collect(saved.boxes.get(group));
+      const cells=this.computeNodeCells(node,{applyBarriers:false,applyEllipseClip:false});
+      for (const key of this.grid.ownerLookup.get(node.id)) {
+        const count=this.barrierCounts.get(key);
+        if (count>1) this.barrierCounts.set(key,count-1);
+        else { this.barrierCounts.delete(key); this.barrierCells.delete(key); }
+      }
+      for (const key of cells) {
+        this.barrierCounts.set(key,(this.barrierCounts.get(key)||0)+1);
+        this.barrierCells.add(key);
+      }
+      saved.relocate(group,{cellSize:this.cellSize,cells:cellPairs(cells)});
+      collect(saved.boxes.get(group));
+      this.ellipseFields.relocate(node,old);
+      index.spatial?.relocate(stroke,bounds);
+      const pos=this.ellipseRefs.indexOf(node);
+      this.ellipseRefs[pos+1]=node.ellipse;
+    }
+    // The field cache keys include the barrier set identity. Invalidate only
+    // the entries whose dependencies may have changed, including wet debug.
+    this.wetFieldCache=null;
+    for (const node of affected) {
+      this.nodeFieldCache.delete(node);
+      const cells=this.computeNodeCells(node), paddingCells=this.fieldPadding(node.strokes);
+      node.vdb={cellSize:this.cellSize,paddingCells,cells:cellPairs(cells),
+        boundary:cellPairs(extractBoundary(this.nodeBoundaryCells(node,cells,paddingCells)))};
+      this.grid.unregisterOwner(node.id);
+      this.grid.registerCells(node.id,cells);
+      for (const key of cells) touched.add(key);
+    }
+    this.orderGridOwners(touched, index);
+    return affected;
+  }
+
+  canUpdateFields(nodes) {
+    // Barrier and enclosure edits can change fields which do not share a
+    // single cell with the edited ink. Recompute their dependencies globally.
+    return nodes.every(node=>!isBarrierNode(node) && !node.topology?.parts.some(p=>isBarrierNode(p.descriptor)));
+  }
+
+  updateFields(previous, next) {
+    if (!this.canUpdateFields(previous) || !this.canUpdateFields(next)) {
+      this.rebuildIndexesAndGrid();
+      return;
+    }
+    this.invalidateContent({keepFields:true});
+    for (const node of previous) {
+      this.grid.unregisterOwner(node.id);
+      this.nodeIndex.delete(node.id);
+    }
+    const touched = new Set();
+    for (const node of next) {
+      if (node.topology) {
+        pruneTopology(node);
+        this.normalizedTopologies.set(node,{topology:node.topology,strokeIds:node.strokes.map(s=>s.id)});
+      }
+      this.nodeIndex.set(node.id,node);
+      const cells = this.computeNodeCells(node), paddingCells = this.fieldPadding(node.strokes);
+      node.vdb = {cellSize:this.cellSize,paddingCells,cells:cellPairs(cells),
+        boundary:cellPairs(extractBoundary(this.nodeBoundaryCells(node,cells,paddingCells)))};
+      this.nodeFieldCache.delete(node);
+      this.grid.registerCells(node.id,cells);
+      for (const key of cells) touched.add(key);
+    }
+    this.orderGridOwners(touched);
+    this.nodeIndex = new Map(this.nodes.map(node=>[node.id,node]));
+  }
+
+  computeNodeCells(node, options = {}, cacheKey = node) {
     if (node.topology) return topologyCells(this, node, options);
     const strokes = node.strokes || [];
+    const sketch = strokes[0]?.sketch === true;
     const references = [this.cellSize, this.smoothingCells, this.blockingMaxGapCells, isBarrierNode(node),
-      options.applySmoothing !== false, options.applyBlocking !== false, ...strokes.map(stroke => stroke.points)];
-    const cached = this.nodeCellCache.get(node);
+      options.applySmoothing !== false, ...strokes.flatMap(stroke => [stroke.points,stroke.sketch])];
+    const cached = this.nodeCellCache.get(cacheKey);
     let cells, paperInk;
     if (cached && references.length === cached.references.length && references.every((value,index) => value === cached.references[index])) {
-      cells = new Set(cached.cells);
+      if (options.applyBlocking!==false && !cached.cells) cached.cells=blockCellSet(cached.smoothed,{
+        maxGapCells:this.blockingMaxGapCells,passes:BLOCKING_PASSES});
+      cells = new Set(options.applyBlocking===false ? cached.smoothed : cached.cells);
       paperInk = cached.ink;
     } else {
       cells = new Set();
-      for (const stroke of strokes) for (const key of rasterizeStroke(stroke.points, this.cellSize)) cells.add(key);
-      paperInk = new Set(cells);
+      // Growing wet clusters reuse the same raw ink, but can have different
+      // smoothing, blocking and clipping after every append. Only reuse the
+      // raster before these operations. Saved fields have their own cache.
+      const rasters = options.wetCluster ? (this.wetRasters ||= new WeakMap()) : null;
+      for (const stroke of strokes) {
+        const old = rasters?.get(stroke.points);
+        let raster;
+        if (old && old.size === this.cellSize && old.sketch === stroke.sketch) raster = old.raster;
+        else {
+          raster = rasterizeStroke(stroke.points, this.cellSize, stroke.sketch);
+          rasters?.set(stroke.points, { size:this.cellSize, sketch:stroke.sketch, raster });
+        }
+        for (const key of raster) cells.add(key);
+      }
+      // Closing and blocking produce new sets. When a pass is skipped the
+      // unmodified source itself is a safe cache entry. Only the detached set
+      // below is ever clipped by barriers, paper or ellipses.
+      paperInk = cells;
       if (cells.size > 0) {
         if (
           options.applySmoothing !== false &&
@@ -595,12 +828,11 @@ class GraphiteDocument {
         cells = pairsToCellSet(node.vdb.cells);
       }
 
-      if (
-        options.applyBlocking !== false &&
-        !isBarrierNode(node) &&
-        this.blockingMaxGapCells > 0 &&
-        cells.size > 0
-      ) {
+      // A merge tests the smoothed ink before gap blocking. Keep that stage
+      // alongside the blocked field instead of rasterizing it again.
+      const smoothed=cells;
+      const blocking=!isBarrierNode(node) && this.blockingMaxGapCells>0 && cells.size>0;
+      if (options.applyBlocking!==false && blocking) {
         cells = blockCellSet(cells, {
           maxGapCells: this.blockingMaxGapCells,
           passes: BLOCKING_PASSES
@@ -608,25 +840,28 @@ class GraphiteDocument {
       }
       // Empty imported fields may use their saved VDB as a fallback. Do not
       // memoize that fallback: callers can replace it independently of ink.
-      if (paperInk.size) this.nodeCellCache.set(node, { references, cells:new Set(cells), ink:paperInk });
-    }
-
-    if (
-      options.applyBarriers !== false &&
-      !isBarrierNode(node) &&
-      this.barrierCells.size > 0
-    ) {
-      for (const key of this.barrierCells) {
-        cells.delete(key);
+      if (paperInk.size) {
+        this.nodeCellCache.set(cacheKey,{references,cells:options.applyBlocking===false && blocking ? null : cells,smoothed,ink:paperInk});
+        cells=new Set(options.applyBlocking===false ? smoothed : cells);
       }
     }
 
     if (
-      options.applyEllipseClip !== false &&
+      !sketch && options.applyBarriers !== false &&
+      !isBarrierNode(node) &&
+      this.barrierCells.size > 0
+    ) {
+      subtractCells(cells,this.barrierCells);
+    }
+
+    if (
+      !sketch && options.applyEllipseClip !== false &&
       !isBarrierNode(node) &&
       cells.size > 0
     ) {
-      for (const ellipseNode of this.nodes) {
+      const point = node.strokes?.length && require('./stroke-selection').visualInk(node.strokes[0]).points[0];
+      const candidates = point && this.ellipseFields ? this.ellipseFields.query({minX:point.x,maxX:point.x,minY:point.y,maxY:point.y}) : this.nodes;
+      for (const ellipseNode of candidates) {
         if (
           ellipseNode === node ||
           ellipseNode.primitive !== "ellipse" ||
@@ -663,9 +898,7 @@ class GraphiteDocument {
   nodeBoundaryCells(node, cells, paddingCells) {
     const field = dilateCellSet(cells, paddingCells);
     if (!isBarrierNode(node)) {
-      for (const key of this.barrierCells) {
-        field.delete(key);
-      }
+      if (!node.strokes?.some(stroke => stroke.sketch)) subtractCells(field,this.barrierCells);
       if (marginX(this.canvas) !== null) {
         const edgeCell = this.canvas.widthCells - 4;
         const region = paperRegion(node, this.canvas);
@@ -679,59 +912,81 @@ class GraphiteDocument {
   }
 
   getWetVdbPreview(filter) {
-    const included=this.wetStrokes.filter(stroke=>!filter||filter(stroke));
-    const refs=[this.cellSize,this.paddingCells,this.canvas.mode,this.canvas.widthCells,this.barrierCells,
-      ...included.flatMap(stroke=>[stroke.id,stroke.points,stroke.barrier,stroke.primitive])];
-    const cached=this.wetFieldCache;
-    if(cached&&refs.length===cached.refs.length&&refs.every((v,i)=>v===cached.refs[i]))return cached.value;
-    const contentCells = new Set();
-    const marginCells = new Set();
-    const barrierCells = new Set();
+    const included = filter ? this.wetStrokes.filter(stroke => filter(stroke)) : this.wetStrokes;
+    const refs = [this.cellSize, this.paddingCells, this.canvas.mode, this.canvas.widthCells,
+      this.canvas.cellSize, this.barrierCells];
     for (const stroke of included) {
-      const target =
-        isFieldBarrier(stroke)
-          ? barrierCells
-          : paperRegion(stroke, this.canvas) === "margin" ? marginCells : contentCells;
-      for (const key of this.grid.getOwnerCells(stroke.id)) {
+      const cells = this.grid.ownerLookup.get(stroke.id);
+      refs.push(stroke.id, stroke.points, cells, cells?.size, isFieldBarrier(stroke), stroke.sketch,
+        paperRegion(stroke, this.canvas));
+    }
+    let previous = this.wetFieldCache;
+    if (previous && (previous.count > included.length || !previous.refs.every((v, i) => v === refs[i]))) previous = null;
+    if (previous?.count === included.length) return previous.value;
+    // A new barrier can cut the existing ink. Otherwise dilation and clipping
+    // distribute over the union of old and new cells within each paper region.
+    if (previous) for (let i = previous.count; i < included.length; i++) {
+      if (isFieldBarrier(included[i])) { previous = null; break; }
+    }
+    const layers = new Map();
+    // Pan can retract a brief pen contact by restoring the previous cache.
+    // Share untouched layers and copy the edited layer before extending it.
+    const fields = new Map(previous?.fields);
+    const barrierCells = previous?.barrierCells || new Set();
+    for (let i = previous?.count || 0; i < included.length; i++) {
+      const stroke = included[i];
+      const layer = !!stroke.sketch;
+      if (!layers.has(layer)) layers.set(layer, { content: new Set(), margin: new Set() });
+      const target = isFieldBarrier(stroke) ? barrierCells :
+        layers.get(layer)[paperRegion(stroke, this.canvas) === "margin" ? "margin" : "content"];
+      for (const key of this.grid.ownerLookup.get(stroke.id) || []) {
         target.add(key);
       }
     }
-    const cutCells = new Set(this.barrierCells);
-    for (const key of barrierCells) {
-      cutCells.add(key);
-    }
-    for (const key of cutCells) {
-      contentCells.delete(key);
-      marginCells.delete(key);
-    }
+    const cut = cells => {
+      subtractCells(cells, this.barrierCells);
+      subtractCells(cells, barrierCells);
+    };
     const paddingCells = this.getPaddingCells();
-    const contentField = dilateCellSet(contentCells, paddingCells);
-    const marginField = dilateCellSet(marginCells, paddingCells);
     const edgeCell = marginX(this.canvas) === null ? null : this.canvas.widthCells - 4;
-    if (edgeCell !== null) {
-      for (const key of contentField) {
-        if (parseCellKey(key)[0] >= edgeCell && !contentCells.has(key)) contentField.delete(key);
+    for (const [sketch, layer] of layers) for (const cells of [layer.content, layer.margin]) {
+      if (!cells.size) continue;
+      if (!sketch) cut(cells);
+      const field = dilateCellSet(cells, this.getPaddingCells(sketch));
+      if (edgeCell !== null) for (const key of field) {
+        const inMargin = parseCellKey(key)[0] >= edgeCell;
+        if (inMargin !== (cells === layer.margin) && !cells.has(key)) field.delete(key);
       }
-      for (const key of marginField) {
-        if (parseCellKey(key)[0] < edgeCell && !marginCells.has(key)) marginField.delete(key);
-      }
+      if (!sketch) cut(field);
+      const id = `${sketch}:${cells === layer.margin}`;
+      const existing = fields.get(id);
+      if (existing) {
+        const updated = { cells: new Set(existing.cells), boundary: new Set(existing.boundary) };
+        extendCellBoundary(updated.cells, updated.boundary, field);
+        fields.set(id, updated);
+      } else fields.set(id, { cells: field, boundary: extractBoundary(field) });
     }
-    for (const key of cutCells) {
-      contentField.delete(key);
-      marginField.delete(key);
-    }
+    // Boundaries from different layers can overlap. Keep them independent
+    // until emitting the sorted pairs so an edge hidden in one survives in another.
+    const boundary = new Set();
+    for (const field of fields.values()) for (const key of field.boundary) boundary.add(key);
     const value = {
       cellSize: this.cellSize,
       paddingCells,
-      boundary: cellPairs(new Set([...extractBoundary(contentField), ...extractBoundary(marginField)])),
-      barrierBoundary: cellPairs(
+      boundary: cellPairs(boundary),
+      barrierBoundary: previous?.value.barrierBoundary || cellPairs(
         extractBoundary(dilateCellSet(barrierCells, paddingCells))
       )
     };
-    this.wetFieldCache={refs,value};return value;
+    this.wetFieldCache = { refs, value, count: included.length, fields, barrierCells };
+    return value;
   }
 
   mergeContentNodesByFieldOverlap(options = this.mergeOptions) {
+    return drain(this.mergeFieldSteps(options));
+  }
+
+  *mergeFieldSteps(options = this.mergeOptions) {
     const contentNodes = this.nodes;
     if (contentNodes.length === 0) {
       return { merged: 0, idMap: new Map(), affectedIds: new Set() };
@@ -739,15 +994,16 @@ class GraphiteDocument {
 
     // Only ordinary ink participates in proximity/field overlap. A composite
     // field may also own arrows or barriers; their geometry cannot attract ink.
-    const mergeNodes = contentNodes.map(node => {
+    const mergeNodes = [];
+    for (const node of contentNodes) {
+      if (mergeNodes.length % 64 === 0) yield;
       const strokes = fieldContentStrokes(node);
-      if (!strokes.length) return null;
-      return strokes.length === node.strokes.length ? node : { ...node, strokes, topology: undefined,
-        primitive: undefined, barrier: false, bbox: bboxOfStrokes(strokes) };
-    });
+      mergeNodes.push(!strokes.length ? null : strokes.length === node.strokes.length ? node : { ...node, strokes, topology: undefined,
+        primitive: undefined, barrier: false, bbox: bboxOfStrokes(strokes) });
+    }
 
     const paddingCells = this.getPaddingCells();
-    const barrierField = dilateCellSet(this.barrierCells, paddingCells);
+    const barrierField = yield* require('./geometry').dilateCellSteps(this.barrierCells, paddingCells);
     const clusterOptions = {
       xRadiusFast: options.bridgeXRadiusPx ?? CLUSTER_DEFAULTS.xRadiusFast,
       xRadiusSlow: options.bridgeXRadiusSlowPx ?? CLUSTER_DEFAULTS.xRadiusSlow,
@@ -787,22 +1043,42 @@ class GraphiteDocument {
     };
 
     const occupiedById = new Map();
-    const cellOwner = new Map();
+    const layerOwners = [new Map(), new Map()];
     for (let i = 0; i < contentNodes.length; i += 1) {
+      yield;
       const node = mergeNodes[i];
       if (!node) continue;
-      const cells = this.computeNodeCells(node, { applyBlocking: false });
-      occupiedById.set(node.id, cells);
-      const field = dilateCellSet(cells, paddingCells);
-      for (const key of field) {
-        if (barrierField.has(key)) {
-          continue;
+      // A clipped pair moves as one node, but each side attracts only its own ink.
+      const mixed = node.strokes.some(stroke => !!stroke.sketch !== !!node.strokes[0].sketch);
+      const parts = mixed ? [false, true].map(sketch => {
+        const strokes = node.strokes.filter(stroke => !!stroke.sketch === sketch);
+        return { ...node, strokes, topology: undefined, bbox: bboxOfStrokes(strokes) };
+      }) : [node];
+      for (const part of parts) {
+        const sketch = !!part.strokes[0].sketch;
+        const cellOwner = layerOwners[sketch ? 1 : 0];
+        const region = marginX(this.canvas) === null ? null : paperRegion(node, this.canvas);
+        const cells = this.computeNodeCells(part, { applyBlocking: false });
+        const occupied = occupiedById.get(node.id);
+        if (occupied) { for (const key of cells) occupied.add(key); }
+        else occupiedById.set(node.id, cells);
+        for (const key of dilateCellSet(cells, this.getPaddingCells(sketch))) {
+          if (!sketch && barrierField.has(key)) continue;
+          // Most padded cells have one owner. Avoid keeping an array and its
+          // backing store per cell alive throughout the entire merge pass.
+          const regionKey = region === null ? key : `${region}:${key}`;
+          const owners = cellOwner.get(regionKey);
+          if (owners === undefined) cellOwner.set(regionKey, i);
+          else if (typeof owners === 'number') {
+            if (owners !== i) {
+              union(owners, i);
+              cellOwner.set(regionKey, [owners, i]);
+            }
+          } else {
+            for (const owner of owners) if (owner !== i) union(owner, i);
+            owners.push(i);
+          }
         }
-        const regionKey = marginX(this.canvas) === null ? key : `${paperRegion(node, this.canvas)}:${key}`;
-        const owners = cellOwner.get(regionKey) || [];
-        for (const owner of owners) if (owner !== i) union(owner, i);
-        owners.push(i);
-        cellOwner.set(regionKey, owners);
       }
     }
 
@@ -814,18 +1090,20 @@ class GraphiteDocument {
       Math.floor((box.maxX+dx)/bucketX),Math.floor((box.maxY+dy)/bucketY)];
     const area=([x,y,right,bottom])=>(right-x+1)*(bottom-y+1),buckets=new Map(),large=[];
     for(const [i,node] of mergeNodes.entries()){
+      if (i%128===0) yield;
       if (!node) continue;
       const box=range(node.bbox);
-      if(area(box)>2048){large.push(i);continue;}
+      if(!box.every(Number.isSafeInteger)||area(box)>2048){large.push(i);continue;}
       for(let x=box[0];x<=box[2];x++)for(let y=box[1];y<=box[3];y++){
         const key=`${x},${y}`;if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(i);
       }
     }
     for (let i=0;i<contentNodes.length;i++) {
+      yield;
       const left=mergeNodes[i];
       if (!left) continue;
       const box=range(left.bbox,radiusX,radiusY),candidates=new Set(large);
-      if(area(box)>16384)for(let j=i+1;j<contentNodes.length;j++)candidates.add(j);
+      if(!box.every(Number.isSafeInteger)||area(box)>16384)for(let j=i+1;j<contentNodes.length;j++)candidates.add(j);
       else for(let x=box[0];x<=box[2];x++)for(let y=box[1];y<=box[3];y++)
         for(const j of buckets.get(`${x},${y}`)||[])candidates.add(j);
       for (const j of [...candidates].filter(j=>j>i).sort((a,b)=>a-b)) {
@@ -841,7 +1119,8 @@ class GraphiteDocument {
 
     // Resolve a new arrow exactly once, at its tail and against actual ink.
     // A failed search leaves an independent field, including after reload.
-    for (const { index, targets } of arrowFieldCandidates(contentNodes, this.cellSize, this.canvas)) {
+    const arrowCandidates=yield* arrowFieldSteps(contentNodes,this.cellSize,this.canvas);
+    for (const { index, targets } of arrowCandidates) {
       for (const target of targets) if (union(target, index)) break;
       contentNodes[index].arrowAttachmentResolved = true;
     }
@@ -867,6 +1146,7 @@ class GraphiteDocument {
       if (indices.length < 2) {
         continue;
       }
+      yield;
       const group = indices.map((index) => contentNodes[index]);
       const primary = group[0];
       const strokes = [];
@@ -896,6 +1176,7 @@ class GraphiteDocument {
         (node) =>
           node.renderMode === "text" && typeof node.recognizedText === "string"
       );
+      const mergedPadding = this.fieldPadding(strokes);
       const mergedNode = {
         id: primary.id,
         kind,
@@ -912,10 +1193,10 @@ class GraphiteDocument {
         ...(marginX(this.canvas) !== null ? { paperRegion: paperRegion(primary, this.canvas) } : {}),
         vdb: {
           cellSize: this.cellSize,
-          paddingCells,
+          paddingCells: mergedPadding,
           cells: cellPairs(cells),
           boundary: cellPairs(
-            extractBoundary(dilateCellSet(cells, paddingCells))
+            extractBoundary(dilateCellSet(cells, mergedPadding))
           )
         }
       };
@@ -983,7 +1264,7 @@ class GraphiteDocument {
       }
     });
 
-    this.rebuildIndexesAndGrid();
+    yield* this.rebuildGridSteps();
     return { merged: replacements.size, idMap, affectedIds };
   }
 
@@ -1001,9 +1282,12 @@ class GraphiteDocument {
     if (this.nodeIndex.has(stroke.id)) {
       stroke.id = createId("stroke");
     }
+    const indexed = this._content?.valid(this);
     this.wetStrokes.push(stroke);
+    if (indexed) this._content.add(stroke);
+    else this._content = null;
     this.wetIndex.set(stroke.id, stroke);
-    this.grid.registerStroke(stroke.id, stroke.points);
+    this.grid.registerStroke(stroke.id, stroke.points, stroke.sketch);
     return stroke;
   }
 
@@ -1017,6 +1301,8 @@ class GraphiteDocument {
       this.wetStrokes.splice(index, 1);
     }
     this.wetIndex.delete(id);
+    if (isFieldBarrier(stroke)) this.barrierCounts=null;
+    this.invalidateContent({wetOnly:true});
     this.grid.unregisterOwner(id);
     if (!preserveHighlights) reconcileHighlights(this);
     return stroke;
@@ -1034,7 +1320,7 @@ class GraphiteDocument {
     }
 
     const cells = this.computeNodeCells(node);
-    const paddingCells = this.getPaddingCells();
+    const paddingCells = this.fieldPadding(node.strokes);
     const boundary = extractBoundary(
       this.nodeBoundaryCells(node, cells, paddingCells)
     );
@@ -1046,7 +1332,10 @@ class GraphiteDocument {
       boundary: cellPairs(boundary)
     };
 
+    const previousCount=this.nodes.length;
     this.nodes.push(node);
+    // An ordinary new field cannot change the active enclosure descriptors.
+    this.invalidateAppendedFields(this.nodes,previousCount);
     this.nodeIndex.set(node.id, node);
     this.grid.registerCells(node.id, cells);
     if (isBarrierNode(node)&&!this.batchingBarriers) {
@@ -1065,6 +1354,7 @@ class GraphiteDocument {
       this.nodes.splice(index, 1);
     }
     this.nodeIndex.delete(id);
+    this.invalidateContent();
     this.grid.unregisterOwner(id);
     if (isBarrierNode(node)) {
       this.rebuildIndexesAndGrid();
@@ -1137,13 +1427,16 @@ class GraphiteDocument {
   }
 
   createBakeRecord(clusters, options = {}) {
-    const paddingCells = Number.isFinite(options.paddingCells)
-      ? Math.max(0, Math.round(options.paddingCells))
-      : this.getPaddingCells();
+    return drain(this.bakeRecordSteps(clusters,options));
+  }
+
+  *bakeRecordSteps(clusters, options = {}) {
+    const padding = Number.isFinite(options.paddingCells) ? Math.max(0, Math.round(options.paddingCells)) : this.paddingCells;
     const nodes = [];
     const strokes = [];
 
     for (const cluster of clusters) {
+      yield;
       const descriptor =
         cluster && !Array.isArray(cluster) && Array.isArray(cluster.strokes)
           ? cluster
@@ -1160,6 +1453,7 @@ class GraphiteDocument {
           : {};
 
       const occupied = new Set();
+      const paddingCells = this.fieldPadding(clusterStrokes, padding);
       for (const stroke of clusterStrokes) {
         const cells = this.grid.getOwnerCells(stroke.id);
         if (cells.size > 0) {
@@ -1167,7 +1461,7 @@ class GraphiteDocument {
             occupied.add(key);
           }
         } else {
-          for (const key of rasterizeStroke(stroke.points, this.cellSize)) {
+          for (const key of rasterizeStroke(stroke.points, this.cellSize, stroke.sketch)) {
             occupied.add(key);
           }
         }
@@ -1198,16 +1492,21 @@ class GraphiteDocument {
   }
 
   applyBake(record) {
+    return drain(this.applyBakeSteps(record));
+  }
+
+  *applyBakeSteps(record) {
     if (!record) {
       return;
     }
     for (const stroke of record.strokes) {
+      yield;
       this.removeWetStroke(stroke.id,{preserveHighlights:true});
     }
     this.batchingBarriers=true;
-    try{for (const node of record.nodes)this.addNode(node);}
+    try{for (const node of record.nodes){yield;this.addNode(node);}}
     finally{this.batchingBarriers=false;}
-    if(record.nodes.some(isBarrierNode))this.rebuildIndexesAndGrid();
+    if(record.nodes.some(isBarrierNode))yield* this.rebuildGridSteps();
   }
 
   revertBake(record) {
@@ -1222,6 +1521,52 @@ class GraphiteDocument {
     }
   }
 
+  invalidateContent({wetOnly = false,keepFields = false} = {}) {
+    this.wetComponents = null;
+    this.lastContactSnapshot = null;
+    this._content = null;
+    if (!wetOnly) {
+      this.barrierCounts = null;
+      this._ellipseGroups = null;
+      this.wetClusterCache = null;
+      if (!keepFields) {
+        this.ellipseFields = null;
+        this.ellipseRefs = null;
+      }
+    }
+  }
+
+  // Only for a proven, identical saved prefix. The wet packet has moved to
+  // the end of the saved order. Its new groups can wake sleeping enclosures.
+  invalidateAppendedFields(previous,offset) {
+    const added=this.nodes.slice(offset), cache=this._ellipseGroups;
+    const simple=this.canUpdateFields(added) && added.every(n=>!n.topology && n.strokes.length &&
+      n.strokes.every(s=>!s.sketch && s.points.length && !s.ellipse));
+    if (!simple || cache && cache.nodes!==previous) {
+      this.invalidateContent({keepFields:added.every(n=>n.primitive!=='ellipse')});
+      return;
+    }
+    this.invalidateContent({wetOnly:true});
+    if (!cache) return;
+    cache.nodes=this.nodes;
+    if (!added.length) return;
+    const groups=this.getEllipseContentGroups([],added);
+    drain(cache.saved.populate(groups));
+    cache.saved.wake(groups);
+  }
+
+  get content() {
+    if (!this._content?.valid(this)) drain(this.contentSteps());
+    return this._content;
+  }
+
+  *contentSteps() {
+    if (!this._content?.valid(this)) {
+      this._content = yield* require('./content-index').ContentIndex.build(this.wetStrokes,this.nodes);
+    }
+    return this._content;
+  }
+
   getContentStrokes() {
     const strokes = this.wetStrokes.slice();
     for (const node of this.nodes) {
@@ -1232,26 +1577,97 @@ class GraphiteDocument {
     return strokes;
   }
 
-  getEllipseContentGroups(wetStrokes = this.wetStrokes) {
+  ellipseGroups(strokes = this.wetStrokes) {
+    return drain(this.ellipseGroupSteps(strokes));
+  }
+
+  *ellipseGroupSteps(strokes = this.wetStrokes) {
+    const { EllipseGroups, groupBounds } = require('./content-index');
+    if (this._ellipseGroups?.nodes !== this.nodes) {
+      const groups=yield* this.ellipseContentSteps([],this.nodes);
+      const saved=yield* EllipseGroups.build(groups);
+      // Coverage omits sketches. A mixed field still needs its complete raw
+      // envelope for barrier and topology changes, including bridge cells.
+      const boxes=new Map();
+      let local=true;
+      for (const node of this.nodes) {
+        if (!node.strokes.some(s=>s.points.length)) local=false;
+        if (!node.strokes.some(s=>s.sketch) || !node.topology && node.strokes.every(s=>s.sketch)) continue;
+        yield;
+        const cells=this.computeNodeCells(node,{applyBarriers:false,applyEllipseClip:false});
+        boxes.set(node,groupBounds({strokes:node.strokes,vdb:{cellSize:this.cellSize,cells:cellPairs(cells)}}));
+      }
+      const mixed=new (require('./stroke-selection').StrokeSpatialIndex)([],128,node=>boxes.get(node));
+      let count=0;
+      for (const node of boxes.keys()) { mixed.add(node); if (++count%64===0) yield; }
+      this._ellipseGroups = {nodes:this.nodes,saved,mixed,local};
+    }
+    const wet = yield* EllipseGroups.build(yield* this.ellipseContentSteps(strokes,[]));
+    return { saved:this._ellipseGroups.saved, wet };
+  }
+
+  getEllipseContentGroups(wetStrokes = this.wetStrokes, nodes = this.nodes) {
+    return drain(this.ellipseContentSteps(wetStrokes,nodes));
+  }
+
+  // Unclipped cells are independent of other fields, including barriers and
+  // other enclosures. Retain only the pairs, never a mutable group or its
+  // settled state. A changed membership must always build a new spatial entry.
+  enclosureCells(node, strokes) {
+    const whole = strokes.length === node.strokes.length;
+    const source = whole ? node : {strokes};
+    const refs = [this.cellSize, this.smoothingCells, this.blockingMaxGapCells,
+      this.canvas.mode, this.canvas.widthCells, this.canvas.cellSize, whole,
+      source.topology, source.bbox, isBarrierNode(source)];
+    for (const stroke of strokes) refs.push(stroke.id,stroke.points,stroke.sketch);
+    const cached = this.enclosureCellCache.get(node);
+    if (cached && cached.refs.length===refs.length && refs.every((x,i)=>x===cached.refs[i])) return cached.cells;
+    const raw = this.computeNodeCells(source,{applyBarriers:false,applyEllipseClip:false});
+    // Most uncut fields have exactly the same raw and displayed coverage.
+    // Share only canonical pairs produced by the grid, never an imported VDB.
+    const field = whole && this.nodeFieldCache.get(node);
+    const cells = field && field.vdb===node.vdb && field.cells.size===raw.size &&
+      field.vdb.cells.length===raw.size && field.vdb.cells.every(([x,y])=>raw.has(`${x},${y}`))
+      ? field.vdb.cells : cellPairs(raw);
+    // Empty imported fields can depend on a separately replaced VDB.
+    if (strokes.every(s=>s.points.length)) this.enclosureCellCache.set(node,{refs,cells});
+    return cells;
+  }
+
+  *ellipseContentSteps(wetStrokes,nodes) {
     const groups = [];
     const addGroup = (strokes, node = { strokes }) => {
       if (strokes.length === 0) return;
       // Coverage must be measured before ellipse clipping or barrier cuts;
       // otherwise a previous preview can make a partly enclosed VDB look full.
+      const first = strokes[0];
+      const cached = !node.id && this.wetClusterCache?.get(first);
+      if (cached && cached.refs.length===strokes.length && strokes.every((s,i)=>{
+        const old=cached.refs[i]; return old.stroke===s && old.points===s.points && old.barrier===s.barrier && old.primitive===s.primitive && old.sketch===s.sketch;
+      })) { groups.push(cached.group); return; }
       const cells = this.computeNodeCells(node, {
+        wetCluster: true,
         applyBarriers: false,
         applyEllipseClip: false
       });
-      groups.push({
+      const group = {
         strokes,
         vdb: { cellSize: this.cellSize, cells: cellPairs(cells) }
-      });
+      };
+      groups.push(group);
+      if (!node.id) {
+        this.wetClusterCache ||= new WeakMap();
+        this.wetClusterCache.set(first,{refs:strokes.map(s=>({stroke:s,points:s.points,barrier:s.barrier,primitive:s.primitive,sketch:s.sketch})),group});
+      }
     };
-    for (const node of this.nodes) {
-      addGroup(node.strokes || [], node);
+    for (const node of nodes) {
+      yield;
+      const strokes = node.strokes.filter(stroke => !stroke.sketch);
+      if (strokes.length) groups.push({strokes,vdb:{cellSize:this.cellSize,cells:this.enclosureCells(node,strokes)}});
     }
-    const wetContent = wetStrokes.filter(isFieldContent);
-    const clusters = clusterStrokes(wetContent, {
+    const wetContent = wetStrokes.filter(stroke => !stroke.sketch && isFieldContent(stroke));
+    const clusters = yield* clusterSteps(wetContent, {
+      appendCache: wetStrokes === this.wetStrokes ? (this.wetComponents ||= {}) : null,
       xRadiusFast: this.mergeOptions.bridgeXRadiusPx,
       xRadiusSlow: this.mergeOptions.bridgeXRadiusSlowPx,
       yRadius: this.mergeOptions.bridgeYRadiusPx,
@@ -1260,21 +1676,21 @@ class GraphiteDocument {
       canvas: this.canvas,
       grid: this.grid
     });
-    for (const strokes of clusters) addGroup(strokes);
+    for (const strokes of clusters) {yield;addGroup(strokes);}
     for (const stroke of wetStrokes) {
       if (!isFieldContent(stroke)) addGroup([stroke]);
     }
     return groups;
   }
 
-  normalizeNode(raw) {
+  normalizeNode(raw, deferGrid = false, owned = false) {
     if (!raw || typeof raw !== "object") {
       return null;
     }
     const strokes = [];
     if (Array.isArray(raw.strokes)) {
       for (const rawStroke of raw.strokes) {
-        const stroke = normalizeStroke(rawStroke);
+        const stroke = normalizeStroke(rawStroke,owned);
         if (stroke) {
           strokes.push(stroke);
         }
@@ -1283,9 +1699,9 @@ class GraphiteDocument {
 
     const id = typeof raw.id === "string" && raw.id ? raw.id : createId("node");
     const bbox = isValidBBox(raw.bbox) ? raw.bbox : bboxOfStrokes(strokes);
-    const paddingCells = this.getPaddingCells();
+    const paddingCells = this.fieldPadding(strokes);
 
-    const cells = this.computeNodeCells({ strokes, vdb: raw.vdb });
+    const cells = deferGrid && strokes.some(s=>s.points.length) ? new Set() : this.computeNodeCells({ strokes, vdb: raw.vdb });
     const boundary = extractBoundary(dilateCellSet(cells, paddingCells));
 
     const node = {
@@ -1340,58 +1756,42 @@ class GraphiteDocument {
     return JSON.stringify(this.serializationData());
   }
 
-  *serializeSteps() {
-    // Chunk dense point arrays as well as strokes. Produces the same JSON as
-    // serialize(), without one whole-page stringify in an input/paint task.
-    const chunks = [];
-    function* append(value) {
-      if (Array.isArray(value)) {
-        chunks.push("[");
-        if (value.length && (value.every(item => item && typeof item.x === "number" && typeof item.y === "number") ||
-          value.every(item => typeof item === "number"))) {
-          for (let i=0;i<value.length;i+=256) {
-            if(i)chunks.push(",");
-            chunks.push(JSON.stringify(value.slice(i,i+256)).slice(1,-1));
-            yield;
-          }
-        } else {
-          for(let i=0;i<value.length;i++) {
-            if(i)chunks.push(",");
-            yield* append(value[i] === undefined ? null : value[i]);
-          }
-        }
-        chunks.push("]");
-      } else if (value && typeof value === "object") {
-        chunks.push("{"); let first=true;
-        for(const [key,item] of Object.entries(value)) {
-          if(item===undefined||typeof item==="function"||typeof item==="symbol")continue;
-          if(!first)chunks.push(",");first=false;
-          chunks.push(JSON.stringify(key),":");yield* append(item);
-        }
-        chunks.push("}");
-      } else chunks.push(JSON.stringify(value));
-    }
-    yield* append(this.serializationData());
-    return chunks.join("");
+  *serializeSteps(blocks) {
+    return yield* require('./serialization').serializeSteps(this.serializationData(),blocks);
+  }
+
+  needsCooperativeSave() {
+    let size=0;
+    const dense = stroke => (size+=stroke.points.length+(stroke.inkDynamics?.factors?.length || 0))>4096;
+    return this.nodes.length>128 || this.contentReserves.length>0 || this.wetStrokes.some(dense) ||
+      this.nodes.some(node=>node.strokes.some(dense)) ||
+      this.highlights.some(mark=>(size+=mark.points.length+mark.fragments.length)>4096);
   }
 
   static fromJSON(raw, options = {}) {
+    return drain(this.readSteps(raw,options));
+  }
+
+  static *readSteps(raw, options = {}) {
     let document = new GraphiteDocument(options);
     if (typeof raw !== "string" || raw.trim() === "") {
       return document;
     }
 
+    const deferred = options.sliced ? new Map() : null;
+    const invalidJSON = cause => new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause });
     let data;
     try {
-      data = JSON.parse(raw);
+      data = deferred ? yield* require('./serialization').parseSteps(raw, undefined, deferred) : JSON.parse(raw);
     } catch (error) {
-      throw new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause: error });
+      throw invalidJSON(error);
     }
 
     if (Array.isArray(data)) {
       document = new GraphiteDocument(options.legacyFieldDefaults || options);
       for (const rawStroke of data) {
-        const stroke = normalizeStroke(rawStroke);
+        yield;
+        const stroke = normalizeStroke(rawStroke,true);
         if (stroke) {
           document.addWetStroke(stroke);
         }
@@ -1415,6 +1815,7 @@ class GraphiteDocument {
     if (data.recognitionProfile && typeof data.recognitionProfile === "object") {
       document.recognitionProfile = require("./recognition-options").normalizeRecognition(data.recognitionProfile);
       if (data.recognitionProfile.symbols) document.recognitionProfile.symbols = {...data.recognitionProfile.symbols,...require("./symbol-templates").migrateSymbolSettings(data.recognitionProfile.symbols,true)};
+      freezeSettings(document.recognitionProfile);
     }
     const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvasModeStored", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
     document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
@@ -1444,31 +1845,46 @@ class GraphiteDocument {
     } else document.canvas.cellSize = document.cellSize;
     document.canvas.height = document.canvasHeight;
 
-    const wetList = Array.isArray(data.wetStrokes) ? data.wetStrokes : [];
-    const nodeList = Array.isArray(data.nodes) ? data.nodes : [];
-    for (const rawStroke of wetList) {
-      const stroke = normalizeStroke(rawStroke);
+    const wetList = deferred?.get('wetStrokes') ?? (Array.isArray(data.wetStrokes) ? data.wetStrokes : []);
+    const nodeList = deferred?.get('nodes') ?? (Array.isArray(data.nodes) ? data.nodes : []);
+    function* records(key, list) {
+      if (!deferred?.has(key)) return yield* list;
+      for (const text of list) {
+        let record;
+        try { record = JSON.parse(text); } catch (error) { throw invalidJSON(error); }
+        yield record;
+      }
+    }
+    for (const rawStroke of records('wetStrokes',wetList)) {
+      yield;
+      const stroke = normalizeStroke(rawStroke,true);
       if (stroke) {
         document.addWetStroke(stroke);
       }
     }
-    for (const rawNode of nodeList) {
-      const node = document.normalizeNode(rawNode);
-      if (node) {
-        document.addNode(node);
-      }
+    for (const rawNode of records('nodes',nodeList)) {
+      yield;
+      const node = document.normalizeNode(rawNode,true,true);
+      if (!node || document.nodeIndex.has(node.id)) continue;
+      if (document.wetIndex.has(node.id)) node.id = createId('node');
+      document.nodes.push(node);
+      document.nodeIndex.set(node.id,node);
     }
+    // Engine.load performs this after checkbox recovery. Direct callers of
+    // fromJSON still receive a complete grid, including composite barriers.
+    if (nodeList.length && !options.deferGrid) yield* document.rebuildGridSteps();
 
     if (wetList.length === 0 && nodeList.length === 0 && Array.isArray(data.strokes)) {
       for (const rawStroke of data.strokes) {
-        const stroke = normalizeStroke(rawStroke);
+        yield;
+        const stroke = normalizeStroke(rawStroke,true);
         if (stroke) {
           document.addWetStroke(stroke);
         }
       }
     }
 
-    pruneStrokeLinks(document);
+    yield* require('./stroke-links').pruneLinkSteps(document);
     reconcileHighlights(document);
     return document;
   }

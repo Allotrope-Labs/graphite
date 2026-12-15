@@ -9,6 +9,177 @@ const clone = value => structuredClone(value);
 const versions = () => ({ points:new WeakMap(), next:0, sent:new Map() });
 const state = engine => ({ ...engine.document, symbolSuggestions:[] });
 
+test('versioned fields and metadata replay exact inputs across edits, cancellation, missing packets and restart', () => {
+  const e = new GraphiteEngine(), d = e.document, sent = versions(), receiver = new Map();
+  for (let i=0;i<4;i++) {
+    const s = d.createStroke([{x:20*i,y:1},{x:20*i+10,y:6}],{id:`s${i}`});
+    d.addNode({id:`f${i}`,kind:'drawing',strokes:[s],bbox:s.bbox});
+  }
+  d.strokeTags = [{id:'tags',strokeIds:['s0'],tags:['#first']}];
+  d.recognitionProfile = {symbols:{mode:'auto',enabled:false}};
+  const read = () => {
+    const packet = clone(packState(state(e),sent)), result = unpackState(packet,receiver);
+    expect(result).toEqual(unpackState(clone(packState(state(e)))));
+    return {packet,result};
+  };
+  const first = read();
+  first.result.nodes[1].bbox = null;
+  first.result.nodes[1].strokes[0].color = '#ff7700';
+  const warm = read().packet;
+  expect(warm.nodes).toHaveLength(0); expect(warm.nodeOrder).toBeUndefined();
+  expect(Object.hasOwn(warm,'recognitionProfile')).toBe(false);
+  expect(Object.hasOwn(warm,'strokeTags')).toBe(false);
+  d.strokeTags[0].tags[0] = '#second'; d.recognitionProfile.symbols.enabled=true;
+  d.nodes[0].recognizedText = 'edited'; d.nodes.reverse();
+  const changed = read().packet;
+  expect(changed.nodes.map(n=>n.id)).toEqual(['f0']); expect(changed.samples.length).toBe(0);
+  d.nodes.pop(); d.recognitionProfile = null; read();
+  packState(state(e),sent);
+  expect(()=>read()).toThrow('Missing worker input revision');
+  expect(unpackState(clone(packState(state(e),versions())),receiver).nodes).toEqual(d.nodes);
+});
+
+test('compile delta preserves reordered but otherwise unchanged fields in both history directions',()=>{
+  const e=new GraphiteEngine(), d=e.document;
+  for(let i=0;i<4;i++){
+    const stroke=d.createStroke([{x:i*40,y:60},{x:i*40+20,y:81}],{id:`s${i}`});
+    d.addNode({id:`n${i}`,kind:'drawing',bbox:stroke.bbox,strokes:[stroke]});
+  }
+  const before=e.serialize(),nodeOrder=['n2','n0','n3','n1'];
+  e.applyBackgroundResult({state:{wetStrokes:[],nodes:[],nodeOrder,removedNodes:[]},changedStrokes:[],grid:{delta:true,owners:new Map()}},'compile');
+  const after=e.serialize();expect(d.nodes.map(n=>n.id)).toEqual(nodeOrder);
+  e.undo();expect(e.serialize()).toBe(before);e.redo();expect(e.serialize()).toBe(after);
+});
+
+test('cancellation during decoding retains all remaining points for a metadata-only retry',async()=>{
+  const e=new GraphiteEngine({scratchErase:false}),d=e.document,sent=versions();
+  const points=Array.from({length:9000},(_,i)=>({x:i/80,y:Math.sin(i/8),pressure:(i%53)/53,t:i}));
+  const ink=d.createStroke(points,{id:'long',preserveInk:true});
+  d.addNode({id:'n',kind:'drawing',bbox:ink.bbox,strokes:[ink]});
+  const packed=clone(packState(state(e),sent));
+  let cancelled=false,decoded=0;
+  const samples=packed.samples;
+  packed.samples=new Proxy(samples,{get(target,key){
+    if(key==='16384')cancelled=true;
+    if(key===String(samples.length-1))decoded++;
+    return target[key];
+  }});
+  const processJob=createBackgroundProcessor({yieldTask:async()=>{}});
+  const result=await processJob({operation:'preview',options:e.options,packed,isCancelled:()=>cancelled});
+  expect(result.cancelled).toBe(true);expect(decoded).toBe(1);
+  d.strokeTags=[{id:'tag',strokeIds:['long'],tags:['#edited']}];
+  const delta=clone(packState(state(e),sent));
+  expect(delta.samples.length).toBe(0);expect(delta.nodes.length).toBe(0);
+  const retry=await processJob({operation:'preview',packed:delta});
+  const reference=await createBackgroundProcessor()({operation:'preview',options:e.options,packed:clone(packState(state(e),versions()))});
+  expect(reference.error).toBeUndefined();expect(retry.error).toBeUndefined();
+  for(const key of ['changedStrokes','nodeVdb','nodeGeometry','grid','state'])expect(retry[key]).toEqual(reference[key]);
+});
+
+test('a cancelled grid rebuild accepts the input revision but retries with a complete field index',async()=>{
+  const e=new GraphiteEngine({cellSize:16,smoothingCells:0,scratchErase:false}),d=e.document,sent=versions();
+  for(let i=0;i<310;i++) {
+    const stroke=d.createStroke([{x:40,y:i*100},{x:70,y:i*100+24}],{id:`s${i}`,preserveInk:true});
+    d.addNode({id:`n${i}`,kind:'drawing',strokes:[stroke],bbox:stroke.bbox});
+  }
+  const processJob=createBackgroundProcessor({yieldTask:async()=>{}}),original=e.serialize();
+  let checks=0;
+  const interrupted=await processJob({operation:'preview',options:e.options,packed:clone(packState(state(e),sent)),
+    isCancelled:()=>++checks>400});
+  expect(interrupted.cancelled).toBe(true);
+  expect(e.serialize()).toBe(original);
+  const packed=clone(packState(state(e),sent));
+  expect(packed.samples.length).toBe(0);expect(packed.nodes).toHaveLength(0);
+  const retry=await processJob({operation:'preview',packed});
+  const reference=await createBackgroundProcessor()({operation:'preview',options:e.options,packed:clone(packState(state(e),versions()))});
+  expect(reference.error).toBeUndefined();expect(retry.error).toBeUndefined();
+  for(const key of ['changedStrokes','nodeVdb','nodeGeometry','grid','state'])expect(retry[key]).toEqual(reference[key]);
+  e.applyBackgroundResult(retry,'preview');expect(e.serialize()).toBe(original);
+});
+
+test('interrupted bake, merge and ellipse steps retry from the accepted input with a new recognition mode',async()=>{
+  const e=new GraphiteEngine({cellSize:16,scratchErase:false}),d=e.document;
+  const loop=Array.from({length:65},(_,i)=>({x:160+48*Math.cos(i*Math.PI/32),y:160+40*Math.sin(i*Math.PI/32)}));
+  const shape={cx:160,cy:160,rx:48,ry:40,rotation:0};
+  const s={...d.createStroke(loop,{id:'loop'}),primitive:'ellipse',ellipse:shape,ellipseBase:{...shape},barrier:true};
+  d.addNode({id:'circle',kind:'shape',strokes:[s],primitive:'ellipse',ellipse:shape,bbox:s.bbox});
+  for(let i=0;i<4;i++)e.addStroke([{x:40,y:300+i*110},{x:60,y:307+i*110}],{id:`ink${i}`,preserveInk:true});
+  d.strokeTags=[{id:'tag',strokeIds:['ink0'],tags:['#ink']}];
+  const original=e.serialize(),options={...e.options,automaticFormatting:false};
+  const reference=await createBackgroundProcessor()({operation:'preview',options,packed:clone(packState(state(e),versions()))});
+  expect(reference.error).toBeUndefined();
+  for(const [proto,key] of [[GraphiteEngine.prototype,'adaptEllipseSteps'],[d.constructor.prototype,'applyBakeSteps'],[d.constructor.prototype,'mergeFieldSteps']]){
+    let suspended=false;
+    const sent=versions(),processor=createBackgroundProcessor({yieldTask:async()=>{}}),steps=proto[key];
+    try {
+      proto[key]=function*(...args){
+        let count=0;
+        for(const step of steps.apply(this,args)){
+          if(++count===(key==='adaptEllipseSteps'?1:3))suspended=true;
+          yield step;
+        }
+      };
+      const result=await processor({operation:'compile',options:e.options,packed:clone(packState(state(e),sent)),isCancelled:()=>suspended});
+      expect(result.cancelled,key).toBe(true);
+    } finally {proto[key]=steps;}
+    expect(e.serialize()).toBe(original);
+    const packed=clone(packState(state(e),sent));
+    expect(packed.samples).toHaveLength(0);expect(packed.nodes).toHaveLength(0);
+    const retry=await processor({operation:'preview',options,packed});
+    expect(retry.error).toBeUndefined();
+    for(const field of ['changedStrokes','nodeVdb','nodeGeometry','grid','state','symbolSuggestions'])expect(retry[field]).toEqual(reference[field]);
+  }
+});
+
+test('a compiled field wakes an enclosing ellipse and preserves exact VDB, saved order and history',async()=>{
+  const e=new GraphiteEngine({cellSize:16,scratchErase:false}),d=e.document;
+  const shape={cx:180,cy:140,rx:50,ry:40,rotation:0};
+  const loop=Array.from({length:65},(_,i)=>({x:180+50*Math.cos(Math.PI*i/32),y:140+40*Math.sin(Math.PI*i/32)}));
+  const s={...d.createStroke(loop,{id:'loop'}),primitive:'ellipse',ellipse:shape,ellipseBase:{...shape},barrier:true};
+  d.addNode({id:'ellipse',strokes:[s],bbox:s.bbox,kind:'shape',ellipse:shape,primitive:'ellipse',barrier:true});
+  e.adaptEllipses(null,true);
+  const saved=d.ellipseGroups().saved;
+  expect(saved.settled.has(s)).toBe(true);
+  const tail=d.createStroke([{x:185,y:140},{x:305,y:150}],{id:'tail',preserveInk:true});
+  tail.ellipseId=s.id;
+  d.addWetStroke(tail);
+  const before=e.serialize();
+  const field={id:'new',kind:'drawing',bbox:tail.bbox,strokes:['tail'],vdb:{cellSize:16,cells:[],boundary:[]}};
+  e.applyBackgroundResult({state:{nodes:[field],nodeOrder:['ellipse','new'],removedNodes:[],wetStrokes:[]},changedStrokes:[],
+    grid:{delta:true,owners:new Map([['tail',new Set()],['new',d.grid.getOwnerCells('tail')]])}},'compile');
+  expect(d.ellipseGroups().saved).toBe(saved);expect(saved.settled.has(s)).toBe(false);
+  const groups=d.getEllipseContentGroups(),all=d.ellipseGroups().saved.query(s,new Set());
+  expect(all).toEqual(groups);
+  const expanded=require('../engine/primitives').expandEllipseToStrokes(shape,[tail],{baseEllipse:shape,ellipseId:s.id,groups});
+  const beforeGrowth=d.captureHistoryState();
+  expect(e.adaptEllipses()).toBe(1);expect(s.ellipse).toEqual(expanded.ellipse);
+  const grid=structuredClone(d.grid.cells);d.nodeFieldCache=new WeakMap();d.rebuildIndexesAndGrid();expect(d.grid.cells).toEqual(grid);
+  const after=e.serialize();
+  e.history.record({label:'grow',before:beforeGrowth,after:d.captureHistoryState()});
+  e.undo();e.undo();expect(e.serialize()).toBe(before);
+  e.redo();e.redo();expect(e.serialize()).toBe(after);
+});
+
+test("sketch mode protects exact pen input in previews, worker bake and round-trip", async () => {
+  const engine = new GraphiteEngine({cellSize:16,automaticFormatting:true,arrowGestures:true,scratchErase:true});
+  const process = createBackgroundProcessor(), sent = versions();
+  const ink = {version:1,penType:"handwriting",color:"#336699",width:3.5};
+  const points = Array.from({length:60},(_,i)=>({x:15+i*3,y:32+(i%3)*.2,t:i*2,pressure:.4}));
+  const inkDynamics = {version:1,profile:"handwriting-v1",source:"pressure",factors:points.map(()=>.45)};
+  engine.addStroke(points,{id:"sketch",sketch:true,ink,inkDynamics,deferRecognition:true});
+  engine.addStroke(points,{id:"ordinary",preserveInk:true});
+  for (const operation of ["writing-preview","primitive-preview","preview","compile"]) {
+    const result = await process({id:1,operation,options:engine.options,packed:clone(packState(state(engine),sent))});
+    expect(result.error).toBeUndefined(); engine.applyBackgroundResult(result,operation);
+    const stroke = engine.getContentStrokes().find(s=>s.id==="sketch");
+    expect(stroke).toMatchObject({sketch:true,preserveInk:true,ink,inkDynamics,points});
+    expect(stroke.primitive).toBeUndefined(); expect(stroke.writingText).toBeUndefined();
+  }
+  engine.load(engine.serialize());
+  expect(engine.getNodes()).toHaveLength(2);
+  expect(engine.getContentStrokes().find(s=>s.sketch)).toMatchObject({ink,inkDynamics,points});
+});
+
 test("incremental transport sends zero warm points, metadata-only changes, exact move samples and deletions", () => {
   const engine = new GraphiteEngine({ cellSize:16 }), sent = versions(), received = new Map();
   const a = engine.document.createStroke([{x:.123456789,y:2,pressure:.23,t:4.125},{x:8,y:10,pressure:.82,t:12.375,move:true}],{id:"a"});

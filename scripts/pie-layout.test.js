@@ -4,8 +4,9 @@ const {PressurePieMenu,PIE_GEOMETRY,PIE_DEFAULTS}=require("../src/pie-menu");
 function menu(layout){
   const timers=new Map();let id=0;
   const win={performance:{now:()=>0},setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),cancelAnimationFrame(){}};
-  const layer={style:{setProperty(key,value){this[key]=value;}},classList:{toggle(){}},setAttribute(){},remove(){}};
-  const doc={defaultView:win,body:{appendChild(){}},createElement:()=>layer};
+  const element=()=>({style:{setProperty(key,value){this[key]=value;}},classList:{toggle(){}},setAttribute(){},appendChild(){},remove(){},offsetWidth:120,offsetHeight:40});
+  const doc={defaultView:win,body:element(),createElement:element,createElementNS:element};
+  win.innerWidth=win.innerHeight=600;
   const pie=new PressurePieMenu({ownerDocument:doc},{layout,getPenSettings:()=>({width:4,smoothing:80,color:"#ff0000"})});
   const open=()=>{pie.arm({clientX:300,clientY:300,pressure:0,pointerId:1,pointerType:"mouse"});pie.menuCenter={x:300,y:300};pie.state="open";};
   const point=(angle,radius=70)=>({x:300+radius*Math.cos(angle*Math.PI/180),y:300+radius*Math.sin(angle*Math.PI/180)});
@@ -77,8 +78,30 @@ test("every Pie tool, pen and setting can be assigned, previewed and released on
     const {x:clientX,y:clientY}=point(-90),sample={clientX,clientY,pressure:0};
     pie.moveSample(sample);expect(previews.at(-1)).toBe(action.settingId||null);
     const result=pie.release(sample);expect(result.item.actionId).toBe(id);expect(result.settingId).toBe(action.settingId||null);
-    expect(result.action.kind).toBe(action.settingId?"setting":action.toolId?"tool":"pen");pie.destroy();
+    expect(result.action.kind).toBe(action.settingId?"setting":action.toolId?"tool":action.penId?"pen":"noti");pie.destroy();
   }
+});
+
+test("Noti uses a separate five percent draw before choosing a line",()=>{
+  const {pickNotiText}=require("../src/noti");
+  const pick=(chance,index)=>pickNotiText(()=>{const draw=chance;chance=index;return draw;});
+  expect(pick(.04999,0)).toBe("Wait, what did the prof say?");
+  expect(pick(.05,0)).toBe("Purr...");
+  expect(pick(.95,.99999)).toBe("Prrrow!");
+});
+
+test("Noti upgrades factory layouts once, preserving edited and deliberately cleared slots",()=>{
+  const {migrateSettings}=require("../src/settings/migrations");
+  const old=normalizePieLayout();
+  old.profiles[6].settings[4]=null;old.profiles[8].settings[5]=null;
+  const upgraded=migrateSettings({settingsVersion:3,pieLayout:old});
+  for(const count of [6,8]){
+    const sectors=layoutSectors({...upgraded.pieLayout,count},"settings");
+    expect(sectors.find(s=>s.id==="lower-left").actionId).toBe("noti");
+  }
+  expect(migrateSettings({...upgraded,pieLayout:old}).pieLayout).toEqual(old);
+  old.profiles[6].settings[0]="color";old.profiles[8].settings[5]="scissors";
+  expect(migrateSettings({settingsVersion:3,pieLayout:old}).pieLayout).toEqual(old);
 });
 
 test("Pie action normalization rejects unknown, inherited and non-string IDs on either page",()=>{

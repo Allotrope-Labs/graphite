@@ -1,4 +1,5 @@
 const { SCHEMA_VERSION, normalizeSettings } = require("./normalize");
+const { DEFAULT_LAYOUT } = require("../pie-layout");
 const { normalizeFieldState, FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { migrateSymbolSettings } = require("../../engine/symbol-templates");
 function migrateSettings(raw) {
@@ -10,6 +11,19 @@ function migrateSettings(raw) {
   // Older stores persisted true even when the user never touched the default.
   // From v3, true is an explicit request for permanent field visibility.
   if ((raw.settingsVersion ?? 0) < 3) delete input.showVdb;
+  // Only upgrade the old factory profiles. A later explicit empty slot stays empty.
+  if ((raw.settingsVersion ?? 0) < 4 && raw.pieLayout?.profiles) {
+    const profiles = { ...raw.pieLayout.profiles };
+    for (const count of [6, 8]) {
+      const profile = profiles[count], defaults = DEFAULT_LAYOUT.profiles[count];
+      const oldSettings = defaults.settings.map(id => id === "noti" ? null : id);
+      if (JSON.stringify(profile?.settings) === JSON.stringify(oldSettings) &&
+          JSON.stringify(profile.tools) === JSON.stringify(defaults.tools)) {
+        profiles[count] = { ...profile, settings: defaults.settings };
+      }
+    }
+    input.pieLayout = { ...raw.pieLayout, profiles };
+  }
   input.symbols=migrateSymbolSettings(raw.symbols,Object.keys(raw).length>0&&!(raw.settingsVersion>=2));
   if (!Number.isFinite(input.paddingCells) && Number.isFinite(input.paddingPx) && Number.isFinite(input.cellSize) && input.cellSize > 0)
     input.paddingCells = Math.max(0,Math.round(input.paddingPx/input.cellSize));

@@ -129,7 +129,7 @@ function applyCheckboxMark(document,stroke,filter) {
     }else if(previous.state==="empty"){
       // The first arm of an X in an empty checkbox stays visible as real ink
       // until a second arm proves the mark. An unrelated line is never lost.
-      const candidates=document.getContentStrokes().filter(item=>item.id!==box.id&&!item.primitive&&
+      const candidates=document.content.query(box.bbox).filter(item=>item.id!==box.id&&!item.primitive&&
         (!item.preserveInk||item.checkboxId===box.id)&&
         item.bbox.maxX>=box.bbox.minX&&item.bbox.minX<=box.bbox.maxX&&item.bbox.maxY>=box.bbox.minY&&item.bbox.minY<=box.bbox.maxY&&sameInkKind(item,stroke)&&
         filter?.(item)!==false&&(stroke.startedAt??stroke.createdAt)>=item.createdAt&&
@@ -166,6 +166,7 @@ function applyCheckboxMark(document,stroke,filter) {
     document.grid.registerCells(target.node.id,cells);
   }
   else document.grid.registerStroke(box.id,box.points);
+  document.invalidateContent();
   return {...target,nodesChanged:Boolean(target.node)||consume.length>0,changed:true};
 }
 

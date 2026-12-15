@@ -2,8 +2,9 @@ const { bboxOfStrokes, pointInBBox, cellPairs, extractBoundary } = require("../.
 const { renderOverlay, corners } = require("./overlay");
 const { StrokeLinkTool, STROKE_LINK_TOOL } = require("./stroke-link");
 const { SpacingTool, SPACING_TOOL } = require("./spacing");
-const { prepareStrokePath,handwritingStroke } = require("../ink-outline");
+const { prepareStrokePath, handwritingStroke, OutlineBuffer } = require("../ink-outline");
 const TRANSFORM_TAP_DRIFT_PX = 4;
+const QUICK_EDIT = { id: "quick-edit", title: "Быстрое редактирование", hint: "Между полями — скрепка · поперёк поля или связи — ножницы" };
 
 const TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({ id: "transform", title: "Режим трансформации", icon: "move", hint: "Перенос · ручки: масштаб · тап на пересечении: выбор слоя · два нажатия нижней кнопки пера / Space: выход" }),
@@ -20,6 +21,7 @@ class ToolHost {
   }
 
   get busy() { return Boolean(this.gesture); }
+  get quickEditing() { return this.mode === QUICK_EDIT.id; }
   get defersDocumentWork() { return Boolean(this.adapter?.defersDocumentWork); }
 
   get livePreview() {
@@ -29,9 +31,34 @@ class ToolHost {
         highlightIds:session.selection.highlightIds, transform: session.transform || {} } : null;
   }
 
+  beginQuickEdit() {
+    if (this.busy || this.adapter || this.quickEditing || this.view.foldEditor?.session) return false;
+    this.previousTool = { mode:this.mode, selectedIds:this.selectedIds, selectedHighlightIds:this.selectedHighlightIds };
+    this.mode = QUICK_EDIT.id;
+    this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
+    this.view.resetSpaceTaps(); this.view.clearRecentPanInk();
+    this.view.stopSmoothNavigation(); this.view.stopPanInertia();
+    this.view.strokeLinks?.hideHover(); this.view.symbolSuggestion?.hide();
+    this.view.scrollEl.classList.add("has-field-tool");
+    this.view.syncVdbVisibility(); this.status(); this.render();
+    return true;
+  }
+
+  endQuickEdit() {
+    if (!this.quickEditing) return;
+    this.cancelGesture();
+    Object.assign(this, this.previousTool);
+    this.previousTool = null;
+    this.updateBBox();
+    this.view.scrollEl.classList.toggle("has-field-tool", Boolean(this.mode));
+    this.view.syncVdbVisibility(); this.status(); this.render();
+    if (this.view.pendingCommentVisibility) this.view.refreshCommentVisibility();
+  }
+
   activate(id, context) {
     if (this.view.markdownEmbeds?.reading) return false;
     if (id === "stroke-link" ? !context?.sourceIds?.length : !TOOL_DEFINITIONS.some(tool => tool.id === id)) return false;
+    this.view.upperButton?.cancel();
     this.view.foldEditor?.close();
     this.view.tagPicker?.close();
     this.view.markdownEmbeds?.exitReading(); this.view.embedPicker?.close(); this.view.reservePanel?.close();
@@ -50,6 +77,7 @@ class ToolHost {
   }
 
   deactivate() {
+    this.view.upperButton?.cancel();
     this.view.resetSpaceTaps();
     if (this.view.pressMode === "tool" || (this.mode && this.view.pressMode === "pie")) this.view.abortActiveStroke();
     this.cancelGesture(); this.mode = null; this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
@@ -62,7 +90,7 @@ class ToolHost {
   }
 
   status(message) {
-    const tool = this.mode==="stroke-link"?STROKE_LINK_TOOL:TOOL_DEFINITIONS.find(tool => tool.id === this.mode), element = this.view.toolStatusEl;
+    const tool = this.quickEditing ? QUICK_EDIT : this.mode==="stroke-link"?STROKE_LINK_TOOL:TOOL_DEFINITIONS.find(tool => tool.id === this.mode), element = this.view.toolStatusEl;
     if (!element) return;
     element.hidden = !tool;
     element.textContent = tool ? `${tool.title} · ${message || tool.hint}` : "";
@@ -105,7 +133,7 @@ class ToolHost {
 
   pointerDown(event) {
     if(this.adapter)return this.adapter.pointerDown(event);
-    if (!this.mode || event.button !== 0 || !event.isPrimary) return false;
+    if (!this.mode || !event.isPrimary || (event.button !== 0 && !(this.quickEditing && (event.buttons & 1)))) return false;
     if (this.busy) return true;
     this.view.resetSpaceTaps();
     event.preventDefault(); this.view.cancelTimer();
@@ -135,7 +163,7 @@ class ToolHost {
         selectionBBox: this.bbox,
         handlePoint: handle >= 0 ? boxCorners[handle] : null };
     } else {
-      this.selectedIds = this.mode === "paperclip" && candidates[0] ? [candidates[0].id] : [];
+      this.selectedIds = (this.mode === "paperclip" || this.quickEditing) && candidates[0] ? [candidates[0].id] : [];
       this.gesture = { pointerId: event.pointerId, start: p, points: [p], fromId: this.selectedIds[0] };
     }
     try { this.view.svg.setPointerCapture(event.pointerId); }
@@ -203,16 +231,17 @@ class ToolHost {
     }
     if (!preview) {
       const document = this.view.engine.document;
-      this.previewSources ||= { nodeMap:new Map(document.nodes.map(node => [node.id,node])),
-        sourceByStroke:new Map(document.nodes.flatMap(node => node.strokes.map(stroke => [stroke.id,node]))) };
-      const { nodeMap, sourceByStroke } = this.previewSources;
+      const nodeMap = document.nodeIndex, index = document.content;
+      const sourceFor = original => index.owner.get(index.find(original.strokes[0].id));
+      if (this.view.nodeViewport) this.view.syncNodeWindow(this.view.flashcards.viewport(),false,
+        session.originals.map(node=>sourceFor(node)?.id));
       preview = { key, nodes:[], layers:[], temporary:[], placements:[], hidden:[], widthPaths:[], transforms:[] };
       for (const stroke of session.wetOriginals || []) {
         const path = this.view.strokePaths.get(stroke.id);
         if (path) { preview.layers.push(path); preview.widthPaths.push({ path, stroke, width:this.view.strokeWidth(stroke) }); }
       }
       for (const original of session.originals) {
-        const source = sourceByStroke.get(original.strokes[0].id), rendered = this.view.renderedNodes.get(source.id);
+        const source = sourceFor(original), rendered = this.view.renderedNodes.get(source.id);
         if (!rendered) continue;
         if (source.strokes.length === original.strokes.length) {
           preview.nodes.push(original);
@@ -229,7 +258,7 @@ class ToolHost {
           }
           const stationary = session.draftNodes.find(node => node.id === source.id);
           for (const [node,moving] of [[stationary,false],[original,true]]) {
-            const cells = document.computeNodeCells(node), padding = document.getPaddingCells();
+            const cells = document.computeNodeCells(node), padding = document.fieldPadding(node.strokes);
             const visual = { ...node, vdb:{ cellSize:document.cellSize, paddingCells:padding, cells:cellPairs(cells),
               boundary:cellPairs(extractBoundary(document.nodeBoundaryCells(node,cells,padding))) } };
             const fragment = this.view.renderNode(visual,nodeMap,true);
@@ -248,33 +277,60 @@ class ToolHost {
         }
       }
       preview.transforms = preview.layers.map(layer => ({ layer, transform:layer.getAttribute("transform") }));
+      for (const entry of preview.widthPaths) if (handwritingStroke(entry.stroke)) {
+        entry.original = entry.path.getAttribute('d');
+        entry.last = entry.original;
+      }
       this.transformPreviews.set(key, preview);
     }
     this.transformPreview = preview;
     const { scale = 1, dx = 0, dy = 0, origin = { x:0, y:0 } } = session.transform || {};
     const matrix = `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`;
+    if (preview.matrix === matrix) return matrix;
+    preview.matrix = matrix;
     for (const layer of preview.layers) layer.setAttribute("transform",matrix);
     // Geometry scales, visual pen width does not. Match the committed transform.
-    for (const { path, stroke, width } of preview.widthPaths) {
-      path.style.setProperty("--graphite-stroke-width",String(width / scale));
-      if (handwritingStroke(stroke)) path.setAttribute("d",prepareStrokePath(stroke,width,{transform:session.transform || {}}).d);
+    for (const entry of preview.widthPaths) {
+      const {path,stroke,width}=entry;
+      if (preview.scale !== scale) path.style.setProperty("--graphite-stroke-width",String(width / scale));
+      if (entry.original != null) {
+        if (scale !== 1 && typeof TextDecoder !== 'undefined') this.outlineBuffer ||= new OutlineBuffer();
+        const d = prepareStrokePath(stroke,width,{transform:session.transform || {},buffer:this.outlineBuffer}).d;
+        if (entry.last !== d) {path.setAttribute('d',d);entry.last=d;}
+      }
     }
-    const moving = { movingIds:new Set(session.selection.strokeIds), transform:session.transform || {} };
-    if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops(moving);
-    this.view.flashcards?.sync(moving);
-    this.view.syncCallouts?.(moving);
-    this.view.markdownEmbeds?.sync(moving);
-    this.view.highlightRenderer?.sync({moving:session});
+    preview.scale = scale;
+    const engine = this.view.engine;
+    if (!preview.effects) {
+      const strokes = engine.document.content.resolve(session.selection.strokeIds,true);
+      preview.effects = { ids:new Set(session.selection.strokeIds),
+        tags:strokes.some(s=>engine.tags.tags(s).length), callouts:strokes.some(s=>s.callout),
+        cards:strokes.some(s=>engine.flashcards.forStroke(s)), embeds:strokes.some(s=>engine.embeds.forStroke(s)) };
+    }
+    const effects = preview.effects, moving = {movingIds:effects.ids,transform:session.transform || {}};
+    const previous = this.lastPreviewEffects;
+    if (effects.tags || previous?.tags) this.view.syncTagBackdrops(moving);
+    if (effects.cards || previous?.cards) this.view.flashcards?.sync(moving);
+    if (effects.callouts || previous?.callouts) this.view.syncCallouts?.(moving);
+    // Always publish the selection, including direction changes within one
+    // spacing gesture. A subsequent camera update needs the current transform.
+    this.view.markdownEmbeds?.sync(moving,null,!!(effects.embeds || previous?.embeds || effects.cards || previous?.cards));
+    if (engine.document.highlights.length) this.view.highlightRenderer?.sync({moving:session});
+    this.lastPreviewEffects = effects;
     return matrix;
   }
 
   restoreTransformPreview(preview) {
+    preview.matrix = null;
+    preview.scale = null;
     for (const { layer, transform } of preview.transforms) {
       if (transform === null) layer.removeAttribute("transform"); else layer.setAttribute("transform",transform);
     }
-    for (const { path, stroke, width } of preview.widthPaths) {
-      path.style.setProperty("--graphite-stroke-width",String(width));
-      if (handwritingStroke(stroke)) path.setAttribute("d",prepareStrokePath(stroke,width).d);
+    for (const entry of preview.widthPaths) {
+      entry.path.style.setProperty("--graphite-stroke-width",String(entry.width));
+      if (entry.original != null && entry.last !== entry.original) {
+        entry.path.setAttribute('d',entry.original);entry.last=entry.original;
+      }
     }
     for (const layer of preview.temporary) layer.parentNode?.removeChild(layer);
     for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
@@ -285,12 +341,39 @@ class ToolHost {
     if (!preview && !this.transformPreviews) return;
     if (preview) this.restoreTransformPreview(preview);
     this.transformPreview = null;
-    this.transformPreviews = null; this.previewSession = null; this.previewSources = null;
+    this.transformPreviews = null; this.previewSession = null;
+    this.outlineBuffer = null;
+    this.lastPreviewEffects = null;
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops();
     this.view.syncCallouts?.();
     this.view.flashcards?.sync();
     this.view.markdownEmbeds?.sync(null);
     this.view.highlightRenderer?.sync();
+  }
+
+  applyFieldGesture(gesture) {
+    const { points, start, fromId } = gesture, { engine, zoom } = this.view;
+    if (this.quickEditing && !points.some(p => Math.hypot(p.x-start.x,p.y-start.y)*zoom > TRANSFORM_TAP_DRIFT_PX)) {
+      this.selectedIds = []; this.status(); return false;
+    }
+    if (this.mode !== "scissors" && fromId) {
+      const targets = engine.tools.resolver.at(points.at(-1), 18 / zoom);
+      // Never reach through the starting field to another coincident layer in auto mode.
+      const target = this.quickEditing ? targets[0] : targets.find(node => node.id !== fromId);
+      if (target && target.id !== fromId) {
+        const merged = engine.tools.mergeFields([fromId, target.id]);
+        this.selectedIds = merged ? [merged.id] : [];
+        this.status(merged ? "Поля сшиты" : "Не удалось сшить поля");
+        return Boolean(merged);
+      }
+    }
+    if (this.mode === "paperclip") {
+      this.selectedIds = []; this.status("Начните и закончите линию в двух разных полях"); return false;
+    }
+    const result = engine.tools.separateFields(points);
+    this.selectedIds = result?.nodeIds || [];
+    this.status(result ? "Поля разделены" : "Разрез не разделил поле или связь");
+    return Boolean(result);
   }
 
   pointerUp(event) {
@@ -313,18 +396,7 @@ class ToolHost {
           changed = gesture.session.commit();
           if (!changed) this.restoreSelection(gesture.session);
         }
-      }
-      else if (this.mode === "scissors") {
-        const result = this.view.engine.tools.separateFields(gesture.points);
-        changed = Boolean(result); this.selectedIds = result?.nodeIds || [];
-        this.status(changed ? "Поля разделены" : "Разрез не разделил поле или связь");
-      } else {
-        const last = gesture.points.at(-1), targets = this.view.engine.tools.resolver.at(last, 18 / this.view.zoom);
-        const target = targets.find(node => node.id !== gesture.fromId);
-        const merged = target && gesture.fromId ? this.view.engine.tools.mergeFields([gesture.fromId, target.id]) : null;
-        changed = Boolean(merged); this.selectedIds = merged ? [merged.id] : [];
-        this.status(merged ? "Поля сшиты" : "Начните и закончите линию в двух разных полях");
-      }
+      } else changed = this.applyFieldGesture(gesture);
     } catch (error) {
       gesture.session?.cancel();
       if (gesture.session) this.restoreSelection(gesture.session);

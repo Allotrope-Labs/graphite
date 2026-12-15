@@ -4,6 +4,7 @@ const { PieMenuMotion } = require("./pie-menu-motion");
 const { PieMenuEntry } = require("./pie-menu-entry");
 const { PieMenuColors } = require("./pie-menu-colors");
 const { createPieIcon } = require("./pie-menu-icons");
+const { showNoti } = require("./noti");
 const { normalizePenSettings, PEN_DEFAULTS, PEN_RESET_FIELDS } = require("./pen-settings");
 const { colorLabel, sameColor } = require("../engine/color-values");
 const { normalizePieLayout, layoutSectors } = require("./pie-layout");
@@ -69,6 +70,7 @@ function pieSectorForPen(sector, penId) {
 
 function pieAction(sector) {
   if (!sector || sector.reserved) return null;
+  if (sector.actionId === "noti") return { kind: "noti", id: "noti" };
   if (sector.resetId) return { kind: "reset", settingId: sector.resetId, id: sector.resetId };
   if (sector.penId) return { kind: "pen", penId: sector.penId, id: sector.penId };
   if (sector.settingId) return { kind: "setting", settingId: sector.settingId, id: sector.settingId };
@@ -168,6 +170,17 @@ function createSvgElement(doc, tag, attributes = {}) {
   const element = doc.createElementNS(SVG_NS, tag);
   for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
   return element;
+}
+
+function sectorIcon(doc, sector, setIcon, position) {
+  const icon = createPieIcon(doc, sector, setIcon);
+  const size = sector.icon === "noti" ? 44 : 19;
+  if (sector.icon === "noti") icon.setAttribute("data-noti", "true");
+  icon.setAttribute("width", size);
+  icon.setAttribute("height", size);
+  icon.setAttribute("x", position.x - size / 2);
+  icon.setAttribute("y", position.y - size / 2);
+  return icon;
 }
 
 class PressurePieMenu {
@@ -473,11 +486,17 @@ class PressurePieMenu {
       if (sector?.resetId && this.activeReset !== sector) sector = null;
       if (passive && !sector?.reserved) sector = null;
       const section = this.section;
+      const action = pieAction(sector);
       this.closeMenu(sector);
-      return { kind: "menu", section, ...(passive ? { passive: true } : {}), selection: sector && !sector.reserved && !sector.settingId && !sector.resetId ? sector.id : null,
+      if (action?.kind === "noti") {
+        const origin = polar(sector.angle, (INNER_RADIUS + OUTER_RADIUS) / 2 * SVG_SCALE);
+        this.dismissNoti?.();
+        this.dismissNoti = showNoti(this, { x: this.menuCenter.x + origin.x, y: this.menuCenter.y + origin.y }, sector.angle);
+      }
+      return { kind: "menu", section, ...(passive ? { passive: true } : {}), selection: action?.kind === "pen" || action?.kind === "tool" ? sector.id : null,
         settingId: sector && !sector.reserved ? sector.settingId || null : null,
         resetId: sector?.resetId || null,
-        penId: sector && !sector.reserved ? sector.penId || null : null, action: pieAction(sector), item: sector };
+        penId: sector && !sector.reserved ? sector.penId || null : null, action, item: sector };
     }
     if (this.state === "charging") {
       this.cancelTick();
@@ -514,6 +533,7 @@ class PressurePieMenu {
   }
 
   destroy() {
+    this.dismissNoti?.();
     this.motionQuery?.removeEventListener?.("change",this.appearanceMotion);
     this.colors.destroy();
     if (this.prepareMenuId !== null) this.win.cancelIdleCallback(this.prepareMenuId);
@@ -598,7 +618,7 @@ class PressurePieMenu {
     this.chargeEl.classList.remove("is-complete", "is-paused");
     this.updateChargePosition();
     this.updateRing();
-    void this.chargeEl.offsetWidth;
+    this.chargeEl.style.transition = '';
     this.chargeEl.classList.add("is-visible");
     this.ensureTick();
   }
@@ -760,12 +780,8 @@ class PressurePieMenu {
   hideCharge(immediate = false) {
     if (!this.chargeEl) return;
     this.cancelComplete();
+    if (immediate) this.chargeEl.style.transition = 'none';
     this.chargeEl.classList.remove("is-visible", "is-paused", "is-complete");
-    if (immediate) {
-      this.chargeEl.style.opacity = "0";
-      void this.chargeEl.offsetWidth;
-      this.chargeEl.style.opacity = "";
-    }
   }
 
   buildPage(section) {
@@ -813,8 +829,7 @@ class PressurePieMenu {
         ...(sector.reserved ? { "data-reserved": "true" } : {}) });
       const position = polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2);
       const iconPosition = createSvgElement(this.doc, "g", { class: "graphite-pie-icon-position" });
-      const icon = createPieIcon(this.doc, sector, this.setIcon);
-      icon.setAttribute("x", position.x - 9.5); icon.setAttribute("y", position.y - 9.5);
+      const icon = sectorIcon(this.doc, sector, this.setIcon, position);
       iconPosition.appendChild(icon); item.appendChild(iconPosition);
       const label = createSvgElement(this.doc, "text", {
         class: "graphite-pie-label", x: position.x, y: position.y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11)
@@ -892,8 +907,7 @@ class PressurePieMenu {
       entry.label.setAttribute("y", polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2).y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11));
       entry.detail.textContent = sector.detail || "";
       if (sector.icon !== entry.iconId) {
-        const icon = createPieIcon(this.doc, sector, this.setIcon), position = polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2);
-        icon.setAttribute("x", position.x - 9.5); icon.setAttribute("y", position.y - 9.5);
+        const icon = sectorIcon(this.doc, sector, this.setIcon, polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2));
         entry.iconPosition.insertBefore(icon, entry.icon); entry.icon.remove(); entry.icon = icon; entry.iconId = sector.icon;
       }
     }
@@ -1349,7 +1363,12 @@ class PressurePieMenu {
     return consumed;
   }
 
-  finishSectionTransition() { if (this.menuEl) this.motion.finish(); }
+  finishSectionTransition() {
+    // Ordinary pen strokes arm and reset Pie without opening it. Reordering
+    // the hidden SVG pages here invalidates their styles on every stroke.
+    // buildMenu and showMenu set the initial page explicitly.
+    if (this.motion.segment) this.motion.finish();
+  }
 
   toggleSection() {
     if (!this.isOpen) return false;
@@ -1376,6 +1395,7 @@ class PressurePieMenu {
     if (reset) this.resetNavigation = true;
     else if (this.state !== "open") this.resetNavigation = false;
     if (this.activeSector === sector && this.activeReset === reset) return;
+    const previousId = this.activeSector?.id;
     this.colors.finishTweens();
     if (this.activeReset) this.setResetActive(this.activeReset, false);
     this.activeSector = sector;
@@ -1384,8 +1404,10 @@ class PressurePieMenu {
     // keep that highlight while being covered, and follow new hover normally.
     // Switching sections therefore never clears and reapplies the same hover.
     for (const page of this.pages.values()) {
-      for (const [id, element] of page.sectorEls) element.classList.toggle("is-active", id === sector?.id);
-      for (const [id, element] of page.contentEls) element.classList.toggle("is-active", id === sector?.id);
+      for (const elements of [page.sectorEls,page.contentEls]) {
+        if (previousId !== sector?.id) elements.get(previousId)?.classList.remove('is-active');
+        elements.get(sector?.id)?.classList.add('is-active');
+      }
     }
     this.colors.setAppearance(this.appearance, { immediate: !this.isPresenting });
     if (reset) this.setResetActive(reset, true);

@@ -18,11 +18,12 @@ function resolveOwner(card, strokes) {
   return owners.length === 1 ? owners[0] : null;
 }
 
-function pruneFlashcards(document) {
+function pruneFlashcards(document, index) {
   if (!document.flashcards?.length) return;
-  const strokes = require("./retained-content").retainedStrokes(document), claimed = new Set();
+  index ||= require("./retained-content").retainedIndex(document);
+  const claimed = new Set();
   document.flashcards = normalizeFlashcards(document.flashcards).filter(card => {
-    const owner = resolveOwner(card, strokes);
+    const owner = resolveOwner(card, index.resolve(card.ownerStrokeIds));
     if (!owner) return card.ownerStrokeIds.some(id => document.retainedStrokeIds?.includes(id));
     if (claimed.has(owner.id)) return false;
     claimed.add(owner.id); return true;
@@ -33,7 +34,7 @@ class Flashcards {
   constructor(engine) { this.engine = engine; }
   get all() { return this.engine.document.flashcards; }
   get(id) { return this.all.find(card => card.id === id) || null; }
-  owner(card) { return resolveOwner(card, this.engine.getContentStrokes()); }
+  owner(card) { return resolveOwner(card, this.engine.document.content.resolve(card?.ownerStrokeIds)); }
   owners() {
     // A sync needs every owner. Index aliases once rather than searching every
     // stroke for every card; ambiguous aliases still resolve to no owner.
@@ -42,7 +43,7 @@ class Flashcards {
       let records = byAlias.get(id); if (!records) byAlias.set(id, records = []); records.push(card);
     }
     if (!byAlias.size) return result;
-    for (const stroke of this.engine.getContentStrokes()) {
+    for (const stroke of this.engine.document.content.resolve(byAlias.keys())) {
       if (stroke.primitive !== "rectangle") continue;
       const matches = new Set(strokeIdentityIds(stroke).flatMap(id => byAlias.get(id) || []));
       if (!matches.size || !rectanglePolygon(stroke)) continue;
@@ -50,7 +51,7 @@ class Flashcards {
     }
     return result;
   }
-  forStroke(stroke) { return this.all.find(card => resolvesStroke(stroke, new Set(card.ownerStrokeIds))) || null; }
+  forStroke(stroke) { return this.engine.document.content.groups(stroke,this.all,'ownerStrokeIds')[0] || null; }
   record(label, before) {
     this.engine.recentGestureStrokes = [];
     this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState() });

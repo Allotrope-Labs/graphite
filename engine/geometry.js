@@ -73,13 +73,23 @@ function normalizeBBox(bbox) {
   return { minX: bbox.minX, minY: bbox.minY, maxX: bbox.maxX, maxY: bbox.maxY };
 }
 
-function createStroke(rawPoints, options = {}) {
-  const points = [];
+// Only the JSON reader owns its input. Reuse already canonical samples there,
+// including their key order, while normalizing imports and caller-owned ink.
+function canonicalPoint(point) {
+  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.t) ||
+      !Number.isFinite(point.pressure) || point.pressure < 0 || point.pressure > 1 || Object.is(point.pressure,-0)) return false;
+  const keys = Object.keys(point);
+  return keys[0]==='x' && keys[1]==='y' && keys[2]==='pressure' && keys[3]==='t' &&
+    (keys.length===4 || keys.length===5 && keys[4]==='move' && point.move===true);
+}
+
+function createStroke(rawPoints, options = {}, owned = false) {
   const source = Array.isArray(rawPoints) ? rawPoints : [];
+  const points = owned === true && source.every(canonicalPoint) ? source : [];
   const ink = normalizeInk(options.ink), dynamics = ink?.penType === "handwriting" ? normalizeInkDynamics(options.inkDynamics, source.length) : null;
-  const accepted = dynamics ? [] : null;
-  for (const [index, raw] of source.entries()) {
-    const point = normalizePoint(raw);
+  const accepted = dynamics && points !== source ? [] : null;
+  if (points !== source) for (let index=0;index<source.length;index++) {
+    const point = normalizePoint(source[index]);
     if (point) {
       points.push(point);
       if (accepted) accepted.push(index);
@@ -95,17 +105,18 @@ function createStroke(rawPoints, options = {}) {
     bbox,
     createdAt: Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
     ...(options.comment === true ? { comment: true } : {}),
+    ...(options.sketch === true ? { sketch: true, preserveInk: true } : {}),
     ...(typeof options.checkboxId === "string" && options.checkboxId ? { checkboxId:options.checkboxId } : {}),
     ...(Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter(id => typeof id === "string" && id))] } : {}),
     ...(normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {}),
     ...(ink ? { ink } : {}),
-    ...(dynamics ? { inkDynamics: accepted.length === source.length ? dynamics : { ...dynamics, factors: accepted.map(index => dynamics.factors[index]) } } : {})
+    ...(dynamics ? { inkDynamics: points.length === source.length ? dynamics : { ...dynamics, factors: accepted.map(index => dynamics.factors[index]) } } : {})
   };
 }
 
-function normalizeStroke(raw) {
+function normalizeStroke(raw, owned = false) {
   if (Array.isArray(raw)) {
-    return createStroke(raw);
+    return createStroke(raw,{},owned);
   }
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.points)) {
     return null;
@@ -118,9 +129,10 @@ function normalizeStroke(raw) {
     ink: raw.ink,
     inkDynamics: raw.inkDynamics,
     comment: raw.comment,
+    sketch: raw.sketch,
     checkboxId: raw.checkboxId,
     originIds: raw.originIds
-  });
+  },owned);
   if (!stroke) return null;
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
@@ -135,14 +147,14 @@ function normalizeStroke(raw) {
   if (Array.isArray(raw.primitiveSources)) {
     const sources = raw.primitiveSources.slice(0, 12).map(source => {
       if (!source || !Array.isArray(source.points)) return null;
-      const original = createStroke(source.points, source);
+      const original = createStroke(source.points, source, owned);
       if (original && Number.isFinite(source.startedAt)) original.startedAt = source.startedAt;
       return original;
     }).filter(Boolean);
     if (sources.length) stroke.primitiveSources = sources;
   }
   if(Array.isArray(raw.originalStrokes))stroke.originalStrokes=raw.originalStrokes.filter(source=>source&&Array.isArray(source.points)).map(source=>{
-    const original=createStroke(source.points,source);
+    const original=createStroke(source.points,source,owned);
     if(original&&Number.isFinite(source.startedAt))original.startedAt=source.startedAt;
     return original;
   }).filter(Boolean);
@@ -555,11 +567,18 @@ function closestPointsBetweenSegments(ax, ay, bx, by, cx, cy, dx, dy) {
 }
 
 const segmentBoundsCache = new WeakMap();
+const SEGMENT_BLOCK = 12;
+
+function boxDistanceSq(a, b) {
+  const dx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+  const dy = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
+  return dx * dx + dy * dy;
+}
 
 function strokeSegments(points) {
-  let segments = segmentBoundsCache.get(points);
-  if (segments) return segments;
-  segments = [];
+  const cached = segmentBoundsCache.get(points);
+  if (cached) return cached;
+  const segments = [], blocks = [];
   for (let index = 0; index < points.length; index += 1) {
     const a = points[index], next = points[index + 1];
     const b = next && !next.move ? next : a;
@@ -567,8 +586,19 @@ function strokeSegments(points) {
     segments.push({ a, b, minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x),
       minY: Math.min(a.y, b.y), maxY: Math.max(a.y, b.y) });
   }
-  segmentBoundsCache.set(points, segments);
-  return segments;
+  for (let start = 0; start < segments.length; start += SEGMENT_BLOCK) {
+    const end = Math.min(start + SEGMENT_BLOCK, segments.length);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = start; i < end; i++) {
+      const s = segments[i];
+      minX = Math.min(minX,s.minX); maxX = Math.max(maxX,s.maxX);
+      minY = Math.min(minY,s.minY); maxY = Math.max(maxY,s.maxY);
+    }
+    blocks.push({start,end,minX,minY,maxX,maxY});
+  }
+  const index = {segments,blocks};
+  segmentBoundsCache.set(points, index);
+  return index;
 }
 
 function strokeSeparation(a, b) {
@@ -577,33 +607,37 @@ function strokeSeparation(a, b) {
   if (pa.length === 0 || pb.length === 0) {
     return { dx: Infinity, dy: Infinity, distance: Infinity };
   }
-  let best = null;
-  const segmentsA = strokeSegments(pa), segmentsB = strokeSegments(pb);
-  for (const segmentA of segmentsA) {
-    const a1 = segmentA.a, a2 = segmentA.b;
-    for (const segmentB of segmentsB) {
-      const dx = Math.max(0, segmentA.minX - segmentB.maxX, segmentB.minX - segmentA.maxX);
-      const dy = Math.max(0, segmentA.minY - segmentB.maxY, segmentB.minY - segmentA.maxY);
-      if (best && dx * dx + dy * dy >= best.distanceSq) continue;
-      const b1 = segmentB.a, b2 = segmentB.b;
-      const result = closestPointsBetweenSegments(
-        a1.x,
-        a1.y,
-        a2.x,
-        a2.y,
-        b1.x,
-        b1.y,
-        b2.x,
-        b2.y
-      );
-      if (!best || result.distanceSq < best.distanceSq) {
-        best = result;
-        if (best.distanceSq === 0) {
-          return { dx: 0, dy: 0, distance: 0 };
+  // Preserve the exhaustive traversal order: equally close pairs can have
+  // different dx/dy, which affects the anisotropic clustering threshold.
+  const first = strokeSegments(pa), second = strokeSegments(pb);
+  let bestA, bestB, distanceSq = Infinity;
+  const candidates = [];
+  for (const block of first.blocks) {
+    candidates.length = 0;
+    for (const other of second.blocks) {
+      if (!bestA || boxDistanceSq(block, other) < distanceSq) candidates.push(other);
+    }
+    if (!candidates.length) continue;
+    for (let i = block.start; i < block.end; i++) {
+      const segmentA = first.segments[i], a1 = segmentA.a, a2 = segmentA.b;
+      for (const other of candidates) {
+        if (bestA && boxDistanceSq(segmentA, other) >= distanceSq) continue;
+        for (let j = other.start; j < other.end; j++) {
+          const segmentB = second.segments[j];
+          if (bestA && boxDistanceSq(segmentA, segmentB) >= distanceSq) continue;
+          const b1 = segmentB.a, b2 = segmentB.b;
+          let d = segmentSegmentDistanceSq(a1.x,a1.y,a2.x,a2.y,b1.x,b1.y,b2.x,b2.y);
+          if (Number.isNaN(d)) d = closestPointsBetweenSegments(a1.x,a1.y,a2.x,a2.y,b1.x,b1.y,b2.x,b2.y).distanceSq;
+          if (d === 0) return { dx: 0, dy: 0, distance: 0 };
+          if (!bestA || d < distanceSq) {
+            bestA = segmentA; bestB = segmentB; distanceSq = d;
+          }
         }
       }
     }
   }
+  const best = closestPointsBetweenSegments(bestA.a.x,bestA.a.y,bestA.b.x,bestA.b.y,
+    bestB.a.x,bestB.a.y,bestB.b.x,bestB.b.y);
   return {
     dx: best.pointB.x - best.pointA.x,
     dy: best.pointB.y - best.pointA.y,
@@ -624,7 +658,7 @@ function pointToCell(x, y, cellSize) {
   return [Math.floor(x / cellSize), Math.floor(y / cellSize)];
 }
 
-function rasterizeStroke(points, cellSize) {
+function rasterizeStroke(points, cellSize, sketch = false) {
   const cells = new Set();
   if (!Array.isArray(points) || points.length === 0 || !Number.isFinite(cellSize) || cellSize <= 0) {
     return cells;
@@ -633,15 +667,14 @@ function rasterizeStroke(points, cellSize) {
     let start = 0;
     for (let end = 1; end <= points.length; end += 1) {
       if (end < points.length && !points[end].move) continue;
-      for (const key of rasterizeStroke(points.slice(start, end), cellSize)) cells.add(key);
+      for (const key of rasterizeStroke(points.slice(start, end), cellSize, sketch)) cells.add(key);
       start = end;
     }
     return cells;
   }
-  // Keep a seed for dots/short marks. An additional voxel needs at least 40%
-  // of one cell side in travelled ink; a corner graze or endpoint is not ink.
+  // Measure ink length inside each cell, retaining one seed for dots and short marks.
   const lengths = new Map();
-  const threshold = cellSize * 0.4;
+  const threshold = cellSize * (sketch ? 0.75 : 0.4);
   for (let i = 0; i < points.length - 1; i += 1) {
     const a = points[i];
     const b = points[i + 1];
@@ -683,12 +716,18 @@ function rasterizeStroke(points, cellSize) {
 }
 
 function dilateCellSet(cells, radiusCells) {
+  return require('./cooperative').drain(dilateCellSteps(cells,radiusCells));
+}
+
+function* dilateCellSteps(cells, radiusCells) {
   if (!Number.isFinite(radiusCells) || radiusCells <= 0) {
     return new Set(cells);
   }
   const radius = Math.round(radiusCells);
   const result = new Set();
+  let count=0;
   for (const key of cells) {
+    if (++count%256===0) yield;
     const [cx, cy] = parseCellKey(key);
     for (let dx = -radius; dx <= radius; dx += 1) {
       for (let dy = -radius; dy <= radius; dy += 1) {
@@ -727,7 +766,54 @@ function closeCellSet(cells, radiusCells) {
   if (!Number.isFinite(radiusCells) || radiusCells <= 0) {
     return new Set(cells);
   }
+  const radius = Math.round(radiusCells);
+  if (cells instanceof Set && cells.size && cells.size <= 32768 && radius > 0 && radius <= 16) {
+    const result = closeLocalCells(cells, radius);
+    if (result) return result;
+  }
   return erodeCellSet(dilateCellSet(cells, radiusCells), radiusCells);
+}
+
+// Small fields account for most grid rebuilding. Keep the expanded footprint in
+// a bounded byte array instead of allocating string keys for every neighbour.
+// The insertion order of the original dilation is significant to grid owners.
+function closeLocalCells(cells, radius) {
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  const points = [];
+  for (const key of cells) {
+    const [x,y] = parseCellKey(key);
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) ||
+        Math.max(Math.abs(x),Math.abs(y)) > Number.MAX_SAFE_INTEGER - 2*radius) return null;
+    left = Math.min(left,x); right = Math.max(right,x);
+    top = Math.min(top,y); bottom = Math.max(bottom,y);
+    points.push(x,y);
+  }
+  const width = right-left+1+2*radius, height = bottom-top+1+2*radius;
+  const area = width*height;
+  if (area > 65536 || area > 4*cells.size*(2*radius+1)**2) return null;
+  const filled = new Uint8Array(area), order = new Uint16Array(area);
+  let count = 0;
+  for (let i=0;i<points.length;i+=2) {
+    const start = (points[i]-left)*height + (points[i+1]-top);
+    for (let dx=0;dx<=2*radius;dx++) {
+      const column = start+dx*height;
+      for (let p=column;p<=column+2*radius;p++) if (!filled[p]) {
+        filled[p]=1;
+        order[count++]=p;
+      }
+    }
+  }
+  const closed = new Set();
+  next: for (let i=0;i<count;i++) {
+    const p = order[i], x = Math.floor(p/height), y = p%height;
+    if (x<radius || x>=width-radius || y<radius || y>=height-radius) continue;
+    for (let dx=-radius;dx<=radius;dx++) {
+      const centre = p+dx*height;
+      for (let q=centre-radius;q<=centre+radius;q++) if (!filled[q]) continue next;
+    }
+    closed.add(cellKey(left+(x-radius),top+(y-radius)));
+  }
+  return closed;
 }
 
 function fillLCorners(cells) {
@@ -836,20 +922,34 @@ function blockCellSet(cells, options = {}) {
   return result;
 }
 
+function isBoundaryCell(cells, key) {
+  const [cx, cy] = parseCellKey(key);
+  return !cells.has(cellKey(cx + 1, cy)) || !cells.has(cellKey(cx - 1, cy)) ||
+    !cells.has(cellKey(cx, cy + 1)) || !cells.has(cellKey(cx, cy - 1));
+}
+
 function extractBoundary(cells) {
   const boundary = new Set();
-  for (const key of cells) {
-    const [cx, cy] = parseCellKey(key);
-    if (
-      !cells.has(cellKey(cx + 1, cy)) ||
-      !cells.has(cellKey(cx - 1, cy)) ||
-      !cells.has(cellKey(cx, cy + 1)) ||
-      !cells.has(cellKey(cx, cy - 1))
-    ) {
-      boundary.add(key);
+  for (const key of cells) if (isBoundaryCell(cells, key)) boundary.add(key);
+  return boundary;
+}
+
+// Adding cells can only hide existing edges at their four neighbours.
+function extendCellBoundary(cells, boundary, additions) {
+  const changed = new Set();
+  for (const key of additions) {
+    if (cells.has(key)) continue;
+    cells.add(key);
+    changed.add(key);
+    const [x, y] = parseCellKey(key);
+    for (const neighbour of [cellKey(x - 1, y), cellKey(x + 1, y), cellKey(x, y - 1), cellKey(x, y + 1)]) {
+      if (boundary.has(neighbour)) changed.add(neighbour);
     }
   }
-  return boundary;
+  for (const key of changed) {
+    if (isBoundaryCell(cells, key)) boundary.add(key);
+    else boundary.delete(key);
+  }
 }
 
 function cellPairs(cells) {
@@ -923,8 +1023,10 @@ module.exports = {
   createId,
   createStroke,
   dilateCellSet,
+  dilateCellSteps,
   erodeCellSet,
   expandBBox,
+  extendCellBoundary,
   extractBoundary,
   fillLCorners,
   isValidBBox,

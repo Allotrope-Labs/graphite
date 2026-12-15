@@ -66,7 +66,7 @@ class ContentReservePanel extends PenPanel {
       concealed: polygons, isFragmentVisible: semanticFilter });
     // Saved active marks and restoring reserve pieces share ONE opacity pass.
     // A second translucent path over the active layer would darken intersections.
-    const original = this.view.highlightRenderer?.path;
+    const original = this.view.highlightRenderer?.composite || this.view.highlightRenderer?.path;
     const coverage = highlightCoverage(marks, { includeReserves: true, fragmentIds: fragments, transform: preview.transform, concealed: polygons,
       isFragmentVisible: (fragment, mark) => semanticFilter(fragment, mark) && (reserved(fragment) || !!original && fragment.placement.kind === "active" && activeFilter?.(fragment, mark) !== false) });
     if (coverage.d) {

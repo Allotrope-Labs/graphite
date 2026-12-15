@@ -9,6 +9,33 @@ function retainedStrokes(document) {
 function retainedIds(document) {
   return new Set(retainedStrokes(document).flatMap(strokeIdentityIds).concat(document.retainedStrokeIds || []));
 }
+
+// A single pruning pass can resolve hundreds of groups. Use positions (not
+// IDs) to preserve order and ambiguous matches across the page and reserves.
+// This snapshot is never installed in the live document's spatial index.
+function* retainedIndexSteps(document) {
+  const strokes = retainedStrokes(document), aliases = new Map();
+  const retained = new Set(document.retainedStrokeIds || []);
+  for (let i=0; i<strokes.length; i++) {
+    for (const id of strokeIdentityIds(strokes[i])) {
+      let matches = aliases.get(id);
+      if (!matches) aliases.set(id, matches=[]);
+      matches.push(i);
+    }
+    if ((i+1)%128===0) yield;
+  }
+  return {
+    has: id => aliases.has(id) || retained.has(id),
+    resolve(ids) {
+      const positions = new Set();
+      for (const id of ids) for (const i of aliases.get(id) || []) positions.add(i);
+      return [...positions].sort((a,b)=>a-b).map(i=>strokes[i]);
+    }
+  };
+}
+function retainedIndex(document) {
+  return require('./cooperative').drain(retainedIndexSteps(document));
+}
 function retainedNodes(document) { return document.nodes.concat((document.contentReserves || []).flatMap(reserve => reserve.nodes || [])); }
 function editNodeReferences(nodes, update) {
   const edit = node => {
@@ -41,4 +68,4 @@ function applyReserveReferences(document, references) {
     return { ...reserve, nodes: reserve.nodes.map(node => update(node, nodes.get(node.id))) };
   });
 }
-module.exports = { retainedStrokes, retainedIds, retainedNodes, editNodeReferences, nodeReferences, applyReserveReferences };
+module.exports = { retainedStrokes, retainedIds, retainedIndex, retainedIndexSteps, retainedNodes, editNodeReferences, nodeReferences, applyReserveReferences };

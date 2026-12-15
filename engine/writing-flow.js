@@ -40,7 +40,6 @@ function writingContext(stroke, content, options = {}) {
       // evidence of horizontal writing progression. Existing words still
       // protect their later stems, dots and crossbars.
       if(overlapX>Math.min(a.maxX-a.minX,b.maxX-b.minX)*.3)continue;
-      if(options.symbolPair?.(stroke,other))continue;
     }
     const advance=Math.abs((a.minX+a.maxX-b.minX-b.maxX)/2);
     const inline=sameLine&&dx<=Math.max(cell*.8,Math.min(height,h)*.7)&&
@@ -48,7 +47,10 @@ function writingContext(stroke, content, options = {}) {
     const nextLine=other.writingText&&gap<=FLOW_GAP_MS&&
       a.minY>=b.minY+Math.min(height,h)*.65&&a.minY-b.maxY<Math.max(height,h)&&
       Math.abs(a.minX-b.minX)<cell*5;
-    if((inline||nextLine)&&(!endpointsMeet(stroke,other)||other.writingText))peers.push(other);
+    if((inline||nextLine)&&(!endpointsMeet(stroke,other)||other.writingText)){
+      if(!other.writingText && options.symbolPair?.(stroke,other))continue;
+      peers.push(other);
+    }
   }
   return {text:peers.length>0,peers};
 }

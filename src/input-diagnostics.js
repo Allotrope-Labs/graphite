@@ -7,12 +7,14 @@ function captureInputDiagnostics(view, onComplete) {
     : target === document ? "document" : target === window ? "window"
     : view.scrollEl.contains(target) ? "canvas-child" : "outside";
   const record = event => {
-    const spaceKey = (event.type === "keydown" || event.type === "keyup") && (event.code === "Space" || event.key === " ");
-    if ((event.type === "keydown" || event.type === "keyup") && (!spaceKey || view.app?.workspace.activeLeaf !== view.leaf)) return;
+    const keyboard = event.type === "keydown" || event.type === "keyup";
+    const spaceKey = keyboard && (event.code === "Space" || event.key === " ");
+    const upperKey = keyboard && event.code === "F8";
+    if (keyboard && (!(spaceKey || upperKey) || view.app?.workspace.activeLeaf !== view.leaf)) return;
     const scope = targetName(event.target);
     const pointerId = event.pointerId ?? null;
     const active = pointerId !== null && (pointerId === view.activePointerId || pointerId === view.panState?.pointerId);
-    if (scope === "outside" && !active && !spaceKey && !(view.panState && event.type.startsWith("mouse")) && event.type !== "blur") return;
+    if (scope === "outside" && !active && !keyboard && !(view.panState && event.type.startsWith("mouse")) && event.type !== "blur") return;
     const time = Math.round(window.performance.now() - started);
     if (/move|rawupdate/.test(event.type)) {
       const key = `${event.type}:${pointerId}:${event.buttons}`;
@@ -41,6 +43,7 @@ function captureInputDiagnostics(view, onComplete) {
       panPointerId:view.panState?.pointerId ?? null, panTarget:view.panState?.captureTarget ? targetName(view.panState.captureTarget) : null,
       scrollLeft:view.scrollEl.scrollLeft, scrollTop:view.scrollEl.scrollTop, zoom:view.zoom,
       spaceKey:spaceKey ? event.type : null, spaceHeld:view.spaceHeld,
+      upperKey:upperKey ? event.type : null, quickEditing:Boolean(view.toolHost?.quickEditing), sketchMode:view.sketchMode,
       panMode:view.panState?.mode ?? null,
       svgCapture:pointerId !== null && view.svg.hasPointerCapture(pointerId),
       scrollCapture:pointerId !== null && view.scrollEl.hasPointerCapture(pointerId) });
@@ -63,7 +66,9 @@ function captureInputDiagnostics(view, onComplete) {
       durationMs:Math.round(window.performance.now()-started), limit:2000, events } : null);
   };
   timer = window.setTimeout(stop, 15000);
-  return { stop };
+  // Upper-button handlers stop immediate propagation before the listeners
+  // above. They forward only the events they consumed to the same recorder.
+  return { stop, record };
 }
 
 module.exports = { captureInputDiagnostics };

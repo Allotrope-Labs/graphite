@@ -1,3 +1,39 @@
+const { packedCost } = require('./immutable-settings');
+
+// A patch excludes unchanged fields. Positions refer to the destination array,
+// so non-adjacent merges, splits and changes of order round-trip exactly.
+function compactFields(entry) {
+  const {before,after} = entry;
+  if (!before?.nodes || !after?.nodes || before.fieldPatch || after.fieldPatch) return entry;
+  const positions = new Map(before.nodes.map((node,i) => [node.id,i]));
+  if (positions.size !== before.nodes.length || new Set(after.nodes.map(n=>n.id)).size !== after.nodes.length) return entry;
+  const common = new Set();
+  let previous = -1;
+  for (const node of after.nodes) {
+    const pos = positions.get(node.id);
+    if (pos > previous && require('./cooperative').equalValue(node,before.nodes[pos])) { common.add(node.id); previous = pos; }
+  }
+  if (!common.size) return entry;
+  function side(state, other) {
+    const nodes = [], offsets = [];
+    state.nodes.forEach((node,i) => {
+      if (!common.has(node.id)) { nodes.push(node); offsets.push(i); }
+    });
+    const remove = other.nodes.filter(node => !common.has(node.id)).map(node => node.id);
+    return {...state,nodes,fieldPatch:{offsets,remove}};
+  }
+  return {...entry,before:side(before,after),after:side(after,before)};
+}
+
+function expandFields(state,current) {
+  if (!state.fieldPatch) return state;
+  const {fieldPatch,...snapshot} = state;
+  const removed = new Set(fieldPatch.remove);
+  const nodes = current.filter(node=>!removed.has(node.id));
+  for (const [i,offset] of fieldPatch.offsets.entries()) nodes.splice(offset,0,state.nodes[i]);
+  return {...snapshot,nodes};
+}
+
 class HistoryStack {
   constructor(limit = 200, maxBytes = 64 * 1024 * 1024) {
     this.limit = limit;
@@ -11,7 +47,8 @@ class HistoryStack {
     if(!value||typeof value!=="object")return;
     const cached=this.retained.get(value);
     if(cached){cached.refs++;return;}
-    const values=Object.values(value),cost=48+values.reduce((n,v)=>n+(typeof v==="string"?v.length*2:8),0);
+    const packed = Array.isArray(value) && packedCost(value);
+    const values=packed ? [] : Object.values(value),cost=packed || 48+values.reduce((n,v)=>n+(typeof v==="string"?v.length*2:8),0);
     this.retained.set(value,{refs:1,cost});this.bytes+=cost;
     for(const child of values)this.retain(child);
   }
@@ -19,6 +56,7 @@ class HistoryStack {
     const cached=this.retained.get(value);if(!cached)return;
     if(--cached.refs)return;
     this.retained.delete(value);this.bytes-=cached.cost;
+    if(Array.isArray(value) && packedCost(value))return;
     for(const child of Object.values(value))if(child&&typeof child==="object")this.release(child);
   }
 
@@ -26,12 +64,32 @@ class HistoryStack {
     if (!entry) {
       return;
     }
+    entry = compactFields(entry);
     this.revision++;
     for(const removed of this.entries.splice(this.index))this.release(removed);
     this.retain(entry);
     this.entries.push(entry);
     while(this.entries.length>1&&(this.entries.length>this.limit||this.bytes>this.maxBytes))this.release(this.entries.shift());
     this.index = this.entries.length;
+  }
+
+  // A rename updates both branches, including shared before/after snapshots.
+  // Never mutate a retained graph: release must see the original children.
+  rebase(map) {
+    const states = new Map();
+    const rewrite = state => {
+      if (!states.has(state)) states.set(state,map(state));
+      return states.get(state);
+    };
+    const replacements = this.entries.map(entry=>{
+      const before = rewrite(entry.before), after = rewrite(entry.after);
+      return before===entry.before && after===entry.after ? entry : {...entry,before,after};
+    });
+    if (replacements.every((entry,i)=>entry===this.entries[i])) return;
+    for(const entry of replacements)this.retain(entry);
+    for(const entry of this.entries)this.release(entry);
+    this.entries = replacements;
+    this.revision++;
   }
 
   undo() {
@@ -46,8 +104,8 @@ class HistoryStack {
   // Materialize the intermediate pen state only when formatting is undone.
   // Keep any later redo entries, including edits made after a preview.
   splitFormatting(count, stroke, raw, formatted) {
-    const ink = { label:"stroke", before:stroke.before, after:raw };
-    const fit = { label:this.entries[this.index - 1].label, before:raw, after:formatted };
+    const ink = compactFields({ label:"stroke", before:stroke.before, after:raw });
+    const fit = compactFields({ label:this.entries[this.index - 1].label, before:raw, after:formatted });
     this.retain(ink);
     this.retain(fit);
     for (const entry of this.entries.splice(this.index - count, count, ink, fit)) this.release(entry);
@@ -115,4 +173,4 @@ class HistoryStack {
   }
 }
 
-module.exports = { HistoryStack };
+module.exports = { HistoryStack, expandFields };

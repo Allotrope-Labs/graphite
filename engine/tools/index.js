@@ -60,7 +60,6 @@ class TransformSession {
     this.engine = tools.engine;
     this.document = this.engine.document; this.history = this.engine.history;
     this.historyIndex = this.history.index; this.historyHead = this.history.entries.at(-1);
-    this.before = options.before || this.engine.document.captureHistoryState();
     this.selection = options.selection || tools.resolver.selection(nodeIds);
     if (!this.selection.strokeIds.length) throw new Error("Нет штрихов для трансформации");
     // UI gestures stage their frozen membership and transform parameters. The
@@ -68,7 +67,15 @@ class TransformSession {
     this.deferred = options.deferred === true;
     this.remapSplits = options.remapSplits === true; this.splitNodeIds = new Map();
     const ids = new Set(this.selection.strokeIds), document = this.engine.document, sourceNodes = options.sourceNodes || document.nodes, next = [];
-    for (const node of sourceNodes) {
+    const affected = new Set(sourceNodes.filter(node=>node.strokes.some(stroke=>ids.has(stroke.id))));
+    const whole = [...affected].every(node=>node.strokes.every(stroke=>ids.has(stroke.id)));
+    if (whole && !options.before && !options.sourceNodes && !options.sourceWet && !options.remapSplits &&
+      !document.wetStrokes.some(stroke=>ids.has(stroke.id)) && document.canUpdateFields([...affected])) {
+      this.fields = new Set([...affected].map(node=>node.id));
+    }
+    this.before = options.before || document.captureHistoryState({fields:this.fields});
+    if (!whole) for (const node of sourceNodes) {
+      if (!affected.has(node)) { next.push(node); continue; }
       const moving = node.strokes.filter(stroke => ids.has(stroke.id));
       if (!moving.length || moving.length === node.strokes.length) { next.push(node); continue; }
       const stationary = node.strokes.filter(stroke => !ids.has(stroke.id));
@@ -99,17 +106,21 @@ class TransformSession {
       })).concat({ id: createId("separation"), leftPartIds: stationaryParts.map(part => part.id), rightPartIds: movingParts.map(part => part.id) });
       next.push(left, right);
     }
-    this.partitioned = next.length !== sourceNodes.length;
-    if (this.deferred) this.draftNodes = next;
+    this.partitioned = !whole && next.length !== sourceNodes.length;
+    if (this.deferred) this.draftNodes = whole ? sourceNodes.slice() : next;
     else if (this.partitioned) {
       document.nodes = next;
       document.separations = this.nextSeparations;
       document.rebuildIndexesAndGrid();
     }
-    this.originals = copy(next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
+    this.originals = copy(whole ? [...affected] : next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
     this.wetOriginals = copy((options.sourceWet || document.wetStrokes).filter(stroke => ids.has(stroke.id)));
-    this.stationaryEllipseIds = sourceNodes.flatMap(node => node.strokes).concat(options.sourceWet || document.wetStrokes)
-      .filter(stroke => stroke.primitive === "ellipse" && stroke.ellipse && !ids.has(stroke.id)).map(stroke => stroke.id);
+    this.stationaryEllipseIds = [];
+    const collect = stroke => {
+      if (stroke.primitive === 'ellipse' && stroke.ellipse && !ids.has(stroke.id)) this.stationaryEllipseIds.push(stroke.id);
+    };
+    for (const node of sourceNodes) node.strokes.forEach(collect);
+    (options.sourceWet || document.wetStrokes).forEach(collect);
     this.reserveOriginals = (options.reserves || document.contentReserves).slice();
     this.highlightOriginals = options.highlights || document.highlights;
     this.highlightFragmentIds = this.engine.highlights.fragmentIdsForStrokes(
@@ -172,7 +183,7 @@ class TransformSession {
       return [node.id, node];
     }));
     this.applied = true;
-    const liveNodes = new Map(this.engine.document.nodes.map(node => [node.id,node]));
+    const liveNodes = this.engine.document.nodeIndex;
     this.engine.document.nodes = (this.draftNodes || this.engine.document.nodes).map(node => replacements.get(node.id) ||
       (this.remapSplits && !this.splitNodeIds.has(node.id) ? liveNodes.get(node.id) : null) || node);
     if (this.wetOriginals.length) {
@@ -186,7 +197,8 @@ class TransformSession {
     }
     if (this.nextSeparations) this.engine.document.separations = this.nextSeparations;
     if (this.remapSplits && this.splitNodeIds.size) require("./field-topology").remapSplitReferences(this.engine.document, this.splitNodeIds);
-    this.engine.document.rebuildIndexesAndGrid();
+    if (this.fields) this.document.updateFields(this.nodeIds.map(id=>liveNodes.get(id)),[...replacements.values()]);
+    else this.engine.document.rebuildIndexesAndGrid();
     return true;
   }
 
@@ -201,7 +213,7 @@ class TransformSession {
       this.closed = true; return false;
     }
     if (this.deferred) this.applyTransform();
-    this.tools.record(this.label || "transform", this.before);
+    this.tools.record(this.label || "transform", this.before, this.fields);
     this.closed = true;
     return true;
   }
@@ -216,11 +228,11 @@ class TransformSession {
 class FieldTools {
   constructor(engine) { this.engine = engine; this.resolver = new FieldResolver(engine); }
 
-  record(label, before) {
+  record(label, before, fields = null) {
     this.engine.recentGestureStrokes = [];
     this.engine.primitiveCache = new WeakMap();
     this.engine.pipeline = this.engine.createPipeline();
-    this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState() });
+    this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState({fields}) });
   }
 
   beginTransform(nodeIds, options) { return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options); }
@@ -263,7 +275,11 @@ class FieldTools {
     const document = this.engine.document;
     const ids = new Set(nodeIds), nodes = document.nodes.filter(node => ids.has(node.id));
     if (nodes.length < 2) return null;
-    const before = document.captureHistoryState(), topologies = nodes.map(topologyOf);
+    const remapped = new Map(nodes.slice(1).map(node=>[node.id,nodes[0].id]));
+    const dependents = document._content?.valid(document) ? document.content.dependents(remapped.keys()) :
+      require('../content-index').ContentIndex.dependents(document.nodes,remapped.keys());
+    const fields = document.canUpdateFields(nodes) ? new Set([...nodes,...dependents].map(node=>node.id)) : null;
+    const before = document.captureHistoryState({fields}), topologies = nodes.map(topologyOf);
     const topology = { parts: topologies.flatMap(item => item.parts), joins: topologies.flatMap(item => item.joins) };
     // nearest() measures center to center, one cell more than the empty gap.
     const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 6;
@@ -289,9 +305,10 @@ class FieldTools {
         rightOutside.length && { ...item, id: createId("separation"), leftPartIds: leftInside, rightPartIds: rightOutside }].filter(Boolean);
     });
     document.nodes = document.nodes.flatMap(node => node.id === merged.id ? [merged] : ids.has(node.id) ? [] : [node]);
-    remapNodeReferences(require("../retained-content").retainedNodes(document), new Map(nodes.slice(1).map(node => [node.id, merged.id])));
-    document.rebuildIndexesAndGrid();
-    this.record("paperclip", before);
+    remapNodeReferences([merged,...[...dependents].filter(node=>!ids.has(node.id)),
+      ...document.contentReserves.flatMap(reserve=>reserve.nodes)],remapped);
+    document.updateFields(nodes,[merged]);
+    this.record("paperclip", before, fields);
     return merged;
   }
 
@@ -299,9 +316,12 @@ class FieldTools {
     const path = (Array.isArray(points) ? points : []).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
     if (path.length < 2 || path.every(p => Math.hypot(p.x - path[0].x, p.y - path[0].y) < 1)) return null;
     const document = this.engine.document, next = [], splits = [], newSeparations = [], bbox = computeBBox(path);
-    let before = null;
+    const candidates = this.resolver.candidates(bbox,document.cellSize);
+    const previous = [], changedNodes = [];
+    let separations = document.separations;
     let removedJoins = 0;
     for (const node of document.nodes) {
+      if (candidates && !candidates.has(node.id) && !this.resolver.needsDirectTest(node)) { next.push(node); continue; }
       const exposed = this.resolver.interactionNode(node);
       if (!exposed) { next.push(node); continue; }
       // The gesture must touch an occupied voxel (or a join). Use the existing
@@ -339,9 +359,9 @@ class FieldTools {
         joins.push({ ...join, fromPartId: endpoint(join.fromPartId, join.a), toPartId: endpoint(join.toPartId, join.b) });
       }
       if (!changed) { next.push(node); continue; }
-      before ||= document.captureHistoryState();
+      previous.push(node);
       // Keep all previous exclusions when a part acquires new identities.
-      document.separations = document.separations.map(item => ({ ...item,
+      separations = separations.map(item => ({ ...item,
         leftPartIds: item.leftPartIds.flatMap(id => remapping.has(id) ? remapping.get(id).map(part => part.id) : [id]),
         rightPartIds: item.rightPartIds.flatMap(id => remapping.has(id) ? remapping.get(id).map(part => part.id) : [id]) }));
       // A path around a gesture endpoint must not re-connect newly separated
@@ -353,13 +373,15 @@ class FieldTools {
         compatibleJoins.filter(join => ids.has(join.fromPartId) && ids.has(join.toPartId)), i === 0 ? node.id : createId("node")));
       for (let i = 0; i < results.length; i++) for (let j = i + 1; j < results.length; j++) newSeparations.push({ id: createId("separation"),
         leftPartIds: [...partIds(results[i])], rightPartIds: [...partIds(results[j])] });
-      next.push(...results); splits.push(...results.map(result => result.id));
+      next.push(...results); changedNodes.push(...results); splits.push(...results.map(result => result.id));
     }
     if (!splits.length && !removedJoins) return null;
+    const fields = document.canUpdateFields(previous) && document.canUpdateFields(changedNodes) ? new Set(splits) : null;
+    const before = document.captureHistoryState({fields});
     document.nodes = next;
-    document.separations = document.separations.concat(newSeparations);
-    document.rebuildIndexesAndGrid();
-    this.record("scissors", before);
+    document.separations = separations.concat(newSeparations);
+    document.updateFields(previous,changedNodes);
+    this.record("scissors", before,fields);
     return { nodeIds: splits, removedJoins };
   }
 }

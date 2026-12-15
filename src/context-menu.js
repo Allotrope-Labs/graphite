@@ -115,8 +115,9 @@ class ContextMenu {
     // a frame is painted, without retaining an unbounded tree of old pages.
     if (changing && this.pageTransitionDepth >= 2) this.finishPageTransition();
     const depth = (this.pageTransitionDepth || 0) + 1;
-    const style = changing && this.win.getComputedStyle(this.element);
-    const before = changing && this.element.animate && this.surface.animate && !this.view.motionQuery?.matches &&
+    const animate = changing && this.element.animate && this.surface.animate && !this.view.motionQuery?.matches;
+    const style = animate && this.win.getComputedStyle(this.element);
+    const before = animate &&
       style.visibility !== "hidden" && style.display !== "none" ? { rect: this.element.getBoundingClientRect(), snapshot: cloneMenuSurface(this.element) } : null;
     if (changing) this.finishPageTransition();
     const previous = this.pages.get(this.page);
@@ -174,10 +175,10 @@ class ContextMenu {
     this.updateControlExpansion();
     const rect = this.element.getBoundingClientRect(), anchor = this.anchor || { right: viewport.left + 8, bottom: viewport.top + 8 };
     const measuredWidth = Math.min(width, rect.width || width), measuredHeight = Math.min(this.collapsedMaxHeight, (rect.height || rect.bottom - rect.top || 240) - expansion);
-    this.element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - measuredWidth - 8, anchor.right + 6))}px`;
     // Double-tap menus place the divider below their measured heading just
     // above the drawing crosshair. Relative rects cancel the slider transform.
     const headerBottom = this.unfold ? this.header.getBoundingClientRect().bottom - rect.top : 0;
+    this.element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - measuredWidth - 8, anchor.right + 6))}px`;
     const scale = this.win.devicePixelRatio || 1;
     // The 24 px cursor SVG starts painting 1 px inside its box; use the same
     // physical-pixel rounding as CanvasCursor.paint(), including at zoom.

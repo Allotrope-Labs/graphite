@@ -51,11 +51,17 @@ function reconcileHighlights(document) {
   return changed;
 }
 
-function ownershipFields(document) {
+function ownershipFields(document, sketch = false) {
   const fields = document.nodes.map(node => ({ node,strokes:node.strokes,bbox:node.bbox,cells:node.vdb?.cells,size:node.vdb?.cellSize,
     primitive:node.primitive,ellipse:node.ellipse }))
     .concat(document.wetStrokes.map(stroke => ({ strokes:[stroke],bbox:stroke.bbox,primitive:stroke.primitive,ellipse:stroke.ellipse })));
-  return fields.map(field => {
+  return fields.flatMap(field => {
+    const strokes = field.strokes.filter(stroke => !!stroke.sketch === sketch);
+    if (!strokes.length) return [];
+    if (strokes.length !== field.strokes.length) {
+      // Don't attach through the opposite side of a manually clipped field.
+      field = { ...field, strokes, cells: null };
+    }
     let box = field.bbox && {...field.bbox};
     for (const [x,y] of field.cells || []) {
       if (!box) box = {minX:x*field.size,minY:y*field.size,maxX:(x+1)*field.size,maxY:(y+1)*field.size};
@@ -102,8 +108,8 @@ function fragmentHighlight(points,document,nib = HIGHLIGHT_NIB) {
   return require("./cooperative").drain(fragmentHighlightSteps(points,document,nib));
 }
 
-function* fragmentHighlightSteps(points,document,nib = HIGHLIGHT_NIB) {
-  const fields = ownershipFields(document), runs = [];
+function* fragmentHighlightSteps(points,document,nib = HIGHLIGHT_NIB, sketch = false) {
+  const fields = ownershipFields(document, sketch), runs = [];
   // A bounded broad phase keeps a long marker independent of distant fields.
   const size = Math.max(64,document.cellSize*4), buckets = new Map(), overflow = [];
   const range = box => [Math.floor(box.minX/size),Math.floor(box.minY/size),Math.floor(box.maxX/size),Math.floor(box.maxY/size)];

@@ -167,7 +167,7 @@ function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
   const cache = contactCache(points, state);
   const regions = eraseRegions(points,state), regionVersion = cache.lasso.version;
   const bboxOfGesture = cache?.bbox || computeBBox(points);
-  if(typeof strokes==="function")strokes=strokes();
+  if(typeof strokes==="function")strokes=strokes(bboxOfGesture);
   if(!strokes.length)return [];
   const tails = new Map();
   const touching = strokes.filter((stroke) => {

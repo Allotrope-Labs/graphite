@@ -5,7 +5,7 @@ const { pruneStrokeWidthModifiers } = require("./stroke-width-modifiers");
 const { pruneFlashcards } = require("./flashcards");
 const { pruneFileLinks } = require("./file-links");
 const { pruneStrokeColorGroups } = require("./stroke-color-groups");
-const { retainedIds } = require("./retained-content");
+const { retainedIndexSteps } = require("./retained-content");
 
 const stringIds = value => [...new Set((Array.isArray(value)?value:[]).filter(id=>typeof id==="string"&&id))];
 function normalizeStrokeLinks(raw) {
@@ -26,16 +26,21 @@ class StrokeLinks {
   constructor(engine) { this.engine=engine; }
   get all() { return this.engine.document.strokeLinks; }
   get(id) { return this.all.find(link=>link.id===id)||null; }
-  resolve(ids) { const selected=new Set(ids);return this.engine.getContentStrokes().filter(stroke=>resolvesStroke(stroke,selected)); }
+  resolve(ids) { return this.engine.document.content.resolve(ids); }
   sources(link) { return this.resolve(link?.sourceStrokeIds||[]); }
   targets(link) { return this.resolve(link?.targetStrokeIds||[]); }
-  sourceLink(stroke) { return this.all.find(link=>resolvesStroke(stroke,new Set(link.sourceStrokeIds)))||null; }
-  visibleStrokes() {
+  sourceLink(stroke) { return this.engine.document.content.groups(stroke,this.all,'sourceStrokeIds')[0] || null; }
+  visibleStrokes(subset) {
+    const document = this.engine.document;
+    const textOwner = stroke => document.content.owner.get(stroke)?.renderMode === 'text';
+    if (subset && !subset.some(textOwner)) return subset;
     const referenced=new Set(this.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds))
       .concat((this.engine.document.fileLinks || []).flatMap(group => group.sourceStrokeIds))
       .concat((this.engine.document.strokeTags || []).flatMap(group => group.strokeIds))
       .concat((this.engine.document.strokeWidthModifiers || []).flatMap(group => group.strokeIds),
         (this.engine.document.strokeColorGroups || []).flatMap(group => group.strokeIds), this.engine.editingInkIds || []));
+    if (subset) return subset.filter(stroke=>!textOwner(stroke) ||
+      document.content.owner.get(stroke).strokes.some(member=>resolvesStroke(member,referenced)));
     return this.engine.getWetStrokes().concat(this.engine.getNodes().flatMap(node=>
       node.renderMode!=="text"||node.strokes.some(stroke=>resolvesStroke(stroke,referenced))?node.strokes:[]));
   }
@@ -79,14 +84,19 @@ class StrokeLinks {
 
 // Run only at completed semantic edits, never at temporary wet->node transfers.
 function pruneStrokeLinks(document) {
-  pruneFileLinks(document);
-  pruneStrokeTags(document);
-  pruneStrokeWidthModifiers(document);
-  pruneFlashcards(document);
-  pruneStrokeColorGroups(document);
-  require("./markdown-embeds").pruneMarkdownEmbeds(document);
+  return require('./cooperative').drain(pruneLinkSteps(document));
+}
+function* pruneLinkSteps(document) {
+  const keys=['strokeLinks','fileLinks','strokeTags','strokeWidthModifiers','flashcards','strokeColorGroups','markdownEmbeds'];
+  if (!keys.some(key=>document[key]?.length)) return;
+  const available=yield* retainedIndexSteps(document);
+  for (const prune of [pruneFileLinks,pruneStrokeTags,pruneStrokeWidthModifiers,pruneFlashcards,
+    pruneStrokeColorGroups,require('./markdown-embeds').pruneMarkdownEmbeds]) {
+    yield;
+    prune(document,available);
+  }
   if(!document.strokeLinks.length)return;
-  const available=retainedIds(document),claimed=new Set();
+  const claimed=new Set();
   document.strokeLinks=normalizeStrokeLinks(document.strokeLinks).flatMap(link=>{
     const sourceStrokeIds=link.sourceStrokeIds.filter(id=>available.has(id)&&!claimed.has(id));
     if(!sourceStrokeIds.length)return [];
@@ -97,4 +107,4 @@ function pruneStrokeLinks(document) {
   });
 }
 
-module.exports={StrokeLinks,normalizeStrokeLinks,pruneStrokeLinks};
+module.exports={StrokeLinks,normalizeStrokeLinks,pruneStrokeLinks,pruneLinkSteps};

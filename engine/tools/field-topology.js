@@ -67,10 +67,12 @@ function inheritTopology(group) {
   if (!protectedNodes.length) return null;
   const parts = protectedNodes.flatMap(node => topologyOf(node).parts), joins = protectedNodes.flatMap(node => topologyOf(node).joins);
   const allStrokes = group.flatMap(node => node.strokes);
+  const byId = new Map(allStrokes.map(stroke => [stroke.id, stroke]));
   for (const node of group.filter(node => !protectedNodes.includes(node))) {
     // Fitted elements stay atomic parts. Nearby handwriting must not become
     // part of a glyph/arrow/container descriptor when the fields merge.
-    const contentParts = parts.filter(part => !part.descriptor.primitive);
+    const contentParts = parts.filter(part => !part.descriptor.primitive &&
+      !!byId.get(part.strokeIds[0])?.sketch === !!node.strokes[0]?.sketch);
     if (!contentParts.length) { parts.push(...topologyOf(node).parts); continue; }
     for (const stroke of node.strokes) {
       const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
@@ -114,7 +116,9 @@ function topologyCells(document, node, options) {
   for (const part of node.topology.parts) {
     const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
     const descriptor = { ...part.descriptor, strokes, bbox: bboxOfStrokes(strokes) };
-    for (const key of document.computeNodeCells(descriptor, options)) cells.add(key);
+    // The descriptor is ephemeral. The part is stable and the cell cache
+    // verifies geometry, layer, barrier policy and grid options independently.
+    for (const key of document.computeNodeCells(descriptor, options, part)) cells.add(key);
   }
   for (const join of node.topology.joins) if (join.kind === "bridge") {
     for (const key of rasterizeStroke([join.a, join.b], document.cellSize)) cells.add(key);

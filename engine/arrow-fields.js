@@ -55,29 +55,42 @@ function inkDistanceInRay(stroke, ray) {
 }
 
 function arrowFieldCandidates(nodes, cellSize, canvas) {
-  const arrows = nodes.flatMap((node, index) => {
-    const arrow = standaloneArrow(node), ray = arrow && tailRay(arrow, cellSize);
-    return ray ? [{ index, ray }] : [];
-  });
-  if (!arrows.length) return [];
-  const owners = new Map(), ink = [];
-  nodes.forEach((node, index) => {
-    const parts = node.topology?.parts || [{ descriptor: node, strokeIds: node.strokes.map(stroke => stroke.id) }];
-    for (const part of parts) for (const stroke of node.strokes) {
-      if (!part.strokeIds.includes(stroke.id) || (stroke.primitive || part.descriptor.primitive) === "arrow") continue;
-      owners.set(stroke, index); ink.push(stroke);
-    }
-  });
-  const spatial = new StrokeSpatialIndex(ink, cellSize * 4), order = new Map(ink.map((stroke, index) => [stroke, index]));
-  return arrows.map(({ index, ray }) => {
-    const hits = spatial.query(ray.bbox, ray.width).flatMap(stroke => {
-      const owner = owners.get(stroke);
-      if (owner === index || !samePaperRegion(nodes[index], nodes[owner], canvas)) return [];
-      const distance = inkDistanceInRay(stroke, ray);
-      return Number.isFinite(distance) ? [{ owner, distance, order: order.get(stroke) }] : [];
-    }).sort((a, b) => a.distance - b.distance || a.order - b.order);
-    return { index, targets: [...new Set(hits.map(hit => hit.owner))] };
-  });
+  return require('./cooperative').drain(arrowFieldSteps(nodes,cellSize,canvas));
 }
 
-module.exports = { ARROW_SEARCH_CELLS, arrowFieldCandidates };
+function* arrowFieldSteps(nodes, cellSize, canvas) {
+  const arrows = [];
+  for (const [index,node] of nodes.entries()) {
+    const arrow = standaloneArrow(node), ray = arrow && tailRay(arrow, cellSize);
+    if (ray) arrows.push({index,ray});
+    if (index%128===127) yield;
+  }
+  if (!arrows.length) return [];
+  const owners = new Map(), order = new Map(), spatial = new StrokeSpatialIndex([],cellSize*4);
+  let count=0;
+  for (const [index,node] of nodes.entries()) {
+    const parts = node.topology?.parts || [{ descriptor: node }];
+    for (const part of parts) for (const stroke of node.strokes) {
+      if (part.strokeIds && !part.strokeIds.includes(stroke.id) || (stroke.primitive || part.descriptor.primitive) === "arrow") continue;
+      owners.set(stroke,index); order.set(stroke,count++); spatial.add(stroke);
+      if (count%128===0) yield;
+    }
+  }
+  const results=[];
+  for (const {index,ray} of arrows) {
+    yield;
+    const hits=[];
+    for (const stroke of spatial.query(ray.bbox, ray.width)) {
+      const owner = owners.get(stroke);
+      if (owner === index || !!stroke.sketch !== !!nodes[index].strokes[0].sketch || !samePaperRegion(nodes[index], nodes[owner], canvas)) continue;
+      const distance = inkDistanceInRay(stroke, ray);
+      if (Number.isFinite(distance)) hits.push({owner,distance,order:order.get(stroke)});
+      if (++count%32===0) yield;
+    }
+    hits.sort((a,b)=>a.distance-b.distance || a.order-b.order);
+    results.push({index,targets:[...new Set(hits.map(hit=>hit.owner))]});
+  }
+  return results;
+}
+
+module.exports = { ARROW_SEARCH_CELLS, arrowFieldCandidates, arrowFieldSteps };

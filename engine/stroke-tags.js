@@ -13,9 +13,9 @@ function normalizeStrokeTags(raw) {
   });
 }
 
-function pruneStrokeTags(document) {
+function pruneStrokeTags(document, index) {
   if (!document.strokeTags?.length) return;
-  const available = require("./retained-content").retainedIds(document);
+  const available = index || require("./retained-content").retainedIds(document);
   document.strokeTags = normalizeStrokeTags(document.strokeTags).flatMap(group => {
     const strokeIds = group.strokeIds.filter(id => available.has(id));
     return strokeIds.length ? [{ ...group, strokeIds }] : [];
@@ -26,9 +26,9 @@ class StrokeTags {
   constructor(engine) { this.engine = engine; }
   get all() { return this.engine.document.strokeTags; }
   get(id) { return this.all.find(group => group.id === id) || null; }
-  resolve(selected) { const set = new Set(selected); return this.engine.getContentStrokes().filter(stroke => resolvesStroke(stroke, set)); }
+  resolve(selected) { return this.engine.document.content.resolve(selected); }
   strokes(group) { return this.resolve(group?.strokeIds || []); }
-  groups(stroke) { return this.all.filter(group => resolvesStroke(stroke, new Set(group.strokeIds))); }
+  groups(stroke) { return this.engine.document.content.groups(stroke,this.all); }
   tags(stroke) { return uniqueTags(this.groups(stroke).flatMap(group => group.tags)); }
   selection(selected) {
     const strokes = this.resolve(selected), counts = new Map();

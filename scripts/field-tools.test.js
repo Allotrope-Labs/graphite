@@ -103,6 +103,19 @@ test("spacing preserves paperclipped blocks, nested containers and atomic logica
   expect(engine.document.getNode(joined.id).strokes.find(stroke=>stroke.id==="clip-left").bbox.minX).toBe(10);
 });
 
+test("sketch mode ignores an ordinary enclosure during transform and spacing", () => {
+  for (const wet of [false,true]) {
+    const engine=makeEngine(),stroke=createStroke([{x:-100,y:-100},{x:100,y:-100},{x:100,y:100},{x:-100,y:100},{x:-100,y:-100}],{id:"frame"});
+    stroke.primitive="rectangle";stroke.barrier=true;field(engine,"frame",[stroke],{primitive:"rectangle",kind:"shape"});
+    const sketch=engine.addStroke([{x:40,y:0},{x:48,y:8}],{sketch:true});
+    if (!wet) engine.compileWetStrokes();
+    const session=engine.tools.beginSpacing({x:0,y:0});session.update({direction:"right",distance:200});
+    expect(session.selection.strokeIds).toEqual([sketch.id]);session.cancel();
+    engine.tools.transformFields(["frame"],{dx:200});
+    expect(engine.getContentStrokes().find(s=>s.sketch).bbox.minX).toBe(40);
+  }
+});
+
 test("spacing never separates content from its enclosing frame, even when the frame alone belongs to the other side", () => {
   const engine=makeEngine(),stroke=createStroke([{x:-100,y:-100},{x:100,y:-100},{x:100,y:100},{x:-100,y:100},{x:-100,y:-100}],{id:"frame"});
   stroke.primitive="rectangle";stroke.barrier=true;field(engine,"frame",[stroke],{primitive:"rectangle",kind:"shape"});
@@ -302,6 +315,27 @@ test("moving ink out of an ellipse never makes that ellipse follow, including de
   expect(loaded.document.getNode("ellipse").ellipse).toEqual(ellipse);
 });
 
+test("quick edit splits a field and joins a sketch with separate undo steps and persistent layer ownership", () => {
+  const { ToolHost } = require("../src/tools");
+  const engine = makeEngine(), host = new ToolHost({engine,zoom:1},{});
+  host.mode = "quick-edit";
+  field(engine,"word",[ink("left",0),ink("right",80),ink("crossing",20,48,70)]);
+  field(engine,"draft",[{...ink("sketch",300),sketch:true}]);
+  const original = geometry(engine);
+  const apply = (start,end) => host.applyFieldGesture({start,points:[start,end],fromId:engine.tools.resolver.at(start,14)[0]?.id});
+  expect(apply({x:50,y:-30},{x:50,y:110})).toBe(true);
+  expect(engine.getNodes()).toHaveLength(3);
+  expect(apply({x:85,y:23},{x:305,y:23})).toBe(true);
+  expect(engine.getNodes()).toHaveLength(2);
+  expect(engine.undo()).toBe("paperclip"); expect(engine.undo()).toBe("scissors");
+  expect(engine.redo()).toBe("scissors"); expect(engine.redo()).toBe("paperclip");
+  const loaded = makeEngine(); loaded.load(engine.serialize());
+  const joined = loaded.getNodes().find(n=>n.strokes.some(s=>s.sketch));
+  expect(joined.strokes.map(s=>s.id)).toContain("right");
+  expect(joined.strokes.filter(s=>s.sketch).map(s=>s.id)).toEqual(["sketch"]);
+  expect(geometry(loaded)).toEqual(original);
+});
+
 test("scissors redistribute whole strokes, leave no barrier, and prevent fresh ink from bridging both sides", () => {
   const engine = makeEngine();
   field(engine, "word", [ink("left", 0), ink("right", 80), ink("crossing", 20, 48, 70)]);
@@ -319,6 +353,53 @@ test("scissors redistribute whole strokes, leave no barrier, and prevent fresh i
   const loaded = makeEngine(); loaded.load(engine.serialize());
   expect(loaded.getNodes()).toHaveLength(2);
   expect(loaded.document.separations).toEqual(engine.document.separations);
+});
+
+test("sketch mode keeps overlapping layers separate within and across compiles and reload", () => {
+  for (const separate of [false,true]) {
+    const engine = makeEngine();
+    for (const sketch of [true,false,true,false]) {
+      engine.addStroke([{x:25,y:25},{x:28,y:30}],{sketch,preserveInk:true});
+      if (separate) engine.compileWetStrokes();
+    }
+    engine.compileWetStrokes();
+    engine.load(engine.serialize()); engine.document.mergeContentNodesByFieldOverlap();
+    expect(engine.getNodes()).toHaveLength(2);
+    for (const node of engine.getNodes()) {
+      expect(node.strokes).toHaveLength(2);
+      expect(new Set(node.strokes.map(s=>!!s.sketch)).size).toBe(1);
+    }
+    expect(engine.getNodes().map(n=>!!n.strokes[0].sketch).sort()).toEqual([false,true]);
+  }
+});
+
+test("sketch mode retains selectable wet and compiled cells on top of a note barrier", () => {
+  const engine = makeEngine();
+  const points = [{x:20,y:20},{x:300,y:20}];
+  const line = {...createStroke(points,{id:"line"}),primitive:"line",barrier:true};
+  field(engine,"line-field",[line],{kind:"line",primitive:"line",barrier:true});
+  engine.addStroke(points,{sketch:true});
+  expect(engine.getWetVdbPreview().boundary.length).toBeGreaterThan(0);
+  engine.compileWetStrokes();
+  const node = engine.getNodes().find(n=>n.strokes[0].sketch);
+  expect(node.vdb.cells.length).toBeGreaterThan(0);
+  expect(node.vdb.boundary.length).toBeGreaterThan(0);
+});
+
+test("sketch mode paperclip preserves layer attraction and cut ownership", () => {
+  const engine = makeEngine();
+  const append = (x,sketch) => engine.addStroke([{x,y:25},{x:x+5,y:35}],{sketch,preserveInk:true});
+  append(20,false); append(420,true); engine.compileWetStrokes();
+  const merged = engine.tools.mergeFields(engine.getNodes().map(n=>n.id));
+  engine.tools.transformFields([merged.id],{dx:10});
+  engine.load(engine.serialize());
+  append(30,false); append(430,true); engine.compileWetStrokes();
+  expect(engine.getNodes()).toHaveLength(1);
+  append(30,true); engine.compileWetStrokes();
+  expect(engine.getNodes()).toHaveLength(2);
+  engine.tools.separateFields([{x:210,y:-100},{x:210,y:200}]);
+  expect(engine.getNodes()).toHaveLength(3);
+  for (const node of engine.getNodes()) expect(new Set(node.strokes.map(s=>!!s.sketch)).size).toBe(1);
 });
 
 test("paperclip fills six empty voxels with a cuttable field bridge and leaves seven empty", () => {
@@ -393,7 +474,9 @@ test("deferred transforms preserve live geometry and grid until one exact commit
   const original = nodes[0], points = original.strokes[0].points, vdb = original.vdb;
   const grid = [...document.grid.cells].map(([key,owners])=>[key,[...owners]]);
   const reference = makeEngine();reference.load(before);
-  let rebuilds = 0, computations = 0;
+  let rebuilds = 0, computations = 0, patches = 0;
+  const update = document.updateFields.bind(document);
+  document.updateFields = (...args) => { patches++; return update(...args); };
   const rebuild = document.rebuildIndexesAndGrid.bind(document), compute = document.computeNodeCells.bind(document);
   document.rebuildIndexesAndGrid = () => { rebuilds++; return rebuild(); };
   document.computeNodeCells = (...args) => { computations++; return compute(...args); };
@@ -403,8 +486,12 @@ test("deferred transforms preserve live geometry and grid until one exact commit
   expect(document.nodes).toBe(nodes);expect(nodes[0].strokes[0].points).toBe(points);expect(nodes[0].vdb).toBe(vdb);
   expect(engine.serialize()).toBe(before);
   expect([...document.grid.cells].map(([key,owners])=>[key,[...owners]])).toEqual(grid);
-  expect(session.commit()).toBe(true);expect(rebuilds).toBe(1);expect(computations).toBeGreaterThan(0);
+  expect(patches).toBe(0);
+  expect(session.commit()).toBe(true);expect(patches).toBe(1);expect(rebuilds).toBe(0);expect(computations).toBeGreaterThan(0);
   reference.tools.transformFields([original.id],session.transform);
+  reference.document.rebuildIndexesAndGrid();
+  expect([...document.grid.owners]).toEqual([...reference.document.grid.owners]);
+  for (const [key,owners] of reference.document.grid.cells) expect([...document.grid.cells.get(key)]).toEqual([...owners]);
   expect(geometry(engine)).toEqual(geometry(reference));
   expect(engine.getNodes().map(node=>({bbox:node.bbox,vdb:node.vdb,topology:node.topology})))
     .toEqual(reference.getNodes().map(node=>({bbox:node.bbox,vdb:node.vdb,topology:node.topology})));
@@ -547,6 +634,53 @@ test("an attached rectangle or ellipse moves separate compiled and wet contents,
     engine.redo();expect(stroke("wet").bbox.minX).toBe(400);
     const loaded=makeEngine();loaded.load(engine.serialize());
     expect(loaded.getContentStrokes().find(item=>item.id==="wet").bbox.minX).toBe(400);
+  }
+});
+
+test('indexed selection agrees with exhaustive enclosure across rotated frames, projected ink and field splits',()=>{
+  const {containsStroke}=require('../engine/tools/geometry');
+  const {visualInk}=require('../engine/stroke-selection');
+  for(const deferred of [false,true]) for(const split of [false,true]) {
+    const e=makeEngine(), d=e.document;
+    const ellipse={cx:500,cy:200,rx:140,ry:35,rotation:Math.PI/3};
+    const xy=(x,y)=>({x:500+x*.5-y*Math.sin(ellipse.rotation),y:200+x*Math.sin(ellipse.rotation)+y*.5});
+    const points=Array.from({length:65},(_,i)=>xy(140*Math.cos(i*Math.PI/32),35*Math.sin(i*Math.PI/32)));
+    const loop={...createStroke(points,{id:'loop'}),primitive:'ellipse',ellipse,ellipseBase:ellipse,barrier:true};
+    field(e,'frame',[loop],{kind:'shape',primitive:'ellipse',ellipse,barrier:true});
+    const linked=ink('linked',1000,400);
+    field(e,'attached',[linked]);e.tools.mergeFields(['frame','attached']);
+    const inside=createStroke([xy(-135,0),xy(-120,2)],{id:'tip',originIds:['shared']});
+    const outside={...ink('outside',-400),originIds:['shared']};
+    field(e,'word',split?[inside,outside]:[inside]);
+    if(!split)field(e,'other',[outside]);
+    for(let i=0;i<40;i++){
+      const x=(i%8-4)*36,y=(Math.floor(i/8)-2)*17;
+      d.addWetStroke({...createStroke([xy(x,y),xy(x+5,y+2)],{id:`w${i}`}),sketch:i%9===0,comment:i%7===0});
+    }
+    d.addWetStroke({...ink('glyph',-300),primitive:'symbol',symbol:{paths:[[xy(2,3),xy(0,0)]]}});
+    e.strokeInteractionFilter=s=>!s.comment;
+    const selected=d.getNode('frame').strokes.concat(d.getContentStrokes().filter(s=>
+      s.id!=='loop' && !s.sketch && containsStroke({primitive:'ellipse',ellipse},visualInk(s))));
+    const expected=new Set(selected.map(s=>s.id));
+    expect(expected.has('glyph')).toBe(true);expect(expected.has('outside')).toBe(false);
+    const before=e.serialize();
+    for(const commit of [false,true]) {
+      const session=e.tools.beginTransform('frame',{deferred});
+      expect(new Set(session.selection.strokeIds)).toEqual(expected);
+      expect(session.selection.bbox).toEqual(bboxOfStrokes(selected.map(visualInk)));
+      expect(session.partitioned).toBe(split);
+      session.update({dx:6.125,dy:-3.75});
+      if(deferred)expect(e.serialize()).toBe(before);
+      if(!commit) {session.cancel();expect(e.serialize()).toBe(before);continue;}
+      expect(session.commit()).toBe(true);
+      expect(d.content.find('outside').points).toEqual(outside.points);
+      expect(d.content.find('tip').points[0].x).toBe(inside.points[0].x+6.125);
+      const after=e.serialize(),owners=[...d.grid.owners].map(([key,set])=>[key,[...set]]);
+      expect(e.undo()).toBe('transform');expect(e.serialize()).toBe(before);
+      expect(e.redo()).toBe('transform');expect(e.serialize()).toBe(after);
+      d.rebuildIndexesAndGrid();expect(e.serialize()).toBe(after);
+      expect([...d.grid.owners].map(([key,set])=>[key,[...set]])).toEqual(owners);
+    }
   }
 });
 

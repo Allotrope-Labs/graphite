@@ -113,7 +113,7 @@ class SliderControl {
     const ends = this.ends.getBoundingClientRect(), rail = this.rail.getBoundingClientRect();
     if (!(ends.width > 0 && rail.width > 0)) return false;
     this.defaultLabelLayout = key;
-    const label = this.defaultLabel, width = label.getBoundingClientRect().width;
+    const label = this.defaultLabel, {width,height} = label.getBoundingClientRect();
     const first = this.ends.children[0].getBoundingClientRect(), last = this.ends.children[1].getBoundingClientRect();
     const fraction = (this.options.defaultValue - this.min) / (this.options.max - this.min);
     const ideal = rail.left - ends.left + fraction * rail.width - width / 2;
@@ -122,7 +122,7 @@ class SliderControl {
     label.style.left = `${Math.max(0, Math.min(ends.width - width, ideal))}px`;
     const offset = stacked ? Math.max(16, first.height + 4, last.height + 4) : 0;
     label.style.top = `${offset}px`;
-    const extra = stacked ? offset + Math.max(0, label.getBoundingClientRect().height - 12) : 0;
+    const extra = stacked ? offset + Math.max(0, height - 12) : 0;
     if (extra === this.defaultLabelExtra) return false;
     this.defaultLabelExtra = extra;
     this.element.style.setProperty("--graphite-width-default-extra", `${extra}px`);

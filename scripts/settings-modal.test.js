@@ -141,6 +141,19 @@ test("failed values stay retryable and a later edit cannot resurrect an older fa
   expect(h.store.confirmed.panSpeed).toBe(1.5);expect(h.modal.failed.size).toBe(0);expect(h.modal.status.textContent).toBe("Сохранено");h.modal.forceClose();
 });
 
+test("Controls saves the quick edit switch and restores the enabled default",async()=>{
+  const h=await harness(),entry=h.modal.controls.get("quickEditEnabled");
+  expect(entry.descriptor.category).toBe("controls");
+  expect(entry.input.getAttribute("aria-checked")).toBe("true");
+  entry.input.emit("click");await h.store.io;
+  expect(h.disk().quickEditEnabled).toBe(false);h.modal.forceClose();
+  const reopened=await harness(h.disk()),saved=reopened.modal.controls.get("quickEditEnabled");
+  expect(reopened.store.confirmed.quickEditEnabled).toBe(false);
+  expect(saved.input.classList.contains("is-enabled")).toBe(false);
+  saved.reset.extraSettingsEl.emit("click");await reopened.store.io;
+  expect(reopened.disk().quickEditEnabled).toBe(true);reopened.modal.forceClose();
+});
+
 test("native toggle rendering never writes an external or failed value back through onChange",async()=>{
   const h=await harness();const entry=h.modal.controls.get("smoothZoom");
   h.setDisk({...h.disk(),smoothZoom:false});await h.store.reload();expect(h.writes).toHaveLength(0);expect(h.store.pending).toHaveLength(0);

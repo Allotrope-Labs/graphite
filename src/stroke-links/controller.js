@@ -23,22 +23,36 @@ class StrokeLinkController {
   }
   sync() {
     const links=this.view.engine.links,source=links.all.flatMap(link=>links.sources(link).map(stroke=>({stroke,link})));
-    const tags=this.view.engine.tags;
-    const files=this.view.engine.files;
+    const {tags,files,widths,colors,document:doc}=this.view.engine;
+    const claimed=new Set(source.map(item=>item.stroke.id));
     for(const group of files?.all||[])for(const stroke of files.sources(group))
-      if(!source.some(item=>item.stroke.id===stroke.id))source.push({stroke,link:{id:`file:${group.id}`,sourceStrokeIds:group.sourceStrokeIds,fileOnly:true}});
+      if(!claimed.has(stroke.id)){claimed.add(stroke.id);source.push({stroke,link:{id:`file:${group.id}`,sourceStrokeIds:group.sourceStrokeIds,fileOnly:true}});}
     for(const group of tags?.all||[])for(const stroke of tags.strokes(group))
-      if(!source.some(item=>item.stroke.id===stroke.id))source.push({stroke,link:{id:`tag:${group.id}`,sourceStrokeIds:group.strokeIds,tagOnly:true}});
+      if(!claimed.has(stroke.id)){claimed.add(stroke.id);source.push({stroke,link:{id:`tag:${group.id}`,sourceStrokeIds:group.strokeIds,tagOnly:true}});}
     const targets=links.all.flatMap(link=>links.targets(link));
-    const references=[this.view.engine.document,this.view.commentRevision,this.view.engine.document.flashcards,this.view.engine.document.strokeWidthModifiers,this.view.engine.document.strokeColorGroups,this.view.flashcards?.revision,...links.all,...(files?.all||[]),...(tags?.all||[]),...this.view.engine.getContentStrokes().flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color]),...source.map(item=>item.stroke).concat(targets)
-      .flatMap(stroke=>[stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color])];
+    const ink=this.view.engine.getContentStrokes();
+    const references=[doc,this.view.commentRevision,doc.flashcards,doc.strokeWidthModifiers,doc.strokeColorGroups,
+      this.view.flashcards?.revision,...links.all,...(files?.all||[]),...(tags?.all||[])];
+    const remember=stroke=>references.push(stroke,stroke.points,stroke.symbol,stroke.arrow,stroke.color,stroke.comment,stroke.ink,stroke.inkDynamics,stroke.primitive);
+    // A stationary hover must be hit-tested again even on unrelated ink edits.
+    // At rest, only members of an editable scope, link or standalone colour
+    // can change the cached boxes. Include each facet's own membership order.
+    const active=!!(this.hover||this.preview.linkId||this.menu||this.pending);
+    references.push(active);
+    for(const stroke of ink)if(active||stroke.color)remember(stroke);
+    for(const item of source){references.push(item.link.id);remember(item.stroke);}
+    for(const stroke of targets)remember(stroke);
+    for(const groups of [files?.all,tags?.all,widths?.all,colors?.all])for(const group of groups||[]){
+      references.push(group);
+      for(const stroke of links.resolve(group.strokeIds||group.sourceStrokeIds))remember(stroke);
+    }
     if(references.length===this.sourceReferences.length&&references.every((value,i)=>value===this.sourceReferences[i]))return;
     this.sourceReferences=references;this.owners=new Map(source.map(item=>[item.stroke.id,item.link]));
     const groups=new Map();
     for(const {stroke,link}of source){const visible=selectableInk(this.view,[stroke])[0];if(!visible)continue;
       if(!groups.has(link.id))groups.set(link.id,{link,strokes:[]});groups.get(link.id).strokes.push(visible);}
     this.sourceBoxes=[...groups.values()].map(group=>({...group,box:bboxOfStrokes(group.strokes.map(visualInk))}));
-    this.syncEditScopes();
+    this.syncEditScopes(ink);
     if(this.preview.linkId)this.hideHover();
     else if(this.hover) {
       // Compilation can replace source records while a pen is stationary. Re-hit
@@ -48,13 +62,13 @@ class StrokeLinkController {
     if(this.menu?.session&&!this.menu.session.valid)this.closeMenu();
     if(this.pending&&!this.semantic(this.pending.id)&&!this.pending.scopes?.some(key=>this.editScopes.some(scope=>scope.key===key)))this.clearPending();
   }
-  syncEditScopes() {
+  syncEditScopes(ink=this.view.engine.getContentStrokes()) {
     const engine=this.view.engine, records=[...engine.links.all.map(record=>({key:record.id,kind:"link",record,ids:record.sourceStrokeIds})),
       ...(engine.files?.all||[]).map(record=>({key:`file:${record.id}`,kind:"files",record,ids:record.sourceStrokeIds})),
       ...engine.tags.all.map(record=>({key:`tag:${record.id}`,kind:"tags",record,ids:record.strokeIds})),
       ...engine.widths.all.map(record=>({key:`width:${record.id}`,kind:"width",record,ids:record.strokeIds})),
       ...(engine.colors?.all||[]).map(record=>({key:`color:${record.id}`,kind:"color",record,ids:record.strokeIds})),
-      ...engine.getContentStrokes().filter(stroke=>stroke.color&&!engine.colors?.group(stroke)&&stroke.primitive!=="wave").map(stroke=>({key:`ink:${stroke.id}`,kind:"color",record:stroke,ids:[stroke.id]}))], byMembers=new Map();
+      ...ink.filter(stroke=>stroke.color&&!engine.colors?.group(stroke)&&stroke.primitive!=="wave").map(stroke=>({key:`ink:${stroke.id}`,kind:"color",record:stroke,ids:[stroke.id]}))], byMembers=new Map();
     for(const facet of records) {
       const all=engine.links.resolve(facet.ids),signature=all.map(stroke=>stroke.id).sort().join("\n");if(!signature)continue;
       const exposed=selectableInk(this.view,all);if(!exposed.length)continue;
@@ -279,7 +293,11 @@ class StrokeLinkController {
     menu?.shell?.destroy({preserveContact,animate:false});
     if(menu?.shell?.pointer)this.menuContact=menu.shell;
     if(!preserveContact){this.menuContact?.releasePointer();this.menuContact=null;}
-    menu?.element.remove();this.view.scrollEl.focus?.({preventScroll:true});
+    menu?.element.remove();
+    // Blur resets every inactive pane, even if no menu was ever opened.
+    // Focusing that pane here triggers another active-leaf-change.
+    if(menu && this.view.app?.workspace?.activeLeaf===this.view.leaf && !this.view.closing)
+      this.view.scrollEl.focus?.({preventScroll:true});
   }
   menuPointer(event) {
     if(this.menu&&this.view.colorPicker?.session?.parent===this.menu.element&&!this.menu.element.contains(event.target))return false;
@@ -330,8 +348,10 @@ class StrokeLinkController {
   }
   reset({preserveMenuExit=false}={}) {
     this.view.filePicker?.close(false);
-    for(const timer of this.feedbackTimers)this.win.clearTimeout(timer);this.feedbackTimers.clear();
-    for(const path of this.view.strokePaths.values())path.classList.remove("graphite-tag-tap");
+    if(this.feedbackTimers.size) {
+      for(const timer of this.feedbackTimers)this.win.clearTimeout(timer);this.feedbackTimers.clear();
+      for(const path of this.view.strokePaths.values())path.classList.remove("graphite-tag-tap");
+    }
     this.contact=null;this.clearPending();this.hideHover();this.closeMenu(false,{animate:false});if(!preserveMenuExit)finishMenuExits(this.view,this);this.navigation.clear();
     const pointer=this.pointer;this.pointer=null;
     if(pointer?.capture?.hasPointerCapture?.(pointer.id))pointer.capture.releasePointerCapture(pointer.id);

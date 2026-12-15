@@ -10,15 +10,16 @@ const ACTIONS = Object.freeze({
   width: { label: "Ширина", icon: "width", settingId: "width" },
   smoothing: { label: "Сглаживание", shortLabel: "Сглажив.", icon: "smoothing", settingId: "smoothing" },
   color: { label: "Цвет", icon: "palette", settingId: "color" },
-  penType: { label: "Вид пера", icon: "pen-tool", settingId: "penType" }
+  penType: { label: "Вид пера", icon: "pen-tool", settingId: "penType" },
+  noti: { label: "Noti", icon: "noti", description: "Say hello to Graphite’s cat." }
 });
 const SIX_IDS = ["top","upper-right","lower-right","bottom","lower-left","upper-left"];
 const EIGHT_IDS = ["top","upper-right","right","lower-right","bottom","lower-left","left","upper-left"];
 const DEFAULT_LAYOUT = Object.freeze({ count: 6, profiles: {
   6: { tools: ["transform","scissors","paperclip","spacing","highlighter-pen","comment-pen"],
-    settings: ["width","smoothing","color","penType",null,"accent-pen"] },
+    settings: ["width","smoothing","color","penType","noti","accent-pen"] },
   8: { tools: ["transform","scissors",null,"paperclip","spacing","highlighter-pen",null,"comment-pen"],
-    settings: ["width","smoothing",null,"color","penType",null,null,"accent-pen"] }
+    settings: ["width","smoothing",null,"color","penType","noti",null,"accent-pen"] }
 } });
 function allowedPieAction(id) { return typeof id === "string" && Object.hasOwn(ACTIONS,id); }
 function normalizePieLayout(raw) {

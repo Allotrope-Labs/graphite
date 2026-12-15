@@ -1,4 +1,5 @@
-const { packState } = require("./background-state");
+const { packStateSteps, transferSteps } = require("./background-state");
+const { cooperate, Cancelled, yieldToHost } = require('./cooperative');
 
 function createWorker(filename) {
   // Electron renderer builds may disable Node worker_threads. Chromium workers
@@ -7,8 +8,10 @@ function createWorker(filename) {
     const source = typeof GRAPHITE_ENGINE_WORKER_SOURCE === "string" ? GRAPHITE_ENGINE_WORKER_SOURCE
       : require("fs").readFileSync(filename,"utf8");
     const url = URL.createObjectURL(new Blob([source],{type:"text/javascript"}));
-    const worker = new window.Worker(url);
     const release = () => URL.revokeObjectURL(url);
+    let worker;
+    try { worker = new window.Worker(url); }
+    catch (error) { release(); throw error; }
     worker.addEventListener("message",release,{once:true});
     worker.addEventListener("error",release,{once:true});
     return {
@@ -35,17 +38,26 @@ class BackgroundEngine {
     this.cancelSignal = null;
   }
 
-  async run(operation, options, state) {
+  async run(operation, options, state, valid = () => true) {
     this.cancel();
     if (!this.worker) {
       const worker = createWorker(this.workerPath);
       this.worker = worker;
       this.sentOptions = null;
-      this.versions.sent = new Map();
+      this.versions = {points:new WeakMap(),next:0,sent:new Map()};
       worker.on("message", (result) => {
         if (this.worker !== worker || this.running !== result.id) return;
         this.running = null;
         this.cancelSignal = null;
+        if (result.error && this.pending?.id !== result.id) {
+          // A failed obsolete request can leave the transport out of sync.
+          this.worker = null;
+          worker.terminate();
+          const pending = this.pending;
+          this.pending = null;
+          if (pending) this.run(pending.operation,pending.options,pending.state,pending.valid).then(pending.resolve,pending.reject);
+          return;
+        }
         if (this.pending?.id === result.id) {
           const pending = this.pending;
           this.pending = null;
@@ -82,33 +94,50 @@ class BackgroundEngine {
     }
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
-      this.pending = { id, operation, options, state, resolve, reject, startedAt:performance.now() };
+      this.pending = { id, operation, options, state, resolve, reject, valid, startedAt:performance.now() };
       this.dispatch();
     });
   }
 
-  dispatch() {
+  async dispatch() {
     if (!this.worker || this.running !== null || !this.pending) return;
-    const { id, operation, options, state, reject } = this.pending;
+    const job = this.pending, worker = this.worker;
+    const { id, operation, options, state, reject } = job;
+    this.running = id;
+    const cancelled = () => worker !== this.worker || job !== this.pending || !job.valid();
+    const schedule = {cancelled,budgetMs:3,yieldTask:yieldToHost};
     try {
-      const packAt=performance.now(),packed = packState(state, this.versions);
-      this.pending.packMs=performance.now()-packAt;
+      // Advance transport versions only once the whole request is enqueued.
+      const packAt=performance.now(), versions={...this.versions};
+      const packed = await cooperate(packStateSteps(state,versions),schedule);
+      await cooperate(transferSteps(packed,(key,items)=>worker.postMessage({id,key,items})),schedule);
+      if (cancelled()) throw new Cancelled();
+      job.packMs=performance.now()-packAt;
       const keys = Object.keys(options);
       const unchanged = this.sentOptions && keys.length === Object.keys(this.sentOptions).length &&
         keys.every((key) => this.sentOptions[key] === options[key]);
       // Keep the compiler and immutable template snapshot warm across contacts.
       // While an obsolete job finishes, retain only the latest request; do not
       // pack or queue a document for every intervening preview timer.
-      this.cancelSignal=new Int32Array(new SharedArrayBuffer(4));
-      this.pending.dispatchedAt=performance.now();
-      this.worker.postMessage({ id, operation, options: unchanged ? undefined : options, packed, cancellation:this.cancelSignal.buffer }, [packed.samples.buffer]);
-      this.running = id;
+      this.cancelSignal=typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+      job.dispatchedAt=performance.now();
+      worker.postMessage({ id, operation, options: unchanged ? undefined : options, packed, cancellation:this.cancelSignal?.buffer }, [packed.samples.buffer]);
+      this.versions=versions;
       if (!unchanged) this.sentOptions = { ...options };
     } catch (error) {
+      if (this.worker !== worker) return;
+      if (error instanceof Cancelled) {
+        worker.postMessage({id,discard:true});
+        this.running=null;
+        if (job === this.pending) { this.pending = null; job.resolve(null); }
+        this.dispatch();
+        return;
+      }
       this.worker?.terminate();
       this.worker = null;
       this.running = null;
       this.cancelSignal = null;
+      if (this.pending && this.pending !== job) this.pending.reject(error);
       this.pending = null;
       reject(error);
     }
@@ -127,8 +156,10 @@ class BackgroundEngine {
     this.running = null;
     if (this.pending) this.pending.resolve(null);
     this.pending = null;
+    this.versions = {points:new WeakMap(),next:0};
+    this.sentOptions = this.cancelSignal = null;
     if (worker) worker.terminate();
   }
 }
 
-module.exports = { BackgroundEngine };
+module.exports = { BackgroundEngine, createWorker };

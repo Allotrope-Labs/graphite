@@ -4,6 +4,7 @@ const { visualInk, StrokeSpatialIndex } = require("../stroke-selection");
 const { strokeIdentityIds } = require("../stroke-identity");
 const { containsStroke } = require("./geometry");
 const { partNode } = require("./field-topology");
+const { equalValue } = require('../cooperative');
 
 const DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y", 1], up: ["y", -1] });
 
@@ -93,6 +94,7 @@ class SpacingSession {
       const owner = groupByStroke.get(shape.strokes[0].id);
       for (const stroke of shape.strokes) join(owner, groupByStroke.get(stroke.id));
       for (const stroke of index.query(bboxOfStrokes(shape.strokes.map(visualInk)))) {
+        if (!!shape.strokes[0].sketch !== !!stroke.sketch) continue;
         if (containsStroke(shape, visualInk(stroke))) join(owner, groupByStroke.get(stroke.id));
       }
     }
@@ -175,8 +177,8 @@ class SpacingSession {
     if (this.engine.document !== this.document || this.document.nodes.length !== this.nodes.length ||
       this.document.nodes.some((node, i) => node !== this.nodes[i]) || this.document.wetStrokes.length !== this.wet.length ||
       this.document.wetStrokes.some((stroke, i) => stroke !== this.wet[i]) ||
-      JSON.stringify(this.document.captureHistoryState()) !== JSON.stringify(this.before) ||
-      JSON.stringify(this.document.canvas) !== JSON.stringify(this.canvas)) return false;
+      !equalValue(this.document.captureHistoryState(), this.before) ||
+      !equalValue(this.document.canvas, this.canvas)) return false;
     try { return this.current.commit(); } catch (error) { this.current.cancel(); throw error; }
   }
 

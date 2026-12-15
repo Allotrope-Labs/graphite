@@ -1,4 +1,5 @@
 const { themeCSS } = require("../colors/theme-palette");
+const { solidPaint } = require('../ink-paints');
 
 // Keep the page's paper and frame in its own stacking group. The persisted
 // stroke stays in the drawing and is restored when this presentation ends.
@@ -22,7 +23,7 @@ class EmbedSurface {
     item.frame.setAttribute("d", v.pathData(item.polygon) + " Z");
     v.styleCommentInk?.(item.frame, item.owner);
     const style = path && r.win.getComputedStyle?.(path), width = parseFloat(style?.strokeWidth) || v.strokeWidth(item.owner);
-    item.frameStroke = style?.stroke || "var(--text-normal)";
+    item.frameStroke = solidPaint(style?.stroke) || "var(--text-normal)";
     if (!r.isReading(item)) item.surfaceFocused = false;
     item.frame.style.stroke = this.focusStroke(item);
     // The FLIP transform is deliberately non-uniform. Scale the outline only

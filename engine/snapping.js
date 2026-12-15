@@ -2,6 +2,8 @@ const { computeBBox, strokeLength } = require("./geometry");
 const { numericStroke } = require("./ink-guard");
 const { originIds } = require("./stroke-identity");
 const {
+  detectLine,
+  detectShape,
   straightenLineStroke,
   straightenShapeStroke,
   simplifyPoints
@@ -24,12 +26,38 @@ function directionDot(a, b) {
   return length > 0 ? (a.x * b.x + a.y * b.y) / length : -1;
 }
 
+// Existing wet neighbours are tested repeatedly at consecutive pen lifts.
+// Cache only geometry, never a replacement stroke or its lineage. The engine
+// replaces the profile token when recognition or canvas settings change.
+const targetFits = new WeakMap();
+function targetFit(stroke, options) {
+  let cache = targetFits.get(options.fitProfile);
+  if (!cache) targetFits.set(options.fitProfile,cache=new WeakMap());
+  let fit = cache.get(stroke.points);
+  if (!fit) {
+    const cellSize = options.cellSize || 32;
+    const shape = detectShape(stroke, options);
+    const line = shape ? null : detectLine(stroke, {...options,lineMinVoxels:Math.max(16,cellSize*.5)/cellSize});
+    fit = {shape, line, standalone:!!line && !!detectLine(stroke,options)};
+    cache.set(stroke.points,fit);
+  }
+  return fit;
+}
+
 function asPrimitive(stroke, options, finishing = false) {
   if (OPEN_KINDS.has(stroke.primitive) || stroke.primitive === "rectangle") {
     return stroke;
   }
   if (stroke.primitive || stroke.barrier) return null;
   if (stroke.preserveInk || stroke.writingText) return null;
+  if (!finishing && options.fitProfile) {
+    const {shape,line} = targetFit(stroke,options);
+    // A neighbour with no geometric fit cannot be snapped. Only run the
+    // digit recognizer on candidates that would otherwise be accepted.
+    if ((!shape && !line) || numericStroke(stroke)) return null;
+    if (shape) return straightenShapeStroke(stroke,options,shape).stroke;
+    return straightenLineStroke(stroke,options,line).stroke;
+  }
   if (numericStroke(stroke)) return null;
   const shape = straightenShapeStroke(stroke, options);
   if (shape) return shape.stroke;
@@ -201,7 +229,7 @@ function mergePaths(stroke, points, start, end, options) {
 
 function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
   if (options.automaticFormatting === false || options.geometrySnap === false) return null;
-  if (rawTargets.length === 0) return null;
+  if (typeof rawTargets !== 'function' && !rawTargets.length) return null;
   const stroke = asPrimitive(rawStroke, options, true);
   if (!stroke || !OPEN_KINDS.has(stroke.primitive)) return null;
   // A deliberate long flick starts where the pen touched down, even beside
@@ -210,6 +238,7 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
     (!options.deferLines || strokeLength(rawStroke) > 24 * (options.cellSize || 32));
   const radius = Number.isFinite(options.snapDistancePx) ? Math.max(0, options.snapDistancePx) : SNAP_DISTANCE_PX;
   const ends = [stroke.points[0], stroke.points[stroke.points.length - 1]];
+  if (typeof rawTargets === 'function') rawTargets = rawTargets(ends,radius);
   const short = stroke.primitive === "line" && distance(...ends) <= Math.max(16,(options.cellSize || 32) * .5);
   const targets = rawTargets.filter((target) => {
     const open = ["angle","open-rectangle"].includes(target.stroke.primitive);
@@ -222,7 +251,7 @@ function snapPrimitiveStroke(rawStroke, rawTargets, options = {}) {
   }).map((target) => {
     const fitted = asPrimitive(target.stroke, options);
     const assemblyOnly = !target.stroke.primitive && fitted?.primitive === "line" &&
-      (!straightenLineStroke(target.stroke, options) || options.isPendingSymbolPath?.(target.stroke));
+      (!(options.fitProfile ? targetFit(target.stroke,options).standalone : detectLine(target.stroke,options)) || options.isPendingSymbolPath?.(target.stroke));
     // Autosave strips draft flags. Multi-contact assemblies still have their
     // original sides and can continue in-place under the same node identity.
     const resume = target.node && stroke.primitive === "line" && !target.stroke.manualTransform &&

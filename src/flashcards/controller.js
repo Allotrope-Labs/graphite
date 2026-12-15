@@ -71,6 +71,7 @@ class FlashcardController {
       const polygon = transform ? transformPolygon(basePolygon, transform) : basePolygon;
       return { ...card, polygon, box: bounds(polygon), transform };
       }));
+      this.inkOverlaps = null;
       this.topology = new Map(this.cards.map(card => [card.id, this.cards.filter(parent => parent !== card &&
         parent.box.minX <= card.box.minX && parent.box.minY <= card.box.minY && parent.box.maxX >= card.box.maxX && parent.box.maxY >= card.box.maxY &&
         encloses(parent.polygon, card.polygon) && !encloses(card.polygon, parent.polygon))]));
@@ -86,14 +87,15 @@ class FlashcardController {
     if (this.contact && !ids.has(this.contact.id) && !this.rectangle(this.contact.id)) this.cancelContact();
     if (changed) this.frameTap = null;
     if (this.menu && !ids.has(this.menu.id) && !this.rectangle(this.menu.id)) this.closeMenu();
-    if (!preview) {
-      const paths = new Set(this.cards.map(card => this.view.strokePaths.get(card.owner.id)).filter(Boolean));
-      for (const path of this.ownerPaths || []) if (!paths.has(path)) path.classList.remove("graphite-flashcard-owner");
-      for (const path of paths) if (!this.ownerPaths?.has(path)) path.classList.add("graphite-flashcard-owner");
-      this.ownerPaths = paths;
-    }
+    if (!preview) this.syncOwnerPaths();
     this.updateViewport(!preview);
     if (changed) this.view.strokeLinks?.sync();
+  }
+  syncOwnerPaths() {
+    const paths = new Set(this.cards.map(card => this.view.strokePaths.get(card.owner.id)).filter(Boolean));
+    for (const path of this.ownerPaths || []) if (!paths.has(path)) path.classList.remove("graphite-flashcard-owner");
+    for (const path of paths) if (!this.ownerPaths?.has(path)) path.classList.add("graphite-flashcard-owner");
+    this.ownerPaths = paths;
   }
   hiddenAt(point) {
     return [...this.cards].reverse().find(card => !this.isOpen(card.id) && contains(point, card.polygon, 1e-6)) || null;
@@ -104,13 +106,14 @@ class FlashcardController {
   rectangle(id) {
     const card = this.cards.find(card => card.id === id);
     if (card) return card;
-    const owner = this.view.engine.getContentStrokes().find(stroke => `rectangle:${stroke.id}` === id);
+    const owner = id?.startsWith('rectangle:') && this.view.engine.document.content.find(id.slice(10));
     const polygon = rectanglePolygon(owner);
     return polygon ? { id, owner, polygon, box: bounds(polygon), rectangleOnly: true } : null;
   }
   frameCandidates(event) {
     const point = this.view.getPoint(event), result = [];
-    for (const owner of this.view.engine.getContentStrokes()) {
+    const box = {minX:point.x,maxX:point.x,minY:point.y,maxY:point.y};
+    for (const owner of this.view.engine.document.content.query(box, FRAME_HIT_PX / this.view.zoom + 8)) {
       const polygon = rectanglePolygon(owner); if (!polygon) continue;
       const card = this.cards.find(card => card.owner.id === owner.id) || { id: `rectangle:${owner.id}`, owner, polygon, box: bounds(polygon), rectangleOnly: true };
       const padding = FRAME_HIT_PX / this.view.zoom + (this.view.strokeWidth?.(owner) || 2) / 2;
@@ -129,19 +132,57 @@ class FlashcardController {
   }
   occludes(point) { return !!this.hiddenAt(point); }
   concealedPolygons() { return this.cards.filter(card => !this.isOpen(card.id)).map(card => card.polygon); }
+  overlappingCards(ink) {
+    // Card geometry is replaced as a unit on edits and transform previews.
+    // Opening a card changes visibility only. Keep that decision live, even
+    // when multiple closed ancestors overlap a single stroke.
+    if (this.inkOverlaps?.cards !== this.cards) this.inkOverlaps = {cards:this.cards, byInk:new WeakMap()};
+    const cache = this.inkOverlaps.byInk;
+    let hits = cache.get(ink);
+    if (hits) return hits;
+    hits = [];
+    const box = ink.bbox;
+    for (const card of this.cards) if (overlaps(card.box, box)) {
+      // Validated card polygons are convex. If all four corners are inside,
+      // every segment (including paths of symbols and arrows) is hidden.
+      const full = box.minX >= card.box.minX && box.maxX <= card.box.maxX &&
+        box.minY >= card.box.minY && box.maxY <= card.box.maxY && encloses(card.polygon, [
+          { x: box.minX, y: box.minY }, { x: box.minX, y: box.maxY },
+          { x: box.maxX, y: box.minY }, { x: box.maxX, y: box.maxY }
+        ]);
+      hits.push({ card, full });
+    }
+    cache.set(ink, hits);
+    return hits;
+  }
   exposed(stroke) {
     if (this.view.isStrokeVisible?.(stroke) === false) return null;
     if(!this.cards.length)return stroke;
-    const ink = visualInk(stroke), polygons = this.cards.filter(card => !this.isOpen(card.id) && card.owner.id !== stroke.id && overlaps(card.box, ink.bbox)).map(card => card.polygon);
+    const ink = visualInk(stroke), polygons = [];
+    for (const { card, full } of this.overlappingCards(ink)) {
+      if (card.owner.id === stroke.id || this.isOpen(card.id)) continue;
+      if (full) return null;
+      polygons.push(card.polygon);
+    }
     if (!polygons.length) return stroke;
     const points = fragments(ink.points, polygons, true);
     return points.length ? { ...stroke, points, bbox: bounds(points), symbol: undefined, arrow: undefined } : null;
   }
   selectable(strokes) { return strokes.map(stroke => this.exposed(stroke)).filter(Boolean); }
+  inkAppended(stroke) {
+    // Even a card which is currently offscreen must sample the new ink on
+    // re-entry. Only overlapping cards need to refresh their texture now.
+    const box = visualInk(stroke).bbox;
+    this.renderer.content = null;
+    if (this.cards.some(card=>overlaps(card.box,{minX:box.minX-8,minY:box.minY-8,maxX:box.maxX+8,maxY:box.maxY+8}))) {
+      this.updateViewport(true);
+    }
+  }
   protects(stroke) {
     if(!this.cards.length)return false;
     const ink = visualInk(stroke);
-    return this.cards.some(card => !this.isOpen(card.id) && card.owner.id !== stroke.id && overlaps(card.box, ink.bbox) && fragments(ink.points, [card.polygon]).length);
+    return this.overlappingCards(ink).some(({card,full}) => !this.isOpen(card.id) && card.owner.id !== stroke.id &&
+      (full && ink.points.length || fragments(ink.points, [card.polygon]).length));
   }
   changed() {
     this.revision++;
@@ -299,11 +340,13 @@ class FlashcardController {
   stopControlInertia() {
     for (const control of this.controls.values()) { control.motion?.cancel(); control.motion = null; }
   }
-  updateViewport(refresh = false) {
+  updateViewport(refresh = false, changedNodes = null) {
+    const cameraChanged = this.viewportPending;
     this.viewportPending = false;
     // Read geometry once before controls/guards write styles. Re-reading after
     // each card forces synchronous layout, especially for offscreen documents.
     const layout = this.layout(), visible = new Set(this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id));
+    this.view.syncNodeWindow?.(layout.box, false, [], changedNodes);
     let changed = false;
     for (const card of this.cards) if (!visible.has(card.id)) this.transitions.delete(card.id);
     for (const card of this.cards) if (this.isOpen(card.id) && !visible.has(card.id)) { this.revealed.delete(card.id); this.transitions.delete(card.id); changed = true; }
@@ -316,7 +359,8 @@ class FlashcardController {
     if (this.menu && !visible.has(this.menu.id) && !this.rectangle(this.menu.id)?.rectangleOnly) this.closeMenu();
     if (this.menu?.id && this.rectangle(this.menu.id)?.rectangleOnly && !this.isVisible(this.rectangle(this.menu.id), layout.box)) this.closeMenu();
     this.syncControls(layout, visible); this.renderer.sync(refresh, layout.box, visible);
-    this.view.markdownEmbeds?.syncVisibility();
+    if (cameraChanged) this.view.markdownEmbeds?.sync(undefined,layout.box);
+    else this.view.markdownEmbeds?.syncVisibility();
   }
   requestViewport() {
     this.viewportPending = true; this.renderer.schedule();
@@ -359,7 +403,8 @@ class FlashcardController {
     if (shell?.pointer) this.menuContact = shell;
     if (!preserveContact) { this.menuContact?.releasePointer(); this.menuContact = null; }
     this.menu = null;
-    this.view.scrollEl.focus?.({ preventScroll: true });
+    if (shell && this.view.app?.workspace?.activeLeaf === this.view.leaf && !this.view.closing)
+      this.view.scrollEl.focus?.({ preventScroll: true });
   }
   refreshMenuActions() {
     const menu = this.menu, card = menu && this.rectangle(menu.id); if (!card) return;
@@ -496,8 +541,15 @@ class FlashcardController {
     return this.menu.shell.keyDown(event);
   }
   reset({ preserveReveal = false } = {}) {
-    this.cancelContact(); this.closeMenu(false, { animate: false }); finishMenuExits(this.view, this); this.stopControlInertia(); this.revision++;
+    this.cancelContact(); this.closeMenu(false, { animate: false }); finishMenuExits(this.view, this); this.stopControlInertia();
+    // Suspending the renderer alone changes neither exposed ink nor link hit boxes.
+    const concealed = !preserveReveal && this.revealed.size > 0;
     if (!preserveReveal) { this.revealed.clear(); this.historyRevealed.clear(); this.transitions.clear(); }
+    if (concealed) {
+      this.revision++;
+      this.view.strokeLinks?.reset();
+      if (this.view.ready) this.view.strokeLinks?.sync();
+    }
     const press = this.uiPress; this.uiPress = null;
     if (press?.capture?.hasPointerCapture?.(press.pointerId)) press.capture.releasePointerCapture(press.pointerId);
     this.suspended = true; this.viewportPending = false; this.renderer.suspend();

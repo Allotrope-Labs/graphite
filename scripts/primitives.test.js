@@ -210,6 +210,27 @@ describe("shape recognition", () => {
     }
   });
 
+  test("pen loops with a seam overlap compile as ellipses in either direction", () => {
+    for (let index=0;index<9;index++) {
+      const points = ellipsePoints(70+index*8, 64, {turns:1.04+.01*index, rotation:index*.17, count:32, noise:.025});
+      for (const path of [points, points.slice().reverse()]) {
+        const engine = new GraphiteEngine({cellSize:16, deferPrimitives:true});
+        engine.addStroke(path);
+        engine.compileWetStrokes();
+        const [stroke] = engine.getContentStrokes();
+        expect(stroke.primitive, `pen loop ${index + 1}`).toBe("ellipse");
+        expect(stroke.originalStrokes[0].points).toHaveLength(points.length);
+      }
+    }
+  });
+
+  test("a seam overlap cannot turn a letter, a spiral or a long retrace into an ellipse", () => {
+    const spiral = ellipsePoints(100, 100, {turns:1.2}).map(({x,y,t}, i) => ({x:x*(1+i/180),y:y*(1+i/180),t}));
+    for (const points of [ellipsePoints(23, 16, {turns:1.1}), spiral, ellipsePoints(100, 80, {turns:1.36})]) {
+      expect(detectEllipse(createStroke(points), {cellSize:16, ellipseSensitivity:2})).toBeNull();
+    }
+  });
+
   test("noisy and sparsely sampled ellipses are not mistaken for rough rectangles", () => {
     for (const rx of [80, 160, 280]) {
       for (const rotation of [0, 0.3, 0.7]) {

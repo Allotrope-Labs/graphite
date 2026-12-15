@@ -136,6 +136,17 @@ describe("filled variable-width round nib", () => {
 });
 
 describe("render spec, invariance and transformed painted bounds", () => {
+  test('measuring unmounted ink agrees exactly with full sweeps and leaves the rendered path intact',()=>{
+    const samples=points.map((p,i)=>({...p,move:i%29===0}));
+    for(const scale of [.25,1,1.49,3.6,-.98])for(const width of [.75,2,6.375]) {
+      const s=stroke(samples,factors.slice()), transform={scale,dx:-.0035,dy:22.085,origin:{x:10.55,y:2034}};
+      const live=new InkOutlinePath(samples,factors,width/Math.abs(scale),{transform});
+      expect(inkPaintedBounds(s,width,{transform})).toEqual(live.bounds());
+      expect(prepareStrokePath(s,width,{transform}).d).toBe(live.data());
+      expect(inkPaintedBounds(s,width)).toEqual(new InkOutlinePath(samples,factors,width).bounds());
+      expect(prepareStrokePath(s,width,{transform}).d).toBe(live.data());
+    }
+  });
   test("analytic arrows retain their curve controls through transforms and reload, with legacy path fallback", () => {
     const { GraphiteEngine }=require("../engine"),{ transformStroke }=require("../engine/tools/geometry");
     const engine=new GraphiteEngine({cellSize:16,scratchErase:false});
@@ -195,6 +206,36 @@ describe("render spec, invariance and transformed painted bounds", () => {
         const point = { x: preview[i].x * scale + tx, y: preview[i].y * scale + ty };
         expect(Math.min(...committed.map(other => distance(point, other)))).toBeLessThan(.025);
       }
+    }
+  });
+
+  test('transformed segment cache agrees with streaming outlines and bounds at every sample break', () => {
+    const s = stroke(points.map((p,i) => ({...p,move:i === 31 || i === 32 || i === 67})),factors.slice());
+    for (let i = 0; i < 36; i++) {
+      const scale = i < 24 ? 1 : .4 + i / 17;
+      const width = i < 20 ? 4 : 5;
+      const transform = {dx:i < 12 ? i : i * .31379,dy:i < 12 ? -i : -i * .26291,scale,origin:{x:5.276,y:-11.9}};
+      if (i === 8) s.inkDynamics = {...s.inkDynamics,factors:factors.map((v,k)=>k===24 ? 1 : v)};
+      const live = new InkOutlinePath([],[],width / scale,{transform});
+      s.points.forEach((point,k)=>live.add(point,s.inkDynamics.factors[k]));
+      expect(prepareStrokePath(s,width,{transform}).d).toBe(live.data());
+      expect(inkPaintedBounds(s,width,{transform})).toEqual(live.bounds());
+    }
+  });
+
+  test('buffered scale previews reproduce every SVG byte and bound across flushes, breaks and new samples',()=>{
+    const {OutlineBuffer}=require('../src/ink-outline'),buffer=new OutlineBuffer();
+    const samples=Array.from({length:850},(_,i)=>({x:(i-413)*.1875,y:7*Math.cos(i*.185),move:i%41===0}));
+    samples.splice(30,0,{...samples[29]}, {x:1.4e10,y:-1.225e10,move:true}, {x:1.4e10+.01,y:-1.225e10}, {...samples[29],move:true});
+    const s=stroke(samples,samples.map((_,i)=>.5+.49*Math.cos(i*.23)));
+    for(const scale of [.01,.75,1.025,2.375,100]){
+      const transform={scale,dx:-67.05143,dy:.612,origin:{x:-143.375,y:55.25}};
+      const expected=new InkOutlinePath(samples,s.inkDynamics.factors,3/scale,{transform});
+      const actual=new InkOutlinePath(samples,s.inkDynamics.factors,3/scale,{transform,buffer});
+      expect(prepareStrokePath(s,3,{transform,buffer}).d===expected.data()).toBe(true);
+      expect(actual.data()===expected.data()).toBe(true);expect(actual.bounds()).toEqual(expected.bounds());
+      for(const path of [actual,expected])path.add({x:.25,y:-.125},.47);
+      expect(actual.data()===expected.data()).toBe(true);expect(actual.bounds()).toEqual(expected.bounds());
     }
   });
 

@@ -33,29 +33,44 @@ function inkIntersects(a, b, tolerance = 2) {
 
 // An ink-only spatial index: VDB owners may cover large empty blocked regions.
 class StrokeSpatialIndex {
-  constructor(strokes, size = 64) {
+  constructor(strokes, size = 64, bounds = stroke => visualInk(stroke).bbox) {
+    this.bounds = bounds;
     this.size = Math.max(16, size); this.buckets = new Map(); this.large = [];
-    for (const stroke of strokes) {
-      const box = visualInk(stroke).bbox, range = this.range(box);
-      if ((range[2] - range[0] + 1) * (range[3] - range[1] + 1) > 2048) { this.large.push(stroke); continue; }
+    for (const stroke of strokes) this.add(stroke);
+  }
+  add(stroke) {
+      const range = this.range(this.bounds(stroke));
+      if (!range.every(Number.isSafeInteger) || (range[2] - range[0] + 1) * (range[3] - range[1] + 1) > 2048) { this.large.push(stroke); return; }
       for (let x = range[0]; x <= range[2]; x++) for (let y = range[1]; y <= range[3]; y++) {
         const key = `${x},${y}`;
         if (!this.buckets.has(key)) this.buckets.set(key, []);
         this.buckets.get(key).push(stroke);
       }
+  }
+  relocate(stroke, previous) {
+    const range=this.range(previous);
+    if (!range.every(Number.isSafeInteger) || (range[2]-range[0]+1)*(range[3]-range[1]+1)>2048) {
+      this.large=this.large.filter(value=>value!==stroke);
+    } else for (let x=range[0];x<=range[2];x++) for (let y=range[1];y<=range[3];y++) {
+      const key=`${x},${y}`, bucket=this.buckets.get(key);
+      if (!bucket) continue;
+      const i=bucket.indexOf(stroke);
+      if (i!==-1) bucket.splice(i,1);
+      if (!bucket.length) this.buckets.delete(key);
     }
+    this.add(stroke);
   }
   range(box) { return [Math.floor(box.minX / this.size), Math.floor(box.minY / this.size),
     Math.floor(box.maxX / this.size), Math.floor(box.maxY / this.size)]; }
   query(box, padding = 0) {
     const range = this.range({ minX:box.minX-padding,minY:box.minY-padding,maxX:box.maxX+padding,maxY:box.maxY+padding });
     const found = new Set(this.large);
-    if ((range[2]-range[0]+1)*(range[3]-range[1]+1) > 20000) {
+    if (!range.every(Number.isSafeInteger) || (range[2]-range[0]+1)*(range[3]-range[1]+1) > 20000) {
       for (const bucket of this.buckets.values()) for (const stroke of bucket) found.add(stroke);
     } else for (let x=range[0];x<=range[2];x++) for (let y=range[1];y<=range[3];y++) {
       for (const stroke of this.buckets.get(`${x},${y}`) || []) found.add(stroke);
     }
-    return [...found].filter(stroke => overlap(box, visualInk(stroke).bbox, padding));
+    return [...found].filter(stroke => overlap(box, this.bounds(stroke), padding));
   }
 }
 

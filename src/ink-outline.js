@@ -26,19 +26,91 @@ function diskPath(point, radius) {
     + ` A ${r} ${r} 0 1 1 ${number(point.x + radius)} ${number(point.y)} Z`;
 }
 
+// During a scale gesture every radius changes. Writing the same SVG tokens
+// into one reusable ASCII block avoids a string and a rope per coordinate.
+// Only use fixed-point formatting where four decimal places are exact in
+// the shortest round-trip representation. Keep JS formatting for outliers.
+class OutlineBuffer {
+  constructor() {
+    this.bytes = new Uint8Array(32768);
+    this.decoder = new TextDecoder();
+    this.reset();
+  }
+  reset() { this.length = 0; this.prefix = ''; }
+  flush() {
+    this.prefix += this.decoder.decode(this.bytes.subarray(0, this.length));
+    this.length = 0;
+  }
+  text(s) {
+    for (let i = 0; i < s.length; i++) this.bytes[this.length++] = s.charCodeAt(i);
+  }
+  coordinate(value) {
+    let fixed = Math.round(value * 10000);
+    if (!(Math.abs(fixed) < 1e12)) return this.text(String(fixed / 10000));
+    const out = this.bytes;
+    let n = this.length;
+    if (fixed < 0) { out[n++] = 45; fixed = -fixed; }
+    const whole = Math.floor(fixed / 10000);
+    // Constant integer divisors on the hot path, including leading zeroes
+    // after the decimal point. Large page offsets are less common.
+    if (whole >= 10000) {
+      let place = 10000;
+      while (place * 10 <= whole) place *= 10;
+      for (; place >= 10000; place /= 10) out[n++] = 48 + Math.floor(whole / place) % 10;
+    }
+    if (whole >= 1000) out[n++] = 48 + Math.floor(whole / 1000) % 10;
+    if (whole >= 100) out[n++] = 48 + Math.floor(whole / 100) % 10;
+    if (whole >= 10) out[n++] = 48 + Math.floor(whole / 10) % 10;
+    out[n++] = 48 + whole % 10;
+    const fraction = fixed - whole * 10000;
+    if (fraction) {
+      out[n++] = 46;
+      out[n++] = 48 + Math.floor(fraction / 1000);
+      if (fraction % 1000) out[n++] = 48 + Math.floor(fraction / 100) % 10;
+      if (fraction % 100) out[n++] = 48 + Math.floor(fraction / 10) % 10;
+      if (fraction % 10) out[n++] = 48 + fraction % 10;
+    }
+    this.length = n;
+  }
+  point(x, y) { this.coordinate(x); this.bytes[this.length++] = 32; this.coordinate(y); }
+  begin() {
+    // A sweep contains 14 numbers (at most 25 ASCII bytes each) and flags.
+    if (this.length + 512 > this.bytes.length) this.flush();
+    if (this.length || this.prefix) this.bytes[this.length++] = 32;
+  }
+  arc(radius, large, x, y) {
+    this.text(' A '); this.point(radius, radius);
+    this.text(large ? ' 0 1 1 ' : ' 0 0 1 '); this.point(x, y);
+  }
+  data() { this.flush(); return this.prefix; }
+}
+
 // Convex hull of two disks = the exact sweep of a linearly varying round nib.
 // Nested endpoint disks need only the larger disk; external tangents eliminate
 // miters entirely. Every closed subpath has the same positive winding, including
 // reversed segments. One opaque compound SVG path with nonzero fill is the union
 // at crossings/loops, and comment opacity is applied once to the whole path.
-function diskSweep(a, b, width) {
+function diskSweep(a, b, width, buffer) {
   const ra = width * clampFactor(a.factor) / 2, rb = width * clampFactor(b.factor) / 2;
   const dx = b.x - a.x, dy = b.y - a.y, distance = Math.hypot(dx, dy);
-  if (distance <= Math.abs(ra - rb) + 1e-10) return diskPath(ra >= rb ? a : b, Math.max(ra, rb));
+  if (distance <= Math.abs(ra - rb) + 1e-10) {
+    const disk = diskPath(ra >= rb ? a : b, Math.max(ra, rb));
+    if (!buffer) return disk;
+    buffer.begin(); buffer.text(disk); return;
+  }
   const ux = dx / distance, uy = dy / distance, q = Math.max(-1, Math.min(1, (ra - rb) / distance));
   const side = Math.sqrt(Math.max(0, 1 - q * q));
   const nx = ux * q - uy * side, ny = uy * q + ux * side;
   const mx = ux * q + uy * side, my = uy * q - ux * side;
+  if (buffer) {
+    const x = a.x + ra * mx, y = a.y + ra * my;
+    buffer.begin(); buffer.text('M '); buffer.point(x,y);
+    buffer.text(' L '); buffer.point(b.x + rb * mx, b.y + rb * my);
+    buffer.arc(rb, q < 0, b.x + rb * nx, b.y + rb * ny);
+    buffer.text(' L '); buffer.point(a.x + ra * nx, a.y + ra * ny);
+    buffer.arc(ra, q > 0, x, y); buffer.text(' Z');
+    return;
+  }
   const aTop = { x: a.x + ra * nx, y: a.y + ra * ny }, bTop = { x: b.x + rb * nx, y: b.y + rb * ny };
   const aBottom = { x: a.x + ra * mx, y: a.y + ra * my }, bBottom = { x: b.x + rb * mx, y: b.y + rb * my };
   // Travel CCW from lower side in SVG coordinates; both end arcs use sweep=1.
@@ -57,15 +129,20 @@ function flattenQuadratic(from, control, to, width, emit, tolerance, depth = 0) 
   flattenQuadratic(mid, b, to, width, emit, tolerance, depth + 1);
 }
 
-function segmentOutline(segment, width, bounds, tolerance = OUTLINE_TOLERANCE) {
+function segmentOutline(segment, width, bounds, tolerance = OUTLINE_TOLERANCE, buffer, boundsOnly = false) {
   if (segment.type === "M") {
     include(bounds, segment.to, width * clampFactor(segment.to.factor) / 2);
-    return diskPath(segment.to, width * clampFactor(segment.to.factor) / 2);
+    if (boundsOnly) return '';
+    const disk = diskPath(segment.to, width * clampFactor(segment.to.factor) / 2);
+    if (!buffer) return disk;
+    buffer.begin(); buffer.text(disk); return '';
   }
   let result = "";
   const emit = (a, b) => {
     include(bounds, a, width * clampFactor(a.factor) / 2); include(bounds, b, width * clampFactor(b.factor) / 2);
-    result += (result ? " " : "") + diskSweep(a, b, width);
+    if (boundsOnly) return;
+    if (buffer) diskSweep(a, b, width, buffer);
+    else result += (result ? " " : "") + diskSweep(a, b, width);
   };
   if (segment.type === "Q") flattenQuadratic(segment.from, segment.control, segment.to, width, emit, tolerance);
   else emit(segment.from, segment.to);
@@ -90,7 +167,20 @@ class InkOutlinePath {
     this.translateY = (Number.isFinite(transform.dy) ? transform.dy : 0) + (Number.isFinite(origin.y) ? origin.y : 0) * (1 - this.scale);
     this.transformed = this.scale !== 1 || this.translateX !== 0 || this.translateY !== 0;
     this.tolerance = OUTLINE_TOLERANCE / Math.abs(this.scale);
-    for (let i = 0; i < points.length; i++) this.add(points[i], factors[i] ?? 1);
+    this.boundsOnly = options.boundsOnly === true;
+    this.segments = this.boundsOnly ? null : options.segmentCache;
+    this.buffer = this.boundsOnly || this.segments ? null : options.buffer;
+    this.buffer?.reset();
+    this.segmentIndex = 0;
+    for (let i = 0; i < points.length; i++) this.add(points[i], factors[i] ?? 1, true);
+    // The tail is replaced by the next sample when callers keep appending.
+    // Keep it separate from the immutable prefix even in buffered builds.
+    if (this.buffer) {
+      this.prefix = this.buffer.data();
+      this.buffer = null;
+    }
+    if (this.centerline.count) this.updateTail();
+    if (this.segments) this.segments.length = this.segmentIndex;
   }
 
   localSegment(segment) {
@@ -101,21 +191,43 @@ class InkOutlinePath {
       ...(segment.control ? { control: local(segment.control) } : {}) };
   }
 
-  add(point, factor = 1) {
+  outline(segment, bounds) {
+    const local = this.localSegment(segment);
+    if (!this.segments) return segmentOutline(local,this.width,bounds,this.tolerance,this.buffer,this.boundsOnly);
+    // Compare *after* rounding the displayed centerline and mapping it back
+    // into local coordinates. Fractional motion can change individual tangents.
+    const index = this.segmentIndex++, saved = this.segments[index];
+    if (saved && saved.width === this.width && saved.tolerance === this.tolerance &&
+        saved.local.type === local.type && samePoint(saved.local.from,local.from) &&
+        samePoint(saved.local.to,local.to) && samePoint(saved.local.control,local.control)) {
+      mergeBounds(bounds,saved.bounds);
+      return saved.data;
+    }
+    const box = emptyBounds(), data = segmentOutline(local,this.width,box,this.tolerance);
+    this.segments[index] = {local,width:this.width,tolerance:this.tolerance,data,bounds:box};
+    mergeBounds(bounds,box);
+    return data;
+  }
+
+  add(point, factor = 1, batch = false) {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return this;
     const display = this.transformed ? { x: point.x * this.scale + this.translateX,
       y: point.y * this.scale + this.translateY, move: point.move } : point;
     for (const segment of this.centerline.add(display, clampFactor(factor))) {
-      const d = segmentOutline(this.localSegment(segment), this.width, this.prefixBounds, this.tolerance);
+      const d = this.outline(segment,this.prefixBounds);
       if (d) this.prefix += (this.prefix ? " " : "") + d;
     }
     // Only the former endpoint changes when a sample arrives. Rebuild this
     // bounded tail; the committed prefix is an immutable string rope.
-    this.tailBounds = emptyBounds();
-    this.tail = this.centerline.tail().map(segment => segmentOutline(this.localSegment(segment), this.width, this.tailBounds, this.tolerance)).join(" ");
+    if (!batch) this.updateTail();
     this.version++;
     this.cached = null;
     return this;
+  }
+
+  updateTail() {
+    this.tailBounds = emptyBounds();
+    this.tail = this.centerline.tail().map(segment => this.outline(segment,this.tailBounds)).join(' ');
   }
 
   data() {
@@ -128,8 +240,10 @@ class InkOutlinePath {
 function buildInkOutline(points, factors, width = 2) { return new InkOutlinePath(points || [], factors || [], width).data(); }
 function handwritingStroke(stroke) { return isHandwriting(stroke) && !stroke.icon && !stroke.iconPaths && !stroke.paths; }
 const outlineCache = new WeakMap();
+let renderBuffer;
+const samePoint = (a,b) => a === b || !!(a && b && a.x===b.x && a.y===b.y && a.factor===b.factor);
 
-function preparedOutline(stroke, width, options = {}) {
+function preparedOutline(stroke, width, options = {}, boundsOnly = false) {
   const transform = options.transform || options;
   const scale = Number.isFinite(transform.scale) && transform.scale !== 0 ? transform.scale : 1;
   const dx = Number.isFinite(transform.dx) ? transform.dx : 0, dy = Number.isFinite(transform.dy) ? transform.dy : 0;
@@ -139,9 +253,21 @@ function preparedOutline(stroke, width, options = {}) {
   const key = `${actualWidth}:${scale}:${dx}:${dy}:${ox}:${oy}`;
   if (cached?.points === points && cached.pointCount === points.length && cached.dynamics === stroke.inkDynamics &&
       cached.factors === factors && cached.factorCount === factors.length && cached.key === key) return cached;
-  const path = new InkOutlinePath(points, factors, actualWidth, options);
+  // A free canvas needs the exact pressure envelope of offscreen ink. Use the
+  // identical subdivision and radius tests, without retaining SVG strings or
+  // replacing the last rendered transform in the cache.
+  if (boundsOnly) return {bounds:new InkOutlinePath(points,factors,actualWidth,{transform,boundsOnly:true}).bounds()};
+  // A changing scale invalidates every segment. Retain the per-segment cache
+  // for translations and the regular streaming path for live pen input.
+  const buffer = options.transform && scale !== 1 && options.buffer;
+  const segmentCache = options.transform && !buffer && (cached?.segmentCache || []);
+  // Committed SVG is consumed as one string. Avoid keeping a rope of small
+  // tangent and coordinate strings alive for every visited handwriting path.
+  const pathOptions = segmentCache ? {...options,buffer:null,segmentCache} : !options.transform && !options.buffer
+    ? {...options,buffer:renderBuffer ||= new OutlineBuffer()} : options;
+  const path = new InkOutlinePath(points, factors, actualWidth, pathOptions);
   const entry = { points, pointCount: points.length, dynamics: stroke.inkDynamics, factors, factorCount: factors.length,
-    key, d: path.data(), bounds: path.bounds() };
+    key, d: path.data(), bounds: path.bounds(), segmentCache };
   outlineCache.set(stroke, entry);
   return entry;
 }
@@ -180,13 +306,13 @@ function prepareStrokePath(stroke, width = baseStrokeWidth(stroke), options = {}
   return { d: preparedOutline(stroke, width, options).d, outline: true };
 }
 
-function inkPaintedBounds(stroke, width = baseStrokeWidth(stroke)) {
+function inkPaintedBounds(stroke, width = baseStrokeWidth(stroke), options = {}) {
   const paths = stroke.symbol?.paths || (stroke.primitive === "arrow" && stroke.arrow ? [stroke.arrow.shaft, stroke.arrow.head] : [stroke.points || []]);
-  if (handwritingStroke(stroke)) return { ...preparedOutline(stroke, width).bounds };
+  if (handwritingStroke(stroke)) return { ...preparedOutline(stroke, width, options, true).bounds };
   const bounds = emptyBounds(), radius = widthValue(width) / 2;
   for (const path of paths) for (const point of path) include(bounds, point, radius);
   return finiteBounds(bounds);
 }
 
-module.exports = { OUTLINE_TOLERANCE, InkOutlinePath, buildInkOutline, inkOutline, prepareStrokePath,
+module.exports = { OUTLINE_TOLERANCE, InkOutlinePath, OutlineBuffer, buildInkOutline, inkOutline, prepareStrokePath,
   inkPaintedBounds, handwritingStroke, diskSweep };

@@ -29,6 +29,7 @@ const PRIMITIVE_DEFAULTS = {
   shapeAngleToleranceDeg: 26,
   shapeClosureCells: 0.9,
   ellipseMinSizeCells: 2,
+  ellipseMinRadiusCells: 1.5,
   ellipseClosureCells: 3.0,
   ellipseMinAspect: 0.2,
   ellipseCoverageGapDeg: 50,
@@ -288,36 +289,30 @@ function linearResidualSse(t, values) {
   return { sse, slope, offset };
 }
 
-function fitHarmonic(t, values, omega) {
-  const matrix = Array.from({ length: 4 }, () => Array(4).fill(0));
-  const vector = Array(4).fill(0);
-  const basis = new Array(t.length);
+function fitHarmonic(t, values, omega, sine, cosine) {
+  // The normal matrix is symmetric. Accumulate its upper triangle in the
+  // original sample order and reuse the trigonometric basis for the residual.
+  let x=0, s=0, c=0, xx=0, xs=0, xc=0, ss=0, sc=0, cc=0;
+  let y=0, xy=0, sy=0, cy=0;
   for (let index = 0; index < t.length; index += 1) {
-    const row = [
-      1,
-      t[index] - 0.5,
-      Math.sin(omega * t[index]),
-      Math.cos(omega * t[index])
-    ];
-    basis[index] = row;
-    for (let a = 0; a < 4; a += 1) {
-      for (let b = 0; b < 4; b += 1) {
-        matrix[a][b] += row[a] * row[b];
-      }
-      vector[a] += row[a] * values[index];
-    }
+    const u=t[index] - 0.5, value=values[index], phase=omega*t[index];
+    const sin=Math.sin(phase), cos=Math.cos(phase);
+    sine[index]=sin; cosine[index]=cos;
+    x+=u; s+=sin; c+=cos;
+    xx+=u*u; xs+=u*sin; xc+=u*cos;
+    ss+=sin*sin; sc+=sin*cos; cc+=cos*cos;
+    y+=value; xy+=u*value; sy+=sin*value; cy+=cos*value;
   }
-  const coefficients = solveLinearSystem(matrix, vector);
+  const coefficients = solveLinearSystem([
+    [t.length,x,s,c], [x,xx,xs,xc], [s,xs,ss,sc], [c,xc,sc,cc]
+  ], [y,xy,sy,cy]);
   if (!coefficients) {
     return null;
   }
   let sse = 0;
   for (let index = 0; index < t.length; index += 1) {
-    const row = basis[index];
-    let predicted = 0;
-    for (let term = 0; term < 4; term += 1) {
-      predicted += coefficients[term] * row[term];
-    }
+    const predicted = coefficients[0] + coefficients[1] * (t[index] - 0.5) +
+      coefficients[2] * sine[index] + coefficients[3] * cosine[index];
     sse += (values[index] - predicted) ** 2;
   }
   return {
@@ -347,7 +342,7 @@ function smoothSeries(values, window) {
 
 // A sine wave is only a wave when the bends are regular: zero crossings must
 // alternate at a steady rhythm and every half-cycle must reach a similar peak.
-function waveOscillationStats(t, residual, cycles, amplitude) {
+function waveOscillationStats(t, residual) {
   const smoothed = smoothSeries(residual, 3);
   const crossings = [];
   for (let index = 1; index < smoothed.length; index += 1) {
@@ -359,13 +354,7 @@ function waveOscillationStats(t, residual, cycles, amplitude) {
     const fraction = previous / (previous - current);
     crossings.push(t[index - 1] + (t[index] - t[index - 1]) * fraction);
   }
-  const expected = cycles * 2;
-  if (crossings.length < Math.max(3, Math.floor(expected) - 1)) {
-    return null;
-  }
-  if (crossings.length > Math.ceil(expected) + 2) {
-    return null;
-  }
+  if (crossings.length < 3) return null;
   const gaps = [];
   for (let index = 1; index < crossings.length; index += 1) {
     gaps.push(crossings[index] - crossings[index - 1]);
@@ -412,22 +401,11 @@ function waveOscillationStats(t, residual, cycles, amplitude) {
   const peakSizes = peaks.map((peak) => peak.magnitude);
   const maxPeak = Math.max(...peakSizes);
   const minPeak = Math.min(...peakSizes);
-  if (
-    minPeak < maxPeak * PRIMITIVE_DEFAULTS.wavePeakSpreadRatio ||
-    minPeak < amplitude * 0.35 ||
-    maxPeak > amplitude * 1.75
-  ) {
-    return null;
-  }
-  return {
-    crossings: crossings.length,
-    gaps,
-    peakSpread: minPeak / maxPeak
-  };
+  if (minPeak < maxPeak * PRIMITIVE_DEFAULTS.wavePeakSpreadRatio) return null;
+  return { crossings: crossings.length, minPeak, maxPeak };
 }
 
-function fitWaveBends(t, values, span) {
-  const baseline = linearResidualSse(t, values);
+function fitWaveBends(t, values, span, baseline) {
   const residual = smoothSeries(values.map((value, index) =>
     value - baseline.offset - baseline.slope * t[index]
   ), 3);
@@ -653,21 +631,23 @@ function detectWave(stroke, options = {}) {
   if (maxCycles < PRIMITIVE_DEFAULTS.waveMinCycles) {
     return null;
   }
-  const bends = fitWaveBends(normalized, across, span);
+  const bends = fitWaveBends(normalized, across, span, linear);
   // A triangle wave also fits a sine very well, but its half-cycles are
   // straight sides joined by sharp corners rather than rounded bends.
   if (bends && bends.straightBendRatio > 0.75) return null;
+  // Crossings and peaks depend on the original residual, not the frequency.
+  // If no harmonic can pass, still allow the independent tapered-bend fit.
+  const oscillation = waveOscillationStats(normalized, across.map(
+    (value, index) => value - (linear.offset + linear.slope * normalized[index])
+  ));
+  if (!oscillation && !bends) return null;
   const totalLength = length;
   const first = samples[0];
   const last = samples[samples.length - 1];
   const firstAlong = (first.x - meanX) * axisX + (first.y - meanY) * axisY;
   const lastAlong = (last.x - meanX) * axisX + (last.y - meanY) * axisY;
   const reversed = lastAlong < firstAlong;
-  const evaluate = (cycles) => {
-    const fit = fitHarmonic(normalized, across, Math.PI * 2 * cycles);
-    if (!fit) {
-      return null;
-    }
+  const evaluate = (cycles, fit) => {
     if (fit.amplitude < minAmplitude || fit.amplitude > maxAmplitude) {
       return null;
     }
@@ -679,36 +659,28 @@ function detectWave(stroke, options = {}) {
     if (residual / fit.amplitude > PRIMITIVE_DEFAULTS.waveMaxResidualRatio * tolerance) {
       return null;
     }
-    const residualSeries = across.map(
-      (value, index) => value - (linear.offset + linear.slope * normalized[index])
-    );
-    const oscillation = waveOscillationStats(
-      normalized,
-      residualSeries,
-      cycles,
-      fit.amplitude
-    );
-    if (!oscillation) {
-      return null;
-    }
-    return { fit, explained, residual, oscillation };
+    const expected = cycles * 2;
+    if (oscillation.crossings < Math.floor(expected) - 1 || oscillation.crossings > Math.ceil(expected) + 2 ||
+        oscillation.minPeak < fit.amplitude * 0.35 || oscillation.maxPeak > fit.amplitude * 1.75) return null;
+    return { fit, explained, residual };
   };
   const candidates = [];
+  const sine = new Float64Array(normalized.length), cosine = new Float64Array(normalized.length);
   const step = 0.1;
-  for (let cycles = PRIMITIVE_DEFAULTS.waveMinCycles; cycles <= maxCycles; cycles += step) {
-    const fit = fitHarmonic(normalized, across, Math.PI * 2 * cycles);
+  for (let cycles = PRIMITIVE_DEFAULTS.waveMinCycles; oscillation && cycles <= maxCycles; cycles += step) {
+    const fit = fitHarmonic(normalized, across, Math.PI * 2 * cycles, sine, cosine);
     if (fit) {
-      candidates.push({ cycles, sse: fit.sse });
+      candidates.push({ cycles, fit });
     }
   }
-  candidates.sort((a, b) => a.sse - b.sse);
+  candidates.sort((a, b) => a.fit.sse - b.fit.sse);
   const tried = new Set();
   for (const candidate of candidates) {
     const key = candidate.cycles.toFixed(2);
     if (tried.has(key)) continue;
     tried.add(key);
     if (tried.size > 6) break;
-    const result = evaluate(candidate.cycles);
+    const result = evaluate(candidate.cycles, candidate.fit);
     if (!result) continue;
     const { fit, explained, residual } = result;
     const omega = Math.PI * 2 * candidate.cycles;
@@ -747,7 +719,7 @@ function detectWave(stroke, options = {}) {
       baseline: { cx: meanX, cy: meanY, dx: axisX, dy: axisY },
       score: explained,
       residual,
-      peakSpread: result.oscillation.peakSpread
+      peakSpread: oscillation.minPeak / oscillation.maxPeak
     };
     const sensitivity = speedSensitivity(stroke, options);
     return {
@@ -1382,6 +1354,28 @@ function closingTangentDot(points, totalLength, offset, step) {
   return (ax * bx + ay * by) / (lengthA * lengthB);
 }
 
+function ellipseErrorsFit(errors, boost) {
+  const rms = Math.sqrt(errors.reduce((sum, error) => sum + error * error, 0) / errors.length);
+  if (rms > 0.065 + (boost - 1) * 0.02) return false;
+  errors.sort((a, b) => a - b);
+  return errors[Math.floor(errors.length * 0.9)] <= 0.13 + (boost - 1) * 0.03;
+}
+
+// A pen can keep tracing the oval past the start. Look for the return to
+// either endpoint in the opposite part of the path, in units of the fitted
+// radii. Only the twice-traced arc gets a looser radial tolerance.
+function ellipseOverlapFits(local, errors, boost) {
+  const last = local.length - 1;
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  let gap = distance(local[0], local[last]), overlap = 0;
+  for (let i = 1; i <= last * 0.22; i++) {
+    const d = Math.min(distance(local[0], local[last - i]), distance(local[last], local[i]));
+    if (d < gap) { gap = d; overlap = i; }
+  }
+  if (!overlap || gap > 0.35 + (boost - 1) * 0.08 || errors.some(error => error > 0.42)) return false;
+  return ellipseErrorsFit(errors.slice(overlap, -overlap), boost);
+}
+
 function detectEllipse(stroke, options = {}) {
   if (!primitiveEnabled("ellipse",options)) return null;
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
@@ -1402,7 +1396,9 @@ function detectEllipse(stroke, options = {}) {
     PRIMITIVE_DEFAULTS.ellipseClosureCells *
     sensitivity.factor *
     boost;
-  if (Math.hypot(last.x - first.x, last.y - first.y) > closureTolerance) {
+  const totalLength = strokeLength(stroke);
+  const gap = Math.hypot(last.x - first.x, last.y - first.y);
+  if (gap > Math.max(closureTolerance, totalLength * 0.22)) {
     return null;
   }
 
@@ -1411,7 +1407,7 @@ function detectEllipse(stroke, options = {}) {
   if (
     !ellipse ||
     ellipse.rx < cellSize * PRIMITIVE_DEFAULTS.ellipseMinSizeCells ||
-    ellipse.ry < cellSize * PRIMITIVE_DEFAULTS.ellipseMinSizeCells
+    ellipse.ry < cellSize * PRIMITIVE_DEFAULTS.ellipseMinRadiusCells
   ) {
     return null;
   }
@@ -1420,10 +1416,23 @@ function detectEllipse(stroke, options = {}) {
     return null;
   }
 
-  const errors = fitPoints.map((point) => Math.abs(ellipseRho(ellipse, point) - 1));
-  const rms = Math.sqrt(errors.reduce((sum, error) => sum + error * error, 0) / errors.length);
-  errors.sort((a, b) => a - b);
-  if (rms > 0.065 + (boost - 1) * 0.02 || errors[Math.floor(errors.length * 0.9)] > 0.13 + (boost - 1) * 0.03) {
+  const local = fitPoints.map((point) => ellipseLocalPoint(ellipse, point));
+  const angles = local.map((point) => Math.atan2(point.y, point.x));
+  let winding = 0;
+  let travel = 0;
+  for (let index = 1; index < angles.length; index += 1) {
+    const delta = Math.atan2(Math.sin(angles[index] - angles[index - 1]), Math.cos(angles[index] - angles[index - 1]));
+    winding += delta;
+    travel += Math.abs(delta);
+  }
+  const turns = Math.abs(winding) / (2 * Math.PI);
+  const backtrack = travel - Math.abs(winding);
+  if (turns < 0.85 || turns > 1.25 || backtrack > Math.PI * 0.3) {
+    return null;
+  }
+  const errors = local.map(point => Math.abs(Math.hypot(point.x, point.y) - 1));
+  const closed = gap <= closureTolerance && turns <= 1.175 && ellipseErrorsFit(errors.slice(), boost);
+  if (!closed && (turns <= 1 || backtrack > Math.PI * 0.06 || !ellipseOverlapFits(local, errors, boost))) {
     return null;
   }
   if (rectangleVertices(points, computeBBox(points)) || fitRectangleSides(points)) {
@@ -1433,20 +1442,6 @@ function detectEllipse(stroke, options = {}) {
   // can fit a circle quite well, but its actual sides still have sharp corners.
   const normalized = points.map((point) => ellipseLocalPoint(ellipse, point));
   if (simplifyPoints(normalized, 0.015).length <= 9) {
-    return null;
-  }
-
-  const angles = fitPoints
-    .map((point) => ellipseLocalPoint(ellipse, point))
-    .map((point) => Math.atan2(point.y, point.x));
-  let winding = 0;
-  let travel = 0;
-  for (let index = 1; index < angles.length; index += 1) {
-    const delta = Math.atan2(Math.sin(angles[index] - angles[index - 1]), Math.cos(angles[index] - angles[index - 1]));
-    winding += delta;
-    travel += Math.abs(delta);
-  }
-  if (Math.abs(winding) < Math.PI * 1.7 || Math.abs(winding) > Math.PI * 2.35 || travel - Math.abs(winding) > Math.PI * 0.3) {
     return null;
   }
   angles.sort((a, b) => a - b);
@@ -1460,7 +1455,6 @@ function detectEllipse(stroke, options = {}) {
   if (maxGap > coverageGap) {
     return null;
   }
-  const totalLength = strokeLength(stroke);
   const offset = Math.min(cellSize * 0.5, totalLength * 0.03);
   const step = Math.min(cellSize * 0.25, totalLength * 0.02);
   const closingDot =
@@ -1571,6 +1565,20 @@ function ellipseVdbCoverage(ellipse, vdb) {
   return covered / vdb.cells.length;
 }
 
+// Coverage and the scale limit are relative to the original loop, even after
+// it expands. Cache only those geometric tests. Cluster membership, ownership,
+// exclusions, point order and the final fit are evaluated on every pass.
+function enclosureMeasurements(cache, base, enclosure) {
+  if (!cache) return null;
+  let entry = cache.get(base);
+  if (!entry || entry.cx !== base.cx || entry.cy !== base.cy || entry.rx !== base.rx ||
+      entry.ry !== base.ry || entry.rotation !== base.rotation || entry.enclosure !== enclosure) {
+    entry = { ...base, enclosure, ink: new WeakMap(), fields: new WeakMap() };
+    cache.set(base, entry);
+  }
+  return entry;
+}
+
 function expandEllipseToStrokes(ellipse, strokes, options = {}) {
   // Always select against the original loop. Selecting against an already
   // expanded preview would repeatedly capture its neighbours on every pass.
@@ -1586,14 +1594,33 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     !(options.ellipseId && stroke.ellipseExclusions?.includes(options.ellipseId))));
   const ink = new Map([...content].map(stroke => [stroke, require("./stroke-selection").visualInk(stroke)]));
   const enclosure = options.enclosurePoints;
+  const cache = enclosureMeasurements(options.coverageCache, base, enclosure);
+  // visualInk returns a new object when the points, symbol or arrow change.
+  const measure = visual => {
+    let value = cache?.ink.get(visual);
+    if (!value) {
+      value = {};
+      cache?.ink.set(visual, value);
+    }
+    return value;
+  };
   const enclosureBox = enclosure?.length > 2 ? computeBBox(enclosure) : null;
   const owned = new Set([...content].filter(stroke => options.ellipseId && stroke.ellipseId === options.ellipseId));
   for (const stroke of owned) candidates.add(stroke);
   const groups = options.groups || [];
   for (const group of groups) {
     const members = (group.strokes || []).filter(stroke => content.has(stroke));
-    const inside = members.reduce((sum, stroke) => sum + ellipseStrokeCoverage(base, ink.get(stroke)), 0);
-    if (ellipseVdbCoverage(base, group.vdb) >= PRIMITIVE_DEFAULTS.ellipseEnclosureRatio ||
+    const inside = members.reduce((sum, stroke) => {
+      const visual = ink.get(stroke);
+      return sum + (measure(visual).coverage ??= ellipseStrokeCoverage(base, visual));
+    }, 0);
+    // The index replaces a relocated group's entire VDB, including its cells.
+    let coverage = cache?.fields.get(group.vdb);
+    if (coverage === undefined) {
+      coverage = ellipseVdbCoverage(base, group.vdb);
+      if (group.vdb) cache?.fields.set(group.vdb, coverage);
+    }
+    if (coverage >= PRIMITIVE_DEFAULTS.ellipseEnclosureRatio ||
       members.length > 0 && inside / members.length >= PRIMITIVE_DEFAULTS.ellipseEnclosureRatio) {
       for (const stroke of group.strokes || []) {
         if (content.has(stroke)) candidates.add(stroke);
@@ -1605,10 +1632,10 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     // most of that individual stroke falls just outside. The original-loop
     // scale limit below still rejects distant tails and long connectors.
     const visual = ink.get(stroke);
-    if (ellipseTouchesStroke(base, visual, 1 + 1e-8) || enclosureBox &&
+    if (measure(visual).touches ??= (ellipseTouchesStroke(base, visual, 1 + 1e-8) || enclosureBox &&
       visual.bbox.minX <= enclosureBox.maxX && visual.bbox.maxX >= enclosureBox.minX &&
       visual.bbox.minY <= enclosureBox.maxY && visual.bbox.maxY >= enclosureBox.minY &&
-      visual.points.some(point => require("./tools/geometry").pointInPolygon(point, enclosure))) {
+      visual.points.some(point => require("./tools/geometry").pointInPolygon(point, enclosure)) || false)) {
       candidates.add(stroke);
     }
   }
@@ -1616,9 +1643,13 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
   for (const stroke of candidates) {
     // Ink explicitly started in this existing ellipse belongs to it even past
     // the original scale limit. Keep that limit for geometric guesses only.
-    let requiredScale = 0;
-    for (const point of ink.get(stroke).points) requiredScale = Math.max(requiredScale, ellipseRho(base, point));
-    requiredScale += clearance / Math.min(base.rx, base.ry);
+    const visual = ink.get(stroke), values = measure(visual);
+    if (values.scale === undefined) {
+      let scale = 0;
+      for (const point of visual.points) scale = Math.max(scale, ellipseRho(base, point));
+      values.scale = scale;
+    }
+    const requiredScale = values.scale + clearance / Math.min(base.rx, base.ry);
     if (owned.has(stroke) || requiredScale <= maxScale) {
       for (const point of ink.get(stroke).points) points.push(point);
     }
@@ -1645,8 +1676,7 @@ function straightenEllipseStroke(stroke, options = {}) {
     shape
   };
 }
-function straightenShapeStroke(stroke, options = {}) {
-  const shape = detectShape(stroke, options);
+function straightenShapeStroke(stroke, options = {}, shape = detectShape(stroke, options)) {
   if (!shape) {
     return null;
   }
@@ -1664,8 +1694,7 @@ function straightenShapeStroke(stroke, options = {}) {
     shape
   };
 }
-function straightenLineStroke(stroke, options = {}) {
-  const line = detectLine(stroke, options);
+function straightenLineStroke(stroke, options = {}, line = detectLine(stroke, options)) {
   if (!line) {
     return null;
   }

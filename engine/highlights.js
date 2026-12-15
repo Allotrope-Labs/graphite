@@ -39,7 +39,7 @@ function normalizeHighlights(raw) {
       placement:fragment.placement.kind === "reserve" ? {kind:"reserve",reserveId:fragment.placement.reserveId} : {kind:"active"} };
     });
     return freeze({ id:value.id,markId:value.id,geometryVersion:1,createdAt:Number.isFinite(value.createdAt) ? value.createdAt : 0,
-      points,nib:normalizeNib(value.nib),fragments });
+      ...(value.sketch === true ? { sketch:true } : {}),points,nib:normalizeNib(value.nib),fragments });
   });
 }
 
@@ -128,7 +128,7 @@ class Highlights {
     // v1 deliberately has one snapshot. Preferences and ordinary pen roles
     // cannot alter a mark halfway through a contact or during later reloads.
     const snapshot = highlightSnapshot(), nib = normalizeNib(options.snapshot?.nib || snapshot.nib);
-    const fragments = yield* fragmentHighlightSteps(points,document,nib);
+    const fragments = yield* fragmentHighlightSteps(points,document,nib,options.sketch === true);
     // A cooperative pointer-up must not overwrite edits or attach against a
     // different document while its ownership walk yielded to the event loop.
     const current = document.getContentStrokes();
@@ -136,7 +136,7 @@ class Highlights {
       history.index !== historyIndex || history.entries.at(-1) !== historyHead || ordinary.length !== current.length ||
       ordinary.some((stroke,i)=>stroke!==current[i] || references[i]!==current[i].points)) return null;
     const mark = freeze({ id,markId:id,geometryVersion:1,createdAt:Number.isFinite(options.createdAt) ? options.createdAt : Date.now(),
-      points,nib,fragments });
+      ...(options.sketch === true ? { sketch:true } : {}),points,nib,fragments });
     document.highlights = [...document.highlights,mark]; document.highlightRevision++;
     document.canvasModeStored = true;
     if (before) this.engine.history.record({label:"highlight",before,after:document.captureHistoryState()});

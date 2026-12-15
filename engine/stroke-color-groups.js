@@ -1,5 +1,5 @@
 const { createId } = require("./geometry");
-const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
+const { strokeIdentityIds } = require("./stroke-identity");
 const { normalizeColor, sameColor } = require("./color-values");
 const unique = values => [...new Set((Array.isArray(values) ? values : []).filter(id => typeof id === "string" && id))];
 function normalizeStrokeColorGroups(raw) {
@@ -10,10 +10,11 @@ function normalizeStrokeColorGroups(raw) {
     seen.add(group.id); return [{ id: group.id, strokeIds }];
   });
 }
-function pruneStrokeColorGroups(document) {
-  const strokes = require("./retained-content").retainedStrokes(document), claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
+function pruneStrokeColorGroups(document, index) {
+  index ||= require("./retained-content").retainedIndex(document);
+  const claimed = new Set(), retained = new Set(document.retainedStrokeIds || []);
   document.strokeColorGroups = normalizeStrokeColorGroups(document.strokeColorGroups).flatMap(group => {
-    const selected = new Set(group.strokeIds), members = strokes.filter(stroke => normalizeColor(stroke.color) && resolvesStroke(stroke, selected) && !strokeIdentityIds(stroke).some(id => claimed.has(id)));
+    const members = index.resolve(group.strokeIds).filter(stroke => normalizeColor(stroke.color) && !strokeIdentityIds(stroke).some(id => claimed.has(id)));
     const strokeIds = unique(members.flatMap(strokeIdentityIds).concat(group.strokeIds.filter(id => retained.has(id)))); strokeIds.forEach(id => claimed.add(id));
     return strokeIds.length ? [{ ...group, strokeIds }] : [];
   });
@@ -27,8 +28,8 @@ function paint(stroke, color) {
 class StrokeColorGroups {
   constructor(engine) { this.engine = engine; }
   get all() { return this.engine.document.strokeColorGroups || []; }
-  resolve(ids) { const set = new Set(ids); return this.engine.getContentStrokes().filter(stroke => resolvesStroke(stroke, set)); }
-  group(stroke) { return this.all.find(group => resolvesStroke(stroke, new Set(group.strokeIds))) || null; }
+  resolve(ids) { return this.engine.document.content.resolve(ids); }
+  group(stroke) { return this.engine.document.content.groups(stroke,this.all)[0] || null; }
   selection(ids) {
     const strokes = this.resolve(ids), color = strokes[0]?.color || null;
     return { count: strokes.length, color, mixed: strokes.some(stroke => !sameColor(stroke.color, color)) };

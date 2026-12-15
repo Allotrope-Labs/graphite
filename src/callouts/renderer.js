@@ -24,6 +24,7 @@ function renderCallouts(parent, strokes, svg, { preview, colorFor, concealed = [
   const items = orderedCallouts(strokes, preview);
   if (!items.length) return null;
   const group = svg("g", { class: "graphite-callouts", opacity: String(CALLOUT_OPACITY), "pointer-events": "none", "aria-hidden": "true", style: "isolation:isolate" });
+  group.style?.setProperty?.("--graphite-callout-opacity", String(CALLOUT_OPACITY));
   for (const { owner, polygon } of items) group.appendChild(svg("polygon", {
     points: polygon.map(p => `${p.x},${p.y}`).join(" "), fill: themeCSS(context, colorFor ? colorFor(owner) : owner.callout.color) || "var(--text-normal)", "data-callout-owner": owner.id
   }));

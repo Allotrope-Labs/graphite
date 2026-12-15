@@ -212,6 +212,20 @@ describe("long writing regressions", () => {
       expect(strokeSeparation(b,a)).toEqual(exhaustive(b,a));
     }
   });
+  test("pen lifts between blocks preserve the first equal-distance direction and isolated dots", () => {
+    const origin={points:[{x:0,y:0}]};
+    for(const n of [11,12,13,23,24,25]) {
+      const points=Array.from({length:n},(_,i)=>({x:-n-3+i,y:0}));
+      points.push({x:-3,y:0},{x:0,y:3,move:true},{x:0,y:6});
+      const stroke={points};
+      expect(strokeSeparation(origin,stroke)).toEqual({dx:-3,dy:0,distance:3});
+      expect(strokeSeparation(stroke,origin)).toEqual({dx:3,dy:0,distance:3});
+      stroke.points=[...points,{x:0,y:-2,move:true}];
+      expect(strokeSeparation(origin,stroke)).toEqual({dx:0,dy:-2,distance:2});
+      stroke.points=[...stroke.points,{x:0,y:2}];
+      expect(strokeSeparation(origin,stroke)).toEqual({dx:0,dy:0,distance:0});
+    }
+  });
 });
 
 describe("field tool performance and equivalence", () => {

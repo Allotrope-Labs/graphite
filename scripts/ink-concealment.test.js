@@ -29,8 +29,10 @@ function protectionFixture(polygon = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100
   const owner = createStroke(polygon.concat(polygon[0]), { id: "card-owner" }); owner.primitive = "rectangle";
   engine.document.addWetStroke(owner);
   const card = { id: "card", owner, polygon, box: bounds(polygon) }, open = new Set();
-  const view = { engine, isStrokeVisible: () => true }, controller = { view, cards: [card], transitions: new Map(), isOpen: id => open.has(id) };
-  controller.protects = stroke => FlashcardController.prototype.protects.call(controller, stroke);
+  const view = { engine, isStrokeVisible: () => true };
+  const controller = Object.assign(Object.create(FlashcardController.prototype), {
+    view, cards: [card], transitions: new Map(), revealed: open
+  });
   const renderer = Object.assign(Object.create(FlashcardRenderer.prototype), { view, controller });
   const mark = (points = [{ x: 20, y: 50 }, { x: 80, y: 50 }], transform = [1, 0, 0, 1, 0, 0], anchor = null) => ({
     id: "mark", points, nib: { width: 12, height: 4, angle: 0 },

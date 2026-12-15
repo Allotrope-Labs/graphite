@@ -21,6 +21,7 @@ setting("smoothScroll","controls","Плавная прокрутка","Инер�
 for (const [id,label] of [["zoomSpeed","Скорость зума"],["scrollSpeed","Скорость прокрутки"],["panSpeed","Скорость pan"]])
   setting(id,"controls",label,"Множитель скорости. Pan применяется после распознавания перемещения, без скачка камеры.",1,{min:.25,max:3,step:.05,unit:"×"});
 setting("panInertia","controls","Инерция pan","Продолжать движение камеры после отпускания.",true);
+setting("quickEditEnabled","controls","Быстрое редактирование","Редактировать поля при удержании верхней кнопки пера или F8.",true);
 setting("showVdb","vdb","Показывать VDB","Показывать поля постоянно, в том числе во время письма.",false);
 setting("animations","appearance","Анимации","Системное уменьшение движения всегда имеет приоритет.",true);
 setting("appearance.accent","appearance","Цвет акцента интерфейса","Выделение, селекторы и меню Graphite.",null,{type:"color"});

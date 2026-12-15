@@ -99,7 +99,8 @@ describe("pen preferences", () => {
   test("explicit Pie actions cannot collide with tool directions", () => {
     const byId = new Map(PIE_SETTINGS_SECTORS.map(item => [item.id, item]));
     for (const [slot, setting] of [["top", "width"], ["upper-right", "smoothing"], ["lower-right", "color"], ["bottom", "penType"]]) expect(pieAction(byId.get(slot))).toEqual({ kind: "setting", id: setting, settingId: setting });
-    expect(pieAction(byId.get("upper-left"))).toEqual({ kind: "pen", id: "accent-pen", penId: "accent-pen" }); expect(pieAction(byId.get("lower-left"))).toBeNull();
+    expect(pieAction(byId.get("upper-left"))).toEqual({ kind: "pen", id: "accent-pen", penId: "accent-pen" });
+    expect(pieAction(byId.get("lower-left"))).toEqual({ kind: "noti", id: "noti" });
   });
   test("failed writes rebase later patches without reviving a failed field", async () => {
     const writes = [], states = []; let finish;

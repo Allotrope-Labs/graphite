@@ -396,6 +396,7 @@
 }
 
 .graphite-scroll.is-panning > .graphite-surface,
+.graphite-scroll.is-camera-moving > .graphite-surface,
 .graphite-scroll.is-coasting > .graphite-surface {
   will-change: translate;
 }
@@ -499,9 +500,9 @@
 }
 
 .graphite-scroll.is-pie,
-.graphite-scroll.is-pie *,
+.graphite-scroll.is-pie :is(button, input, a, [role="button"], [data-graphite-ui], foreignObject *),
 .graphite-scroll.has-graphite-canvas-cursor,
-.graphite-scroll.has-graphite-canvas-cursor * {
+.graphite-scroll.has-graphite-canvas-cursor :is(button, input, a, [role="button"], [data-graphite-ui], foreignObject *) {
   cursor: none !important;
 }
 
@@ -536,6 +537,60 @@
 
 .graphite-stroke-active {
   stroke: var(--interactive-accent);
+}
+
+/* One transition clock, also for paths created or reparented mid-fade. Stop
+   inheritance at dense layers. Their ink uses the palette in SVG defs, so
+   overlapping strokes retain their individual coverage at every frame. */
+@property --graphite-note-alpha {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.graphite-view-content { --graphite-note-alpha: 1; }
+.graphite-view-content.is-sketch-mode { --graphite-note-alpha: .25; }
+@media (prefers-reduced-motion: no-preference) {
+  .graphite-view-content:not(.graphite-no-animations) {
+    transition: --graphite-note-alpha 180ms cubic-bezier(.4, 0, .2, 1);
+  }
+}
+/* Only these branches carry the clock. In particular the Markdown HTML,
+   paper guards, and the VDB and ink geometry never inherit it. */
+.graphite-view-content :is(.graphite-scroll, .graphite-surface, .graphite-zoom-layer, .graphite-zoom-group,
+    .graphite-svg, .graphite-zoom-preview, .graphite-ink-paints, .graphite-ink-paints *,
+    .graphite-markdown-layer, .graphite-markdown-foreground, .graphite-callouts, .graphite-tag-backdrops,
+    .graphite-tag-backdrops > path, .graphite-highlight-layer, .graphite-highlight-layer g, .graphite-highlights,
+    .graphite-reserve-highlight-preview,
+    .graphite-active-group, .graphite-active-group > path, .graphite-color-feedback, .graphite-color-feedback > path,
+    .graphite-tool-layer, .graphite-tool-layer g, .graphite-link-gesture, .graphite-flashcard-layer,
+    .graphite-card-mounted, .graphite-card-mounted > g, .graphite-card-texture) {
+  --graphite-note-alpha: inherit;
+}
+.graphite-ink-palette .graphite-stroke, .graphite-ink-palette .graphite-recognized-text { --graphite-note-alpha: 1; }
+.graphite-ink-paints stop { stop-opacity: var(--graphite-note-alpha, 1); }
+.graphite-ink-palette .graphite-stroke {
+  --graphite-paint: var(--graphite-paint-base);
+}
+.graphite-ink-palette .graphite-stroke-link { --graphite-paint: var(--graphite-paint-link); }
+.graphite-ink-palette .graphite-stroke-tag { --graphite-paint: var(--graphite-paint-tag); }
+.graphite-ink-palette .graphite-own-color { --graphite-paint: var(--graphite-paint-own); }
+.graphite-svg .graphite-ink-palette .graphite-erase-target { --graphite-paint: var(--graphite-paint-erase); }
+.graphite-ink-palette .graphite-recognized-text:not(.graphite-sketch-ink) { fill: var(--graphite-paint-text); }
+/* Markdown paper, frame and HTML share one pass. Card frames are ordinary
+   strokes; only fade the texture over its opaque answer guard. */
+:is(.graphite-svg, .graphite-zoom-preview) :is(.graphite-markdown-layer, .graphite-markdown-foreground,
+    .graphite-card-texture, .graphite-tag-backdrops > path, .graphite-reserve-highlight-preview) {
+  opacity: var(--graphite-note-alpha, 1);
+}
+:is(.graphite-svg, .graphite-zoom-preview) .graphite-callouts {
+  opacity: calc(var(--graphite-callout-opacity) * var(--graphite-note-alpha, 1));
+}
+:is(.graphite-svg, .graphite-zoom-preview) .graphite-highlight-layer .graphite-highlights:not(.graphite-sketch-ink) {
+  fill-opacity: var(--graphite-note-alpha, 1);
+}
+:is(.graphite-svg, .graphite-zoom-preview) :is(.graphite-stroke, .graphite-recognized-text):not(.graphite-sketch-ink, [data-embed-id] *) {
+  stroke-opacity: var(--graphite-note-alpha, 1);
+  fill-opacity: var(--graphite-note-alpha, 1);
 }
 
 .graphite-view-content,
@@ -828,12 +883,6 @@
 .graphite-spacing-menu .graphite-spacing-help { margin: 5px 7px 9px; color: var(--graphite-text-muted); font-size: 12px; line-height: 18px; }
 .graphite-spacing-readout { display: block; margin: 0 7px 7px; color: var(--graphite-text); font-size: 12px; line-height: 18px; }
 
-.graphite-erase-target,
-.graphite-stroke-active.graphite-erase-active {
-  stroke: var(--color-red, #ea6962);
-  stroke: color-mix(in srgb, var(--color-red, #ea6962) 76%, var(--text-muted));
-}
-
 .graphite-erase-target {
   stroke-width: calc(var(--graphite-stroke-width, 2) * 1.3);
 }
@@ -884,6 +933,26 @@
 .graphite-comments-toggle { width: var(--input-height, 30px); min-width: 0; padding: 0; display: grid; place-items: center; }
 .graphite-comments-toggle svg { pointer-events: none; }
 .graphite-comments-toggle[hidden] { display: none; }
+.graphite-sketch-toggle {
+  white-space: nowrap;
+  transform-origin: left center;
+  opacity: 1;
+  transform: translateX(0) scale(1);
+}
+.graphite-sketch-toggle[hidden] {
+  display: none;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(-5px) scale(.96);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .graphite-hud .graphite-sketch-toggle {
+    transition: opacity 160ms ease-out, transform 180ms cubic-bezier(.2, .8, .2, 1), display 180ms allow-discrete;
+  }
+  @starting-style {
+    .graphite-hud .graphite-sketch-toggle:not([hidden]) { opacity: 0; transform: translateX(-5px) scale(.96); }
+  }
+}
 .graphite-comments-toggle.is-visible { color: var(--text-normal); border-color: transparent; }
 .graphite-comments-slash { transition: stroke-dashoffset 120ms cubic-bezier(.4,0,.6,1); }
 .graphite-comments-toggle.is-visible .graphite-comments-slash { visibility: hidden; transition: stroke-dashoffset 120ms cubic-bezier(.4,0,.6,1), visibility 0s 120ms; }
@@ -905,13 +974,21 @@
   .graphite-comments-slash, .graphite-comments-toggle.is-visible .graphite-comments-slash { transition: none; }
 }
 
+/* Keep the fade on the SVG group. A composited opacity transition on this
+   large surface can spend multiple frames rebuilding Chromium's layers. */
+@property --graphite-vdb-opacity {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
 .graphite-debug-group {
-  opacity: 0;
+  --graphite-vdb-opacity: 0;
+  opacity: var(--graphite-vdb-opacity);
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 120ms cubic-bezier(.4,0,.6,1), visibility 120ms linear;
+  transition: --graphite-vdb-opacity 120ms cubic-bezier(.4,0,.6,1), visibility 0s linear 120ms;
 }
-.graphite-debug-group.is-vdb-visible { opacity: 1; visibility: visible; }
+.graphite-debug-group.is-vdb-visible { --graphite-vdb-opacity: 1; visibility: visible; transition-delay: 0s; }
 @media (prefers-reduced-motion: reduce) {
   .graphite-debug-group { transition: none; }
 }
@@ -1654,9 +1731,17 @@
 .graphite-stroke.graphite-ink-outline.graphite-own-color {
   fill: var(--graphite-stroke-color);
 }
-.graphite-stroke.graphite-ink-outline:is(.graphite-erase-target, .graphite-erase-active) {
-  fill: color-mix(in srgb, var(--color-red, #ea6962) 76%, var(--text-muted));
+/* Erase feedback takes precedence over links, tags and custom ink colours. */
+.graphite-svg .graphite-stroke:not(.graphite-ink-outline):is(.graphite-erase-active, .graphite-erase-target) {
+  stroke: var(--color-red, #ea6962);
 }
+.graphite-svg .graphite-stroke:is(.graphite-ink-outline, .graphite-symbol-filled):is(.graphite-erase-active, .graphite-erase-target) {
+  fill: var(--color-red, #ea6962);
+}
+:is(.graphite-svg, .graphite-zoom-preview) .graphite-ink-palette
+    .graphite-stroke:not(.graphite-sketch-ink, .graphite-ink-outline) { stroke: var(--graphite-paint); }
+:is(.graphite-svg, .graphite-zoom-preview) .graphite-ink-palette
+    .graphite-stroke:is(.graphite-ink-outline, .graphite-symbol-filled):not(.graphite-sketch-ink) { fill: var(--graphite-paint); }
 .graphite-color-picker { position: fixed; z-index: 1010; width: 280px; transform: translateY(-100%); color: var(--graphite-text); font-size: 12px; font-family: var(--font-interface); color-scheme: dark; user-select: none; touch-action: none; cursor: default; }
 .graphite-menu-exit, .graphite-menu-exit * { pointer-events: none !important; animation: none !important; transition: none !important; }
 .graphite-color-picker, .graphite-color-picker * { box-sizing: border-box; }
@@ -1721,6 +1806,57 @@
   pointer-events: none;
 }
 
+.graphite-noti-bubble {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(96px, 100vw - 24px);
+  max-width: min(252px, 100vw - 24px);
+  padding: 23px 26px;
+  color: var(--graphite-text);
+  filter: drop-shadow(0 3px 6px rgb(0 0 0 / 26%));
+  font: 600 14px/1.3 var(--font-interface, sans-serif);
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+  translate: -50% -50%;
+}
+.graphite-noti-cloud {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  fill: var(--graphite-surface);
+  stroke: var(--graphite-pie-edge);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .graphite-pie-layer:not(.graphite-no-animations) .graphite-noti-bubble {
+    animation: graphite-noti-flight 900ms cubic-bezier(.2,.62,.36,1),
+      graphite-noti-drift var(--noti-lifetime) linear both,
+      graphite-noti-pop var(--noti-lifetime) both;
+  }
+}
+@keyframes graphite-noti-flight {
+  from { translate: calc(-50% + var(--noti-from-x)) calc(-50% + var(--noti-from-y)); }
+  to { translate: -50% -50%; }
+}
+@keyframes graphite-noti-drift {
+  from { transform: translate(0, 0); }
+  to { transform: translate(var(--noti-drift-x), var(--noti-drift-y)); }
+}
+@keyframes graphite-noti-pop {
+  0% { opacity: 0; scale: .24; animation-timing-function: ease-out; }
+  8% { opacity: 1; scale: 1.03; }
+  12%, 82% { opacity: 1; scale: 1; }
+  100% { opacity: 0; scale: .94; }
+}
+
 .graphite-pie-charge {
   position: absolute;
   left: 0;
@@ -1736,6 +1872,13 @@
 .graphite-pie-charge.is-visible {
   opacity: 1;
   transform: translate(-50%, -50%) scale(1);
+}
+
+@starting-style {
+  .graphite-pie-charge.is-visible {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.9);
+  }
 }
 
 .graphite-pie-charge.is-paused {
@@ -1869,6 +2012,8 @@
 .graphite-pie-sector-content.is-active .graphite-pie-icon-position { transform: translateY(-10px); }
 .graphite-pie-sector-content.is-active[data-detail="true"] .graphite-pie-icon-position { transform: translateY(-14px); }
 .graphite-pie-icon { display: block; overflow: visible; color: inherit; }
+.graphite-pie-icon[data-noti] { transform-box: fill-box; transform-origin: center; transition: scale 140ms ease-out; }
+.graphite-pie-sector-content.is-active .graphite-pie-icon[data-noti] { scale: .87; }
 .graphite-pie-icon > svg { display: block; width: 24px; height: 24px; }
 .graphite-pie-sector-content.is-active { color: var(--graphite-pie-accent); }
 .graphite-pie-sector[data-reserved="true"] .graphite-pie-sector-shape { fill: var(--graphite-surface-raised); }
