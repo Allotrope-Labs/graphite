@@ -143,9 +143,19 @@ class StrokeLinkController {
     const candidates=this.editCandidates(event).filter(item=>contact.scopes.includes(item.scope.key));
     if(contact.id?this.hit(event)?.id!==contact.id:!candidates.length)return false;
     if(contact.second){this.openMenu(contact.id,candidates,event);return true;}
-    const pending=this.pending={id:contact.id,scopes:contact.scopes,at:this.win.performance.now(),timer:null};
+    const pending=this.pending={id:contact.id,scopes:contact.scopes,at:this.win.performance.now(),timer:null,paths:[]};
+    // Acknowledge the tap while a second contact can still open the editor.
+    // Only touch the mounted paths of the exposed source, never the target.
+    if(this.view.engine.links.get(contact.id)) {
+      const source=this.sourceBoxes.find(group=>group.link.id===contact.id);
+      for(const stroke of source?.strokes||[]) {
+        const path=this.view.strokePaths.get(stroke.id);
+        if(path){path.classList.add('graphite-link-pending');pending.paths.push(path);}
+      }
+    }
     pending.timer=this.win.setTimeout(()=>{
-      if(this.pending!==pending)return;this.pending=null;
+      if(this.pending!==pending)return;
+      this.clearPending();
       if(this.view.ready&&!this.view.drawing&&!this.view.toolHost?.mode&&(pending.scopes?.length||this.sourceBoxes.some(group=>group.link.id===pending.id))) {
         if(pending.id&&this.navigate(pending.id))return;
         else for(const stroke of this.view.engine.links.resolve(this.semantic(pending.id)?.sourceStrokeIds||this.editScopes.find(scope=>pending.scopes?.includes(scope.key))?.ids||[])) {
@@ -157,7 +167,12 @@ class StrokeLinkController {
     },DOUBLE_TAP_MS);
     return true;
   }
-  clearPending() {if(this.pending)this.win.clearTimeout(this.pending.timer);this.pending=null;}
+  clearPending() {
+    if(!this.pending)return;
+    this.win.clearTimeout(this.pending.timer);
+    for(const path of this.pending.paths)path.classList.remove('graphite-link-pending');
+    this.pending=null;
+  }
   hoverMove(event) {
     if(this.menu||this.view.drawing||this.view.panState||this.view.panInertia||this.view.zoomPreview||
       this.view.wheelScroll||this.navigation.motion||this.view.toolHost?.mode||this.view.alternativeButton.press||

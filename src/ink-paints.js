@@ -17,8 +17,7 @@ class InkPaints {
     this.defs = svg('defs', {class:'graphite-ink-paints'});
     this.custom = new Map();
     this.next = 0;
-    // Keep definitions mounted during zoom. Both SVG roots live in the
-    // same document, and the moving groups carry their own palette URLs.
+    // Keep paint definitions outside the group transformed during zoom.
     view.svg.appendChild(this.defs);
     this.roles = Object.entries(COLORS).map(([key, color]) => [key, this.add(key, color).value]);
     this.bind(view.nodeGroup);

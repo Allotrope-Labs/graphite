@@ -203,6 +203,66 @@ test("incremental transport sends zero warm points, metadata-only changes, exact
   expect(result.wetStrokes.map(s=>s.id)).toEqual(["b"]);
 });
 
+test('transport restores independent wet and current calibration, including shared default templates',()=>{
+  const {transferSteps,restoreLists}=require('../engine/background-state');
+  const templates=key=>Array.from({length:21},(_,i)=>({id:`${key}-${i}`,strokes:[[[i,-i,.01*i,1.5*i]]]}));
+  const defaultTemplates=templates('shared');
+  const profile=key=>({symbols:{samples:templates(key),defaultTemplates}});
+  const request={options:profile('current'),packed:{recognitionProfile:profile('wet'),nodes:[],strokes:[]}};
+  const expected=clone(request),lists={};
+  const send=(key,items)=>(lists[key]||=[]).push(...clone(items));
+  require('../engine/cooperative').drain(transferSteps(request,send));
+  const received=clone(request);
+  restoreLists(received,lists);
+  expect(received.options).toEqual(expected.options);
+  expect(received.packed).toEqual(expected.packed);
+  expect(received.options.symbols.defaultTemplates).toBe(received.packed.recognitionProfile.symbols.defaultTemplates);
+});
+
+test('calibration is sent in cancellable batches, once for a shared wet profile, and stays warm on retry',async()=>{
+  const samples=Array.from({length:97},(_,i)=>({id:`s${i}`,symbol:'•',source:'personal',strokes:[[[i,3,.125,4],[i,4,.375,5]]]}));
+  const engine=new GraphiteEngine({symbols:{enabled:false,mode:'off',samples}});
+  engine.addStroke([{x:1,y:2},{x:3,y:4}],{preserveInk:true});
+  const input=state(engine), profile=input.recognitionProfile;
+  expect(profile.symbols).toBe(engine.options.symbols);
+  for(const filename of ['../engine/worker.js','../engine-worker.js']){
+    const background=new BackgroundEngine(path.resolve(__dirname,filename));
+    try {
+      const first=background.run('preview',engine.options,input),worker=background.worker;
+      const post=worker.postMessage.bind(worker),parts=[],requests=[];
+      let interrupt=true;
+      worker.postMessage=(message,...args)=>{
+        if(message.operation)requests.push(message);
+        post(message,...args);
+        if(message.items){
+          parts.push(message.items);
+          if(interrupt)background.cancel();
+        }
+      };
+      const aborted=await first;
+      expect(aborted===null).toBe(true);
+      expect(parts).toHaveLength(1);
+      expect(requests).toHaveLength(0);
+      interrupt=false; parts.length=0;
+      const retry=await background.run('preview',engine.options,input);
+      expect(retry.diagnostics.inputRevision).toBe(1);
+      expect(parts.length).toBeGreaterThan(1);
+      expect(parts.flat()).toEqual(samples);
+      expect(requests[0].options.symbols.samples).toHaveLength(0);
+      expect(requests[0].packed.recognitionProfile.symbols.samples).toHaveLength(0);
+      expect(engine.options.symbols.samples).toEqual(samples);
+      expect(profile.symbols.samples).toEqual(samples);
+      parts.length=0;
+      const warm=await background.run('compile',engine.options,input);
+      expect(warm.diagnostics.matcherGeneration).toBe(retry.diagnostics.matcherGeneration);
+      expect(parts).toHaveLength(0);
+      expect(requests[1].options).toBeUndefined();
+      expect(requests[1].packed.recognitionProfile).toBeUndefined();
+      expect(background.worker).toBe(worker);
+    } finally {background.close();}
+  }
+});
+
 test("both workers keep multi-session rankings warm across height, local input, compile and restart", async () => {
   for (const filename of ["../engine/worker.js","../engine-worker.js"]) {
     const engine = engineFor(writingSession(reconstruct(fixture().page))), background = new BackgroundEngine(path.resolve(__dirname,filename));

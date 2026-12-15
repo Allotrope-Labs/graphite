@@ -51,9 +51,9 @@ class BacklinksAdapter {
         const strokes = require("../comments/visibility").selectableInk(view, view.engine.links.resolve(ref.graphite.sourceStrokeIds));
         if (!strokes.length) return;
         const navigation = view.strokeLinks.navigation, box = view.engine.widths.bounds(strokes);
-        navigation.reserve(box);
-        view.setCameraScroll(Math.max(0, ((box.minX + box.maxX) / 2 - view.canvasOrigin.x) * view.zoom - view.scrollEl.clientWidth / 2),
-          Math.max(0, ((box.minY + box.maxY) / 2 - view.canvasOrigin.y) * view.zoom - view.scrollEl.clientHeight / 2));
+        view.stopSmoothNavigation();view.stopPanInertia();
+        const { target } = navigation.cameraPath(box);
+        view.setCameraScroll(target.x, target.y);
         navigation.showHighlight(strokes);
       });
       try {

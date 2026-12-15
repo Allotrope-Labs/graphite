@@ -109,19 +109,23 @@ class BackgroundEngine {
     try {
       // Advance transport versions only once the whole request is enqueued.
       const packAt=performance.now(), versions={...this.versions};
+      // Creating the Blob and starting Chromium's worker already consumes a
+      // slice on first use. Let a resumed pen cancel before packing the page.
+      if (!versions.page) await yieldToHost();
       const packed = await cooperate(packStateSteps(state,versions),schedule);
-      await cooperate(transferSteps(packed,(key,items)=>worker.postMessage({id,key,items})),schedule);
-      if (cancelled()) throw new Cancelled();
-      job.packMs=performance.now()-packAt;
       const keys = Object.keys(options);
       const unchanged = this.sentOptions && keys.length === Object.keys(this.sentOptions).length &&
         keys.every((key) => this.sentOptions[key] === options[key]);
+      const request = {id,operation,options:unchanged ? undefined : options,packed};
+      await cooperate(transferSteps(request,(key,items)=>worker.postMessage({id,key,items})),schedule);
+      if (cancelled()) throw new Cancelled();
+      job.packMs=performance.now()-packAt;
       // Keep the compiler and immutable template snapshot warm across contacts.
       // While an obsolete job finishes, retain only the latest request; do not
       // pack or queue a document for every intervening preview timer.
       this.cancelSignal=typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
       job.dispatchedAt=performance.now();
-      worker.postMessage({ id, operation, options: unchanged ? undefined : options, packed, cancellation:this.cancelSignal?.buffer }, [packed.samples.buffer]);
+      worker.postMessage({...request,cancellation:this.cancelSignal?.buffer}, [packed.samples.buffer]);
       this.versions=versions;
       if (!unchanged) this.sentOptions = { ...options };
     } catch (error) {

@@ -213,7 +213,8 @@ function harness(mode = "free-dots", { initialZoom = false } = {}) {
   view.ready = true;
   // Geometry fixtures start with an already available in-memory document.
   view.documentLoaded = true;
-  for (const key of ["svg","scrollEl","surfaceEl","debugGroup","nodeGroup","wetGroup","activeGroup","hintEl","toolGroup","toolStatusEl"]) view[key] = new Element();
+  for (const key of ["svg","scrollEl","surfaceEl","canvasLayer","zoomGroup","debugGroup","nodeGroup","wetGroup","activeGroup","hintEl","toolGroup","toolStatusEl"]) view[key] = new Element();
+  view.surfaceEl.appendChild(view.canvasLayer);view.canvasLayer.appendChild(view.svg);view.svg.appendChild(view.zoomGroup);
   view.startTimer = () => {}; view.cancelTimer = () => { view.cancelPreviewWork(); };
   const tick = (elapsed=0) => { now+=elapsed; const pending = Array.from(frames.values()); frames.clear(); pending.forEach((fn) => fn()); };
   const event = (x,y,type="pointermove") => ({ clientX:x,clientY:y,timeStamp:Date.now(),pressure:0.5,pointerId:1,isPrimary:true,button:0,type,preventDefault(){} });
@@ -273,7 +274,7 @@ function harness(mode = "free-dots", { initialZoom = false } = {}) {
       setTimeout:context.setTimeout,clearTimeout:context.clearTimeout,
       requestAnimationFrame:fn=>context.requestAnimationFrame(()=>fn(now)),cancelAnimationFrame:context.cancelAnimationFrame};
     view.svg.ownerDocument=doc;
-    for(const layer of [view.debugGroup,view.nodeGroup,view.wetGroup,view.activeGroup,view.toolGroup])view.svg.appendChild(layer);
+    for(const layer of [view.debugGroup,view.nodeGroup,view.wetGroup,view.activeGroup,view.toolGroup])view.zoomGroup.appendChild(layer);
     view.strokeLinks=new (require("../src/stroke-links/controller").StrokeLinkController)(view,(tag,attrs)=>{
       const el=doc.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value]of Object.entries(attrs))el.setAttribute(key,value);return el;
     });
@@ -386,7 +387,7 @@ describe("saved pen appearance and marker input", () => {
     view.plugin.penSettings = { smoothing: 0, width: 3.25, color: "#4477aa", penType: "handwriting", ...settings };
     view.createInkPressure();
     view.highlightGroup = doc.createElementNS("http://www.w3.org/2000/svg", "g");
-    view.svg.insertBefore(view.highlightGroup, view.nodeGroup);
+    view.zoomGroup.insertBefore(view.highlightGroup, view.nodeGroup);
     view.highlightRenderer = new (require("../src/highlights/renderer").HighlightRenderer)(view);
     let time = 0;
     const pointer = (x, y, type = "pointermove", extra = {}) => ({ ...event(x, y, type),
@@ -2700,7 +2701,7 @@ describe("Markdown embeds on the canvas", () => {
     const page = first.content.firstChild, title = first.sourceTitle;
     scroller(first.content); const nested = document.createElement("pre"); scroller(nested); first.content.appendChild(nested);
     expect(r.enterReading(embeds[0].id)).toBe(true);
-    const layers = [...view.svg.children], front = layers.indexOf(r.foregroundLayer);
+    const layers = [...view.zoomGroup.children], front = layers.indexOf(r.foregroundLayer);
     for (const layer of [view.nodeGroup, view.wetGroup, view.activeGroup, view.flashcards.renderer.layer]) expect(front).toBeGreaterThan(layers.indexOf(layer));
     expect(front).toBeLessThan(layers.indexOf(view.toolGroup));
     expect([...r.foregroundLayer.children]).toEqual([second.group, first.group]);
@@ -5685,9 +5686,9 @@ describe("stroke tag picker and semantic ink",()=>{
     view.engine.tags.add([a.id,b.id],"#one");view.engine.compileWetStrokes();
     const c=view.engine.addStroke([{x:600,y:100},{x:620,y:110}],{preserveInk:true});
     view.engine.tags.add([a.id,b.id,c.id],"#two");view.renderAll();
-    expect(view.tagBackdrops.parentNode).toBe(view.svg);expect(view.tagBackdrops.children[0].attributes.d.match(/M/g)).toHaveLength(2);
+    expect(view.tagBackdrops.parentNode).toBe(view.zoomGroup);expect(view.tagBackdrops.children[0].attributes.d.match(/M/g)).toHaveLength(2);
     expect(view.tagBackdrops.children[0].attributes.d).toContain("H620");
-    expect(view.svg.children.indexOf(view.tagBackdrops)).toBeLessThan(view.svg.children.indexOf(view.nodeGroup));
+    expect(view.zoomGroup.children.indexOf(view.tagBackdrops)).toBeLessThan(view.zoomGroup.children.indexOf(view.nodeGroup));
     expect(view.nodeGroup.children.every(layer=>!layer.children.some(child=>child.attributes.class==="graphite-tag-backdrops"))).toBe(true);
     const before=view.engine.serialize();view.syncTagBackdrops({movingIds:new Set([b.id]),transform:{dx:100,dy:50}});
     expect(view.tagBackdrops.children[0].attributes.d).toContain("H520");expect(view.engine.serialize()).toBe(before);
@@ -5719,6 +5720,16 @@ describe("stroke link interactions",()=>{
       expect(navigated).toBe(1);expect(links.menu.linkId).toBe(link.id);expect(view.getViewData()).toBe(before);
       expect(view.engine.history.undoCount).toBe(undo);expect(view.activeGroup.children).toHaveLength(0);
     }
+  });
+  test("a pending stroke link responds immediately and releases its source on navigation, cancellation or a second tap",()=>{
+    const {view,links,create,tap,advance,a,b}=setup();create();
+    const source=view.strokePaths.get(a.id),target=view.strokePaths.get(b.id);
+    const pressed=()=>source.classList.contains('graphite-link-pending');
+    tap();expect(pressed()).toBe(true);expect(target.classList.contains('graphite-link-pending')).toBe(false);
+    advance(349);expect(pressed()).toBe(true);expect(links.navigation.highlight).toBeNull();
+    advance(1);expect(pressed()).toBe(false);expect(links.navigation.highlight).toBeTruthy();
+    tap();view.onWindowBlur();expect(pressed()).toBe(false);advance(400);expect(links.navigation.highlight).toBeNull();
+    tap();advance(120);tap();expect(pressed()).toBe(false);expect(links.menu).toBeTruthy();
   });
   test("second contact can become handwriting, keeping initial and coalesced points and cancelling navigation",()=>{
     const {view,links,create,tap,pen,advance}=setup();create();let navigated=0;links.navigation.navigate=()=>navigated++;
@@ -5951,12 +5962,117 @@ describe("stroke link interactions",()=>{
   test("navigation highlights visible independent strokes separately below ink and moves only to the primary group",()=>{
     const {view,links,create,ink,tick}=setup(),link=create();
     links.navigation.navigate(link.id);expect(links.navigation.motion).toBeNull();expect(links.navigation.highlight.children).toHaveLength(1);
-    expect(view.svg.children.indexOf(links.navigation.highlight)).toBeLessThan(view.svg.children.indexOf(view.nodeGroup));
+    expect(links.navigation.highlight.parentNode).toBe(view.nodeGroup.parentNode);
+    expect(view.zoomGroup.children.indexOf(links.navigation.highlight)).toBeLessThan(view.zoomGroup.children.indexOf(view.nodeGroup));
     const distant=ink("distant",[[400,5000],[420,5000]]);view.engine.links.append(link.id,[distant.id]);view.renderAll();
     links.navigation.navigate(link.id);expect(links.navigation.motion).toBeNull();expect(links.navigation.highlight.children).toHaveLength(2);
     view.engine.document.removeStrokes(["b"]);view.renderAll();links.navigation.navigate(link.id);
     expect(links.navigation.motion).toBeTruthy();const duration=links.navigation.motion.duration;tick(duration);
     expect(links.navigation.motion).toBeNull();expect(links.navigation.visible(distant.bbox)).toBe(true);expect(links.navigation.highlight).toBeTruthy();
+  });
+  const cameraCenter=view=>view.getPoint({clientX:440,clientY:360});
+  function expectCentered(view,strokes) {
+    const center=cameraCenter(view),box=view.engine.widths.bounds(strokes);
+    expect((center.x-(box.minX+box.maxX)/2)*view.zoom).toBeCloseTo(0,3);
+    expect((center.y-(box.minY+box.maxY)/2)*view.zoom).toBeCloseTo(0,3);
+  }
+  test("navigation frames a whole linked inscription across word spaces even if its first letter is visible",()=>{
+    for(const zoom of [.5,1.75,2.25]){
+      const {view,links,a,ink,tick}=setup("free-dots",zoom),nav=links.navigation;
+      view.setCameraScroll(700.25,680.5);
+      const line=[0,23,104,129,153,180,206].map((x,i)=>ink(`letter${i}`,
+        [[760+x*zoom,310],[760+(x+16)*zoom,310+(i%2?32:24)*zoom]]));
+      const link=view.engine.links.create([a.id],line.map(s=>s.id));
+      const other=ink("other",[[760,1500],[780,1500]]);view.engine.links.append(link.id,[other.id]);
+      view.renderAll();const before=view.getViewData(),undo=view.engine.history.undoCount;
+      expect(nav.visible(line[0].bbox)).toBe(true);expect(nav.visible(line.at(-1).bbox)).toBe(false);
+      nav.navigate(link.id);tick(700);
+      expectCentered(view,line);expect(nav.visible(line.at(-1).bbox)).toBe(true);
+      expect(nav.highlight.children).toHaveLength(line.length+1);expect(view.zoom).toBe(zoom);
+      nav.navigate(link.id);expect(nav.motion).toBeNull();
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);
+    }
+  });
+  test("a linked line wider than the pane keeps the primary in view and excludes a separate destination",()=>{
+    const {view,links,a,ink,tick}=setup("free-dots",2),nav=links.navigation;
+    const remote=ink("remote",[[540,1550],[560,1570]]);
+    const line=Array.from({length:30},(_,i)=>ink(`letter${i}`,[[500+i*46,1180],[516+i*46,1200]]));
+    const link=view.engine.links.create([a.id],line.map(s=>s.id));view.engine.links.append(link.id,[remote.id]);
+    view.renderAll();nav.navigate(link.id);tick(700);
+    expect(nav.visible(line[0].bbox)).toBe(true);expect(nav.visible(line[12].bbox)).toBe(true);
+    expect(nav.visible(line.at(-1).bbox)).toBe(false);
+    expect(cameraCenter(view).y).toBeCloseTo(line[0].bbox.minY+5,3);expect(view.zoom).toBe(2);
+    expect(nav.highlight.children).toHaveLength(line.length+1);
+  });
+  test("a concealed primary falls back to the next linked selection, even if it was drawn last",()=>{
+    const {view,links,a,ink,tick}=setup("free-dots"),nav=links.navigation;
+    const last=ink("last",[[450,1500],[470,1520]]),first=ink("hidden",[[450,700],[470,720]]);
+    const next=ink("next",[[440,1200],[460,1220]]),link=view.engine.links.create([a.id],[first.id]);
+    view.engine.links.append(link.id,[next.id]);view.engine.links.append(link.id,[last.id]);
+    view.renderAll();view.isStrokeVisible=s=>s!==first;
+    nav.navigate(link.id);tick(700);expectCentered(view,[next]);expect(nav.highlight.children).toHaveLength(2);
+  });
+  test("navigation accounts for notebook padding, horizontal lock and the reachable paper edge",()=>{
+    for(const zoom of [1,2]){
+      const {view,links,a,ink,tick}=setup("a4-grid",zoom),nav=links.navigation;
+      const target=ink("bottom",[[540,3300],[560,3320]]),link=view.engine.links.create([a.id],[target.id]);
+      view.renderAll();nav.navigate(link.id);tick(700);
+      const center=cameraCenter(view);
+      expect(center.y).toBeCloseTo((target.bbox.minY+target.bbox.maxY)/2,3);
+      if(zoom===1)expect(view.scrollEl.scrollLeft).toBe(0);
+      else expectCentered(view,[target]);
+      expect(nav.visible(target.bbox)).toBe(true);
+      const right=ink("right",[[830,2500],[835,2510]]),edge=view.engine.links.create(["c"],[right.id]);
+      nav.navigate(edge.id);tick(700);expect(view.scrollEl.scrollLeft).toBe(view.maxCameraLeft());
+      if(zoom===2)expect(nav.visible(right.bbox)).toBe(true);
+    }
+  });
+  test("free canvas link motion stays on course when scrolling grows the top and left edges",()=>{
+    for(const zoom of [1,.5,2.25]){
+      const {view,links,a,ink,tick}=setup("free-dots",zoom),nav=links.navigation;
+      view.setCameraScroll(1400*zoom,1400*zoom);
+      const rect=view.svg.getBoundingClientRect(),x=rect.left+400+110*zoom,y=rect.top+300+110*zoom;
+      const target=ink("edge",[[x-5,y-5],[x+5,y+5]]),link=view.engine.links.create([a.id],[target.id]);
+      view.renderAll();nav.navigate(link.id);
+      for(let i=0;i<45;i++){tick(16);view.maybeGrow();}
+      expectCentered(view,[target]);expect(nav.motion).toBeNull();
+      expect(nav.visible(target.bbox)).toBe(true);expect(view.zoom).toBe(zoom);
+    }
+  });
+  test("motion leaving a growing edge keeps its world position and can be interrupted and restarted",()=>{
+    const {view,links,a,ink,tick}=setup("free-dots"),nav=links.navigation;
+    view.setCameraScroll(70.5,90.25);
+    const target=ink("away",[[1750,1650],[1770,1660]]),link=view.engine.links.create([a.id],[target.id]);
+    view.renderAll();nav.navigate(link.id);tick(16);
+    const start=cameraCenter(view);view.maybeGrow();tick(16);
+    const next=cameraCenter(view);
+    expect(Math.hypot(next.x-start.x,next.y-start.y)).toBeLessThan(20);
+    nav.cancel();tick(700);expect(cameraCenter(view)).toMatchObject({x:next.x,y:next.y});
+    nav.navigate(link.id);tick(700);expectCentered(view,[target]);
+  });
+  test("instant navigation reserves half a viewport for centering on negative coordinates",()=>{
+    const {view,links,a,ink}=setup("free-dots",.5),nav=links.navigation;
+    view.setCameraScroll(920,910);view.motionQuery={matches:true};
+    const rect=view.svg.getBoundingClientRect();
+    const target=ink("corner",[[rect.left+120,rect.top+120],[rect.left+130,rect.top+130]]);
+    const link=view.engine.links.create([a.id],[target.id]);view.renderAll();nav.navigate(link.id);
+    expect(nav.motion).toBeNull();view.maybeGrow();expectCentered(view,[target]);
+  });
+  test("the under-ink pulse fades on the frame clock, cancels on replacement and respects reduced motion",()=>{
+    const {view,links,create,tick,advance,document}=setup(),link=create(),nav=links.navigation;
+    const animations=recordAnimations(document,'createElementNS');
+    nav.navigate(link.id);const first=nav.highlight;
+    expect(animations.some(a=>a.element===first)).toBe(false);
+    expect(first.style.opacity).toBe('0');
+    tick(61.1);expect(Number(first.style.opacity)).toBeCloseTo(.5);
+    tick(61.1);expect(Number(first.style.opacity)).toBeCloseTo(1);
+    tick(408.9);expect(Number(first.style.opacity)).toBeCloseTo(.5);
+    nav.navigate(link.id);const next=nav.highlight;
+    expect(first.parentNode).toBeNull();tick(410);expect(nav.highlight).toBe(next);
+    tick(530);expect(nav.highlight).toBeNull();expect(next.parentNode).toBeNull();
+    nav.navigate(link.id);nav.cancel();tick(20);expect(nav.highlight).toBeNull();
+    view.motionQuery={matches:true};nav.navigate(link.id);tick(30);
+    expect(nav.highlight.style.opacity).toBeUndefined();advance(500);expect(nav.highlight).toBeNull();
   });
   test("new input, blur and reduced motion cancel camera work without a delayed highlight",()=>{
     for(const action of ["ink","blur","reduced"]){
@@ -7255,6 +7371,27 @@ describe("field tool view integration", () => {
     expect(path.classList.contains("graphite-stroke-tag")).toBe(true); expect(path.style["--graphite-stroke-width"]).toBe("2");
     view.onPointerEnd(event(200, 200, "pointerup")); expect(view.strokePaths.get("inside").style["--graphite-stroke-width"]).toBe("4");
     expect(view.engine.widths.resolve(["inside"])[0].bbox.minX).toBe(40); expect(view.engine.widths.resolve(["outside"])[0].bbox.minX).toBe(150);
+  });
+
+  test('repainting ordinary ink avoids clearing absent styles, but a reused comment path loses its old visibility and paint',()=>{
+    const {view}=harness(),node=addField(view,'note',40),stroke=node.strokes[0];
+    view.renderAll();
+    const path=view.strokePaths.get(stroke.id),cleared=[];
+    path.style.removeProperty=key=>{cleared.push(key);delete path.style[key];};
+    view.renderAll();
+    expect(cleared).toHaveLength(0);
+    stroke.comment=true;view.renderAll();
+    expect(view.strokePaths.get(stroke.id)).toBe(path);
+    expect(path.getAttribute('aria-hidden')).toBe('true');
+    expect(path.style.opacity).toBe('0.5');
+    expect(path.style['--graphite-stroke-color']).toContain('--text-muted');
+    delete stroke.comment;stroke.sketch=true;view.renderAll();
+    expect(view.strokePaths.get(stroke.id)).toBe(path);
+    expect(path.classList.contains('graphite-sketch-ink')).toBe(true);
+    expect(path.classList.contains('is-comment-hidden')).toBe(false);
+    expect(path.hasAttribute('aria-hidden')).toBe(false);
+    expect(path.style.opacity).toBeUndefined();
+    expect(path.style['--graphite-stroke-color']).toBeUndefined();
   });
 
   test("local edits retain stationary SVG layers and wet paths, invalidate bindings/text and preserve node order", () => {
@@ -11235,7 +11372,8 @@ describe("gesture view feedback", () => {
   test('binary save backs up failed text, handles skipped writes and releases buffers even on document replacement',async()=>{
     for(const outcome of ['retry','replace','skip']) {
       const {view}=harness(),doc=view.engine.document,file=view.file={path:'large.graphite'};
-      doc.extraData.large='a'.repeat(8*1024*1024)+'\n🎨';doc.needsCooperativeSave=()=>true;
+      const size=(outcome==='retry'?5:8)*1024*1024;
+      doc.extraData.large='a'.repeat(size)+'\nЧернила 🎨';doc.needsCooperativeSave=()=>true;
       let attempts=0,snapshot,backup,failed=true;
       view.app={fileManager:{storeTextFileBackup:(path,text)=>{backup={path,text};}},vault:{
         async modifyBinary(f,buffer){
@@ -11250,7 +11388,7 @@ describe("gesture view feedback", () => {
       view.save=async()=>{
         view.dirty=false;
         const raw=view.getViewData(),previous=view.lastSavedData;
-        expect(snapshot.binary.byteLength).toBeGreaterThan(8*1024*1024);
+        expect(snapshot.binary.byteLength).toBeGreaterThan(size);
         if(outcome!=='skip'){view.lastSavedData=raw;await view.writeData(file,raw,previous);}
       };
       const log=console.error;console.error=()=>{};
@@ -11332,6 +11470,29 @@ describe("gesture view feedback", () => {
     }
   });
 
+  test('navigation between a dense compile render and serialization reschedules the pending save',async()=>{
+    const {view}=harness(),doc=view.engine.document;
+    view.file={path:'dense.graphite'};
+    view.engine.addStroke([{x:20,y:30},{x:60,y:30}],{preserveInk:true});
+    view.runBackground=async()=>({compiled:true});
+    view.engine.applyBackgroundResult=()=>{view.engine.compileWetStrokes();return true;};
+    doc.needsCooperativeSave=()=>true;
+    let serialized=0,writes=0,resumed=0;
+    const serialize=doc.serializeSteps.bind(doc),render=view.renderAll.bind(view);
+    doc.serializeSteps=function*(blocks){serialized++;return yield* serialize(blocks);};
+    view.save=async()=>{writes++;view.getViewData();};
+    view.renderAll=()=>{
+      render();
+      queueMicrotask(()=>{view.pauseNavigationWork();view.spaceHeld=true;});
+    };
+    await view.compileAndSave();
+    expect(serialized).toBe(0);expect(writes).toBe(0);expect(view.dirty).toBe(true);
+    view.startTimer=()=>resumed++;view.spaceHeld=false;view.resumeNavigationWork();
+    expect(resumed).toBe(1);
+    await view.saveNow();
+    expect(serialized).toBe(1);expect(writes).toBe(1);expect(view.dirty).toBe(false);
+  });
+
   test('compile rechecks the input and editing session before publication, including a cancelled fallback',async()=>{
     for(const change of ['file','version','config','reserve','reading','width','fallback','closing']){
       const {view}=harness();view.engine.addStroke([{x:10,y:20},{x:110,y:20}],{preserveInk:true});
@@ -11377,23 +11538,29 @@ describe("gesture view feedback", () => {
   });
 
   test('fallback can share owned profiles but must isolate imported mutable settings and strokes',async()=>{
-    const {view}=harness(),d=view.engine.document;
-    view.engine.addStroke([{x:20,y:20},{x:80,y:80}],{id:'ink',preserveInk:true});
-    const owned=d.recognitionProfile;
-    expect(Object.isFrozen(owned)).toBe(true);
-    for(const profile of [owned,{symbols:{mode:'auto',samples:[{points:[{x:7}]}]}}]){
-      d.recognitionProfile=profile;
-      view.fallbackVersions={points:new WeakMap(),next:0,sent:new Map()};
-      view.fallbackMatcher=view.engine.symbolMatcher;
-      const before=view.engine.serialize();
-      view.fallbackProcessor=async ({packed})=>{
-        expect(packed.recognitionProfile===profile).toBe(profile===owned);
-        if(profile!==owned)packed.recognitionProfile.symbols.samples[0].points[0].x=-1;
-        packed.strokes[0].id='changed';packed.samples[0]=400;
-        return {cancelled:true};
-      };
-      expect(await view.runFallback('preview')).toBeNull();
-      expect(view.engine.serialize()).toBe(before);
+    for(const count of [1,129]) {
+      const {view}=harness(),d=view.engine.document;
+      const samples=Array.from({length:17},(_,i)=>({points:[{x:7+i}]}));
+      view.engine.configureRecognition({symbols:{enabled:false,mode:'off',samples}});
+      for(let i=0;i<count;i++)view.engine.addStroke([{x:20,y:20+i},{x:80,y:80+i}],{id:`ink-${i}`,preserveInk:true});
+      const owned=d.recognitionProfile;
+      expect(Object.isFrozen(owned)).toBe(true);
+      for(const profile of [owned,{symbols:{mode:'auto',samples}}]){
+        d.recognitionProfile=profile;
+        view.fallbackVersions={points:new WeakMap(),next:0,sent:new Map()};
+        view.fallbackMatcher=view.engine.symbolMatcher;
+        const before=view.engine.serialize();
+        view.fallbackProcessor=async ({packed})=>{
+          expect(packed.recognitionProfile===profile).toBe(profile===owned);
+          expect(packed.recognitionProfile.symbols.samples).toEqual(samples);
+          expect(packed.strokes).toHaveLength(count);
+          if(profile!==owned)packed.recognitionProfile.symbols.samples[0].points[0].x=-1;
+          packed.strokes[0].id='changed';packed.samples[0]=400;
+          return {cancelled:true};
+        };
+        expect(await view.runFallback('preview')).toBeNull();
+        expect(view.engine.serialize()).toBe(before);
+      }
     }
   });
 
@@ -13709,11 +13876,11 @@ describe("canvas zoom", () => {
     view.svg.ownerDocument={defaultView:{matchMedia:()=>{queries++;return {matches:false};}}};
     const wheel={...event(440,300),ctrlKey:true,deltaY:-120,stopPropagation(){}};
     view.onWheel(wheel);
-    const initialBounds=bounds;
+    const initialBounds=bounds,initialViewBoxes=viewBoxes;
     for(let i=0;i<20;i++) {
       tick(8);if(i===9)view.onWheel({...wheel,clientX:480,clientY:340});
     }
-    expect(bounds).toBe(initialBounds);expect(viewportBounds).toBe(1);expect(viewBoxes).toBe(0);
+    expect(bounds).toBe(initialBounds);expect(viewportBounds).toBe(1);expect(viewBoxes).toBe(initialViewBoxes);
     expect(toolRenders).toBe(0);expect(grows).toBe(0);expect(queries).toBe(1);
     expect(view.zoomGroup.attributes.transform).toContain("matrix(");expect(view.zoomPreview).not.toBeNull();
     expect(view.surfaceEl.style.transform).toBeUndefined();
@@ -13726,21 +13893,33 @@ describe("canvas zoom", () => {
     view.requestZoom(view.zoom);expect(frames.size).toBe(0);expect(bounds).toBe(settledBounds);
   });
 
-  test("preview reuses every ink layer and restores them after an interruption without clipping to the old SVG", () => {
+  test("zoom keeps ink attached to one SVG, covers the viewport and restores the camera on pen interruption", () => {
     const {view,event,tick}=zoomHarness("free-dots");view.contentEl=new Element();
-    view.contentEl.appendChild(view.scrollEl);view.scrollEl.appendChild(view.surfaceEl);view.surfaceEl.appendChild(view.svg);
+    view.contentEl.appendChild(view.scrollEl);view.scrollEl.appendChild(view.surfaceEl);
     const groups=[view.debugGroup,view.nodeGroup,view.wetGroup,view.activeGroup,view.toolGroup];
     const ink=view.wetGroup.appendChild(new Element());
-    for(const group of groups)view.svg.appendChild(group);
+    for(const group of groups)view.zoomGroup.appendChild(group);
+    for(const root of [view.svg,view.zoomGroup])root.removeChild=()=>{throw Error('Detached live zoom geometry');};
+    view.setCameraScroll(1200,950);
     view.requestZoom(.5,{x:400,y:300});tick(32);
-    const layer=view.zoomLayer;
-    expect(layer.parentNode).toBe(view.contentEl);expect(view.zoomSvg.parentNode).toBe(layer);
+    const layer=view.canvasLayer;
+    expect(layer.style).toMatchObject({left:'1200px',top:'950px',width:'800px',height:'600px'});
+    expect(layer.firstChild).toBe(view.zoomPaperEl);expect(view.svg.parentNode).toBe(layer);
     expect(view.zoomGroup.children).toEqual(groups);expect(ink.parentNode).toBe(view.wetGroup);
-    expect(view.zoomGroup.parentNode).toBe(view.zoomSvg);expect(view.zoomSvg.attributes.viewBox).toBe("0 0 800 600");
+    expect(view.zoomGroup.parentNode).toBe(view.svg);expect(view.svg.attributes.viewBox).toBe("0 0 800 600");
     const point=view.getPoint(event(400,300));view.onPointerDown(event(400,300,"pointerdown"));
-    expect(view.zoomPreview).toBeNull();expect(view.zoomLayer).toBeNull();expect(layer.parentNode).toBeNull();
+    expect(view.zoomPreview).toBeNull();expect(layer.firstChild).toBe(view.svg);expect(view.svg.attributes.viewBox).toBe(view.svgViewBox);
+    expect(layer.style).toMatchObject({left:'',top:'',width:'',height:''});
     expect(view.zoomGroup.parentNode).toBe(view.svg);expect(view.zoomGroup.children).toEqual(groups);
     expect(view.activePoints[0].x).toBeCloseTo(point.x,8);expect(view.activePoints[0].y).toBeCloseTo(point.y,8);
+  });
+
+  test("preview of a narrow notebook resets paper clipping and viewBox even when zoom returns to its initial value",()=>{
+    const {view}=zoomHarness();view.setSurfaceHeight(3600);view.setZoom(.5);
+    const box=view.svg.getAttribute('viewBox');
+    view.beginZoomPreview();expect(view.canvasLayer.style.left).toBe('-240px');
+    view.previewZoom(2);view.previewZoom(.5);expect(view.svg.style.clipPath).toContain('inset(');
+    view.stopSmoothZoom();expect(view.svg.style.clipPath).toBe('');expect(view.svg.getAttribute('viewBox')).toBe(box);
   });
 
   test("zooming out at the bottom of paper reserves the displayed extent before committing", () => {

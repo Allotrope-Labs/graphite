@@ -17279,7 +17279,8 @@ var require_background_state = __commonJS((exports2, module2) => {
       nodes
     };
   }
-  function* transferSteps(packet, send) {
+  function* transferSteps(request, send) {
+    const packet = request.packed;
     for (const key of ["strokes", "nodes"]) {
       const list = packet[key];
       if (list.length <= 64)
@@ -17290,9 +17291,37 @@ var require_background_state = __commonJS((exports2, module2) => {
       }
       packet[key] = [];
     }
-    return packet;
+    const batches = new Map;
+    for (const [owner, field] of [[request, "options"], [packet, "recognitionProfile"]]) {
+      for (const key of ["samples", "defaultTemplates"]) {
+        const profile = owner[field], list = profile?.symbols?.[key];
+        if (!Array.isArray(list) || list.length <= 8)
+          continue;
+        let part = batches.get(list);
+        if (!part) {
+          part = `${field}.${key}`;
+          batches.set(list, part);
+          for (let i = 0;i < list.length; i += 8) {
+            send(part, list.slice(i, i + 8));
+            yield;
+          }
+        }
+        (request.calibration ||= []).push([field, key, part]);
+        owner[field] = { ...profile, symbols: { ...profile.symbols, [key]: [] } };
+      }
+    }
+    return request;
   }
-  module2.exports = { packState, packStateSteps, transferSteps, unpackState, unpackStateSteps, metadataKeys };
+  function restoreLists(request, lists) {
+    for (const key of ["strokes", "nodes"])
+      if (lists[key])
+        request.packed[key] = lists[key];
+    for (const [field, key, part] of request.calibration || []) {
+      const owner = field === "options" ? request : request.packed;
+      owner[field].symbols[key] = lists[part];
+    }
+  }
+  module2.exports = { packState, packStateSteps, transferSteps, restoreLists, unpackState, unpackStateSteps, metadataKeys };
 });
 
 // engine/background-processor.js
@@ -17625,7 +17654,7 @@ function receive(message, reply) {
     return;
   }
   if (parts)
-    Object.assign(message.packed, parts.lists);
+    require_background_state().restoreLists(message, parts.lists);
   parts = null;
   processJob(message).then(reply);
 }

@@ -21,7 +21,7 @@ function receive(message, reply) {
     (parts.lists[message.key] ||= []).push(...message.items);
     return;
   }
-  if (parts) Object.assign(message.packed,parts.lists);
+  if (parts) require('./background-state').restoreLists(message,parts.lists);
   parts = null;
   processJob(message).then(reply);
 }
