@@ -1,12 +1,24 @@
 # Changelog
 
-## [0.19.6] - 2026-12-12
+## [0.19.6] - 2026-12-16
+
+### Added
+
+- Sketch mode and quick field editing from the upper pen button or F8.
+- Geometric checkboxes, better pen-up fitting and two-step Undo for recognized shapes.
 
 ### Changed
 
 - VDB fields, wet previews, bindings, bridges and dotted connections now fade in for Transform, Scissors, Paperclip and Spacing. Fields keep updating while hidden.
 - Permanent display defaults to off on installation and upgrade. Enable “Показывать VDB” in the field settings to keep the overlay visible while writing.
 - Paperclip now fills gaps of up to six voxels with a continuous field, without a solid line over the bridge. Larger gaps use a dotted connection.
+- Large drawings use incremental background processing, reusable ink paths and cooperative saving. Symbol calibration uses seven examples per symbol.
+- Link taps give immediate feedback. Navigation highlights separate targets underneath the ink and respects reduced motion.
+
+### Fixed
+
+- Center linked handwriting across word spaces, including near page margins and growing canvas edges. Keep the current zoom and leave visible targets in place.
+- Preserve independent calibration profiles across interrupted worker jobs and fallback compilation.
 
 ## [0.19.5] - 2026-12-11
 
