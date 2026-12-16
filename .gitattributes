@@ -1,0 +1,9 @@
+# Keep local vault state out of source archives.
+/data.json export-ignore
+/graphite-recovery export-ignore
+/graphite-recovery/** export-ignore
+*.graphite export-ignore
+*.gph export-ignore
+*.bak export-ignore
+*.json.gz export-ignore
+/scripts/recognition-heldout.json.gz -export-ignore

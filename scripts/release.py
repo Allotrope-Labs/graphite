@@ -23,13 +23,24 @@ INSTALL_FILES = RUNTIME_FILES + NOTICE_FILES + (
 )
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT)
+def git(*args, input=None):
+    return subprocess.check_output(["git", *args], cwd=ROOT, input=input)
+
+
+def export_objects(commit, objects):
+    # Read attributes from the same commit as git archive, even when packaging
+    # a tag with a newer working tree. Use NUL separators for arbitrary paths.
+    paths = b"".join(name.encode("utf-8") + b"\0" for name in objects)
+    fields = git("check-attr", f"--source={commit}", "-z", "--stdin", "export-ignore",
+                 input=paths).decode("utf-8").removesuffix("\0").split("\0")
+    if len(fields) != 3 * len(objects) or fields[::3] != list(objects):
+        raise ValueError("Incomplete export attribute check")
+    return {name: objects[name] for name, flag in zip(objects, fields[2::3]) if flag != "set"}
 
 
 def verify_zip(path, expected):
     with zipfile.ZipFile(path) as archive:
-        entries = archive.infolist()
+        entries = [entry for entry in archive.infolist() if not entry.is_dir()]
         if len(entries) != len(expected) or {entry.filename for entry in entries} != set(expected):
             raise ValueError(f"Unexpected ZIP entries: {path.name}")
         for name, data in expected.items():
@@ -53,6 +64,7 @@ def package(ref, output):
         if kind != "blob" or mode not in {"100644", "100755"}:
             raise ValueError(f"Unsupported tracked entry: {name}")
         objects[name] = oid
+    objects = export_objects(commit, objects)
     prefix = "graphite-files/"
     # Suppress Windows checkout conversion for this command only; repository and
     # user Git configuration stay untouched. Archives must contain commit bytes.
@@ -61,7 +73,7 @@ def package(ref, output):
         files = {item.filename: archive.read(item) for item in archive.infolist() if not item.is_dir()}
         expected_names = {prefix + name for name in objects}
         if set(files) != expected_names:
-            raise ValueError("Git archive is not a complete tracked snapshot")
+            raise ValueError("Git archive differs from the commit's export rules")
         entries = {item.filename: item for item in archive.infolist()}
     object_format = git("rev-parse", "--show-object-format").decode().strip()
     for name, oid in objects.items():
@@ -117,10 +129,7 @@ def package(ref, output):
             archive.writestr(info, install[name])
     backup.write_bytes(backup_bytes)
     verify_zip(plugin, install)
-    # Git archive includes directory entries, which are not file payloads.
-    with zipfile.ZipFile(backup) as archive:
-        if any(archive.read(name) != data for name, data in files.items()):
-            raise ValueError("Backup content differs from the commit")
+    verify_zip(backup, files)
     for name in RUNTIME_FILES:
         (output / name).write_bytes(read(name))
 

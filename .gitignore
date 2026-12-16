@@ -1,6 +1,7 @@
 ﻿# Dependencies and native build intermediates
 node_modules/
 native/pen-pressure-helper/*.exe
+__pycache__/
 
 # Operating-system files
 .DS_Store
