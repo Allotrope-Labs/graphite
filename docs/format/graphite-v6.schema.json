@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Graphite v6 materialized storage tree",
+  "allOf": [{"$ref":"#/$defs/area"}],
+  "required": ["format","version","fieldProfile","canvas"],
+  "properties": {
+    "format":{"const":"graphite"}, "version":{"const":6},
+    "canvas":{"type":"object","required":["cellSize"],"properties":{"cellSize":{"type":"number","minimum":4,"maximum":128}}},
+    "fieldProfile":{"type":"object","required":["version","paddingCells","smoothingCells","blockingMaxGapCells","clusterXRadiusFast","clusterXRadiusSlow","clusterYRadius","fastTimeGapMs","lineTolerancePx"],"properties":{"version":{"const":1}}},
+    "contentReserves":{"type":"array","items":{"allOf":[{"$ref":"#/$defs/area"}],"required":["id","placement"]}},
+    "strokeTags":{"type":"array"},"strokeLinks":{"type":"array"},"fileLinks":{"type":"array"},"markdownEmbeds":{"type":"array"},"flashcards":{"type":"array"},"highlights":{"type":"array"}
+  },
+  "$defs": {
+    "area":{"type":"object","required":["wetStrokes","nodes"],"properties":{"wetStrokes":{"$ref":"#/$defs/ink"},"nodes":{"type":"array","items":{"type":"object","required":["id","strokes"],"properties":{"id":{"type":"string","minLength":1},"strokes":{"$ref":"#/$defs/ink","minItems":1}}}}}},
+    "ink":{"type":"array","items":{"type":"object","required":["id","points"],"properties":{"id":{"type":"string","minLength":1},"points":{"type":"array","minItems":1,"items":{"oneOf":[{"type":"array","minItems":2,"prefixItems":[{"type":"number"},{"type":"number"}]},{"type":"object","required":["x","y"],"properties":{"x":{"type":"number"},"y":{"type":"number"}}}]}}}}}
+  }
+}

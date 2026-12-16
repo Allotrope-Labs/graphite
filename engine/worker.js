@@ -1,16 +1,31 @@
 const processJob=require("./background-processor").createBackgroundProcessor();
-let parts, tagDecoder, tagText = '';
+let parts, tagDecoder, tagText = '',prefix=new Uint8Array(),binaryChunks,storage;
 function receive(message, reply) {
+  if(message.operation==='storage'){
+    storage??=require('./storage/jobs').codecHandler();
+    void storage(message,reply);return;
+  }
   // Large closed files use a dedicated, short-lived instance of this bundle.
   // The renderer transfers only byte blocks and receives the small index entry.
   if (message.operation === 'indexTags') {
-    tagDecoder ||= new TextDecoder('utf-8', {fatal:true, ignoreBOM:true});
+    const {join,equal,MAGIC}=require('./storage/primitives');
     if (message.chunk) {
-      tagText += tagDecoder.decode(message.chunk, {stream:true});
+      if(binaryChunks){binaryChunks.push(message.chunk);return;}
+      if(!tagDecoder){
+        prefix=prefix.length?join([prefix,message.chunk]):message.chunk;
+        if(prefix.length<8)return;
+        if(equal(prefix.subarray(0,8),MAGIC)){binaryChunks=[prefix];prefix=new Uint8Array();return;}
+        tagDecoder=new TextDecoder('utf-8',{fatal:true});
+        tagText=tagDecoder.decode(prefix,{stream:true});prefix=new Uint8Array();
+      }else tagText+=tagDecoder.decode(message.chunk,{stream:true});
     } else {
-      const raw = tagText + tagDecoder.decode();
+      if(binaryChunks){
+        const input=join(binaryChunks);binaryChunks=null;
+        require('./storage/reader').readProjection(input).then(projection=>reply({projection}),()=>reply({projection:null}));return;
+      }
+      const raw=tagText+(tagDecoder||new TextDecoder('utf-8',{fatal:true})).decode(prefix);prefix=new Uint8Array();
       tagText = ''; tagDecoder = null;
-      reply({projection:raw.startsWith('\ufeff') ? null : require('./tag-projection').tagProjection(raw)});
+      reply({projection:require('./tag-projection').tagProjection(require('./storage/primitives').parseJSON(raw))});
     }
     return;
   }
@@ -26,8 +41,8 @@ function receive(message, reply) {
   processJob(message).then(reply);
 }
 if (typeof self !== "undefined" && typeof self.postMessage === "function") {
-  self.onmessage=event=>receive(event.data,result=>self.postMessage(result));
+  self.onmessage=event=>receive(event.data,(result,transfer)=>self.postMessage(result,transfer));
 } else {
   const {parentPort}=require("worker_threads");
-  parentPort.on("message",message=>receive(message,result=>parentPort.postMessage(result)));
+  parentPort.on("message",message=>receive(message,(result,transfer)=>parentPort.postMessage(result,transfer)));
 }

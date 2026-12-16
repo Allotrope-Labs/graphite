@@ -1774,7 +1774,9 @@ class GraphiteDocument {
 
   static *readSteps(raw, options = {}) {
     let document = new GraphiteDocument(options);
-    if (typeof raw !== "string" || raw.trim() === "") {
+    const verified=raw?.verifiedGraphiteTree;
+    if(verified?.[require('./storage/primitives').PARTIAL])throw Error('Неполная геометрия Graphite');
+    if (!verified && (typeof raw !== "string" || raw.trim() === "")) {
       return document;
     }
 
@@ -1782,7 +1784,7 @@ class GraphiteDocument {
     const invalidJSON = cause => new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause });
     let data;
     try {
-      data = deferred ? yield* require('./serialization').parseSteps(raw, undefined, deferred) : JSON.parse(raw);
+      data = verified || (deferred ? yield* require('./serialization').parseSteps(raw, undefined, deferred) : JSON.parse(raw));
     } catch (error) {
       throw invalidJSON(error);
     }
