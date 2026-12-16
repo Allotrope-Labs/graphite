@@ -1,5 +1,6 @@
 // Display copy is deliberately independent of validation, defaults and storage.
 const GROUPS = {
+  storage: [["defaults","Конспекты"],["document","Открытый конспект"],["transfer","Перенос и восстановление"]],
   controls: [["zoom","Масштабирование"],["scroll","Прокрутка"],["pan","Перемещение холста"],["upper-button","Верхняя кнопка пера"]],
   appearance: [["motion","Движение интерфейса"],["accent","Акцент интерфейса"],["pie-main","Pie-menu"],["pie-alternative","Pie-menu · альтернативный режим"],["base-ink","Базовые штрихи"],["quick-highlight","Быстрое выделение"],["accent-ink","Акцентная ручка"],["paper","Бумага"]],
   pie: [["pressure","Давление"],["timing","Выдержка и заполнение"],["zones","Мёртвые зоны"]],
@@ -9,6 +10,8 @@ const GROUPS = {
   vdb: [["diagnostics","Отображение"],["field","Построение полей"],["clustering","Объединение штрихов"],["rows","Строки"]]
 };
 const COPY = {};
+copy('newDocumentFormat','defaults','Формат новых конспектов','Уже созданные конспекты сохранят свой формат.','Компактный GRPH — занимает меньше места на больших страницах. Нужна поддержка GRPH 1.0 на всех устройствах.\nЧитаемый JSON — подходит для старых версий Graphite, включая 0.19.6.','хранение файлы сжатие json grph');
+copy('viewportMode','defaults','Отрисовка холста','Для больших страниц рекомендуем автоматический режим.','Автоматически — Graphite подбирает режим по размеру страницы и масштабу.\nВесь документ — рисовать все штрихи, в том числе за пределами экрана.\nПо полям — рисовать целиком поля рядом с видимой областью.\nПо штрихам — рисовать только штрихи в окне и у его краёв.\nПроверка границ — искать пропуски при отрисовке по штрихам.','скорость память виртуализация svg');
 function copy(id, group, label, description, help, keywords = "", requires) {
   COPY[id] = { group, label, description, help, keywords, requires };
 }

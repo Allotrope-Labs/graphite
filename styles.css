@@ -114,9 +114,10 @@
 .graphite-settings-colors-page { display: grid; grid-area: 1 / 1; grid-template-rows: repeat(3, minmax(min-content, 1fr)); min-width: 0; }
 .graphite-settings-colors-page.is-inactive { visibility: hidden; pointer-events: none; }
 .graphite-settings-colors-fields .graphite-settings-color-control { width: 228px; grid-template-columns: minmax(0, 1fr) 40px; }
-.graphite-settings-group.graphite-settings-appearance-card { container: graphite-appearance / inline-size; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); padding: 16px; margin: 0 0 16px; background: var(--background-secondary); }
+.graphite-settings-group.graphite-settings-card { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); padding: 16px; margin: 0 0 16px; background: var(--background-secondary); }
+.graphite-settings-appearance-card { container: graphite-appearance / inline-size; }
 .graphite-settings-card-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
-.graphite-settings-appearance-card .graphite-settings-group-title { margin: 0; color: var(--text-normal); font-size: var(--font-ui-medium); letter-spacing: normal; }
+.graphite-settings-card .graphite-settings-group-title { margin: 0; color: var(--text-normal); font-size: var(--font-ui-medium); letter-spacing: normal; }
 .graphite-settings-appearance-card .graphite-settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 12px 0; }
 .graphite-settings-appearance-card .setting-item-info { margin: 0; }
 .graphite-settings-appearance-card .setting-item-control { max-width: 100%; }
@@ -2220,4 +2221,44 @@
   .graphite-pie-test-panel {
     position: static;
   }
+}
+.graphite-protected-view {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  padding: 1.5rem;
+  background: var(--background-primary);
+  overflow: auto;
+}
+.graphite-protected-view button { margin: 0 .5rem 1rem 0; }
+.graphite-protected-view svg.graphite-static-preview { width: 100%; height: 72vh; }
+
+/* File names and paths must fit in the settings pane, including in popouts. */
+.graphite-storage-panel { container: graphite-storage / inline-size; overflow-wrap: anywhere; overflow-anchor: none; }
+.graphite-storage-file .graphite-settings-card-heading { margin-bottom: 4px; }
+.graphite-storage-status { margin-inline-start: auto; color: var(--text-muted); font-size: var(--font-ui-small); }
+.graphite-storage-file .graphite-storage-actions { margin-top: 12px; }
+.graphite-storage-actions, .graphite-storage-docs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.graphite-storage-docs { gap: 8px 16px; }
+.graphite-storage-panel button[aria-expanded='true'][data-storage-action] { border-color: var(--interactive-accent); }
+.graphite-storage-slot { display: flow-root; min-width: 0; }
+.graphite-storage-form { margin: 8px 0 16px; padding-inline-start: 16px; border-inline-start: 2px solid var(--graphite-settings-border); }
+.graphite-storage-form .setting-item-info { flex: 1 1 0; }
+.graphite-storage-form .setting-item-control { flex: 0 0 auto; flex-wrap: wrap; }
+.graphite-storage-form .graphite-option-value { white-space: nowrap; }
+.graphite-storage-form .graphite-segmented { width: max-content; }
+.graphite-settings .graphite-storage-form .setting-item-control .graphite-segmented > button { width: auto; }
+.graphite-settings-overlays .graphite-option small { overflow-wrap: anywhere; }
+.graphite-storage-form input, .graphite-storage-form select { width: 300px; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.graphite-storage-form input[type='file'] { height: auto; }
+.graphite-storage-report, .graphite-storage-feedback { margin-block: 12px; user-select: text; }
+.graphite-storage-report .graphite-settings-diagnostics { max-height: 16em; overflow: auto; }
+.graphite-storage-panel .graphite-storage-error { color: var(--text-error); }
+.graphite-storage-panel .graphite-storage-ok { color: var(--text-success); }
+.graphite-settings-prompt p { overflow-wrap: anywhere; }
+@container graphite-storage (max-width: 560px) {
+  .graphite-storage-panel .graphite-settings-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .graphite-storage-panel .setting-item-control { max-width: 100%; justify-content: flex-start; }
+  .graphite-storage-form .setting-item-info { flex: auto; }
+  .graphite-storage-form { padding-inline-start: 10px; }
 }

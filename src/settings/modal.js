@@ -100,6 +100,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.ownerWin.addEventListener("blur",this.blurHandler);
       this.unsubscribe = this.store.subscribe(() => this.refresh());
       this.selectCategory(this.category);
+      if(this.options.storageAction)this.storagePanel?.show(this.options.storageAction);
     }
     announce(text) { if(this.live)this.live.textContent=text; }
     groupControls(panel,category) {
@@ -109,7 +110,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         const wrapper=dependent?this.el("div",panel,"graphite-settings-dependent-group"):null;
         const group=this.el("section",wrapper||panel,"graphite-settings-group");group.dataset.group=id;
         const appearanceCard=category==="appearance"&&["pie-main","base-ink","quick-highlight","accent-ink"].includes(id);
-        const heading=appearanceCard?this.el("div",group,"graphite-settings-card-heading"):group;
+        const card=appearanceCard||(category==='storage'&&id==='document'&&this.targetView?.file);
+        if(card)group.classList.add('graphite-settings-card');
+        const heading=card?this.el("div",group,"graphite-settings-card-heading"):group;
         this.el("h4",heading,"graphite-settings-group-title",label);
         if(appearanceCard)group.classList.add("graphite-settings-appearance-card");
         if(category==="appearance"&&id==="pie-main")this.mountPieColors(group,heading);
@@ -177,12 +180,14 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if (id === "alternative") this.mountAlternative(panel);
         if (id === "calibration") this.mountCalibration(panel);
         if (id === "system") this.mountHardware(panel);
+        if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
         if (id === "vdb") this.mountVdb(panel);
         if (id === "appearance") this.mountPaper(panel);
         if(id!=="alternative")this.writeButton(panel,"Сбросить параметры раздела",() => this.resetCategory(id),"graphite-settings-reset is-quiet");
         animateDetails(this,panel);
       }
       panel.hidden = false;
+      if(id==='storage')this.storagePanel?.describe();
       this.work.scrollTop=panel.graphiteScrollTop||0;
       for (const button of this.navButtons) {
         const selected = button.dataset.category === id;
@@ -291,6 +296,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if (!query) return;
       const aliases={alternative:"Альт. меню фигур альтернативные",ergonomics:"Эргономика рисования Эргономика и форматирование",system:"Система и совместимость Система и оборудование",vdb:"VDB и дополнительно"};
       const entries = SETTINGS.map(presentation).concat([
+        ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:"Раскладка Pie 6 / 8",description:"слоты страницы переставить"},
         {id:"recording",category:"calibration",label:"Запись символов",description:"образцы импорт экспорт JSON следующий недостающий пример"},
         {id:"packs",category:"calibration",label:"Категории символов",description:"базовые задачи буллеты стрелки переходы акценты структура математика логика выбор знаков"},
@@ -298,6 +304,10 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       ]).filter(item => `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
       for (const item of entries) this.button(this.results,`${CATEGORIES.find(c => c.id === item.category).label} → ${item.label}`,() => {
         this.selectCategory(item.category); this.results.hidden = true;
+        if(item.category==='storage'&&this.storagePanel){
+          this.storagePanel.show(item.storageAction);
+          if(item.storageAction)return;
+        }
         if(item.id.startsWith("appearance.pie."))this.selectPieColors(item.id.split(".")[2]);
         if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
         if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
@@ -532,7 +542,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if(event.key==="Tab"){
         if(this.overlays.active)return;
         const root=this.prompt||this.containerEl;
-        const items=[...root.querySelectorAll("button,input,select,textarea,summary,a[href],[contenteditable=true],[tabindex]")].filter(el=>!el.disabled&&el.tabIndex!==-1&&!el.closest("[hidden]")&&el.getClientRects().length);
+        const items=[...root.querySelectorAll("button,input,select,textarea,summary,a[href],[contenteditable=true],[tabindex]")].filter(el=>!el.disabled&&el.tabIndex!==-1&&!el.closest("[hidden],[inert]")&&el.getClientRects().length);
         const index=items.indexOf(this.ownerDoc.activeElement);
         if(items.length&&(index<0||event.shiftKey&&index===0||!event.shiftKey&&index===items.length-1)){event.preventDefault();event.stopImmediatePropagation();items[event.shiftKey?items.length-1:0].focus();}
         return;
@@ -548,7 +558,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       else if (this.piePanel?.testPie?.isActive || this.piePanel?.testPointerId!=null) this.piePanel.suspend();
       else if(this.recorder?.recorder?.active)this.recorder.recorder.cancel({pointerId:this.recorder.recorder.pointer});
       else if (this.prompt) this.dismissPrompt();
-      else this.close();
+      else if (this.category!=='storage'||!this.storagePanel?.back()) this.close();
       event.preventDefault(); event.stopImmediatePropagation();
     }
     close() {

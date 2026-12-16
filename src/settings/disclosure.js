@@ -1,5 +1,15 @@
 const { playMenuPageTransition, finishMenuPageTransition } = require("../menu-motion");
 
+// Measure the painted height before finishing a previous transition. The
+// caller then measures the new content in normal flow, even on reversal.
+function animateHeight(modal,element,before,after,settle) {
+  if(modal.motionQuery.matches||!element.animate||before===after){settle();return;}
+  element.style.overflow="clip";
+  playMenuPageTransition(modal,element,[{element,keyframes:[{height:`${before}px`},{height:`${after}px`}]}],()=>{
+    element.style.overflow="";settle();
+  });
+}
+
 // Keep real content in normal flow. Height and clipping share one timeline,
 // including a reversal halfway through a collapse.
 class SettingsCollapse {
@@ -22,10 +32,8 @@ class SettingsCollapse {
       (this.summary||modal.controls.get("automaticFormatting")?.focusEl)?.focus({preventScroll:true});
     }
     if(!details){element.inert=!expanded;element.setAttribute("aria-hidden",String(!expanded));}
-    const settle=()=>{element.style.overflow="";if(details)element.open=this.expanded;else element.hidden=!this.expanded;};
-    if(!animate||modal.motionQuery.matches||!element.animate||before===after){settle();return;}
-    element.style.overflow="clip";
-    playMenuPageTransition(modal,element,[{element,keyframes:[{height:`${before}px`},{height:`${after}px`}]}],settle);
+    const settle=()=>{if(details)element.open=this.expanded;else element.hidden=!this.expanded;};
+    if(animate)animateHeight(modal,element,before,after,settle);else settle();
   }
   finish() { finishMenuPageTransition(this.element); }
   destroy() { this.finish();this.summary?.removeEventListener("click",this.click); }
@@ -37,4 +45,4 @@ function animateDetails(modal,root) {
     element.dataset.graphiteDisclosure="true";modal.disposables.push(new SettingsCollapse(modal,element,{details:true}));
   }
 }
-module.exports={SettingsCollapse,animateDetails};
+module.exports={SettingsCollapse,animateDetails,animateHeight};

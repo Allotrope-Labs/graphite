@@ -28,7 +28,8 @@ function cloneMenuSurface(element) {
       target.setAttribute(attribute,["href","xlink:href"].includes(attribute)&&ids.has(value.slice(1))?`#${ids.get(value.slice(1))}`:replaced);
     }
     if (source.scrollTop || source.scrollLeft) scroll.push({ target, top: source.scrollTop, left: source.scrollLeft });
-    for (const key of ["value", "checked", "indeterminate"]) if (key in source) target[key] = source[key];
+    // File inputs cannot be populated by assigning their non-empty value.
+    for (const key of ["value", "checked", "indeterminate"]) if (key in source && !(key==="value"&&source.type==="file")) target[key] = source[key];
     const animations = source.getAnimations?.().filter(animation => animation.effect?.target === source) || [];
     if (animations.length) {
       const style = win.getComputedStyle(source);

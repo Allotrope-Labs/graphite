@@ -2,9 +2,17 @@ const { get } = require("./normalize");
 const { presentation, dependency, APPLY_LABELS, defaultLabel } = require("./presentation");
 const { OptionPicker } = require("./option-picker");
 
+function settingRow(Setting,panel,label,description,type) {
+  const setting=new Setting(panel).setName(label);
+  if(description)setting.setDesc(description);
+  setting.settingEl.classList.add("graphite-settings-row");
+  if(type)setting.settingEl.classList.add(`graphite-settings-${type}-row`);
+  return setting;
+}
+
 function addControl(modal, panel, descriptor, Setting) {
-  const d=presentation(descriptor),setting=new Setting(panel).setName(d.label).setDesc(d.description);
-  const row=setting.settingEl;row.classList.add("graphite-settings-row",`graphite-settings-${d.type}-row`);row.dataset.setting=d.id;
+  const d=presentation(descriptor),setting=settingRow(Setting,panel,d.label,d.description,d.type);
+  const row=setting.settingEl;row.dataset.setting=d.id;
   const controls=setting.controlEl,details=modal.el("details",setting.infoEl,"graphite-setting-details");
   modal.el("summary",details,"","Подробнее");modal.el("p",details,"graphite-setting-help",d.help);
   const meta=modal.el("p",details,"graphite-setting-meta",`По умолчанию: ${defaultLabel(d)} · ${APPLY_LABELS[d.apply]}. ${d.scope==="device"?modal.store.deviceStorage.label:"Общее для хранилища"}.`);
@@ -66,4 +74,4 @@ function addControl(modal, panel, descriptor, Setting) {
   entry.refresh=()=>{const message=dependency(d,modal.store.value);reason.textContent=message;reason.hidden=!message;row.classList.toggle("is-dependent",!!message);row.classList.toggle("is-failed",modal.failed.has(d.id));row.classList.toggle("is-modified",JSON.stringify(get(modal.store.value,d.id))!==JSON.stringify(d.default));};
   return entry;
 }
-module.exports={addControl};
+module.exports={addControl,settingRow};

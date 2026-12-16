@@ -5,7 +5,7 @@ const CATEGORIES = Object.freeze([
   ["controls","Управление","sliders-horizontal"], ["appearance","Внешний вид","palette"], ["pie","Pie-Menu","pie-chart"],
   ["alternative","Меню фигур","shapes"],
   ["ergonomics","Распознавание","wand-2"], ["calibration","Калибровка","scan-line"],
-  ["system","Оборудование","cpu"], ["vdb","Поля и VDB","grid"]
+  ["system","Оборудование","cpu"], ["vdb","Поля и VDB","grid"], ["storage","Хранение и перенос","hard-drive"]
 ].map(([id,label,icon]) => Object.freeze({id,label,icon})));
 /** @typedef {{id:string,category:string,label:string,description:string,default:*,type:string,
  * scope:string,apply:string,min?:number,max?:number,step?:number,unit?:string,options?:Object}} SettingDescriptor */
@@ -16,6 +16,8 @@ function setting(id, category, label, description, value, extra = {}) {
     type: typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : "select",
     scope: "vault", apply: "presentation", ...extra }));
 }
+setting('newDocumentFormat','storage','Формат новых конспектов','Существующие документы сохраняют свой формат.',FACTORY_DEFAULTS.newDocumentFormat,{apply:'new-document',options:{grph:'Компактный GRPH',json:'Читаемый JSON'}});
+setting('viewportMode','storage','Отрисовка холста','Выбор видимых штрихов.','auto',{options:{auto:'Автоматически',full:'Весь документ',nodes:'По полям',strokes:'По штрихам','strokes-shadow':'Проверка границ'}});
 setting("smoothZoom","controls","Плавный зум","Мягкий разгон и затухание масштаба.",true);
 setting("smoothScroll","controls","Плавная прокрутка","Инерционная прокрутка колёсиком.",true);
 for (const [id,label] of [["zoomSpeed","Скорость зума"],["scrollSpeed","Скорость прокрутки"],["panSpeed","Скорость pan"]])

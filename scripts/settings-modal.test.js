@@ -525,7 +525,7 @@ test("category icons share one moving indicator, respect live motion preferences
   const animations=[];modal.navIndicator.animate=(frames,options)=>{const animation={frames,options,cancelled:false,cancel(){this.cancelled=true;}};animations.push(animation);return animation;};
   modal.moveNavIndicator(true);modal.selectCategory("appearance");
   expect(modal.nav.querySelectorAll(".graphite-settings-nav-indicator")).toHaveLength(1);
-  expect(modal.nav.querySelectorAll(".graphite-settings-nav-icon")).toHaveLength(8);
+  expect(modal.nav.querySelectorAll(".graphite-settings-nav-icon")).toHaveLength(9);
   expect(animations).toHaveLength(1);expect(animations[0].frames.map(frame=>frame.transform)).toEqual(["translateY(12px)","translateY(56px)"]);
   modal.refresh();modal.moveNavIndicator(true);expect(animations[0].cancelled).toBe(false);
   const media=new Events();media.matches=false;win.matchMedia=()=>media;modal.motionQuery.setWindow(win);
@@ -540,7 +540,8 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   const h=await harness({density:"compact"},"appearance");
   expect(h.modal.controls.has("density")).toBe(false);expect(h.modal.controls.has("showVdb")).toBe(false);
   h.modal.selectCategory("vdb");expect(h.modal.controls.get("showVdb").descriptor.category).toBe("vdb");
-  expect(h.modal.navButtons.at(-1).textContent).toBe("Поля и VDB");
+  expect(h.modal.navButtons.at(-2).textContent).toBe("Поля и VDB");
+  expect(h.modal.navButtons.at(-1).textContent).toBe("Хранение и перенос");
   h.modal.selectCategory("controls");const entry=h.modal.controls.get("zoomSpeed"),children=entry.number.parentNode.children;
   expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();
   await h.modal.commit({zoomSpeed:1.5});expect(h.store.confirmed.density).toBe("compact");h.modal.forceClose();
@@ -784,6 +785,85 @@ test("details reversals retain normal content and retire their height effects on
   summary.emit("click");expect(animations[0].playState).toBe("idle");expect(details.open).toBe(true);
   h.modal.motionQuery.setEnabled(false);expect(details.open).toBe(false);expect(details.style.overflow).toBe("");expect(animations.at(-1).playState).toBe("idle");
   expect(h.writes).toHaveLength(0);h.modal.forceClose();expect(summary.listeners.get("click").size).toBe(0);
+});
+
+async function storageHarness(open=true){
+  const vault=require('./fixtures/storage/vault').fakeVault();
+  const raw=JSON.stringify(require('./fixtures/storage/document').documentFixture(4));
+  const file=await vault.create('Notes/Example.gph',raw);
+  const view=open?{engine:{document:{}},file,documentLoaded:true,session:{format:'json',schema:6,readOnly:true},getViewData:()=>raw}:undefined;
+  const h=await harness({},'controls',view);
+  h.plugin.app.vault=vault;
+  const migration=h.plugin.migration=new (require('../src/storage/migration').Migration)(h.plugin);
+  h.modal.selectCategory('storage');
+  const panel=h.modal.panels.get('storage');
+  const toggle=key=>panel.querySelectorAll('button').find(b=>b.dataset.storageAction===key);
+  const escape=()=>h.win.emit('keydown',{key:'Escape',target:h.doc.activeElement});
+  return {...h,vault,file,panel,toggle,migration,escape};
+}
+
+test('storage disclosures reverse at the painted height and retire input before the exit completes',async()=>{
+  const {modal,doc,panel,toggle,escape,button}=await storageHarness();
+  const batch=toggle('batch'),slot=panel.querySelectorAll('.graphite-storage-slot').find(s=>s.id===batch.getAttribute('aria-controls'));
+  let painted,animation;
+  slot.getBoundingClientRect=()=>({height:slot.hidden?0:painted??300});
+  slot.animate=frames=>animation={frames,playState:'running',cancel(){this.playState='idle';painted=null;}};
+  const listeners=doc.listeners.get('pointerup').size;
+  batch.emit('click');expect(animation.frames.map(f=>f.height)).toEqual(['0px','300px']);
+  const calculate=button(slot,'Рассчитать план');calculate.focus();
+  painted=90;escape();expect(doc.activeElement).toBe(batch);
+  expect(animation.frames.map(f=>f.height)).toEqual(['90px','0px']);
+  expect(calculate.listeners.get('click').size).toBe(0);expect(slot.inert).toBe(true);
+  expect(doc.listeners.get('pointerup').size).toBe(listeners);
+  painted=42;batch.emit('click');expect(animation.frames.map(f=>f.height)).toEqual(['42px','300px']);
+  expect(slot.querySelector('.graphite-menu-snapshot')).toBeNull();
+  modal.motionQuery.setEnabled(false);expect(slot.style.overflow).toBe('');expect(animation.playState).toBe('idle');
+  escape();expect(slot.hidden).toBe(true);expect(slot.firstChild).toBeNull();
+  modal.motionQuery.setEnabled(true);batch.emit('click');modal.forceClose();
+  expect(animation.playState).toBe('idle');expect(doc.listeners.get('pointerup').size).toBe(0);
+});
+
+test('storage search works without a drawing and a late recovery response cannot change the new form',async()=>{
+  const {modal,panel,migration,toggle,doc,escape}=await storageHarness(false);
+  expect(toggle('file')).toBeUndefined();expect(toggle('convert')).toBeUndefined();
+  const pending=deferred();migration.history.list=()=>pending.promise;
+  modal.search.value='восстановление';modal.search.emit('input');modal.results.querySelector('button').emit('click');
+  expect(toggle('recovery').getAttribute('aria-expanded')).toBe('true');
+  toggle('import').emit('click');const before=panel.textContent;
+  pending.resolve([{path:'Private.gph',kind:'migration',status:'verified'}]);await Bun.sleep(0);
+  expect(panel.textContent).toBe(before);expect(doc.activeElement).toBe(toggle('import'));
+  const picker=panel.querySelector('.graphite-storage-form').querySelector('.graphite-option-picker');
+  picker.emit('click');escape();expect(modal.overlays.active).toBe(false);expect(doc.activeElement).toBe(picker);
+  escape();expect(doc.activeElement).toBe(toggle('import'));expect(modal.closed).not.toBe(true);
+  escape();expect(modal.closed).toBe(true);
+});
+
+test('empty storage scope does not scan the vault and changing scope invalidates the plan before confirmation',async()=>{
+  const {panel,modal,toggle,click,button,migration,vault}=await storageHarness();
+  const scopes=[],files=migration.files.bind(migration);migration.files=(dir,dest)=>{scopes.push(dir);return files(dir,dest);};
+  toggle('batch').emit('click');await click(panel,'Рассчитать план');
+  expect(scopes).toHaveLength(0);expect(panel.querySelector('.graphite-storage-error').textContent).toContain('Укажите папку');
+  await click(panel,'Всё хранилище');await click(panel,'Рассчитать план');expect(scopes).toEqual(['']);
+  const apply=button(panel,'Выполнить план');expect(apply.hidden).toBe(false);
+  await click(panel,'Папка');expect(apply.hidden).toBe(true);expect(vault.getFiles()).toHaveLength(1);
+  const input=panel.querySelector('.graphite-storage-form').querySelector('input');input.value='Notes';input.oninput();
+  await click(panel,'Рассчитать план');await click(panel,'Выполнить план');expect(modal.prompt.textContent).toContain('Graphite JSON');
+  await click(modal.prompt,'Отмена');expect(vault.getFiles()).toHaveLength(1);
+  expect(vault.recovery.size).toBe(0);modal.forceClose();
+});
+
+test('storage recovery selects the open file, requires a copy name and confirms replacement separately',async()=>{
+  const {panel,modal,toggle,click,button,migration,file,vault,doc,escape}=await storageHarness();
+  const plan=await migration.plan([file],'grph');await migration.run(plan);
+  const [record]=await migration.history.list();expect(record.status).toBe('verified');
+  migration.history.list=async()=>[{...record,id:'other',path:'Other.gph'},record];
+  toggle('recovery').emit('click');await Bun.sleep(0);
+  const input=panel.querySelector('.graphite-storage-form').querySelector('input');
+  expect(input.value).toBe('Notes/Example — копия.gph');input.value=' ';input.oninput();
+  expect(button(panel,'Создать копию').disabled).toBe(true);
+  await click(panel,'Откатить файл');expect(doc.activeElement).toBe(button(modal.prompt,'Отмена'));
+  expect(modal.prompt.textContent).toContain(file.path);escape();expect(modal.prompt).toBeNull();
+  expect(vault.writes).toHaveLength(1);expect(toggle('recovery').getAttribute('aria-expanded')).toBe('true');modal.forceClose();
 });
 
 test("hovered layout tools orbit without changing drafts, reverse over gaps and leave no visual layer after cancellation",async()=>{
