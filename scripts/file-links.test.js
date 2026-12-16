@@ -12,6 +12,54 @@ function setup() {
   }
   return e;
 }
+describe('web destinations',()=>{
+  const {webQuery}=require('../engine/web-links');
+  const {readDocument}=require('../engine/storage/reader');
+  const {encodeDocument}=require('../engine/storage/writer');
+  const url='https://example.org/A%2FB?One=1#Intro';
+  test('classifies input before file parsing and preserves all significant URL components',()=>{
+    expect(webQuery('example.org')).toBeNull();expect(webQuery('[A](note.md)')).toBeNull();
+    expect(webQuery(` [A](HTTPS://EXAMPLE.ORG:443/A%2FB?One=1#Intro) `)).toEqual({kind:'web',url,alias:'A'});
+    for(const bad of ['http://','http:///a','file:///test','javascript:alert(1)','//site','http://@a','http://user:pass@host','http://host:65536','http://a:','https://a/a b','https://a/\\b','https://a/\nfoo','https://a/\u202E','![alt](http://a)','[a](https://a/x(y))',url+'a'.repeat(8192),url+'я'.repeat(1600)]){
+      expect(webQuery(bad)?.error).toBeTruthy();expect(setup().destinations.add(['a'],bad)).toBe(false);
+    }
+  });
+  test('mixed partial edits consume an ellipse once, coexist with tags, and rebase only internal destinations',()=>{
+    const e=setup(),d=e.destinations,ids=['a','b'];
+    expect(d.add(['a'],url,{consumeStrokeId:'ellipse'})).toBe(true);expect(e.history.undoCount).toBe(1);
+    expect(e.document.serializationData().version).toBe(7);e.undo();expect(e.document.serializationData().version).toBe(6);
+    expect(e.getContentStrokes().some(s=>s.id==='ellipse')).toBe(true);e.redo();
+    expect(d.selection(ids)[0]).toMatchObject({url,count:1,total:2});
+    expect(d.add(ids,url)).toBe(true);expect(d.add(ids,url)).toBe(false);
+    expect(d.add(ids,url.toLowerCase())).toBe(true);expect(d.selection(ids)).toHaveLength(2);
+    e.tags.add(['a'],'#keep');const before=e.serialize();
+    expect(d.replace(['a'],d.selection(ids)[0],'Note')).toBe(true);
+    expect(d.selection(['b'])[0].url).toBe(url);expect(e.files.selection(['a'])[0].linkText).toBe('Note');
+    e.files.rebase(()=>({linkText:'Moved'}));e.undo();expect(e.serialize()).toBe(before);e.redo();
+    expect(e.files.selection(['a'])[0].linkText).toBe('Moved');expect(e.tags.selection(['a'])[0].tag).toBe('#keep');
+    expect(d.replace(ids,d.selection(ids)[0],url.toLowerCase())).toBe(true);expect(e.files.all).toHaveLength(0);
+    expect(d.selection(['a'])).toHaveLength(1);expect(d.selection(['b'])).toHaveLength(2);
+    expect(JSON.stringify(require('../engine/tag-projection').tagProjection(e.document.serializationData()))).not.toContain('example.org');
+    expect(unpackState(packState(e.document.captureState())).webLinks).toEqual(e.document.webLinks);
+  });
+  test('v6 extensions remain opaque and malformed or ambiguous v7 sources never reach pruning',async()=>{
+    const e=setup();e.destinations.add(['a'],url);const doc=JSON.parse(e.serialize());
+    const old=new GraphiteEngine();old.load(JSON.stringify({...doc,version:6}));
+    expect(old.destinations.selection(['a'])).toEqual([]);expect(old.destinations.add(['b'],url)).toBe(false);
+    expect(JSON.parse(old.serialize()).webLinks).toEqual(doc.webLinks);
+    for(const change of [x=>x.webLinks[0].sourceStrokeIds.push('missing'),x=>x.wetStrokes[0].originIds=['a','b'],x=>x.webLinks[0].targets[0].url='file:///x',x=>x.webLinks.push(x.webLinks[0])]){
+      const bad=structuredClone(doc);change(bad);
+      expect(()=>new GraphiteEngine().load(JSON.stringify(bad))).toThrow();await expect(encodeDocument(bad)).rejects.toThrow();
+    }
+    for(const binary of [false,true]){
+      const bytes=binary?(await encodeDocument(doc,{verify:true})).bytes:e.serialize();
+      if(binary)expect(bytes[10]).toBe(1);
+      const loaded=new GraphiteEngine();loaded.load({verifiedGraphiteTree:await readDocument(bytes)});
+      expect(loaded.destinations.remove(['a'],loaded.destinations.selection(['a'])[0])).toBe(true);
+      const empty=JSON.parse(loaded.serialize());expect(empty.version).toBe(7);expect(empty.webLinks).toBeUndefined();
+    }
+  });
+});
 describe("file links", () => {
   test("parses internal destinations, aliases and subpaths without accepting external schemes", () => {
     expect(parseFileLink("[[Folder/Note#Heading|Label]]")).toEqual({ linkText: "Folder/Note#Heading", alias: "Label" });

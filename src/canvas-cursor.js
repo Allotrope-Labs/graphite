@@ -26,6 +26,7 @@ class CanvasCursor {
     this.outOfRange = false;
     this.rawMotion = null;
     this.suspended = false;
+    this.setStyle(options.style);
     this.bounds = null;
     this.boundsAt = -Infinity;
     this.paintedX = this.paintedY = null;
@@ -49,6 +50,7 @@ class CanvasCursor {
       if (event.pointerId === this.last?.pointerId) this.hide();
     });
     listen(this.win, "blur", () => this.hide());
+    listen(this.doc, 'visibilitychange', () => { if (this.doc.hidden) this.hide(); });
     const invalidateBounds = () => { this.bounds = null; };
     listen(this.win, "resize", invalidateBounds);
     listen(this.doc, "scroll", event => { if (event.target !== this.container) invalidateBounds(); });
@@ -71,7 +73,7 @@ class CanvasCursor {
 
   move(event) {
     if (event.isPrimary === false) return;
-    if (event.target?.closest?.("[data-graphite-ui]")) { this.hide(); return; }
+    if (event.target?.closest?.('[data-graphite-ui],foreignObject,button,input,a,[role="button"]')) { this.hide(); return; }
     if (event.pointerType !== "pen" && event.pointerType !== "mouse") {
       this.hide();
       return;
@@ -101,7 +103,7 @@ class CanvasCursor {
     // while raw motion is already ahead. They change the mode, not the cursor.
     if (recent && (event.type === "pointerover" || (panning &&
       (event.type === "pointerdown" || event.type === "pointerup" || event.button === 2)))) return;
-    const snap = this.suspended || event.pointerType !== "pen" || (!panning &&
+    const snap = this.suspended || this.style === 'none' || this.native || event.pointerType !== "pen" || (!panning &&
       (event.type === "pointerdown" || event.type === "pointerup" || (event.buttons & 33) !== 0 || event.pressure > 0));
     const samples = event.getCoalescedEvents?.() || [];
     // A busy frame may batch a fast, perfectly continuous sweep. Inspect the
@@ -142,6 +144,7 @@ class CanvasCursor {
   }
 
   schedulePaint() {
+    if (this.style === 'none' || this.native || this.suspended) return;
     if(this.frame!==null)return;
     this.frame=this.win.requestAnimationFrame(()=>{
       this.frame=null;this.paint(this.win.performance.now());
@@ -150,6 +153,11 @@ class CanvasCursor {
 
   paint(now) {
     if(!this.target)return;
+    if (this.style === 'none' || this.native || this.suspended || this.isSuppressed()) {
+      this.element.hidden = true;
+      this.cancelRecovery();
+      return;
+    }
     const remaining=this.updatePosition(now);
     // Align the thin cross to physical pixels so high-DPI fractional movement
     // doesn't blur its arms or change their apparent width between updates.
@@ -160,8 +168,7 @@ class CanvasCursor {
       this.element.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       this.paintedX = x; this.paintedY = y;
     }
-    const hidden=this.suspended||this.isSuppressed();
-    if (this.element.hidden !== hidden) this.element.hidden = hidden;
+    if (this.element.hidden) this.element.hidden = false;
     if (!remaining) this.cancelRecovery();
     else this.schedulePaint();
   }
@@ -192,6 +199,29 @@ class CanvasCursor {
     this.outOfRange = false;
     this.rawMotion = null;
     this.bounds = null;
+  }
+
+  setStyle(style) {
+    const next = ['hollow-dot','filled-dot','none'].includes(style) ? style : 'crosshair';
+    if (next === this.style) return;
+    this.style = next;
+    this.element.setAttribute('data-cursor',next);
+    this.refreshVisibility();
+  }
+
+  setNative(svg, value) {
+    if (this.native === value && this.nativeSurface === svg) return;
+    if (this.nativeSurface) this.nativeSurface.style.cursor = '';
+    this.nativeSurface = svg;
+    this.native = value;
+    svg.style.cursor = value;
+    this.refreshVisibility();
+  }
+
+  refreshVisibility() {
+    this.cancelRecovery();
+    if (this.target) this.paint(this.win.performance.now());
+    else this.element.hidden = true;
   }
 
   setSuspended(value) {
@@ -229,6 +259,7 @@ class CanvasCursor {
   }
 
   destroy() {
+    if (this.nativeSurface) this.nativeSurface.style.cursor = '';
     this.hide();
     this.motionQuery?.removeEventListener?.("change",this.onMotion);
     for (const remove of this.listeners) remove();

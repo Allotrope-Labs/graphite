@@ -5,21 +5,21 @@ const {readFieldProfile}=require('../field-profile');
 const {drain}=require('../cooperative');
 
 const object=x=>x && typeof x==='object'&&!Array.isArray(x);
-function validate(tree,legacy=false){return drain(validateSteps(tree,legacy));}
-function* validateSteps(tree,legacy=false){
+function validate(tree,legacy=false,preview=false){return drain(validateSteps(tree,legacy,preview));}
+function* validateSteps(tree,legacy=false,preview=false){
   if(legacy&&Array.isArray(tree))return;
   check(object(tree),'Expected document');
   if(legacy&&(!Object.hasOwn(tree,'version')||Number.isInteger(tree.version)&&tree.version>=0&&tree.version<6)){
     check((!Object.hasOwn(tree,'format')||tree.format==='graphite') && ['strokes','nodes','wetStrokes'].some(k=>Array.isArray(tree[k])),'Unknown legacy document');return;
   }
-  check(tree.format==='graphite'&&tree.version===6,'Unsupported document','UNSUPPORTED');
+  check(tree.format==='graphite'&&[6,7].includes(tree.version),'Unsupported document','UNSUPPORTED');
   readFieldProfile(tree.fieldProfile);
   const samples=tree.recognitionProfile?.symbols?.samples;
   if(legacy&&samples!==undefined)check(Array.isArray(samples),'Invalid samples');
   check(Number.isFinite(tree.canvas?.cellSize)&&tree.canvas.cellSize>=4&&tree.canvas.cellSize<=128,'Invalid canvas');
   for(const key of ['contentReserves','strokeLinks','strokeTags','fileLinks','markdownEmbeds','flashcards','highlights','separations','strokeWidthModifiers','strokeColorGroups'])
     if(Object.hasOwn(tree,key))check(Array.isArray(tree[key]),`Invalid ${key}`);
-  const reserves=new Set();
+  const reserves=new Set(),webStrokes=tree.version===7 && Object.hasOwn(tree,'webLinks') ? [] : null;
   for(const area of [tree,...tree.contentReserves||[]]){
     check(Array.isArray(area?.wetStrokes)&&Array.isArray(area.nodes),'Invalid strokes or nodes');
     if(area!==tree){
@@ -33,13 +33,15 @@ function* validateSteps(tree,legacy=false){
     for(const strokes of [area.wetStrokes,...area.nodes.map(n=>n.strokes)])for(const s of strokes){
       if(ids.size%64===0)yield;
       check(typeof s?.id==='string'&&s.id&&!ids.has(s.id),'Invalid or duplicate stroke');ids.add(s.id);
+      webStrokes?.push(s);
       if(Array.isArray(s.points))check(s.points.length&&s.points.every(p=>Array.isArray(p)?Number.isFinite(p[0])&&Number.isFinite(p[1]):Number.isFinite(p?.x)&&Number.isFinite(p?.y)),'Invalid point');
       else check(!legacy&&object(s.points),'Missing geometry');
     }
   }
+  if(webStrokes && !preview)require('../web-links').validateWebLinks(tree.webLinks,webStrokes);
 }
-function references({tree,entries}){
-  validate(tree);
+function references({tree,entries},preview){
+  validate(tree,false,preview);
   const intervals=new Map(),lists=new Set(),refs=new Map();
   for(const area of [tree,...tree.contentReserves||[]])for(const strokes of [area.wetStrokes,...area.nodes.map(n=>n.strokes)])for(const s of strokes){
     if(Array.isArray(s.points))continue;
@@ -75,11 +77,14 @@ function references({tree,entries}){
 async function openDocument(input,options={}){
   const file=await openContainer(input,options);
   const json=file.format==='json';
-  if(json){file.tree=parseJSON(file.raw);validate(file.tree,true);}
-  const {refs,lists}=json?{refs:new Map(),lists:new Set()}:references(file),{tree,budget}=file;
+  const preview=options.protectedInkOnly===true;
+  if(json){file.tree=parseJSON(file.raw);validate(file.tree,true,preview);}
+  const {refs,lists}=json?{refs:new Map(),lists:new Set()}:references(file,preview),{tree,budget}=file;
+  if(preview){delete tree.webLinks;tree[PARTIAL]=true;}
   async function materialize({select,signal=options.signal,withSamples=!select}={}){
     signal?.throwIfAborted();
-    if(json&&(!select&&withSamples||tree.version!==6)){
+    check(!preview||select,'Protected ink requires a subset','PARTIAL');
+    if(json&&(!select&&withSamples||![6,7].includes(tree.version))){
       check(!select,'Legacy JSON requires full load','UNSUPPORTED');return tree;
     }
     if(!select&&!json)check(file.decoded<=budget.decoded&&file.points<=budget.points,'Full document exceeds memory budget','LIMIT');

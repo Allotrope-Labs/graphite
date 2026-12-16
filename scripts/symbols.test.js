@@ -984,6 +984,24 @@ test("angular 2 cannot inherit a personal sigma without the central sigma cusp",
   }
 });
 
+test('a web link on only the first arm prevents a star from expanding its hit area after reopen',async()=>{
+  const {readDocument}=require('../engine/storage/reader'),{encodeDocument}=require('../engine/storage/writer');
+  for(const binary of [false,true])for(const whole of [false,true]){
+    const options={cellSize:16,symbols:all,arrowGestures:false},e=new GraphiteEngine(options);
+    const ids=ink('*').map(points=>e.addStroke(points,{deferRecognition:true}).id);
+    expect(ids).toHaveLength(3);const selected=whole?ids:ids.slice(0,1);
+    expect(e.destinations.add(selected,'https://example.org/')).toBe(true);
+    async function reopen(engine){
+      const raw=engine.serialize(),bytes=binary?(await encodeDocument(raw,{verify:true})).bytes:raw;
+      const loaded=new GraphiteEngine(options);loaded.load({verifiedGraphiteTree:await readDocument(bytes)});return loaded;
+    }
+    const loaded=await reopen(e);loaded.prepareSymbolStrokes({final:true});
+    expect(loaded.getContentStrokes().length).toBe(whole?1:3);
+    const next=await reopen(loaded);expect(next.document.webLinks[0].sourceStrokeIds).toEqual(selected);
+    expect(next.document.content.resolve(selected).flatMap(require('../engine/stroke-identity').strokeIdentityIds)).toEqual(selected);
+    next.restoreSymbols();expect(next.document.content.resolve(selected).map(s=>s.id)).toEqual(selected);
+  }
+});
 test("separate neighboring markers are not swallowed by a larger group", () => {
   const engine=new GraphiteEngine({symbols:all,arrowGestures:false});
   for(const [offset,symbol] of [[0,"*"],[85,"*"],[170,"*"]])for(const points of ink(symbol)) {

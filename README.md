@@ -24,9 +24,19 @@ New drawings use the compact **GRPH** format by default. You can choose readable
 JSON in the storage settings. Both formats store vector strokes and metadata in
 `.graphite` or `.gph` files. Existing drawings keep their format until you
 [convert them](docs/format/README.md).
-Use JSON until every device that opens the vault supports GRPH 1.0. **Graphite
-0.19.6 reads JSON only.** Before downgrading, select JSON for new drawings and
-convert existing GRPH files to JSON in 0.20.0. See [drawing recovery](docs/format/README.md#drawing-recovery).
+Graphite 0.19.6 reads v6 JSON. Convert GRPH 1.0 drawings to JSON before downgrading.
+**Update every device before attaching a website.** The first save with a website
+requires v7 JSON or [GRPH 1.1](docs/format/grph-1.1.md). Removing links or changing
+the file format preserves v7. Older readers need the verified [pre-upgrade copy](docs/format/README.md#drawing-recovery).
+
+### Writing and navigation
+
+- Beginner mode is on by default. The small translucent hint at the bottom right fades between instructions for the current shape, symbol or Pie action. You can draw through it. Toggle it under **Управление → Подсказки**.
+- Under **Внешний вид → Холст → Курсор холста**, choose a crosshair, a hollow or filled 6 px dot, or no cursor.
+- The zoom button keeps the center of the visible canvas fixed. It cycles through **100 → 149 → 50 → 100%** on a free canvas and **149 → 200 → 100 → 149%** on A4. Starting a pan finishes the selected step so the next click continues the cycle. After a manual change away from the base zoom, the first click restores the base.
+- Unlinked strokes stay at their usual opacity on a single tap. Double-tap tagged, colored or width-adjusted strokes to edit them.
+- You can start writing while a pen adjustment or reset is saving. Each stroke uses the last confirmed settings at contact. A status message appears after 300 ms if the save is still pending.
+- To [attach a website](docs/FILE_LINKS.md#сайты), circle the strokes with an ellipse, choose **Ссылка на заметку/файл**, paste an HTTP or HTTPS address and press Enter.
 
 ### What it can do
 
@@ -185,8 +195,8 @@ samples and the immutable legacy drawing baseline.
 VDB defaults affect new drawings. Existing drawings retain their own profile;
 **«Применить профиль и перестроить поля текущего рисунка»** explicitly rebuilds
 the current document in one Undo step without scaling ink or re-recognizing it.
-Older files open without being rewritten and become v6 on their next normal save.
-Earlier Graphite versions reject v6. See [settings and migration](docs/SETTINGS.md) for
+Older files open without being rewritten and become v6 on their next save without websites.
+See [settings and migration](docs/SETTINGS.md) for
 the factory profile, device storage and compatibility details.
 
 ### Make room
@@ -301,7 +311,7 @@ beside the drawing; **Резервы** (Reserves) restores ink in place or besid
 frames were deleted. Replacing the source keeps existing reserves and annotations;
 live source edits do not move handwriting along with words.
 
-Drawings now save as **document format v6**, with support for older documents.
+Drawings save as **v6** until the first publication of a website upgrades them to **v7**.
 Markdown text stays in its source note. See [Markdown embeds and reserves](docs/MARKDOWN_EMBEDS.md)
 for source limits, heading ambiguity and the data model.
 

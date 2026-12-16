@@ -141,6 +141,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
   }
 
   onOpen() {
+    this.plugin.refreshBeginnerHints?.(this.contentEl.ownerDocument);
     this.modalEl?.classList.add("graphite-recorder-modal");
     this.draw();
   }
@@ -262,6 +263,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     const win=this.contentEl.ownerDocument.defaultView;for(const [url,timer]of this.downloads){win.clearTimeout(timer);win.URL.revokeObjectURL(url);}this.downloads.clear();
     this.recorder?.destroy(); this.contentEl.empty();
     if (this.plugin.symbolRecorder === this) this.plugin.symbolRecorder = null;
+    this.plugin.refreshBeginnerHints?.(this.contentEl.ownerDocument);
   }
 }; }
 

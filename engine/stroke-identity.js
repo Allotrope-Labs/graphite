@@ -16,12 +16,12 @@ function resolvesStroke(stroke, ids) {
   return strokeIdentityIds(stroke).some(id => ids.has(id));
 }
 
-function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = [], colors = [], embeds = [], reserves = []) {
+function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = [], colors = [], embeds = [], reserves = [], web = []) {
   if (strokes.length < 2) return true;
   if (strokes.some(stroke => !require("./comment-ink").sameInkKind(stroke, strokes[0]))) return false;
   const { sameColor } = require("./color-values");
   if (strokes.some(stroke => !sameColor(stroke.color, strokes[0].color) || stroke.callout)) return false;
-  if (!links.length && !tags.length && !flashcards.length && !widths.length && !files.length && !colors.length && !embeds.length && !reserves.length) return true;
+  if (!links.length && !tags.length && !flashcards.length && !widths.length && !files.length && !colors.length && !embeds.length && !reserves.length && !web.length) return true;
   // Both roles are fixed selections. Combining selected ink with new/unselected
   // ink would silently enlarge a link's visible source or target after recognition.
   const memberships=links.flatMap(link=>[
@@ -31,6 +31,7 @@ function canCombineSources(strokes, links = [], tags = [], flashcards = [], widt
     .concat(flashcards.map(card => ({key:`flashcard:${card.id}`,ids:new Set(card.ownerStrokeIds)})))
     .concat(widths.map(group => ({key:`width:${group.id}`,ids:new Set(group.strokeIds)})))
     .concat(files.map(group => ({key:`file:${group.id}`,ids:new Set(group.sourceStrokeIds)})))
+    .concat(web.map(group => ({key:`web:${group.id}`,ids:new Set(group.sourceStrokeIds)})))
     .concat(colors.map(group => ({key:`color:${group.id}`,ids:new Set(group.strokeIds)})))
     .concat(embeds.map(group => ({key:`embed:${group.id}`,ids:new Set(group.ownerStrokeIds)})))
     .concat(reserves.map(group => ({key:`reserve:${group.id}`,ids:new Set(group.ownerStrokeIds)})));

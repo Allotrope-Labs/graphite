@@ -26,6 +26,7 @@ class FoldEditor {
     const original = rectOf(polygon), collapsed = embed.fold ? original : { x: original.x, y: original.y, width: Math.max(64, Math.min(220, original.width)), height: 52 };
     const expanded = embed.fold ? absoluteRect(embed.fold.expanded, original) : fitExpandedRect({ ...original, width: Math.max(320, original.width), height: Math.max(240, original.height) }, collapsed);
     this.session = { id, document: this.view.engine.document, signature: this.signature(embed, owner), collapsed, expanded, stage: "collapsed" };
+    this.view.beginnerHint?.invalidate();
     this.view.scrollEl.classList.add("is-fold-editing");
     this.ownerPath = this.view.strokePaths.get(owner.id); this.ownerPath?.classList.add("graphite-fold-edit-owner");
     this.layer = this.renderer.svg("g", { class: "graphite-fold-editor", "pointer-events": "none", "aria-hidden": "true" }); this.view.toolGroup.appendChild(this.layer);
@@ -114,9 +115,9 @@ class FoldEditor {
     const button = [this.confirm, this.cancel, this.back].find(b => !b.hidden && b.contains(event.target));
     const handle = HANDLES.find(([, x, y]) => Math.hypot(point.x - r.x - r.width * x, point.y - r.y - r.height * y) <= 14 / this.view.zoom)?.[0] || "move";
     const cursors = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", move: "move" };
-    if (canvas) this.view.svg.style.cursor = cursors[handle];
+    if (canvas) this.cursor(cursors[handle]);
     if (event.type === "pointerdown" && event.button === 2 && event.isPrimary !== false) {
-      this.view.startPanning(event, "button"); if (this.view.panState) this.panId = event.pointerId; return true;
+      this.view.startPanning(event, "button"); if (this.view.panState) { this.panId = event.pointerId; this.cursor(''); } return true;
     }
     if (event.type !== "pointerdown" || event.button !== 0 || event.isPrimary === false || event.buttons & 34) return true;
     if (!button && (point.x < r.x - 14 / this.view.zoom || point.y < r.y - 14 / this.view.zoom || point.x > r.x + r.width + 14 / this.view.zoom || point.y > r.y + r.height + 14 / this.view.zoom)) return true;
@@ -125,6 +126,10 @@ class FoldEditor {
     this.gesture = { id: event.pointerId, start: point, x: event.clientX, y: event.clientY, rect: { ...r }, handle, button, capture };
     try { capture.setPointerCapture(event.pointerId); } catch { this.release(); }
     return true;
+  }
+  cursor(value) {
+    if (this.view.canvasCursor?.setNative) this.view.canvasCursor.setNative(this.view.svg, value);
+    else this.view.svg.style.cursor = value;
   }
   release() {
     const g = this.gesture; this.gesture = null;
@@ -155,8 +160,9 @@ class FoldEditor {
   close() {
     if (!this.session) return;
     this.session = null; this.release(); this.ownerPath?.classList.remove("graphite-fold-edit-owner"); this.ownerPath = null;
+    this.view.beginnerHint?.invalidate();
     if (this.panId != null) { this.panId = null; this.view.stopPanning(true, false); }
-    this.view.scrollEl.classList.remove("is-fold-editing"); this.view.svg.style.cursor = "";
+    this.view.scrollEl.classList.remove("is-fold-editing"); this.cursor('');
     this.layer?.remove(); this.controls?.remove(); this.layer = this.controls = null;
     this.renderer.setFoldPreview(null); this.view.scrollEl.focus?.({ preventScroll: true });
     if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer();

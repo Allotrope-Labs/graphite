@@ -196,6 +196,7 @@ class PressurePieMenu {
     this.onReleasePending = typeof options.onReleasePending === "function" ? options.onReleasePending : () => {};
     this.onResume = typeof options.onResume === "function" ? options.onResume : () => {};
     this.onPresentationEnd = typeof options.onPresentationEnd === "function" ? options.onPresentationEnd : () => {};
+    this.onHintChange = options.onHintChange;
     this.getPenSettings = options.getPenSettings || (() => null);
     this.getPenDefaults = options.getPenDefaults || (() => PEN_DEFAULTS);
     this.setIcon = options.setIcon;
@@ -612,6 +613,7 @@ class PressurePieMenu {
     if (this.state !== "holding") return;
     this.cancelComplete();
     this.state = "charging";
+    this.onHintChange?.();
     this.progress = 0;
     this.belowSince = 0;
     this.buildCharge();
@@ -679,6 +681,7 @@ class PressurePieMenu {
   openMenu() {
     this.pressureInput.stop();
     this.state = "open";
+    this.onHintChange?.();
     this.cancelTick();
     this.progress = 1;
     this.updateRing();
@@ -778,6 +781,7 @@ class PressurePieMenu {
   }
 
   hideCharge(immediate = false) {
+    if (this.isCharging) this.onHintChange?.();
     if (!this.chargeEl) return;
     this.cancelComplete();
     if (immediate) this.chargeEl.style.transition = 'none';
@@ -991,6 +995,7 @@ class PressurePieMenu {
   }
 
   closeMenu(sector) {
+    this.onHintChange?.();
     this.colors.finish();
     this.cancelEntryFade();
     this.cancelPendingRelease();
@@ -1078,6 +1083,7 @@ class PressurePieMenu {
         /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || ""))) this.cancel();
     const down = this.sectionButton.spaceDown;
     const consumed = this.sectionButton.keyDown(event, this.isOpen && this.canAcceptReleaseButton());
+    if (down !== this.sectionButton.spaceDown) this.onHintChange?.();
     if (consumed && this.pendingRelease) {
       this.pendingRelease.cancelSelection = true;
       if (!this.settings.huionFix) {
@@ -1092,6 +1098,7 @@ class PressurePieMenu {
   keyUp(event) {
     const held = this.sectionButton.isHeld;
     const consumed = this.sectionButton.keyUp(event);
+    if (held !== this.sectionButton.isHeld) this.onHintChange?.();
     if (consumed && held && !this.sectionButton.isHeld && this.pendingRelease && this.settings.huionFix) this.scheduleRelease();
     return consumed;
   }
@@ -1359,6 +1366,7 @@ class PressurePieMenu {
     if (!this.isOpen && !this.sectionButton.isHeld && !this.sectionButton.nativeSeen) return false;
     const held = this.sectionButton.isHeld;
     const consumed = this.sectionButton.pointer(event, this.isOpen);
+    if (held !== this.sectionButton.isHeld) this.onHintChange?.();
     if (!consumed && this.isOpen && event.type === "pointerup" && this.sectionButton.isTipUp(event) && held) this.cancelSelection = true;
     return consumed;
   }
@@ -1386,6 +1394,7 @@ class PressurePieMenu {
     this.motion.play(incoming);
     this.colors.switchPage(outgoing);
     this.onSectionChange(this.section);
+    this.onHintChange?.();
     return true;
   }
 
@@ -1400,6 +1409,7 @@ class PressurePieMenu {
     if (this.activeReset) this.setResetActive(this.activeReset, false);
     this.activeSector = sector;
     this.activeReset = reset;
+    this.onHintChange?.();
     // Both artwork sources share the hovered direction. Their <use> trails
     // keep that highlight while being covered, and follow new hover normally.
     // Switching sections therefore never clears and reapplies the same hover.

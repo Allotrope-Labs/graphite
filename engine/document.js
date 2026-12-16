@@ -16,7 +16,7 @@ const { isFieldBarrier, isFieldContent, fieldContentStrokes } = require("./field
 const { arrowFieldSteps } = require("./arrow-fields");
 const { HIGHLIGHT_LAYER, normalizeHighlights } = require("./highlights");
 const { reconcileHighlights } = require("./highlight-anchors");
-const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("./document-format");
+const { DOCUMENT_FORMAT, DOCUMENT_VERSION, DOCUMENT_FORMAT_VERSION } = require("./document-format");
 const { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require("./tools/field-topology");
 const {
   bboxGapX,
@@ -253,6 +253,8 @@ class GraphiteDocument {
     this.separations = [];
     this.strokeLinks = [];
     this.fileLinks = [];
+    this.webLinks = [];
+    this.publishedVersion = DOCUMENT_FORMAT_VERSION;
     this.extraData = {};
     this.strokeTags = [];
     this.strokeWidthModifiers = [];
@@ -413,6 +415,7 @@ class GraphiteDocument {
       separations: cloneValue(this.separations),
       strokeLinks: cloneValue(this.strokeLinks),
       fileLinks: cloneValue(this.fileLinks),
+      webLinks: cloneValue(this.webLinks),
       strokeTags: cloneValue(this.strokeTags),
       strokeWidthModifiers: cloneValue(this.strokeWidthModifiers),
       strokeColorGroups: cloneValue(this.strokeColorGroups),
@@ -467,7 +470,7 @@ class GraphiteDocument {
     } else if (fields) this.nodes.forEach((node,i)=>{if (fields.has(node.id)) {nodes.push(node);offsets.push(i);}});
     if (contact) return {...base,nodes:nodes.map(copyNode),fieldPatch:{offsets,remove:[...fields]},contact:true};
     return { ...base, nodes: nodes.map(copyNode), ...(fields ? {fieldPatch:{offsets,remove:[...fields]}} : {}),
-      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), strokeColorGroups: cloneValue(this.strokeColorGroups), flashcards: cloneValue(this.flashcards),
+      separations: cloneValue(this.separations), strokeLinks: cloneValue(this.strokeLinks), fileLinks: cloneValue(this.fileLinks), webLinks: cloneValue(this.webLinks), strokeTags: cloneValue(this.strokeTags), strokeWidthModifiers: cloneValue(this.strokeWidthModifiers), strokeColorGroups: cloneValue(this.strokeColorGroups), flashcards: cloneValue(this.flashcards),
       markdownEmbeds: cloneValue(this.markdownEmbeds), contentReserves: this.contentReserves.map(reserve => ({ ...cloneValue({ ...reserve, wetStrokes: [], nodes: [] }),
         wetStrokes: reserve.wetStrokes.map(copyStroke), nodes: reserve.nodes.map(copyNode) })),
       highlightLayer: this.highlightLayer, highlights: this.highlights.slice() };
@@ -515,6 +518,7 @@ class GraphiteDocument {
     this.separations = normalizeSeparations(state.separations);
     this.strokeLinks = normalizeStrokeLinks(state.strokeLinks);
     this.fileLinks = normalizeFileLinks(state.fileLinks);
+    this.webLinks = cloneValue(state.webLinks || []);
     this.strokeTags = normalizeStrokeTags(state.strokeTags);
     this.strokeWidthModifiers = normalizeStrokeWidthModifiers(state.strokeWidthModifiers);
     this.flashcards = normalizeFlashcards(state.flashcards);
@@ -1731,7 +1735,7 @@ class GraphiteDocument {
     return {
       ...this.extraData,
       format: DOCUMENT_FORMAT,
-      version: DOCUMENT_VERSION,
+      version: this.webLinks.length ? 7 : this.publishedVersion,
       fieldProfile: this.fieldProfile,
       canvasModeStored: this.canvasModeStored,
       ...(this.wetStrokes.length && this.recognitionProfile ? {recognitionProfile:this.recognitionProfile} : {}),
@@ -1742,6 +1746,7 @@ class GraphiteDocument {
       ...(this.separations.length ? { separations: this.separations } : {}),
       ...(this.strokeLinks.length ? { strokeLinks: this.strokeLinks } : {}),
       ...(this.fileLinks.length ? { fileLinks: this.fileLinks } : {}),
+      ...(this.webLinks.length ? { webLinks: this.webLinks } : {}),
       ...(this.strokeTags.length ? { strokeTags: this.strokeTags } : {}),
       ...(this.strokeWidthModifiers.length ? { strokeWidthModifiers: this.strokeWidthModifiers } : {}),
       ...(this.strokeColorGroups.length ? { strokeColorGroups: this.strokeColorGroups } : {}),
@@ -1820,6 +1825,11 @@ class GraphiteDocument {
       freezeSettings(document.recognitionProfile);
     }
     const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvasModeStored", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
+    if (data.version === 7) {
+      known.add('webLinks');
+      document.publishedVersion = 7;
+      if (Object.hasOwn(data,'webLinks')) document.webLinks = cloneValue(data.webLinks);
+    }
     document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
     document.captureInk = data.captureInk === true;
     document.separations = normalizeSeparations(data.separations);
@@ -1886,6 +1896,9 @@ class GraphiteDocument {
       }
     }
 
+    if (data.version === 7 && Object.hasOwn(data,'webLinks')) {
+      require('./web-links').validateWebLinks(document.webLinks,require('./retained-content').retainedStrokes(document));
+    }
     yield* require('./stroke-links').pruneLinkSteps(document);
     reconcileHighlights(document);
     return document;

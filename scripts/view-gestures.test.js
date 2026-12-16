@@ -1122,15 +1122,15 @@ describe("comment pen and view visibility", () => {
       view.engine.setCanvas({ mode });
       const disposers = []; let resets = 0;
       view.register = remove => disposers.push(remove);
-      view.requestZoom = zoom => { expect(zoom).toBe(mode === "a4-grid" ? 1.49 : 1); resets++; };
+      view.requestZoom = zoom => { expect(zoom).toBe(1.49); resets++; };
       view.zoomEl = doc.createElement("button"); view.zoomEl.classList.add("graphite-hud-button");
       view.zoomEl.getBoundingClientRect = control.button.getBoundingClientRect;
       view.updateZoomLabel();
-      expect(view.zoomEl.getAttribute("aria-label")).toBe(`Масштаб 100%. Вернуть ${mode === "a4-grid" ? 149 : 100}%.`);
+      expect(view.zoomEl.getAttribute("aria-label")).toBe(`Масштаб 100%. ${mode === "a4-grid" ? 'Вернуть' : 'Перейти к'} 149%.`);
       view.engine.setCanvas({ mode:mode === "a4-grid" ? "free-dots" : "a4-grid" });view.updateZoomLabel();
-      expect(view.zoomEl.getAttribute("title")).toContain(`Нажмите для ${mode === "a4-grid" ? 100 : 149}%`);
+      expect(view.zoomEl.getAttribute("title")).toContain(`${mode === "a4-grid" ? 'Перейти к' : 'Вернуть'} 149%`);
       view.engine.setCanvas({ mode });view.updateZoomLabel();
-      expect(view.zoomEl.getAttribute("title")).toContain(`Нажмите для ${mode === "a4-grid" ? 149 : 100}%`);
+      expect(view.zoomEl.getAttribute("title")).toContain(`${mode === "a4-grid" ? 'Вернуть' : 'Перейти к'} 149%`);
       add(); view.renderAll();
       view.bindZoomControl();
       const button = kind === "comments" ? control.button : view.zoomEl;
@@ -1212,7 +1212,9 @@ describe("comment pen and view visibility", () => {
     }
     for (const name of ["createElement", "createElementNS"]) doc[name] = (...args) => { const el = oldDoc[name](...args); el.ownerDocument = doc; return el; };
     for (const el of [doc.body, view.contentEl, view.svg, view.scrollEl, control.button]) el.ownerDocument = doc;
+    view.bottomBar = doc.createElement('div'); view.contentEl.appendChild(view.bottomBar);
     const before = view.getViewData(); view.bindCanvasDocument();
+    expect(view.beginnerHint.element.parentNode).toBe(view.bottomBar);
     expect(view.canvasInputDocument).toBe(doc); expect(view.pieMenu.doc).toBe(doc); expect(view.canvasCursor.doc).toBe(doc);
     expect(Object.values(oldDoc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(oldDoc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
@@ -2109,6 +2111,100 @@ describe("stroke width control and contextual editing", () => {
       }
       expect(view.getViewData()).toBe(before); expect(saves()).toBe(saved); expect(view.engine.history.undoCount).toBe(undo);
     }
+  });
+});
+
+describe('beginner hints',()=>{
+  function setup({motion=false}={}) {
+    const h=harness(),{view,document}=h;
+    h.attachLinks();const menu=h.attachAlternative();
+    const pie=h.attachPie({onHintChange:()=>view.beginnerHint.invalidate(),getPenDefaults:()=>({width:3})});
+    view.contentEl=document.createElement('div');view.contentEl.appendChild(view.scrollEl);
+    view.bottomBar=document.createElement('div');view.contentEl.appendChild(view.bottomBar);
+    view.scrollEl.setAttribute('aria-describedby','paper');view.loadedFile=view.file;
+    const animations=motion?recordAnimations(document,'createElement'):[];
+    if(motion)view.motionQuery=new (require('../src/motion-preference').MotionPreference)(document.defaultView);
+    const hint=view.beginnerHint=new (require('../src/beginner-hint').BeginnerHint)(view);
+    hint.sync();return {...h,menu,pie,hint,el:hint.element,animations};
+  }
+  test('rapid hint changes show only the latest action, and a quick return keeps the original text',()=>{
+    const {view,hint,el,animations}=setup({motion:true}),base=el.textContent;
+    animations[0].onfinish();
+    view.sketchMode=true;hint.sync();const leaving=animations.at(-1);
+    expect(el.textContent).toBe(base);
+    view.panState={};hint.sync();hint.sync();expect(animations.at(-1)).toBe(leaving);
+    leaving.onfinish();expect(el.textContent).toContain('перемещения');
+    const entering=animations.at(-1);entering.currentTime=60;
+    view.panState=null;hint.sync();const stale=animations.at(-1).onfinish;
+    expect(entering.cancelled).toBe(true);
+    view.panState={};hint.sync();stale();animations.at(-1).onfinish();
+    expect(el.textContent).toContain('перемещения');expect(el.getAnimations()).toHaveLength(0);
+    expect(view.scrollEl.getAttribute('aria-describedby')).toBe(`paper ${el.id}`);
+  });
+  test('hint fade respects live motion settings, navigation, blocking, and disposal',()=>{
+    const {view,hint,el,animations,tick,frames}=setup({motion:true}),motion=view.motionQuery;
+    animations[0].onfinish();view.zoomMotion={};hint.sync();
+    expect(view.scrollEl.getAttribute('aria-describedby')).toBe('paper');
+    expect(el.hidden).toBe(false);animations.at(-1).onfinish();expect(el.hidden).toBe(true);
+    view.zoomMotion=null;hint.sync();expect(el.hidden).toBe(false);
+    view.sketchMode=true;hint.sync();motion.setEnabled(false);
+    expect(el.textContent).toContain('F8');expect(el.getAnimations()).toHaveLength(0);
+    view.sketchMode=false;hint.sync();expect(el.textContent).toContain('Эллипс');expect(el.getAnimations()).toHaveLength(0);
+    motion.setEnabled(true);view.sketchMode=true;hint.sync();view.storageBusy=true;tick();
+    expect(el.hidden).toBe(true);expect(el.getAnimations()).toHaveLength(0);
+    view.storageBusy=false;tick();const late=animations.at(-1).onfinish;
+    hint.invalidate();hint.destroy();late();tick();
+    expect(el.parentNode).toBeNull();expect(motion.listeners.size).toBe(0);expect(frames.size).toBe(0);
+    expect(el.getAnimations()).toHaveLength(0);expect(view.scrollEl.getAttribute('aria-describedby')).toBe('paper');
+  });
+  test('custom slots, disabled primitives, narrow pane and independent paper chooser',()=>{
+    const {view,menu,hint,el,tick,frames}=setup(),before=view.engine.serialize();
+    expect(el.textContent).toBe('Эллипс — сослаться · Волна — форматировать · Прямоугольник — структурировать');
+    expect(el.parentNode).toBe(view.bottomBar);
+    expect(view.scrollEl.getAttribute('aria-describedby')).toBe('paper '+el.id);
+    view.viewportSize={width:350};hint.sync();expect(el.textContent).toContain('Рамка — структура');
+    menu.registry.configure({ellipse:['stroke-tags','stroke-tags',null],wave:[],rectangle:['stroke-link','stroke-width']});
+    hint.sync(true);expect(el.textContent).toBe('Эллипс — Привязать к #tag · Рамка — меню действий');
+    view.engine.configureRecognition({automaticFormatting:false});hint.sync(true);expect(el.textContent).toContain('Pie-Menu');
+    for(const showHints of [false,true]) for(const beginnerMode of [false,true]){
+      view.splashScreen={blocksInput:showHints};view.preferences={showHints,beginnerMode};hint.sync();
+      expect(el.hidden).toBe(showHints||!beginnerMode);
+    }
+    view.splashScreen=null;view.applyCanvasPreferences({beginnerMode:false});hint.invalidate();
+    expect(frames.size).toBe(0);expect(view.scrollEl.getAttribute('aria-describedby')).toBe('paper');
+    view.applyCanvasPreferences({beginnerMode:true});view.storageBusy=true;tick();expect(el.hidden).toBe(true);
+    view.storageBusy=false;tick();expect(el.hidden).toBe(false);hint.invalidate();hint.destroy();tick();
+    expect(view.scrollEl.getAttribute('aria-describedby')).toBe('paper');expect(view.engine.serialize()).toBe(before);
+  });
+  test('recognized wave and open menu use resolved labels without rescanning ink, then yield to child, sketch and tool',()=>{
+    const {view,el,menu,hint,tick}=setup(),{createStroke}=require('../engine/geometry');
+    const wave=createStroke(Array.from({length:81},(_,i)=>({x:i,y:300+5*Math.sin(i*Math.PI/10)})),{id:'wave'});wave.primitive='wave';
+    view.engine.document.addWetStroke(createStroke([{x:20,y:265},{x:20,y:280}],{id:'a'}));
+    view.engine.document.addWetStroke(wave);menu.strokeCompleted(wave);view.renderAll();tick();
+    expect(el.textContent).toContain('Волна · Нижняя');menu.element.getBoundingClientRect=()=>({left:0,right:24,bottom:400});
+    expect(menu.open()).toBe(true);const get=view.engine.getContentStrokes;
+    view.engine.getContentStrokes=()=>{throw Error('unexpected rescan');};hint.sync();expect(el.textContent).toContain('Толщина штрихов');
+    const viewport=view.scrollEl.getBoundingClientRect();
+    menu.element.getBoundingClientRect=()=>({left:viewport.right-24,right:viewport.right,bottom:viewport.bottom});
+    menu.positionMenu();tick();expect(el.hidden).toBe(true);
+    menu.element.getBoundingClientRect=()=>({left:viewport.right-24,right:viewport.right,bottom:viewport.top+80});
+    menu.positionMenu();tick();expect(el.textContent).toContain('Толщина штрихов');
+    view.filePicker={session:{}};hint.sync();expect(el.hidden).toBe(true);view.filePicker=null;view.engine.getContentStrokes=get;
+    menu.close();tick();expect(el.textContent).toContain('открыть меню');menu.strokeCompleted();menu.strokeCompleted();tick();
+    expect(el.textContent).toContain('Эллипс —');view.setSketchMode(true);tick();expect(el.textContent).toContain('F8');
+    view.setSketchMode(false);view.toolHost.mode='scissors';view.toolHost.status();tick();expect(el.hidden).toBe(true);
+    view.toolHost.mode=null;view.toolHost.status();tick();expect(el.hidden).toBe(false);
+  });
+  test('Pie charging, held release, reset, section change, and 1000 stationary packets have no duplicate text writes',()=>{
+    const {pie,el,tick,view}=setup();pie.arm({clientX:200,clientY:200,pressure:.9,pointerType:'pen',pointerId:11});
+    pie.startCharging();tick();expect(el.textContent).toContain('Удерживайте');pie.openMenu();tick();expect(el.textContent).toContain('Основной режим');
+    const sector=pie.hitTest({x:pie.menuCenter.x,y:pie.menuCenter.y-100});pie.setActiveSector(sector);tick();expect(el.textContent).toContain('Трансформация');
+    let writes=0;Object.defineProperty(el,'textContent',{configurable:true,set(){writes++;}});
+    for(let i=0;i<1000;i++){pie.setActiveSector(sector);tick();}expect(writes).toBe(0);delete el.textContent;
+    pie.position={x:pie.menuCenter.x,y:pie.menuCenter.y-100};pie.toggleSection();tick();expect(el.textContent).toContain('ползунок');
+    pie.setActiveSector(pie.resetBadgeEls.get('width').target);tick();expect(el.textContent).toContain('ширину 3 px');
+    pie.pendingRelease={passive:true};view.beginnerHint.sync();expect(el.textContent).toBe('Pie-Menu · Альтернативный режим');
+    pie.presentationEnded=true;view.finishPiePresentation();tick();expect(el.textContent).toContain('Эллипс —');
   });
 });
 
@@ -4827,11 +4923,41 @@ describe("file picker and combined navigation",()=>{
     const b=view.engine.addStroke([{x:400,y:100},{x:420,y:110}],{preserveInk:true});
     const files=[{path:"Notes/Target.md",basename:"Target",extension:"md"},{path:"Other.gph",basename:"Other",extension:"gph"}],opened=[];
     view.file={path:"Drawing.gph"};view.app={vault:{getFiles:()=>files},metadataCache:{fileToLinktext:file=>file.path,getFirstLinkpathDest:()=>null},workspace:{activeLeaf:view.leaf,openLinkText:(...args)=>opened.push(args)}};
-    const picker=view.filePicker=new (require("../src/stroke-files/picker").StrokeFilePicker)(view);
+    const picker=view.filePicker=new (require("../src/stroke-files/picker").StrokeFilePicker)(view,undefined,{allowWeb:true});
     view.renderAll();
     const pointer=(target,type="pointerdown",y=200)=>({...h.event(200,y,type),target,pointerType:"pen",stopImmediatePropagation(){},stopPropagation(){}});
     return {...h,picker,a,b,pointer,opened};
   }
+  test('site search isolates URLs, rejects stale row taps and keeps distinct paths and selection counts',()=>{
+    const {view,picker,a,b,pointer}=setup(),engine=view.engine,ids=[a.id,b.id];
+    const first='https://example.org/A',second='https://example.org/a';engine.destinations.add([a.id],first);
+    picker.open(ids,{keyboard:true});const undo=engine.history.undoCount;
+    view.app.vault.getFiles=()=>{throw Error('unexpected catalog scan');};
+    const query=value=>{picker.input.value=value;picker.filterInput();};
+    const enter=()=>picker.keyDown({code:'Enter',target:picker.input,preventDefault(){},stopPropagation(){}});
+    query('https://');enter();expect(picker.input.getAttribute('aria-invalid')).toBe('true');
+    query(first);expect(picker.rows.firstChild.dataset.state).toBe('partial');expect(picker.hint.textContent).toContain('обновите');
+    const row=picker.rows.firstChild;picker.handlePointer(pointer(row));query(second);picker.handlePointer(pointer(row,'pointerup'));
+    expect(engine.history.undoCount).toBe(undo);enter();expect(engine.destinations.selection(ids)).toHaveLength(2);
+    expect(picker.chips.size).toBe(2);query(second);enter();expect(engine.history.undoCount).toBe(undo+1);
+    query(first);const next=picker.rows.firstChild;picker.handlePointer(pointer(next));picker.handlePointer(pointer(next,'pointerup'));
+    expect(engine.destinations.selection(ids).every(t=>t.count===2)).toBe(true);
+    const chip=picker.chips.get(`web:${second}`);expect(chip.getAttribute('aria-label')).toContain('example.org');
+    picker.removeTag(chip.dataset.removeTag);expect(engine.destinations.selection(ids).map(t=>t.url)).toEqual([first]);
+    query(second);view.session={readOnly:true};enter();expect(picker.session).toBeNull();expect(engine.destinations.selection(ids)).toHaveLength(1);
+  });
+  test('site editor replaces files atomically and drops a pending choice when the URL changes',()=>{
+    const {view,picker,a,opened}=setup(),links=view.strokeLinks,engine=view.engine,ids=[a.id];
+    const first='https://example.org/A',second='https://example.org/B';engine.files.add(ids,'Other.gph');engine.files.add(ids,'Extra');view.renderAll();
+    const id=`file:${engine.files.all[0].id}`;links.openMenu(id);links.selectAction('files-menu',id);
+    const item=links.menu.buttons.find(b=>b.action==='replace-file'),before=engine.serialize();
+    links.selectAction('replace-file',id,item.target);expect(picker.input.value).toBe(item.target.linkText);picker.apply(first);
+    expect(engine.document.webLinks).toHaveLength(1);expect(links.menu.shell.page).toBe('files');
+    links.closeMenu();links.navigate(id);const site=links.menu.choices.find(choice=>choice.icon==='external-link');
+    expect(site.label).toContain('example.org');links.closeMenu();
+    engine.destinations.replace(ids,engine.destinations.selection(ids).find(t=>t.url),second);
+    site.run();expect(opened).toHaveLength(0);engine.undo();engine.undo();expect(engine.serialize()).toBe(before);
+  });
   test("pen scroll never assigns a file; multi-target creation and cancellation preserve confirmed changes",()=>{
     const {view,picker,a,pointer,document}=setup();picker.open([a.id]);
     expect(document.activeElement).toBe(picker.element);
@@ -5755,6 +5881,57 @@ describe("stroke link interactions",()=>{
     const create=()=>{const link=view.engine.links.create([a.id],[b.id]);view.renderAll();return link;};
     return {...h,links,pen,ink,a,b,c,draw,tap,create};
   }
+  for (const kind of ['plain','tag','color','width']) test(`a single tap leaves ${kind} ink at its normal opacity`,()=>{
+    const {view,links,tap,advance,a}=setup();
+    if(kind==='tag')view.engine.tags.add([a.id],'#ink');
+    if(kind==='color')a.color='#2288aa';
+    if(kind==='width')view.engine.widths.set([a.id],50);
+    view.renderAll();
+    const path=view.strokePaths.get(a.id),before=view.getViewData();
+    const check=()=>{
+      expect(path.classList.contains('graphite-link-pending')).toBe(false);
+      expect(path.classList.contains('graphite-tag-tap')).toBe(false);
+    };
+    tap();check();advance(350);check();expect(links.pending).toBeNull();
+    if(kind!=='plain'){
+      tap();advance(100);tap();expect(links.menu).toBeTruthy();
+      expect(view.getViewData()).toBe(before);
+    }
+  });
+  test('a shared tag does not turn the unlinked stroke into a file link',()=>{
+    const {view,links,tap,advance,a,b,pen}=setup(),opened=[];
+    view.app.workspace.openLinkText=text=>opened.push(text);
+    view.engine.tags.add([a.id,b.id],'#shared');view.engine.files.add([a.id],'Only A');view.renderAll();
+    links.hoverMove(pen(420,400));advance(451);
+    expect(links.preview.element.querySelector('.graphite-preview-files')).toBeFalsy();
+    expect(links.preview.element.querySelector('.graphite-tag-chip').textContent).toBe('#shared');
+    tap(420,400);advance(351);expect(opened).toEqual([]);
+    tap(420,400);advance(100);tap(420,400);expect(links.menu).toBeTruthy();links.closeMenu();
+    tap();advance(351);expect(opened).toEqual(['Only A']);
+  });
+  test('a shared file never exposes a site belonging to only one of its strokes on another stroke',()=>{
+    const {view,links,tap,advance,a,b,pen}=setup(),opened=[];
+    view.app.workspace.openLinkText=text=>opened.push(text);view.app.metadataCache={getFirstLinkpathDest(){return null;}};
+    view.engine.files.add([a.id,b.id],'Shared');view.engine.destinations.add([a.id],'https://example.org/A');view.renderAll();
+    links.hoverMove(pen(420,400));advance(451);expect(links.preview.element.querySelector('.graphite-preview-site')).toBeFalsy();
+    tap(420,400);advance(351);expect(opened).toEqual(['Shared']);expect(links.menu).toBeNull();
+    tap();advance(351);expect(links.menu.choices.map(choice=>choice.label)).toEqual(['Shared','example.org · /A']);links.closeMenu();
+    view.onPointerDown(pen(240,250,'pointerdown',{buttons:1,pressure:.5}));
+    view.engine.destinations.replace([a.id],view.engine.destinations.selection([a.id]).find(t=>t.url),'https://example.org/B');
+    view.onPointerEnd(pen(240,250,'pointerup'));advance(351);expect(links.menu).toBeNull();expect(opened).toHaveLength(1);
+  });
+  test('web hover is local and only a confirmed single tap dispatches one isolated external anchor',()=>{
+    const {view,links,tap,advance,a,pen,document}=setup(),url='https://example.org/A?x=1#Title',opened=[];
+    const create=document.createElement.bind(document);document.createElement=name=>{const node=create(name);if(name==='a')node.click=()=>opened.push([node.href,node.target,node.rel]);return node;};
+    view.app.metadataCache={getFirstLinkpathDest(){throw Error('website consulted file cache');}};
+    view.engine.destinations.add([a.id],url);view.renderAll();const undo=view.engine.history.undoCount;
+    links.hoverMove(pen(240,250));advance(451);expect(links.preview.element.querySelector('.graphite-preview-site').textContent).toContain('example.org');
+    expect(opened).toEqual([]);tap();advance(349);expect(opened).toEqual([]);advance(1);
+    expect(opened).toEqual([[url,'_blank','noopener noreferrer']]);tap();advance(100);tap();advance(400);
+    expect(links.menu).toBeTruthy();links.closeMenu();expect(view.engine.history.undoCount).toBe(undo);
+    tap();view.onWindowBlur();advance(400);tap();view.engine.destinations.add([a.id],url+'2');advance(400);
+    expect(opened).toHaveLength(1);expect(links.menu).toBeNull();
+  });
   test("single tap waits for the double-tap interval with no ink, history or save; different letters share one double tap",()=>{
     for(const zoom of [.5,1,2]){
       const {view,links,create,tap,advance}=setup("a4-grid",zoom),link=create(),before=view.getViewData(),undo=view.engine.history.undoCount;
@@ -5900,8 +6077,10 @@ describe("stroke link interactions",()=>{
       links.navigation.navigate=target=>{expect(target).toBe(id);navigated++;};view.saveNow=()=>{saves++;};
       expect(links.hit(pen(300,320))?.id).toBe(id);expect(links.hit(pen(347,320))).toBeNull();
       tap(300,320);advance(349);expect(navigated).toBe(0);expect(links.pending?.id).toBe(id);
+      expect(view.strokePaths.get(left.id).classList.contains('graphite-link-pending')).toBe(type!=='tag');
       advance(1);expect(navigated).toBe(type==="tag"?0:1);
-      if(type==="tag")expect(view.strokePaths.get(left.id).classList.contains("graphite-tag-tap")).toBe(true);
+      expect(view.strokePaths.get(left.id).classList.contains('graphite-link-pending')).toBe(false);
+      expect(view.strokePaths.get(left.id).classList.contains('graphite-tag-tap')).toBe(false);
       tap(290,310);advance(80);tap(310,330);advance(400);
       expect(links.menu?.linkId).toBe(id);expect(navigated).toBe(type==="tag"?0:1);
       expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(undo);expect(saves).toBe(0);
@@ -12053,6 +12232,21 @@ function cursorHarness(options = {}) {
 }
 
 describe("canvas cursor recovery", () => {
+  test('hidden cursor tracks raw motion without painting, then yields to resize and Pie',()=>{
+    const {cursor,frames,send,advance,listeners}=cursorHarness({style:'none',autoFrame:false});
+    const marker=cursor.element,svg=new Element();
+    send('pointermove');advance(120);
+    const e=send('pointerrawupdate',355,322,{getCoalescedEvents:()=>[{clientX:356,clientY:324}]});
+    send('pointermove',20,21);
+    expect(cursor.hasRecentRawMotion(e)).toBe(true);expect(cursor.getPanAnchor(e)).toMatchObject({clientX:356,clientY:324});
+    expect(cursor.target).toEqual({x:356,y:324});expect(marker.hidden).toBe(true);expect(frames.size).toBe(0);
+    cursor.setStyle('hollow-dot');expect(marker.hidden).toBe(false);expect(marker.style.transform).toBe('translate3d(344px, 312px, 0)');
+    cursor.setNative(svg,'ew-resize');cursor.setStyle('filled-dot');expect(marker.hidden).toBe(true);
+    cursor.setSuspended(true);cursor.setNative(svg,'');expect(marker.hidden).toBe(true);
+    cursor.setSuspended(false);expect(marker.hidden).toBe(false);expect(marker.getAttribute('data-cursor')).toBe('filled-dot');
+    cursor.setStyle('unknown');expect(marker.getAttribute('data-cursor')).toBe('crosshair');expect(marker).toBe(cursor.element);
+    send('pointerrawupdate',450,390);cursor.setStyle('none');expect(frames.size).toBe(0);cursor.destroy();expect(listeners.size).toBe(0);
+  });
   test("Pie suppression keeps the software cursor hidden even after suspension is released",()=>{
     let open=false;const {cursor,send,listeners,frames}=cursorHarness({isSuppressed:()=>open});
     send("pointermove");expect(cursor.element.hidden).toBe(false);open=true;cursor.setSuspended(true);
@@ -14087,6 +14281,86 @@ describe("canvas zoom", () => {
     expect(prevented).toBe(stopped);
   });
 
+  test('HUD zoom cycles use pending targets and distinguish a manual step even when its value is unchanged',()=>{
+    for(const [mode,base,second,third] of [['free-dots',1,1.49,.5],['a4-grid',1.49,2,1]])for(const smooth of [false,true]){
+      const {view,tick,frames}=zoomHarness(mode);view.smoothZoom=smooth;
+      view.zoomEl=new Element();view.setZoom(base);const data=view.getViewData();
+      for(const target of [second,third,base,second]){view.cycleZoom();expect(view.zoomTarget()).toBeCloseTo(target,10);}
+      expect(frames.size).toBe(smooth?1:0);tick(1600);expect(view.zoom).toBeCloseTo(second,10);
+      expect(view.zoomEl.getAttribute('aria-label')).toContain(`Перейти к ${third*100}%`);
+      view.requestZoom(second);expect(view.zoomEl.getAttribute('title')).toContain(`Вернуть ${base*100}%`);
+      view.cycleZoom();expect(view.zoomTarget()).toBeCloseTo(base,10);tick(1600);
+      view.setZoom(base-.001);expect(view.zoomEl.getAttribute('aria-label')).toContain(`Вернуть точный масштаб ${base*100}%`);
+      view.cycleZoom();view.cycleZoom();tick(1600);expect(view.zoom).toBeCloseTo(second,10);
+      view.setZoom(.73);view.cycleZoom();tick(1600);expect(view.zoom).toBeCloseTo(base,10);
+      expect(view.getViewData()).toBe(data);expect(view.dirty).toBe(false);
+    }
+  });
+  for (const [mode,from,elapsed] of [['free-dots',.5,540],['free-dots',1.49,700],['a4-grid',2,720]]) {
+    test(`HUD zoom from ${from} reaches the exact base before a pan after ${elapsed} ms`,()=>{
+      const base=mode==='free-dots'?1:1.49,second=mode==='free-dots'?1.49:2;
+      for(const input of ['button','space','wheel']) {
+        const {view,event,tick}=zoomHarness(mode);view.setZoom(from);
+        view.setCameraScroll(mode==='free-dots'?900:(view.surfaceWidth*from-800)/2,800);
+        const center=event(440,360),before=view.getPoint(center),undo=view.engine.history.undoCount;
+        view.cycleZoom();tick(elapsed);expect(view.zoomPreview).toBeTruthy();
+        const drag={...event(440,360,'pointerdown'),pointerType:'mouse',buttons:2,button:2,stopPropagation(){}};
+        const space={code:'Space',preventDefault(){},stopPropagation(){}};
+        if(input==='button')view.onPointerDown(drag);
+        if(input==='space')view.onKeyDown(space);
+        if(input==='wheel')view.onWheel({...center,deltaY:80,deltaMode:0,stopPropagation(){}});
+        expect(view.zoom,input).toBe(base);expect(view.zoomPreview).toBeNull();expect(view.zoomFrame).toBeNull();
+        expect(view.getPoint(center).x).toBeCloseTo(before.x,6);expect(view.getPoint(center).y).toBeCloseTo(before.y,6);
+        if(input==='button'){
+          expect(view.panState).toBeTruthy();view.movePanning({...drag,type:'pointermove',clientY:300});view.stopPanning();
+        }
+        if(input==='space')view.onKeyUp(space);
+        tick(1600);expect(view.zoom).toBe(base);expect(view.zoomEl.textContent).toBe(`${base*100}%`);
+        view.cycleZoom();tick(1600);expect(view.zoom).toBe(second);
+        expect(view.engine.history.undoCount).toBe(undo);expect(view.dirty).toBe(false);
+      }
+    });
+  }
+  test('HUD zoom keeps the last requested non-base step on immediate pan, then continues the cycle',()=>{
+    for(const [mode,base,second,third] of [['free-dots',1,1.49,.5],['a4-grid',1.49,2,1]]){
+      const {view,event,tick}=zoomHarness(mode);view.setZoom(base);
+      const pan=()=>{view.startPanning({...event(430,340,'pointerdown'),buttons:2,stopPropagation(){}});view.stopPanning();};
+      view.cycleZoom();pan();expect(view.zoom).toBe(second);
+      view.cycleZoom();tick(32);pan();expect(view.zoom).toBe(third);
+      view.cycleZoom();view.cycleZoom();tick(64);pan();expect(view.zoom).toBe(second);
+      view.cycleZoom();tick(1500);expect(view.zoom).toBe(third);
+    }
+  });
+  test('a manual retarget or a writing contact cancels the HUD step at the displayed scale',()=>{
+    for(const input of ['ink','manual']){
+      const {view,tick,event}=zoomHarness('free-dots');
+      view.cycleZoom();tick(120);
+      if(input==='manual'){view.requestZoom(.7,{x:220,y:310});tick(90);}
+      const shown=view.zoom;
+      if(input==='ink'){
+        view.onPointerDown(event(220,310,'pointerdown'));view.abortActiveStroke();
+      }else{
+        view.startPanning({...event(220,310,'pointerdown'),buttons:2,stopPropagation(){}});view.stopPanning();
+      }
+      tick(1500);expect(view.zoom).toBe(shown);
+      view.cycleZoom();tick(1500);expect(view.zoom).toBe(1);
+    }
+  });
+  test('HUD zoom keeps the viewport center fixed through 20 cycles with the pen at the button',()=>{
+    for(const mode of ['free-dots','a4-grid']) for(const smooth of [true,false]) {
+      const {view,event,tick}=zoomHarness(mode);view.smoothZoom=smooth;
+      view.setZoom(mode==='free-dots'?1:1.49);
+      view.setCameraScroll(mode==='free-dots'?1100:(view.surfaceWidth*view.zoom-800)/2,900);
+      const center=event(440,360),before=view.getPoint(center);
+      view.onPointerRawUpdate({...event(820,85),type:'pointerrawupdate',pointerType:'pen',buttons:0,pressure:0,target:view.svg});
+      view.rememberCursorPosition({...event(50,630),type:'pointerdown',pointerType:'pen'});
+      for(let i=0;i<60;i++){
+        view.cycleZoom();tick(1600);
+        expect(view.getPoint(center).x).toBeCloseTo(before.x,6);
+        expect(view.getPoint(center).y).toBeCloseTo(before.y,6);
+      }
+    }
+  });
   test("keyboard zoom keeps the last mouse or pen hover point fixed through immediate and smooth zoom", () => {
     for(const mode of ["a4-grid","free-dots"])for(const smooth of [false,true])for(const pointerType of ["mouse","pen"]){
       const {view,event,tick}=zoomHarness(mode);view.smoothZoom=smooth;view.setZoom(2);

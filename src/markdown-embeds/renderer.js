@@ -405,6 +405,7 @@ class MarkdownEmbedRenderer {
     this.exitReading(); this.returns.finish(); this.view.stopSmoothNavigation(); this.view.stopPanInertia(); this.view.cancelTimer();
     this.view.flashcards?.cancelContact(); this.view.flashcards?.closeMenu(); this.view.strokeLinks?.reset();
     this.reading = { id, pages: new Map() };
+    this.view.beginnerHint?.invalidate();
     for (const entry of this.items.values()) this.readingObserver?.observe(entry.foreign);
     this.maskReadingInk();
     this.exitButton = this.doc.createElement("button"); this.exitButton.className = "graphite-markdown-exit"; this.exitButton.textContent = "К письму";
@@ -434,6 +435,7 @@ class MarkdownEmbedRenderer {
     this.pointerContact = null; this.nativePointer = null; this.nativeSelection = null; this.nativeCapture = null;
     for (const { item: entry } of this.reading.pages.values()) this.leaveReading(entry, smooth);
     this.reading = null;
+    this.view.beginnerHint?.invalidate();
     if (press?.capture?.hasPointerCapture?.(press.id)) press.capture.releasePointerCapture(press.id);
     if (nativeCapture?.hasPointerCapture?.(nativePointer)) nativeCapture.releasePointerCapture(nativePointer);
     this.restoreReadingInk();

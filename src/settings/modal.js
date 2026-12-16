@@ -98,7 +98,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.keyHandler = event => this.keyDown(event); this.ownerWin.addEventListener("keydown",this.keyHandler,true);
       this.blurHandler=()=>{for(const entry of this.controls.values())if(entry.pointer!=null)entry.cancel();for(const draft of this.drafts.values())draft.cancelDrag();this.recorder?.suspend?.();};
       this.ownerWin.addEventListener("blur",this.blurHandler);
-      this.unsubscribe = this.store.subscribe(() => this.refresh());
+      this.unsubscribe = this.store.subscribe((store,paths) => this.refresh(paths && require('./pen-file').penOnly(paths)));
       this.selectCategory(this.category);
       if(this.options.storageAction)this.storagePanel?.show(this.options.storageAction);
     }
@@ -263,12 +263,13 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.appearancePreview?.setAppearance(appearance,{immediate:this.continuousPreferencePreviews.size>0||this.restoringPreferencePreview});
       for(const preview of this.inkPreviews)preview.update(settings);
     }
-    refresh() {
+    refresh(statusOnly = false) {
       if (this.closed || !this.status) return;
       this.motionQuery.setEnabled(this.store.confirmed.animations!==false);
       this.status.textContent = this.operationError ? this.operationError : this.store.readOnly ? `Только чтение: ${this.store.error?.message}` : this.store.status === "error" || this.failed.size
         ? `Не удалось сохранить: ${this.store.error?.message || "ошибка записи"}` : this.store.status === "saving" ? "Сохранение…" : "Сохранено";
       this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
+      if (statusOnly === true && !this.store.readOnly) return;
       for(const element of this.contentEl.querySelectorAll("[data-settings-write]"))element.disabled=!!this.store.readOnly;
       for(const collapse of this.collapses)collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:this.category==="ergonomics"});
       for (const [path,entry] of this.controls) {
@@ -504,7 +505,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         finally{if(!this.closed){apply.disabled=false;this.refresh();}}
       });
       apply.disabled = !this.targetView;
-      this.el("pre",panel,"graphite-settings-diagnostics",JSON.stringify({schema:this.store.confirmed.settingsVersion,document:6,fieldProfile:1,legacyFieldDefaults:this.store.confirmed.legacyFieldDefaults},null,2));
+      this.el("pre",panel,"graphite-settings-diagnostics",JSON.stringify({schema:this.store.confirmed.settingsVersion,document:[6,7],grph:['1.0','1.1'],fieldProfile:1,legacyFieldDefaults:this.store.confirmed.legacyFieldDefaults},null,2));
     }
     resetCategory(category) {
       const patch = Object.fromEntries(SETTINGS.filter(item => item.category === category).map(item => [item.id,item.default]));
@@ -596,6 +597,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       for(const disposable of this.disposables)disposable.destroy();this.disposables=[];this.overlayHost?.remove();
       for (const entry of this.controls.values()) if (entry.pointer != null && entry.input.hasPointerCapture?.(entry.pointer)) entry.input.releasePointerCapture(entry.pointer);
       this.plugin.settingsInputGates.delete(this.ownerDoc);
+      this.plugin.refreshBeginnerHints?.(this.ownerDoc);
       if (this.plugin.settingsModal === this) this.plugin.settingsModal = null;
       this.contentEl.empty();
       const after=this.afterClose;this.afterClose=null;after?.();

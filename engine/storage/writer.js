@@ -85,11 +85,12 @@ async function encodeDocument(input,options={}){
   options.signal?.throwIfAborted();
   const tree=typeof input==='string'?parseJSON(input.replace(/^\uFEFF/,'')):input;
   check(!tree?.[PARTIAL],'Partial document','PARTIAL');
-  check(tree?.version===6,'Only v6 can be packed','UNSUPPORTED');validate(tree,true);
+  check([6,7].includes(tree?.version),'Only v6 and v7 can be packed','UNSUPPORTED');validate(tree,true);
   const writer=new BlockWriter(options),{meta,groups}=partition(tree,writer);
   for(const {id,points} of groups)await writer.add(id,'ink',encodePoints(points));
   await writeSamples(meta,writer);
-  const result=await writer.finish(utf8(stringify(meta)));
+  const result=await writer.finish(utf8(stringify(meta)),tree.version);
+  result.schema=tree.version;
   if(options.verify){
     const restored=await readDocument(result.bytes,options);
     check(equalTree(restored,tree),'Round trip mismatch');

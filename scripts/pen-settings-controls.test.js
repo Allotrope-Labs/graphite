@@ -53,6 +53,20 @@ class Element {
   getContext() { return null; }
   scrollIntoView() {}
 }
+test('pen drag reuses the stationary rail but final release respects repositioning',()=>{
+  const h=harness(); h.open('width');
+  const control=h.host.control;
+  let left=100, reads=0;
+  control.rail.getBoundingClientRect=()=>{reads++;return {left,width:220,right:left+220};};
+  const send=(type,clientX)=>h.host.handlePointer(h.pointer(control.slider,type,{clientX}));
+  send('pointerdown',110);
+  for(let i=0;i<8;i++)send('pointermove',120+i*10);
+  expect(reads).toBe(1);expect(h.writes).toEqual([]);
+  left=60;h.host.position(h.host.center);
+  send('pointerup',280);expect(h.writes).toEqual([{width:6}]);
+  h.host.destroy();
+});
+
 function harness(settings = {}) {
   let now = 0, next = 0; const frames = new Map(), listeners = new Map(), timers = new Map();
   const win = { innerWidth: 800, innerHeight: 800, performance: { now: () => now }, requestAnimationFrame: fn => { frames.set(++next, fn); return next; }, cancelAnimationFrame: id => frames.delete(id),

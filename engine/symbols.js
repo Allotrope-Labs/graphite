@@ -61,7 +61,7 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
   matcher.scanStates ||= new WeakMap();
   const metadata=[proposeOnly,document.separations,document.retainedStrokeIds,
     document.strokeLinks,document.strokeTags,document.flashcards,document.strokeWidthModifiers,
-    document.fileLinks,document.strokeColorGroups,document.markdownEmbeds,document.contentReserves];
+    document.fileLinks,document.strokeColorGroups,document.markdownEmbeds,document.contentReserves,document.webLinks];
   const scanKey=`${cellSize}:${document.canvas.mode}:${document.canvas.widthCells}:${!!options.final}`;
   const previousScan=matcher.scanStates.get(document);
   const scanWetIds=new Set(document.wetStrokes.map(stroke=>stroke.id));
@@ -237,7 +237,7 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
     }
     if (!best) continue;
     if (!replacementAllowed(best.strokes, best.match, context(best.strokes))) continue;
-    if (!canCombineSources(best.strokes, document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups, document.markdownEmbeds, document.contentReserves)) continue;
+    if (!canCombineSources(best.strokes, document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups, document.markdownEmbeds, document.contentReserves, document.webLinks)) continue;
     if (best.match.nearThreshold || proposeOnly) {
       options.suggestions?.push({ strokeIds: best.strokes.map(stroke => stroke.id), bbox: { ...best.box },
         match: best.match });

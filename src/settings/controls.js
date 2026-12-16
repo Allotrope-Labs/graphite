@@ -23,7 +23,11 @@ function addControl(modal, panel, descriptor, Setting) {
   else if(d.type==="select") {
     const options=selectOptions=Object.entries(d.options).filter(([value])=>d.id!=="pressureSource"||value!=="native"||modal.plugin?.isWindowsNativeAvailable?.()===true);
     const stored=get(modal.store.value,d.id),value=options.some(([option])=>option===String(stored))?stored:d.default;
-    component=new OptionPicker(controls,{label:d.label,options:options.map(([value,label])=>({value,label})),value,onChange:value=>save(value),overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon});
+    const createIcon = d.id === 'canvasCursorStyle' ? (option,doc) => {
+      const sample=doc.createElement('span'); sample.className='graphite-cursor-sample';
+      sample.setAttribute('data-cursor',option.value);return sample;
+    } : undefined;
+    component=new OptionPicker(controls,{label:d.label,options:options.map(([value,label])=>({value,label})),value,onChange:value=>save(value),overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon,createIcon});
     modal.disposables.push(component);input=component.button;
   } else if(d.type==="color") {
     component=new (require("./color-control").SettingsColorControl)(modal,controls,d,value=>save(value));modal.disposables.push(component);input=component.button;

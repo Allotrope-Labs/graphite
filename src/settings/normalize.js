@@ -37,7 +37,9 @@ function normalizeSettings(raw = {}, previous) {
   result.penSettings = reuse("penSettings",normalizePenSettings);
   result.penDefaults = reuse("penDefaults",value=>normalizePenSettings({...value||raw.penSettings,color:null,penType:"standard"}));
   result.appearance = reuse("appearance",()=>normalizeAppearance(result.appearance));
-  result.symbols = reuse("symbols",value=>normalizeSymbolSettings(value,previous?.symbols));
+  // Migration already owns normalized samples. The symbol normalizer only
+  // reuses arrays registered in its WeakMap and frozen during validation.
+  result.symbols = reuse("symbols",value=>normalizeSymbolSettings(value,previous?.symbols ?? value));
   for(const key of ["showHints","angleSnap"])result[key]=typeof raw[key]==="boolean"?raw[key]:true;
   result.commentVisibility = reuse("commentVisibility",value=>Object.fromEntries(Object.entries(value || {}).filter(([path,value]) => path && typeof value === "boolean")));
   result.settingsVersion = SCHEMA_VERSION;

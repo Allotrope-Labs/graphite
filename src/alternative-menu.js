@@ -109,13 +109,15 @@ class AlternativeActionMenu {
       const tool = this.availableTool(slot);
       if (tool?.createControl && this.view) {
         const control = tool.createControl({ view: this.view, stroke: this.target.stroke, slot, scope:this.scope });
-        if (control) { this.controls.push(control); this.menuEl.appendChild(control.element); this.pinned = true; return { element: control.element, slot, control }; }
+        if (control) { this.controls.push(control); this.menuEl.appendChild(control.element); this.pinned = true; return { element: control.element, slot, control, hintLabel:tool.label }; }
       }
-      const item=createAlternativeSlot(this.doc,{tool,label:tool&&(slot.label||this.labelFor(tool,this.target.stroke)),setIcon:this.view?.setMenuIcon?.bind(this.view)});
+      const hintLabel = tool && (slot.label || this.labelFor(tool,this.target.stroke) || tool.label);
+      const item=createAlternativeSlot(this.doc,{tool,label:hintLabel,setIcon:this.view?.setMenuIcon?.bind(this.view)});
       this.menuEl.appendChild(item.element);
-      return { ...item, slot };
+      return { ...item, slot, hintLabel };
     });
     this.isOpen = true;
+    this.view?.beginnerHint?.invalidate();
     this.menuEl.hidden = false;
     this.element.classList.add("is-open");
     this.menuEl.classList.toggle("has-inline-control", this.controls.length > 0);
@@ -131,9 +133,11 @@ class AlternativeActionMenu {
     for (const item of this.buttons) if (!item.control) {
       const tool=this.availableTool(item.slot);
       item.element.setAttribute("aria-disabled",String(!tool));
-      item.element.textContent = tool ? item.slot.label || this.labelFor(tool, stroke) || tool.label : "[None]";
+      item.hintLabel = tool && (item.slot.label || this.labelFor(tool, stroke) || tool.label);
+      item.element.textContent = item.hintLabel || "[None]";
       if (item.icon) item.element.prepend(item.icon);
     }
+    this.view?.beginnerHint?.invalidate();
   }
 
   availableTool(slot) {
@@ -162,6 +166,10 @@ class AlternativeActionMenu {
     const reserve = this.controls.length ? 26 : 0;
     const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, anchor.right + 6));
     const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
+    // Reserve the wrapped hint row on narrow panes without forcing a layout read.
+    const hintBand = viewport.right - viewport.left < 1000 ? 144 : 76;
+    const covered = top + height + reserve > viewport.bottom - hintBand && left + width > viewport.right - 736;
+    if (covered !== this.hintCovered) { this.hintCovered = covered; this.view.beginnerHint?.invalidate(); }
     this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.bottom = "auto"; this.menuEl.style.top = `${top - anchor.top}px`;
     if (this.view.filePicker?.session?.parent === this.menuEl) this.view.filePicker.alignToParent();
     if (this.view.tagPicker?.session?.parent === this.menuEl) this.view.tagPicker.alignToParent();
@@ -170,6 +178,7 @@ class AlternativeActionMenu {
   }
 
   close({ animate = true } = {}) {
+    if (this.isOpen || this.target) this.view?.beginnerHint?.invalidate();
     if (animate && this.isOpen) playMenuExit(this.view || this, this.menuEl, { owner: this });
     finishMenuEntrance(this.menuEl);
     const scope=this.scope,controls = this.controls, consumed = scope?.consumed || controls.some(control => !scope && control.session && !control.session.waveId);

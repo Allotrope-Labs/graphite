@@ -4,6 +4,126 @@ const { migrateSettings } = require("../src/settings/migrations");
 const { SCHEMA_VERSION, applyPatch, clone } = require("../src/settings/normalize");
 const { createDeviceStorage, rootKey, LOCAL_KEY } = require("../src/settings/storage");
 
+describe('pen edits on a shared settings file', () => {
+  async function fixture() {
+    const {PenFile} = require('../src/settings/pen-file');
+    const seed = clone(migrateSettings({}));
+    seed.penSettings.extension = {keep:true, message:'},\"width\":5', nested:[1, {value:'\\'}]};
+    seed.penSettings.smoothing = 47;
+    const disk = {text:JSON.stringify({note:'🖊', nested:{penSettings:{width:5}}, ...seed}, null, 2)
+      .replace(/("smoothing": 47,\s*)"width": 2/,'$1"w\\u0069dth": 2'), writes:0, reads:0, full:0};
+    const adapter = {
+      async read() { disk.reads++; return disk.text; },
+      async process(path, edit) {
+        const next = edit(disk.text);
+        if (disk.fail === 'before') throw Error('disk full');
+        disk.writes++; disk.text = next;
+        if (disk.fail === 'after') throw Error('late error');
+        return next;
+      }
+    };
+    const penFile = new PenFile(adapter, 'data.json');
+    const store = new SettingsStore({initial:await penFile.load(),penFile,
+      write:data=>{disk.full++;disk.text=JSON.stringify(data);}});
+    await store.initialize();
+    return {store, disk, adapter};
+  }
+  test('only the requested token changes, including escaped keys, nested data and offsets after several edits', async () => {
+    const {store,disk}=await fixture(), before=disk.text, symbols=store.confirmed.symbols;
+    await store.update({'penSettings.width':3.25});
+    expect(disk.text).toBe(before.replace('"w\\u0069dth": 2','"w\\u0069dth": 3.25'));
+    await store.update({'penSettings.penType':'handwriting','penSettings.color':'#abcdef'});
+    await store.update({'penSettings.width':2});
+    expect(disk).toMatchObject({reads:1,writes:3,full:0});
+    expect(store.confirmed.symbols).toBe(symbols);
+    await store.update({smoothZoom:false});
+    expect(JSON.parse(disk.text).penSettings).toEqual({...JSON.parse(before).penSettings,penType:'handwriting',color:'#abcdef'});
+  });
+  test('large calibration is compacted only at commit, preserving unknown tokens and exact strings',async()=>{
+    const {store,disk}=await fixture(), raw=JSON.parse(disk.text);
+    raw.symbols.samples=[{id:'🖊',symbol:'*',strokes:[[[0,0,.4,0],[2,5,.6,10]]]}];
+    const extra={label:'\t  «тест» 🖊 \\" \\u1234 \n',padding:'x'.repeat(1024*1024+8)};
+    const text='\ufeff'+JSON.stringify({extra,...raw},null,2).replace('"extra":','"n": 9007199254740993123, "extra":');
+    disk.text=text;await store.reload();expect(disk.text).toBe(text);
+    disk.fail='before';await expect(store.update({'penSettings.width':3})).rejects.toThrow('disk full');
+    expect(disk.text).toBe(text);disk.fail=null;
+    await store.update({'penSettings.width':4.25});await store.update({'penSettings.smoothing':85});
+    expect(disk.text.charCodeAt(0)).toBe(0xfeff);
+    expect(disk.text.slice(1)).not.toMatch(/[^\x20-\x7e]/);
+    expect(disk.text.includes('"n":9007199254740993123')).toBe(true);
+    const parsed=JSON.parse(disk.text.slice(1));
+    expect(parsed.extra).toEqual(extra);expect(parsed.symbols).toEqual(raw.symbols);
+    expect(parsed.penSettings).toEqual({...raw.penSettings,width:4.25,smoothing:85});
+    expect(disk.full).toBe(0);
+  });
+  test('a second window changes the same length text before commit, guarded edits reject, independent edits rebase',async()=>{
+    const {store,disk}=await fixture();
+    const external=JSON.parse(disk.text);external.penSettings.width=4;external.penSettings.smoothing=35;
+    disk.text=JSON.stringify(external);
+    await expect(store.update({'penSettings.width':3},{expected:{'penSettings.width':2}})).rejects.toMatchObject({code:'SETTINGS_CONFLICT'});
+    expect(disk.writes).toBe(0);
+    disk.text=disk.text.replace('"smoothing":35','"smoothing":60');
+    await store.update({'penSettings.width':5});
+    expect(store.confirmed.penSettings.smoothing).toBe(60);
+    expect(JSON.parse(disk.text).penSettings).toMatchObject({width:5,smoothing:60});
+  });
+  test('a full save primes calibrated pen edits only when the host reread matches, even across a race or a failed read',async()=>{
+    const {store,disk,adapter}=await fixture();
+    const sample={id:'one',symbol:'*',strokes:[[[0,0,.4,0],[2,5,.6,10]]]};
+    await store.update({'symbols.samples':[sample]});
+    const reads=disk.reads;
+    await store.update({'penSettings.width':4});
+    expect(disk.reads).toBe(reads);expect(disk.writes).toBe(1);
+    const write=store.write, read=adapter.read;
+    store.write=data=>{write(data);disk.text=disk.text.replace('"width":4','"width":5');};
+    await store.update({beginnerMode:false});
+    await expect(store.update({'penSettings.width':3},{expected:{'penSettings.width':4}})).rejects.toMatchObject({code:'SETTINGS_CONFLICT'});
+    expect(store.confirmed.penSettings.width).toBe(5);
+    store.write=data=>{write(data);adapter.read=async()=>{throw Error('offline');};};
+    await store.update({beginnerMode:true});
+    await expect(store.update({'penSettings.smoothing':50})).rejects.toThrow('offline');
+    adapter.read=read;await store.update({'penSettings.smoothing':30});
+    expect(JSON.parse(disk.text)).toMatchObject({beginnerMode:true,penSettings:{width:5,smoothing:30}});
+    expect(JSON.parse(disk.text).symbols.samples).toEqual(store.confirmed.symbols.samples);
+  });
+  test('external canvas preferences reach the live view before rebasing a pen-only notification',async()=>{
+    const {store,disk}=await fixture(),changes=[];
+    const view={applyCanvasPreferences:({beginnerMode,canvasCursorStyle})=>changes.push([beginnerMode,canvasCursorStyle])};
+    const plugin={settings:store.confirmed,app:{workspace:{getLeavesOfType:()=>[{view}]}}};
+    store.onChange=(settings,store,paths)=>require('../src/settings/apply').applySettings(plugin,settings,paths);
+    disk.text=JSON.stringify({...JSON.parse(disk.text),canvasCursorStyle:'none',beginnerMode:false});
+    await store.update({'penSettings.width':3});
+    expect(changes).toEqual([[false,'none']]);expect(plugin.penSettings.width).toBe(3);
+    expect(JSON.parse(disk.text)).toMatchObject({canvasCursorStyle:'none',beginnerMode:false});
+  });
+  test('lost acknowledgement is verified, failed write is not replayed by the next edit',async()=>{
+    const {store,disk}=await fixture(); disk.fail='before';
+    await expect(store.update({'penSettings.width':5})).rejects.toThrow('disk full');
+    expect(store.confirmed.penSettings.width).toBe(2);
+    disk.fail='after'; await store.update({'penSettings.smoothing':25});
+    expect(disk.writes).toBe(1);expect(store.confirmed.penSettings).toMatchObject({width:2,smoothing:25});
+    expect(JSON.parse(disk.text).penSettings.width).toBe(2);
+  });
+  test('an unverifiable acknowledgement blocks further writes until a successful reread',async()=>{
+    const {store,disk,adapter}=await fixture();
+    const read=adapter.read;disk.fail='after';adapter.read=async()=>{throw Error('offline');};
+    await expect(store.update({'penSettings.width':4})).rejects.toMatchObject({code:'SETTINGS_UNVERIFIED'});
+    expect(store.confirmed.penSettings.width).toBe(2);
+    disk.fail=null;
+    await expect(store.update({'penSettings.smoothing':20})).rejects.toThrow('offline');
+    expect(disk.writes).toBe(1);
+    adapter.read=read;await store.update({'penSettings.smoothing':25});
+    expect(disk.writes).toBe(2);
+    expect(store.confirmed.penSettings).toMatchObject({width:4,smoothing:25});
+  });
+  for(const text of ['{','{"settingsVersion":99}', '{"penSettings":{"width":2,"w\\u0069dth":3}}'])
+    test(`external invalid settings are never overwritten — ${text}`,async()=>{
+      const {store,disk}=await fixture();disk.text=text;
+      await expect(store.update({'penSettings.width':3})).rejects.toThrow();
+      expect(disk.text).toBe(text); expect(store.confirmed.penSettings.width).toBe(2);
+    });
+});
+
 const deferred = () => { let resolve,reject; const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
 const turn = async () => { for(let i=0;i<32;i++)await Promise.resolve(); };
 function memory(initial={}) {
@@ -38,8 +158,17 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(65);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
+    expect(SETTINGS).toHaveLength(67);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
+  });
+  test('canvas preferences survive upgrades and stay independent of splash hints',async()=>{
+    const model=memory({settingsVersion:3,showHints:false,canvasCursorStyle:'unexpected'});
+    expect(model.store.value).toMatchObject({beginnerMode:true,canvasCursorStyle:'crosshair',showHints:false});
+    expect(memory({settingsVersion:4,canvasCursorStyle:'outlined-dot'}).store.value.canvasCursorStyle).toBe('filled-dot');
+    for(const style of ['hollow-dot','filled-dot','none','crosshair']) {
+      await model.store.update({canvasCursorStyle:style,beginnerMode:false,showHints:true});
+      expect(memory(model.disk()).store.value).toMatchObject({canvasCursorStyle:style,beginnerMode:false,showHints:true});
+    }
   });
   test("symbol category and per-sign exclusions normalize, persist and preserve every personal sample",async()=>{
     const {SYMBOL_CATEGORIES}=require("../engine/symbol-catalog"),{cleanSample}=require("../engine/symbol-templates");

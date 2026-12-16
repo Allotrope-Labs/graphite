@@ -59,7 +59,7 @@ class ContentReservePanel extends PenPanel {
       inkBounds.push(box);
       ink.appendChild(create("path", previewStroke(stroke, width, this.view.contentEl, {
         tagged: this.view.engine.tags?.tags(stroke).length > 0,
-        linked: this.view.engine.links?.all.concat(this.view.engine.files?.all || []).some(group => resolvesStroke(stroke, new Set(group.sourceStrokeIds)))
+        linked: this.view.engine.links?.all.concat(this.view.engine.files?.all || [],this.view.engine.document.webLinks || []).some(group => resolvesStroke(stroke, new Set(group.sourceStrokeIds)))
       })));
     }
     const marks = this.view.engine.document.highlights || [], fragments = new Set((preview.highlights || []).flatMap(item => item.fragments.map(fragment => fragment.id)));

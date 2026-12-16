@@ -90,6 +90,7 @@ class ToolHost {
   }
 
   status(message) {
+    this.view.beginnerHint?.invalidate();
     const tool = this.quickEditing ? QUICK_EDIT : this.mode==="stroke-link"?STROKE_LINK_TOOL:TOOL_DEFINITIONS.find(tool => tool.id === this.mode), element = this.view.toolStatusEl;
     if (!element) return;
     element.hidden = !tool;

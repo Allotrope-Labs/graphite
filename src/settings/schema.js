@@ -19,6 +19,9 @@ function setting(id, category, label, description, value, extra = {}) {
 setting('newDocumentFormat','storage','Формат новых конспектов','Существующие документы сохраняют свой формат.',FACTORY_DEFAULTS.newDocumentFormat,{apply:'new-document',options:{grph:'Компактный GRPH',json:'Читаемый JSON'}});
 setting('viewportMode','storage','Отрисовка холста','Выбор видимых штрихов.','auto',{options:{auto:'Автоматически',full:'Весь документ',nodes:'По полям',strokes:'По штрихам','strokes-shadow':'Проверка границ'}});
 setting("smoothZoom","controls","Плавный зум","Мягкий разгон и затухание масштаба.",true);
+setting('beginnerMode','controls','Режим новичка','Контекстные подсказки на холсте.',true);
+setting('canvasCursorStyle','appearance','Курсор холста','Вид указателя при письме и перемещении.','crosshair',
+  {options:{crosshair:'Перекрестие','hollow-dot':'Полая точка','filled-dot':'Заполненная точка',none:'Без курсора'}});
 setting("smoothScroll","controls","Плавная прокрутка","Инерционная прокрутка колёсиком.",true);
 for (const [id,label] of [["zoomSpeed","Скорость зума"],["scrollSpeed","Скорость прокрутки"],["panSpeed","Скорость pan"]])
   setting(id,"controls",label,"Множитель скорости. Pan применяется после распознавания перемещения, без скачка камеры.",1,{min:.25,max:3,step:.05,unit:"×"});

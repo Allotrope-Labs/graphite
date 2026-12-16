@@ -87,6 +87,7 @@ class ColorPicker {
     this.close(false, { preserveExits: Boolean(context.entranceOrigin) }); this.view.tagPicker?.close(false); this.view.filePicker?.close(false); this.view.embedPicker?.close(false);
     if (!context.target) { this.view.cancelPreviewWork(); this.view.cancelTimer(); this.view.strokeLinks?.hideHover(); }
     this.session = { ...context, document: this.view.engine?.document };
+    this.view.beginnerHint?.invalidate();
     this.interactive = !context.preview;
     if (context.parent && context.parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     this.selected = new Set(context.sourceIds || []);
@@ -593,6 +594,7 @@ class ColorPicker {
     const exits = resume && !surface ? [this.captureExit(this.element), parents && (alternative || links || frame) && this.captureExit(parent, true)].filter(Boolean) : [];
     finishMenuEntrance(this.element);
     this.session = null; this.draft = undefined; this.fieldDirty = false; this.fieldPointer = null;
+    this.view.beginnerHint?.invalidate();
     this.stopInertia();
     this.release(); if (parent) parent.style.visibility = "";
     if (this.drawFrame) this.win.cancelAnimationFrame(this.drawFrame); this.drawFrame = null;

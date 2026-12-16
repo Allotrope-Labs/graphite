@@ -77,7 +77,8 @@ function preparePreview(doc, raw, sourceIds, { reserveId, commentsVisible = fals
     isFragmentVisible: highlightFilter(all, { sourceIds, isStrokeVisible, requireOwner: protectedPreview }) });
   const painted = mergeBounds(...paths.map(item => item.box), coverage.bounds);
   const tagged = new Set(normalizeStrokeTags(data.strokeTags).flatMap(group => group.strokeIds));
-  const linked = new Set(normalizeStrokeLinks(data.strokeLinks).concat(normalizeFileLinks(data.fileLinks)).flatMap(group => group.sourceStrokeIds));
+  const web = data.version === 7 && Array.isArray(data.webLinks) ? data.webLinks : [];
+  const linked = new Set(normalizeStrokeLinks(data.strokeLinks).concat(normalizeFileLinks(data.fileLinks),web).flatMap(group => group.sourceStrokeIds));
   const callouts = selected.filter(s => s.callout).map(s => ({ id: s.id, primitive: s.primitive, points: rectanglePolygon(s),
     createdAt: s.createdAt, callout: s.callout }));
   const holes = polygons.filter(polygon => paths.some(item => overlaps(inkPaintedBounds(item.stroke, item.width), bounds(polygon))));

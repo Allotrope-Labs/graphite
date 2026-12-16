@@ -1,5 +1,6 @@
 const { createId } = require("./geometry");
 const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
+const { webQuery } = require('./web-links');
 const ids = values => [...new Set((Array.isArray(values) ? values : []).filter(value => typeof value === "string" && value))];
 
 // The stored text is Obsidian's link destination, not markup and not a second
@@ -14,7 +15,7 @@ function parseFileLink(value) {
   if (!text || /[\r\n\u0000]/.test(text) || /^[a-z][a-z\d+.-]*:/i.test(text)) return null;
   return { linkText: text, alias };
 }
-const targetKey = target => target.linkText;
+const targetKey = target => target.kind === 'web' ? `web:${target.url}` : `file:${target.linkText}`;
 function normalizeTargets(raw) {
   const keys = new Set(), seen = new Set();
   return (Array.isArray(raw) ? raw : []).flatMap(item => {
@@ -58,14 +59,13 @@ class FileLinks {
     }
     return [...result.values()].map(({ members, ...item }) => item);
   }
-  edit(selected, transform, { consumeStrokeId, label = "file-links-edit" } = {}) {
-    const strokes = this.resolve(selected).filter(stroke => stroke.id !== consumeStrokeId);
-    if (!strokes.length) return false;
+  prepare(strokes, transform) {
     const selectedIds = new Set(strokes.flatMap(strokeIdentityIds)), next = [];
     let changed = false;
-    const apply = targets => normalizeTargets(transform(targets.map(target => ({ ...target }))));
+    const apply = targets => this.normalize(transform(targets.map(target => ({ ...target }))));
     for (const group of this.all) {
-      const part = strokes.filter(stroke => resolvesStroke(stroke, new Set(group.sourceStrokeIds)));
+      const sources = new Set(group.sourceStrokeIds);
+      const part = strokes.filter(stroke => resolvesStroke(stroke, sources));
       if (!part.length) { next.push(group); continue; }
       const targets = apply(group.targets);
       if (JSON.stringify(targets) === JSON.stringify(group.targets)) { next.push(group); continue; }
@@ -79,9 +79,19 @@ class FileLinks {
     if (uncovered.length && additions.length) {
       changed = true; next.push({ id: createId("file-links"), sourceStrokeIds: ids(uncovered.flatMap(strokeIdentityIds)), targets: additions });
     }
-    if (!changed) return false;
+    return changed ? next : this.all;
+  }
+  normalize(targets) { return normalizeTargets(targets); }
+  edit(selected, transform, { consumeStrokeId, label = 'file-links-edit' } = {}) {
+    const strokes = this.resolve(selected).filter(stroke => stroke.id !== consumeStrokeId);
+    if (!strokes.length) return false;
+    return this.commit(this.prepare(strokes,transform),this.engine.document.webLinks,consumeStrokeId,label);
+  }
+  commit(files,web,consumeStrokeId,label) {
+    if (files === this.engine.document.fileLinks && web === this.engine.document.webLinks) return false;
     const document = this.engine.document, before = document.captureHistoryState();
-    document.fileLinks = next;
+    document.fileLinks = files;
+    document.webLinks = web;
     if (consumeStrokeId) {
       document.removeStrokes([consumeStrokeId]);
       for (const stroke of document.getContentStrokes()) if (stroke.ellipseId === consumeStrokeId) delete stroke.ellipseId;
@@ -119,4 +129,57 @@ class FileLinks {
     this.engine.history.rebase(state=>state.fileLinks?.length ? {...state,fileLinks:rewrite(state.fileLinks)} : state);
   }
 }
-module.exports = { FileLinks, normalizeFileLinks, pruneFileLinks, parseFileLink };
+
+class WebGroups extends FileLinks {
+  get all() { return this.engine.document.webLinks; }
+  normalize(targets) { return targets; }
+}
+
+// Both branches are prepared before touching the document. In particular a
+// cross-kind replacement only follows members which actually had the old URL.
+class Destinations {
+  constructor(engine) { this.engine = engine; this.web = new WebGroups(engine); }
+  selection(ids) {
+    return [...this.engine.files.selection(ids),...this.web.selection(ids)]
+      .map(target => ({...target,kind:target.kind || 'file',key:targetKey(target)}));
+  }
+  add(ids,value,options) { return this.change(ids,null,value,options); }
+  remove(ids,old,options) { return this.change(ids,old,null,options); }
+  replace(ids,old,value,options) { return this.change(ids,old,value,options); }
+  change(selected,old,value,{consumeStrokeId}={}) {
+    const {files,document} = this.engine;
+    let strokes = files.resolve(selected).filter(stroke => stroke.id !== consumeStrokeId);
+    if (!strokes.length || (!old && !value)) return false;
+    const branch = target => target.kind === 'web' ? this.web : files;
+    const next = new Map([[files,files.all],[this.web,this.web.all]]);
+    const matches = target => targetKey(target) === targetKey(old) && (old.targetIds || [old.id]).includes(target.id);
+    if (old) {
+      const source = branch(old);
+      strokes = strokes.filter(stroke => source.groups(stroke).some(group => group.targets.some(matches)));
+      if (!strokes.length) return false;
+      next.set(source,source.prepare(strokes,targets => targets.filter(target => !matches(target))));
+    }
+    if (value != null) {
+      const text = typeof value === 'string' ? value : value.url ?? value.linkText;
+      const parsed = webQuery(text) || parseFileLink(text);
+      if (!parsed || parsed.error || (value.kind === 'web' && parsed.kind !== 'web')) return false;
+      if (old && targetKey(old) === targetKey(parsed)) return false;
+      const dest = branch(parsed);
+      if (dest === this.web && Object.hasOwn(document.extraData,'webLinks')) return false;
+      const alias = value.alias ?? parsed.alias;
+      if (typeof alias !== 'string' || dest === this.web && /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(alias)) return false;
+      const target = {...parsed,alias,id:createId(dest === files ? 'file-target' : 'web-target')};
+      const missing = strokes.filter(stroke => !dest.groups(stroke).some(group => group.targets.some(t => targetKey(t) === targetKey(target))));
+      if (old && dest === branch(old) && missing.length === strokes.length) {
+        // A replacement in the same list keeps both its position and its ID.
+        next.set(dest,dest.prepare(strokes,targets=>targets.map(item=>matches(item)?{...item,...parsed,alias}:item)));
+      }
+      // Adding one group for the missing members avoids duplicating a target
+      // on overlapping groups with other assignments.
+      else if (missing.length) next.set(dest,[...next.get(dest),{id:createId(dest === files ? 'file-links' : 'web-links'),
+        sourceStrokeIds:ids(missing.flatMap(strokeIdentityIds)),targets:[target]}]);
+    }
+    return files.commit(next.get(files),next.get(this.web),consumeStrokeId,`file-links-${!old?'add':value?'replace':'remove'}`);
+  }
+}
+module.exports = { FileLinks, Destinations, normalizeFileLinks, pruneFileLinks, parseFileLink, targetKey };

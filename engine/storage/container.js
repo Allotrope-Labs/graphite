@@ -14,12 +14,13 @@ async function openContainer(input,{signal,limits={},fingerprint=false}={}) {
   }
   check(h.length===64,'Truncated header');
   const v=new DataView(h.buffer,h.byteOffset,64), n=v.getUint32(16,true);
-  check(v.getUint16(8,true)===1 && !v.getUint16(10,true)&&!v.getUint32(12,true)&&!v.getUint32(20,true),'GRPH version or flags','UNSUPPORTED');
+  const minor=v.getUint16(10,true);
+  check(v.getUint16(8,true)===1 && minor<=1 && !v.getUint32(12,true)&&!v.getUint32(20,true),'GRPH version or flags','UNSUPPORTED');
   check(n>0&&n<=DIRECTORY&&v.getBigUint64(24,true)===BigInt(source.size),'Invalid file length');
   const dir=await read(source,64,n,signal);
   check(equal(h.subarray(32),await digest(join([h.subarray(0,32),dir]))),'Directory checksum','HASH');
   const index=parseJSON(text(dir));
-  check(index?.schema===6&&Object.keys(index).length===2,'Unsupported document schema','UNSUPPORTED');
+  check(index?.schema===6+minor&&Object.keys(index).length===2,'Unsupported document schema','UNSUPPORTED');
   check(Array.isArray(index.blocks)&&index.blocks.length&&index.blocks.length<=COUNT,'Block count','LIMIT');
   let at=0,decoded=0,metadata=0,points=0;
   const entries=new Map(),meta=[];
@@ -48,6 +49,7 @@ async function openContainer(input,{signal,limits={},fingerprint=false}={}) {
   const parts=[];
   for(const id of meta)parts.push(await block(id));
   const tree=parseJSON(text(join(parts)));
+  check(tree?.version===index.schema,'GRPH metadata version','UNSUPPORTED');
   return {format:'grph',entries,block,tree,budget,decoded,points,metadata,fingerprint:hex(h.subarray(32))};
 }
 
@@ -71,7 +73,7 @@ class BlockWriter {
     this.blocks.set(id,{type,data,key,hash:data===plain?key:await sha(data),mode:data===plain?'raw':'gzip',length:plain.length});
     if(type==='ink')this.encoded++;
   }
-  async finish(metadata){
+  async finish(metadata,schema=6){
     check(metadata.length<=this.budget.metadata,'Metadata size','LIMIT');
     for(let i=0;i<metadata.length;i+=BLOCK){
       const id=this.previous?.meta[this.meta.length]??this.allocate();this.meta.push(id);
@@ -83,10 +85,11 @@ class BlockWriter {
       const {type,data,mode,length,hash}=this.blocks.get(id);
       rows.push([id,type,mode,at,data.length,length,hash]);payload.push(data);at+=data.length;decoded+=length;
     }
-    const index=utf8(JSON.stringify({schema:6,blocks:rows})),size=64+index.length+at;
+    const index=utf8(JSON.stringify({schema,blocks:rows})),size=64+index.length+at;
     check(index.length<=DIRECTORY&&size<=this.budget.file&&decoded<=this.budget.decoded,'Container size','LIMIT');
     const header=new Uint8Array(64),v=new DataView(header.buffer);header.set(MAGIC);
     v.setUint16(8,1,true);v.setUint32(16,index.length,true);v.setBigUint64(24,BigInt(size),true);
+    v.setUint16(10,schema-6,true);
     header.set(await digest(join([header.subarray(0,32),index])),32);
     this.signal?.throwIfAborted();
     const {blocks,next,assignments,lists,meta,reused,encoded}=this;

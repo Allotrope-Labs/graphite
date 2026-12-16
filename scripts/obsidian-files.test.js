@@ -19,6 +19,14 @@ test("metadata references carry stable semantic IDs and valid UTF-16 projection 
   expect(tagProjection({ ...raw("Target"), wetStrokes: [] }).cache.links).toBeUndefined();
   expect(tagProjection({ ...raw("Target"), version: 99 }).valid).toBe(false);
 });
+test('website URLs stay out of Graph and backlinks and survive renames with identical group and target IDs',()=>{
+  const data=raw('Old'),url='https://example.org/Old#Section';data.version=7;
+  data.webLinks=[{id:'group',sourceStrokeIds:['ink'],targets:[{id:'target',kind:'web',url,alias:'Hidden site'}]}];
+  const projection=tagProjection(data);expect(projection.cache.links.map(t=>t.link)).toEqual(['Old']);
+  expect(JSON.stringify(projection.cache)).not.toContain('example.org');expect(projection.text).not.toContain('Hidden site');
+  const changed=JSON.parse(updateJSON(JSON.stringify(data),[{groupId:'group',targetId:'target',oldLink:'Old',linkText:'New'}]));
+  expect(changed.fileLinks[0].targets[0].linkText).toBe('New');expect(changed.webLinks).toEqual(data.webLinks);
+});
 test("closed-file updates preserve arbitrary JSON fields, aliases, ink and unrelated targets", () => {
   const data = raw("Old#Heading");data.fileLinks[0].targets.push({ id: "other", linkText: "Other" });
   const changed = JSON.parse(updateJSON(JSON.stringify(data), [{ groupId: "group", targetId: "target", oldLink: "Old#Heading", linkText: "New#Heading" }]));

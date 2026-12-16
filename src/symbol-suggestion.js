@@ -7,7 +7,8 @@ const PADDING = 8;
 // An independent, click-through confirmation indicator. It owns no menu and
 // receives only candidates which have already passed the recognition guards.
 class SymbolSuggestionIndicator {
-  constructor(surface) {
+  constructor(surface, onHide) {
+    this.onHide = onHide;
     this.doc = surface.ownerDocument;
     this.element = this.doc.createElement("div");
     this.element.className = "graphite-symbol-suggestion";
@@ -83,6 +84,7 @@ class SymbolSuggestionIndicator {
   }
 
   hide() {
+    if (this.target) this.onHide?.();
     this.target = null;
     this.element.classList.remove("is-visible");
     this.element.setAttribute("aria-hidden", "true");

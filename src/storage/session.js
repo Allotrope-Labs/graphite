@@ -20,7 +20,7 @@ async function image(tree,format,options={}){
   const data=typeof tree==='string'?tree:stringify(tree),bytes=utf8(data);
   const restored=await readDocument(bytes,options);
   if(typeof tree!=='string')check(equalTree(tree,restored),'Ошибка проверки JSON');
-  return {bytes};
+  return {bytes,schema:restored.version};
 }
 class SaveCoordinator {
   constructor(vault){
@@ -152,8 +152,10 @@ class DocumentSession {
         const out=this.queue.codec&&(format==='grph'||raw.length>=512*1024)
           ?await this.queue.codec.run({task:'encode',input:raw,format},options):await image(raw,format,options);
         signal.throwIfAborted();this.preparing=null;
-        const result=await this.queue.publish(this.file,this.hash,out.bytes,{session:this,signal:this.signal,current:()=>current()&&format===this.format&&request===this.requested});
-        this.hash=result.hash;this.schema=6;this.cache=out.cache;this.committed=request;
+        check(this.schema!==7||out.schema===7,'Снимок создан до перехода на схему 7','STALE');
+        const upgrade=this.schema!==7&&out.schema===7;
+        const result=await this.queue.publish(this.file,this.hash,out.bytes,{kind:upgrade?'web-upgrade':'save',session:this,signal:this.signal,current:()=>current()&&format===this.format&&request===this.requested});
+        this.hash=result.hash;this.schema=out.schema;this.cache=out.cache;this.committed=request;
         this.stats=out.stats;
         if(this.pending===raw)this.pending=null;
         return result;

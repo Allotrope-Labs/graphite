@@ -1,13 +1,17 @@
 const { StrokeTagPicker, ellipseSelection } = require("../stroke-tags/picker");
 const { parseFileLink } = require("../../engine/file-links");
+const { webQuery, webLabel } = require('../../engine/web-links');
+const { strokeIdentityIds } = require('../../engine/stroke-identity');
+const { selectableInk } = require('../comments/visibility');
+let sequence = 0;
 const { FileCatalog } = require("./catalog");
 const { MENU_MOTION, playMenuEntrance } = require("../menu-motion");
 const TREE_MOTION = { duration: 180, easing: "cubic-bezier(.2,.7,.2,1)" };
 
 // Share the proven pen-scroll, IME, keyboard and pointer-capture implementation.
 class StrokeFilePicker extends StrokeTagPicker {
-  constructor(view, setIcon) {
-    super(view); this.setIcon = setIcon; this.leavingRows = new Map();
+  constructor(view, setIcon, {allowWeb=false}={}) {
+    super(view); this.setIcon = setIcon; this.leavingRows = new Map();this.allowWeb=allowWeb;
   }
   fromEllipse(shape) {
     const sourceIds = ellipseSelection(this.view, shape);
@@ -25,6 +29,23 @@ class StrokeFilePicker extends StrokeTagPicker {
     this.input.setAttribute("aria-label", "Поиск файла или внутренняя ссылка");
     this.list.setAttribute("aria-label", "Папки и файлы");
     this.list.setAttribute("role", "tree");
+    if(this.allowWeb){
+      this.session.members=this.memberKey();
+      this.headingTitle.textContent=this.replacing?'Изменить ссылку':'Файлы и сайты';
+      this.element.setAttribute('aria-label',this.headingTitle.textContent);
+      this.input.placeholder='Файл, [[заметка]] или https://…';
+      this.input.setAttribute('aria-label','Поиск файла, внутренняя ссылка или адрес сайта');
+      this.list.setAttribute('aria-label','Папки, файлы и сайты');
+      this.hint.id=`graphite-destination-hint-${++sequence}`;
+      this.input.setAttribute('aria-describedby',this.hint.id);
+      this.input.addEventListener('paste',event=>{
+        const text=event.clipboardData?.getData('text/plain');
+        if(text && /[\r\n\u2028\u2029]/.test(text)){
+          event.preventDefault();this.pasteError=true;this.refresh();
+        }
+      });
+      if(this.replacing){this.input.value=this.replacing.url || this.replacing.linkText;this.refresh();this.input.select?.();}
+    }
     const vault = this.view.app.vault;
     this.catalogEvents = ["create", "delete", "rename"].map(name => vault.on?.(name, () => {
       this.files = null; this.refresh();
@@ -39,15 +60,73 @@ class StrokeFilePicker extends StrokeTagPicker {
     return this.view.app.vault.getFiles().filter(file => file.path !== source).map(file => ({ file,
       linkText: cache.fileToLinktext(file, source, true), search: `${file.basename} ${file.path}`.toLowerCase() }));
   }
-  catalogSelection() { return this.view.engine.files.selection(this.session.sourceIds).map(target => ({ ...target, tag: target.linkText })); }
+  get destinations() { return this.allowWeb ? this.view.engine.destinations : this.view.engine.files; }
+  memberKey() {
+    const strokes=this.view.engine.files.resolve(this.session.sourceIds);
+    if(!strokes.length || selectableInk(this.view,strokes).length!==strokes.length)return null;
+    return JSON.stringify(strokes.map(strokeIdentityIds).map(ids=>ids.sort()).sort());
+  }
+  edit(change) {
+    const session=this.session;
+    if(this.allowWeb && (!session?.members || session.document!==this.view.engine.document || this.view.session?.readOnly ||
+        this.view.session?.conflict || this.view.storageBusy || this.memberKey()!==session.members ||
+        session.scope && !session.scope.allows(session.actionId))) {
+      this.close(false);this.view.destinationNotice?.('Выбор изменился. Откройте ссылки заново.');return false;
+    }
+    return super.edit(change);
+  }
+  chipKey(item) { return item.key || `file:${item.linkText}`; }
+  catalogSelection() {
+    const keys=this.session.chipKeys ||= new Map();
+    return this.destinations.selection(this.session.sourceIds).map(target => {
+      const key=this.chipKey(target);
+      if(!keys.has(key))keys.set(key,`destination-${++sequence}`);
+      const removeKey=keys.get(key);
+      if(target.kind!=='web')return {...target,removeKey,tag:target.linkText};
+      const {host,path}=webLabel(target);
+      return {...target,removeKey,tag:`${host}${path==='/'?'':path}`,removeLabel:`Убрать сайт ${host}, ${path}`};
+    });
+  }
+  filterInput() {
+    this.pasteError=false;
+    if(!this.allowWeb || !webQuery(this.input.value))this.list.scrollTop=0;
+    this.refresh();
+  }
+  error(message) {
+    this.hint.textContent=message;this.hint.classList.add('is-error');this.input.setAttribute('aria-invalid','true');return false;
+  }
+  showWeb(query) {
+    if(!this.webRow)this.catalogScroll=this.list.scrollTop;
+    const text=this.input.value;
+    const key=this.webRow?.text===text ? this.webRow.key : `site:${++sequence}`;
+    this.webRow={key,text,query};this.visibleFilter=null;this.list.scrollTop=0;
+    this.selection=this.catalogSelection();this.clearButton.hidden=true;this.footer.hidden=true;
+    this.byLink=new Map();this.filtered=[];
+    if(query.error){
+      if(query.incomplete)this.hint.textContent='Допишите адрес сайта';else this.error(query.error);
+    }else{
+      const {host,path}=webLabel(query),assigned=this.selection.find(t=>t.url===query.url);
+      const description=this.replacing ? `Заменить · ${path}` : !assigned ? `Прикрепить сайт · ${path}` : assigned.count===assigned.total ?
+        'Уже прикреплён · Нажмите, чтобы убрать' : `Назначен ${assigned.count} из ${assigned.total} · Добавить остальным`;
+      this.byLink.set(key,{key,depth:0,name:host,description,url:query.url});this.filtered=[key];
+      const instruction=!this.replacing && assigned?.count===assigned?.total && assigned ? 'Enter оставит ссылку · Тап по результату уберёт её' :
+        'Enter или тап по результату — '+(this.replacing?'заменить':'прикрепить');
+      this.hint.textContent=instruction+(this.view.engine.document.publishedVersion===7?'':' · После сохранения понадобится поддержка сайтов. Сначала обновите Graphite на всех устройствах.');
+    }
+    this.renderAssigned();this.renderRows();
+  }
   catalogRoot() { return this.view.app.vault.getRoot?.(); }
   catalogRows(filter) { return this.tree.visible(filter, this.expandedFolders, this.searchCollapsed); }
   catalogHint() { return this.replacing ? "Выберите новую цель · Esc сохранит прежнюю" : "Папка — раскрыть · файл — добавить или снять"; }
-  emptyText() { return "Нет совпадений · вставьте внутреннюю ссылку"; }
-  iconFor(item) { return item.folder ? "folder" : /^(gph|graphite)$/i.test(item.file.extension) ? "pencil" : item.file.extension === "md" ? "file-text" : "file"; }
+  emptyText() { return this.webRow ? '' : 'Нет совпадений · вставьте внутреннюю ссылку'; }
+  iconFor(item) { return item.url ? 'external-link' : item.folder ? "folder" : /^(gph|graphite)$/i.test(item.file.extension) ? "pencil" : item.file.extension === "md" ? "file-text" : "file"; }
   refresh(motion = null) {
     if (!this.session) return;
     if (this.view.motionQuery?.matches) for (const element of [...this.animations.keys()]) this.stopAnimation(element);
+    this.input.removeAttribute('aria-invalid');this.hint.classList.remove('is-error');
+    const query=this.allowWeb && (this.pasteError ? {error:'Вставьте один адрес без переноса строки'} : webQuery(this.input.value));
+    if(query)return this.showWeb(query);
+    if(this.webRow){this.webRow=null;this.byLink=this.tree?.byKey;}
     const source = this.view.file?.path || "";
     if (!this.files || this.catalogSource !== source) {
       this.catalogSource = source;
@@ -58,6 +137,8 @@ class StrokeFilePicker extends StrokeTagPicker {
       this.visibleFilter = null;
     }
     const filter = this.input.value.toLowerCase();
+    const restore=!filter && this.catalogScroll!=null ? this.catalogScroll : null;
+    this.catalogScroll=null;
     if (filter !== this.visibleFilter) {
       if (filter !== this.searchFilter) { this.searchFilter = filter;this.searchCollapsed = new Set(); }
       this.filtered = this.catalogRows(filter).map(item => item.key);
@@ -69,6 +150,7 @@ class StrokeFilePicker extends StrokeTagPicker {
     this.hint.classList.remove("is-error");
     this.hint.textContent = this.catalogHint();
     this.renderAssigned(); this.renderRows(motion);
+    if(restore){this.list.scrollTop=restore;this.renderRows();}
   }
   captureRows() {
     if (this.view.motionQuery?.matches || !this.element.animate) return null;
@@ -84,12 +166,12 @@ class StrokeFilePicker extends StrokeTagPicker {
     if (!motion) for (const row of [...this.leavingRows.values()]) this.stopRow(row);
     const previous = new Map([...this.rows.children].map(row => [row.dataset.tag, row])), visible = new Set();
     if (motion) for (const [key, before] of motion) previous.set(key, before.row);
-    const selection = new Map(this.selection.map(target => [target.linkText, target]));
+    const selection = new Map(this.selection.map(target => [target.url || target.linkText, target]));
     const start = Math.max(0, Math.floor(this.list.scrollTop / 48) - 3), end = Math.min(this.filtered.length, start + Math.ceil((this.list.clientHeight || 240) / 48) + 7);
     this.rows.style.height = `${Math.max(48, this.filtered.length * 48)}px`;
     for (let i = start; i < end; i++) {
       const item = this.byLink.get(this.filtered[i]); if (!item) continue;
-      const selected = selection.get(item.linkText), full = !!selected && selected.count === selected.total;
+      const selected = selection.get(item.url || item.linkText), full = !!selected && selected.count === selected.total;
       const row = previous.get(item.key) || this.doc.createElement("button"); row.type = "button"; row.className = `graphite-tag-row graphite-catalog-row graphite-file-row${item.folder ? " is-folder" : ""}`;
       const oldState = row.dataset.state, before = motion?.get(item.key);
       if (motion || row.style.top !== `${i * 48}px`) this.stopRow(row);
@@ -108,6 +190,7 @@ class StrokeFilePicker extends StrokeTagPicker {
         label.append(name, path); row.append(icon, label);
       }
       row.children[1].children[0].textContent = item.name;
+      if(item.url)row.children[1].dir='ltr';
       row.children[1].children[1].textContent = item.description ?? (item.folder ? "Папка" : item.file.path);
       if (row.parentNode !== this.rows) this.rows.appendChild(row);
       if (motion) {
@@ -148,11 +231,18 @@ class StrokeFilePicker extends StrokeTagPicker {
   }
   apply(value) {
     if (!this.session || this.composing) return false;
-    const parsed = parseFileLink(value);
+    if(this.pasteError)return false;
+    const web=this.allowWeb && webQuery(value);
+    if(web?.error)return this.error(web.error);
+    if(web && Object.hasOwn(this.view.engine.document.extraData,'webLinks'))return this.error('В рисунке уже есть расширение webLinks. Сохраните копию для проверки.');
+    const parsed = web || parseFileLink(value);
     if (!parsed) { this.hint.textContent = "Введите внутреннюю ссылку на файл"; this.hint.classList.add("is-error"); return false; }
-    if (this.isCurrentFile(parsed.linkText)) { this.hint.textContent = "Нельзя создать ссылку на текущий файл"; this.hint.classList.add("is-error"); return false; }
+    if (!web && this.isCurrentFile(parsed.linkText)) return this.error('Нельзя создать ссылку на текущий файл');
     const session = this.session, replacing = this.replacing;
-    this.edit(options => replacing ? this.view.engine.files.replace(session.sourceIds, replacing, parsed, options) : this.view.engine.files.add(session.sourceIds, parsed, options));
+    const changed=this.edit(options => replacing ? this.destinations.replace(session.sourceIds, replacing, parsed, options) : this.destinations.add(session.sourceIds, parsed, options));
+    if(this.session!==session)return false;
+    if(!changed && web && !replacing){this.hint.textContent='Уже прикреплён';return false;}
+    if(!changed && replacing && (replacing.url || replacing.linkText)!==(parsed.url || parsed.linkText))return this.error('Адресат изменился. Откройте редактор заново.');
     this.input.value = "";
     if (replacing) { this.close(false); this.view.strokeLinks?.refreshFileTargets(); }
     else this.refresh();
@@ -176,6 +266,15 @@ class StrokeFilePicker extends StrokeTagPicker {
     if (this.session?.parent === this.view.strokeLinks?.menu?.element) this.view.strokeLinks?.refreshFileTargets();
   }
   toggle(value) {
+    if(!this.session || this.composing || !this.byLink?.has(value))return;
+    if(this.webRow){
+      const {text,query,key}=this.webRow;
+      if(value!==key || this.input.value!==text || query.error)return;
+      const selected=this.selection.find(item=>item.url===query.url);
+      if(!this.replacing && selected && selected.count===selected.total)this.removeTag(selected.removeKey);
+      else this.apply(text);
+      return;
+    }
     if (this.byLink.get(value)?.folder) { this.toggleFolder(value);return; }
     const selected = this.selection.find(item => item.linkText === value);
     if (!this.replacing && selected && selected.count === selected.total) this.removeTag(value);
@@ -201,8 +300,9 @@ class StrokeFilePicker extends StrokeTagPicker {
   removeTag(value) {
     if (value === "__close") { this.close(); return; }
     if (value === "__back") { this.close(false); this.view.strokeLinks?.refreshFileTargets(); return; }
-    const target = this.selection.find(item => item.linkText === value); if (!target) return;
-    this.edit(options => this.view.engine.files.remove(this.session.sourceIds, target, options)); this.input.value = ""; this.refresh();
+    const target = this.selection.find(item => item.removeKey === value || item.linkText === value); if (!target) return;
+    this.edit(options => this.destinations.remove(this.session.sourceIds, target, options)); if(!this.session)return;
+    this.input.value = '';this.pasteError=false;this.refresh();
   }
   confirmDraft() { return true; }
   keyDown(event) {
@@ -236,6 +336,7 @@ class StrokeFilePicker extends StrokeTagPicker {
   close(closeParent = true) {
     for (const event of this.catalogEvents || []) this.view.app.vault.offref(event);
     this.catalogEvents = []; this.files = null; this.byLink = null;this.tree = null;this.visibleFilter = null;
+    this.webRow=null;this.catalogScroll=null;this.pasteError=false;
     super.close(closeParent);
     this.leavingRows.clear(); this.rowExitLayer?.remove(); this.rowExitLayer = null;
   }

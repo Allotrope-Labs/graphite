@@ -144,7 +144,7 @@ function applyCheckboxMark(document,stroke,filter) {
       }
       const first=candidates[0];
       if(!require("./stroke-identity").canCombineSources([first,stroke],document.strokeLinks,document.strokeTags,document.flashcards,
-        document.strokeWidthModifiers,document.fileLinks,document.strokeColorGroups,document.markdownEmbeds,document.contentReserves))return null;
+        document.strokeWidthModifiers,document.fileLinks,document.strokeColorGroups,document.markdownEmbeds,document.contentReserves,document.webLinks))return null;
       state="cross";sources=[first,stroke];consume=[first.id];
     }
   }

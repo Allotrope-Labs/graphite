@@ -75,7 +75,7 @@ class PenSettingsPopover {
     } else {
       const config=SETTING_CONFIG[settingId];
       entry.control = new SliderControl(this.view, session, { ...config, getDefault:()=>normalizePenSettings(this.getDefaults())[settingId], describe:value=>`${config.describe(value)}${value===normalizePenSettings(this.getDefaults())[settingId]?", по умолчанию":""}`, explicitKeyboardCommit: true, cancelOnBlur: true, alwaysExpanded: true,
-        onExpansion: () => {}, onLayout: () => { if (this.entry === entry) this.position(this.center); }, onFinish: finished, onCancel: cancelled });
+        cacheRail: true, onExpansion: () => {}, onLayout: () => { if (this.entry === entry) this.position(this.center); }, onFinish: finished, onCancel: cancelled });
     }
     const element = entry.control.element;
     element.classList.add("graphite-smoothing-panel", "graphite-pen-settings-popover", `graphite-pen-${settingId === "penType" ? "type" : settingId}-panel`);
@@ -126,6 +126,7 @@ class PenSettingsPopover {
     return PEN_RESET_FIELDS.includes(this.settingId) && settings[this.settingId] !== normalizePenSettings(this.getDefaults())[this.settingId] ? PIE_RESET_PREVIEW_GAP : 99;
   }
   position(center) {
+    this.control.invalidateRail?.();
     const rect = this.bounds, inset = 8, width = Math.min(272, Math.max(0, rect.right - rect.left - 2 * inset)), gap = this.previewGap();
     this.element.style.width = `${width}px`;
     this.control.layoutDefaultLabel?.();
@@ -154,6 +155,7 @@ class PenSettingsPopover {
     if (this.state !== "preview" || this.settingId !== settingId) this.preview({ settingId }, center);
     if (!this.element) return;
     this.state = "pinned";
+    this.view.beginnerHint?.invalidate();
     if (settingId === "color") { this.colorPicker.setInteractive(true); return; }
     // Finish only expansion, not entrance, without replacing or repositioning DOM.
     this.control.setExpanded?.(true, true); this.element.inert = false; this.element.removeAttribute("aria-hidden");
@@ -198,6 +200,7 @@ class PenSettingsPopover {
   }
   keyUp(event) { return this.pinned && this.settingId !== "color" ? this.control.keyUp(event) : false; }
   close(immediate = false) {
+    if (this.pinned) this.view.beginnerHint?.invalidate();
     const color = this.settingId === "color", element = this.element, control = this.control, entry = this.entry;
     this.state = "hidden"; this.settingId = null; this.element = this.control = this.session = this.colorTarget = this.entry = null; this.draft = null; this.top = undefined;
     if (color) { this.colorPicker?.close(!immediate); return; }

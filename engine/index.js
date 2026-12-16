@@ -122,6 +122,7 @@ class GraphiteEngine {
     this.tools = new FieldTools(this);
     this.links = new StrokeLinks(this);
     this.files = new FileLinks(this);
+    this.destinations = new (require('./file-links').Destinations)(this);
     this.tags = new StrokeTags(this);
     this.widths = new StrokeWidthModifiers(this);
     this.flashcards = new Flashcards(this);
@@ -638,7 +639,7 @@ class GraphiteEngine {
       item.strokeIds.length === suggestion.strokeIds.length && item.strokeIds.every((id, i) => id === suggestion.strokeIds[i]))) return false;
     const before = this.document.captureHistoryState();
     const replacement = symbolReplacement(strokes, suggestion.match, suggestion.bbox, this.document.cellSize);
-    if (!canCombineSources(strokes, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves)) return false;
+    if (!canCombineSources(strokes, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves, this.document.webLinks)) return false;
     this.document.removeStrokes(suggestion.strokeIds, null, { preserveLinks:true });
     this.document.addWetStroke(replacement);
     this.symbolSuggestions = [];
@@ -686,7 +687,7 @@ class GraphiteEngine {
     const before = operation === "compile" || result.symbolChanged ? document.captureHistoryState({fields}) : null;
     if (result.state.canvasModeStored === true) document.canvasModeStored = true;
     const {equalValue}=require("./cooperative");
-    for(const key of ["strokeLinks","fileLinks","strokeTags","strokeWidthModifiers","flashcards","strokeColorGroups","markdownEmbeds"])
+    for(const key of ["strokeLinks","fileLinks","webLinks","strokeTags","strokeWidthModifiers","flashcards","strokeColorGroups","markdownEmbeds"])
       if(result.state[key]&&!equalValue(document[key],result.state[key]))document[key]=result.state[key];
     if (result.state.reserveReferences) require("./retained-content").applyReserveReferences(document, result.state.reserveReferences);
     const existing = new Map();
@@ -911,7 +912,7 @@ class GraphiteEngine {
       this.recentGestureStrokes=recent.filter(item=>windowStart-item.createdAt<=ARROW_GAP_MS);
       const raw={...stroke,points:stroke.points.map(point=>({...point}))},arrow=this.options.arrowGestures?recognizeArrow(stroke,this.recentGestureStrokes,startedAt):null;
       const originals=arrow?.stroke?[raw,...d.content.resolve(arrow.consumed,true)]:[];
-      if(arrow?.stroke&&canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)){
+      if(arrow?.stroke&&canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves,this.document.webLinks)){
         promote();
         stroke=arrow.stroke;stroke.originIds=originIds(originals);this.lastStrokeChange.nodesChanged=true;
         if(!this.document.removeStrokes(arrow.consumed,stroke))this.document.addWetStroke(stroke);
@@ -1002,7 +1003,7 @@ class GraphiteEngine {
       writingPending=true;
       arrow={pending:true};
     }
-    if (arrow?.stroke && !canCombineSources([stroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)) arrow=null;
+    if (arrow?.stroke && !canCombineSources([stroke,...this.getContentStrokes().filter(item=>arrow.consumed.includes(item.id))],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves,this.document.webLinks)) arrow=null;
     if (arrow && arrow.stroke) {
       promote();
       this.lastStrokeChange.nodesChanged = true;
@@ -1035,7 +1036,7 @@ class GraphiteEngine {
         ? item => this.symbolMatcher.isPendingPath(item, "line", this.document.cellSize) : undefined
     });
     if (snapped?.targets.length && numericRetracing(rawStroke, this.recentGestureStrokes)) snapped = null;
-    if (snapped?.targets.length && !canCombineSources([rawStroke,...snapped.targets.map(item=>item.stroke)],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves)) snapped=null;
+    if (snapped?.targets.length && !canCombineSources([rawStroke,...snapped.targets.map(item=>item.stroke)],this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves,this.document.webLinks)) snapped=null;
     if(snapped&&deferLines&&!meta.resolveWriting&&uncertainPrimitive(snapped.stroke,this.options)){
       writingPending=true;
       // Retain every original side; no speculative merge consumes pen paths.
@@ -1186,7 +1187,7 @@ class GraphiteEngine {
         continue;
       }
       const originals=[stroke,...this.getContentStrokes().filter(item=>result.consumed.includes(item.id))];
-      if(!canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves))continue;
+      if(!canCombineSources(originals,this.document.strokeLinks,this.document.strokeTags,this.document.flashcards,this.document.strokeWidthModifiers,this.document.fileLinks,this.document.strokeColorGroups,this.document.markdownEmbeds,this.document.contentReserves,this.document.webLinks))continue;
       result.stroke.originIds=originIds(originals);
       const selected = new Set([stroke.id, ...result.consumed]);
       const wasCompiled = this.document.nodes.some((node) => node.strokes.some((item) => selected.has(item.id)));

@@ -141,7 +141,7 @@ test("invalid mandatory v6 profiles reject atomically without replacing the load
   const engine=new GraphiteEngine(config);engine.addStroke(line(),{preserveInk:true});const document=engine.document,serialized=engine.serialize();
   const original=JSON.parse(serialized);
   for(const patch of [{fieldProfile:null},{fieldProfile:{...original.fieldProfile,version:2}},{fieldProfile:{...original.fieldProfile,paddingCells:.5}},
-    {fieldProfile:{...original.fieldProfile,clusterYRadius:"20"}},{canvas:{...original.canvas,cellSize:0}},{version:7}]){
+    {fieldProfile:{...original.fieldProfile,clusterYRadius:"20"}},{canvas:{...original.canvas,cellSize:0}},{version:8}]){
     expect(()=>engine.load(JSON.stringify({...original,...patch}))).toThrow();expect(engine.document).toBe(document);expect(engine.serialize()).toBe(serialized);
   }
 });

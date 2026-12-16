@@ -1,7 +1,7 @@
 const {check,bytes,exact,sha}=require('../../engine/storage/primitives');
 const {readBytes}=require('./source');
 const idPattern=/^\d+-[0-9a-f-]+$/;
-const protectedKinds=new Set(['migration','rollback','unsaved']);
+const protectedKinds=new Set(['migration','rollback','unsaved','web-upgrade']);
 
 class RecoveryStore {
   constructor(vault){

@@ -20,7 +20,7 @@ const storageSearch=Object.entries(operations).map(([key,[label,description,keyw
 }));
 const formats=[{value:'grph',label:'Компактный GRPH'},{value:'json',label:'Читаемый JSON'}];
 const privacy='В копию попадут скрытые ответы, резервы и личные образцы почерка.';
-const compatibility='Для GRPH нужна поддержка версии 1.0 на всех устройствах. Graphite 0.19.6 открывает только JSON.';
+const compatibility='Для обычного конспекта нужен GRPH 1.0. После сохранения сайта нужен GRPH 1.1 и поддержка схемы 7 на всех устройствах.';
 const backupName=path=>path.replace(/\.(graphite|gph)$/i,' — копия.$1');
 const date=time=>new Date(time).toLocaleString('ru-RU');
 
@@ -153,7 +153,8 @@ function mountStorage(modal,panel){
   function safeView(){check(view.file===file&&view.documentLoaded&&!view.saveTask&&!view.drawing,'Вернитесь к конспекту и дождитесь окончания записи.');}
   async function verify({signal}){
     const data=await readBytes(vault,file,signal),tree=await readDocument(data,{signal});
-    return `Файл проверен · ${isBinary(data)?'GRPH 1.0':'JSON'} · схема ${tree.version??'legacy'} · ${size(data.length)}`;
+    const format=isBinary(data)?(tree.version===7?'GRPH 1.1':'GRPH 1.0'):'JSON';
+    return `Файл проверен · ${format} · схема ${tree.version??'legacy'} · ${size(data.length)}`;
   }
   function exportForm(){
     if(view.session?.conflict||view.lastSaveError||view.dirty){
@@ -187,7 +188,7 @@ function mountStorage(modal,panel){
     modal.button(source.controlEl,'Выбрать файл…',()=>upload.click(),'',bindings);
     const {input}=field(body,'Новый конспект',freeName(vault,'Импорт.graphite'),'Укажите путь внутри хранилища.');
     const format=picker(body,'Формат конспекта',formats,modal.store.value.newDocumentFormat,update);
-    function update(){format.setting.setDesc(format.picker.value==='grph'?compatibility:'Совместим с Graphite 0.19.6.');message();}
+    function update(){format.setting.setDesc(format.picker.value==='grph'?compatibility:'Graphite 0.19.6 читает JSON схемы 6. После сохранения сайта схема 7 сохраняется и в JSON.');message();}
     const create=action(actions(body),'Проверить и создать',async({signal})=>{
       const source=upload.files[0];check(source&&source.size<=LIMITS.file,'Выберите JSON размером до 512 МиБ.');
       const data=await source.arrayBuffer();signal.throwIfAborted();

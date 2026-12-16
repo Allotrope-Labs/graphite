@@ -5,8 +5,18 @@ const same = (a,b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 // Presentation, recognition and hardware have distinct lifetimes. In
 // particular no preference notification reconfigures document field geometry.
-function applySettings(plugin, settings) {
+function applySettings(plugin, settings, paths) {
   const previous = plugin.settings;
+  if (previous && paths && require('./pen-file').penOnly(paths)) {
+    plugin.settings = plugin.debugSettings = plugin.savedData = settings;
+    plugin.symbolSettings = settings.symbols;
+    plugin.confirmedPenSettings = plugin.penSettings = settings.penSettings;
+    if (!samePenSettings(previous.penSettings, settings.penSettings)) {
+      plugin.penSettingsRevision = (plugin.penSettingsRevision || 0) + 1;
+      plugin.refreshPenSettings?.();
+    }
+    return;
+  }
   const recognitionChanged = !previous || Object.keys(RECOGNITION_DEFAULTS).some(key=>previous[key]!==settings[key]) || !same(previous.symbols,settings.symbols);
   const presentationChanged = !previous || ["appearance","pieLayout","pieMenu"].some(key=>!same(previous[key],settings[key])) ||
     ["viewportMode","smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia","quickEditEnabled"].some(key=>previous[key]!==settings[key]);
@@ -25,16 +35,20 @@ function applySettings(plugin, settings) {
     }
   }
   if (previewsChanged) plugin.backlinksAdapter?.refresh();
-  if (!previous || !same(previous.alternativeMenus,settings.alternativeMenus)) plugin.alternativeActions?.configure?.(settings.alternativeMenus);
+  const menusChanged = !previous || !same(previous.alternativeMenus,settings.alternativeMenus);
+  if (menusChanged) plugin.alternativeActions?.configure?.(settings.alternativeMenus);
   const recognition = recognitionChanged ? {...normalizeRecognition(settings),symbols:plugin.runtimeSymbolSettings()} : null;
   for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) {
     const view = leaf.view;
     if (previewsChanged && view?.strokeLinks?.preview?.readController) view.strokeLinks.hideHover();
     if (previewsChanged) void view?.refreshProtectedView?.();
     if(presentationChanged) view?.applyPreferences?.(settings);
+    else if (previous.canvasCursorStyle !== settings.canvasCursorStyle || previous.beginnerMode !== settings.beginnerMode)
+      view?.applyCanvasPreferences?.(settings);
     if (recognition && view?.engine?.configureRecognition) {
       view.engine.configureRecognition(recognition);
     }
+    if (recognition || menusChanged) view?.beginnerHint?.sync(true);
   }
   if (penChanged) { plugin.penSettingsRevision = (plugin.penSettingsRevision || 0)+1; plugin.refreshPenSettings?.(); }
   plugin.settingsModal?.refreshRuntime?.();

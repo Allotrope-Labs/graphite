@@ -40,7 +40,7 @@ function harness(engine) {
   let reservedBox;
   const view = { engine, svg, highlightGroup, nodeGroup, toolGroup, contentEl: doc.body, scrollEl: doc.createElement("div"), zoom: 1,
     highlightRenderer: { path }, commentsVisible: false, isStrokeVisible(stroke) { return !stroke.comment || this.commentsVisible; },
-    strokeWidth: stroke => engine.widths.width(stroke), flashcards: { concealedPolygons: () => [], renderer: { renderDetached() {} } },
+    strokeWidth: stroke => engine.widths.width(stroke), flashcards: { selectable: strokes=>strokes, concealedPolygons: () => [], renderer: { renderDetached() {} } },
     strokeLinks: { navigation: { reserve: box => { reservedBox = box; } } } };
   return { view, doc, getReservedBox: () => reservedBox };
 }
@@ -189,6 +189,26 @@ test('a geometry-only edit clears a displayed backlink immediately and closing t
   finish(file.data);await refresh;
   expect(allElements(state.host).some(el=>el.tagName==='svg')).toBe(false);
   expect(contentEl.children).toHaveLength(0);
+});
+
+for(const format of ['json','grph'])test(`disputed web sources in ${format} allow protected ink and verified original copy only`,async()=>{
+  const {view}=harness(makeEngine()),tree=view.engine.document.serializationData(),vault=fakeVault();
+  const {openDocument}=require('../engine/storage/reader'),{BlockWriter}=require('../engine/storage/container');
+  const {image,coordinatorFor}=require('../src/storage/session');
+  tree.wetStrokes=[handwriting('ink')];tree.version=7;
+  tree.webLinks=[{id:'g',sourceStrokeIds:['missing'],targets:[{id:'t',kind:'web',url:'https://example.org/',alias:''}]}];
+  const raw=new TextEncoder().encode(JSON.stringify(tree)),data=format==='json'?raw:(await new BlockWriter().finish(raw,7)).bytes;
+  await expect(openDocument(data)).rejects.toMatchObject({code:'WEB_LINKS'});
+  const opened=await openDocument(data,{protectedInkOnly:true});
+  await expect(opened.materialize()).rejects.toMatchObject({code:'PARTIAL'});
+  const subset=await opened.materialize({select:()=>true});expect(subset.webLinks).toBeUndefined();
+  await expect(image(subset,format)).rejects.toMatchObject({code:'PARTIAL'});
+  const file=await vault.createBinary('disputed.gph',data);view.app={vault};view.plugin={};
+  const controller=new AbortController();await protectedView(view,file,controller.signal,'WEB_LINKS');
+  const [status,,,content,copy]=view.protectedPanel.children;expect(status.textContent).toContain('Переходы отключены');
+  expect(content.children[0].children.length).toBeGreaterThan(0);await copy.onclick();
+  const history=coordinatorFor(vault).history,[entry]=await history.list();expect(entry.kind).toBe('unsaved');
+  expect(await history.read(entry)).toEqual(data);expect(vault.writes).toEqual([]);
 });
 
 test('protected paging loads a frame outside the page, rechecks the file and drops late work on close',async()=>{

@@ -369,6 +369,26 @@ test("pen smoothing defaults to 50%, preserves zero across restart and shares up
   plugin.onunload(); reloaded.plugin.onunload();
 });
 
+test('slow pen confirmation shows one shared status through an overlapping failure',async()=>{
+  const timers=new Map(), writes=[];
+  const {plugin}=harness({},{globals:{setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);}}});
+  await plugin.onload();
+  const views=[{penSaveStatus:{}},{penSaveStatus:{}}];
+  plugin.app.workspace.getLeavesOfType=()=>views.map(view=>({view}));
+  plugin.saveData=data=>new Promise((resolve,reject)=>writes.push({resolve(){plugin.saved=data;resolve();},reject}));
+  const first=plugin.updatePenSettings({width:4}), second=plugin.updatePenSettings({smoothing:25}).catch(error=>error);
+  for(let i=0;i<24;i++)await Promise.resolve();
+  const delayed=[...timers].filter(([,ms])=>ms===300);
+  expect(delayed).toHaveLength(1);delayed[0][0]();
+  expect(views.every(view=>view.penSaveStatus.textContent.includes('Сохраняем'))).toBe(true);
+  writes[0].resolve();await first;
+  for(let i=0;i<24;i++)await Promise.resolve();
+  expect(views[0].penSaveStatus.textContent).toBe('Сохраняем настройки пера…');
+  writes[1].reject(Error('disk full'));expect((await second).message).toBe('disk full');
+  expect(views.every(view=>view.penSaveStatus.textContent==='')).toBe(true);
+  expect(plugin.penSettings).toMatchObject({width:4,smoothing:50});plugin.onunload();
+});
+
 test("pen settings failure rolls back to the last confirmed value and never overwrites a newer revision", async () => {
   const { plugin } = harness(); await plugin.onload(); let refreshes = 0;
   plugin.app.workspace.getLeavesOfType = () => [{ view: { refreshPenSettings() { refreshes++; } } }];

@@ -28,7 +28,7 @@ test('large JSON uses one parsed tree, validates raw tokens and checks the disk 
     [raw.replace('"wet"','"wet","overflow":1e400'),'NUMBER'],
     [raw.replace('"wet"','"wet",'),'INVALID'],
     [raw.replace('"next"','"field"'),'duplicate stroke'],
-    [raw.replace('"version":6','"version":7'),'UNSUPPORTED']
+    [raw.replace('"version":6','"version":8'),'UNSUPPORTED']
   ]){
     file.data=utf8(input);const s=new DocumentSession(vault,file);
     try{await expect(s.load()).rejects.toThrow(error);expect(s.readOnly).toBe(true);}finally{await s.close();}
@@ -59,6 +59,24 @@ test('a replica closing during conflict verification cannot claim ownership over
   expect(next.readOnly).toBe(false);expect(reader.readOnly).toBe(true);await next.close();
 });
 for(const format of ['json','grph']){
+  test(`FileView ${format} keeps schema 7 after undo during the first web publication, with a verified v6 backup`,async()=>{
+    const vault=fakeVault(),view=makeView({fileView:true});view.app={vault,workspace:{activeLeaf:view.leaf}};
+    const original=(await image(page(),format)).bytes;
+    const file=view.file=await vault.createBinary('website.gph',original);
+    await view.onLoadFile(file);
+    const session=view.session,engine=view.engine,stroke=engine.addStroke([{x:10,y:20},{x:12,y:24}]);
+    engine.destinations.add([stroke.id],'https://example.org/');view.markDirty();
+    const publish=session.queue.publish.bind(session.queue);let once=true;
+    session.queue.publish=async(...args)=>{const result=await publish(...args);if(once){once=false;engine.undo();view.markDirty();}return result;};
+    await view.saveNow();expect(view.dirty).toBe(false);expect(session.schema).toBe(7);
+    const tree=await readDocument(file.data);expect(tree.version).toBe(7);expect(tree.webLinks).toBeUndefined();
+    const backup=(await session.queue.history.list()).find(item=>item.kind==='web-upgrade');
+    await session.queue.history.prune(0);
+    expect(await session.queue.history.read(backup)).toEqual(original);
+    await expect(session.save(page(),()=>true)).rejects.toThrow('STALE');
+    engine.redo();view.markDirty();await view.saveNow();expect((await readDocument(file.data)).webLinks).toHaveLength(1);
+    await view.onUnloadFile(file);
+  });
   test(`FileView ${format} load, edit, verify, reopen and clean unload`,async()=>{
     const vault=fakeVault(),view=makeView({fileView:true});view.app={vault,workspace:{activeLeaf:view.leaf}};
     const file=view.file=await vault.createBinary('A.gph',(await image(page(),format)).bytes);

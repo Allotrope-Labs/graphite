@@ -9,6 +9,7 @@ const { playMenuExit, finishMenuExits } = require("../menu-motion");
 const { colorLabel, colorCSS } = require("../../engine/color-values");
 const { selectableInk } = require("../comments/visibility");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
+const { webQuery, webLabel } = require('../../engine/web-links');
 
 const TAP_MAX_MS=250,DOUBLE_TAP_MS=350,TAP_DRIFT_PX=5,HIT_PX=6,HOVER_MS=450,HOVER_NOISE_PX=12;
 
@@ -19,14 +20,16 @@ class StrokeLinkController {
     this.contact=null;this.pending=null;this.hover=null;this.hoverTimer=null;this.closeTimer=null;
     this.menu=null;this.pointer=null;this.sourceBoxes=[];this.owners=new Map();
     this.sourceReferences=[];this.editScopes=[];
-    this.feedbackTimers=new Set();
   }
   sync() {
     const links=this.view.engine.links,source=links.all.flatMap(link=>links.sources(link).map(stroke=>({stroke,link})));
-    const {tags,files,widths,colors,document:doc}=this.view.engine;
+    const {tags,files,widths,colors,document:doc,destinations}=this.view.engine;
+    const web=destinations?.web;
     const claimed=new Set(source.map(item=>item.stroke.id));
     for(const group of files?.all||[])for(const stroke of files.sources(group))
       if(!claimed.has(stroke.id)){claimed.add(stroke.id);source.push({stroke,link:{id:`file:${group.id}`,sourceStrokeIds:group.sourceStrokeIds,fileOnly:true}});}
+    for(const group of web?.all||[])for(const stroke of web.sources(group))
+      if(!claimed.has(stroke.id)){claimed.add(stroke.id);source.push({stroke,link:{id:`web:${group.id}`,sourceStrokeIds:group.sourceStrokeIds,fileOnly:true}});}
     for(const group of tags?.all||[])for(const stroke of tags.strokes(group))
       if(!claimed.has(stroke.id)){claimed.add(stroke.id);source.push({stroke,link:{id:`tag:${group.id}`,sourceStrokeIds:group.strokeIds,tagOnly:true}});}
     const targets=links.all.flatMap(link=>links.targets(link));
@@ -42,7 +45,7 @@ class StrokeLinkController {
     for(const stroke of ink)if(active||stroke.color)remember(stroke);
     for(const item of source){references.push(item.link.id);remember(item.stroke);}
     for(const stroke of targets)remember(stroke);
-    for(const groups of [files?.all,tags?.all,widths?.all,colors?.all])for(const group of groups||[]){
+    for(const groups of [files?.all,web?.all,tags?.all,widths?.all,colors?.all])for(const group of groups||[]){
       references.push(group);
       for(const stroke of links.resolve(group.strokeIds||group.sourceStrokeIds))remember(stroke);
     }
@@ -65,6 +68,7 @@ class StrokeLinkController {
   syncEditScopes(ink=this.view.engine.getContentStrokes()) {
     const engine=this.view.engine, records=[...engine.links.all.map(record=>({key:record.id,kind:"link",record,ids:record.sourceStrokeIds})),
       ...(engine.files?.all||[]).map(record=>({key:`file:${record.id}`,kind:"files",record,ids:record.sourceStrokeIds})),
+      ...(engine.document.webLinks||[]).map(record=>({key:`web:${record.id}`,kind:'files',record,ids:record.sourceStrokeIds})),
       ...engine.tags.all.map(record=>({key:`tag:${record.id}`,kind:"tags",record,ids:record.strokeIds})),
       ...engine.widths.all.map(record=>({key:`width:${record.id}`,kind:"width",record,ids:record.strokeIds})),
       ...(engine.colors?.all||[]).map(record=>({key:`color:${record.id}`,kind:"color",record,ids:record.strokeIds})),
@@ -90,6 +94,7 @@ class StrokeLinkController {
     }).sort((a,b)=>a.distance-b.distance||a.scope.key.localeCompare(b.scope.key));
   }
   semantic(id) {
+    if(id?.startsWith('web:')) { const group=this.view.engine.destinations.web.get(id.slice(4)); return group?{id,sourceStrokeIds:group.sourceStrokeIds,fileOnly:true}:null; }
     if(id?.startsWith("file:")) { const group=this.view.engine.files.get(id.slice(5)); return group?{id,sourceStrokeIds:group.sourceStrokeIds,fileOnly:true}:null; }
     if(!id?.startsWith("tag:"))return this.view.engine.links.get(id);
     const group=this.view.engine.tags?.get(id.slice(4));
@@ -111,8 +116,14 @@ class StrokeLinkController {
     for(const {link,strokes,box}of this.sourceBoxes) {
       if(point.x<box.minX-pad||point.x>box.maxX+pad||point.y<box.minY-pad||point.y>box.maxY+pad)continue;
       // The whole source box is interactive; ink proximity only resolves overlaps.
-      const d=Math.min(...strokes.map(stroke=>distanceToInk(point,stroke)));
-      if(d<distance){distance=d;best=link;}
+      for(const stroke of strokes){
+        const d=distanceToInk(point,stroke);
+        if(d<distance){
+          distance=d;
+          // A shared file or canvas link may cover letters with different sites.
+          best=this.view.engine.document.webLinks?.length ? {...link,hitId:stroke.id} : link;
+        }
+      }
     }
     return best;
   }
@@ -128,7 +139,8 @@ class StrokeLinkController {
     const second=Boolean(this.pending&&this.win.performance.now()-this.pending.at<=DOUBLE_TAP_MS&&
       (link&&this.pending.id===link.id||keys.some(key=>this.pending.scopes?.includes(key))));
     this.clearPending();
-    if(link||keys.length)this.contact={id:link?.id,scopes:keys,pointerId:event.pointerId,x:event.clientX,y:event.clientY,started:this.win.performance.now(),second};
+    if(link||keys.length)this.contact={id:link?.id,scopes:keys,pointerId:event.pointerId,x:event.clientX,y:event.clientY,started:this.win.performance.now(),second,
+      hitId:link?.hitId,document:this.view.engine.document,signature:this.destinationSignature(link?.id,link?.hitId)};
   }
   moveContact(event) {
     const contact=this.contact;if(!contact||contact.pointerId!==event.pointerId)return;
@@ -141,9 +153,13 @@ class StrokeLinkController {
     const contact=this.contact;this.contact=null;
     if(!contact||event.type!=="pointerup"||contact.pointerId!==event.pointerId||this.win.performance.now()-contact.started>TAP_MAX_MS)return false;
     const candidates=this.editCandidates(event).filter(item=>contact.scopes.includes(item.scope.key));
-    if(contact.id?this.hit(event)?.id!==contact.id:!candidates.length)return false;
+    const hit=contact.id&&this.hit(event);
+    if(contact.id?hit?.id!==contact.id:!candidates.length)return false;
+    if(contact.document!==this.view.engine.document || contact.hitId!==hit?.hitId ||
+       contact.signature!==this.destinationSignature(contact.id,contact.hitId))return true;
     if(contact.second){this.openMenu(contact.id,candidates,event);return true;}
-    const pending=this.pending={id:contact.id,scopes:contact.scopes,at:this.win.performance.now(),timer:null,paths:[]};
+    const pending=this.pending={id:contact.id,scopes:contact.scopes,at:this.win.performance.now(),timer:null,paths:[],
+      document:contact.document,hitId:contact.hitId,signature:contact.signature};
     // Acknowledge the tap while a second contact can still open the editor.
     // Only touch the mounted paths of the exposed source, never the target.
     if(this.view.engine.links.get(contact.id)) {
@@ -156,14 +172,11 @@ class StrokeLinkController {
     pending.timer=this.win.setTimeout(()=>{
       if(this.pending!==pending)return;
       this.clearPending();
-      if(this.view.ready&&!this.view.drawing&&!this.view.toolHost?.mode&&(pending.scopes?.length||this.sourceBoxes.some(group=>group.link.id===pending.id))) {
-        if(pending.id&&this.navigate(pending.id))return;
-        else for(const stroke of this.view.engine.links.resolve(this.semantic(pending.id)?.sourceStrokeIds||this.editScopes.find(scope=>pending.scopes?.includes(scope.key))?.ids||[])) {
-          const path=this.view.strokePaths.get(stroke.id);path?.classList.add("graphite-tag-tap");
-          const timer=this.win.setTimeout(()=>{path?.classList.remove("graphite-tag-tap");this.feedbackTimers.delete(timer);},200);
-          this.feedbackTimers.add(timer);
-        }
-      }
+      // A tag may cover other strokes with their own links. Only the actual
+      // link hit can navigate. Edit-only taps just reserve the second tap.
+      if(!hit || hit.tagOnly || pending.document!==this.view.engine.document || pending.signature!==this.destinationSignature(pending.id,pending.hitId))return;
+      if(this.view.ready&&!this.view.drawing&&!this.view.toolHost?.mode&&(pending.scopes?.length||this.sourceBoxes.some(group=>group.link.id===pending.id)))
+        this.navigate(pending.id,pending.hitId);
     },DOUBLE_TAP_MS);
     return true;
   }
@@ -182,9 +195,9 @@ class StrokeLinkController {
     const point={x:event.clientX,y:event.clientY};
     if(this.preview.element?.contains(event.target)||this.preview.contains(point)) {this.cancelClose();return;}
     let link=this.hoverHit(event);
-    if(!link&&this.hover&&this.hoverHit(event,3)?.id===this.hover.id)link=this.semantic(this.hover.id);
+    if(!link&&this.hover){const nearby=this.hoverHit(event,3);if(nearby?.id===this.hover.id)link=nearby;}
     if(this.preview.linkId) {
-      if(link?.id===this.preview.linkId){this.cancelClose();return;}
+      if(link?.id===this.preview.linkId&&link.hitId===this.hover?.hitId){this.cancelClose();return;}
       if(this.closeTimer===null)this.closeTimer=this.win.setTimeout(()=>{this.closeTimer=null;this.hideHover();},140);
       return;
     }
@@ -192,15 +205,16 @@ class StrokeLinkController {
     // Do not retain a dispatched PointerEvent for the delayed hit-test. Keep the
     // latest raw endpoint (the fixed anchor still governs the noise threshold).
     const sample={clientX:point.x,clientY:point.y,pointerType:event.pointerType,buttons:event.buttons,target:this.view.svg};
-    if(this.hover?.id===link.id&&Math.hypot(point.x-this.hover.x,point.y-this.hover.y)<=HOVER_NOISE_PX&&this.hoverTimer!==null) {
+    if(this.hover?.id===link.id&&this.hover.hitId===link.hitId&&Math.hypot(point.x-this.hover.x,point.y-this.hover.y)<=HOVER_NOISE_PX&&this.hoverTimer!==null) {
       this.hover.event=sample;return;
     }
-    this.hideHover();const hover=this.hover={id:link.id,...point,event:sample};
+    this.hideHover();const hover=this.hover={id:link.id,hitId:link.hitId,...point,event:sample};
     this.hoverTimer=this.win.setTimeout(()=>{
       this.hoverTimer=null;
       if(this.hover!==hover)return;
       const current=this.semantic(link.id),box=this.sourceBox(link.id);
-      if(current&&box&&!this.view.drawing&&!this.view.toolHost?.mode&&this.hoverHit(hover.event,3)?.id===link.id)this.preview.open(current,box);
+      const hit=this.hoverHit(hover.event,3);
+      if(current&&box&&!this.view.drawing&&!this.view.toolHost?.mode&&hit?.id===link.id&&hit.hitId===link.hitId)this.preview.open({...current,hitId:link.hitId},box);
       else this.hover=null;
     },HOVER_MS);
   }
@@ -228,6 +242,7 @@ class StrokeLinkController {
     const element=shell.element;
     shell.anchor={...box,bottom:cursorY??box.bottom};shell.onPosition=()=>this.positionMenu();
     this.menu={element,shell,linkId:id,sourceIds:[...sourceIds],box,scopes:available,cursorY};
+    this.view.beginnerHint?.invalidate();
     Object.defineProperty(this.menu,"buttons",{get:()=>shell.entries});
     if(available.length>1) {
       const chooser=this.doc.createElement("select");chooser.className="graphite-scope-chooser";chooser.setAttribute("aria-label","Группа штрихов");
@@ -266,12 +281,12 @@ class StrokeLinkController {
   }
   refreshMenu() {
     const menu=this.menu;if(!menu?.session)return;
-    const {shell}=menu,engine=this.view.engine,ids=menu.sourceIds,link=this.selectionLink(ids),targets=engine.files?.selection(ids)||[],tags=engine.tags.selection(ids),color=engine.colors.selection(ids);
+    const {shell}=menu,engine=this.view.engine,ids=menu.sourceIds,link=this.selectionLink(ids),targets=engine.destinations.selection(ids),tags=engine.tags.selection(ids),color=engine.colors.selection(ids);
     const linked=!!link||targets.length>0;
     shell.setPage("root",{title:`Штрихи · ${engine.links.resolve(ids).length}`,controls:[menu.control],groups:[
       {label:link||linked||tags.length?"Связи и теги":"",items:[
         ...(link?[{action:"link-menu",label:"Связь на холсте",description:`Связано: ${engine.links.targets(link).length} штрихов`,icon:"link",next:true}]:[]),
-        ...(linked?[{action:"files-menu",label:"Ссылки на файлы",description:targets.length?`Ссылок: ${targets.length}`:"Добавить ссылку",icon:"file-symlink",next:true}]:[]),
+        ...(linked?[{action:"files-menu",label:"Файлы и сайты",description:targets.length?`Ссылок: ${targets.length}`:"Добавить ссылку",icon:"file-symlink",next:true}]:[]),
         ...(tags.length?[{action:"tags",label:"Теги",description:tags.map(item=>item.tag).join(", "),icon:"tag",next:true}]:[])
       ]},
       {label:"Оформление",items:[{action:"color",label:"Цвет",description:color.mixed?"Разные цвета":color.color?colorLabel(color.color):"Обычный",color:color.mixed?null:colorCSS(color.color),icon:"palette",next:true},{control:menu.control.element}]}
@@ -280,11 +295,11 @@ class StrokeLinkController {
       {items:[{action:"append",label:"Добавить штрихи к связи",description:"Выберите ещё штрихи, к которым ведёт связь",icon:"link"}]},
       {separated:true,items:[{action:"remove",label:"Убрать связь",description:"Все штрихи останутся на холсте",icon:"unlink",variant:"detach"}]}
     ]});
-    const groups=targets.map(target=>({label:target.alias||target.linkText.split("/").pop(),items:[
-      {key:`replace:${target.id}`,action:"replace-file",label:"Изменить",description:target.linkText,target,icon:"pencil",next:true},
-      {key:`remove:${target.id}`,action:"remove-file",label:"Убрать",target,icon:"unlink",variant:"detach"}
+    const groups=targets.map(target=>({label:target.kind==='web'?webLabel(target).host:target.alias||target.linkText.split("/").pop(),items:[
+      {key:`replace:${target.kind}:${target.id}`,action:"replace-file",label:"Изменить",description:target.url||target.linkText,target,icon:"pencil",next:true},
+      {key:`remove:${target.kind}:${target.id}`,action:"remove-file",label:"Убрать",target,icon:"unlink",variant:"detach"}
     ]}));
-    shell.setPage("files",{title:"Ссылки на файлы",groups:[...groups,{separated:targets.length>0,items:[{action:"add-file",label:"Добавить ссылку",icon:"plus",next:true}]}]});
+    shell.setPage("files",{title:"Файлы и сайты",groups:[...groups,{separated:targets.length>0,items:[{action:"add-file",label:"Добавить ссылку",icon:"plus",next:true}]}]});
     menu.fileTargets=shell.pages.get("files").element;
     if(shell.page==="link"&&!link||shell.page==="files"&&!linked)shell.showPage("root",{focus:false});
     menu.control.refresh();this.positionMenu();
@@ -304,6 +319,7 @@ class StrokeLinkController {
   closeMenu(preserveContact=false,{animate=true}={}) {
     const menu=this.menu;if(animate&&menu?.shell?.opened)playMenuExit(this.view,menu.element,{owner:this});
     this.closeMenuChildren();this.menu=null;
+    this.view.beginnerHint?.invalidate();
     menu?.control?.destroy();menu?.session?.close();
     menu?.shell?.destroy({preserveContact,animate:false});
     if(menu?.shell?.pointer)this.menuContact=menu.shell;
@@ -337,13 +353,14 @@ class StrokeLinkController {
     }
     if(action==='add-file'||action==='replace-file'){
       const picker=this.view.filePicker,replacing=action==='replace-file'?target:null;
-      if(picker.session?.parent===this.menu.element&&(picker.replacing?.id||null)===(replacing?.id||null))picker.close(false);
+       if(picker.session?.parent===this.menu.element&&(picker.replacing?.id||null)===(replacing?.id||null)&&picker.replacing?.kind===replacing?.kind)picker.close(false);
        else picker.open(link.sourceStrokeIds,{parent:this.menu.element,target:replacing,keyboard});
       return;
     }
     if(action==='remove-file') {
       this.view.cancelPreviewWork();
-      if(this.view.engine.files.remove(link.sourceStrokeIds,target)){
+      if(this.view.session?.readOnly||this.view.session?.conflict||this.menu?.session?.valid===false)return;
+      if(this.view.engine.destinations.remove(link.sourceStrokeIds,target)){
         this.view.renderAll();this.view.markDirty();void this.view.saveNow();this.refreshFileTargets();
         if(this.view.filePicker?.session?.parent===this.menu?.element)this.view.filePicker.refresh();
       }return;
@@ -363,28 +380,56 @@ class StrokeLinkController {
   }
   reset({preserveMenuExit=false}={}) {
     this.view.filePicker?.close(false);
-    if(this.feedbackTimers.size) {
-      for(const timer of this.feedbackTimers)this.win.clearTimeout(timer);this.feedbackTimers.clear();
-      for(const path of this.view.strokePaths.values())path.classList.remove("graphite-tag-tap");
-    }
     this.contact=null;this.clearPending();this.hideHover();this.closeMenu(false,{animate:false});if(!preserveMenuExit)finishMenuExits(this.view,this);this.navigation.clear();
     const pointer=this.pointer;this.pointer=null;
     if(pointer?.capture?.hasPointerCapture?.(pointer.id))pointer.capture.releasePointerCapture(pointer.id);
   }
   destroy(){this.reset();this.sourceBoxes=[];this.sourceReferences=[];this.owners.clear();}
-  navigate(id) {
+  exposedSources(link,hitId) {
+    const sources=selectableInk(this.view,this.view.engine.links.resolve(link.sourceStrokeIds));
+    return sources.filter(stroke=>hitId===undefined||stroke.id===hitId).flatMap(strokeIdentityIds);
+  }
+  destinationSignature(id,hitId) {
+    const engine=this.view.engine,link=id && this.semantic(id);
+    if(!link || !engine.document.webLinks?.length)return null;
+    const visible=this.exposedSources(link,hitId);
+    if(!visible.length)return null;
+    return JSON.stringify([visible,engine.destinations.selection(visible).map(target=>[target.key,target.targetIds,target.count])]);
+  }
+  webAction(id,target,hitId) {
+    const document=this.view.engine.document,signature=this.destinationSignature(id,hitId);
+    return ()=>{
+      if(!signature || document!==this.view.engine.document || !this.view.ready || this.view.closing ||
+          this.view.panState || this.view.drawing || this.view.inputBlocked?.() || signature!==this.destinationSignature(id,hitId))return;
+      const current=this.semantic(id);
+      if(!current || !this.view.engine.destinations.selection(this.exposedSources(current,hitId)).some(t=>t.url===target.url && t.id===target.id))return;
+      const parsed=webQuery(target.url);if(parsed?.kind!=='web' || parsed.url!==target.url)return;
+      const anchor=this.doc.createElement('a');
+      anchor.href=parsed.url;anchor.target='_blank';anchor.rel='noopener noreferrer';
+      anchor.click();
+    };
+  }
+  navigate(id,hitId) {
     const semantic=this.semantic(id);if(!semantic)return false;
+    const exposed=this.exposedSources(semantic,hitId);
+    if(!exposed.length)return false;
     const choices=[],members=this.view.engine.links.resolve(semantic.sourceStrokeIds).map(s=>s.id).sort().join();
     for(const link of this.view.engine.links.all)if(this.view.engine.links.resolve(link.sourceStrokeIds).map(s=>s.id).sort().join()===members)
       choices.push({label:"На этом холсте",run:()=>this.navigation.navigate(link.id)});
-    for(const target of this.view.engine.files.selection(semantic.sourceStrokeIds))choices.push({label:target.alias?`${target.alias} · ${target.linkText}`:target.linkText,
-      run:()=>void this.view.app.workspace.openLinkText(target.linkText,this.view.file?.path||"",false)});
+    for(const target of this.view.engine.destinations.selection(exposed)){
+      if(target.kind==='web'){
+        const {host,path}=webLabel(target);
+        choices.push({label:`${host} · ${path}`,icon:'external-link',run:this.webAction(id,target,hitId)});
+      }else choices.push({label:target.alias?`${target.alias} · ${target.linkText}`:target.linkText,
+        run:()=>void this.view.app.workspace.openLinkText(target.linkText,this.view.file?.path||"",false)});
+    }
     if(!choices.length)return false;
     if(choices.length===1){choices[0].run();return true;}
     this.closeMenu();const box=this.sourceBox(id),shell=new ContextMenu(this.view,{label:"Куда перейти",onClose:()=>this.closeMenu(true),onAction:action=>this.selectAction(action,id)});
     this.menu={element:shell.element,shell,choices,linkId:id,sourceIds:semantic.sourceStrokeIds,box:{right:box.right,bottom:box.bottom}};
+    this.view.beginnerHint?.invalidate();
     Object.defineProperty(this.menu,"buttons",{get:()=>shell.entries});shell.anchor=this.menu.box;
-    shell.setPage("root",{title:"Куда перейти",groups:[{items:choices.map((choice,i)=>({action:`navigate:${i}`,label:choice.label}))}]});shell.showPage("root");return true;
+    shell.setPage("root",{title:"Куда перейти",groups:[{items:choices.map((choice,i)=>({action:`navigate:${i}`,label:choice.label,icon:choice.icon}))}]});shell.showPage("root");return true;
   }
 }
 

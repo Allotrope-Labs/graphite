@@ -4161,7 +4161,7 @@ var require_stroke_identity = __commonJS((exports2, module2) => {
   function resolvesStroke(stroke, ids) {
     return strokeIdentityIds(stroke).some((id) => ids.has(id));
   }
-  function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = [], colors = [], embeds = [], reserves = []) {
+  function canCombineSources(strokes, links = [], tags = [], flashcards = [], widths = [], files = [], colors = [], embeds = [], reserves = [], web = []) {
     if (strokes.length < 2)
       return true;
     if (strokes.some((stroke) => !require_comment_ink().sameInkKind(stroke, strokes[0])))
@@ -4169,12 +4169,12 @@ var require_stroke_identity = __commonJS((exports2, module2) => {
     const { sameColor } = require_color_values();
     if (strokes.some((stroke) => !sameColor(stroke.color, strokes[0].color) || stroke.callout))
       return false;
-    if (!links.length && !tags.length && !flashcards.length && !widths.length && !files.length && !colors.length && !embeds.length && !reserves.length)
+    if (!links.length && !tags.length && !flashcards.length && !widths.length && !files.length && !colors.length && !embeds.length && !reserves.length && !web.length)
       return true;
     const memberships = links.flatMap((link) => [
       { key: `source:${link.id}`, ids: new Set(link.sourceStrokeIds) },
       { key: `target:${link.id}`, ids: new Set(link.targetStrokeIds) }
-    ]).concat(tags.map((group) => ({ key: `tags:${group.id}`, ids: new Set(group.strokeIds) }))).concat(flashcards.map((card) => ({ key: `flashcard:${card.id}`, ids: new Set(card.ownerStrokeIds) }))).concat(widths.map((group) => ({ key: `width:${group.id}`, ids: new Set(group.strokeIds) }))).concat(files.map((group) => ({ key: `file:${group.id}`, ids: new Set(group.sourceStrokeIds) }))).concat(colors.map((group) => ({ key: `color:${group.id}`, ids: new Set(group.strokeIds) }))).concat(embeds.map((group) => ({ key: `embed:${group.id}`, ids: new Set(group.ownerStrokeIds) }))).concat(reserves.map((group) => ({ key: `reserve:${group.id}`, ids: new Set(group.ownerStrokeIds) })));
+    ]).concat(tags.map((group) => ({ key: `tags:${group.id}`, ids: new Set(group.strokeIds) }))).concat(flashcards.map((card) => ({ key: `flashcard:${card.id}`, ids: new Set(card.ownerStrokeIds) }))).concat(widths.map((group) => ({ key: `width:${group.id}`, ids: new Set(group.strokeIds) }))).concat(files.map((group) => ({ key: `file:${group.id}`, ids: new Set(group.sourceStrokeIds) }))).concat(web.map((group) => ({ key: `web:${group.id}`, ids: new Set(group.sourceStrokeIds) }))).concat(colors.map((group) => ({ key: `color:${group.id}`, ids: new Set(group.strokeIds) }))).concat(embeds.map((group) => ({ key: `embed:${group.id}`, ids: new Set(group.ownerStrokeIds) }))).concat(reserves.map((group) => ({ key: `reserve:${group.id}`, ids: new Set(group.ownerStrokeIds) })));
     const signature = (stroke) => memberships.filter((item) => resolvesStroke(stroke, item.ids)).map((item) => item.key).sort().join(`
 `);
     const first = signature(strokes[0]);
@@ -4335,7 +4335,7 @@ var require_checkboxes = __commonJS((exports2, module2) => {
           return { ...target, pending: true, changed: false };
         }
         const first = candidates[0];
-        if (!require_stroke_identity().canCombineSources([first, stroke], document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups, document.markdownEmbeds, document.contentReserves))
+        if (!require_stroke_identity().canCombineSources([first, stroke], document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups, document.markdownEmbeds, document.contentReserves, document.webLinks))
           return null;
         state = "cross";
         sources = [first, stroke];
@@ -6366,10 +6366,106 @@ var require_flashcards = __commonJS((exports2, module2) => {
   module2.exports = { Flashcards, normalizeFlashcards, resolveOwner, pruneFlashcards };
 });
 
+// engine/web-links.js
+var require_web_links = __commonJS((exports2, module2) => {
+  var { strokeIdentityIds } = require_stroke_identity();
+  var LIMIT = 8192;
+  var controls = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
+  var external = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i;
+  function webQuery(input) {
+    if (typeof input !== "string")
+      return null;
+    const invalid = { error: "Введите полный адрес с http:// или https://" };
+    if (controls.test(input))
+      return { error: "Уберите переносы строк и управляющие символы" };
+    let url = input.replace(/^ +| +$/g, ""), alias = "";
+    const md = /^\[([^\[\]]*)\]\(([^()]+)\)$/.exec(url);
+    if (md && external.test(md[2].trim())) {
+      alias = md[1];
+      url = md[2];
+    } else if (!external.test(url.trim())) {
+      if (/^!?\[.*(?:\]\(\s*<?|\[\[)(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(url) || /^\\/.test(url))
+        return invalid;
+      return null;
+    }
+    if (/^https?:\/\/$/i.test(url))
+      return { ...invalid, incomplete: true };
+    if (url.length > LIMIT)
+      return { error: "Адрес длиннее 8 192 символов" };
+    const authority = /^https?:\/\/([^/?#]+)/i.exec(url)?.[1];
+    if (!authority || /[\s\\]/.test(url) || authority.includes("@") || authority.endsWith(":"))
+      return invalid;
+    try {
+      const parsed = new URL(url);
+      if (!parsed.host || parsed.username || parsed.password || !["http:", "https:"].includes(parsed.protocol))
+        return invalid;
+      if (parsed.href.length > LIMIT)
+        return { error: "Адрес длиннее 8 192 символов" };
+      return { kind: "web", url: parsed.href, alias };
+    } catch {
+      return invalid;
+    }
+  }
+  function webLabel(target) {
+    const url = new URL(target.url);
+    return { host: url.host, path: url.pathname + url.search + url.hash };
+  }
+  function validateWebLinks(groups, strokes) {
+    const check = (ok) => {
+      if (!ok)
+        throw Object.assign(new Error("Не удалось проверить сайты и их привязки к штрихам. Сохраните исходную копию."), { code: "WEB_LINKS" });
+    };
+    const id = (value) => typeof value === "string" && value.length > 0;
+    check(Array.isArray(groups));
+    if (!groups.length)
+      return;
+    const ids = new Set, owners = new Map;
+    for (const stroke of strokes) {
+      const identities = strokeIdentityIds(stroke);
+      for (const key of identities)
+        owners.set(key, owners.has(key) ? null : identities);
+    }
+    for (const group of groups) {
+      check(id(group?.id) && !ids.has(group.id));
+      ids.add(group.id);
+      check(Array.isArray(group.sourceStrokeIds) && group.sourceStrokeIds.length && Array.isArray(group.targets) && group.targets.length);
+      const sources = new Set(group.sourceStrokeIds), checked = new Set;
+      check(sources.size === group.sourceStrokeIds.length);
+      for (const source of sources) {
+        const identities = owners.get(source);
+        check(id(source) && identities);
+        if (!checked.has(identities)) {
+          check(identities.every((key) => sources.has(key)));
+          checked.add(identities);
+        }
+      }
+      const targets = new Set, urls = new Set;
+      for (const target of group.targets) {
+        check(id(target?.id) && !targets.has(target.id) && target.kind === "web");
+        const parsed = webQuery(target.url);
+        check(parsed?.kind === "web" && parsed.url === target.url && !urls.has(target.url));
+        check(typeof target.alias === "string" && !controls.test(target.alias));
+        targets.add(target.id);
+        urls.add(target.url);
+      }
+    }
+  }
+  function pruneWebLinks(document, index) {
+    if (!document.webLinks?.length)
+      return;
+    document.webLinks = document.webLinks.flatMap((group) => {
+      const sourceStrokeIds = group.sourceStrokeIds.filter((id) => index.has(id));
+      return sourceStrokeIds.length ? [{ ...group, sourceStrokeIds }] : [];
+    });
+  }
+  module2.exports = { webQuery, webLabel, validateWebLinks, pruneWebLinks };
+});
+
 // engine/file-links.js
 var require_file_links = __commonJS((exports2, module2) => {
   var { createId } = require_geometry2();
   var { strokeIdentityIds, resolvesStroke } = require_stroke_identity();
+  var { webQuery } = require_web_links();
   var ids = (values) => [...new Set((Array.isArray(values) ? values : []).filter((value) => typeof value === "string" && value))];
   function parseFileLink(value) {
     if (typeof value !== "string")
@@ -6392,7 +6488,7 @@ var require_file_links = __commonJS((exports2, module2) => {
       return null;
     return { linkText: text, alias };
   }
-  var targetKey = (target) => target.linkText;
+  var targetKey = (target) => target.kind === "web" ? `web:${target.url}` : `file:${target.linkText}`;
   function normalizeTargets(raw) {
     const keys = new Set, seen = new Set;
     return (Array.isArray(raw) ? raw : []).flatMap((item) => {
@@ -6459,15 +6555,13 @@ var require_file_links = __commonJS((exports2, module2) => {
           }
       return [...result.values()].map(({ members, ...item }) => item);
     }
-    edit(selected, transform, { consumeStrokeId, label = "file-links-edit" } = {}) {
-      const strokes = this.resolve(selected).filter((stroke) => stroke.id !== consumeStrokeId);
-      if (!strokes.length)
-        return false;
+    prepare(strokes, transform) {
       const selectedIds = new Set(strokes.flatMap(strokeIdentityIds)), next = [];
       let changed = false;
-      const apply = (targets) => normalizeTargets(transform(targets.map((target) => ({ ...target }))));
+      const apply = (targets) => this.normalize(transform(targets.map((target) => ({ ...target }))));
       for (const group of this.all) {
-        const part = strokes.filter((stroke) => resolvesStroke(stroke, new Set(group.sourceStrokeIds)));
+        const sources = new Set(group.sourceStrokeIds);
+        const part = strokes.filter((stroke) => resolvesStroke(stroke, sources));
         if (!part.length) {
           next.push(group);
           continue;
@@ -6493,10 +6587,23 @@ var require_file_links = __commonJS((exports2, module2) => {
         changed = true;
         next.push({ id: createId("file-links"), sourceStrokeIds: ids(uncovered.flatMap(strokeIdentityIds)), targets: additions });
       }
-      if (!changed)
+      return changed ? next : this.all;
+    }
+    normalize(targets) {
+      return normalizeTargets(targets);
+    }
+    edit(selected, transform, { consumeStrokeId, label = "file-links-edit" } = {}) {
+      const strokes = this.resolve(selected).filter((stroke) => stroke.id !== consumeStrokeId);
+      if (!strokes.length)
+        return false;
+      return this.commit(this.prepare(strokes, transform), this.engine.document.webLinks, consumeStrokeId, label);
+    }
+    commit(files, web, consumeStrokeId, label) {
+      if (files === this.engine.document.fileLinks && web === this.engine.document.webLinks)
         return false;
       const document = this.engine.document, before = document.captureHistoryState();
-      document.fileLinks = next;
+      document.fileLinks = files;
+      document.webLinks = web;
       if (consumeStrokeId) {
         document.removeStrokes([consumeStrokeId]);
         for (const stroke of document.getContentStrokes())
@@ -6539,7 +6646,76 @@ var require_file_links = __commonJS((exports2, module2) => {
       this.engine.history.rebase((state) => state.fileLinks?.length ? { ...state, fileLinks: rewrite(state.fileLinks) } : state);
     }
   }
-  module2.exports = { FileLinks, normalizeFileLinks, pruneFileLinks, parseFileLink };
+
+  class WebGroups extends FileLinks {
+    get all() {
+      return this.engine.document.webLinks;
+    }
+    normalize(targets) {
+      return targets;
+    }
+  }
+
+  class Destinations {
+    constructor(engine) {
+      this.engine = engine;
+      this.web = new WebGroups(engine);
+    }
+    selection(ids2) {
+      return [...this.engine.files.selection(ids2), ...this.web.selection(ids2)].map((target) => ({ ...target, kind: target.kind || "file", key: targetKey(target) }));
+    }
+    add(ids2, value, options) {
+      return this.change(ids2, null, value, options);
+    }
+    remove(ids2, old, options) {
+      return this.change(ids2, old, null, options);
+    }
+    replace(ids2, old, value, options) {
+      return this.change(ids2, old, value, options);
+    }
+    change(selected, old, value, { consumeStrokeId } = {}) {
+      const { files, document } = this.engine;
+      let strokes = files.resolve(selected).filter((stroke) => stroke.id !== consumeStrokeId);
+      if (!strokes.length || !old && !value)
+        return false;
+      const branch = (target) => target.kind === "web" ? this.web : files;
+      const next = new Map([[files, files.all], [this.web, this.web.all]]);
+      const matches = (target) => targetKey(target) === targetKey(old) && (old.targetIds || [old.id]).includes(target.id);
+      if (old) {
+        const source = branch(old);
+        strokes = strokes.filter((stroke) => source.groups(stroke).some((group) => group.targets.some(matches)));
+        if (!strokes.length)
+          return false;
+        next.set(source, source.prepare(strokes, (targets) => targets.filter((target) => !matches(target))));
+      }
+      if (value != null) {
+        const text = typeof value === "string" ? value : value.url ?? value.linkText;
+        const parsed = webQuery(text) || parseFileLink(text);
+        if (!parsed || parsed.error || value.kind === "web" && parsed.kind !== "web")
+          return false;
+        if (old && targetKey(old) === targetKey(parsed))
+          return false;
+        const dest = branch(parsed);
+        if (dest === this.web && Object.hasOwn(document.extraData, "webLinks"))
+          return false;
+        const alias = value.alias ?? parsed.alias;
+        if (typeof alias !== "string" || dest === this.web && /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(alias))
+          return false;
+        const target = { ...parsed, alias, id: createId(dest === files ? "file-target" : "web-target") };
+        const missing = strokes.filter((stroke) => !dest.groups(stroke).some((group) => group.targets.some((t) => targetKey(t) === targetKey(target))));
+        if (old && dest === branch(old) && missing.length === strokes.length) {
+          next.set(dest, dest.prepare(strokes, (targets) => targets.map((item) => matches(item) ? { ...item, ...parsed, alias } : item)));
+        } else if (missing.length)
+          next.set(dest, [...next.get(dest), {
+            id: createId(dest === files ? "file-links" : "web-links"),
+            sourceStrokeIds: ids(missing.flatMap(strokeIdentityIds)),
+            targets: [target]
+          }]);
+      }
+      return files.commit(next.get(files), next.get(this.web), consumeStrokeId, `file-links-${!old ? "add" : value ? "replace" : "remove"}`);
+    }
+  }
+  module2.exports = { FileLinks, Destinations, normalizeFileLinks, pruneFileLinks, parseFileLink, targetKey };
 });
 
 // engine/stroke-color-groups.js
@@ -6969,7 +7145,7 @@ var require_stroke_links = __commonJS((exports2, module2) => {
       const textOwner = (stroke) => document.content.owner.get(stroke)?.renderMode === "text";
       if (subset && !subset.some(textOwner))
         return subset;
-      const referenced = new Set(this.all.flatMap((link) => link.sourceStrokeIds.concat(link.targetStrokeIds)).concat((this.engine.document.fileLinks || []).flatMap((group) => group.sourceStrokeIds)).concat((this.engine.document.strokeTags || []).flatMap((group) => group.strokeIds)).concat((this.engine.document.strokeWidthModifiers || []).flatMap((group) => group.strokeIds), (this.engine.document.strokeColorGroups || []).flatMap((group) => group.strokeIds), this.engine.editingInkIds || []));
+      const referenced = new Set(this.all.flatMap((link) => link.sourceStrokeIds.concat(link.targetStrokeIds)).concat((this.engine.document.fileLinks || []).flatMap((group) => group.sourceStrokeIds)).concat((this.engine.document.webLinks || []).flatMap((group) => group.sourceStrokeIds)).concat((this.engine.document.strokeTags || []).flatMap((group) => group.strokeIds)).concat((this.engine.document.strokeWidthModifiers || []).flatMap((group) => group.strokeIds), (this.engine.document.strokeColorGroups || []).flatMap((group) => group.strokeIds), this.engine.editingInkIds || []));
       if (subset)
         return subset.filter((stroke) => !textOwner(stroke) || document.content.owner.get(stroke).strokes.some((member) => resolvesStroke(member, referenced)));
       return this.engine.getWetStrokes().concat(this.engine.getNodes().flatMap((node) => node.renderMode !== "text" || node.strokes.some((stroke) => resolvesStroke(stroke, referenced)) ? node.strokes : []));
@@ -7034,12 +7210,13 @@ var require_stroke_links = __commonJS((exports2, module2) => {
     return require_cooperative().drain(pruneLinkSteps(document));
   }
   function* pruneLinkSteps(document) {
-    const keys = ["strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "flashcards", "strokeColorGroups", "markdownEmbeds"];
+    const keys = ["strokeLinks", "fileLinks", "webLinks", "strokeTags", "strokeWidthModifiers", "flashcards", "strokeColorGroups", "markdownEmbeds"];
     if (!keys.some((key) => document[key]?.length))
       return;
     const available = yield* retainedIndexSteps(document);
     for (const prune of [
       pruneFileLinks,
+      require_web_links().pruneWebLinks,
       pruneStrokeTags,
       pruneStrokeWidthModifiers,
       pruneFlashcards,
@@ -8207,8 +8384,8 @@ var require_highlights = __commonJS((exports2, module2) => {
 // engine/document-format.js
 var require_document_format = __commonJS((exports2, module2) => {
   var DOCUMENT_FORMAT = "graphite";
-  var DOCUMENT_VERSION = 6;
-  var DOCUMENT_FORMAT_VERSION = DOCUMENT_VERSION;
+  var DOCUMENT_VERSION = 7;
+  var DOCUMENT_FORMAT_VERSION = 6;
   module2.exports = { DOCUMENT_FORMAT, DOCUMENT_VERSION, DOCUMENT_FORMAT_VERSION };
 });
 
@@ -9604,7 +9781,7 @@ var require_document = __commonJS((exports2, module2) => {
   var { arrowFieldSteps } = require_arrow_fields();
   var { HIGHLIGHT_LAYER, normalizeHighlights } = require_highlights();
   var { reconcileHighlights } = require_highlight_anchors();
-  var { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require_document_format();
+  var { DOCUMENT_FORMAT, DOCUMENT_VERSION, DOCUMENT_FORMAT_VERSION } = require_document_format();
   var { normalizeTopology, normalizeSeparations, canAutoMerge, inheritTopology, topologyCells, pruneTopology, partNode } = require_field_topology();
   var {
     bboxGapX,
@@ -9800,6 +9977,8 @@ var require_document = __commonJS((exports2, module2) => {
       this.separations = [];
       this.strokeLinks = [];
       this.fileLinks = [];
+      this.webLinks = [];
+      this.publishedVersion = DOCUMENT_FORMAT_VERSION;
       this.extraData = {};
       this.strokeTags = [];
       this.strokeWidthModifiers = [];
@@ -9930,6 +10109,7 @@ var require_document = __commonJS((exports2, module2) => {
         separations: cloneValue(this.separations),
         strokeLinks: cloneValue(this.strokeLinks),
         fileLinks: cloneValue(this.fileLinks),
+        webLinks: cloneValue(this.webLinks),
         strokeTags: cloneValue(this.strokeTags),
         strokeWidthModifiers: cloneValue(this.strokeWidthModifiers),
         strokeColorGroups: cloneValue(this.strokeColorGroups),
@@ -9993,6 +10173,7 @@ var require_document = __commonJS((exports2, module2) => {
         separations: cloneValue(this.separations),
         strokeLinks: cloneValue(this.strokeLinks),
         fileLinks: cloneValue(this.fileLinks),
+        webLinks: cloneValue(this.webLinks),
         strokeTags: cloneValue(this.strokeTags),
         strokeWidthModifiers: cloneValue(this.strokeWidthModifiers),
         strokeColorGroups: cloneValue(this.strokeColorGroups),
@@ -10058,6 +10239,7 @@ var require_document = __commonJS((exports2, module2) => {
       this.separations = normalizeSeparations(state.separations);
       this.strokeLinks = normalizeStrokeLinks(state.strokeLinks);
       this.fileLinks = normalizeFileLinks(state.fileLinks);
+      this.webLinks = cloneValue(state.webLinks || []);
       this.strokeTags = normalizeStrokeTags(state.strokeTags);
       this.strokeWidthModifiers = normalizeStrokeWidthModifiers(state.strokeWidthModifiers);
       this.flashcards = normalizeFlashcards(state.flashcards);
@@ -11257,7 +11439,7 @@ var require_document = __commonJS((exports2, module2) => {
       return {
         ...this.extraData,
         format: DOCUMENT_FORMAT,
-        version: DOCUMENT_VERSION,
+        version: this.webLinks.length ? 7 : this.publishedVersion,
         fieldProfile: this.fieldProfile,
         canvasModeStored: this.canvasModeStored,
         ...this.wetStrokes.length && this.recognitionProfile ? { recognitionProfile: this.recognitionProfile } : {},
@@ -11268,6 +11450,7 @@ var require_document = __commonJS((exports2, module2) => {
         ...this.separations.length ? { separations: this.separations } : {},
         ...this.strokeLinks.length ? { strokeLinks: this.strokeLinks } : {},
         ...this.fileLinks.length ? { fileLinks: this.fileLinks } : {},
+        ...this.webLinks.length ? { webLinks: this.webLinks } : {},
         ...this.strokeTags.length ? { strokeTags: this.strokeTags } : {},
         ...this.strokeWidthModifiers.length ? { strokeWidthModifiers: this.strokeWidthModifiers } : {},
         ...this.strokeColorGroups.length ? { strokeColorGroups: this.strokeColorGroups } : {},
@@ -11339,6 +11522,12 @@ var require_document = __commonJS((exports2, module2) => {
         freezeSettings(document.recognitionProfile);
       }
       const known = new Set(["format", "version", "fieldProfile", "recognitionProfile", "captureInk", "canvasModeStored", "canvas", "wetStrokes", "nodes", "strokes", "separations", "strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "strokeColorGroups", "flashcards", "markdownEmbeds", "contentReserves", "highlightLayer", "highlights"]);
+      if (data.version === 7) {
+        known.add("webLinks");
+        document.publishedVersion = 7;
+        if (Object.hasOwn(data, "webLinks"))
+          document.webLinks = cloneValue(data.webLinks);
+      }
       document.extraData = Object.fromEntries(Object.entries(data).filter(([key]) => !known.has(key)));
       document.captureInk = data.captureInk === true;
       document.separations = normalizeSeparations(data.separations);
@@ -11407,6 +11596,9 @@ var require_document = __commonJS((exports2, module2) => {
             document.addWetStroke(stroke);
           }
         }
+      }
+      if (data.version === 7 && Object.hasOwn(data, "webLinks")) {
+        require_web_links().validateWebLinks(document.webLinks, require_retained_content().retainedStrokes(document));
       }
       yield* require_stroke_links().pruneLinkSteps(document);
       reconcileHighlights(document);
@@ -14428,7 +14620,8 @@ var require_symbols = __commonJS((exports2, module2) => {
       document.fileLinks,
       document.strokeColorGroups,
       document.markdownEmbeds,
-      document.contentReserves
+      document.contentReserves,
+      document.webLinks
     ];
     const scanKey = `${cellSize}:${document.canvas.mode}:${document.canvas.widthCells}:${!!options.final}`;
     const previousScan = matcher.scanStates.get(document);
@@ -14621,7 +14814,7 @@ var require_symbols = __commonJS((exports2, module2) => {
         continue;
       if (!replacementAllowed(best.strokes, best.match, context(best.strokes)))
         continue;
-      if (!canCombineSources(best.strokes, document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups, document.markdownEmbeds, document.contentReserves))
+      if (!canCombineSources(best.strokes, document.strokeLinks, document.strokeTags, document.flashcards, document.strokeWidthModifiers, document.fileLinks, document.strokeColorGroups, document.markdownEmbeds, document.contentReserves, document.webLinks))
         continue;
       if (best.match.nearThreshold || proposeOnly) {
         options.suggestions?.push({
@@ -15781,6 +15974,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.tools = new FieldTools(this);
       this.links = new StrokeLinks(this);
       this.files = new FileLinks(this);
+      this.destinations = new (require_file_links()).Destinations(this);
       this.tags = new StrokeTags(this);
       this.widths = new StrokeWidthModifiers(this);
       this.flashcards = new Flashcards(this);
@@ -16336,7 +16530,7 @@ var require_engine = __commonJS((exports2, module2) => {
         return false;
       const before = this.document.captureHistoryState();
       const replacement = symbolReplacement(strokes, suggestion.match, suggestion.bbox, this.document.cellSize);
-      if (!canCombineSources(strokes, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves))
+      if (!canCombineSources(strokes, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves, this.document.webLinks))
         return false;
       this.document.removeStrokes(suggestion.strokeIds, null, { preserveLinks: true });
       this.document.addWetStroke(replacement);
@@ -16387,7 +16581,7 @@ var require_engine = __commonJS((exports2, module2) => {
       if (result.state.canvasModeStored === true)
         document.canvasModeStored = true;
       const { equalValue } = require_cooperative();
-      for (const key of ["strokeLinks", "fileLinks", "strokeTags", "strokeWidthModifiers", "flashcards", "strokeColorGroups", "markdownEmbeds"])
+      for (const key of ["strokeLinks", "fileLinks", "webLinks", "strokeTags", "strokeWidthModifiers", "flashcards", "strokeColorGroups", "markdownEmbeds"])
         if (result.state[key] && !equalValue(document[key], result.state[key]))
           document[key] = result.state[key];
       if (result.state.reserveReferences)
@@ -16620,7 +16814,7 @@ var require_engine = __commonJS((exports2, module2) => {
         this.recentGestureStrokes = recent.filter((item) => windowStart2 - item.createdAt <= ARROW_GAP_MS);
         const raw = { ...stroke, points: stroke.points.map((point) => ({ ...point })) }, arrow2 = this.options.arrowGestures ? recognizeArrow(stroke, this.recentGestureStrokes, startedAt2) : null;
         const originals = arrow2?.stroke ? [raw, ...d.content.resolve(arrow2.consumed, true)] : [];
-        if (arrow2?.stroke && canCombineSources(originals, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves)) {
+        if (arrow2?.stroke && canCombineSources(originals, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves, this.document.webLinks)) {
           promote();
           stroke = arrow2.stroke;
           stroke.originIds = originIds(originals);
@@ -16730,7 +16924,7 @@ var require_engine = __commonJS((exports2, module2) => {
         writingPending = true;
         arrow = { pending: true };
       }
-      if (arrow?.stroke && !canCombineSources([stroke, ...this.getContentStrokes().filter((item) => arrow.consumed.includes(item.id))], this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves))
+      if (arrow?.stroke && !canCombineSources([stroke, ...this.getContentStrokes().filter((item) => arrow.consumed.includes(item.id))], this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves, this.document.webLinks))
         arrow = null;
       if (arrow && arrow.stroke) {
         promote();
@@ -16771,7 +16965,7 @@ var require_engine = __commonJS((exports2, module2) => {
       });
       if (snapped?.targets.length && numericRetracing(rawStroke, this.recentGestureStrokes))
         snapped = null;
-      if (snapped?.targets.length && !canCombineSources([rawStroke, ...snapped.targets.map((item) => item.stroke)], this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves))
+      if (snapped?.targets.length && !canCombineSources([rawStroke, ...snapped.targets.map((item) => item.stroke)], this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves, this.document.webLinks))
         snapped = null;
       if (snapped && deferLines && !meta.resolveWriting && uncertainPrimitive(snapped.stroke, this.options)) {
         writingPending = true;
@@ -16936,7 +17130,7 @@ var require_engine = __commonJS((exports2, module2) => {
           continue;
         }
         const originals = [stroke, ...this.getContentStrokes().filter((item) => result.consumed.includes(item.id))];
-        if (!canCombineSources(originals, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves))
+        if (!canCombineSources(originals, this.document.strokeLinks, this.document.strokeTags, this.document.flashcards, this.document.strokeWidthModifiers, this.document.fileLinks, this.document.strokeColorGroups, this.document.markdownEmbeds, this.document.contentReserves, this.document.webLinks))
           continue;
         result.stroke.originIds = originIds(originals);
         const selected = new Set([stroke.id, ...result.consumed]);
@@ -17220,6 +17414,7 @@ var require_background_state = __commonJS((exports2, module2) => {
     "separations",
     "strokeLinks",
     "fileLinks",
+    "webLinks",
     "strokeTags",
     "strokeWidthModifiers",
     "strokeColorGroups",
@@ -17376,6 +17571,7 @@ var require_background_state = __commonJS((exports2, module2) => {
       separations: state.separations || [],
       strokeLinks: state.strokeLinks || [],
       fileLinks: state.fileLinks || [],
+      webLinks: state.webLinks || [],
       strokeTags: state.strokeTags || [],
       strokeWidthModifiers: state.strokeWidthModifiers || [],
       strokeColorGroups: state.strokeColorGroups || [],
@@ -17479,6 +17675,7 @@ var require_background_state = __commonJS((exports2, module2) => {
       separations: packed.separations || [],
       strokeLinks: packed.strokeLinks || [],
       fileLinks: packed.fileLinks || [],
+      webLinks: packed.webLinks || [],
       strokeTags: packed.strokeTags || [],
       strokeWidthModifiers: packed.strokeWidthModifiers || [],
       strokeColorGroups: packed.strokeColorGroups || [],
@@ -17747,12 +17944,13 @@ var require_container = __commonJS((exports2, module2) => {
     }
     check(h.length === 64, "Truncated header");
     const v = new DataView(h.buffer, h.byteOffset, 64), n = v.getUint32(16, true);
-    check(v.getUint16(8, true) === 1 && !v.getUint16(10, true) && !v.getUint32(12, true) && !v.getUint32(20, true), "GRPH version or flags", "UNSUPPORTED");
+    const minor = v.getUint16(10, true);
+    check(v.getUint16(8, true) === 1 && minor <= 1 && !v.getUint32(12, true) && !v.getUint32(20, true), "GRPH version or flags", "UNSUPPORTED");
     check(n > 0 && n <= DIRECTORY && v.getBigUint64(24, true) === BigInt(source.size), "Invalid file length");
     const dir = await read(source, 64, n, signal);
     check(equal(h.subarray(32), await digest(join([h.subarray(0, 32), dir]))), "Directory checksum", "HASH");
     const index = parseJSON(text(dir));
-    check(index?.schema === 6 && Object.keys(index).length === 2, "Unsupported document schema", "UNSUPPORTED");
+    check(index?.schema === 6 + minor && Object.keys(index).length === 2, "Unsupported document schema", "UNSUPPORTED");
     check(Array.isArray(index.blocks) && index.blocks.length && index.blocks.length <= COUNT, "Block count", "LIMIT");
     let at = 0, decoded = 0, metadata = 0, points = 0;
     const entries = new Map, meta = [];
@@ -17788,6 +17986,7 @@ var require_container = __commonJS((exports2, module2) => {
     for (const id of meta)
       parts.push(await block(id));
     const tree = parseJSON(text(join(parts)));
+    check(tree?.version === index.schema, "GRPH metadata version", "UNSUPPORTED");
     return { format: "grph", entries, block, tree, budget, decoded, points, metadata, fingerprint: hex(h.subarray(32)) };
   }
 
@@ -17823,7 +18022,7 @@ var require_container = __commonJS((exports2, module2) => {
       if (type === "ink")
         this.encoded++;
     }
-    async finish(metadata) {
+    async finish(metadata, schema = 6) {
       check(metadata.length <= this.budget.metadata, "Metadata size", "LIMIT");
       for (let i = 0;i < metadata.length; i += BLOCK) {
         const id = this.previous?.meta[this.meta.length] ?? this.allocate();
@@ -17840,13 +18039,14 @@ var require_container = __commonJS((exports2, module2) => {
         at += data.length;
         decoded += length;
       }
-      const index = utf8(JSON.stringify({ schema: 6, blocks: rows })), size = 64 + index.length + at;
+      const index = utf8(JSON.stringify({ schema, blocks: rows })), size = 64 + index.length + at;
       check(index.length <= DIRECTORY && size <= this.budget.file && decoded <= this.budget.decoded, "Container size", "LIMIT");
       const header = new Uint8Array(64), v = new DataView(header.buffer);
       header.set(MAGIC);
       v.setUint16(8, 1, true);
       v.setUint32(16, index.length, true);
       v.setBigUint64(24, BigInt(size), true);
+      v.setUint16(10, schema - 6, true);
       header.set(await digest(join([header.subarray(0, 32), index])), 32);
       this.signal?.throwIfAborted();
       const { blocks, next, assignments, lists, meta, reused, encoded } = this;
@@ -18018,10 +18218,10 @@ var require_reader = __commonJS((exports2, module2) => {
   var { readFieldProfile } = require_field_profile();
   var { drain } = require_cooperative();
   var object = (x) => x && typeof x === "object" && !Array.isArray(x);
-  function validate(tree, legacy = false) {
-    return drain(validateSteps(tree, legacy));
+  function validate(tree, legacy = false, preview = false) {
+    return drain(validateSteps(tree, legacy, preview));
   }
-  function* validateSteps(tree, legacy = false) {
+  function* validateSteps(tree, legacy = false, preview = false) {
     if (legacy && Array.isArray(tree))
       return;
     check(object(tree), "Expected document");
@@ -18029,7 +18229,7 @@ var require_reader = __commonJS((exports2, module2) => {
       check((!Object.hasOwn(tree, "format") || tree.format === "graphite") && ["strokes", "nodes", "wetStrokes"].some((k) => Array.isArray(tree[k])), "Unknown legacy document");
       return;
     }
-    check(tree.format === "graphite" && tree.version === 6, "Unsupported document", "UNSUPPORTED");
+    check(tree.format === "graphite" && [6, 7].includes(tree.version), "Unsupported document", "UNSUPPORTED");
     readFieldProfile(tree.fieldProfile);
     const samples = tree.recognitionProfile?.symbols?.samples;
     if (legacy && samples !== undefined)
@@ -18038,7 +18238,7 @@ var require_reader = __commonJS((exports2, module2) => {
     for (const key of ["contentReserves", "strokeLinks", "strokeTags", "fileLinks", "markdownEmbeds", "flashcards", "highlights", "separations", "strokeWidthModifiers", "strokeColorGroups"])
       if (Object.hasOwn(tree, key))
         check(Array.isArray(tree[key]), `Invalid ${key}`);
-    const reserves = new Set;
+    const reserves = new Set, webStrokes = tree.version === 7 && Object.hasOwn(tree, "webLinks") ? [] : null;
     for (const area of [tree, ...tree.contentReserves || []]) {
       check(Array.isArray(area?.wetStrokes) && Array.isArray(area.nodes), "Invalid strokes or nodes");
       if (area !== tree) {
@@ -18057,15 +18257,18 @@ var require_reader = __commonJS((exports2, module2) => {
             yield;
           check(typeof s?.id === "string" && s.id && !ids.has(s.id), "Invalid or duplicate stroke");
           ids.add(s.id);
+          webStrokes?.push(s);
           if (Array.isArray(s.points))
             check(s.points.length && s.points.every((p) => Array.isArray(p) ? Number.isFinite(p[0]) && Number.isFinite(p[1]) : Number.isFinite(p?.x) && Number.isFinite(p?.y)), "Invalid point");
           else
             check(!legacy && object(s.points), "Missing geometry");
         }
     }
+    if (webStrokes && !preview)
+      require_web_links().validateWebLinks(tree.webLinks, webStrokes);
   }
-  function references({ tree, entries }) {
-    validate(tree);
+  function references({ tree, entries }, preview) {
+    validate(tree, false, preview);
     const intervals = new Map, lists = new Set, refs = new Map;
     for (const area of [tree, ...tree.contentReserves || []])
       for (const strokes of [area.wetStrokes, ...area.nodes.map((n) => n.strokes)])
@@ -18109,14 +18312,20 @@ var require_reader = __commonJS((exports2, module2) => {
   async function openDocument(input, options = {}) {
     const file = await openContainer(input, options);
     const json = file.format === "json";
+    const preview = options.protectedInkOnly === true;
     if (json) {
       file.tree = parseJSON(file.raw);
-      validate(file.tree, true);
+      validate(file.tree, true, preview);
     }
-    const { refs, lists } = json ? { refs: new Map, lists: new Set } : references(file), { tree, budget } = file;
+    const { refs, lists } = json ? { refs: new Map, lists: new Set } : references(file, preview), { tree, budget } = file;
+    if (preview) {
+      delete tree.webLinks;
+      tree[PARTIAL] = true;
+    }
     async function materialize({ select, signal = options.signal, withSamples = !select } = {}) {
       signal?.throwIfAborted();
-      if (json && (!select && withSamples || tree.version !== 6)) {
+      check(!preview || select, "Protected ink requires a subset", "PARTIAL");
+      if (json && (!select && withSamples || ![6, 7].includes(tree.version))) {
         check(!select, "Legacy JSON requires full load", "UNSUPPORTED");
         return tree;
       }
@@ -18327,13 +18536,14 @@ var require_writer = __commonJS((exports2, module2) => {
     options.signal?.throwIfAborted();
     const tree = typeof input === "string" ? parseJSON(input.replace(/^\uFEFF/, "")) : input;
     check(!tree?.[PARTIAL], "Partial document", "PARTIAL");
-    check(tree?.version === 6, "Only v6 can be packed", "UNSUPPORTED");
+    check([6, 7].includes(tree?.version), "Only v6 and v7 can be packed", "UNSUPPORTED");
     validate(tree, true);
     const writer = new BlockWriter(options), { meta, groups } = partition(tree, writer);
     for (const { id, points } of groups)
       await writer.add(id, "ink", encodePoints(points));
     await writeSamples(meta, writer);
-    const result = await writer.finish(utf8(stringify(meta)));
+    const result = await writer.finish(utf8(stringify(meta)), tree.version);
+    result.schema = tree.version;
     if (options.verify) {
       const restored = await readDocument(result.bytes, options);
       check(equalTree(restored, tree), "Round trip mismatch");
@@ -18387,7 +18597,7 @@ var require_jobs = __commonJS((exports2, module2) => {
       const restored = await readDocument(result.bytes, { signal });
       check(equalTree(restored, tree) && equalTree(projection, tagProjection(restored)), "Расхождение после преобразования");
     }
-    return { ...result, projection };
+    return { ...result, projection, schema: tree.version };
   }
   function codecHandler() {
     const blocks = new Map;

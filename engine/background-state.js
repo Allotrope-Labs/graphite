@@ -1,7 +1,7 @@
 const { sameColor } = require("./color-values");
 const { equalValue } = require("./cooperative");
 const { isImmutableSettings } = require('./immutable-settings');
-const metadataKeys = ['separations','strokeLinks','fileLinks','strokeTags','strokeWidthModifiers',
+const metadataKeys = ['separations','strokeLinks','fileLinks','webLinks','strokeTags','strokeWidthModifiers',
   'strokeColorGroups','flashcards','markdownEmbeds','contentReserves','retainedStrokeIds'];
 const received = new WeakMap();
 
@@ -127,7 +127,7 @@ function* packStateSteps(state, versions = null) {
    const reserves = state.contentReserves || [];
    const retainedStrokeIds = [...new Set((state.retainedStrokeIds || []).concat(reserves.flatMap(reserve =>
      (reserve.wetStrokes || []).concat((reserve.nodes || []).flatMap(node => node.strokes || [])).flatMap(require("./stroke-identity").strokeIdentityIds))))];
-    const packet = { samples, strokes, geometryVersions, incremental, removed, fieldState: state.fieldState, canvas: state.canvas, canvasModeStored: state.canvasModeStored === true, separations: state.separations || [], strokeLinks:state.strokeLinks || [], fileLinks:state.fileLinks || [], strokeTags:state.strokeTags || [], strokeWidthModifiers:state.strokeWidthModifiers || [], strokeColorGroups:state.strokeColorGroups || [], flashcards:state.flashcards || [],
+    const packet = { samples, strokes, geometryVersions, incremental, removed, fieldState: state.fieldState, canvas: state.canvas, canvasModeStored: state.canvasModeStored === true, separations: state.separations || [], strokeLinks:state.strokeLinks || [], fileLinks:state.fileLinks || [], webLinks:state.webLinks || [], strokeTags:state.strokeTags || [], strokeWidthModifiers:state.strokeWidthModifiers || [], strokeColorGroups:state.strokeColorGroups || [], flashcards:state.flashcards || [],
     markdownEmbeds: state.markdownEmbeds || [], retainedStrokeIds,
     contentReserves: reserves.map(reserve => ({ id: reserve.id, ownerStrokeIds: reserve.ownerStrokeIds, wetStrokes: [],
       nodes: (reserve.nodes || []).map(node => ({ ...require("./retained-content").nodeReferences(node), strokes: [] })) })),
@@ -224,7 +224,7 @@ function* unpackStateSteps(packed, previous = null) {
     nodes.push({...node,strokes:node.strokes.map(id=>byId.get(id))});
     if (nodes.length%128===0) yield;
   }
-  return { fieldState: packed.fieldState, canvas: packed.canvas, canvasModeStored: packed.canvasModeStored === true, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], fileLinks:packed.fileLinks || [], strokeTags:packed.strokeTags || [], strokeWidthModifiers:packed.strokeWidthModifiers || [], strokeColorGroups:packed.strokeColorGroups || [], flashcards:packed.flashcards || [],
+  return { fieldState: packed.fieldState, canvas: packed.canvas, canvasModeStored: packed.canvasModeStored === true, separations: packed.separations || [], strokeLinks:packed.strokeLinks || [], fileLinks:packed.fileLinks || [], webLinks:packed.webLinks || [], strokeTags:packed.strokeTags || [], strokeWidthModifiers:packed.strokeWidthModifiers || [], strokeColorGroups:packed.strokeColorGroups || [], flashcards:packed.flashcards || [],
     markdownEmbeds: packed.markdownEmbeds || [], contentReserves: packed.contentReserves || [], retainedStrokeIds: packed.retainedStrokeIds || [], wetStrokes: packed.wetStrokes.map((id) => byId.get(id)),
     recognitionProfile: packed.recognitionProfile, nodes };
 }

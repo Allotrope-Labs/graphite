@@ -24,6 +24,8 @@ const FACTORY_DEFAULTS = Object.freeze({
   arrowGestures: true,
   recognitionLanguage: "auto",
   smoothZoom: true,
+  canvasCursorStyle: 'crosshair',
+  beginnerMode: true,
   smoothScroll: true,
   pressureSource: "pointer",
   penDefaults: Object.freeze({ smoothing: 50, width: 2, color: null, penType: "standard" }),

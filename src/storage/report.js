@@ -2,7 +2,7 @@ const labels={
   planned:'В плане',prepared:'Копия готова',writing:'Запись',verified:'Готово',skipped:'Без изменений',
   conflict:'Конфликт',failed:'Ошибка',restored:'Восстановлено',unchanged:'Без изменений',
   save:'Сохранение',unsaved:'Локальная версия',migration:'Перенос',rollback:'Откат',
-  grph:'GRPH 1.0',json:'JSON',export:'Экспорт в JSON'
+  'web-upgrade':'До первого сохранения сайта',grph:'GRPH',json:'JSON',export:'Экспорт в JSON'
 };
 const resumable=e=>e.before&&['planned','prepared','writing','failed'].includes(e.status);
 const number=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});

@@ -378,6 +378,7 @@ class FlashcardController {
       onClose: () => this.closeMenu(true), onBack: () => this.closeMenuChildren() });
     const element = shell.element;
     this.menu = { id, element, shell, choices, cursorY };
+    this.view.beginnerHint?.invalidate();
     shell.onPosition = () => this.positionMenu();
     Object.defineProperty(this.menu, "buttons", { get: () => shell.entries });
     // The close button is hidden on concealed cards, so anchor from its saved
@@ -403,6 +404,7 @@ class FlashcardController {
     if (shell?.pointer) this.menuContact = shell;
     if (!preserveContact) { this.menuContact?.releasePointer(); this.menuContact = null; }
     this.menu = null;
+    this.view.beginnerHint?.invalidate();
     if (shell && this.view.app?.workspace?.activeLeaf === this.view.leaf && !this.view.closing)
       this.view.scrollEl.focus?.({ preventScroll: true });
   }

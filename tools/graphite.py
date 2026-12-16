@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline Graphite JSON / GRPH 1.0 converter. Python 3.10+, standard library.
+"""Offline Graphite JSON / GRPH 1.0 and 1.1 converter. Python 3.10+, standard library.
 
 Run python graphite.py --help. No Obsidian, Node, plugin or network required.
 """
@@ -20,6 +20,7 @@ import zlib
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MAGIC = b'GRPH\r\n\x1a\n'
 HEADER = struct.Struct('<8sHHIIIQ')
@@ -98,7 +99,7 @@ def validate(doc, legacy=False):
         require(doc.get('format', 'graphite') == 'graphite' and any(isinstance(doc.get(k), list)
                 for k in ('strokes', 'wetStrokes', 'nodes')), 'Unknown JSON document')
         return
-    require(doc.get('format') == 'graphite' and version == 6, 'Expected Graphite v6', 3)
+    require(doc.get('format') == 'graphite' and type(version) is int and version in (6, 7), 'Expected Graphite v6 or v7', 3)
     fields = doc.get('fieldProfile')
     require(isinstance(fields, dict) and numeric(fields.get('version')) and fields['version'] == 1, 'Invalid field profile')
     require(not legacy or isinstance(samples_of(doc), list), 'Invalid samples')
@@ -136,6 +137,54 @@ def validate(doc, legacy=False):
                         else numeric(p['x']) and numeric(p['y']) for p in points), 'Invalid point')
             else:
                 require(not legacy and isinstance(points, dict), 'Invalid point array')
+    if version == 7 and 'webLinks' in doc:
+        validate_web(doc)
+
+
+def identities(stroke):
+    result = {stroke['id'], *stroke.get('originIds', [])}
+    for key in ('primitiveSources', 'originalStrokes'):
+        for source in stroke.get(key, []):
+            result.update(identities(source))
+    for source in (stroke.get('symbol') or {}).get('originalStrokes', []):
+        result.update(identities(source))
+    return result
+
+
+def validate_web(doc):
+    def valid_id(value):
+        return isinstance(value, str) and bool(value)
+
+    require(isinstance(doc['webLinks'], list), 'Invalid web links')
+    owners, groups = {}, set()
+    for area in [doc, *doc.get('contentReserves', [])]:
+        for stroke in strokes(area):
+            ids = identities(stroke)
+            for ident in ids:
+                owners[ident] = ids if ident not in owners else None
+    controls = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]')
+    for group in doc['webLinks']:
+        require(valid_id(group['id']) and group['id'] not in groups, 'Invalid web group')
+        groups.add(group['id'])
+        sources, targets = group['sourceStrokeIds'], group['targets']
+        require(isinstance(sources, list) and sources and all(map(valid_id, sources)), 'Invalid web sources')
+        selected = set(sources)
+        require(len(sources) == len(selected) and all(owners.get(k) and owners[k] <= selected for k in selected),
+                'Missing or ambiguous web sources')
+        require(isinstance(targets, list) and targets, 'Invalid web targets')
+        seen, urls = set(), set()
+        for target in targets:
+            url, alias = target['url'], target['alias']
+            require(target['kind'] == 'web' and valid_id(target['id']) and target['id'] not in seen and
+                    isinstance(alias, str) and not controls.search(alias), 'Invalid web target')
+            require(isinstance(url, str) and url.isascii() and len(url) <= 8192 and not controls.search(url)
+                    and re.fullmatch(r'https?://[^/?#@]+/.*', url) and ' ' not in url and '\\' not in url, 'Invalid URL')
+            parsed = urlsplit(url)
+            require(parsed.hostname and parsed.username is None and parsed.netloc == parsed.netloc.lower() and
+                    not parsed.netloc.endswith(':') and parsed.port != (443 if parsed.scheme == 'https' else 80)
+                    and url not in urls, 'Invalid or duplicate web address')
+            seen.add(target['id'])
+            urls.add(url)
 
 
 def strokes(area):
@@ -190,12 +239,12 @@ class Reader:
             return
         require(len(head) == 64, 'Truncated header')
         _, major, minor, flags, n, reserved, size = HEADER.unpack_from(head)
-        require((major, minor, flags, reserved) == (1, 0, 0, 0), 'Unsupported GRPH revision', 3)
+        require((major, flags, reserved) == (1, 0, 0) and minor in (0, 1), 'Unsupported GRPH revision', 3)
         require(0 < n <= MAX_DIR and size == self.size, 'Invalid file length')
         index = stream.read(n)
         require(SHA(head[:32] + index).digest() == head[32:], 'Directory checksum mismatch')
         data = loads(index)
-        require(isinstance(data, dict) and set(data) == {'schema', 'blocks'} and data['schema'] == 6,
+        require(isinstance(data, dict) and set(data) == {'schema', 'blocks'} and data['schema'] == 6 + minor,
                 'Unsupported document schema', 3)
         rows = data['blocks']
         require(isinstance(rows, list) and 0 < len(rows) <= MAX_ENTRIES, 'Invalid block count')
@@ -224,6 +273,7 @@ class Reader:
         require(metadata <= MAX_META and decoded <= MAX_DECODED and points <= MAX_POINTS, 'Memory budget', 6)
         self.doc = loads(b''.join(self.block(k) for k in meta))
         validate(self.doc)
+        require(self.doc['version'] == 6 + minor, 'GRPH metadata version mismatch', 3)
         self._references()
 
     def _block(self, ident):
@@ -318,7 +368,7 @@ class Reader:
 
 def pack(doc):
     validate(doc, True)
-    require(isinstance(doc, dict) and doc.get('version') == 6, 'Pack requires v6', 3)
+    require(isinstance(doc, dict) and doc.get('version') in (6, 7), 'Pack requires v6 or v7', 3)
     parts = []
 
     def add(role, data):
@@ -363,8 +413,8 @@ def pack(doc):
     for ident, role, mode, data, n in sorted(parts, key=lambda part: part[1] != 'meta'):
         rows.append([ident, role, mode, len(payload), len(data), n, SHA(data).hexdigest()])
         payload.extend(data)
-    index = dump(dict(schema=6, blocks=rows))
-    head = HEADER.pack(MAGIC, 1, 0, 0, len(index), 0, 64 + len(index) + len(payload))
+    index = dump(dict(schema=doc['version'], blocks=rows))
+    head = HEADER.pack(MAGIC, 1, doc['version'] - 6, 0, len(index), 0, 64 + len(index) + len(payload))
     data = head + SHA(head + index).digest() + index + payload
     check = Reader(io.BytesIO(data))
     restored = io.BytesIO()
@@ -454,7 +504,7 @@ def main():
         if args.command in ('inspect', 'verify'):
             if args.command == 'verify':
                 reader.verify()
-            print(json.dumps(dict(format='GRPH 1.0' if reader.binary else 'JSON', bytes=reader.size,
+            print(json.dumps(dict(format=('GRPH 1.1' if reader.doc['version'] == 7 else 'GRPH 1.0') if reader.binary else 'JSON', bytes=reader.size,
                                   schema=reader.doc.get('version') if isinstance(reader.doc, dict) else None,
                                   blocks=len(reader.rows), checked='all' if args.command == 'verify' or not reader.binary else 'metadata')))
         elif args.command == 'pack':

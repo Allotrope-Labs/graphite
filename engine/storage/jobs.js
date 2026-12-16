@@ -38,7 +38,7 @@ async function codecJob({task,input,format},previous,signal){
     const restored=await readDocument(result.bytes,{signal});
     check(equalTree(restored,tree)&&equalTree(projection,tagProjection(restored)),'Расхождение после преобразования');
   }
-  return {...result,projection};
+  return {...result,projection,schema:tree.version};
 }
 
 // A session sends the token of its last *confirmed* image. Aborted or failed

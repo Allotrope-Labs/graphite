@@ -61,6 +61,7 @@ class StrokeTagPicker {
     finishMenuMotion(parent); this.view.cancelPreviewWork(); this.view.cancelTimer();
     this.view.strokeLinks.clearPending(); this.view.strokeLinks.hideHover();
     this.session = { sourceIds: [...sourceIds], ellipseId, parent, document: this.view.engine.document, scope, actionId };
+    this.view.beginnerHint?.invalidate();
     if (ellipseId || parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     const el = this.element = this.doc.createElement("div"); el.className = this.pickerClass();
     el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Теги выбранных штрихов");
@@ -97,7 +98,7 @@ class StrokeTagPicker {
       const button = event.target.closest?.("button"); if (!button || button.disabled) return;
       if (button.dataset.removeTag) this.removeTag(button.dataset.removeTag); else if (button.dataset.tag) this.toggle(button.dataset.tag);
     });
-    this.input.addEventListener("input", () => { this.list.scrollTop = 0; this.refresh(); });
+    this.input.addEventListener('input', () => this.filterInput());
     this.input.addEventListener("compositionstart", () => { this.composing = true; });
     this.input.addEventListener("compositionend", () => { this.composing = false; this.refresh(); });
     this.list.addEventListener("scroll", () => this.renderRows());
@@ -154,16 +155,18 @@ class StrokeTagPicker {
     };
     timer = this.win.setTimeout(settle, motion.duration);
   }
+  filterInput() { this.list.scrollTop = 0; this.refresh(); }
+  chipKey(item) { return tagKey(item.tag); }
   renderAssigned() {
     const changed = this.selection.length !== this.chips.size || this.selection.some(item =>
-      this.chips.get(tagKey(item.tag))?.firstChild.textContent !== item.tag + (item.count < item.total ? " ◐" : ""));
+      this.chips.get(this.chipKey(item))?.firstChild.textContent !== item.tag + (item.count < item.total ? " ◐" : ""));
     if (changed) this.holdSize();
     const assigned = this.assigned.getBoundingClientRect(), viewport = this.assignedViewport.getBoundingClientRect();
     const previous = new Map([...this.chips].map(([key, chip]) => {
       const rect = chip.getBoundingClientRect();
       return [key, { rect, left: rect.left-assigned.left, top: rect.top-assigned.top }];
     }));
-    const selected = new Set(this.selection.map(item => tagKey(item.tag)));
+    const selected = new Set(this.selection.map(item => this.chipKey(item)));
     for (const [key, chip] of this.chips) {
       if (selected.has(key)) continue;
       this.stopAnimation(chip);
@@ -179,7 +182,7 @@ class StrokeTagPicker {
       });
     }
     for (const [index, item] of this.selection.entries()) {
-      const key = tagKey(item.tag); let chip = this.chips.get(key);
+      const key = this.chipKey(item); let chip = this.chips.get(key);
       if (!chip) {
         const leaving = this.leavingChips.get(key); if (leaving) this.stopAnimation(leaving);
         chip = this.doc.createElement("button"); chip.type = "button"; chip.className = "graphite-tag-chip";
@@ -187,7 +190,7 @@ class StrokeTagPicker {
         const cross = this.doc.createElement("span"); cross.className = "graphite-tag-chip-cross"; cross.textContent = "×"; cross.setAttribute("aria-hidden", "true");
         chip.append(name, cross); this.chips.set(key, chip);
       }
-      chip.setAttribute("aria-label", `Снять ${item.tag}`); chip.title = `Снять ${item.tag}`; chip.dataset.removeTag = item.tag;
+      chip.setAttribute('aria-label', item.removeLabel || `Снять ${item.tag}`); chip.title = item.removeLabel || `Снять ${item.tag}`; chip.dataset.removeTag = item.removeKey || item.tag;
       chip.firstChild.textContent = item.tag + (item.count < item.total ? " ◐" : "");
       if (this.assigned.children[index] !== chip) this.assigned.insertBefore(chip, this.assigned.children[index] || null);
     }
@@ -456,6 +459,7 @@ class StrokeTagPicker {
     const opacity = style?.opacity || "1", translate = style?.translate && style.translate !== "none" ? style.translate : "0 0";
     finishMenuEntrance(this.element);
     this.stopInertia(); const session = this.session; this.session = null; this.composing = false;
+    this.view.beginnerHint?.invalidate();
     this.win.clearTimeout(this.resizeTimer); this.resizeTimer = null; this.resizeHold = null; this.positioned = false;
     this.placementTop = null; this.placementHeight = null; this.placementGrowth = null; this.placementViewport = null;
     for (const element of [...this.animations.keys()]) this.stopAnimation(element);

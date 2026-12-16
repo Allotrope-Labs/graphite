@@ -2,9 +2,9 @@
 
 ## Choosing a format
 
-The editor stores the same v6 drawing in GRPH 1.0 or JSON. **Хранение и перенос → Формат новых конспектов** controls new drawings only. On the open drawing's card, use **Проверить файл** to verify the saved version. Both formats use `.graphite` or `.gph`.
+The editor stores v6 drawings in GRPH 1.0 or JSON and v7 drawings in [GRPH 1.1](grph-1.1.md) or JSON. **Хранение и перенос → Формат новых конспектов** controls new drawings only. On the open drawing's card, use **Проверить файл** to verify the saved version. Both formats use `.graphite` or `.gph`.
 
-Before switching a shared vault to GRPH, check that every device can verify and reopen a GRPH test copy. The published 0.19.6 plugin reads JSON only. To return to that version, select JSON for new files and convert existing GRPH drawings while the newer plugin is installed.
+Before switching a shared vault to GRPH, check that every device can verify and reopen a GRPH test copy. The published 0.19.6 plugin reads v6 JSON. For a v7 drawing, restore the verified backup from before the first website save to a separate file. Converting a v7 drawing to JSON preserves v7. For v6 drawings, select JSON for new files and convert existing GRPH 1.0 drawings while the newer plugin is installed.
 
 - For one drawing, choose **Изменить формат → Читаемый JSON** on its card.
 - For multiple drawings, open **Папка или хранилище**, select a folder or **Всё хранилище**, then choose **Преобразовать в JSON**. The default **Создать копии в JSON** exports separate files and keeps the originals in their current format.
@@ -47,8 +47,8 @@ python tools/graphite.py export-tree Notes --out JSON-export --dry-run --verify
 python tools/graphite.py export-tree Notes --out JSON-export --verify
 ```
 
-`inspect` checks metadata, `verify` checks all blocks. `export` reconstructs the full saved tree, including concealed answers, archived ink, extensions and calibration. Referenced Markdown files remain external. A JSON export keeps the logical schema and point precision. Back up the original bytes to preserve formatting. Compression provides no confidentiality. `pack` requires v6. Convert legacy schemas explicitly in the editor on a copy first. The reference packer prioritizes simplicity and allocates the full tree. The GRPH exporter seeks to blocks and caches eight decoded blocks. Metadata and ordinary JSON inputs must fit memory.
+`inspect` checks metadata, `verify` checks all blocks. `export` reconstructs the full saved tree, including concealed answers, archived ink, extensions and calibration. Referenced Markdown files remain external. A JSON export keeps the logical schema and point precision. Back up the original bytes to preserve formatting. Compression provides no confidentiality. `pack` requires v6 or v7. Convert legacy schemas explicitly in the editor on a copy first. The reference packer prioritizes simplicity and allocates the full tree. The GRPH exporter seeks to blocks and caches eight decoded blocks. Metadata and ordinary JSON inputs must fit memory.
 
 Exit codes are 0 for success, 2 for usage, 3 for incompatible data, 4 for damaged data, 5 for I/O or destination collision, 6 for resource limits and 7 for partial tree export. Successful tree output keeps relative paths and appends `.json` to each original filename. Errors go to stderr. Publication uses a sibling temporary file and a no-replace filesystem operation. On Unix the output filesystem must support hard links.
 
-See [GRPH 1.0](grph-1.0.md), the [v6 storage schema](graphite-v6.schema.json), and the [synthetic fixture generator](../../scripts/fixtures/storage/document.js). Run `bun test scripts/storage.test.js` for both conversion directions, integrity failures and incremental writes.
+See [GRPH 1.0](grph-1.0.md) with [schema v6](graphite-v6.schema.json), [GRPH 1.1](grph-1.1.md) with [schema v7](graphite-v7.schema.json), and the [synthetic fixture generator](../../scripts/fixtures/storage/document.js). Run `bun test scripts/storage.test.js` for both conversion directions, integrity failures and incremental writes.

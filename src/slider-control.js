@@ -70,11 +70,15 @@ class SliderControl {
       if (options.cancelOnBlur) this.cancel(); else if (this.keyboard) this.finish("blur");
     };
     this.slider.addEventListener("blur", this.onBlur);
+    if (options.cacheRail) {
+      this.invalidateRail = () => { if (this.pointer) this.pointer.rect = null; };
+    }
     this.motionChange = () => { if (view.motionQuery?.matches) { this.position(this.index, true); this.setExpanded(this.expanded, true); } };
     view.motionQuery?.addEventListener?.("change", this.motionChange);
     this.refresh(); this.setExpanded(false, true);
     if (this.defaultLabel && this.win.ResizeObserver) {
       this.labelObserver = new this.win.ResizeObserver(() => {
+        this.invalidateRail?.();
         if (this.labelFrame !== null || this.suspended || this.destroyed) return;
         this.labelFrame = this.win.requestAnimationFrame(() => {
           this.labelFrame = null;
@@ -82,6 +86,7 @@ class SliderControl {
         });
       });
       this.labelObserver.observe(this.element);
+      if (options.cacheRail) this.labelObserver.observe(this.rail);
     }
   }
   now() { return this.win.performance.now(); }
@@ -202,13 +207,21 @@ class SliderControl {
     this.index = index; this.mixed = false; this.describe(); this.position(index); this.session.update(this.valueAt(index));
   }
   coordinate(event, initial = false) {
-    const rect = this.rail.getBoundingClientRect(), width = rect.width || rect.right - rect.left;
+    const rect = this.pointer?.rect || this.rail.getBoundingClientRect(), width = rect.width || rect.right - rect.left;
     if (!(width > 0)) return;
+    if (this.pointer && this.options.cacheRail) this.pointer.rect = rect;
     const value = this.clamp(this.pointer?.onThumb ? this.pointer.startIndex + (event.clientX - this.pointer.startX) / width * this.steps : (event.clientX - rect.left) / width * this.steps);
     const next = Math.round(value), hysteresis = Math.min(.12, 2 / width * this.steps);
     if (initial || Math.abs(value - this.index) >= .5 + hysteresis) this.choose(next);
   }
   consume(event) { event.preventDefault(); event.stopPropagation?.(); }
+  watchRail(active) {
+    if (!this.invalidateRail || !!this.watchingRail === active) return;
+    this.watchingRail = active;
+    const method = active ? 'addEventListener' : 'removeEventListener';
+    this.win[method]?.('resize', this.invalidateRail);
+    this.doc[method]?.('scroll', this.invalidateRail, true);
+  }
   handlePointer(event) {
     if (this.pointer) {
       this.consume(event);
@@ -216,7 +229,7 @@ class SliderControl {
       if (event.type === "pointermove" || event.type === "pointerrawupdate") this.coordinate(event);
       if (["pointerup", "pointercancel", "lostpointercapture"].includes(event.type)) {
         if (event.type === "pointerup") this.coordinate(event);
-        const pointer = this.pointer; this.pointer = null;
+        const pointer = this.pointer; this.pointer = null; this.watchRail(false);
         if (event.type === "pointerup") this.finish("pointer"); else this.cancel();
         if (pointer.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
       }
@@ -231,6 +244,7 @@ class SliderControl {
     this.slider.focus?.({ preventScroll: true });
     const onThumb = this.thumb.contains(event.target);
     this.pointer = { id: event.pointerId, onThumb, startX: event.clientX, startIndex: this.index, capture: this.slider };
+    this.watchRail(true);
     this.setExpanded(true);
     try { this.slider.setPointerCapture(event.pointerId); } catch {}
     if (!onThumb) this.coordinate(event, true);
@@ -259,11 +273,13 @@ class SliderControl {
   }
   refreshAfterEdit() { const state = this.session.state(); this.index = this.clamp((state[this.options.valueKey || "value"] - this.min) / this.options.step); this.mixed = state.mixed; this.describe(); this.position(this.index); }
   cancel() {
+    this.watchRail(false);
     const pointer = this.pointer; this.pointer = null; this.keyboard = false; this.session.cancel(); this.refresh(); this.setExpanded(false);
     if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
     this.options.onCancel?.();
   }
   suspend() {
+    this.watchRail(false);
     this.suspended = true;
     const pointer = this.pointer; this.pointer = null; this.keyboard = false; this.session.cancel();
     if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);

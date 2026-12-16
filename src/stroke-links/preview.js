@@ -1,5 +1,5 @@
 const { renderPreviewSnapshot } = require("../obsidian-files/static-preview");
-const { visibleInk } = require("../comments/visibility");
+const { visibleInk, selectableInk } = require("../comments/visibility");
 const { strokeIdentityIds, resolvesStroke } = require("../../engine/stroke-identity");
 const { previewStroke, previewInkBounds, mergeBounds, highlightCoverage, renderHighlightCoverage,
   concealmentMask, highlightFilter } = require("../preview-ink");
@@ -28,11 +28,21 @@ class StrokeLinkPreview {
     const element=doc.createElement("div");element.className="graphite-link-preview";
     element.setAttribute("role","tooltip");element.setAttribute("aria-label","Предпросмотр ссылки");
     const tags=view.engine.tags?.selection(link.sourceStrokeIds)||[];
-    const files=view.engine.files?.selection(link.sourceStrokeIds)||[];
+    const exposed=link.hitId===undefined ? selectableInk(view,view.engine.links.resolve(link.sourceStrokeIds)).flatMap(strokeIdentityIds)
+      : this.controller.exposedSources(link,link.hitId);
+    const files=link.tagOnly ? [] : view.engine.destinations.selection(exposed);
     const reads=[],destinations=new Set();
     if(files.length) {
       const list=doc.createElement("div");list.className="graphite-preview-files";
       for(const target of files) {
+        if(target.kind==='web'){
+          const {host,path}=require('../../engine/web-links').webLabel(target);
+          const row=doc.createElement('button');row.type='button';row.className='graphite-preview-site';row.dir='ltr';
+          row.textContent=`↗ ${host} · ${path} · Внешняя ссылка`;
+          row.setAttribute('aria-label',`Открыть ${host} в браузере · ${path}`);
+          const open=this.controller.webAction(link.id,target,link.hitId);
+          row.addEventListener('click',()=>{if(this.element===element)open();});list.appendChild(row);continue;
+        }
         const row=doc.createElement("a");row.href="#";row.textContent=target.alias?`${target.alias} · ${target.linkText}`:target.linkText;
         const exists=view.app.metadataCache.getFirstLinkpathDest(target.linkText.split("#")[0],view.file?.path||"");
         row.title=exists?target.linkText:"Файл не найден";
@@ -93,7 +103,7 @@ class StrokeLinkPreview {
       const mask=concealmentMask(svg,concealed,create,{minX:box.minX-pad,minY:box.minY-pad,maxX:box.maxX+pad,maxY:box.maxY+pad});
       for(const {stroke,width}of targets) {
         const path=create("path",previewStroke(stroke,width,view.contentEl,{tagged:view.engine.tags?.tags(stroke).length>0,
-          linked:!!view.linkVisualIds?.has(stroke.id)||view.engine.links.all.concat(view.engine.files?.all||[]).some(group=>resolvesStroke(stroke,new Set(group.sourceStrokeIds))),override:view.colorPicker?.colorFor(stroke)}));
+          linked:!!view.linkVisualIds?.has(stroke.id)||view.engine.links.all.concat(view.engine.files?.all||[],view.engine.document.webLinks||[]).some(group=>resolvesStroke(stroke,new Set(group.sourceStrokeIds))),override:view.colorPicker?.colorFor(stroke)}));
         if(mask)path.setAttribute("mask",mask);svg.appendChild(path);
       }
       view.flashcards?.renderer.renderDetached(svg,box);

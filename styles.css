@@ -5,6 +5,32 @@
   container: graphite-view / inline-size;
 }
 
+.graphite-beginner-hint {
+  margin-left: auto;
+  margin-right: 4px;
+  margin-bottom: 12px;
+  z-index: 2;
+  box-sizing: border-box;
+  max-width: min(540px, 100% - 8px);
+  padding: 2px 5px;
+  border-radius: 5px;
+  font: 11px/15px var(--font-interface, sans-serif);
+  text-align: right;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  opacity: .6;
+  color: black;
+  background: rgb(255 255 255 / 30%);
+  text-shadow: 0 0 2px var(--background-primary);
+  user-select: none;
+  pointer-events: none;
+}
+.graphite-beginner-hint[hidden] { display: none; }
+.theme-dark .graphite-beginner-hint { color: white; background: rgb(0 0 0 / 30%); }
+@media (forced-colors: active) {
+  .graphite-view-content .graphite-beginner-hint { color: CanvasText; background: Canvas; opacity: 1; text-shadow: none; }
+}
+
 /* Settings inherit the live Obsidian theme, including popout windows. */
 .modal.graphite-settings-modal {
   width: min(1120px, 96vw);
@@ -510,12 +536,14 @@
 
 .graphite-scroll.is-pie,
 .graphite-scroll.is-pie :is(button, input, a, [role="button"], [data-graphite-ui], foreignObject *),
-.graphite-scroll.has-graphite-canvas-cursor,
-.graphite-scroll.has-graphite-canvas-cursor :is(button, input, a, [role="button"], [data-graphite-ui], foreignObject *) {
+.graphite-scroll.has-graphite-canvas-cursor {
   cursor: none !important;
 }
+.graphite-scroll.has-graphite-canvas-cursor foreignObject { cursor: default; }
+.graphite-scroll.has-graphite-canvas-cursor :is(a,button,[role="button"]) { cursor: pointer; }
+.graphite-scroll.has-graphite-canvas-cursor :is(input,textarea) { cursor: text; }
 
-.graphite-canvas-cursor {
+.graphite-canvas-cursor, .graphite-cursor-sample {
   position: fixed;
   left: 0;
   top: 0;
@@ -530,6 +558,14 @@
   will-change: transform;
 }
 
+.graphite-cursor-sample { display:block; position:static; will-change:auto; flex:none; }
+.graphite-cursor-sample[data-cursor="none"] { background:none; }
+:is(.graphite-canvas-cursor,.graphite-cursor-sample)[data-cursor="hollow-dot"] {
+  background-image:radial-gradient(circle, transparent 2px, white 2px 3px, transparent 3px);
+}
+:is(.graphite-canvas-cursor,.graphite-cursor-sample)[data-cursor="filled-dot"] {
+  background-image:radial-gradient(circle, white 3px, transparent 3px);
+}
 .graphite-canvas-cursor[hidden] {
   display: none;
 }
@@ -883,7 +919,16 @@
   border: 1px solid var(--interactive-accent);
 }
 .graphite-tool-status[hidden] { display: none; }
-.has-field-tool .graphite-svg { cursor: crosshair; }
+.graphite-pen-save-status:not(:empty) {
+  padding: 6px 10px;
+  border-radius: var(--button-radius, 5px);
+  color: var(--text-normal);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+  pointer-events: none;
+}
+.graphite-pen-save-status:empty { position: absolute; }
+.has-graphite-canvas-cursor .graphite-spacing-crosshair { display: none; }
 .graphite-spacing-guides { pointer-events: none; }
 .graphite-spacing-guide { stroke: var(--interactive-accent); stroke-width: 1.75; stroke-linecap: round; stroke-opacity: .55; vector-effect: non-scaling-stroke; pointer-events: none; }
 .graphite-spacing-crosshair, .graphite-spacing-crosshair line, .graphite-spacing-position, .graphite-spacing-rotation { transform-box: view-box; transform-origin: 0 0; }
@@ -913,14 +958,19 @@
   left: 16px;
   bottom: 16px;
   right: 16px;
-  z-index: 10;
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  /* Keep the HUD anchored as the status and hint wrap onto rows above it. */
+  flex-wrap: wrap-reverse;
+  align-items: end;
   gap: 8px 16px;
   pointer-events: none;
+  /* Release the timer's space only after its fade completes. */
+  transition: padding-right 0s .25s;
 }
-.graphite-hud { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+/* The hint stays below menus. Only the controls and status need the HUD layer. */
+.graphite-hud, .graphite-tool-status, .graphite-pen-save-status { z-index: 10; }
+.graphite-timer:not(.is-hidden) ~ .graphite-bottom-bar { padding-right: 76px; transition-delay: 0s; }
+.graphite-hud { display: flex; align-items: center; gap: 8px; flex-wrap: wrap-reverse; }
 .graphite-hud-button {
   height: var(--input-height, 30px);
   box-sizing: border-box;
@@ -1358,7 +1408,6 @@
   fill-opacity: .12;
   stroke: none;
 }
-.graphite-tag-tap { opacity: .5; }
 .graphite-preview-tags { display: flex; flex-wrap: wrap; gap: 4px; color: var(--graphite-pie-ink); padding-bottom: 5px; max-width: 400px; overflow-wrap: anywhere; }
 .graphite-preview-tags .graphite-tag-chip { white-space: normal; height: auto; min-height: 23px; }
 .graphite-tag-picker {
@@ -1472,6 +1521,7 @@
 .graphite-link-menu .graphite-alternative-slot { white-space: normal; overflow-wrap: anywhere; min-height: 30px; height: auto; padding-block: 6px; }
 .graphite-preview-files { display: flex; flex-direction: column; gap: 4px; margin-block: 6px; }
 .graphite-preview-files a { color: var(--graphite-link, var(--text-accent)); font-size: 12px; overflow-wrap: anywhere; }
+.graphite-preview-files button.graphite-preview-site { text-align:left; height:auto; white-space:normal; overflow-wrap:anywhere; unicode-bidi:isolate; font-size:12px; padding:6px; }
 .graphite-static-preview { display: block; max-width: 100%; max-height: 100px; color: var(--text-normal); }
 .graphite-static-preview.is-file-preview { max-height: 180px; }
 .graphite-preview-destination { min-width: 0; }
@@ -1491,7 +1541,6 @@
 .graphite-alternative-menu.graphite-tag-compact-parent { position: static; min-width: 0; width: 43%; flex: 1 1 43%; }
 .graphite-tag-compact-parent .graphite-alternative-slot { white-space: normal; height: auto; min-height: 30px; padding: 4px; }
 @media (prefers-reduced-motion: reduce) {
-  .graphite-tag-tap { opacity: .75; }
   .graphite-tag-picker .graphite-tag-row, .graphite-tag-row::before, .graphite-tag-row::after { transition: none; }
   .graphite-file-row > span:last-child::before, .graphite-file-row > span:last-child::after { transition: none; }
   .graphite-file-row.is-folder .graphite-file-name::before { transition: none; }

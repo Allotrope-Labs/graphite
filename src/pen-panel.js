@@ -22,6 +22,7 @@ class PenPanel {
     finishMenuMotion(parent);
     this.close(); this.clearExits(); this.view.cancelTimer(); this.view.cancelPreviewWork(); this.view.markdownEmbeds?.exitReading();
     this.session = { parent, document: this.view.engine.document }; this.composing = false; this.positioned = false;
+    this.view.beginnerHint?.invalidate();
     this.element = this.doc.createElement("div"); this.element.className = "graphite-pen-panel";
     this.element.setAttribute("role", "dialog"); this.element.setAttribute("aria-label", label); this.element.setAttribute("data-graphite-ui", "true"); this.element.tabIndex = -1;
     this.doc.body.appendChild(this.element);
@@ -123,6 +124,7 @@ class PenPanel {
     const rect = this.element?.getBoundingClientRect(), opacity = this.element && this.win.getComputedStyle(this.element).opacity || "1";
     finishMenuEntrance(this.element);
     const session = this.session; this.session = null; this.stopInertia(); this.composing = false;
+    this.view.beginnerHint?.invalidate();
     const pointer = this.pointer; this.pointer = null;
     if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
     const element = this.element; this.element = null; this.backButton = null;

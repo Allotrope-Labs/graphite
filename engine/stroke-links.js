@@ -36,6 +36,7 @@ class StrokeLinks {
     if (subset && !subset.some(textOwner)) return subset;
     const referenced=new Set(this.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds))
       .concat((this.engine.document.fileLinks || []).flatMap(group => group.sourceStrokeIds))
+      .concat((this.engine.document.webLinks || []).flatMap(group => group.sourceStrokeIds))
       .concat((this.engine.document.strokeTags || []).flatMap(group => group.strokeIds))
       .concat((this.engine.document.strokeWidthModifiers || []).flatMap(group => group.strokeIds),
         (this.engine.document.strokeColorGroups || []).flatMap(group => group.strokeIds), this.engine.editingInkIds || []));
@@ -87,10 +88,10 @@ function pruneStrokeLinks(document) {
   return require('./cooperative').drain(pruneLinkSteps(document));
 }
 function* pruneLinkSteps(document) {
-  const keys=['strokeLinks','fileLinks','strokeTags','strokeWidthModifiers','flashcards','strokeColorGroups','markdownEmbeds'];
+  const keys=['strokeLinks','fileLinks','webLinks','strokeTags','strokeWidthModifiers','flashcards','strokeColorGroups','markdownEmbeds'];
   if (!keys.some(key=>document[key]?.length)) return;
   const available=yield* retainedIndexSteps(document);
-  for (const prune of [pruneFileLinks,pruneStrokeTags,pruneStrokeWidthModifiers,pruneFlashcards,
+  for (const prune of [pruneFileLinks,require('./web-links').pruneWebLinks,pruneStrokeTags,pruneStrokeWidthModifiers,pruneFlashcards,
     pruneStrokeColorGroups,require('./markdown-embeds').pruneMarkdownEmbeds]) {
     yield;
     prune(document,available);
