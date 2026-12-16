@@ -2631,11 +2631,11 @@ var require_primitives = __commonJS((exports2, module2) => {
       amplitude: Math.hypot(coefficients[2], coefficients[3])
     };
   }
-  function smoothSeries(values, window) {
-    if (!Number.isFinite(window) || window < 3 || values.length < window) {
+  function smoothSeries(values, window2) {
+    if (!Number.isFinite(window2) || window2 < 3 || values.length < window2) {
       return values.slice();
     }
-    const radius = Math.floor(window / 2);
+    const radius = Math.floor(window2 / 2);
     return values.map((_, index) => {
       let sum = 0;
       let count = 0;
@@ -9273,6 +9273,215 @@ var require_serialization = __commonJS((exports2, module2) => {
   module2.exports = { serializeSteps, encodeUtf8, parseSteps };
 });
 
+// engine/storage/primitives.js
+var require_primitives2 = __commonJS((exports2, module2) => {
+  var MAGIC = Uint8Array.of(71, 82, 80, 72, 13, 10, 26, 10);
+  var BLOCK = 262144;
+  var DIRECTORY = 16 * 1024 * 1024;
+  var COUNT = 1e5;
+  var LIMITS = { file: 512 * 1024 * 1024, metadata: 96 * 1024 * 1024, decoded: 256 * 1024 * 1024, points: 3000000 };
+  var PARTIAL = Symbol("Graphite read-only subset");
+  var representable = (n) => Number.isFinite(n) && Math.abs(n) < 2 ** 53;
+  function equalTree(a, b) {
+    if (Object.is(a, b))
+      return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b))
+      return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && equalTree(a[k], b[k]));
+  }
+
+  class StorageError extends Error {
+    constructor(code, message, context = {}) {
+      super(`Graphite [${code}] ${message}`);
+      this.code = code;
+      Object.assign(this, context);
+    }
+  }
+  function check(ok, message, code = "INVALID", context) {
+    if (!ok)
+      throw new StorageError(code, message, context);
+  }
+  function bytes(b) {
+    return ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b);
+  }
+  function exact(b) {
+    b = bytes(b);
+    return b.byteOffset === 0 && b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer;
+  }
+  function join(list) {
+    const result = new Uint8Array(list.reduce((n, b) => n + b.length, 0));
+    let pos = 0;
+    for (const b of list) {
+      result.set(b, pos);
+      pos += b.length;
+    }
+    return result;
+  }
+  function equal(a, b) {
+    if (a.length !== b.length)
+      return false;
+    for (let i = 0;i < a.length; i++)
+      if (a[i] !== b[i])
+        return false;
+    return true;
+  }
+  function hex(data) {
+    return Array.from(data, (x) => x.toString(16).padStart(2, "0")).join("");
+  }
+  async function digest(data) {
+    check(globalThis.crypto?.subtle, "SHA-256 unavailable", "UNSUPPORTED");
+    return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes(data)));
+  }
+  var sha = async (data) => hex(await digest(data));
+  var utf8 = (text2) => new TextEncoder().encode(text2);
+  function text(data, allowBOM = false) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: !allowBOM }).decode(data);
+    } catch {
+      throw new StorageError("INVALID", "Invalid UTF-8");
+    }
+  }
+  function checkJSONTokens(source) {
+    const stack = [];
+    for (let i = 0;i < source.length; i++) {
+      const c = source.charCodeAt(i);
+      if (c === 34) {
+        const start = i;
+        let escaped = false;
+        while (++i < source.length && source.charCodeAt(i) !== 34)
+          if (source.charCodeAt(i) === 92) {
+            escaped = true;
+            i++;
+          }
+        let j = i + 1;
+        while (source.charCodeAt(j) <= 32)
+          j++;
+        if (source[j] === ":") {
+          const keys = stack.at(-1), key = escaped ? JSON.parse(source.slice(start, i + 1)) : source.slice(start + 1, i);
+          if (!keys || keys.has(key))
+            throw new StorageError("INVALID", `Duplicate or misplaced key at ${start}`);
+          keys.add(key);
+        }
+      } else if (c === 123 || c === 91) {
+        check(stack.length < 128, "JSON depth", "LIMIT");
+        stack.push(c === 123 ? new Set : null);
+      } else if (c === 125 || c === 93)
+        stack.pop();
+      else if (c === 45 || c >= 48 && c <= 57) {
+        const start = i;
+        let exponent = false;
+        while (i + 1 < source.length) {
+          const n = source.charCodeAt(i + 1);
+          if (n === 69 || n === 101)
+            exponent = true;
+          else if (!(n === 45 || n === 43 || n === 46 || n >= 48 && n <= 57))
+            break;
+          i++;
+        }
+        if (i - start >= 14 || exponent) {
+          const token = source.slice(start, i + 1), value = Number(token);
+          if (!representable(value) || value === 0 && /[1-9]/.test(token.split(/[eE]/)[0]))
+            throw new StorageError("NUMBER", `Unrepresentable number at ${start}`);
+        }
+      }
+    }
+  }
+  function parseJSON(source) {
+    checkJSONTokens(source);
+    try {
+      return JSON.parse(source);
+    } catch {
+      throw new StorageError("INVALID", "Invalid JSON");
+    }
+  }
+  function stringify(value, pretty = false) {
+    check(!value?.[PARTIAL], "Partial document", "PARTIAL");
+    let negative = false;
+    const result = JSON.stringify(value, (_, v) => {
+      if (typeof v === "number") {
+        check(Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v)), "Invalid number", "NUMBER");
+        if (Object.is(v, -0))
+          negative = true;
+      }
+      return v;
+    }, pretty ? 2 : undefined);
+    if (!negative)
+      return result;
+    let marker = "@graphite-negative-zero";
+    while (result.includes(marker))
+      marker += "!";
+    return JSON.stringify(value, (_, v) => Object.is(v, -0) ? marker : v, pretty ? 2 : undefined).replaceAll(JSON.stringify(marker), "-0");
+  }
+  function sourceOf(data) {
+    if (typeof data?.read === "function")
+      return data;
+    const b = typeof data === "string" ? utf8(data) : bytes(data);
+    return { size: b.length, read: (offset, n) => b.subarray(offset, offset + n) };
+  }
+  async function read(source, offset, n, signal) {
+    signal?.throwIfAborted();
+    check(Number.isSafeInteger(offset) && offset >= 0 && n >= 0 && offset + n <= source.size, "Read outside file");
+    const data = bytes(await source.read(offset, n, signal));
+    signal?.throwIfAborted();
+    check(data.length === n, "Short read", "IO", { offset });
+    return data;
+  }
+  async function transform(data, stream, limit) {
+    const reader = new Blob([data]).stream().pipeThrough(stream).getReader(), chunks = [];
+    let length = 0;
+    try {
+      for (;; ) {
+        const { value, done } = await reader.read();
+        if (done)
+          break;
+        length += value.length;
+        if (length > limit) {
+          await reader.cancel();
+          throw new StorageError("LIMIT", "Block exceeds declared length");
+        }
+        chunks.push(value);
+      }
+      return join(chunks);
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  async function compress(data) {
+    if (typeof CompressionStream !== "function")
+      return data;
+    const zipped = await transform(data, new CompressionStream("gzip"), BLOCK * 2);
+    return zipped.length < data.length ? zipped : data;
+  }
+  function memberEnd(data) {
+    const flags = data[3];
+    let p = 10;
+    if (flags & 4)
+      p += 2 + data[p] + 256 * data[p + 1];
+    for (const bit of [8, 16])
+      if (flags & bit) {
+        while (p < data.length && data[p] !== 0)
+          p++;
+        p++;
+      }
+    if (flags & 2)
+      p += 2;
+    check(p + 8 < data.length, "Truncated gzip header");
+    const { engine } = require("node:zlib").inflateRawSync(data.subarray(p), { info: true, maxOutputLength: BLOCK });
+    return p + engine.bytesWritten + 8;
+  }
+  async function inflate(data, n) {
+    check(data.length >= 18 && new DataView(data.buffer, data.byteOffset, data.length).getUint32(data.length - 4, true) === n, "Invalid gzip length");
+    check(typeof DecompressionStream === "function", "gzip unavailable", "UNSUPPORTED");
+    if (typeof window === "undefined" && globalThis.process?.versions?.node)
+      check(memberEnd(data) === data.length, "Trailing gzip data");
+    const out = await transform(data, new DecompressionStream("gzip"), n);
+    check(out.length === n, "Incorrect decoded length");
+    return out;
+  }
+  module2.exports = { MAGIC, BLOCK, DIRECTORY, COUNT, LIMITS, PARTIAL, representable, equalTree, StorageError, check, bytes, exact, join, equal, hex, digest, sha, utf8, text, checkJSONTokens, parseJSON, stringify, sourceOf, read, compress, inflate };
+});
+
 // engine/symbol-templates.js
 var require_symbol_templates = __commonJS((exports2, module2) => {
   var { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require_symbol_catalog();
@@ -11084,14 +11293,17 @@ var require_document = __commonJS((exports2, module2) => {
     }
     static *readSteps(raw, options = {}) {
       let document = new GraphiteDocument(options);
-      if (typeof raw !== "string" || raw.trim() === "") {
+      const verified = raw?.verifiedGraphiteTree;
+      if (verified?.[require_primitives2().PARTIAL])
+        throw Error("Неполная геометрия Graphite");
+      if (!verified && (typeof raw !== "string" || raw.trim() === "")) {
         return document;
       }
       const deferred = options.sliced ? new Map : null;
       const invalidJSON = (cause) => new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause });
       let data;
       try {
-        data = deferred ? yield* require_serialization().parseSteps(raw, undefined, deferred) : JSON.parse(raw);
+        data = verified || (deferred ? yield* require_serialization().parseSteps(raw, undefined, deferred) : JSON.parse(raw));
       } catch (error) {
         throw invalidJSON(error);
       }
@@ -17518,6 +17730,178 @@ var require_background_processor = __commonJS((exports2, module2) => {
   module2.exports = { createBackgroundProcessor };
 });
 
+// engine/storage/container.js
+var require_container = __commonJS((exports2, module2) => {
+  var { MAGIC, BLOCK, DIRECTORY, COUNT, LIMITS, check, join, equal, digest, sha, hex, utf8, text, parseJSON, read, sourceOf, compress, inflate } = require_primitives2();
+  async function openContainer(input, { signal, limits = {}, fingerprint = false } = {}) {
+    const source = sourceOf(input), budget = { ...LIMITS, ...limits };
+    check(Number.isSafeInteger(source.size) && source.size > 0, "Empty or invalid file");
+    check(source.size <= budget.file, "File size", "LIMIT");
+    const h = await read(source, 0, Math.min(64, source.size), signal);
+    if (!equal(h.subarray(0, 8), MAGIC)) {
+      const data = await read(source, 0, source.size, signal), raw = text(data, true);
+      check(/^[\t\r\n ]*[\[{]/.test(raw), "Unknown file format");
+      const hash = fingerprint && globalThis.crypto?.subtle ? await sha(data) : null;
+      signal?.throwIfAborted();
+      return { format: "json", raw, budget, fingerprint: hash };
+    }
+    check(h.length === 64, "Truncated header");
+    const v = new DataView(h.buffer, h.byteOffset, 64), n = v.getUint32(16, true);
+    check(v.getUint16(8, true) === 1 && !v.getUint16(10, true) && !v.getUint32(12, true) && !v.getUint32(20, true), "GRPH version or flags", "UNSUPPORTED");
+    check(n > 0 && n <= DIRECTORY && v.getBigUint64(24, true) === BigInt(source.size), "Invalid file length");
+    const dir = await read(source, 64, n, signal);
+    check(equal(h.subarray(32), await digest(join([h.subarray(0, 32), dir]))), "Directory checksum", "HASH");
+    const index = parseJSON(text(dir));
+    check(index?.schema === 6 && Object.keys(index).length === 2, "Unsupported document schema", "UNSUPPORTED");
+    check(Array.isArray(index.blocks) && index.blocks.length && index.blocks.length <= COUNT, "Block count", "LIMIT");
+    let at = 0, decoded = 0, metadata = 0, points = 0;
+    const entries = new Map, meta = [];
+    for (const row of index.blocks) {
+      check(Array.isArray(row) && row.length === 7, "Invalid directory row");
+      const [id, type, mode, offset, size, length, hash] = row;
+      check([id, offset, size, length].every(Number.isSafeInteger) && id > 0 && id <= 4294967295 && !entries.has(id), "Invalid block id or integer");
+      check(["meta", "ink", "samples"].includes(type) && ["raw", "gzip"].includes(mode), "Unknown block type or codec", "UNSUPPORTED", { id });
+      check(offset === at && size > 0 && size <= BLOCK && length > 0 && length <= BLOCK && (mode !== "raw" || size === length) && typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash), "Invalid block entry", "INVALID", { id });
+      if (type === "meta") {
+        check(meta.length === entries.size, "Non-contiguous metadata");
+        meta.push(id);
+        metadata += length;
+      } else if (type === "ink") {
+        check(length % 33 === 0 && length <= 4096 * 33, "Ink length");
+        points += length / 33;
+      }
+      entries.set(id, { id, type, mode, offset: 64 + n + offset, size, length, hash });
+      at += size;
+      decoded += length;
+    }
+    check(meta.length > 0 && 64 + n + at === source.size, "Incomplete block directory");
+    check(metadata <= budget.metadata, "Metadata budget", "LIMIT");
+    async function block(id, abort = signal) {
+      const entry = entries.get(id);
+      check(entry, "Missing block");
+      const data = await read(source, entry.offset, entry.size, abort);
+      check(await sha(data) === entry.hash, "Block checksum", "HASH", entry);
+      abort?.throwIfAborted();
+      return entry.mode === "raw" ? data : inflate(data, entry.length);
+    }
+    const parts = [];
+    for (const id of meta)
+      parts.push(await block(id));
+    const tree = parseJSON(text(join(parts)));
+    return { format: "grph", entries, block, tree, budget, decoded, points, metadata, fingerprint: hex(h.subarray(32)) };
+  }
+
+  class BlockWriter {
+    constructor({ previous, signal, raw = false, limits = {} } = {}) {
+      this.previous = previous;
+      this.signal = signal;
+      this.raw = raw;
+      this.budget = { ...LIMITS, ...limits };
+      this.blocks = new Map;
+      this.next = previous?.next || 1;
+      this.reused = 0;
+      this.encoded = 0;
+      this.assignments = new Map;
+      this.lists = [];
+      this.meta = [];
+    }
+    allocate() {
+      check(this.next <= 4294967295, "Block id exhausted", "LIMIT");
+      return this.next++;
+    }
+    async add(id, type, plain) {
+      this.signal?.throwIfAborted();
+      check(plain.length && plain.length <= BLOCK && !this.blocks.has(id) && this.blocks.size < COUNT, "Block size/count", "LIMIT");
+      const key = await sha(plain), old = this.previous?.blocks.get(id);
+      if (old?.key === key && old.type === type && (!this.raw || old.mode === "raw") && await sha(old.data) === old.hash) {
+        this.blocks.set(id, old);
+        this.reused++;
+        return;
+      }
+      const data = this.raw ? plain : await compress(plain);
+      this.blocks.set(id, { type, data, key, hash: data === plain ? key : await sha(data), mode: data === plain ? "raw" : "gzip", length: plain.length });
+      if (type === "ink")
+        this.encoded++;
+    }
+    async finish(metadata) {
+      check(metadata.length <= this.budget.metadata, "Metadata size", "LIMIT");
+      for (let i = 0;i < metadata.length; i += BLOCK) {
+        const id = this.previous?.meta[this.meta.length] ?? this.allocate();
+        this.meta.push(id);
+        await this.add(id, "meta", metadata.slice(i, i + BLOCK));
+      }
+      const rows = [], payload = [];
+      let at = 0, decoded = 0;
+      const order = [...this.meta, ...Array.from(this.blocks.keys()).filter((id) => this.blocks.get(id).type !== "meta")];
+      for (const id of order) {
+        const { type, data, mode, length, hash } = this.blocks.get(id);
+        rows.push([id, type, mode, at, data.length, length, hash]);
+        payload.push(data);
+        at += data.length;
+        decoded += length;
+      }
+      const index = utf8(JSON.stringify({ schema: 6, blocks: rows })), size = 64 + index.length + at;
+      check(index.length <= DIRECTORY && size <= this.budget.file && decoded <= this.budget.decoded, "Container size", "LIMIT");
+      const header = new Uint8Array(64), v = new DataView(header.buffer);
+      header.set(MAGIC);
+      v.setUint16(8, 1, true);
+      v.setUint32(16, index.length, true);
+      v.setBigUint64(24, BigInt(size), true);
+      header.set(await digest(join([header.subarray(0, 32), index])), 32);
+      this.signal?.throwIfAborted();
+      const { blocks, next, assignments, lists, meta, reused, encoded } = this;
+      return { bytes: join([header, index, ...payload]), cache: { blocks, next, assignments, lists, meta }, stats: { reused, encoded, blocks: blocks.size, decoded } };
+    }
+  }
+  module2.exports = { openContainer, BlockWriter };
+});
+
+// engine/storage/points.js
+var require_points = __commonJS((exports2, module2) => {
+  var { check, representable } = require_primitives2();
+  var FIELDS = ["x", "y", "pressure", "t"];
+  function packable(p) {
+    return p && typeof p === "object" && !Array.isArray(p) && FIELDS.every((k) => Object.hasOwn(p, k) && representable(p[k])) && p.pressure >= 0 && p.pressure <= 1 && (!Object.hasOwn(p, "move") || p.move === true) && Object.keys(p).length === (p.move ? 5 : 4);
+  }
+  function encodePoints(points) {
+    const n = points.length, rows = new Uint8Array(n * 33), view = new DataView(rows.buffer), result = new Uint8Array(rows.length);
+    for (let i = 0;i < n; i++) {
+      const p = points[i];
+      for (let c = 0;c < 4; c++)
+        view.setFloat64(i * 33 + c * 8, p[FIELDS[c]], true);
+      rows[i * 33 + 32] = p.move ? 1 : 0;
+    }
+    for (let c = 0;c < 33; c++) {
+      let last = 0;
+      for (let i = 0;i < n; i++) {
+        const v = rows[i * 33 + c];
+        result[c * n + i] = v - last;
+        last = v;
+      }
+    }
+    return result;
+  }
+  function decodePoints(data) {
+    const n = data.length / 33;
+    check(Number.isInteger(n) && n > 0 && n <= 4096, "Invalid point block");
+    const rows = new Uint8Array(data.length), view = new DataView(rows.buffer), result = [];
+    for (let c = 0;c < 33; c++) {
+      let v = 0;
+      for (let i = 0;i < n; i++)
+        rows[i * 33 + c] = v += data[c * n + i];
+    }
+    for (let i = 0;i < rows.length; i += 33) {
+      const p = { x: view.getFloat64(i, true), y: view.getFloat64(i + 8, true), pressure: view.getFloat64(i + 16, true), t: view.getFloat64(i + 24, true) };
+      check(rows[i + 32] <= 1 && packable(p), "Invalid pressure, coordinates or move flag");
+      if (rows[i + 32])
+        p.move = true;
+      result.push(p);
+    }
+    return result;
+  }
+  module2.exports = { packable, encodePoints, decodePoints };
+});
+
 // engine/tag-projection.js
 var require_tag_projection = __commonJS((exports2, module2) => {
   var { normalizeTag, tagKey } = require_tag_names();
@@ -17626,21 +18010,464 @@ var require_tag_projection = __commonJS((exports2, module2) => {
   module2.exports = { tagProjection };
 });
 
+// engine/storage/reader.js
+var require_reader = __commonJS((exports2, module2) => {
+  var { openContainer } = require_container();
+  var { decodePoints } = require_points();
+  var { text, parseJSON, check, stringify, PARTIAL } = require_primitives2();
+  var { readFieldProfile } = require_field_profile();
+  var { drain } = require_cooperative();
+  var object = (x) => x && typeof x === "object" && !Array.isArray(x);
+  function validate(tree, legacy = false) {
+    return drain(validateSteps(tree, legacy));
+  }
+  function* validateSteps(tree, legacy = false) {
+    if (legacy && Array.isArray(tree))
+      return;
+    check(object(tree), "Expected document");
+    if (legacy && (!Object.hasOwn(tree, "version") || Number.isInteger(tree.version) && tree.version >= 0 && tree.version < 6)) {
+      check((!Object.hasOwn(tree, "format") || tree.format === "graphite") && ["strokes", "nodes", "wetStrokes"].some((k) => Array.isArray(tree[k])), "Unknown legacy document");
+      return;
+    }
+    check(tree.format === "graphite" && tree.version === 6, "Unsupported document", "UNSUPPORTED");
+    readFieldProfile(tree.fieldProfile);
+    const samples = tree.recognitionProfile?.symbols?.samples;
+    if (legacy && samples !== undefined)
+      check(Array.isArray(samples), "Invalid samples");
+    check(Number.isFinite(tree.canvas?.cellSize) && tree.canvas.cellSize >= 4 && tree.canvas.cellSize <= 128, "Invalid canvas");
+    for (const key of ["contentReserves", "strokeLinks", "strokeTags", "fileLinks", "markdownEmbeds", "flashcards", "highlights", "separations", "strokeWidthModifiers", "strokeColorGroups"])
+      if (Object.hasOwn(tree, key))
+        check(Array.isArray(tree[key]), `Invalid ${key}`);
+    const reserves = new Set;
+    for (const area of [tree, ...tree.contentReserves || []]) {
+      check(Array.isArray(area?.wetStrokes) && Array.isArray(area.nodes), "Invalid strokes or nodes");
+      if (area !== tree) {
+        const polygon = area.placement?.polygon;
+        check(typeof area.id === "string" && area.id && !reserves.has(area.id) && Array.isArray(polygon) && polygon.length === 4 && polygon.every((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y)), "Invalid reserve");
+        reserves.add(area.id);
+      }
+      const ids = new Set, nodes = new Set;
+      for (const node of area.nodes) {
+        check(typeof node?.id === "string" && node.id && !nodes.has(node.id) && Array.isArray(node.strokes) && node.strokes.length, "Invalid or duplicate node");
+        nodes.add(node.id);
+      }
+      for (const strokes of [area.wetStrokes, ...area.nodes.map((n) => n.strokes)])
+        for (const s of strokes) {
+          if (ids.size % 64 === 0)
+            yield;
+          check(typeof s?.id === "string" && s.id && !ids.has(s.id), "Invalid or duplicate stroke");
+          ids.add(s.id);
+          if (Array.isArray(s.points))
+            check(s.points.length && s.points.every((p) => Array.isArray(p) ? Number.isFinite(p[0]) && Number.isFinite(p[1]) : Number.isFinite(p?.x) && Number.isFinite(p?.y)), "Invalid point");
+          else
+            check(!legacy && object(s.points), "Missing geometry");
+        }
+    }
+  }
+  function references({ tree, entries }) {
+    validate(tree);
+    const intervals = new Map, lists = new Set, refs = new Map;
+    for (const area of [tree, ...tree.contentReserves || []])
+      for (const strokes of [area.wetStrokes, ...area.nodes.map((n) => n.strokes)])
+        for (const s of strokes) {
+          if (Array.isArray(s.points))
+            continue;
+          const spans = s.points.$points;
+          check(Object.keys(s.points).length === 1 && Array.isArray(spans) && spans.length, "Invalid point reference");
+          for (const span of spans) {
+            check(Array.isArray(span) && span.length === 3 && span.every(Number.isSafeInteger), "Invalid span");
+            const [id, first, count] = span, block = entries.get(id);
+            check(block?.type === "ink" && first >= 0 && count > 0 && first <= block.length / 33 - count, "Point span outside ink");
+            if (!intervals.has(id))
+              intervals.set(id, []);
+            intervals.get(id).push(span);
+          }
+          refs.set(s, spans);
+        }
+    const samples = tree.recognitionProfile?.symbols?.samples;
+    if (samples !== undefined && !Array.isArray(samples)) {
+      check(object(samples) && Object.keys(samples).length === 1 && Array.isArray(samples.$lists) && samples.$lists.length, "Invalid samples reference");
+      for (const id of samples.$lists) {
+        check(entries.get(id)?.type === "samples" && !lists.has(id), "Duplicate or unknown samples");
+        lists.add(id);
+      }
+    }
+    for (const { id, type, length } of entries.values()) {
+      if (type === "samples")
+        check(lists.has(id), "Orphan samples");
+      if (type !== "ink")
+        continue;
+      let cursor = 0;
+      for (const [, first, count] of (intervals.get(id) || []).sort((a, b) => a[1] - b[1])) {
+        check(first === cursor, "Overlapping or missing point spans");
+        cursor += count;
+      }
+      check(cursor === length / 33, "Unreferenced geometry");
+    }
+    return { refs, lists };
+  }
+  async function openDocument(input, options = {}) {
+    const file = await openContainer(input, options);
+    const json = file.format === "json";
+    if (json) {
+      file.tree = parseJSON(file.raw);
+      validate(file.tree, true);
+    }
+    const { refs, lists } = json ? { refs: new Map, lists: new Set } : references(file), { tree, budget } = file;
+    async function materialize({ select, signal = options.signal, withSamples = !select } = {}) {
+      signal?.throwIfAborted();
+      if (json && (!select && withSamples || tree.version !== 6)) {
+        check(!select, "Legacy JSON requires full load", "UNSUPPORTED");
+        return tree;
+      }
+      if (!select && !json)
+        check(file.decoded <= budget.decoded && file.points <= budget.points, "Full document exceeds memory budget", "LIMIT");
+      const requested = new Map;
+      let used = file.metadata || 0, points = 0;
+      function strokes(list, area2, node) {
+        const result = [];
+        for (const s of list) {
+          if (select && !select(s, area2, node))
+            continue;
+          const spans = refs.get(s);
+          if (!spans) {
+            result.push(s);
+            continue;
+          }
+          const target = { ...s, points: [] };
+          result.push(target);
+          let pos = 0;
+          for (const [id, first, n] of spans) {
+            if (!requested.has(id)) {
+              const { length } = file.entries.get(id);
+              used += length;
+              points += length / 33;
+              check(used <= budget.decoded && points <= budget.points, "Point budget", "LIMIT");
+              requested.set(id, []);
+            }
+            requested.get(id).push({ target, first, n, pos });
+            pos += n;
+          }
+          target.points.length = pos;
+        }
+        return result;
+      }
+      function area(a) {
+        return { ...a, wetStrokes: strokes(a.wetStrokes, a), nodes: a.nodes.map((node) => ({ ...node, strokes: strokes(node.strokes, a, node) })).filter((n) => n.strokes.length) };
+      }
+      let doc = area(tree);
+      if (tree.contentReserves)
+        doc.contentReserves = tree.contentReserves.map(area);
+      if (select || !withSamples) {
+        if (!withSamples)
+          delete doc.recognitionProfile;
+        const before = [doc, ...doc.contentReserves || []].flatMap((a) => [...a.wetStrokes, ...a.nodes.flatMap((n) => n.strokes)]);
+        doc = structuredClone(doc);
+        const after = [doc, ...doc.contentReserves || []].flatMap((a) => [...a.wetStrokes, ...a.nodes.flatMap((n) => n.strokes)]);
+        const copies = new Map(before.map((s, i) => [s, after[i]]));
+        for (const jobs of requested.values())
+          for (const job of jobs)
+            job.target = copies.get(job.target);
+        doc[PARTIAL] = true;
+      }
+      for (const [id, jobs] of requested) {
+        const block = decodePoints(await file.block(id, signal));
+        for (const { target, first, n, pos } of jobs)
+          for (let i = 0;i < n; i++)
+            target.points[pos + i] = block[first + i];
+      }
+      if (lists.size) {
+        const profile = doc.recognitionProfile;
+        if (withSamples) {
+          const samples = [];
+          for (const id of lists) {
+            used += file.entries.get(id).length;
+            check(used <= budget.decoded, "Sample budget", "LIMIT");
+            const values = parseJSON(text(await file.block(id, signal)));
+            check(Array.isArray(values) && values.length, "Empty samples");
+            for (const v of values)
+              samples.push(v);
+          }
+          doc.recognitionProfile = { ...profile, symbols: { ...profile.symbols, samples } };
+        } else
+          delete doc.recognitionProfile;
+      }
+      signal?.throwIfAborted();
+      return doc;
+    }
+    return { ...file, materialize };
+  }
+  async function readDocument(input, options) {
+    return (await openDocument(input, options)).materialize();
+  }
+  async function readProjection(input, options) {
+    return require_tag_projection().tagProjection((await openDocument(input, options)).tree);
+  }
+  async function exportJSON(input, options = {}) {
+    return stringify(await readDocument(input, options), options.pretty);
+  }
+  module2.exports = { openDocument, readDocument, readProjection, exportJSON, validate, validateSteps };
+});
+
+// engine/storage/writer.js
+var require_writer = __commonJS((exports2, module2) => {
+  var { BlockWriter } = require_container();
+  var { check, BLOCK, utf8, stringify, parseJSON, equalTree, PARTIAL } = require_primitives2();
+  var { packable, encodePoints } = require_points();
+  var { validate, readDocument } = require_reader();
+  function split(items, emit) {
+    if (!items.length)
+      return;
+    if (items.length <= 32 && items.reduce((total, s) => total + s.n, 0) <= 2048)
+      return emit(items);
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const { x, y } of items) {
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    const axis = right - left >= bottom - top ? "x" : "y", m = items.length >> 1;
+    items.sort((a, b) => a[axis] - b[axis] || a.order - b.order);
+    split(items.slice(0, m), emit);
+    split(items.slice(m), emit);
+  }
+  function partition(tree, writer) {
+    let order = 0, pointCount = 0;
+    const pending = new Map, buckets = new Map, groups = [];
+    function group(items, id = writer.allocate()) {
+      const points = [];
+      for (const { s, out, start, n, key } of items) {
+        writer.assignments.set(key, { id, order: points.length, exclusive: s.points.length > 2048 });
+        out.points.$points.push([id, points.length, n]);
+        for (let i = 0;i < n; i++)
+          points.push(s.points[start + i]);
+      }
+      groups.push({ id, points });
+    }
+    function area(data, where) {
+      function list(input, node) {
+        const small = node && input.length < 8 && input.reduce((t, s) => t + s.points.length, 0) <= 1024;
+        const owner = node ? small ? "tiny" : "field:" + node.id : "wet";
+        const bucket = JSON.stringify([where, owner]);
+        return input.map((s) => {
+          if (!s.points.every(packable))
+            return s;
+          const out = { ...s, points: { $points: [] } };
+          pointCount += s.points.length;
+          check(pointCount <= writer.budget.points, "Too many points", "LIMIT");
+          for (let start = 0;start < s.points.length; start += 2048) {
+            const n = Math.min(2048, s.points.length - start), key = JSON.stringify([where, node?.id ?? null, s.id, start]);
+            const old = writer.previous?.assignments.get(key);
+            let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+            for (let i = start;i < start + n; i++) {
+              const { x, y } = s.points[i];
+              left = Math.min(left, x);
+              right = Math.max(right, x);
+              top = Math.min(top, y);
+              bottom = Math.max(bottom, y);
+            }
+            const item = { s, out, start, n, key, x: (left + right) / 2, y: (top + bottom) / 2, order: old?.order ?? order++ };
+            if (s.points.length > 2048) {
+              group([item], old?.exclusive ? old.id : undefined);
+              continue;
+            }
+            const target = old ? pending : buckets, k = old?.id ?? bucket;
+            if (!target.has(k))
+              target.set(k, []);
+            target.get(k).push(item);
+          }
+          return out;
+        });
+      }
+      return { ...data, wetStrokes: list(data.wetStrokes), nodes: data.nodes.map((n) => ({ ...n, strokes: list(n.strokes, n) })) };
+    }
+    const meta = area(tree, null);
+    if (tree.contentReserves)
+      meta.contentReserves = tree.contentReserves.map((r) => area(r, r.id));
+    for (const [id, items] of pending) {
+      items.sort((a, b) => a.order - b.order);
+      let first = true;
+      split(items, (part) => {
+        group(part, first ? id : undefined);
+        first = false;
+      });
+    }
+    for (const items of buckets.values())
+      split(items, (part) => group(part));
+    return { meta, groups };
+  }
+  async function writeSamples(meta, writer) {
+    const profile = meta.recognitionProfile, list = profile?.symbols?.samples;
+    if (!Array.isArray(list) || !list.length)
+      return;
+    const batches = [];
+    let batch = [], length = 2;
+    for (const item of list) {
+      const size = utf8(stringify(item)).length;
+      if (size + 2 > BLOCK)
+        return;
+      if (batch.length >= 32 || length + size + 1 > BLOCK) {
+        batches.push(batch);
+        batch = [];
+        length = 2;
+      }
+      length += size + (batch.length ? 1 : 0);
+      batch.push(item);
+    }
+    batches.push(batch);
+    for (const values of batches) {
+      const id = writer.previous?.lists[writer.lists.length] ?? writer.allocate();
+      writer.lists.push(id);
+      await writer.add(id, "samples", utf8(stringify(values)));
+    }
+    meta.recognitionProfile = { ...profile, symbols: { ...profile.symbols, samples: { $lists: writer.lists } } };
+  }
+  async function encodeDocument(input, options = {}) {
+    options.signal?.throwIfAborted();
+    const tree = typeof input === "string" ? parseJSON(input.replace(/^\uFEFF/, "")) : input;
+    check(!tree?.[PARTIAL], "Partial document", "PARTIAL");
+    check(tree?.version === 6, "Only v6 can be packed", "UNSUPPORTED");
+    validate(tree, true);
+    const writer = new BlockWriter(options), { meta, groups } = partition(tree, writer);
+    for (const { id, points } of groups)
+      await writer.add(id, "ink", encodePoints(points));
+    await writeSamples(meta, writer);
+    const result = await writer.finish(utf8(stringify(meta)));
+    if (options.verify) {
+      const restored = await readDocument(result.bytes, options);
+      check(equalTree(restored, tree), "Round trip mismatch");
+    }
+    return result;
+  }
+  module2.exports = { encodeDocument };
+});
+
+// engine/storage/jobs.js
+var require_jobs = __commonJS((exports2, module2) => {
+  var { check, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join } = require_primitives2();
+  var { readDocument } = require_reader();
+  var { encodeDocument } = require_writer();
+  var { tagProjection } = require_tag_projection();
+  async function probe() {
+    const input = new Uint8Array(1024), data = await compress(input);
+    check(data !== input && equal(input, await inflate(data, input.length)), "gzip unavailable", "UNSUPPORTED");
+    const corrupt = data.slice();
+    corrupt[corrupt.length - 8] ^= 1;
+    for (const bad of [corrupt, join([data, data]), data.slice(0, -1)]) {
+      let rejected = false;
+      try {
+        await inflate(bad, input.length);
+      } catch {
+        rejected = true;
+      }
+      check(rejected, "Invalid gzip accepted", "UNSUPPORTED");
+    }
+    return { bytes: input, hash: await sha(input) };
+  }
+  async function codecJob({ task, input, format }, previous, signal) {
+    if (task === "probe")
+      return probe();
+    if (task === "scanJSON") {
+      checkJSONTokens(text(input, true));
+      return { hash: await sha(input) };
+    }
+    check(task === "encode" || task === "convert", "Unknown codec operation");
+    const tree = await readDocument(input, { signal });
+    let result;
+    if (format === "grph") {
+      check(typeof CompressionStream === "function" && typeof DecompressionStream === "function", "Требуется поддержка gzip", "UNSUPPORTED");
+      result = await encodeDocument(tree, { signal, previous, verify: task !== "convert" });
+    } else {
+      check(format === "json", "Unknown output format");
+      result = { bytes: utf8(task === "encode" && typeof input === "string" ? input : require_primitives2().stringify(tree)) };
+    }
+    const projection = tagProjection(tree);
+    if (task === "convert") {
+      const restored = await readDocument(result.bytes, { signal });
+      check(equalTree(restored, tree) && equalTree(projection, tagProjection(restored)), "Расхождение после преобразования");
+    }
+    return { ...result, projection };
+  }
+  function codecHandler() {
+    const blocks = new Map;
+    let held = 0;
+    return async (message, reply) => {
+      const { id, version, revision, session } = message, stamp = { id, version, revision, session };
+      try {
+        check(version === 1, "Storage protocol mismatch", "UNSUPPORTED");
+        const last = blocks.get(message.previous);
+        const result = await codecJob(message, last?.session === session ? last?.cache : undefined);
+        const { cache, ...value } = result;
+        if (cache) {
+          const size = value.bytes.length + cache.assignments.size * 192;
+          if (size <= 32 * 1024 * 1024) {
+            blocks.set(id, { session, cache, size });
+            held += size;
+            value.token = id;
+            while (held > 64 * 1024 * 1024 || blocks.size > 4) {
+              const key = blocks.keys().next().value;
+              held -= blocks.get(key).size;
+              blocks.delete(key);
+            }
+          }
+        }
+        reply({ ...stamp, value }, value.bytes ? [value.bytes.buffer] : []);
+      } catch (error) {
+        reply({ ...stamp, error: { code: error.code || "INVALID", message: error.message } });
+      }
+    };
+  }
+  module2.exports = { codecJob, codecHandler, probe };
+});
+
 // engine/worker.js
 var processJob = require_background_processor().createBackgroundProcessor();
 var parts;
 var tagDecoder;
 var tagText = "";
+var prefix = new Uint8Array;
+var binaryChunks;
+var storage;
 function receive(message, reply) {
+  if (message.operation === "storage") {
+    storage ??= require_jobs().codecHandler();
+    storage(message, reply);
+    return;
+  }
   if (message.operation === "indexTags") {
-    tagDecoder ||= new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    const { join, equal, MAGIC } = require_primitives2();
     if (message.chunk) {
-      tagText += tagDecoder.decode(message.chunk, { stream: true });
+      if (binaryChunks) {
+        binaryChunks.push(message.chunk);
+        return;
+      }
+      if (!tagDecoder) {
+        prefix = prefix.length ? join([prefix, message.chunk]) : message.chunk;
+        if (prefix.length < 8)
+          return;
+        if (equal(prefix.subarray(0, 8), MAGIC)) {
+          binaryChunks = [prefix];
+          prefix = new Uint8Array;
+          return;
+        }
+        tagDecoder = new TextDecoder("utf-8", { fatal: true });
+        tagText = tagDecoder.decode(prefix, { stream: true });
+        prefix = new Uint8Array;
+      } else
+        tagText += tagDecoder.decode(message.chunk, { stream: true });
     } else {
-      const raw = tagText + tagDecoder.decode();
+      if (binaryChunks) {
+        const input = join(binaryChunks);
+        binaryChunks = null;
+        require_reader().readProjection(input).then((projection) => reply({ projection }), () => reply({ projection: null }));
+        return;
+      }
+      const raw = tagText + (tagDecoder || new TextDecoder("utf-8", { fatal: true })).decode(prefix);
+      prefix = new Uint8Array;
       tagText = "";
       tagDecoder = null;
-      reply({ projection: raw.startsWith("\uFEFF") ? null : require_tag_projection().tagProjection(raw) });
+      reply({ projection: require_tag_projection().tagProjection(require_primitives2().parseJSON(raw)) });
     }
     return;
   }
@@ -17659,8 +18486,8 @@ function receive(message, reply) {
   processJob(message).then(reply);
 }
 if (typeof self !== "undefined" && typeof self.postMessage === "function") {
-  self.onmessage = (event) => receive(event.data, (result) => self.postMessage(result));
+  self.onmessage = (event) => receive(event.data, (result, transfer) => self.postMessage(result, transfer));
 } else {
   const { parentPort } = require("worker_threads");
-  parentPort.on("message", (message) => receive(message, (result) => parentPort.postMessage(result)));
+  parentPort.on("message", (message) => receive(message, (result, transfer) => parentPort.postMessage(result, transfer)));
 }

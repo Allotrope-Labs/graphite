@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.20.0] - 2026-12-16
+
+**Compatibility:** Graphite 0.19.6 reads JSON only. Keep using JSON until all devices support GRPH 1.0. Before downgrading, select JSON for new drawings and [convert existing GRPH files back to JSON](format/README.md) in 0.20.0.
+
+### Added
+
+- Verify, import, export and convert drawings in **Хранение и перенос**. Review the file list and space estimate before converting a folder or vault. Resume interrupted work from the journal or recover a verified backup.
+- Use the [offline Python tool](format/README.md) to check drawings and convert between GRPH and JSON without Obsidian.
+- Open the same drawing in multiple tabs with a single writer. Recover local edits separately after an external change.
+
+### Changed
+
+- New drawings default to GRPH 1.0. Graphite respects an explicit JSON preference and preserves the format of existing `.graphite` and `.gph` files.
+- Large canvases can render individual visible strokes within a field. The editor keeps the full geometry for tools and history.
+- The release backup ZIP contains buildable source and the offline converter.
+
+### Fixed
+
+- Changing a linked drawing clears stale previews even when its links stay the same. Missing or ambiguous flashcard frames block the preview.
+
 ## [0.19.6] - 2026-12-16
 
 ### Added

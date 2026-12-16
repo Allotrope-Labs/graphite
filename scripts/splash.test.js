@@ -18,6 +18,9 @@ test("offline catalog preserves mode IDs, ordered actionable news and unavailabl
   const catalog = normalizeCatalog();
   expect(catalog.choices.map(item => item.id)).toEqual(["a4-grid", "free-dots"]);
   expect(catalog.news.map(item => item.action.type)).toEqual(["release", "settings", "settings"]);
+  const latest = catalog.releases[catalog.news[0].action.releaseId];
+  expect(latest.version).toBe(require("../manifest.json").version);
+  expect(latest.sections.length).toBeGreaterThan(0);
   expect(catalog.community.slice(1).map(item => item.href)).toEqual([null, null]);
   expect(catalog.releases["0.19.5"].sections.length).toBeGreaterThan(0);
   expect(catalog.newsTitle).toBe("Новости Allotrope");

@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.19.6 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.20.0 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -20,8 +20,13 @@ Graphite brings handwritten notes, sketches and structured diagrams into your
 Obsidian vault. Start with ink, then move, reshape and connect your ideas without
 leaving the canvas.
 
-Drawings are stored as `.graphite` or `.gph` files: JSON containing vector strokes
-and document metadata, rather than flattened images.
+New drawings use the compact **GRPH** format by default. You can choose readable
+JSON in the storage settings. Both formats store vector strokes and metadata in
+`.graphite` or `.gph` files. Existing drawings keep their format until you
+[convert them](docs/format/README.md).
+Use JSON until every device that opens the vault supports GRPH 1.0. **Graphite
+0.19.6 reads JSON only.** Before downgrading, select JSON for new drawings and
+convert existing GRPH files to JSON in 0.20.0. See [drawing recovery](docs/format/README.md#drawing-recovery).
 
 ### What it can do
 
@@ -46,7 +51,7 @@ and document metadata, rather than flattened images.
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.19.6**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.20.0**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -126,7 +131,8 @@ With Obsidian closed, extract its `graphite-files/` folder into the vault's
 background worker, default templates and third-party notices; it omits personal
 `data.json`, so an update preserves existing settings and calibration.
 
-The separate **backup ZIP** contains the source, tests and documentation. Use the plugin ZIP for a normal update.
+From 0.20.0, the separate **backup ZIP** includes the plugin source, build script
+and offline converter.
 
 ## Getting started
 
@@ -369,9 +375,10 @@ commit into an existing, empty directory outside the repository:
 python scripts/release.py --ref HEAD --output /path/to/empty-release-directory
 ```
 
-The packager verifies matching manifest/package versions, creates install and full
-tracked-backup ZIPs with a top-level `graphite-files/` folder, copies the five
-standalone runtime assets and verifies `SHA256SUMS.txt`. It never rewrites `data.json`.
+The packager verifies matching manifest/package versions, creates install and
+source backup ZIPs with a top-level `graphite-files/` folder, copies the five
+standalone runtime assets and verifies `SHA256SUMS.txt`. The backup follows the
+commit's `export-ignore` rules in `.gitattributes`. Packaging requires Git 2.40+.
 
 `bun scripts/runtime-smoke.js` checks the bundled worker and round-trips a generated drawing.
 
