@@ -1,6 +1,7 @@
 const { PenPanel } = require("../pen-panel");
 const { bounds } = require("../../engine/flashcard-geometry");
 const { resolvesStroke } = require("../../engine/stroke-identity");
+const { areaStrokes, previewCardPolygons } = require("../preview-cards");
 const { previewStroke, previewInkBounds, mergeBounds, highlightCoverage, renderHighlightCoverage,
   concealmentMask, highlightFilter } = require("../preview-ink");
 
@@ -35,15 +36,18 @@ class ContentReservePanel extends PenPanel {
     this.drawPreview(preview);
   }
   drawPreview(preview) {
+    const strokes = areaStrokes(preview);
+    let polygons;
+    try {
+      polygons = previewCardPolygons(this.view.engine.document, preview.reserve, strokes);
+      polygons.push(...(this.view.flashcards?.concealedPolygons() || []));
+    } catch {
+      if (this.status) this.status.textContent = "Предпросмотр недоступен";
+      return;
+    }
     const doc = this.doc, create = (tag, attrs = {}) => { const element = doc.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value)); return element; };
     const layer = this.previewLayer = create("g", { class: "graphite-reserve-preview", "pointer-events": "none", "aria-hidden": "true" });
     this.view.toolGroup.parentNode.insertBefore(layer, this.view.toolGroup);
-    const strokes = preview.wetStrokes.concat(preview.nodes.flatMap(node => node.strokes));
-    // Reserved answers must remain concealed even in a restoration preview.
-    const hidden = this.view.engine.document.flashcards.filter(card => strokes.some(stroke => resolvesStroke(stroke, new Set(card.ownerStrokeIds))));
-    const { rectanglePolygon } = require("../../engine/flashcard-geometry");
-    const polygons = hidden.map(card => rectanglePolygon(strokes.find(stroke => resolvesStroke(stroke, new Set(card.ownerStrokeIds))))).filter(Boolean);
-    polygons.push(...(this.view.flashcards?.concealedPolygons() || []));
     const mask = concealmentMask(layer, polygons, create);
     if (!mask) layer.appendChild(create("defs"));
     const ink = create("g", mask ? { mask } : {}); layer.appendChild(ink);
@@ -59,7 +63,9 @@ class ContentReservePanel extends PenPanel {
       })));
     }
     const marks = this.view.engine.document.highlights || [], fragments = new Set((preview.highlights || []).flatMap(item => item.fragments.map(fragment => fragment.id)));
-    const semanticFilter = highlightFilter(this.view.engine.getContentStrokes().concat(strokes), { isStrokeVisible: stroke => this.view.isStrokeVisible?.(stroke) !== false });
+    const visibility = { isStrokeVisible: stroke => this.view.isStrokeVisible?.(stroke) !== false, requireOwner: true };
+    const semanticFilter = highlightFilter(strokes, visibility);
+    const activeOwners = highlightFilter(this.view.engine.getContentStrokes(), visibility);
     const activeFilter = this.view.isHighlightFragmentVisible?.bind(this.view) || this.view.engine.highlightVisibilityFilter;
     const reserved = fragment => fragment.placement.kind === "reserve" && fragment.placement.reserveId === preview.reserve.id;
     const restoredCoverage = highlightCoverage(marks, { reserveId: preview.reserve.id, fragmentIds: fragments, transform: preview.transform,
@@ -68,7 +74,8 @@ class ContentReservePanel extends PenPanel {
     // A second translucent path over the active layer would darken intersections.
     const original = this.view.highlightRenderer?.composite || this.view.highlightRenderer?.path;
     const coverage = highlightCoverage(marks, { includeReserves: true, fragmentIds: fragments, transform: preview.transform, concealed: polygons,
-      isFragmentVisible: (fragment, mark) => semanticFilter(fragment, mark) && (reserved(fragment) || !!original && fragment.placement.kind === "active" && activeFilter?.(fragment, mark) !== false) });
+      isFragmentVisible: (fragment, mark) => reserved(fragment) ? semanticFilter(fragment, mark) :
+        !!original && fragment.placement.kind === "active" && activeOwners(fragment) && activeFilter?.(fragment, mark) !== false });
     if (coverage.d) {
       const highlightLayer = this.previewHighlights = create("g", { class: "graphite-reserve-highlight-preview", "pointer-events": "none", "aria-hidden": "true" });
       const parent = original?.parentNode || this.view.highlightGroup;

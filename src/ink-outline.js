@@ -310,7 +310,12 @@ function inkPaintedBounds(stroke, width = baseStrokeWidth(stroke), options = {})
   const paths = stroke.symbol?.paths || (stroke.primitive === "arrow" && stroke.arrow ? [stroke.arrow.shaft, stroke.arrow.head] : [stroke.points || []]);
   if (handwritingStroke(stroke)) return { ...preparedOutline(stroke, width, options, true).bounds };
   const bounds = emptyBounds(), radius = widthValue(width) / 2;
-  for (const path of paths) for (const point of path) include(bounds, point, radius);
+  for (const path of paths) {
+    for (const point of path) include(bounds, point, radius);
+    if(path.length===1)include(bounds,{x:path[0].x+.01,y:path[0].y},radius);
+  }
+  if(stroke.primitive==='arrow'&&stroke.arrow)for(const curve of [stroke.arrow.shaftCurve,stroke.arrow.headCurve])
+    for(const point of curve||[])include(bounds,point,radius);
   return finiteBounds(bounds);
 }
 

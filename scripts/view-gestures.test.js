@@ -160,7 +160,7 @@ describe("sketch mode", () => {
   });
 });
 
-function harness(mode = "free-dots", { initialZoom = false } = {}) {
+function harness(mode = "free-dots", { initialZoom = false, fileView = false } = {}) {
   const splashModals = [];
   const frames = new Map(); let frameId = 0;
   const timers = new Map(); let timerId = 0, now = 0;
@@ -176,7 +176,7 @@ function harness(mode = "free-dots", { initialZoom = false } = {}) {
       defaultView:{getComputedStyle:element=>({getPropertyValue:()=>"#222222",stroke:element.style["--graphite-stroke-color"]||"#222222",
         fill:element.classList.contains("graphite-symbol-filled")?element.style["--graphite-stroke-color"]||"#222222":element.attributes.fill||"none",
         overflowX: element.style.overflowX || element.style.overflow || "visible", overflowY: element.style.overflowY || element.style.overflow || "visible"})} },
-    require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, PluginSettingTab:class {}, FileSystemAdapter:class {}, TextFileView:class {
+    require: (name) => name === "obsidian" ? { Modal:class {}, Plugin:class {}, PluginSettingTab:class {}, FileSystemAdapter:class {}, FileView:fileView?class {}:undefined, TextFileView:class {
       async onLoadFile(file) { await this.loadFileInternal(file,true); }
       async loadFileInternal(file,clear) {
         this.lastSavedData=await this.app.vault.read(file);
@@ -5197,7 +5197,9 @@ describe("file picker and combined navigation",()=>{
       view.onPointerRawUpdate(raw());const hit=links.hoverHit;
       links.hoverHit=()=>null;advance(450);expect(links.preview.element).toBeNull();links.hoverHit=hit;
       view.onPointerRawUpdate(raw());advance(200);
-      view.engine.document.flashcards=[];view.renderAll();advance(450);await Promise.resolve();
+      view.engine.document.flashcards=[];view.renderAll();advance(450);
+      // Even an in-memory Graphite file is read through the format detector and validator.
+      await links.preview.readTask;
       expect(links.preview.linkId).toBe(id);
       const slot=links.preview.element.firstChild.children[1];expect(slot.children).toHaveLength(1);
       if(extension==="md") {
@@ -5207,6 +5209,48 @@ describe("file picker and combined navigation",()=>{
         expect(slot.firstChild.classList.contains("graphite-static-preview")).toBe(true);
         expect(slot.firstChild.getAttribute("viewBox")).toBeTruthy();
       }
+    }
+  });
+  test("replacing or closing a Graphite hover discards pending reads, including late errors",async()=>{
+    const {view,a}=setup(),preview=view.strokeLinks.preview,pending=[];
+    const file={path:"Other.gph",extension:"gph"},box={left:100,right:120,top:100,bottom:120};
+    view.app.metadataCache.getFirstLinkpathDest=()=>file;
+    view.app.vault.readBinary=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
+    view.engine.files.add([a.id],file.path);
+    const open=()=>{
+      preview.open({id:"file:test",fileOnly:true,sourceStrokeIds:[a.id]},box);
+      return {slot:preview.element.firstChild.children[1],signal:preview.readController.signal,task:preview.readTask};
+    };
+    const first=open(),second=open();
+    expect(first.signal.aborted).toBe(true);expect(second.signal.aborted).toBe(false);
+    pending[0].resolve(new TextEncoder().encode(view.engine.serialize()).buffer);
+    preview.close();expect(second.signal.aborted).toBe(true);pending[1].reject(Error("closed"));
+    const current=open();pending[2].resolve(new TextEncoder().encode('{"wetStrokes":[],"flashcards":[{"id":"missing","ownerStrokeIds":["frame"]}]}').buffer);
+    await Promise.all([first.task,second.task,current.task]);
+    for(const {slot} of [first,second]){
+      expect(slot.children).toHaveLength(0);expect(slot.textContent||"").toBe("");
+    }
+    expect(current.slot.textContent).toBe("Предпросмотр недоступен");expect(current.slot.children).toHaveLength(0);
+    preview.close();
+  });
+  test("Graphite hover invalidates only for its destinations and releases file listeners on every close",async()=>{
+    const {view,a}=setup(),preview=view.strokeLinks.preview,events=new Set();
+    const file={path:"Other.gph",extension:"gph"},box={left:100,right:120,top:100,bottom:120};
+    const vault=view.app.vault;
+    vault.on=(name,callback)=>{const event={name,callback};events.add(event);return event;};
+    vault.offref=event=>events.delete(event);
+    vault.cachedRead=async()=>view.engine.serialize();
+    view.app.metadataCache.getFirstLinkpathDest=()=>file;
+    view.engine.files.add([a.id],file.path);
+    for(const name of ['modify','rename','delete']){
+      preview.open({id:'file:test',fileOnly:true,sourceStrokeIds:[a.id]},box);
+      await preview.readTask;
+      const element=preview.element,signal=preview.readController.signal;
+      expect(element.firstChild.children[1].firstChild?.classList.contains('graphite-static-preview')).toBe(true);
+      const event=[...events].find(e=>e.name===name);
+      event.callback(view.file);expect(preview.element).toBe(element);
+      event.callback(file);expect(preview.element).toBeNull();expect(signal.aborted).toBe(true);
+      expect(events.size).toBe(0);
     }
   });
   test("combined editor replaces or removes one target and cancellation leaves the old address intact",()=>{

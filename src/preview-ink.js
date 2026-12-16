@@ -108,13 +108,14 @@ function concealmentMask(parent, polygons, create, box) {
 
 // Source IDs are optional: whole-file previews also retain free marks. Anchored
 // comment-only fragments follow comment visibility, even in an archived reserve.
-function highlightFilter(strokes, { sourceIds, isStrokeVisible = () => true } = {}) {
+function highlightFilter(strokes, { sourceIds, isStrokeVisible = () => true, requireOwner = false } = {}) {
   const selected = sourceIds && new Set(sourceIds), owners = new Map();
   for (const stroke of strokes) for (const id of strokeIdentityIds(stroke)) {
     if (!owners.has(id)) owners.set(id, []); owners.get(id).push(stroke);
   }
   return fragment => {
     const ids = fragment.anchor?.strokeIds || [], resolved = [...new Set(ids.flatMap(id => owners.get(id) || []))];
+    if (requireOwner && ids.length && !resolved.length) return false;
     if (selected && !ids.some(id => selected.has(id)) && !resolved.some(stroke => strokeIdentityIds(stroke).some(id => selected.has(id)))) return false;
     return !resolved.length || resolved.some(isStrokeVisible);
   };

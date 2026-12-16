@@ -5,6 +5,8 @@
 // fallback and must not follow changes to these new-document preferences.
 const { APPEARANCE_DEFAULTS } = require("./appearance");
 const FACTORY_DEFAULTS = Object.freeze({
+  newDocumentFormat: 'grph',
+  viewportMode: 'auto',
   appearance: APPEARANCE_DEFAULTS,
   cellSize: 16,
   paddingCells: 1,

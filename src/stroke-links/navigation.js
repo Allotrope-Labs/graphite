@@ -62,7 +62,13 @@ class StrokeLinkNavigation {
     if(this.visible(box)){this.showHighlight(targets);return true;}
     v.pauseNavigationWork();
     const {start,target}=this.cameraPath(box);
-    if(v.motionQuery?.matches||v.smoothScroll===false){v.setCameraScroll(target.x,target.y);this.showHighlight(targets);v.resumeNavigationWork();return true;}
+    const index=v.viewportScheduler?.ink;
+    if(index){
+      const b=this.viewport(),x=(target.x-start.x)/v.zoom,y=(target.y-start.y)/v.zoom;
+      this.release=index.pinWindow({minX:b.minX+x,minY:b.minY+y,maxX:b.maxX+x,maxY:b.maxY+y});
+      v.syncNodeWindow(b);
+    }
+    if(v.motionQuery?.matches||v.smoothScroll===false){v.setCameraScroll(target.x,target.y);this.arrived();this.showHighlight(targets);v.resumeNavigationWork();return true;}
     const origin={...v.canvasOrigin},zoom=v.zoom;
     const win=this.window(),duration=Math.min(650,Math.max(300,250+Math.hypot(target.x-start.x,target.y-start.y)*.12));
     const motion=this.motion={id,started:win.performance.now(),duration,start,target,targets,box,highlighted:false,document:v.engine.document};
@@ -79,7 +85,7 @@ class StrokeLinkNavigation {
       if(!motion.highlighted&&(elapsed>=duration-225&&this.visible(box)||p===1)) {
         motion.highlighted=true;this.showHighlight(targets);
       }
-      if(p===1){this.motion=null;v.resumeNavigationWork();}
+      if(p===1){this.motion=null;this.arrived();v.resumeNavigationWork();}
       else this.frame=win.requestAnimationFrame(step);
     };
     this.frame=win.requestAnimationFrame(step);return true;
@@ -134,7 +140,9 @@ class StrokeLinkNavigation {
     if(this.hideTimer!==null)this.window().clearTimeout(this.hideTimer);this.hideTimer=null;
     this.highlight?.parentNode?.removeChild(this.highlight);this.highlight=null;
   }
+  arrived(){this.release?.();this.release=null;this.view.flashcards?.requestViewport?.();}
   cancel() {
+    if(this.release)this.arrived();
     if(this.frame!==null)this.window().cancelAnimationFrame(this.frame);this.frame=null;
     const active=this.motion;this.motion=null;
     this.clearHighlight();

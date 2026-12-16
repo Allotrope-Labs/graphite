@@ -21,6 +21,25 @@ async function main() {
     engine.applyBackgroundResult(result, operation === "compile" ? "compile" : "preview");
   };
   try {
+    const {StorageCodec}=require('../src/storage/codec');
+    const codec=new StorageCodec(()=>require('../engine/background').createWorker(path.resolve(__dirname,'../engine-worker.js')));
+    try{
+      assert.equal(await codec.probe(),true);
+      const input=require('./fixtures/storage/document').documentFixture(4101);
+      const message={task:'encode',input:JSON.stringify(input),format:'grph'};
+      const a=await codec.run(message,{session:23,revision:1});
+      const b=await codec.run(message,{session:23,revision:2,previous:a.cache});
+      assert.equal(b.stats.encoded,0);assert.equal(b.stats.reused,a.stats.blocks);
+      const back=await codec.run({task:'convert',input:b.bytes,format:'json'},{session:23,transfer:true});
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(back.bytes)),input);
+      const controller=new AbortController();
+      const interrupted=codec.run(message,{session:24,signal:controller.signal});
+      await Promise.resolve();controller.abort();await assert.rejects(interrupted);
+      const c=await codec.run(message,{session:24,previous:a.cache});
+      assert.deepEqual(await require('../engine/storage/reader').readDocument(c.bytes),input);
+      assert.equal(c.stats.reused,0);
+      checks.push('storage worker validates gzip, reuses confirmed blocks, restores after cancellation and isolates sessions');
+    }finally{codec.close();}
     assert.equal(ALL_SYMBOLS.length, 25);
     for(const symbol of ["□","✓","✗"])assert.ok(!ALL_SYMBOLS.includes(symbol));
     const sheet=new GraphiteEngine({cellSize:16});

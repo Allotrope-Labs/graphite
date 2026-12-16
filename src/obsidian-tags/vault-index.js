@@ -1,5 +1,7 @@
 const { normalizeTag, tagKey } = require("../../engine/tag-names");
 const { tagProjection } = require('../../engine/tag-projection');
+const { withSource, isBinary } = require('../storage/source');
+const { readProjection } = require('../../engine/storage/reader');
 const EXTENSIONS = new Set(["gph", "graphite"]);
 
 function isGraphite(file) { return !!file && EXTENSIONS.has(file.extension?.toLowerCase()); }
@@ -152,6 +154,25 @@ class VaultTagIndex {
         if (equal) projection=saved.projection;
         else readFresh=true;
       }
+      const vault=this.app.vault;
+      if(!projection&&vault.readBinary&&(!readFresh||file.stat?.size!=null)){
+        const project=async()=>{
+          if(!current())return null;
+          const large=this.local?.createWorker&&file.stat?.size>=8*1024*1024;
+          return withSource(vault,file,this.local,async source=>{
+            if(large&&!isBinary(await source.read(0,Math.min(8,source.size))))return null;
+            return readProjection(source);
+          });
+        };
+        const task=this.projectionQueue.then(project);
+        this.projectionQueue=task.catch(()=>{});
+        try{projection=await task;}catch(error){
+          if(!current())return;
+          if(!this.local||error.code==='CONFLICT')throw error;
+          projection=await withSource(vault,file,null,source=>readProjection(source));
+        }
+        if(!current())return;
+      }
       if (!projection && this.local?.createWorker && file.stat?.size>=8*1024*1024) {
         // Bound peak memory during a rescan to one large JSON parse at a time.
         const size=file.stat.size;
@@ -162,10 +183,12 @@ class VaultTagIndex {
         if (!projection) readFresh=true;
       }
       if (!projection) {
-        const vault=this.app.vault;
-        const raw = readFresh && vault.read ? await vault.read(file) : await vault.cachedRead(file);
+        if(vault.readBinary&&!saved)projection=await withSource(vault,file,null,source=>readProjection(source));
+        else{
+          const raw = readFresh && vault.read ? await vault.read(file) : await vault.cachedRead(file);
+          projection = saved?.path === path && saved.raw === raw ? saved.projection : tagProjection(raw);
+        }
         if (!current()) return;
-        projection = saved?.path === path && saved.raw === raw ? saved.projection : tagProjection(raw);
       }
       const entry = { ...projection, file, path, revision };
       const previous = this.entries.get(path);
@@ -173,7 +196,7 @@ class VaultTagIndex {
       if (!previous || previous.text !== entry.text || JSON.stringify(previous.fileLinks) !== JSON.stringify(entry.fileLinks) || JSON.stringify(previous.cache.links) !== JSON.stringify(entry.cache.links)) {
         this.cachedCatalog = null; this.onChange(file, entry);
       }
-    } catch (error) { if (!this.closed && this.revisions.get(path) === revision) console.error(`Graphite: tag index could not read ${path}`, error); }
+    } catch (error) { if (!this.closed && this.revisions.get(path) === revision){this.remove(path,file);console.error(`Graphite: tag index could not read ${path}`, error);} }
   }
   remove(path, file) {
     if (this.activeProjection?.path===path) this.activeProjection.cancel();

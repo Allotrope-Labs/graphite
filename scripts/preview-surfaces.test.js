@@ -3,6 +3,12 @@ const { GraphiteEngine } = require("../engine");
 const { createStroke } = require("../engine/geometry");
 const { ContentReservePanel } = require("../src/content-reserves/panel");
 const { StrokeLinkPreview } = require("../src/stroke-links/preview");
+const { staticPreview, renderPreviewSnapshot } = require("../src/obsidian-files/static-preview");
+const { BacklinksAdapter } = require("../src/obsidian-files/backlinks-adapter");
+const { readPreview, readPreviewSnapshot } = require("../src/storage/source");
+const { protectedView } = require("../src/storage/protected-view");
+const { encodeDocument } = require("../engine/storage/writer");
+const { fakeVault } = require("./fixtures/storage/vault");
 const { prepareStrokePath, inkPaintedBounds } = require("../src/ink-outline");
 const { highlightCoverage, visiblePolygons } = require("../src/preview-ink");
 const { HIGHLIGHT_COLOR, HIGHLIGHT_OPACITY, containsPoint, polygonsBounds, signedArea } = require("../engine/highlight-geometry");
@@ -14,7 +20,10 @@ class Element {
   }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name]; }
+  get isConnected() { return this === this.ownerDocument.body || !!this.parentNode?.isConnected; }
   appendChild(child) { child.remove(); this.children.push(child); child.parentNode = this; return child; }
+  append(...children) { for (const child of children) this.appendChild(child); }
+  replaceChildren(...children) { for (const old of [...this.children]) old.remove(); this.append(...children); }
   insertBefore(child, before) { child.remove(); const index = this.children.indexOf(before); this.children.splice(index < 0 ? this.children.length : index, 0, child); child.parentNode = this; return child; }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); this.parentNode = null; }
   addEventListener() {}
@@ -22,7 +31,8 @@ class Element {
   getBoundingClientRect() { return { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }; }
 }
 function harness(engine) {
-  const doc = { createElement: tag => new Element(doc, tag), createElementNS: (_, tag) => new Element(doc, tag), defaultView: {}, addEventListener() {}, removeEventListener() {} };
+  const defaultView = { getComputedStyle: () => ({ color: 'rgb(34, 34, 34)', getPropertyValue: () => '' }) };
+  const doc = { createElement: tag => new Element(doc, tag), createElementNS: (_, tag) => new Element(doc, tag), defaultView, addEventListener() {}, removeEventListener() {} };
   doc.body = doc.createElement("body");
   const svg = doc.createElementNS("svg", "svg"), highlightGroup = doc.createElementNS("svg", "g"), nodeGroup = doc.createElementNS("svg", "g"), toolGroup = doc.createElementNS("svg", "g");
   for (const child of [highlightGroup, nodeGroup, toolGroup]) svg.appendChild(child);
@@ -43,6 +53,172 @@ const handwriting = (id, extra = {}) => createStroke([{ x: 20, y: 20 }, { x: 80,
   inkDynamics: { version: 1, profile: "handwriting-v1", source: "pressure", factors: [.15, 1] }, ...extra });
 const makeEngine = () => new GraphiteEngine({ cellSize: 16, smoothingCells: 0, blockingMaxGapCells: 0, symbols: { enabled: false } });
 const allElements = root => [root, ...root.children.flatMap(allElements)];
+
+async function loadPreviews(tree, scope) {
+  const vault = fakeVault(), raw = JSON.stringify(tree);
+  const json = await vault.create('json.gph',raw), binary = await vault.createBinary('binary.gph',(await encodeDocument(raw)).bytes);
+  return Promise.all([json,binary].map(file => readPreview(vault,file,null,null,scope)));
+}
+
+test('GRPH backlink range includes the card owner and never exposes a concealed answer',async()=>{
+  const {doc}=harness(makeEngine()),tree=makeEngine().document.serializationData();
+  tree.wetStrokes=[frame('cover'),handwriting('answer'),handwriting('unrelated')];
+  tree.flashcards=[{id:'card',ownerStrokeIds:['cover']}];
+  const [full,partial]=await loadPreviews(tree,{sourceStrokeIds:['answer']});
+  expect(partial.wetStrokes.map(s=>s.id)).toEqual(['cover','answer']);
+  for(const t of [full,partial])expect(allElements(staticPreview(doc,t,['answer'],{protectedView:true})).filter(el=>el.tagName==='path')).toHaveLength(0);
+});
+
+test('protected JSON and GRPH previews reject missing, malformed and ambiguous card frames, even across placements',async()=>{
+  const {doc}=harness(makeEngine()),tree=makeEngine().document.serializationData();
+  tree.flashcards=[{id:'card',ownerStrokeIds:['cover']}];
+  const alias={...frame('alias'),originIds:['cover']};
+  for(const [owners,archived] of [[[]],[[handwriting('cover')]],[[{...handwriting('cover'),primitive:'rectangle'}]],[[frame('cover'),alias]],[[frame('cover')],alias]]){
+    tree.wetStrokes=[handwriting('answer'),...owners];
+    tree.contentReserves=archived?[{id:'r',wetStrokes:[archived],nodes:[],placement:{polygon:frame('p').points.slice(0,4)}}]:[];
+    const [full,partial]=await loadPreviews(tree,{sourceStrokeIds:['answer']});
+    expect(()=>staticPreview(doc,full,['answer'],{protectedView:true})).toThrow('маску карточки');
+    expect(()=>staticPreview(doc,partial,['answer'])).toThrow('маску карточки');
+  }
+});
+
+test('archived frames mask only their own placement, including logical aliases and hidden comment frames',async()=>{
+  const {doc}=harness(makeEngine()),tree=makeEngine().document.serializationData();
+  tree.wetStrokes=[handwriting('public')];
+  tree.flashcards=[{id:'card',ownerStrokeIds:['original']}];
+  const cover={...frame('cover'),primitiveSources:[handwriting('original')],comment:true};
+  tree.contentReserves=[{id:'r',wetStrokes:[handwriting('answer'),handwriting('other')],nodes:[{id:'n',strokes:[cover]}],placement:{polygon:cover.points.slice(0,4)}}];
+  const ids=['answer','public'];
+  for(const reserveId of [undefined,'r']){
+    const previews=await loadPreviews(tree,{sourceStrokeIds:ids,reserveId});
+    expect(previews[1].contentReserves[0].nodes[0].strokes[0].id).toBe('cover');
+    expect(previews[1].contentReserves[0].wetStrokes.map(s=>s.id)).toEqual(reserveId?['answer']:[]);
+    for(const t of previews)for(const commentsVisible of [false,true]){
+      const svg=staticPreview(doc,t,ids,{reserveId,commentsVisible,protectedView:true});
+      expect(svg.children.filter(el=>el.tagName==='path')).toHaveLength(reserveId?0:1);
+    }
+  }
+});
+
+test('protected highlights preserve free ink but never reveal unresolved or hidden comment anchors',async()=>{
+  const engine=makeEngine(),{doc}=harness(engine);
+  engine.addHighlight([{x:20,y:20},{x:80,y:20}]);
+  const tree=JSON.parse(engine.serialize()),fragment=tree.highlights[0].fragments[0];
+  tree.wetStrokes=[handwriting('comment',{comment:true,originIds:['alias']})];
+  for(const id of [null,'missing','alias']){
+    fragment.anchor=id?{kind:'source',strokeIds:[id]}:null;
+    for(const t of await loadPreviews(tree))for(const commentsVisible of [false,true]){
+      const svg=staticPreview(doc,t,null,{commentsVisible,protectedView:true});
+      expect(svg.children.some(el=>el.attributes.fill===HIGHLIGHT_COLOR)).toBe(!id||id==='alias'&&commentsVisible);
+    }
+  }
+});
+
+test('reserve restoration refuses ambiguous frames before attaching any paths or changing highlight visibility',()=>{
+  const engine=makeEngine(),{view,doc}=harness(engine),owner=frame('owner');
+  engine.document.addWetStroke(owner);engine.document.addWetStroke(handwriting('answer'));engine.embeds.attach(owner.id,'Source');
+  const preview=engine.reserves.preview(engine.reserves.all[0].id,{mode:'beside'});
+  engine.document.flashcards=[{id:'closed',ownerStrokeIds:['alias']}];
+  preview.wetStrokes.push({...frame('a'),originIds:['alias']},{...frame('b'),originIds:['alias']});
+  const before=view.svg.children.slice(),panel=Object.create(ContentReservePanel.prototype);
+  Object.assign(panel,{view,doc,status:doc.createElement('p')});panel.drawPreview(preview);
+  expect(panel.status.textContent).toBe('Предпросмотр недоступен');
+  expect(view.svg.children).toEqual(before);expect(view.highlightRenderer.path.style.visibility).toBe('visible');
+});
+
+test('reusing a preview never shares live SVG masks or crosses revisions, placements, selections, comments or palettes',async()=>{
+  const {doc}=harness(makeEngine()),vault=fakeVault(),tree=makeEngine().document.serializationData();
+  const line=createStroke([{x:-10,y:20},{x:120,y:20}],{id:'line'});
+  tree.wetStrokes=[line,frame('cover'),handwriting('note',{comment:true})];
+  tree.wetStrokes[2].points.forEach(p=>p.x+=150);
+  tree.flashcards=[{id:'card',ownerStrokeIds:['cover']}];
+  tree.contentReserves=[{id:'r',wetStrokes:[handwriting('inside')],nodes:[],placement:{polygon:frame('p').points.slice(0,4)}}];
+  const paths=svg=>svg.children.filter(el=>el.tagName==='path');
+  for(const binary of [true,false]){
+    const encode=async()=>binary?(await encodeDocument(tree)).bytes:new TextEncoder().encode(JSON.stringify(tree));
+    const file=await vault.createBinary(String(binary)+'.graphite',await encode());
+    const read=(sourceStrokeIds,reserveId)=>readPreviewSnapshot(vault,file,null,null,{sourceStrokeIds,reserveId});
+    const snap=await read(['note','line']),render=(s,baseInk='#334455',commentsVisible=false)=>renderPreviewSnapshot(doc,s,{baseInk,commentsVisible});
+    const first=paths(render(snap)),second=paths(render(await read(['line','note'])));
+    expect(first).toHaveLength(1);expect(first[0].attributes.stroke).toBe('#334455');
+    expect(second[0]).not.toBe(first[0]);expect(first[0].attributes.mask).toBeTruthy();
+    expect(second[0].attributes.mask).not.toBe(first[0].attributes.mask);
+    expect(paths(render(snap,'#887766',true))).toHaveLength(2);
+    expect(paths(render(snap,'#887766'))[0].attributes.stroke).toBe('#887766');
+    expect(paths(render(await read(['inside'])))).toHaveLength(0);
+    expect(paths(render(await read(['inside'],'r')))).toHaveLength(1);
+    expect(render(await read()).classList.contains('is-file-preview')).toBe(true);
+    const saved=tree.wetStrokes[0];tree.wetStrokes[0]=handwriting('line');
+    await vault.modifyBinary(file,await encode());tree.wetStrokes[0]=saved;
+    const updated=await read(['note','line']);expect(updated.fingerprint).not.toBe(snap.fingerprint);
+    expect(paths(render(updated))).toHaveLength(0);
+    if(binary){
+      const opened=await require('../engine/storage/reader').openDocument(file.data);
+      const [blockId]=opened.tree.wetStrokes[1].points.$points[0];
+      file.data[opened.entries.get(blockId).offset]^=1;
+      await expect(read(['note','line'])).rejects.toThrow('HASH');
+    }
+  }
+});
+
+test('a geometry-only edit clears a displayed backlink immediately and closing the pane releases its listener',async()=>{
+  const {doc}=harness(makeEngine()),vault=fakeVault(),tree=makeEngine().document.serializationData();
+  tree.wetStrokes=[handwriting('source')];
+  const file=await vault.create('drawing.graphite',JSON.stringify(tree)),target={path:'note.md'};
+  const ref={link:'note',graphite:{sourceStrokeIds:['source']}};
+  const index={entries:new Map([[file.path,{file,path:file.path,cache:{links:[ref]}}]])};
+  const events=new Set();
+  vault.on=(name,callback)=>{const event={name,callback};events.add(event);return event;};
+  vault.offref=event=>events.delete(event);
+  const modify=changed=>{for(const event of events)if(event.name==='modify')event.callback(changed);};
+  const adapter=new BacklinksAdapter({vault,metadataCache:{getFirstLinkpathDest:()=>target}},index);
+  const contentEl=doc.body.appendChild(doc.createElement('div')),backlink={recomputeBacklink(){}};
+  adapter.attach({backlink,contentEl,containerEl:contentEl});
+  await adapter.render(backlink,target);
+  const ink=allElements(contentEl).find(el=>el.tagName==='path');
+  expect(ink?.isConnected).toBe(true);
+  modify(target);expect(ink.isConnected).toBe(true);
+  const render=adapter.render.bind(adapter);
+  let finish,refresh;
+  adapter.render=(...args)=>refresh=render(...args);
+  vault.readBinary=()=>new Promise(resolve=>{finish=resolve;});
+  modify(file);expect(ink.isConnected).toBe(false);
+  const state=adapter.items.get(backlink),signal=state.controller.signal;
+  expect(signal.aborted).toBe(false);
+  adapter.release(backlink);expect(signal.aborted).toBe(true);expect(events.size).toBe(0);
+  finish(file.data);await refresh;
+  expect(allElements(state.host).some(el=>el.tagName==='svg')).toBe(false);
+  expect(contentEl.children).toHaveLength(0);
+});
+
+test('protected paging loads a frame outside the page, rechecks the file and drops late work on close',async()=>{
+  const {view}=harness(makeEngine()),tree=view.engine.document.serializationData(),vault=fakeVault();
+  tree.wetStrokes=[handwriting('answer'),...Array.from({length:127},(_,i)=>handwriting(`c-${i}`,{comment:true})),frame('cover')];
+  tree.wetStrokes[1]=createStroke([{x:150,y:10},{x:175,y:10}],{id:'outside',comment:true});
+  tree.flashcards=[{id:'card',ownerStrokeIds:['cover']}];
+  const file=await vault.createBinary('pages.graphite',(await encodeDocument(tree)).bytes);
+  view.app={vault};view.plugin={commentPreferences:{get:()=>false}};view.commentsVisible=true;
+  const controller=new AbortController();await protectedView(view,file,controller.signal);
+  const [status,prev,next,content]=view.protectedPanel.children;
+  expect(status.textContent).toContain('1 из 2');expect(next.disabled).toBe(false);
+  expect(content.children[0].children).toHaveLength(0);
+  view.plugin.commentPreferences.get=()=>true;await view.refreshProtectedView();
+  expect(status.textContent).toContain('1 из 2');
+  expect(content.children[0].children).toHaveLength(1);
+  expect(content.children[0].children[0].attributes.opacity).toBe('0.5');
+  view.plugin.commentPreferences.get=()=>false;await view.refreshProtectedView();
+  expect(content.children[0].children).toHaveLength(0);
+  await next.onclick();expect(status.textContent).toContain('2 из 2');expect(prev.disabled).toBe(false);
+  await prev.onclick();expect(status.textContent).toContain('1 из 2');expect(prev.disabled).toBe(true);
+  tree.wetStrokes[0].points[0].x+=1;await vault.modifyBinary(file,(await encodeDocument(tree)).bytes);
+  const refresh=view.refreshProtectedView();expect(content.children).toHaveLength(0);
+  await refresh;expect(content.children).toHaveLength(0);expect(status.textContent).toContain('Файл изменился');
+  let finish;vault.readBinary=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=protectedView(view,file,controller.signal),panel=view.protectedPanel;
+  controller.abort();panel.remove();finish(file.data);await pending;
+  expect(panel.children[3].children).toHaveLength(0);expect(panel.children[0].textContent).toContain('Подготовка');
+  expect(vault.writes).toEqual(['binary']);
+});
 
 test("convex concealment removes marker interiors and updates bounds without losing winding or mutating geometry", () => {
   const polygon = [{x:0,y:0},{x:100,y:0},{x:100,y:20},{x:0,y:20}], hole = [{x:40,y:-10},{x:110,y:-10},{x:110,y:30},{x:40,y:30}];

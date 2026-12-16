@@ -43,7 +43,8 @@ function harness(saved = {}, options = {}) {
   }
   const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {},Platform:options.platform,
     normalizePath:(value)=>value.replace(/\\/g,"/").replace(/\/+/g,"/")};
-  const context={module:{exports:{}},console:options.console || console,performance,setTimeout,clearTimeout,Buffer:options.denyNode?undefined:Buffer,process:options.denyNode?undefined:process,...options.globals,
+  const context={module:{exports:{}},console:options.console || console,performance,setTimeout,clearTimeout,Buffer:options.denyNode?undefined:Buffer,process:options.denyNode?undefined:process,
+    crypto,TextEncoder,TextDecoder,Blob,CompressionStream,DecompressionStream,...options.globals,
     require:(name)=>{
       if(name==="obsidian")return obsidian;
       if(name==="./settings/modal"&&options.settingsModal)return {createSettingsModal:()=>options.settingsModal};
@@ -56,7 +57,10 @@ function harness(saved = {}, options = {}) {
   plugin.app={vault:{getRoot:()=>root,getAbstractFileByPath:(path)=>files.get(path),create:async(path,data)=>{
     if(files.has(path)) throw new Error("File exists");
     const file={path,data};files.set(path,file);return file;
-  }},workspace:{on:(name,callback)=>{events.set(name,callback);return {};},
+  },getFiles:()=>[...files.values()].filter(file=>file.path),createFolder:async path=>files.set(path,new TFolder(path)),
+    createBinary:(path,data)=>plugin.app.vault.create(path,data.slice(0)),
+    readBinary:async file=>typeof file.data==='string'?new TextEncoder().encode(file.data).buffer:file.data.slice(0)
+  },workspace:{on:(name,callback)=>{events.set(name,callback);return {};},
     getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],getActiveViewOfType:()=>null,onLayoutReady:(fn)=>{layoutReady=fn;}}};
   return {plugin,files,events,opened,TFolder,settings,context,ready:()=>layoutReady(),modalOpens:()=>modalOpens};
 }
@@ -72,17 +76,21 @@ test("file explorer menu creates and opens a Graphite document in the selected f
   expect(file.path).toBe("Notes/Без названия 1.graphite");
   expect(files.get("Notes/Без названия.graphite")).toEqual({existing:true});
   expect(opened).toEqual([file]);
-  expect(JSON.parse(file.data).canvas).toMatchObject({mode:"a4-grid",widthCells:40});
-  expect(JSON.parse(file.data).canvasModeStored).toBe(false);
+  const document=await require('../engine/storage/reader').openDocument(file.data);
+  expect(document.format).toBe('grph');
+  expect(document.tree.canvas).toMatchObject({mode:"a4-grid",widthCells:40});
+  expect(document.tree.canvasModeStored).toBe(false);
+  await plugin.updateSettings({newDocumentFormat:'json'});
   const sibling=await plugin.createGraphiteFile({parent:folder});
   expect(sibling.path).toBe("Notes/Без названия 2.graphite");
+  expect(JSON.parse(sibling.data).canvasModeStored).toBe(false);
   expect((await plugin.createGraphiteFile()).path).toBe("Без названия.graphite");
 });
 
 test("the full plugin lifecycle, indexing and file commands work without any community plugins", async () => {
   for (const bundled of [false, true]) {
     const { plugin, files } = harness({}, bundled ? { filename:path.resolve(__dirname,"../main.js") } : {});
-    const file = { path:"Drawing.graphite", extension:"graphite", data:JSON.stringify({format:"graphite",version:6,
+    const file = { path:"Drawing.graphite", extension:"graphite", data:JSON.stringify({...new (require('../engine/document').GraphiteDocument)().serializationData(),
       wetStrokes:[{id:"source",points:[{x:0,y:0},{x:12,y:12}]}],nodes:[],
       fileLinks:[{id:"link",sourceStrokeIds:["source"],targets:[{id:"target",linkText:"Target"}]}]}) };
     files.set(file.path,file);
@@ -504,7 +512,8 @@ test("bundled plugin uses Pointer Events on non-Windows hosts without loading No
       expect(plugin.penPressureSource).toBeUndefined();
     }
     const file = await plugin.createGraphiteFile();
-    expect(JSON.parse(file.data).canvas.mode).toBe("a4-grid");
+    const opened=await require('../engine/storage/reader').openDocument(file.data);
+    expect(opened.format).toBe('grph');expect(opened.tree.canvas.mode).toBe('a4-grid');
     plugin.onunload();
   }
 });

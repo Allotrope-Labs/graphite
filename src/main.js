@@ -1,4 +1,4 @@
-const { Modal, Scope, Plugin, PluginSettingTab, Setting, TextFileView, Notice, TFolder, FileSystemAdapter, normalizePath, setIcon, MarkdownRenderer, Component, Platform } = require("obsidian");
+const { Modal, Scope, Plugin, PluginSettingTab, Setting, FileView, TextFileView, Notice, TFolder, FileSystemAdapter, normalizePath, setIcon, MarkdownRenderer, Component, Platform } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
 const { yieldToHost } = require('../engine/cooperative');
@@ -159,7 +159,7 @@ class InputDiagnosticsModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
-class GraphiteView extends TextFileView {
+class GraphiteView extends (FileView || TextFileView) {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -299,7 +299,7 @@ class GraphiteView extends TextFileView {
       this.zoomPreview || this.zoomMotion || this.wheelScroll || this.strokeLinks?.navigation.motion);
   }
   get recognitionPaused() {
-    return !this.ready || !this.documentLoaded || this.closing || this.drawing || this.navigationBusy || this.widthSession || this.colorPicker?.session ||
+    return !this.ready || !this.documentLoaded || this.closing || this.session?.readOnly || this.storageBusy || this.drawing || this.navigationBusy || this.widthSession || this.colorPicker?.session ||
       this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session || this.markdownEmbeds?.reading ||
       this.toolHost?.busy || this.toolHost?.defersDocumentWork;
   }
@@ -461,6 +461,14 @@ class GraphiteView extends TextFileView {
 
   async onOpen() {
     this.addSettingsAction();
+    if(FileView&&this.app.vault.on){
+      this.registerEvent(this.app.vault.on('modify',file=>{if(file===this.file)void this.externalChange(file);}));
+      this.registerEvent(this.app.vault.on('delete',file=>{
+        if(file!==this.session?.file)return;
+        this.session.conflict=true;
+        if(this.dirty)void this.rescueSnapshot().catch(error=>console.warn('Graphite: emergency copy',error));
+      }));
+    }
     this.contentEl.empty();
     this.contentEl.classList.add("graphite-view-content");
 
@@ -665,8 +673,8 @@ class GraphiteView extends TextFileView {
     this.canvasInputEvents.push({ scope, type, handler:guarded, options, target });
   }
 
-  inputBlocked() {
-    return !this.documentLoaded || this.modalInputBlocked() || this.splashScreen?.blocksInput === true || this.splashInputGate?.blocked === true;
+  inputBlocked(navigation=false) {
+    return !this.documentLoaded || (!navigation&&this.session?.readOnly) || this.storageBusy || this.modalInputBlocked() || this.splashScreen?.blocksInput === true || this.splashInputGate?.blocked === true;
   }
 
   modalInputBlocked() {
@@ -701,6 +709,7 @@ class GraphiteView extends TextFileView {
     this.motionQuery?.setEnabled?.(settings.animations!==false);
     this.updateHint();
     this.syncVdbVisibility();
+    if(previous&&previous.viewportMode!==settings.viewportMode&&this.documentLoaded&&this.ready)this.renderAll();
     if(!previous||previous.pieLayout!==settings.pieLayout)this.pieMenu?.setLayout(settings.pieLayout);
     // Applied only at idle; neither pressure consumer is replaced mid-contact.
     if(!previous||previous.pressureSource!==settings.pressureSource||previous.pieMenu!==settings.pieMenu){this.pendingHardware = settings; this.applyIdleHardware();}
@@ -895,7 +904,10 @@ class GraphiteView extends TextFileView {
 
   async onClose() {
     this.closing = true;
+    this.closeProtectedView();
+    this.opening?.session?.close();
     this.opening = null;
+    if(this.session)await this.flushSession();
     this.pendingCompileRender = null;
     this.releaseCameraLayer();
     this.upperButton.reset();
@@ -1271,7 +1283,7 @@ class GraphiteView extends TextFileView {
   onWheel(event) {
     this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
-    if (this.inputBlocked()) return;
+    if (this.inputBlocked(true)) return;
     if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
     if (this.foldEditor?.gesture) { event.preventDefault(); event.stopPropagation?.(); return; }
     if (this.markdownEmbeds?.wheel(event)) return;
@@ -1638,6 +1650,7 @@ class GraphiteView extends TextFileView {
   }
 
   refreshStrokeWidths(strokes = this.engine.getContentStrokes()) {
+    this.viewportScheduler?.ink?.relocate(strokes,s=>this.strokeWidth(s));
     for (const stroke of strokes) {
       const path = this.strokePaths.get(stroke.id); if (path) this.styleStrokeWidth(path, stroke);
     }
@@ -2110,14 +2123,14 @@ class GraphiteView extends TextFileView {
     }
   }
 
-  renderNode(node, nodeMap, detached = false) {
+  renderNode(node, nodeMap, detached = false, strokes = node.strokes) {
     const showText=node.renderMode==="text"&&typeof node.recognizedText==="string"&&!this.nodeHasLinkedInk(node);
     const targets = [node.targetNodeId, node.fromNodeId, node.toNodeId, ...(node.groupedNodeIds || []), ...(node.enclosedNodeIds || [])];
     // Build the same ordered snapshot without allocating a pair for every
     // property of every stroke on a cache hit.
     const references = [node, showText, this.colorThemeKey, this.engine.document.strokeTags];
     for (const key of Object.keys(node)) if (key !== "strokes") references.push(key, node[key]);
-    for (const stroke of node.strokes) {
+    for (const stroke of strokes) {
       references.push(stroke);
       for (const key of Object.keys(stroke)) references.push(key, stroke[key]);
     }
@@ -2130,7 +2143,7 @@ class GraphiteView extends TextFileView {
       this.refreshNodeComments(node, nodeMap, cached);
       if (cached.debugLayer.deferred && !this.deferDebug) this.ensureNodeDebug(node,nodeMap,cached);
       if (!showText) {
-        for (const stroke of node.strokes) this.createStrokePath(stroke);
+        for (const stroke of strokes) this.createStrokePath(stroke);
       }
       return cached;
     }
@@ -2142,14 +2155,14 @@ class GraphiteView extends TextFileView {
       this.renderRecognizedText(node, nodeLayer, color);
       if (node.strokes.every(isComment)) for (const path of nodeLayer.children) comments.push({ path, stroke: node.strokes[0] });
     } else {
-      for (const stroke of node.strokes || []) {
+      for (const stroke of strokes || []) {
         const path = this.createStrokePath(stroke, detached); nodeLayer.appendChild(path);
         entries.push({ path, stroke });
         if (isComment(stroke)) comments.push({ path, stroke });
       }
     }
     const commentBatches = detached ? [] : this.batchCommentPaths(nodeLayer, entries);
-    const rendered = { references, debugLayer, nodeLayer, comments, commentBatches, commentRevision: this.commentRevision,
+    const rendered = { references, debugLayer, nodeLayer, comments, commentBatches, entries, strokes, showText, commentRevision: this.commentRevision,
       commentDebug: new Map([[this.commentsVisible, debugLayer]]) };
     if (!detached) this.renderedNodes.set(node.id, rendered);
     return rendered;
@@ -2212,8 +2225,12 @@ class GraphiteView extends TextFileView {
     // in the DOM. Undo/Redo can replace either representation in one render.
     this.syncWetPaths({ syncFlashcards: false });
     const document = this.engine.document;
-    this.nodeViewport = document.nodes.length > 256 && this.flashcards?.viewport
-      ? (preparedViewport?.document===document ? preparedViewport : new (require('./node-viewport').NodeViewport)(document)) : null;
+    try {
+      this.viewportScheduler=new (require('./stroke-viewport').ViewportScheduler)(this,preparedViewport);
+    } catch(error) {
+      this.viewportScheduler=null;console.warn('Graphite: viewport fallback',error);
+    }
+    this.nodeViewport=this.viewportScheduler?.nodes||null;
     this.syncNodeWindow(this.nodeViewport && this.flashcards.viewport(),true);
     this.renderWetVdbPreview();
     for (const id of this.pathCache.keys()) {
@@ -2236,7 +2253,15 @@ class GraphiteView extends TextFileView {
   syncNodeWindow(box, full = false, extra = [], changed = null) {
     const d = this.engine.document, window = this.nodeViewport;
     if (!full && (!window || window.document !== d || this.panInertia?.animation || this.toolHost?.livePreview && !extra.length)) return;
-    const nodes = window ? window.query(this,box,extra) : d.nodes, nodeMap = d.nodeIndex;
+    const {same}=require('./stroke-viewport');
+    let nodes=d.nodes,groups=null;
+    if(window)try{({nodes,groups}=this.viewportScheduler.plan(this,box,extra));}
+    catch(error){
+      console.warn('Graphite: viewport fallback',error);this.nodeViewport=this.viewportScheduler=null;
+      nodes=d.nodes.slice();full=true;this.strokePaths.clear();this.syncWetPaths({syncFlashcards:false});
+    }
+    const nodeMap=d.nodeIndex;
+    const subset=node=>groups&&node.renderMode!=='text'?(groups.get(node)||[]):node.strokes;
     const mounted = new Set(nodes.map(node=>node.id));
     if (!full && (extra.length || this.toolHost?.busy || this.drawing || this.colorFeedback?.active)) {
       for (const id of this.renderedNodes.keys()) if (!mounted.has(id) && nodeMap.has(id)) {
@@ -2244,23 +2269,45 @@ class GraphiteView extends TextFileView {
       }
       nodes.sort((a,b)=>window.order.get(a)-window.order.get(b));
     }
-    if (!full && !changed && mounted.size===this.renderedNodes.size && nodes.every(node=>this.renderedNodes.has(node.id))) return;
+    if (!full && !changed && mounted.size===this.renderedNodes.size && nodes.every(node=>same(this.renderedNodes.get(node.id)?.strokes,subset(node)))) return;
     const place = (parent, child, index) => {
       if (parent.children[index] === child) return;
       if (parent.insertBefore) parent.insertBefore(child, parent.children[index] || null);
       else parent.appendChild(child);
     };
+    const remove=({stroke,path})=>{
+      if(this.strokePaths.get(stroke.id)===path)this.strokePaths.delete(stroke.id);
+      if(this.pathCache.get(stroke.id)?.path===path)this.pathCache.delete(stroke.id);
+      path.commentBatch=null;path.parentNode?.removeChild(path);
+    };
     for (const [id, rendered] of this.renderedNodes) if (!mounted.has(id)) {
-      if (!full) for (const stroke of nodeMap.get(id)?.strokes || []) {
-        this.strokePaths.delete(stroke.id); this.pathCache.delete(stroke.id);
-      }
+      if (!full) for (const entry of rendered.entries)remove(entry);
       rendered.debugLayer.parentNode?.removeChild(rendered.debugLayer);
       rendered.nodeLayer.parentNode?.removeChild(rendered.nodeLayer);
       this.renderedNodes.delete(id);
     }
     for (let index = 0; index < nodes.length; index++) {
       const node = nodes[index], previous = this.renderedNodes.get(node.id);
-      const rendered = !full && !changed?.has(node) && previous || this.renderNode(node, nodeMap);
+      const strokes=subset(node);
+      let rendered=previous;
+      if(full||!previous||changed?.has(node)){
+        if(!full&&previous){const keep=new Set(strokes);for(const e of previous.entries)if(!keep.has(e.stroke))remove(e);}
+        rendered=this.renderNode(node,nodeMap,false,strokes);
+      }else if(!same(previous.strokes,strokes)){
+        const keep=new Set(strokes), mountedPaths=new Map();
+        for(const e of previous.entries)if(!keep.has(e.stroke))remove(e);else mountedPaths.set(e.stroke,e.path);
+        if(previous.comments.length||strokes.some(isComment)){
+          rendered=this.renderNode(node,nodeMap,false,strokes);
+        }else{
+          // A pan inside one field changes membership only. Do not touch
+          // existing styles, masks, debug geometry or sibling fields.
+          previous.entries=strokes.map((stroke,i)=>{
+            const path=mountedPaths.get(stroke)||this.createStrokePath(stroke);
+            place(previous.nodeLayer,path,i);return {stroke,path};
+          });
+          previous.strokes=strokes;previous.references=[];
+        }
+      }
       if (previous && previous !== rendered) {
         previous.debugLayer.parentNode?.removeChild(previous.debugLayer);
         previous.nodeLayer.parentNode?.removeChild(previous.nodeLayer);
@@ -2283,6 +2330,7 @@ class GraphiteView extends TextFileView {
     const changed=new Set(change.grownFields);
     for (const node of d.content.dependents(change.grownStrokes.map(({node})=>node.id))) changed.add(node);
     this.nodeViewport.relocate(changed);
+    this.viewportScheduler?.ink?.relocate(change.grownStrokes.map(item=>item.stroke),s=>this.strokeWidth(s));
     this.flashcards.updateViewport(true,changed);
     // finishStroke schedules the wet overlay once for the next paint, just
     // as for an ordinary append. The grown paths above are already current.
@@ -3055,7 +3103,7 @@ class GraphiteView extends TextFileView {
       // Link navigation and smooth wheel motion can also translate a dense
       // page every frame. Keep fractional offsets on the compositor, as for
       // a pen drag. Release the layer when motion stops, even at a boundary.
-      if (!this.closing && !this.panState && !this.panInertia && this.strokePaths.size>256 && scroll.ownerDocument?.defaultView) {
+      if (!this.closing && !this.panState && !this.panInertia && (this.viewportScheduler?.ink?.records.size||this.strokePaths.size)>256 && scroll.ownerDocument?.defaultView) {
         const win=scroll.ownerDocument.defaultView;
         if (this.cameraLayerTimer == null) scroll.classList.add('is-camera-moving');
         else win.clearTimeout(this.cameraLayerTimer);
@@ -3185,6 +3233,7 @@ class GraphiteView extends TextFileView {
     if (this.nodeViewport) {
       const box = this.flashcards.viewport(), end = points.at(-1);
       const dx = (end.x-left)/this.zoom, dy = (end.y-top)/this.zoom;
+      if(this.viewportScheduler?.ink&&(Math.abs(dx)>3*(box.maxX-box.minX)||Math.abs(dy)>3*(box.maxY-box.minY)))return false;
       this.syncNodeWindow({minX:box.minX+Math.min(0,dx),minY:box.minY+Math.min(0,dy),
         maxX:box.maxX+Math.max(0,dx),maxY:box.maxY+Math.max(0,dy)});
     }
@@ -3938,6 +3987,7 @@ class GraphiteView extends TextFileView {
   }
 
   onWindowBlur() {
+    this.viewportScheduler?.ink?.pins.clear();
     this.cancelledErasePointer = null;
     this.eraseSpaceHeld = false;
     this.upperButton.reset();
@@ -4296,7 +4346,7 @@ class GraphiteView extends TextFileView {
         const cancelled=()=>this.recognitionPaused||document!==this.engine.document||version!==this.changeVersion;
         if(cancelled())return;
         let viewport;
-        if (this.pendingCompileRender===document && document.nodes.length>256 && this.flashcards?.viewport) {
+        if (this.pendingCompileRender===document && this.flashcards?.viewport && (document.nodes.length>256 || require('./stroke-viewport').ViewportScheduler.wantsInk(this,document))) {
           // Stage the two broad phases without exposing partially populated
           // indexes to pointer handlers or viewport updates between tasks.
           const {cooperate,Cancelled}=require('../engine/cooperative');
@@ -4304,7 +4354,7 @@ class GraphiteView extends TextFileView {
           try {
             const index=await cooperate(require('../engine/content-index').ContentIndex.build(document.wetStrokes,document.nodes),work);
             await cooperate(index.spatialSteps(),work);
-            viewport=await cooperate(new (require('./node-viewport').NodeViewport)(document,true).populate(),work);
+            viewport=await require('./stroke-viewport').ViewportScheduler.prepare(this,document,work,s=>this.strokeWidth(s));
             if (work.cancelled() || !index.valid(document)) throw new Cancelled();
             document._content=index;
             if (!document._ellipseGroups && index.byPrimitive.has('ellipse')) {
@@ -4375,14 +4425,13 @@ class GraphiteView extends TextFileView {
   }
 
   markDirty() {
+    this.session?.invalidate?.();
     if (this.engine.hasContent()) this.engine.document.canvasModeStored = true;
     this.dirty = true;
     this.changeVersion += 1;
   }
 
-  // TextFileView asks for a synchronous serialization even on a clean
-  // unload. Keep the revision of the actual disk image, not the last
-  // getViewData() call (which may have been a preview or a failed write).
+  // A preview serialization is not a confirmed disk revision.
   rememberDiskRevision() {
     this.diskRevision = { document:this.engine.document, version:this.changeVersion, history:this.engine.history.revision,
       height:Math.round(this.canvasHeight()), recognition:this.engine.recognitionRevision };
@@ -4392,6 +4441,23 @@ class GraphiteView extends TextFileView {
     // Until publication the engine can still belong to the preceding file,
     // including when a pending open is interrupted by a forced host unload.
     if (!this.documentLoaded) return;
+    if(FileView){
+      if(!this.savingDocument)return this.saveNow();
+      const session=this.session,document=this.savingDocument,file=this.file,version=this.changeVersion;
+      if(!session||session.file!==file||document!==this.engine.document)throw Error('Документ сменился');
+      const raw=this.getViewData(),history=this.engine.history.revision,recognition=this.engine.recognitionRevision;
+      const current=()=>this.session===session&&this.file===file&&document===this.engine.document&&version===this.changeVersion&&
+        history===this.engine.history.revision&&recognition===this.engine.recognitionRevision&&!this.drawing;
+      const task=this.savePromise=session.save(raw,current);
+      try{
+        await task;
+        if(this.session===session){
+          this.lastSavedData=raw;this.lastSaveError=null;
+          if(!current()){this.saveRequested=true;this.dirty=true;}
+        }
+      }finally{if(this.savePromise===task)this.savePromise=null;}
+      return;
+    }
     const disk = this.diskRevision;
     if (disk && disk.document === this.engine.document && this.documentLoaded && this.file && this.file === this.loadedFile &&
         !this.dirty && !this.saveTask && !this.savePromise && !this.pendingHighlight &&
@@ -4404,7 +4470,7 @@ class GraphiteView extends TextFileView {
   }
 
   async saveNow({afterCompile = false} = {}) {
-    if (!this.documentLoaded) return;
+    if (!this.documentLoaded || this.session?.readOnly || this.session?.conflict || this.storageBusy) return;
     this.flushPendingHighlight();
     if (this.saveTask) {
       this.saveRequested = true;
@@ -4442,7 +4508,7 @@ class GraphiteView extends TextFileView {
               if (afterCompile) await yieldToHost();
               const blocks=[];
               const data = await cooperate(document.serializeSteps(blocks),work);
-              const binary=data.length>=BINARY_SAVE_MIN_CHARS && this.app.vault?.modifyBinary && typeof super.writeData==='function'
+              const binary=!FileView && data.length>=BINARY_SAVE_MIN_CHARS && this.app.vault?.modifyBinary && typeof super.writeData==='function'
                 ? await cooperate(require('../engine/serialization').encodeUtf8(blocks),work) : null;
               if (this.engine.document!==document || this.file!==file || this.drawing || this.navigationBusy ||
                   this.toolHost?.defersDocumentWork || this.changeVersion!==version) throw new (require('../engine/cooperative').Cancelled)();
@@ -4463,11 +4529,14 @@ class GraphiteView extends TextFileView {
             await (snapshot?.pending || this.plugin.tagIndex.read(file));
           }
         } catch (error) {
-          // Native TextFileView.save clears dirty before starting its I/O.
-          // Restore the retry signal when that write fails in this document.
           if(this.engine.document===document && this.file===file)this.dirty=true;
+          if(error.code==='STALE'){
+            if(this.file===file&&this.engine.document===document&&!this.drawing&&!this.navigationBusy){this.saveRequested=true;continue;}
+            return;
+          }
+          this.lastSaveError=error;
           console.error("Graphite Files: failed to save drawing", error);
-          new Notice("Не удалось сохранить файл Graphite");
+          new Notice(error.code==='CONFLICT'?error.message:"Не удалось сохранить файл Graphite");
           return;
         } finally {
           // A skipped write, read error or replaced file may never emit modify.
@@ -4476,7 +4545,7 @@ class GraphiteView extends TextFileView {
             this.preparedSerialized=null;
           }
         }
-        if (version === this.changeVersion && this.file===file && this.engine.document===document) {
+        if (version === this.changeVersion && this.file===file && this.engine.document===document && !(FileView&&this.saveRequested)) {
           this.dirty = false;
           if (this.lastSavedData === this.lastSerializedData && this.serializedVersion === version &&
               Math.round(this.canvasHeight()) === Math.round(document.canvasHeight)) this.rememberDiskRevision();
@@ -4557,15 +4626,99 @@ class GraphiteView extends TextFileView {
     return super.loadFileInternal(file,clear,...args);
   }
 
-  async onLoadFile(file) {
-    const job = this.opening = { file, document:this.engine.document };
+  async rescueSnapshot(){
+    const session=this.session;
+    if(!session||session.readOnly||!this.dirty)return;
+    const raw=this.getViewData();
+    try{
+      const record=await session.rescue(raw);
+      new Notice(`Локальная версия в ${session.queue.history.root}/${record.id}.bak`,12000);
+    }catch(error){
+      (this.plugin.unsavedSnapshots??=new Map()).set(session.file.path,raw);
+      new Notice('Сбой резервирования. Сохраните локальную копию до выхода из Obsidian.',0);throw error;
+    }
+  }
+
+  async externalChange(file){
+    if(this.refreshProtectedView&&this.file===file&&!this.closing)return this.refreshProtectedView();
+    const session=this.session;if(!session||session.file!==file||this.closing)return;
+    const generation=++session.generation;
+    try{
+      if(!await session.changed()||this.session!==session||session.generation!==generation||this.closing)return;
+      if(this.dirty||this.drawing||this.toolHost?.busy||this.saveTask||this.pendingHighlight){
+        session.conflict=true;new Notice('Файл изменён извне. Автосохранение приостановлено. Сохраните локальную копию.',10000);return;
+      }
+      await this.onLoadFile(file);
+    }catch(error){if(!session.signal.aborted)new Notice(error.message);}
+  }
+
+  bindStorageSession(session){
+    // Keep callbacks out of the open job's closure. That job references the
+    // preceding document as well as the transient input tree and its text.
+    this.session=session;
+    session.onRefresh=()=>{if(this.session===session&&!this.closing)void this.externalChange(session.file);};
+    session.onPromote=()=>{if(!this.closing&&this.session===session){this.updateHint();new Notice('Редактирование доступно в этой вкладке.');}};
+  }
+
+  async onRename(file){
+    if(this.session?.file===file)this.session.path=file.path;
+    if(this.opening?.file===file&&FileView)await this.onLoadFile(file);
+  }
+
+  async flushSession(){
+    if(this.flushing)return this.flushing;
+    const session=this.session;if(!session)return;
+    this.flushing=(async()=>{
+      this.stopSmoothNavigation();this.stopPanInertia();this.flushPendingHighlight();this.cancelTimer();
+      this.abortActiveStroke();this.toolHost?.deactivate();this.cancelPreviewWork();
+      await this.saveTask;
+      if(this.dirty&&!session.readOnly){
+        if(this.file===session.file)await this.saveNow();
+        if(this.dirty)await this.rescueSnapshot();
+      }
+      if(this.session===session){this.documentLoaded=false;this.session=null;}
+      await session.close();
+    })();
+    try{await this.flushing;}finally{this.flushing=null;}
+  }
+
+  async onUnloadFile(file){
+    if(!FileView)return super.onUnloadFile?.(file);
+    this.closeProtectedView();
+    if(this.opening?.file===file){this.opening.session?.close();this.opening=null;}
+    if(this.session?.file===file){await this.flushSession();this.clear();}
+  }
+
+  closeProtectedView(){
+    this.refreshProtectedView=null;
+    this.protectedController?.abort();this.protectedController=null;
+    this.protectedPanel?.remove();this.protectedPanel=null;
+  }
+
+  async onLoadFile(file,{replace=false}={}) {
+    this.closeProtectedView();
+    if(FileView){
+      if(this.session?.file===file&&!replace&&(this.dirty||this.drawing||this.toolHost?.busy||this.saveTask||this.pendingHighlight)){
+        await this.externalChange(file);return;
+      }
+      this.opening?.session?.close();
+      if(this.session&&this.session.file!==file)await this.flushSession();
+      if(this.file!==file||this.closing)return;
+    }
+    const job = this.opening = { file, document:this.engine.document, refresh:FileView&&this.session?.file===file&&this.documentLoaded };
     const obsolete = () => this.opening !== job || this.file !== file || this.closing || this.engine.document !== job.document;
     this.documentLoaded = false;
     this.cancelTimer();
     this.updateHint();
     try {
-      // TextFileView updates data and lastSavedData before calling setViewData.
-      // Serialize only these reads. A new open can cancel preparation at once.
+      if(FileView){
+        const {DocumentSession}=require('./storage/session');
+        const session=job.session=new DocumentSession(this.app.vault,file);
+        const loaded=await session.load();
+        if(obsolete())return;
+        job.data=loaded.tree?{verifiedGraphiteTree:loaded.tree}:loaded.raw;job.raw=loaded.raw;
+      }else{
+      // Compatibility route for older hosts exposing only TextFileView.
       if (this.reading) await this.reading.done;
       if (obsolete()) return;
       this.reading = job;
@@ -4581,6 +4734,7 @@ class GraphiteView extends TextFileView {
       }
       if (obsolete() || job.data == null) return;
       if (job.data.length < 8*1024*1024) return this.installViewData(job.data);
+      }
       this.resetBackgroundEngine();
       const {cooperate,Cancelled}=require('../engine/cooperative');
       while (!obsolete()) {
@@ -4595,23 +4749,53 @@ class GraphiteView extends TextFileView {
             const widths=new StrokeWidthModifiers({document});
             prepared.inkBounds=await cooperate(this.inkBoundsSteps(document,s=>widths.width(s)),work);
           }
-          if (document.nodes.length>256 && this.flashcards?.viewport) {
-            const {NodeViewport}=require('./node-viewport');
-            prepared.viewport=await cooperate(new NodeViewport(document,true).populate(),work);
+          if (this.flashcards?.viewport) {
+            const widths=new (require('../engine/stroke-width-modifiers').StrokeWidthModifiers)({document});
+            prepared.viewport=await require('./stroke-viewport').ViewportScheduler.prepare(this,document,work,s=>widths.width(s));
           }
           await yieldToHost();
         } catch (error) {
           if (obsolete()) return;
           if (error instanceof Cancelled && settingsChanged()) continue;
-          this.failedLoadData=job.data;this.dirty=false;
+          if(!job.refresh){this.failedLoadData=job.data;this.dirty=false;}
           new Notice(error.message);throw error;
         }
         if (obsolete()) return;
         if (settingsChanged()) continue;
-        this.installViewData(job.data,prepared);
+        if(job.session){
+          const previous=this.session;
+          await job.session.checkOpen();
+          if(obsolete())return;
+          if(settingsChanged())continue;
+          if(previous){
+            if(!previous.readOnly)job.session.queue.owners.set(file,job.session);
+            previous.close();
+          }
+          this.bindStorageSession(job.session);this.lastSaveError=null;
+          this.lastSavedData=job.raw??null;
+          prepared.keepCamera=job.refresh;
+          this.installViewData(this.lastSavedData,prepared);
+          if(this.session.readOnly)new Notice('Вторая вкладка открыта для чтения. Редактирование доступно в первой вкладке.');
+        }else this.installViewData(job.data,prepared);
         return;
       }
-    } finally { if (this.opening===job) this.opening=null; }
+    } catch(error){
+      if(obsolete()&&job.session?.signal.aborted)return;
+      if(job.refresh&&!obsolete()&&this.session!==job.session){
+        this.documentLoaded=true;this.session.conflict=true;
+        new Notice('Не удалось открыть внешнюю версию. Локальный конспект доступен для экспорта. '+error.message,12000);return;
+      }
+      if(!obsolete()&&job.session&&error.code==='LIMIT'&&this.contentEl){
+        this.failedLoadData='';this.documentLoaded=false;
+        const controller=this.protectedController=new (this.contentEl.ownerDocument.defaultView.AbortController)();
+        await require('./storage/protected-view').protectedView(this,file,controller.signal);return;
+      }
+      if(job.session&&!obsolete()){this.failedLoadData=job.raw??'';new Notice(error.message);}
+      throw error;
+    } finally {
+      if(job.session&&this.session!==job.session)job.session.close();
+      if (this.opening===job) this.opening=null;
+    }
   }
 
   resetBackgroundEngine() {
@@ -4648,7 +4832,7 @@ class GraphiteView extends TextFileView {
       this.commentControl?.reset(); this.refreshCommentVisibility();
       return;
     }
-    const resetZoom = !this.documentLoaded || this.loadedFile !== this.file;
+    const resetZoom = !prepared?.keepCamera && (!this.documentLoaded || this.loadedFile !== this.file);
     this.diskRevision = null;
     if (resetZoom) this.setSketchMode(false);
     this.panContact = null; this.clearRecentPanInk();
@@ -4695,14 +4879,14 @@ class GraphiteView extends TextFileView {
   }
 
   getViewData() {
-    if (this.opening?.data!=null) return this.opening.data;
+    if (this.opening?.data!=null) return this.opening.session?this.opening.raw??'':this.opening.data;
     if (this.failedLoadData != null) return this.failedLoadData;
     this.flushPendingHighlight();
     const cached = this.preparedSerialized, height = this.canvasHeight();
     const serialized = cached && cached.document===this.engine.document && cached.version===this.changeVersion && cached.height===height
       ? cached.data : this.engine.serialize(height);
     const data = this.toolHost?.stableData(serialized) || serialized;
-    if (this.savingDocument===this.engine.document && this.file && !this.toolHost?.defersDocumentWork && data===serialized) {
+    if (!FileView && this.savingDocument===this.engine.document && this.file && !this.toolHost?.defersDocumentWork && data===serialized) {
       this.lastTagWrite = this.plugin.tagIndex?.prepareWrite?.(this.file,data,this.engine.document,
         cached?.data===data ? cached.binary : null);
     }
@@ -4712,6 +4896,7 @@ class GraphiteView extends TextFileView {
   }
 
   clear() {
+    this.opening?.session?.close();
     this.opening = null;
     this.diskRevision = null;
     this.releaseCameraLayer();
@@ -4745,7 +4930,7 @@ class GraphiteView extends TextFileView {
     this.highlightRenderer?.clear();
     this.renderedNodes.clear();
     this.pathCache.clear();this.strokePaths.clear();this.inkPaints?.reset();
-    this.nodeViewport = this.wetRefs = null;
+    this.viewportScheduler = this.nodeViewport = this.wetRefs = null;
     this.wetRendered.clear();
     this.wetCommentBatches = this.wetCommentEntries = null;
   }
@@ -4848,6 +5033,18 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       } catch (error) { console.error("Graphite: failed to load default templates", error); new Notice("Не удалось загрузить default_templates.json; используются встроенные эталоны."); }
     }
     await this.settingsStore.initialize();
+    this.migration=new (require('./storage/migration').Migration)(this);
+    if(FileView&&typeof window!=='undefined'&&window.Worker){
+      const {StorageCodec}=require('./storage/codec');
+      this.storageCodec=this.migration.queue.codec=new StorageCodec(()=>require('../engine/background').createWorker(
+        require('path').join(this.getPluginDirectory(),'engine-worker.js')));
+      this.storageCapabilities=Promise.all([require('../engine/storage/jobs').probe().then(()=>true,()=>false),this.storageCodec.probe()]);
+    }
+    if(this.app.vault.adapter?.list)this.app.workspace.onLayoutReady?.(()=>{
+      void this.migration.history.reconcile().then(pending=>{
+        if(pending.length&&!this.unloading)new Notice(`Graphite · Копий для проверки — ${pending.length}. Откройте «Хранение и перенос» → «Восстановление».`,12000);
+      }).catch(error=>console.warn('Graphite: recovery',error));
+    });
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
     this.registerExtensions(EXTENSIONS, VIEW_TYPE);
     if (this.app.vault.getFiles && this.app.metadataCache) {
@@ -4870,6 +5067,9 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex, this.commentPreferences, () => this.settings.appearance?.baseInk).start();
     }
     this.addSettingTab(new GraphiteSettingsTab(this.app, this));
+    for(const [action,name] of [['file','Проверка и экспорт конспекта в JSON'],['import','Импортировать JSON'],['convert','Изменить формат конспекта'],['batch','Перенос и экспорт папки или хранилища'],['recovery','Восстановить резервную копию']]){
+      this.addCommand({id:`storage-${action}`,name,callback:()=>this.openSettings('storage',{storageAction:action})});
+    }
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
       menu.addItem((item) => item.setTitle("Создать файл Graphite").setIcon("pencil")
         .onClick(() => this.createGraphiteFile(file)));
@@ -4953,7 +5153,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
 
   getActiveGraphiteView() {
     const view=this.app.workspace.getActiveViewOfType(GraphiteView);
-    return view?.documentLoaded === false ? null : view;
+    return view?.documentLoaded === false || view?.session?.readOnly || view?.storageBusy ? null : view;
   }
 
   needsSymbolCalibration() { return this.symbolSettings?.enabled !== false && missingCalibration(this.symbolSettings).length > 0; }
@@ -5004,9 +5204,15 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   async openSettings(category = "controls",options = {}) {
-    if (this.settingsModal) { this.settingsModal.selectCategory(category); await this.focusSettingsWindow(this.settingsModal.ownerDoc); return; }
-    if (this.settingsOpening) { this.settingsOpening.category = category; return; }
-    const request = this.settingsOpening = {category};
+    const storageAction=category==='storage'?options.storageAction:undefined;
+    if (this.settingsModal) {
+      const modal=this.settingsModal;
+      modal.selectCategory(category);
+      if(storageAction&&!modal.prompt)modal.storagePanel?.show(storageAction);
+      await this.focusSettingsWindow(modal.ownerDoc);return;
+    }
+    if (this.settingsOpening) { Object.assign(this.settingsOpening,{category,storageAction});return; }
+    const request = this.settingsOpening = {category,storageAction};
     const workspace = this.app.workspace, views = () => workspace.getLeavesOfType(VIEW_TYPE).map(leaf => leaf.view);
     const target = () => {
       const leaf = options.mainWindow ? workspace.getMostRecentLeaf?.(workspace.rootSplit) : options.targetView?.leaf || workspace.activeLeaf;
@@ -5037,7 +5243,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         return;
       }
       const SettingsModal = require("./settings/modal").createSettingsModal(Modal,Setting,setIcon,Scope);
-      this.settingsModal = new SettingsModal(this.app,this,request.category,{...options,targetView:target().view});
+      this.settingsModal = new SettingsModal(this.app,this,request.category,{...options,storageAction:request.storageAction,targetView:target().view});
       this.settingsModal.open();
     }finally{if(this.settingsOpening===request)this.settingsOpening=null;}
   }
@@ -5101,12 +5307,17 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     try {
       const engine = new GraphiteEngine(this.debugSettings);
       engine.setCanvas({ mode: this.settings.newCanvasMode }, { initialized: false });
-      const file = await this.app.vault.create(path, engine.serialize());
+      const format = this.settings.newDocumentFormat ?? FACTORY_DEFAULTS.newDocumentFormat;
+      const file = format==='grph'
+        ? await require('./storage/migration').createCopy(this.app.vault,path,(await require('./storage/session').image(engine.serialize(),'grph')).bytes)
+        : await this.app.vault.create(path, engine.serialize());
       await this.app.workspace.getLeaf(false).openFile(file);
       return file;
     } catch (error) {
       console.error("Graphite Files: failed to create drawing", error);
-      new Notice("Не удалось создать файл Graphite");
+      new Notice(error.code==='UNSUPPORTED'
+        ? 'GRPH недоступен на этом устройстве. В разделе «Хранение и перенос» выберите JSON.'
+        : 'Не удалось создать файл Graphite');
       return null;
     }
   }
@@ -5150,7 +5361,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     this.splashReleaseModal?.forceClose({ restoreFocus: false });
     this.unloading = true; this.settingsModal?.forceClose();
     // Native ownership must end even if another component's cleanup throws.
-    for (const key of ["penPressureSource", "graphCompatibility", "backlinksAdapter", "graphAdapter",
+    if(this.migration)this.migration.queue.codec=null;
+    for (const key of ["storageCodec", "penPressureSource", "graphCompatibility", "backlinksAdapter", "graphAdapter",
       "referenceUpdater", "tagIndex", "tagBridge", "symbolRecorder", "pieSettingsModal"]) {
       try { this[key]?.close(); }
       catch (error) { console.error(`Graphite Files: failed to close ${key}`, error); }

@@ -1,4 +1,4 @@
-const { staticPreview } = require("../obsidian-files/static-preview");
+const { renderPreviewSnapshot } = require("../obsidian-files/static-preview");
 const { visibleInk } = require("../comments/visibility");
 const { strokeIdentityIds, resolvesStroke } = require("../../engine/stroke-identity");
 const { previewStroke, previewInkBounds, mergeBounds, highlightCoverage, renderHighlightCoverage,
@@ -29,6 +29,7 @@ class StrokeLinkPreview {
     element.setAttribute("role","tooltip");element.setAttribute("aria-label","Предпросмотр ссылки");
     const tags=view.engine.tags?.selection(link.sourceStrokeIds)||[];
     const files=view.engine.files?.selection(link.sourceStrokeIds)||[];
+    const reads=[],destinations=new Set();
     if(files.length) {
       const list=doc.createElement("div");list.className="graphite-preview-files";
       for(const target of files) {
@@ -38,7 +39,14 @@ class StrokeLinkPreview {
         row.addEventListener("click",event=>{event.preventDefault();void view.app.workspace.openLinkText(target.linkText,view.file?.path||"",event.ctrlKey||event.metaKey);});list.appendChild(row);
         const slot=doc.createElement("div");slot.className="graphite-preview-destination";list.appendChild(slot);
         if(exists&&/^(gph|graphite)$/i.test(exists.extension)) {
-           void view.app.vault.cachedRead(exists).then(raw=>{if(this.element===element){slot.appendChild(staticPreview(doc,raw,null,{commentsVisible:view.plugin?.commentPreferences?.get(exists.path),baseInk:view.plugin?.settings?.appearance?.baseInk}));this.position();}}).catch(()=>{});
+          destinations.add(exists);
+          this.readController??=new AbortController();
+          const {signal}=this.readController;
+          reads.push(require('../storage/source').readPreviewSnapshot(view.app.vault,exists,view.plugin?.tagIndex?.local,signal).then(snapshot=>{
+            if(signal.aborted||this.element!==element)return;
+            slot.appendChild(renderPreviewSnapshot(doc,snapshot,{commentsVisible:view.plugin?.commentPreferences?.get(exists.path),baseInk:view.plugin?.settings?.appearance?.baseInk}));
+            this.position();
+          }).catch(()=>{if(!signal.aborted&&this.element===element)slot.textContent='Предпросмотр недоступен';}));
         } else if(exists?.extension==='md') {
           void view.app.vault.cachedRead(exists).then(async raw=>{
             if(this.element!==element)return;
@@ -101,6 +109,12 @@ class StrokeLinkPreview {
     this.sourceBox=sourceBox;this.viewport=viewport;this.position();
     element.classList.add("is-visible");
     this.linkId=link.id;
+    this.readTask=reads.length?Promise.all(reads):null;
+    if(destinations.size&&view.app.vault.on){
+      const vault=view.app.vault,changed=file=>{if(destinations.has(file))this.controller.hideHover();};
+      const events=['modify','rename','delete'].map(name=>vault.on(name,changed));
+      this.readController.signal.addEventListener('abort',()=>{for(const event of events)vault.offref(event);},{once:true});
+    }
   }
   position() {
     const element=this.element,sourceBox=this.sourceBox,viewport=this.viewport;if(!element||!sourceBox||!viewport)return;
@@ -123,6 +137,7 @@ class StrokeLinkPreview {
     return point.x>=left-8&&point.x<=right+8&&point.y>=top&&point.y<=bottom;
   }
   close() {
+    this.readController?.abort();this.readController=null;this.readTask=null;
     this.element?.remove();this.element=null;this.linkId=null;
     for(const renderer of this.renderers||[])renderer.close();
     this.renderers?.clear();

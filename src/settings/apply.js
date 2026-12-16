@@ -9,7 +9,7 @@ function applySettings(plugin, settings) {
   const previous = plugin.settings;
   const recognitionChanged = !previous || Object.keys(RECOGNITION_DEFAULTS).some(key=>previous[key]!==settings[key]) || !same(previous.symbols,settings.symbols);
   const presentationChanged = !previous || ["appearance","pieLayout","pieMenu"].some(key=>!same(previous[key],settings[key])) ||
-    ["smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia","quickEditEnabled"].some(key=>previous[key]!==settings[key]);
+    ["viewportMode","smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia","quickEditEnabled"].some(key=>previous[key]!==settings[key]);
   let previewsChanged = JSON.stringify(previous?.appearance?.baseInk ?? null) !== JSON.stringify(settings.appearance?.baseInk ?? null);
   plugin.settings = settings; plugin.debugSettings = settings;
   plugin.savedData = settings; plugin.symbolSettings = settings.symbols;
@@ -29,6 +29,8 @@ function applySettings(plugin, settings) {
   const recognition = recognitionChanged ? {...normalizeRecognition(settings),symbols:plugin.runtimeSymbolSettings()} : null;
   for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) {
     const view = leaf.view;
+    if (previewsChanged && view?.strokeLinks?.preview?.readController) view.strokeLinks.hideHover();
+    if (previewsChanged) void view?.refreshProtectedView?.();
     if(presentationChanged) view?.applyPreferences?.(settings);
     if (recognition && view?.engine?.configureRecognition) {
       view.engine.configureRecognition(recognition);

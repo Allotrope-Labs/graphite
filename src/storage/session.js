@@ -1,0 +1,178 @@
+const {check,sha,exact,utf8,text,stringify,equalTree,PARTIAL,StorageError}=require('../../engine/storage/primitives');
+const {readDocument,openDocument,validateSteps}=require('../../engine/storage/reader');
+const {cooperate,yieldToHost}=require('../../engine/cooperative');
+const {parseSteps}=require('../../engine/serialization');
+const {encodeDocument}=require('../../engine/storage/writer');
+const {readBytes,currentFile,isBinary}=require('./source');
+const {RecoveryStore}=require('./recovery');
+const shared=new WeakMap();
+function coordinatorFor(vault){
+  if(!shared.has(vault))shared.set(vault,new SaveCoordinator(vault));return shared.get(vault);
+}
+
+async function image(tree,format,options={}){
+  check(!tree?.[PARTIAL],'Неполный документ','PARTIAL');
+  if(format==='grph'){
+    check(typeof CompressionStream==='function'&&typeof DecompressionStream==='function','Требуется поддержка gzip','UNSUPPORTED');
+    return encodeDocument(tree,{...options,verify:true});
+  }
+  check(format==='json','Неизвестный формат','UNSUPPORTED');
+  const data=typeof tree==='string'?tree:stringify(tree),bytes=utf8(data);
+  const restored=await readDocument(bytes,options);
+  if(typeof tree!=='string')check(equalTree(tree,restored),'Ошибка проверки JSON');
+  return {bytes};
+}
+class SaveCoordinator {
+  constructor(vault){
+    this.vault=vault;this.jobs=new WeakMap();this.owners=new WeakMap();this.sessions=new WeakMap();this.history=new RecoveryStore(vault);
+    this.sequence=0;
+  }
+  register(session){
+    const file=session.file;
+    if(!this.sessions.has(file))this.sessions.set(file,new Set());
+    this.sessions.get(file).add(session);
+    if(!this.owners.has(file))this.owners.set(file,session);
+  }
+  async release(session){
+    const file=session.file,readers=this.sessions.get(file);
+    readers?.delete(session);
+    if(this.owners.get(file)!==session)return;
+    this.owners.delete(file);
+    if(!readers?.size)return;
+    // After an external write two matching tabs can both be stale. The other
+    // tab may also have already reloaded the new bytes before the writer exits.
+    let hash=session.hash;
+    if(session.conflict||[...readers].some(reader=>reader.hash!==hash)){
+      try{hash=await sha(await readBytes(this.vault,file));}
+      catch{for(const reader of readers)reader.onRefresh?.();return;}
+      if(this.owners.has(file))return;
+    }
+    for(const reader of readers){
+      if(reader.signal.aborted||reader.conflict)continue;
+      if(reader.hash!==hash){reader.onRefresh?.();continue;}
+      this.owners.set(file,reader);reader.onPromote?.();break;
+    }
+  }
+  run(file,operation){
+    const job=(this.jobs.get(file)||Promise.resolve()).catch(()=>{}).then(operation);
+    this.jobs.set(file,job);
+    const clean=()=>{if(this.jobs.get(file)===job)this.jobs.delete(file);};job.then(clean,clean);return job;
+  }
+  async publish(file,expected,output,{kind='save',current=()=>true,signal,session,operation,onPrepared}={}){
+    const vault=this.vault,path=file.path;
+    const checkCurrent=()=>{
+      signal?.throwIfAborted();currentFile(vault,file,path);
+      check(!this.owners.has(file)||this.owners.get(file)===session,'Документ открыт в другом редакторе','CONFLICT');
+      check(current(),'Снимок устарел','STALE');
+    };
+    checkCurrent();const original=await readBytes(vault,file,signal),before=await sha(original),after=await sha(output);
+    check(before===expected,'Файл изменён извне. Сохраните локальную копию','CONFLICT');
+    checkCurrent();if(before===after)return {hash:before,unchanged:true};
+    const record=await this.history.prepare(file,original,after,kind,operation);
+    if(onPrepared)await onPrepared(record);
+    checkCurrent();
+    if(!isBinary(original)&&!isBinary(output)&&vault.process&&kind!=='rollback'){
+      const old=text(original,true),next=text(output,true);
+      await vault.process(file,raw=>{
+        checkCurrent();check(raw===old||raw===text(original),'Файл изменён извне','CONFLICT');return next;
+      });
+    }else{
+      check(await sha(await readBytes(vault,file,signal))===before,'Файл изменён извне','CONFLICT');
+      checkCurrent();await vault.modifyBinary(file,exact(output));
+    }
+    // No cancellation after the host has accepted the write. A new revision
+    // must be based on the actual confirmed bytes, even if the user drew again.
+    currentFile(vault,file,path);const hash=await sha(await readBytes(vault,file));
+    check(hash===after,`Версия на диске отличается. Копия ${record.id}`,'CONFLICT');
+    try{await this.history.record(record,'verified');}catch(error){console.warn('Graphite: recovery receipt',error);}
+    if(kind==='save'&&!this.pruning)this.pruning=this.history.prune().catch(error=>console.warn('Graphite: recovery pruning',error)).finally(()=>{this.pruning=null;});
+    return {hash,record};
+  }
+  async update(file,rewrite){
+    return this.run(file,async()=>{
+      const data=await readBytes(this.vault,file),tree=await readDocument(data);
+      if(!rewrite(tree))return false;
+      const out=await image(tree,isBinary(data)?'grph':'json');
+      await this.publish(file,await sha(data),out.bytes);return true;
+    });
+  }
+}
+
+class DocumentSession {
+  constructor(vault,file){
+    this.file=file;this.vault=vault;this.queue=coordinatorFor(vault);this.controller=new AbortController();
+    this.requested=0;this.committed=0;this.writing=0;this.generation=0;this.id=++this.queue.sequence;
+  }
+  get signal(){return this.controller.signal;}
+  get readOnly(){return this.queue.owners.get(this.file)!==this;}
+  async load(){
+    const signal=this.signal,path=this.file.path,generation=this.generation;
+    const bytes=await readBytes(this.vault,this.file,signal);
+    let tree,raw;
+    if(this.queue.codec&&!isBinary(bytes)&&bytes.length>=1024*1024){
+      // Decode before transferring the private vault buffer. The token scan
+      // and the sliced native parser must both succeed before normalization.
+      raw=text(bytes,true);
+      check(/^[\t\r\n ]*[\[{]/.test(raw),'Unknown file format');
+      const work={yieldTask:yieldToHost,cancelled:()=>signal.aborted};
+      const [result,parsed]=await Promise.all([
+        this.queue.codec.run({task:'scanJSON',input:bytes},{session:this.id,revision:generation,signal,priority:2,transfer:true}),
+        cooperate(parseSteps(raw),work).catch(error=>{
+          if(error instanceof SyntaxError)throw new StorageError('INVALID','Invalid JSON');
+          throw error;
+        })
+      ]);
+      await cooperate(validateSteps(parsed,true),work);
+      tree=parsed;this.hash=result.hash;this.schema=tree.version;this.format='json';
+    }else{
+      const opened=await openDocument(bytes,{signal});tree=await opened.materialize();raw=opened.raw;
+      this.hash=await sha(bytes);this.format=opened.format;this.schema=tree.version;
+    }
+    this.path=path;this.openGeneration=generation;
+    return {tree,raw};
+  }
+  async checkOpen(){
+    const {signal,path}=this;
+    signal.throwIfAborted();currentFile(this.vault,this.file,path);
+    const hash=await sha(await readBytes(this.vault,this.file,signal));
+    signal.throwIfAborted();currentFile(this.vault,this.file,path);
+    check(this.openGeneration===this.generation&&hash===this.hash,'Файл изменён при открытии','CONFLICT');
+    this.queue.register(this);
+  }
+  invalidate(){this.preparing?.abort(new StorageError('STALE','Снимок устарел'));}
+  save(raw,current){
+    const request=++this.requested;
+    this.pending=raw;
+    return this.queue.run(this.file,async()=>{
+      check(!this.readOnly&&!this.conflict,'Запись приостановлена. Сохраните копию','CONFLICT');
+      const prepare=this.preparing=new AbortController(),signal=prepare.signal,format=this.format;
+      this.writing=request;
+      try{
+        const options={signal,previous:this.cache,session:this.id,revision:request,priority:3};
+        const out=this.queue.codec&&(format==='grph'||raw.length>=512*1024)
+          ?await this.queue.codec.run({task:'encode',input:raw,format},options):await image(raw,format,options);
+        signal.throwIfAborted();this.preparing=null;
+        const result=await this.queue.publish(this.file,this.hash,out.bytes,{session:this,signal:this.signal,current:()=>current()&&format===this.format&&request===this.requested});
+        this.hash=result.hash;this.schema=6;this.cache=out.cache;this.committed=request;
+        this.stats=out.stats;
+        if(this.pending===raw)this.pending=null;
+        return result;
+      }catch(error){if(error.code==='CONFLICT')this.conflict=true;throw error;}
+      finally{this.preparing=null;this.writing=0;}
+    });
+  }
+  async changed(){
+    const pending=this.queue.jobs.get(this.file);if(pending)await pending.catch(()=>{});
+    return await sha(await readBytes(this.vault,this.file,this.signal))!==this.hash;
+  }
+  async rescue(raw){
+    check(typeof raw==='string'&&raw,'Нет снимка восстановления');
+    return this.queue.history.prepare(this.file,utf8(raw),null,'unsaved');
+  }
+  close(){
+    this.controller.abort();this.preparing?.abort();this.cache=this.pending=null;
+    this.onPromote=this.onRefresh=null;
+    return this.queue.release(this);
+  }
+}
+module.exports={coordinatorFor,SaveCoordinator,DocumentSession,image};

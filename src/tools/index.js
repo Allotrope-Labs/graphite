@@ -482,7 +482,9 @@ class ToolHost {
   stableData(data) {
     const state = this.gesture?.session?.before;
     if (!state || this.gesture.session.deferred) return data;
-    return JSON.stringify({ ...JSON.parse(data), ...state });
+    const tree=JSON.parse(data);
+    const {fieldState,contact,...snapshot}=require('../../engine/history').expandFields(state,tree.nodes);
+    return JSON.stringify({...tree,...snapshot});
   }
 
   resumeTimer() { if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer(); }

@@ -5,7 +5,11 @@ const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("../../engine/document-for
 // Update structured destinations by stable IDs. Projected search offsets are
 // intentionally never passed to a JSON text replacement operation.
 function updateJSON(raw, changes) {
-  const data = JSON.parse(raw);
+  const {parseJSON,stringify}=require('../../engine/storage/primitives');
+  const data=parseJSON(raw);
+  return updateTree(data,changes)?stringify(data):raw;
+}
+function updateTree(data,changes){
   if (!data || Array.isArray(data) || typeof data !== "object" || (data.version != null && data.version > DOCUMENT_VERSION) ||
       (data.format && data.format !== DOCUMENT_FORMAT)) throw new Error("Неподдерживаемый документ Graphite");
   let changed = false;
@@ -18,7 +22,7 @@ function updateJSON(raw, changes) {
     const change = changes.find(item => item.embedId === embed.id && (!item.oldLink || item.oldLink === embed.target?.linkText));
     if (change) { const previous = JSON.stringify(embed.target); rebaseEmbed(embed, change.linkText, change.locatorRename); if (previous !== JSON.stringify(embed.target)) changed = true; }
   }
-  return changed ? JSON.stringify(data) : raw;
+  return changed;
 }
 
 function rebaseEmbed(embed, linkText, rename) {
@@ -91,7 +95,7 @@ class ReferenceUpdater {
     this.status = "Файловые references подключены"; return true;
   }
   iterateReferences(extension, callback, includeHistory = false) {
-    const live = this.views().filter(view => view.file?.extension === extension), paths = new Set(live.map(view => view.file.path));
+    const live = this.views().filter(view => view.file?.extension === extension && view.documentLoaded!==false && !view.session?.readOnly), paths = new Set(live.map(view => view.file.path));
     for (const entry of this.index.entries.values()) if (entry.file.extension === extension && !paths.has(entry.path))
       for (const ref of entry.cache.links || []) callback(entry.path, ref);
     const seen = new Set();
@@ -136,16 +140,19 @@ class ReferenceUpdater {
     try { await job; } finally { if (this.jobs.get(file.path) === job) this.jobs.delete(file.path); }
   }
   async apply(file, changes) {
-    const views = this.views().filter(view => view.file === file);
+    const views = this.views().filter(view => view.file === file && view.documentLoaded!==false && !view.session?.readOnly);
     for (const view of views) {
+      if(view.storageBusy||view.session?.conflict)throw Error('Graphite: файл занят или изменён извне');
       view.cancelPreviewWork();
       view.embedPicker?.close(); view.reservePanel?.close(); view.markdownEmbeds?.exitReading();
       view.toolHost?.deactivate();
-      if (view.savePromise) await view.savePromise;
+      if (view.saveTask||view.savePromise) await (view.saveTask||view.savePromise);
     }
     if (views.length) {
       for (const view of views) {
         view.engine.files.rebase((target, group) => {
+          // Split groups acquire new IDs. The original target survives in
+          // both branches of history and must be rebased in each one.
           const change = changes.find(item => item.targetId === target.id &&
             (!item.oldLink || item.oldLink === target.linkText));
           return change ? { linkText: change.linkText } : {};
@@ -161,6 +168,9 @@ class ReferenceUpdater {
         view.markDirty(); view.renderAll();
       }
       await views[0].saveNow();
+      if(views[0].dirty&&views[0].lastSaveError)throw views[0].lastSaveError;
+    } else if(this.app.vault.readBinary){
+      await require('../storage/session').coordinatorFor(this.app.vault).update(file,tree=>updateTree(tree,changes));
     } else await this.app.vault.process(file, raw => updateJSON(raw, changes));
     await this.index.read(file);
   }
