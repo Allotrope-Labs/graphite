@@ -253,7 +253,8 @@ test("single, category and full resets share the pinned defaults while keeping s
   const baseline=clone(h.store.confirmed.legacyFieldDefaults);
   h.modal.selectCategory("ergonomics");h.modal.controls.get("ellipseSensitivity").reset.extraSettingsEl.emit("click");await h.store.io;
   expect(h.store.confirmed.ellipseSensitivity).toBe(1.3);expect(h.store.confirmed.lineMinVoxels).toBe(24);
-  await h.modal.resetCategory("ergonomics");expect(h.store.confirmed.lineMinVoxels).toBe(6);expect(h.store.confirmed.scratchErase).toBe(true);
+  await h.modal.resetCategory("ergonomics");expect(h.store.confirmed.lineMinVoxels).toBe(6);expect(h.store.confirmed.scratchErase).toBe(false);
+  h.modal.selectCategory("controls");await h.modal.resetCategory("controls");expect(h.store.confirmed.scratchErase).toBe(true);
   h.modal.selectCategory("vdb");await h.modal.resetCategory("vdb");
   expect(h.store.confirmed).toMatchObject({cellSize:16,paddingCells:1,smoothingCells:3,clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:12});
   h.modal.confirmReset();await h.click(h.modal.prompt,"Сбросить");
@@ -767,7 +768,10 @@ test("recognition collapses formatting-dependent blocks while both independent g
   const parents=modal.collapses.map(c=>c.element);
   expect(parents).toHaveLength(3);expect(parents.every(e=>e.hidden&&e.inert&&e.getAttribute("aria-hidden")==="true")).toBe(true);
   const arrow=modal.controls.get("arrowGestures");expect(arrow.row.closest("[hidden]")).toBeUndefined();expect(arrow.reason.hidden).toBe(true);
-  expect(modal.controls.get("scratchErase").row.closest("[hidden]")).toBeUndefined();
+  modal.selectCategory("controls");
+  const eraser=modal.controls.get("scratchErase");
+  expect(eraser.row.closest("[hidden]")).toBeUndefined();expect(eraser.reason.hidden).toBe(true);
+  modal.selectCategory("ergonomics");
   expect(modal.controls.get("recognizeLines").row.closest("[hidden]")).toBeTruthy();
   modal.search.value="Чувствительность линий";modal.search.emit("input");modal.results.querySelector("button").emit("click");
   expect(h.doc.activeElement).toBe(modal.controls.get("automaticFormatting").focusEl);expect(h.writes).toHaveLength(0);

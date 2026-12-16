@@ -171,6 +171,56 @@ describe("scratch erasing", () => {
     }
   });
 
+  test("rhythmic cursive advancing along a line stays ink even when the last stroke doubles back", () => {
+    const letters = Array.from({length:7}, (_,i) => [
+      ...Array.from({length:8}, (_,j)=>[j*(14+i),j%2 ? 12 : 0,j*70]), [70,35,720]
+    ]);
+    for (const vertices of letters) for (const [scale, angle, duration] of [[1, 0, 1], [1.5, .7, .5], [1, Math.PI / 2, 2]]) {
+      const points = transform(vertices.map(([x, y, t]) => ({ x: x * scale, y: y * scale, t: 5000 + t * duration })), angle);
+      const instance = engine({ scratchErase: true, automaticFormatting: false });
+      const target = instance.addStroke([{ x: 400, y: 500 }, { x: 600, y: 500 }]);
+      const live = [], state = { active: false };
+      for (const point of points) {
+        live.push(point);
+        expect(instance.previewEraseTargets(live, state).active).toBe(false);
+      }
+      expect(analyzeEraseGesture(points)).toBeNull();
+      const ink = instance.addStroke(points);
+      expect(instance.getContentStrokes().map(s => s.id)).toEqual([target.id, ink.id]);
+    }
+  });
+
+  test("broad generated scrubs still activate when rotated, scaled or performed slowly", () => {
+    const scrubs = [12,16,20].map(width => Array.from({length:10},(_,i)=>
+      [i*width,i%2 ? 28 : -28,i*80]));
+    for (const vertices of scrubs) for (const duration of [.5, 1, 2]) for (const angle of [0, .7, Math.PI / 2]) {
+      const points = transform(vertices.map(([x, y, t]) => ({ x: x * 1.5, y: y * 1.5, t: t * duration })), angle);
+      const instance = engine({ scratchErase: true });
+      const target = instance.addStroke([{ x: 400, y: 500 }, { x: 600, y: 500 }]);
+      const state = { active: false };
+      expect(instance.previewEraseTargets(points, state)).toMatchObject({ active: true, strokeIds: [target.id] });
+      expect(instance.addStroke(points, { eraseState: state })).toMatchObject({ gesture: "erase", erasedStrokeIds: [target.id] });
+    }
+  });
+
+  test("tall cursive loops that slow down midway never arm an eraser over ink", () => {
+    const loops = [1,2,3,4].map(bow => timedRetrace([70,180],bow).map(p=>[p.x,p.y,p.t]));
+    for (const vertices of loops) for (const duration of [.5, 1, 2]) {
+      const points = transform(vertices.map(([x,y,t]) => ({x,y,t:t * duration})), .7);
+      const instance = engine({ scratchErase: true, automaticFormatting: false });
+      const target = instance.addStroke([{ x: 400, y: 500 }, { x: 600, y: 500 }]);
+      const state = { active: false }, live = [];
+      for (const point of points) {
+        live.push(point);
+        expect(instance.previewEraseTargets(live, state).active).toBe(false);
+      }
+      const ink = instance.addStroke(live, { eraseState: state });
+      expect(instance.getContentStrokes().map(s => s.id)).toEqual([target.id, ink.id]);
+    }
+    const scrub = timedRetrace([90,110],4).map(p=>[p.x,p.y,p.t]);
+    expect(analyzeEraseGesture(scrub.map(([x,y,t]) => ({x,y,t})))).not.toBeNull();
+  });
+
   test("regular bent scrubs activate at the same turnaround across speeds and preview batches", () => {
     for (const speed of [.5, 1, 2]) for (const batch of [1, 4, 50]) {
       const instance = engine({ scratchErase: true });

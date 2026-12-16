@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.20.1] - 2026-12-16
+
+### Added
+
+- Attach website links to handwriting. Update Graphite on all devices before saving the first website link in a drawing. These drawings require JSON schema 7 or GRPH 1.1.
+- Get contextual hints while learning canvas gestures and keep pen preferences between sessions.
+
+### Changed
+
+- Pie confirms a pen selection sooner while keeping recovery for delayed Huion button events. Panning and the Pie pointer share updates across samples within a frame.
+- Find scratch erasing under **Управление → Ластик**.
+
+### Fixed
+
+- Reduce accidental erasing of cursive letters and bound recognition work on long strokes.
+- Keep an arrow attached to its original ink when cutting a later paperclip connection.
+
 ## [0.20.0] - 2026-12-16
 
 **Compatibility:** Graphite 0.19.6 reads JSON only. Keep using JSON until all devices support GRPH 1.0. Before downgrading, select JSON for new drawings and [convert existing GRPH files back to JSON](format/README.md) in 0.20.0.

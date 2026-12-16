@@ -1,4 +1,7 @@
-const CURSOR_GAP_MS = 80;
+const CURSOR_ANCHOR_MS = 80;
+const RAW_MOTION_DEFAULT_MS = 16;
+const RAW_MOTION_MIN_MS = 10;
+const RAW_MOTION_MAX_MS = 24;
 const CURSOR_JUMP_PX = 48;
 const CURSOR_LERP_MS = 80;
 const CURSOR_HOTSPOT_PX = 12;
@@ -88,26 +91,29 @@ class CanvasCursor {
     if (this.rawMotion && (this.rawMotion.pointerId !== event.pointerId || this.rawMotion.pointerType !== event.pointerType)) {
       this.rawMotion = null;
     }
-    // Chromium can dispatch a regular pointermove with a different
-    // endpoint after raw input, including a newer timestamp. Never alternate
-    // those coordinate streams: use raw while it is arriving, with move-only
-    // fallback for devices that stop (or never start) sending raw updates.
+    // A regular copy can have a newer timestamp and a different endpoint.
+    // Allow two raw packet periods for jitter, bounded even on a slow device.
+    // Use delivery time so a coalesced burst doesn't extend this deadline.
     if (event.type === "pointerrawupdate") {
-      this.rawMotion = { pointerId:event.pointerId, pointerType:event.pointerType, at:this.win.performance.now() };
+      const at = this.win.performance.now(), raw = this.rawMotion;
+      const interval = raw && at - raw.at;
+      const windowMs = interval > 0 && interval <= RAW_MOTION_MAX_MS
+        ? Math.max(RAW_MOTION_MIN_MS, Math.min(RAW_MOTION_MAX_MS, 2 * interval)) : RAW_MOTION_DEFAULT_MS;
+      this.rawMotion = { pointerId:event.pointerId, pointerType:event.pointerType, at, until:at + windowMs };
     }
     const panning = this.isPanning(event);
     const time = Number.isFinite(event.timeStamp) ? event.timeStamp : this.win.performance.now();
     const recent = this.last?.pointerId === event.pointerId && this.last.pointerType === event.pointerType &&
-      !this.outOfRange && time - this.last.t < CURSOR_GAP_MS;
+      !this.outOfRange && time - this.last.t < CURSOR_ANCHOR_MS;
     // Capture changes and button packets can repeat an older screen position
     // while raw motion is already ahead. They change the mode, not the cursor.
     if (recent && (event.type === "pointerover" || (panning &&
       (event.type === "pointerdown" || event.type === "pointerup" || event.button === 2)))) return;
+    if (event.type === "pointermove" && (!recent || time >= this.last.t)) this.rawMotion = null;
     const snap = this.suspended || this.style === 'none' || this.native || event.pointerType !== "pen" || (!panning &&
       (event.type === "pointerdown" || event.type === "pointerup" || (event.buttons & 33) !== 0 || event.pressure > 0));
     const samples = event.getCoalescedEvents?.() || [];
-    // A busy frame may batch a fast, perfectly continuous sweep. Inspect the
-    // real samples rather than mistaking its endpoint for a digitizer jump.
+    // Preserve sample ordering and the exact endpoint for the pan anchor.
     for (const sample of samples.length ? samples : [event]) this.update(sample, event.pointerId, event.pointerType, snap, false);
     this.schedulePaint();
   }
@@ -120,9 +126,11 @@ class CanvasCursor {
     if (last && last.pointerId === pointerId && time < last.t) return;
     const samePen = pointerType === "pen" && last?.pointerType === "pen" &&
       (last.pointerId === pointerId || this.outOfRange);
-    const jumped = samePen && (this.outOfRange || time - last.t >= CURSOR_GAP_MS) &&
+    // A stationary pen and a change of motion stream can both cause long
+    // gaps. Only an actual exit from digitizer range warrants interpolation.
+    const jumped = samePen && this.outOfRange &&
       Math.hypot(sample.clientX - last.x, sample.clientY - last.y) >= CURSOR_JUMP_PX;
-    if (snap || !samePen || this.motionQuery?.matches) this.cancelRecovery();
+    if (snap || !samePen || this.motionQuery?.matches) this.recovery = null;
     else if (jumped && this.position) {
       this.updatePosition(now);
       this.recovery = { x:this.position.x - sample.clientX, y:this.position.y - sample.clientY, started:now };
@@ -242,20 +250,19 @@ class CanvasCursor {
   getPanAnchor(event) {
     const last = this.last;
     const time = Number.isFinite(event.timeStamp) ? event.timeStamp : this.win.performance.now();
-    if (last && this.hasRecentRawMotion(event) && last.pointerId === event.pointerId && last.pointerType === event.pointerType) {
-      return { clientX:last.x, clientY:last.y, timeStamp:last.t };
-    }
     if (last && last.pointerId === event.pointerId && last.pointerType === event.pointerType &&
-      !this.outOfRange && Math.abs(time - last.t) < CURSOR_GAP_MS) {
-      return { clientX:last.x, clientY:last.y, timeStamp:last.t };
+      !this.outOfRange && (this.hasRecentRawMotion(event) || Math.abs(time - last.t) < CURSOR_ANCHOR_MS)) {
+      // The first drag can start after duplicate suppression has expired.
+      // Retain the source of its anchor until a genuine move takes over.
+      return { clientX:last.x, clientY:last.y, timeStamp:last.t, raw:this.rawMotion !== null };
     }
     return event;
   }
 
   hasRecentRawMotion(event) {
     const raw = this.rawMotion;
-    return raw?.pointerId === event.pointerId && raw.pointerType === event.pointerType &&
-      this.win.performance.now() - raw.at < CURSOR_GAP_MS;
+    return !!raw && raw.pointerId === event.pointerId && raw.pointerType === event.pointerType &&
+      this.win.performance.now() < raw.until;
   }
 
   destroy() {
@@ -270,4 +277,4 @@ class CanvasCursor {
   }
 }
 
-module.exports = { CanvasCursor, CURSOR_HOTSPOT_PX };
+module.exports = { CanvasCursor, CURSOR_HOTSPOT_PX, RAW_MOTION_DEFAULT_MS };

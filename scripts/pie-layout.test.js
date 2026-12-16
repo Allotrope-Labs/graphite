@@ -3,7 +3,8 @@ const {normalizePieLayout,layoutSectors,DEFAULT_LAYOUT}=require("../src/pie-layo
 const {PressurePieMenu,PIE_GEOMETRY,PIE_DEFAULTS}=require("../src/pie-menu");
 function menu(layout){
   const timers=new Map();let id=0;
-  const win={performance:{now:()=>0},setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),cancelAnimationFrame(){}};
+  const schedule=fn=>{timers.set(++id,fn);return id;},cancel=id=>timers.delete(id);
+  const win={performance:{now:()=>0},setTimeout:schedule,clearTimeout:cancel,requestAnimationFrame:schedule,cancelAnimationFrame:cancel};
   const element=()=>({style:{setProperty(key,value){this[key]=value;}},classList:{toggle(){}},setAttribute(){},appendChild(){},remove(){},offsetWidth:120,offsetHeight:40});
   const doc={defaultView:win,body:element(),createElement:element,createElementNS:element};
   win.innerWidth=win.innerHeight=600;

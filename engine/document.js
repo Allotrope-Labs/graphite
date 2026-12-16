@@ -1124,8 +1124,12 @@ class GraphiteDocument {
     // Resolve a new arrow exactly once, at its tail and against actual ink.
     // A failed search leaves an independent field, including after reload.
     const arrowCandidates=yield* arrowFieldSteps(contentNodes,this.cellSize,this.canvas);
+    const arrowTargets = new Map();
     for (const { index, targets } of arrowCandidates) {
-      for (const target of targets) if (union(target, index)) break;
+      for (const [target, strokeId] of targets) if (union(target, index)) {
+        arrowTargets.set(contentNodes[index].strokes[0].id, strokeId);
+        break;
+      }
       contentNodes[index].arrowAttachmentResolved = true;
     }
 
@@ -1206,7 +1210,16 @@ class GraphiteDocument {
       };
 
       const topology = inheritTopology(group);
-      if (topology) mergedNode.topology = topology;
+      if (topology) {
+        for (const part of topology.parts) {
+          const target = arrowTargets.get(part.strokeIds[0]);
+          if (target !== undefined) {
+            part.descriptor.arrowAttachmentResolved = true;
+            part.descriptor.arrowTargetStrokeId = target;
+          }
+        }
+        mergedNode.topology = topology;
+      }
       if (group.some(node => node.autoMergeLocked)) mergedNode.autoMergeLocked = true;
 
       if (allRenderedText) {

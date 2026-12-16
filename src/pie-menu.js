@@ -233,6 +233,7 @@ class PressurePieMenu {
     this.progress = 0;
     this.belowSince = 0;
     this.tickId = null;
+    this.pointerFrame = null;
     this.lastTick = 0;
     this.closeTimer = null;
     this.completeTimer = null;
@@ -348,6 +349,7 @@ class PressurePieMenu {
   }
 
   arm(sample) {
+    this.cancelPointerFrame();
     this.applyQueuedSettings();
     this.cancelPendingRelease();
     this.finishSectionTransition();
@@ -430,7 +432,12 @@ class PressurePieMenu {
       this.position = point;
       const sector = this.hitTest(point, true);
       this.setActiveSector(sector);
-      this.updatePointer(point);
+      // Hit testing, reset arming and release use every packet. Only the SVG
+      // transform can wait for the last position before the next paint.
+      if (this.pointerFrame === null) this.pointerFrame = this.win.requestAnimationFrame(() => {
+        this.pointerFrame = null;
+        this.updatePointer(this.position);
+      });
       return { open: true, sector: sector && !sector.resetId ? sector.id : null, resetId: sector?.resetId || null };
     }
 
@@ -534,6 +541,7 @@ class PressurePieMenu {
   }
 
   destroy() {
+    this.cancelPointerFrame();
     this.dismissNoti?.();
     this.motionQuery?.removeEventListener?.("change",this.appearanceMotion);
     this.colors.destroy();
@@ -995,6 +1003,7 @@ class PressurePieMenu {
   }
 
   closeMenu(sector) {
+    this.cancelPointerFrame();
     this.onHintChange?.();
     this.colors.finish();
     this.cancelEntryFade();
@@ -1126,13 +1135,22 @@ class PressurePieMenu {
     return !this.settings.huionFix || !pending || this.now() < pending.deadline && !pending.hoverMoved && (!pending.passive || pending.presentationHeld);
   }
 
+  isUnpairedSelection(pending) {
+    return !pending.passive && !pending.button && !pending.taps && !this.sectionButton.isHeld &&
+      !pending.cancelSelection && !pending.rangeLost;
+  }
+
   scheduleRelease(waitForButton = true) {
     if (this.releaseTimer !== null) this.win.clearTimeout(this.releaseTimer);
     const pending = this.pendingRelease;
     if (!pending) return;
     const held = this.settings.huionFix && waitForButton && this.sectionButton.isHeld;
-    const deadline = Math.min(this.now() + this.releaseGraceMs, pending.startedAt + RELEASE_HOLD_MS);
-    const at = held ? pending.startedAt + RELEASE_HOLD_MS : deadline;
+    const deadline = Math.min((pending.rangeLost && !pending.button ? pending.startedAt : this.now()) + this.releaseGraceMs,
+      pending.startedAt + RELEASE_HOLD_MS);
+    // A delayed Space/barrel down promotes this short wait to full recovery.
+    // Hover can only shorten it, never restart it from the latest packet.
+    const at = this.isUnpairedSelection(pending) ? pending.startedAt + HUION_EDGE_SETTLE_MS
+      : held ? pending.startedAt + RELEASE_HOLD_MS : deadline;
     pending.deadline = at;
     this.releaseTimer = this.win.setTimeout(() => this.confirmRelease(), Math.max(0, at - this.now()));
     this.scheduleReleasePresentation();
@@ -1241,10 +1259,12 @@ class PressurePieMenu {
       }
       if (this.settings.huionFix && event.type === "pointerout" && event.relatedTarget === null && event.buttons === 0 &&
           event.pressure === 0 && pending.stationary) {
-        // A driver can retire the old stream during a button edge. Keep the
-        // frozen release until the original deadline; never extend it on hover.
+        // Retirement during a button edge can precede a new pointer ID. Keep
+        // the original Huion recovery window, measured from tip-up.
+        const unpaired = this.isUnpairedSelection(pending);
         pending.rangeLost = true;
         pending.cancelSelection = true;
+        if (unpaired) this.scheduleRelease();
         button.consume(event);
         return true;
       }
@@ -1290,6 +1310,13 @@ class PressurePieMenu {
           if (this.distance(this.point(event), this.point(pending.sample)) > RECONTACT_PX) {
             pending.stationary = false;
             pending.hoverMoved = true;
+            // Recovery is terminal here. Commit the frozen tip-up sector,
+            // never the sector under the pen as it moves away in the air.
+            if (this.isUnpairedSelection(pending)) {
+              button.consume(event);
+              this.confirmRelease();
+              return true;
+            }
             this.endReleasePresentation();
           }
         }
@@ -1350,7 +1377,10 @@ class PressurePieMenu {
         }
         const contact = ["pointerdown", "pointermove", "pointerrawupdate"].includes(event.type) &&
           (event.type === "pointerdown" && event.button === 0 || (event.buttons & 1) !== 0 || event.pressure > 0);
-        if (this.pendingRelease?.passive && contact && event.pointerType === "pen" && event.isPrimary !== false &&
+        const pending = this.pendingRelease;
+        const independentTip = pending && this.isUnpairedSelection(pending) && event.type === "pointerdown" &&
+          event.button === 0 && !(event.buttons & 2);
+        if ((pending?.passive || independentTip) && contact && event.pointerType === "pen" && event.isPrimary !== false &&
             !this.sectionButton.isStalePointer(event) && !this.canResumeRelease(event, true)) {
           // A new independent contact takes over immediately. The old timeout
           // must never clear its capture or publish a delayed selection.
@@ -1445,6 +1475,12 @@ class PressurePieMenu {
     }
     for (const page of this.pages.values()) this.refreshPage(page, settings);
     this.colors.setAppearance(this.appearance, { immediate: !this.isPresenting });
+  }
+
+  cancelPointerFrame() {
+    if (this.pointerFrame === null) return;
+    this.win.cancelAnimationFrame(this.pointerFrame);
+    this.pointerFrame = null;
   }
 
   updatePointer(point) {

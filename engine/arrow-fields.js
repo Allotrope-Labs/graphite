@@ -55,7 +55,8 @@ function inkDistanceInRay(stroke, ray) {
 }
 
 function arrowFieldCandidates(nodes, cellSize, canvas) {
-  return require('./cooperative').drain(arrowFieldSteps(nodes,cellSize,canvas));
+  return require('./cooperative').drain(arrowFieldSteps(nodes,cellSize,canvas))
+    .map(({index, targets}) => ({index, targets: [...targets.keys()]}));
 }
 
 function* arrowFieldSteps(nodes, cellSize, canvas) {
@@ -84,13 +85,31 @@ function* arrowFieldSteps(nodes, cellSize, canvas) {
       const owner = owners.get(stroke);
       if (owner === index || !!stroke.sketch !== !!nodes[index].strokes[0].sketch || !samePaperRegion(nodes[index], nodes[owner], canvas)) continue;
       const distance = inkDistanceInRay(stroke, ray);
-      if (Number.isFinite(distance)) hits.push({owner,distance,order:order.get(stroke)});
+      if (Number.isFinite(distance)) hits.push({owner,strokeId:stroke.id,distance,order:order.get(stroke)});
       if (++count%32===0) yield;
     }
     hits.sort((a,b)=>a.distance-b.distance || a.order-b.order);
-    results.push({index,targets:[...new Set(hits.map(hit=>hit.owner))]});
+    // Keep the actual hit for each candidate. The closest field may be
+    // excluded, and the chosen field can itself be split by scissors later.
+    const targets = new Map();
+    for (const hit of hits) if (!targets.has(hit.owner)) targets.set(hit.owner, hit.strokeId);
+    results.push({index,targets});
   }
   return results;
 }
 
-module.exports = { ARROW_SEARCH_CELLS, arrowFieldCandidates, arrowFieldSteps };
+// Older composites only recorded that the search finished. Restrict recovery
+// to existing ink outside the arrow's manually joined component.
+function legacyArrowTarget(arrow, strokes, excluded, cellSize) {
+  const ray = arrow?.arrow && tailRay(arrow.arrow, cellSize);
+  if (!ray) return null;
+  let best = Infinity, target = null;
+  for (const stroke of strokes) {
+    if (excluded.has(stroke.id) || stroke.primitive === "arrow" || !!stroke.sketch !== !!arrow.sketch) continue;
+    const distance = inkDistanceInRay(stroke, ray);
+    if (distance < best) { best = distance; target = stroke.id; }
+  }
+  return target;
+}
+
+module.exports = { ARROW_SEARCH_CELLS, arrowFieldCandidates, arrowFieldSteps, legacyArrowTarget };

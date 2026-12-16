@@ -3,6 +3,7 @@ const { summarizeCluster } = require("../clustering");
 const { copy, topologyOf, partIds, remapNodeReferences, partNode } = require("./field-topology");
 const { pathsCross, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode, distanceToPath } = require("./geometry");
 const { FieldResolver } = require("./field-resolver");
+const { legacyArrowTarget } = require("../arrow-fields");
 
 function descriptorFor(node, strokes, split = false) {
   const { topology, vdb, ...descriptor } = node;
@@ -35,6 +36,29 @@ function components(parts, joins) {
     result.push(group);
   }
   return result;
+}
+
+// These edges participate only in connectivity. They must not create VDB cells,
+// draw a tether or count as extra paperclips removed by the scissors gesture.
+function arrowEdges(node, topology, parts, cellSize) {
+  const arrows = parts.filter(part => part.descriptor.arrowAttachmentResolved && part.descriptor.arrowTargetStrokeId !== null);
+  if (!arrows.length) return [];
+  const owner = new Map(), edges = [];
+  for (const part of parts) for (const id of part.strokeIds) owner.set(id, part.id);
+  let originalGroups;
+  for (const part of arrows) {
+    const descriptor = part.descriptor;
+    if (descriptor.arrowTargetStrokeId === undefined) {
+      originalGroups ||= components(topology.parts, topology.joins);
+      const connected = originalGroups.find(ids => ids.has(part.id));
+      const excluded = new Set(topology.parts.filter(p => connected.has(p.id)).flatMap(p => p.strokeIds));
+      const arrow = node.strokes.find(stroke => stroke.id === part.strokeIds[0]);
+      descriptor.arrowTargetStrokeId = legacyArrowTarget(arrow, node.strokes, excluded, cellSize);
+    }
+    const target = owner.get(descriptor.arrowTargetStrokeId);
+    if (target && target !== part.id) edges.push({ fromPartId: part.id, toPartId: target });
+  }
+  return edges;
 }
 
 function retainCompatibleJoins(parts, joins, separations) {
@@ -366,9 +390,11 @@ class FieldTools {
         rightPartIds: item.rightPartIds.flatMap(id => remapping.has(id) ? remapping.get(id).map(part => part.id) : [id]) }));
       // A path around a gesture endpoint must not re-connect newly separated
       // parts through a third part of the same composite field.
-      const compatibleJoins = retainCompatibleJoins(parts, joins, newSeparations);
+      const attachments = arrowEdges(node, topology, parts, document.cellSize);
+      const edges = retainCompatibleJoins(parts, attachments.concat(joins), newSeparations);
+      const compatibleJoins = edges.filter(edge => edge.kind);
       removedJoins += joins.length - compatibleJoins.length;
-      const groups = components(parts, compatibleJoins);
+      const groups = components(parts, edges);
       const results = groups.map((ids, i) => nodeFromParts(node, parts.filter(part => ids.has(part.id)),
         compatibleJoins.filter(join => ids.has(join.fromPartId) && ids.has(join.toPartId)), i === 0 ? node.id : createId("node")));
       for (let i = 0; i < results.length; i++) for (let j = i + 1; j < results.length; j++) newSeparations.push({ id: createId("separation"),

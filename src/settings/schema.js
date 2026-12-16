@@ -19,6 +19,7 @@ function setting(id, category, label, description, value, extra = {}) {
 setting('newDocumentFormat','storage','Формат новых конспектов','Существующие документы сохраняют свой формат.',FACTORY_DEFAULTS.newDocumentFormat,{apply:'new-document',options:{grph:'Компактный GRPH',json:'Читаемый JSON'}});
 setting('viewportMode','storage','Отрисовка холста','Выбор видимых штрихов.','auto',{options:{auto:'Автоматически',full:'Весь документ',nodes:'По полям',strokes:'По штрихам','strokes-shadow':'Проверка границ'}});
 setting("smoothZoom","controls","Плавный зум","Мягкий разгон и затухание масштаба.",true);
+setting("scratchErase","controls","Штриховое удаление","Зигзаг по чернилам удаляет затронутые штрихи; доступно Undo.",RECOGNITION_DEFAULTS.scratchErase,{apply:"next-batch"});
 setting('beginnerMode','controls','Режим новичка','Контекстные подсказки на холсте.',true);
 setting('canvasCursorStyle','appearance','Курсор холста','Вид указателя при письме и перемещении.','crosshair',
   {options:{crosshair:'Перекрестие','hollow-dot':'Полая точка','filled-dot':'Заполненная точка',none:'Без курсора'}});
@@ -48,8 +49,7 @@ const labels = { automaticFormatting:["Автоформатирование","А
   recognizeWaves:["Распознавать волны","Распознавать волнообразные выделяющие жесты."],
   geometrySnap:["Привязка геометрии","Соединять подходящие концы линий и сторон фигур."],
   gridSnap:["Привязка к сетке","Магнитное выравнивание новых геометрических фигур на бумаге с сеткой."],
-  arrowGestures:["Жест стрелки","Линия и наконечник распознаются как одна стрелка."],
-  scratchErase:["Штриховое удаление","Зигзаг по чернилам удаляет затронутые штрихи; доступно Undo."] };
+  arrowGestures:["Жест стрелки","Линия и наконечник распознаются как одна стрелка."] };
 for (const [id,[label,description]] of Object.entries(labels)) setting(id,"ergonomics",label,description,RECOGNITION_DEFAULTS[id],{apply:"next-batch"});
 for (const [id,label] of [["lineSensitivity","Чувствительность линий"],["ellipseSensitivity","Чувствительность эллипсов"]])
   setting(id,"ergonomics",label,"Больше — мягче допуски. Применяется к следующему пакету распознавания.",1,{min:.5,max:2,step:.1,apply:"next-batch"});

@@ -1,7 +1,7 @@
 {
   "id": "graphite-files",
   "name": "Graphite Files",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "minAppVersion": "1.5.0",
   "description": "Write and sketch on a vector canvas with pressure-sensitive ink, editable fields and undo/redo. Store .gph and .graphite drawings in compact GRPH or readable JSON.",
   "author": "Allotrope",

@@ -1,7 +1,7 @@
 // Display copy is deliberately independent of validation, defaults and storage.
 const GROUPS = {
   storage: [["defaults","Конспекты"],["document","Открытый конспект"],["transfer","Перенос и восстановление"]],
-  controls: [["zoom","Масштабирование"],["scroll","Прокрутка"],["pan","Перемещение холста"],["upper-button","Верхняя кнопка пера"],["hints","Подсказки"]],
+  controls: [["zoom","Масштабирование"],["eraser","Ластик"],["scroll","Прокрутка"],["pan","Перемещение холста"],["upper-button","Верхняя кнопка пера"],["hints","Подсказки"]],
   appearance: [["motion","Движение интерфейса"],["canvas","Холст"],["accent","Акцент интерфейса"],["pie-main","Pie-menu"],["pie-alternative","Pie-menu · альтернативный режим"],["base-ink","Базовые штрихи"],["quick-highlight","Быстрое выделение"],["accent-ink","Акцентная ручка"],["paper","Бумага"]],
   pie: [["pressure","Давление"],["timing","Выдержка и заполнение"],["zones","Мёртвые зоны"]],
   ergonomics: [["automatic","Автоформатирование"],["lines","Линии"],["shapes","Фигуры"],["snapping","Привязки"],["gestures","Жесты"]],
@@ -52,7 +52,7 @@ for (const [id,label,parent] of [["rectanglePreset","Точность прямо
 copy("geometrySnap","snapping","Привязка геометрии","Соединять близкие концы линий и стороны фигур.","Помогает строить цельные схемы. Действует на новую геометрию.","магнит соединение",automatic);
 copy("gridSnap","snapping","Привязка к сетке","Выравнивать новую геометрию по клеткам бумаги.","Действует на бумаге с сеткой и использует клетку текущего документа.","магнит клетка",automatic);
 copy("arrowGestures","gestures","Жест стрелки","Соединять линию и наконечник в одну стрелку.","Распознаёт подходящие последовательные штрихи независимо от общего автоформатирования. Уже готовые стрелки сохраняются.","наконечник");
-copy("scratchErase","gestures","Штриховое удаление","Удалять чернила зигзагом поверх них.","Отмена доступна через Undo. Жест имеет собственный переключатель и работает независимо от общего автоформатирования.","ластик зачёркивание зигзаг undo");
+copy("scratchErase","eraser","Штриховое удаление","Удалять чернила зигзагом поверх них.","Отмена доступна через Undo. Жест имеет собственный переключатель и работает независимо от общего автоформатирования.","штриховой ластик зачёркивание зигзаг undo");
 copy("pieMenu.minPressure","pressure","Порог давления","Нажим, с которого начинается активация Pie.","Больше — нужно сильнее нажать. Меньше — легче открыть меню, но выше риск случайного вызова.","нажим порог");
 copy("pieMenu.maxPressure","pressure","Давление максимальной скорости","Нажим, при котором индикатор заполняется быстрее всего.","Между нижним и верхним порогами время заполнения плавно сокращается. Верхний порог всегда выше нижнего.","нажим максимум");
 copy("pieMenu.mousePressure","pressure","Давление для мыши","Нажим мыши в тестовом поле и на настоящем холсте.","Удерживайте левую кнопку без движения для вызова Pie-menu. Перо продолжает использовать своё реальное давление. Значение ниже порога не открывает меню ни в тестовом поле, ни на холсте.","мышь давление mouse нажим тест");
@@ -83,7 +83,7 @@ function presentation(descriptor) { return { ...descriptor, ...COPY[descriptor.i
 function dependency(descriptor, settings) {
   const item = COPY[descriptor.id];
   if(descriptor.category==="calibration"&&settings.automaticFormatting===false)return "Автоформатирование выключено. Образцы и параметры сохраняются; символы начнут распознаваться после включения.";
-  if (descriptor.category === "ergonomics" && !["automaticFormatting","arrowGestures","scratchErase"].includes(descriptor.id) && settings.automaticFormatting === false) return automatic[1];
+  if (descriptor.category === "ergonomics" && !["automaticFormatting","arrowGestures"].includes(descriptor.id) && settings.automaticFormatting === false) return automatic[1];
   if (descriptor.id.startsWith("symbols.") && descriptor.id !== "symbols.mode" && settings.symbols?.mode === "off") return "Распознавание символов выключено. Значение сохранено.";
   return item?.requires && settings[item.requires[0]] === false ? item.requires[1] : "";
 }

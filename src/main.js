@@ -4,7 +4,7 @@ const { BackgroundEngine } = require("../engine/background.js");
 const { yieldToHost } = require('../engine/cooperative');
 const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometry");
 const { InkPath, strokePathData } = require("./stroke-path");
-const { CanvasCursor } = require("./canvas-cursor");
+const { CanvasCursor, RAW_MOTION_DEFAULT_MS } = require("./canvas-cursor");
 const { SmoothValue } = require("./smooth-value");
 const { PenSmoothing } = require("./pen-smoothing");
 const { normalizePenSettings, samePenSettings, snapshotPenInk } = require("./pen-settings");
@@ -1148,6 +1148,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     if (this.viewportSize?.width === width && this.viewportSize?.height === height) return;
+    this.flushPanScroll();
     this.smoothingPanel?.reset();
     if (this.pieMenu?.isOpen) {
       // Pane resize must not move the six targets under a held contact.
@@ -1182,6 +1183,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   applyZoom(value, anchor = null, step = null) {
+    this.flushPanScroll();
     this.colorPicker?.close(false);
     this.alternativeMenu?.close();
     this.tagPicker?.close();
@@ -1335,6 +1337,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
     if (this.foldEditor?.gesture) { event.preventDefault(); event.stopPropagation?.(); return; }
     if (this.markdownEmbeds?.wheel(event)) return;
+    this.flushPanScroll();
     this.strokeLinks?.navigation.cancel();this.strokeLinks?.hideHover();this.strokeLinks?.clearPending();
     this.stopPanInertia();
     if (!this.ready || event.defaultPrevented) return;
@@ -2586,7 +2589,7 @@ class GraphiteView extends (FileView || TextFileView) {
   alternativePointerSample(event) {
     const anchor = this.canvasCursor?.getPanAnchor(event) || event;
     return { pointerId: event.pointerId, pointerType: event.pointerType, buttons: event.buttons,
-      button: event.button, pressure: event.pressure, type: event.type, clientX: anchor.clientX, clientY: anchor.clientY, timeStamp: anchor.timeStamp,
+      button: event.button, pressure: event.pressure, type: event.type, clientX: anchor.clientX, clientY: anchor.clientY, timeStamp: anchor.timeStamp, raw:anchor.raw,
       target: event.target, preventDefault() {}, stopPropagation() {} };
   }
 
@@ -2699,7 +2702,8 @@ class GraphiteView extends (FileView || TextFileView) {
     // Capture transfers are not evidence of tip lift, even when their packet
     // carries buttons=0. A regular copy must not undo newer raw contact either.
     if (event.type === "lostpointercapture") return !held;
-    if (event.type === "pointermove" && contact.rawAt !== null && now - contact.rawAt < 80) return !held;
+    if (event.type === "pointermove" && contact.rawAt !== null &&
+        (this.canvasCursor?.hasRecentRawMotion(event) ?? now - contact.rawAt < RAW_MOTION_DEFAULT_MS)) return !held;
     if (!huionFix && tip && (contact.releasedAt !== null || contact.hoverAt !== null) &&
         Math.hypot(event.clientX - contact.x, event.clientY - contact.y) > PAN_RECONTACT_PX) {
       this.panContact = null; return false;
@@ -2996,16 +3000,13 @@ class GraphiteView extends (FileView || TextFileView) {
       // A busy frame still contains real directional evidence. Consume it in
       // order, so recognition and the speed ramp don't depend on event batching.
       const now = performance.now();
-      const scrollBatch = {};
-      try {
-        for (const point of batch) {
-          const packet = { ...sample, clientX:point.clientX, clientY:point.clientY, timeStamp:point.timeStamp,
-            observedAt:now - Math.max(0, sample.timeStamp - point.timeStamp) };
-          if (this.panState && press.writingTap && !press.secondWritingTap) this.alternativeButton.move(packet);
-          if (this.panState) this.movePanning(event, packet, scrollBatch);
-          else this.alternativeButton.move(packet);
-        }
-      } finally { this.flushPanScroll(scrollBatch); }
+      for (const point of batch) {
+        const packet = { ...sample, clientX:point.clientX, clientY:point.clientY, timeStamp:point.timeStamp,
+          observedAt:now - Math.max(0, sample.timeStamp - point.timeStamp) };
+        if (this.panState && press.writingTap && !press.secondWritingTap) this.alternativeButton.move(packet);
+        if (this.panState) this.movePanning(event, packet);
+        else this.alternativeButton.move(packet);
+      }
       return true;
     }
     if (!this.panState) {
@@ -3048,7 +3049,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.beginnerHint?.invalidate();
     this.panState = { pointerId: event.pointerId, pointerType:event.pointerType,
       x: anchor.clientX, y: anchor.clientY, inputTime:anchor.timeStamp,
-      usesRawMotion:Boolean(inputAnchor?.type === "pointerrawupdate" || this.canvasCursor?.hasRecentRawMotion(event)), captureTarget, resumeTimer, mode,
+      camera:null, scrollFrame:null,
+      usesRawMotion:Boolean(anchor.raw || inputAnchor?.type === "pointerrawupdate" || this.canvasCursor?.hasRecentRawMotion(event)), captureTarget, resumeTimer, mode,
       samples:[{ x:anchor.clientX, y:anchor.clientY, t:performance.now() }] };
     this.scrollEl.classList.add("is-panning");
     try {
@@ -3059,7 +3061,7 @@ class GraphiteView extends (FileView || TextFileView) {
     }
   }
 
-  movePanning(event, inputSample = null, scrollBatch = null) {
+  movePanning(event, inputSample = null) {
     const pan = this.panState;
     if (!pan || event.pointerId !== pan.pointerId) return;
     event.preventDefault();
@@ -3105,7 +3107,7 @@ class GraphiteView extends (FileView || TextFileView) {
       dx *= gain; dy *= gain;
     }
     const speed = this.preferences?.panSpeed || 1;
-    const moved = this.panBy(dx * speed, dy * speed, scrollBatch);
+    const moved = this.panBy(dx * speed, dy * speed, pan);
     pan.x = point.clientX;
     pan.y = point.clientY;
     const velocityPoint = pan.alternative || speed !== 1 ? { x:pan.samples.at(-1).x + moved.x, y:pan.samples.at(-1).y + moved.y }
@@ -3115,23 +3117,30 @@ class GraphiteView extends (FileView || TextFileView) {
     if (pan.samples.length > 64) pan.samples.shift();
   }
 
-  panBy(x, y, batch = null) {
+  panBy(x, y, pan = null) {
     if (!x && !y) return { x:0, y:0 };
-    if (batch) {
-      const camera = batch.camera ||= { left:this.scrollEl.scrollLeft - this.cameraOffset.x,
+    if (pan) {
+      // Multiple raw events and all their coalesced samples share one camera
+      // until paint. Clamp each delta in order, even when the drag reverses.
+      const camera = pan.camera ||= { left:this.scrollEl.scrollLeft - this.cameraOffset.x,
         top:this.scrollEl.scrollTop - this.cameraOffset.y, maxLeft:this.maxCameraLeft(),
         width:this.scrollEl.clientWidth, height:this.scrollEl.clientHeight,
-        maxTop:Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight) };
+        maxTop:Math.max(0, (this.scrollEl.scrollHeight ?? Infinity) - this.scrollEl.clientHeight) };
       const left = Math.max(0, Math.min(camera.maxLeft, camera.left - x));
       const top = Math.max(0, Math.min(camera.maxTop, camera.top - y));
       const moved = { x:camera.left - left, y:camera.top - top };
       camera.left = left; camera.top = top;
-      // Flush only when this sample reaches a growth/rebase boundary. Interior
-      // samples keep exact clamping and velocity without touching the viewport.
+      // Growth changes the coordinate system for the very next sample.
       if ((top + camera.height) / this.zoom > this.surfaceHeight - 600 ||
         this.engine.document.canvas.mode === "free-dots" &&
           (left / this.zoom < 200 || top / this.zoom < 200 ||
-            (left + camera.width) / this.zoom > this.surfaceWidth - 600)) this.flushPanScroll(batch);
+            (left + camera.width) / this.zoom > this.surfaceWidth - 600)) this.flushPanScroll();
+      else if (pan.scrollFrame == null) {
+        pan.scrollFrame = requestAnimationFrame(() => {
+          pan.scrollFrame = null;
+          if (this.panState === pan) this.flushPanScroll();
+        });
+      }
       return moved;
     }
     const left = this.scrollEl.scrollLeft - this.cameraOffset.x, top = this.scrollEl.scrollTop - this.cameraOffset.y;
@@ -3141,10 +3150,12 @@ class GraphiteView extends (FileView || TextFileView) {
     return moved;
   }
 
-  flushPanScroll(batch) {
-    const camera = batch?.camera;
+  flushPanScroll() {
+    const pan = this.panState, camera = pan?.camera;
     if (!camera) return;
-    batch.camera = null;
+    if (pan.scrollFrame != null) cancelAnimationFrame(pan.scrollFrame);
+    pan.scrollFrame = null;
+    pan.camera = null;
     this.setCameraScroll(camera.left, camera.top);
     this.maybeGrow();
   }
@@ -3188,6 +3199,8 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.panState) this.beginnerHint?.invalidate();
     const pan = this.panState;
     if (!pan) return;
+    // Commit the last partial frame before capture changes or inertia starts.
+    this.flushPanScroll();
     this.panState = null;
     if (this.panContact?.pointerId === pan.pointerId) {
       this.panContact.ink = this.panContact.inkMotion = null;

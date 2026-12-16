@@ -270,6 +270,51 @@ test("an unattached arrow ignores empty VDB fill, pen-up jumps, out-of-range and
   }
 });
 
+test("cutting an added paperclip keeps the original arrow and tail ink together across reload and history", () => {
+  for (const legacy of [false, true]) for (const y of [200, 400]) {
+    const engine = new GraphiteEngine(fieldOptions);
+    engine.document.addWetStroke(mark("base", [[70,85],[70,115]]));
+    engine.document.addWetStroke(arrowMark("arrow"));
+    engine.compileWetStrokes();
+    const original = ownerOf(engine,"arrow");
+    expect(original).toBe(ownerOf(engine,"base"));
+    expect(original.topology.joins).toHaveLength(0);
+    addField(engine,"extra",[mark("other",[[250,y],[258,y+10]])]);
+    const joined = engine.tools.mergeFields([original.id,"extra"]);
+    const arrow = joined.topology.parts.find(part => part.strokeIds.includes("arrow"));
+    if (legacy) delete arrow.descriptor.arrowTargetStrokeId;
+    else engine.tools.transformFields([joined.id], { scale: 3 }); // Tail now outside search range.
+    const loaded = new GraphiteEngine(fieldOptions); loaded.load(engine.serialize());
+    const [join] = ownerOf(loaded,"arrow").topology.joins;
+    expect(join.kind).toBe(y === 200 ? "bridge" : "tether");
+    const x = (join.a.x + join.b.x) / 2, midY = (join.a.y + join.b.y) / 2;
+    const cut = loaded.tools.separateFields([{x:x-35,y:midY},{x:x+35,y:midY}]);
+    expect(cut.removedJoins).toBe(1);
+    expect(loaded.getNodes()).toHaveLength(2);
+    expect(ownerOf(loaded,"arrow")).toBe(ownerOf(loaded,"base"));
+    expect(ownerOf(loaded,"arrow").topology.joins).toHaveLength(0);
+    expect(loaded.undo()).toBe("scissors");
+    expect(ownerOf(loaded,"arrow")).toBe(ownerOf(loaded,"other"));
+    expect(loaded.redo()).toBe("scissors");
+    const reopened = new GraphiteEngine(fieldOptions); reopened.load(loaded.serialize());
+    expect(ownerOf(reopened,"arrow")).toBe(ownerOf(reopened,"base"));
+    expect(ownerOf(reopened,"arrow")).not.toBe(ownerOf(reopened,"other"));
+  }
+});
+
+test("when scissors split the ink part, an arrow follows the actual stroke hit by its tail", () => {
+  const engine = new GraphiteEngine(fieldOptions);
+  addField(engine,"word",[mark("left",[[56,80],[56,120]]),mark("right",[[78,80],[78,120]])]);
+  engine.document.addWetStroke(arrowMark("arrow"));
+  engine.compileWetStrokes();
+  expect(engine.getNodes()).toHaveLength(1);
+  const cut = engine.tools.separateFields([{x:68,y:50},{x:68,y:150}]);
+  expect(cut.removedJoins).toBe(0);
+  expect(engine.getNodes()).toHaveLength(2);
+  expect(ownerOf(engine,"arrow")).toBe(ownerOf(engine,"right"));
+  expect(ownerOf(engine,"arrow")).not.toBe(ownerOf(engine,"left"));
+});
+
 test("an arrow field can be explicitly paperclipped and separated without losing its isolation", () => {
   const engine = new GraphiteEngine(fieldOptions);
   engine.document.addWetStroke(arrowMark("arrow")); engine.compileWetStrokes();

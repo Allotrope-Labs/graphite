@@ -15,6 +15,8 @@ function normalizeTopology(raw, strokes) {
     ids.add(part.id); strokeIds.forEach(id => used.add(id));
     const descriptor = part.descriptor && typeof part.descriptor === "object" ? copy(part.descriptor) : {};
     for (const key of ["strokes", "topology", "vdb"]) delete descriptor[key];
+    // Null means there is no longer a target. Do not infer a new one on cut.
+    if (descriptor.arrowTargetStrokeId != null && !available.has(descriptor.arrowTargetStrokeId)) descriptor.arrowTargetStrokeId = null;
     parts.push({ id: part.id, strokeIds, descriptor });
   }
   const missing = strokes.filter(stroke => !used.has(stroke.id)).map(stroke => stroke.id);
@@ -35,6 +37,7 @@ function normalizeTopology(raw, strokes) {
 function topologyOf(node) {
   if (node.topology) return normalizeTopology(node.topology, node.strokes);
   const { strokes, vdb, topology, id, ...descriptor } = node;
+  if (node.arrowAttachmentResolved) descriptor.arrowTargetStrokeId = null;
   return { parts: [{ id, strokeIds: strokes.map(stroke => stroke.id), descriptor: copy(descriptor) }], joins: [] };
 }
 

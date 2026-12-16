@@ -56,7 +56,7 @@ function analyzeEraseGesture(points) {
 }
 
 function createWorkspace() {
-  return { remaining: SEARCH_BUDGET, stack: [], fine: [], medium: [], coarse: [], broad: [], wide: [], merged: [] };
+  return { remaining: SEARCH_BUDGET, stack: [], fine: [], medium: [], coarse: [], broad: [], wide: [], merged: [], turns: [] };
 }
 
 // Walk the RDP tree once in sample order. A split only survives a tolerance
@@ -98,20 +98,20 @@ function splitCorners(points, end, work) {
 
 function detectScratch(points, end, work) {
   if (!splitCorners(points, end, work)) return null;
-  const { fine, medium, coarse, broad, wide, merged } = work;
+  const { fine, medium, coarse, broad, wide, turns } = work;
   if (fine.length < 8) return null;
   // Original tolerances 2, .5, 3, followed by rhythm-only recovery at 2, .5,
   // 1 and 4. Equal vertex counts in these nested sets imply identical paths.
-  return scratchReversals(points, coarse, end, false) ||
-    (fine.length !== coarse.length && scratchReversals(points, fine, end, false)) ||
-    (broad.length !== coarse.length && scratchReversals(points, broad, end, false)) ||
-    mergedScratch(points, coarse, end, merged) ||
-    (fine.length !== coarse.length && mergedScratch(points, fine, end, merged)) ||
-    (medium.length !== coarse.length && medium.length !== fine.length && mergedScratch(points, medium, end, merged)) ||
-    (wide.length !== coarse.length && mergedScratch(points, wide, end, merged)) || null;
+  return scratchReversals(points, coarse, end, turns, false) ||
+    (fine.length !== coarse.length && scratchReversals(points, fine, end, turns, false)) ||
+    (broad.length !== coarse.length && scratchReversals(points, broad, end, turns, false)) ||
+    mergedScratch(points, coarse, end, work) ||
+    (fine.length !== coarse.length && mergedScratch(points, fine, end, work)) ||
+    (medium.length !== coarse.length && medium.length !== fine.length && mergedScratch(points, medium, end, work)) ||
+    (wide.length !== coarse.length && mergedScratch(points, wide, end, work)) || null;
 }
 
-function mergedScratch(points, corners, end, merged) {
+function mergedScratch(points, corners, end, { merged, turns }) {
   if (corners.length < 8) return null;
   merged.length = 0; merged.push(0);
   let a = points[0];
@@ -122,18 +122,72 @@ function mergedScratch(points, corners, end, merged) {
     merged.push(corners[i]); a = b;
   }
   merged.push(end);
-  return scratchReversals(points, merged, end, true);
+  return scratchReversals(points, merged, end, turns, true);
+}
+
+// Cursive can reverse on a steady beat while travelling along the line.
+// Measure the first six turns of this run so a later descender cannot rotate
+// the axis and make the preceding letter look like a stationary scrub.
+function retracesBand(start, turns, crisp) {
+  let axisX = 0, axisY = 0, shortest = Infinity, longest = 0;
+  for (let i = 1; i < 6; i++) {
+    const dx = turns[i].x - turns[i - 1].x, dy = turns[i].y - turns[i - 1].y;
+    axisX += i % 2 ? dx : -dx;
+    axisY += i % 2 ? dy : -dy;
+    const lengthSq = dx * dx + dy * dy;
+    shortest = Math.min(shortest, lengthSq);
+    longest = Math.max(longest, lengthSq);
+  }
+  // A deliberately wide, sharp zigzag also repeats its sweep length.
+  if (crisp && longest <= shortest * 1.25 ** 2) return true;
+  // A tall loop between shorter strokes can retrace the same narrow band.
+  // Reject it only when the span changes substantially AND the hand slows
+  // down mid-run. Neither a slow scrub nor a change of size alone is enough.
+  if (longest > shortest * 1.8 ** 2) {
+    const entry = turns[1].t - turns[0].t;
+    const middle = Math.max(turns[2].t - turns[1].t, turns[3].t - turns[2].t, turns[4].t - turns[3].t);
+    if (middle > entry * 1.15) return false;
+  }
+  axisX /= 5; axisY /= 5;
+  const heightSq = axisX * axisX + axisY * axisY;
+  if (!heightSq) return false;
+  // Compare returns to the same side (i to i+2). Give the first pair more
+  // weight, before the hand starts travelling towards the target. Each return
+  // spans two sweeps, so the weights 3,3,2,2 cover 20 sweep heights.
+  const dx = 3 * (turns[2].x - turns[0].x + turns[3].x - turns[1].x) +
+    2 * (turns[4].x - turns[2].x + turns[5].x - turns[3].x);
+  const dy = 3 * (turns[2].y - turns[0].y + turns[3].y - turns[1].y) +
+    2 * (turns[4].y - turns[2].y + turns[5].y - turns[3].y);
+  const drift = Math.abs(dx * axisY - dy * axisX) / (20 * heightSq);
+  if (drift <= .10) return true;
+  if (drift > .18) return false;
+
+  // Allow a wider band when the hand speeds up into the scrub. Compare the
+  // first four sweeps with the last pair. Limit the lead-in by distance so
+  // holding the pen still before a letter cannot manufacture acceleration.
+  const first = turns[0], last = turns[5];
+  const approach = Math.hypot(first.x - start.x, first.y - start.y) / Math.sqrt(heightSq);
+  const period = (last.t - first.t) / 5;
+  const lead = Math.min(first.t - start.t, period * Math.min(2, .5 + approach));
+  const initial = (lead + turns[3].t - first.t) / 4;
+  const final = (last.t - turns[3].t) / 2;
+  // A short entry hook or one rushed leg cannot establish a faster rhythm.
+  // Require the same 25% timing tolerance within the final pair.
+  if (lead < period / 2 || Math.abs(last.t - turns[4].t - final) > final * .25) return false;
+  return drift <= .11 + (initial / final - 1) / 6;
 }
 
 // Measure the rhythm of successive turnarounds, independent of pen event rate.
 // Weak bends may only be bridged on a deep, regular retrace. On the original
 // contours retain very fast scrubs, crisp regular zigzags and untimed input.
-function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares) {
+function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares, start, turns) {
   if (!Number.isFinite(sum)) return !merged;
   const mean = sum / (count - 1);
   const variation = Math.sqrt(Math.max(0, sumSquares / (count - 1) - mean * mean)) / mean;
-  return angleSum / count >= Math.PI * 8 / 9 && variation <= .25 ||
-    !merged && (mean <= 50 || abrupt === count && variation <= .1);
+  const crisp = !merged && abrupt === count && variation <= .1;
+  const fast = !merged && mean <= 50;
+  if (!crisp && !fast && !(angleSum / count >= Math.PI * 8 / 9 && variation <= .25)) return false;
+  return fast && mean <= 30 || retracesBand(start, turns, crisp);
 }
 
 function nearCorner(points, end, index, direction, remaining) {
@@ -161,7 +215,7 @@ function sharpTurn(points, end, index, radius) {
   return (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) < 0;
 }
 
-function scratchReversals(points, corners, end, merged) {
+function scratchReversals(points, corners, end, turns, merged) {
   if (corners.length < 8) return null;
   let reversals = 0, sharp = 0, abrupt = 0, previousSign = 0, previousAngle = 0;
   let xx = 0, xy = 0, yy = 0, angleSum = 0, bends = 0;
@@ -188,6 +242,7 @@ function scratchReversals(points, corners, end, merged) {
       sumSquares += dt * dt;
     }
     xx += bx * bx / lengthB ** 2; xy += bx * by / lengthB ** 2; yy += by * by / lengthB ** 2;
+    if (reversals < 6) turns[reversals] = b;
     reversals++; previousSign = sign; previousAngle = angle; previousTime = b.t; angleSum += angle;
     // Smooth waves may have large simplified angles. Check both radii on raw samples.
     if (sharpTurn(points, end, rawIndex, Math.max(1.2, Math.min(lengthA, lengthB) * .1))) sharp++;
@@ -196,7 +251,7 @@ function scratchReversals(points, corners, end, merged) {
     const alignment = Math.hypot(xx - yy, 2 * xy) / (xx + yy);
     const deliberate = angleSum / reversals >= Math.PI * 5 / 6 && alignment > .85 && (sharp >= 5 || sharp >= 4 && alignment > .92);
     const angularZigzag = sharp >= reversals * .9 && angleSum / reversals >= Math.PI * 7 / 9 && alignment > .75;
-    if ((deliberate || angularZigzag) && confirmsRhythm(merged, reversals, angleSum, abrupt, sum, sumSquares)) {
+    if ((deliberate || angularZigzag) && confirmsRhythm(merged, reversals, angleSum, abrupt, sum, sumSquares, points[0], turns)) {
       return { reversals, endIndex: rawIndex };
     }
   }

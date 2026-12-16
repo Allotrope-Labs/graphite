@@ -3660,7 +3660,7 @@ describe("Markdown embeds on the canvas", () => {
   });
   test("panning out of reading keeps the held pan and its final release owned until the offscreen embed can retire", async () => {
     for (const pointerType of ["mouse", "pen"]) for (const releaseButton of [false, true]) {
-      const { view, frame, idle, pen, advance, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
+      const { view, frame, idle, pen, advance, tick, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
       const r = view.markdownEmbeds, item = r.items.get(embed.id); scroller(item.content); r.enterReading(embed.id);
       view.surfaceWidth = view.surfaceHeight = 4000; view.scrollEl.scrollWidth = view.scrollEl.scrollHeight = 4000; view.maybeGrow = () => {}; view.setCameraScroll(800, 900);
       const before = view.getViewData(), count = view.engine.history.undoCount, extra = { pointerType, button: 2, buttons: 2 };
@@ -3668,7 +3668,8 @@ describe("Markdown embeds on the canvas", () => {
       view.flashcards.viewport = () => ({ minX: 2000, minY: 2000, maxX: 2800, maxY: 3000 }); r.sync();
       expect(r.reading.pages.size).toBe(0); expect(r.exitButton).not.toBeNull(); expect(view.panState).not.toBeNull(); expect(r.hasContact).toBe(true);
       expect(capture.hasPointerCapture(1)).toBe(true); expect(item.host.inert).toBe(true); expect(r.inkHoles.children).toHaveLength(0);
-      advance(16); view.onPointerMove(pen("pointermove", capture, 220, 180, extra)); expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([830, 920]);
+      advance(16); view.onPointerMove(pen("pointermove", capture, 220, 180, extra)); tick();
+      expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([830, 920]);
       if (releaseButton) {
         view.onPointerMove(pen("pointermove", capture, 220, 180, { ...extra, button: 0, buttons: 1 }));
         expect(view.panState).toBeNull(); expect(r.canvasPointer?.cancelled).toBe(true);
@@ -4064,6 +4065,7 @@ describe("Markdown embeds on the canvas", () => {
       const down = pen("pointerdown", target, 250, 200, extra); r.pointer(down); view.onPointerDown(down);
       expect(view.panState?.mode).toBe("button"); expect(r.hasContact).toBe(true); expect(view.alternativeButton.press).toBeNull();
       advance(16); const move = pen("pointermove", view.svg, 213, 177, extra); r.pointer(move); view.onPointerMove(move);
+      tick();
       expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([837, 923]);
       expect([item.content.scrollLeft, item.content.scrollTop]).toEqual([40, 70]);
       advance(100); const up = pen("pointerup", view.svg, 213, 177, { ...extra, buttons: 0 }); r.pointer(up); view.onPointerEnd(up);
@@ -4090,6 +4092,7 @@ describe("Markdown embeds on the canvas", () => {
       const rangeCount = ranges.length, stage = item.content.firstChild; change("# Revised\nUpdated after navigation"); await idle();
       expect(item.content.firstChild).toBe(stage); expect(r.pendingRefresh).toBe(true);
       advance(16); view.onPointerRawUpdate(pen("pointerrawupdate", item.host, 40, 5, { buttons: 2 }));
+      h.tick();
       expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual([820, 905]); expect(item.content.scrollTop).toBe(0);
       view.onPointerEnd(pen("lostpointercapture", view.svg, 40, 5)); expect(view.panState).not.toBeNull();
       advance(100); view.onPointerEnd(pen("pointerup", item.host, 40, 5, { button: 2, buttons: 0 })); await idle();
@@ -6573,7 +6576,7 @@ describe("alternative action menu", () => {
   });
 
   test("a coherent run after prolonged tremor commits early and ramps up without a camera discontinuity", () => {
-    const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+    const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();view.scrollEl.scrollTop=800;
     view.onPointerMove(pen(400,300));view.onKeyDown(space);
     for(let i=0;i<80;i++){advance(8);view.onPointerMove(pen(400,300+(i%2?0:4)));}
     expect(view.panState).toBeNull();expect(view.scrollEl.scrollTop).toBe(800);
@@ -6583,7 +6586,7 @@ describe("alternative action menu", () => {
     }
     const state=view.panState;let previous=800,previousDelta=0;
     for(let i=1;i<=8;i++){
-      advance(8);view.onPointerMove(pen(400,316+i*2));
+      advance(8);view.onPointerMove(pen(400,316+i*2));tick();
       const delta=previous-view.scrollEl.scrollTop;
       expect(delta).toBeGreaterThan(previousDelta-1e-9);expect(delta).toBeLessThanOrEqual(2);
       if(i===1)expect(delta).toBeLessThan(.25);
@@ -6611,7 +6614,7 @@ describe("alternative action menu", () => {
       if(!alternative)menu.hide();
       view.onPointerMove(pen(400,300));view.onKeyDown(space);view.onPointerMove(pen(400,300));
       for(let i=1;i<=40;i++){advance(8);view.onPointerMove(pen(400,300+i*3));}
-      const top=view.scrollEl.scrollTop;view.onKeyUp(space);
+      view.onKeyUp(space);const top=view.scrollEl.scrollTop;
       const frames=[];
       for(const elapsed of [8,16,32,64,128,256,512]){tick(elapsed);frames.push(view.scrollEl.scrollTop-top);}
       positions.push(frames);expect(menu.isOpen).toBe(false);
@@ -6726,7 +6729,7 @@ describe("alternative action menu", () => {
     view.onPointerMove(pen(400,300));view.onKeyDown(space);
     for(let i=1;i<=4;i++){advance(8);view.onPointerMove(pen(400,300+i*4));}
     expect(view.scrollEl.scrollTop).toBe(800);expect(view.panState).not.toBeNull();
-    advance(8);view.onPointerMove(pen(400,317));
+    advance(8);view.onPointerMove(pen(400,317));tick();
     const moved=800-view.scrollEl.scrollTop;expect(moved).toBeGreaterThan(0);expect(moved).toBeLessThan(.01);
     view.onKeyUp(space);tick(8);
     expect(800-view.scrollEl.scrollTop).toBeLessThan(.02);expect(menu.isOpen).toBe(false);
@@ -6734,18 +6737,19 @@ describe("alternative action menu", () => {
   });
 
   test("switching streams during a pan rebases both directions without adding motion or another ease-in", () => {
-    const {view,menu,rectangle,space,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+    const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();view.scrollEl.scrollTop=800;
     view.onPointerMove(pen(400,300,"pointermove",{timeStamp:0}));view.onKeyDown(space);
     for(let i=1;i<=8;i++){advance(8);view.onPointerMove(pen(400,300+i*4,"pointermove",{timeStamp:i*8}));}
+    tick();
     const state=view.panState,top=view.scrollEl.scrollTop;
-    advance(8);view.onPointerRawUpdate(pen(700,600,"pointerrawupdate",{timeStamp:72}));
+    advance(8);view.onPointerRawUpdate(pen(700,600,"pointerrawupdate",{timeStamp:72}));tick();
     expect(view.scrollEl.scrollTop).toBe(top);
-    advance(8);view.onPointerRawUpdate(pen(700,601,"pointerrawupdate",{timeStamp:80}));
+    advance(8);view.onPointerRawUpdate(pen(700,601,"pointerrawupdate",{timeStamp:80}));tick();
     expect(view.scrollEl.scrollTop).toBe(top-1);
-    view.onPointerRawUpdate(pen(900,900,"pointerrawupdate",{timeStamp:76}));expect(view.scrollEl.scrollTop).toBe(top-1);
-    advance(100);view.onPointerMove(pen(1000,900,"pointermove",{timeStamp:180}));
+    view.onPointerRawUpdate(pen(900,900,"pointerrawupdate",{timeStamp:76}));tick();expect(view.scrollEl.scrollTop).toBe(top-1);
+    advance(100);view.onPointerMove(pen(1000,900,"pointermove",{timeStamp:180}));tick();
     expect(view.scrollEl.scrollTop).toBe(top-1);
-    advance(8);view.onPointerMove(pen(1000,902,"pointermove",{timeStamp:188}));
+    advance(8);view.onPointerMove(pen(1000,902,"pointermove",{timeStamp:188}));tick();
     expect(view.scrollEl.scrollTop).toBe(top-3);expect(view.panState).toBe(state);
     view.onKeyUp(space);expect(menu.isOpen).toBe(false);view.stopPanInertia();
   });
@@ -6812,13 +6816,13 @@ describe("alternative action menu", () => {
 
   test("deliberate movement after any hold and key repeats commits to pan and cannot open a menu", () => {
     for(const action of ["move","hold","repeat"]){
-      const {view,menu,rectangle,space,pen,advance}=setup();rectangle();
+      const {view,menu,rectangle,space,pen,advance,tick}=setup();rectangle();
       view.scrollEl.scrollTop=800;view.onPointerMove(pen(400,300));
       const before=view.getViewData();view.onKeyDown(space);
       if(action!=="move") {advance(250);if(action==="repeat")view.onKeyDown({...space,repeat:true});}
       view.onPointerMove(pen(430,350));
       expect(view.panState.mode).toBe("space");expect(view.scrollEl.scrollTop).toBe(800);
-      advance(8);view.onPointerMove(pen(430,354));expect(view.scrollEl.scrollTop).toBeLessThan(800);
+      advance(8);view.onPointerMove(pen(430,354));tick();expect(view.scrollEl.scrollTop).toBeLessThan(800);
       expect(view.scrollEl.scrollTop).toBeGreaterThan(796);
       view.onKeyUp(space);expect(menu.isOpen).toBe(false);expect(view.panState).toBeNull();
       expect(view.getViewData()).toBe(before);
@@ -6827,12 +6831,12 @@ describe("alternative action menu", () => {
 
   test("native barrel transitions support hover taps and drags, including release during tip contact", () => {
     for(const drag of [false,true]){
-      const {view,menu,rectangle,pen,advance}=setup();rectangle();view.scrollEl.scrollTop=800;
+      const {view,menu,rectangle,pen,advance,tick}=setup();rectangle();view.scrollEl.scrollTop=800;
       view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons:2}));
       expect(menu.isOpen).toBe(false);expect(view.alternativeButton.press.panning).toBe(false);
       if(drag){
         view.onPointerRawUpdate(pen(420,330,"pointerrawupdate",{buttons:3}));expect(view.scrollEl.scrollTop).toBe(800);
-        advance(8);view.onPointerRawUpdate(pen(420,334,"pointerrawupdate",{buttons:3}));
+        advance(8);view.onPointerRawUpdate(pen(420,334,"pointerrawupdate",{buttons:3}));tick();
         expect(view.scrollEl.scrollTop).toBeLessThan(800);expect(view.scrollEl.scrollTop).toBeGreaterThan(796);
       }
       advance(50);view.onPointerMove(pen(drag?420:400,drag?330:300,"pointermove",{buttons:1}));
@@ -6854,13 +6858,13 @@ describe("alternative action menu", () => {
 
   test("Huion Fix rebases a reacquired primary pen in a pending or active Space gesture without turning pan into a tap", () => {
     for(const held of [false,true]){
-      const {view,menu,rectangle,pen,space,advance}=setup();view.plugin.debugSettings.pieMenu={huionFix:true};rectangle();view.scrollEl.scrollTop=800;
+      const {view,menu,rectangle,pen,space,advance,tick}=setup();view.plugin.debugSettings.pieMenu={huionFix:true};rectangle();view.scrollEl.scrollTop=800;
       view.onPointerMove(pen(400,300));view.onKeyDown(space);
       if(held)advance(250);
       view.onPointerMove(pen(600,400,"pointermove",{pointerId:22}));
       view.onPointerMove(pen(620,430,"pointermove",{pointerId:22}));
       expect(view.panState.pointerId).toBe(22);expect(view.scrollEl.scrollTop).toBe(800);
-      advance(8);view.onPointerMove(pen(620,434,"pointermove",{pointerId:22}));
+      advance(8);view.onPointerMove(pen(620,434,"pointermove",{pointerId:22}));tick();
       expect(view.scrollEl.scrollTop).toBeLessThan(800);expect(view.scrollEl.scrollTop).toBeGreaterThan(796);
       view.onKeyUp(space);expect(menu.isOpen).toBe(false);expect(view.panState).toBeNull();
     }
@@ -8000,6 +8004,7 @@ describe("field tool view integration", () => {
     const move = (id, radius, delta) => view.onPointerMove(h.pen(...point(id, radius, delta)));
     const release = (id, radius) => { view.onPointerEnd(h.pen(...point(id, radius), "pointerup")); h.advance(pieReleaseGraceMs); };
     const pointer = () => {
+      h.tick();
       const [x, y] = pie.pointerEl.getAttribute("transform").slice("translate(".length, -1).split(/\s+/).map(Number);
       return { x, y, radius: Math.hypot(x, y) };
     };
@@ -8402,7 +8407,7 @@ describe("field tool view integration", () => {
     }
   });
 
-  test("reset hover and return use warmed controls without DOM allocation, style/layout reads or new render frames", () => {
+  test("reset hover and return share one pointer paint without DOM allocation or style/layout reads", () => {
     for (const section of ["tools", "settings"]) {
       const h = resetHarness(section), { pie, view } = h;
       for (const id of ["width", "smoothing", "color"]) { h.move(id, 65); h.move(id); }
@@ -8416,11 +8421,15 @@ describe("field tool view integration", () => {
       }
       view.scrollEl.getBoundingClientRect = fail("viewport read");
       const page = pie.pageEl, badges = [...pie.resetBadgeEls.values()].map(badge => badge.group);
+      let paints = 0;
+      const update = pie.updatePointer.bind(pie);
+      pie.updatePointer = point => { paints++; update(point); };
       for (let i = 0; i < 120; i++) {
         const id = ["width", "smoothing", "color"][i % 3]; h.move(id); h.move(id, 600); h.move(id, 600, 40); h.move(id, 65);
         expect(pie.pageEl).toBe(page); expect([...pie.resetBadgeEls.values()].map(badge => badge.group)).toEqual(badges);
-        expect(h.frames.size).toBe(0); expect(h.timers.size).toBeLessThanOrEqual(4);
+        expect(h.frames.size).toBe(1); expect(h.timers.size).toBeLessThanOrEqual(4);
       }
+      expect(paints).toBe(0); h.tick(); expect(paints).toBe(1); expect(h.frames.size).toBe(0);
       expect(h.writes).toEqual([]); h.cleanup(); expect(h.timers.size).toBe(0);
     }
   });
@@ -9177,6 +9186,64 @@ describe("field tool view integration", () => {
     }
   });
 
+  test("an ordinary Pie selection returns the canvas on hover or after 100ms from lift, even with capture loss", () => {
+    for (const huionFix of [false, true]) for (const hover of [false, true]) {
+      const { view, pie, pen, advance } = sectionHarness(null, { huionFix });
+      view.onPointerMove(pen(200, 135));
+      view.onPointerEnd(pen(200, 135, "pointerup"));
+      advance(8);
+      view.onPointerEnd(pen(200, 135, "lostpointercapture", { button:-1, buttons:0, pressure:0 }));
+      const move = x => view.onPointerMove(pen(x, 135, "pointermove", { button:-1, buttons:0, pressure:0 }));
+      move(212);
+      expect(pie.isOpen).toBe(true);
+      if (hover) move(213);
+      else {
+        advance(91); move(201);
+        expect(view.toolHost.mode).toBeNull();
+        advance(1);
+      }
+      expect(view.toolHost.mode).toBe("transform"); expect(view.drawing).toBe(false);
+      expect(pie.isPresenting).toBe(false); expect(pie.pendingRelease).toBeNull();
+      pie.destroy();
+    }
+  });
+
+  test("Pie commits the final sector before paint and drops the queued pointer on close", () => {
+    const { view, pie, pen, tick, advance } = huionHarness();
+    const paint = pie.updatePointer.bind(pie);
+    let paints = 0;
+    pie.updatePointer = point => { paints++; paint(point); };
+    view.onPointerMove(pen(200, 265));
+    view.onPointerMove(pen(200, 135));
+    view.onPointerEnd(pen(200, 135, "pointerup"));
+    view.onPointerRawUpdate(pen(200, 265, "pointerrawupdate", { button:-1, buttons:0, pressure:0 }));
+    expect(view.toolHost.mode).toBe("transform");
+    expect(view.drawing).toBe(false);
+    tick(16); advance(800);
+    expect(paints).toBe(0); expect(view.toolHost.mode).toBe("transform");
+    pie.destroy();
+  });
+
+  test("a delayed Huion button on a selected tool can recover a long driver gap without executing the tool", () => {
+    for (const source of ["space", "native"]) {
+      const { view, pie, pen, space, advance } = huionHarness();
+      view.onPointerMove(pen(200, 135));
+      view.onPointerEnd(pen(200, 135, "pointerup"));
+      advance(74);
+      if (source === "space") view.onKeyDown(space());
+      else view.onPointerRawUpdate(pen(200, 135, "pointerrawupdate", { button:2, buttons:2, pressure:0 }));
+      advance(235);
+      if (source === "space") view.onKeyUp(space());
+      else view.onPointerEnd(pen(200, 135, "pointerup", { button:2 }));
+      advance(41);
+      view.onPointerDown(pen(200, 136, "pointerdown", { pressure:0 }));
+      advance(800);
+      expect(view.toolHost.mode).toBeNull(); expect(pie.pendingRelease).toBeNull();
+      expect(pie.isOpen).toBe(true); expect(pie.section).toBe("settings");
+      view.abortActiveStroke(); pie.destroy();
+    }
+  });
+
   test("Pie confirms a real lift once at its frozen endpoint and requires button evidence for recontact", () => {
     for (const finish of ["hover", "tap-without-contact", "unrelated-contact", "unrelated-pointer", "distant-unrelated-contact"]) {
       const { view, pie, pen, space, advance } = huionHarness();
@@ -9189,10 +9256,11 @@ describe("field tool view integration", () => {
       const cancelled = finish === "tap-without-contact";
       if (cancelled) { view.onKeyDown(space()); view.onKeyUp(space()); }
       if (finish === "unrelated-pointer") view.onPointerDown(pen(200, 135, "pointerdown", { pointerId: 2 }));
-      view.onPointerRawUpdate(pen(200, 265, "pointerrawupdate", { buttons: 0, button: -1, pressure: 0 }));
-      expect(pie.activeSector.id).toBe("top"); expect(releases).toBe(0);
+      if (finish === "hover" || cancelled) view.onPointerRawUpdate(pen(200, 265, "pointerrawupdate", { buttons: 0, button: -1, pressure: 0 }));
       if (finish === "unrelated-contact") view.onPointerDown(pen(200, 200, "pointerdown"));
       if (finish === "distant-unrelated-contact") view.onPointerDown(pen(200, 265, "pointerdown"));
+      expect(releases).toBe(cancelled ? 0 : 1);
+      if (cancelled) expect(pie.activeSector.id).toBe("top");
       advance(grace);
       expect(releases).toBe(1); expect(pie.section).toBe("tools");
       expect(view.toolHost.mode).toBe(cancelled ? null : "transform");
@@ -10416,13 +10484,13 @@ describe("field tool view integration", () => {
 
   test("lower pen button: the first brief press pans, the second tolerates drift without camera motion and exits every tool", () => {
     for(const source of ["space","button"])for(const mode of ["transform","scissors","paperclip"]){
-      const {view,event,advance}=zoomHarness("a4-grid");
+      const {view,event,advance,tick}=zoomHarness("a4-grid");
       const pen=(x,y,buttons)=>({...event(x,y),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
       const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
       view.activateTool(mode);view.scrollEl.scrollTop=800;view.onPointerMove(pen(400,300,0));
       const down=()=>source==="space"?view.onKeyDown(space):view.onPointerMove(pen(400,300,2));
       const up=(x,y)=>source==="space"?view.onKeyUp(space):view.onPointerMove(pen(x,y,0));
-      down();view.onPointerMove(pen(400,308,source==="space"?0:2));
+      down();view.onPointerMove(pen(400,308,source==="space"?0:2));tick();
       expect(view.scrollEl.scrollTop).toBe(792);advance(40);up(400,308);
       expect(view.toolHost.mode).toBe(mode);expect(view.lastSpaceTap?.mode).toBe(mode);
       advance(100);view.onPointerMove(pen(400,300,0));down();
@@ -10437,7 +10505,7 @@ describe("field tool view integration", () => {
 
   test("a second lower-button drag commits to pan without jumping, then the next press starts ordinary pan again", () => {
     for(const source of ["space","button"]){
-      const {view,event,advance}=zoomHarness("a4-grid");
+      const {view,event,advance,tick}=zoomHarness("a4-grid");
       const pen=(y,buttons)=>({...event(400,y),pointerType:"pen",buttons,button:-1,target:view.svg,pressure:0,stopPropagation(){}});
       const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
       view.activateTool("scissors");view.scrollEl.scrollTop=800;view.onPointerMove(pen(300,0));
@@ -10447,11 +10515,11 @@ describe("field tool view integration", () => {
       const top=view.scrollEl.scrollTop;
       for(const y of [306,312,318])view.onPointerMove(pen(y,source==="space"?0:2));
       expect(view.panState?.alternative).toBe(true);expect(view.scrollEl.scrollTop).toBe(top);
-      view.onPointerMove(pen(350,source==="space"?0:2));expect(view.scrollEl.scrollTop).toBeLessThan(top);
+      view.onPointerMove(pen(350,source==="space"?0:2));tick();expect(view.scrollEl.scrollTop).toBeLessThan(top);
       advance(40);up(350);expect(view.toolHost.mode).toBe("scissors");expect(view.lastSpaceTap).toBeNull();
       advance(40);view.onPointerMove(pen(350,0));down(350);
       const nextTop=view.scrollEl.scrollTop;
-      view.onPointerMove(pen(352,source==="space"?0:2));expect(view.scrollEl.scrollTop).toBe(nextTop-2);
+      view.onPointerMove(pen(352,source==="space"?0:2));tick();expect(view.scrollEl.scrollTop).toBe(nextTop-2);
       up(352);expect(view.toolHost.mode).toBe("scissors");
     }
   });
@@ -10491,14 +10559,14 @@ describe("field tool view integration", () => {
   });
 
   test("leaving pen range rebases an immediate tool pan, and the eraser cancels its exit sequence", () => {
-    const {view,event,advance}=zoomHarness("a4-grid");
+    const {view,event,advance,tick}=zoomHarness("a4-grid");
     const pen=(y,extra={})=>({...event(400,y),pointerType:"pen",buttons:0,button:-1,target:view.svg,pressure:0,stopPropagation(){},...extra});
     const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
     view.activateTool("transform");view.scrollEl.scrollTop=800;view.onPointerMove(pen(300));view.onKeyDown(space);
-    view.onPointerMove(pen(310));expect(view.scrollEl.scrollTop).toBe(790);
+    view.onPointerMove(pen(310));tick();expect(view.scrollEl.scrollTop).toBe(790);
     view.onPointerEnd(pen(310,{type:"pointerout",relatedTarget:null}));expect(view.panState).toBeNull();
     view.onPointerMove(pen(500,{pointerId:2}));expect(view.scrollEl.scrollTop).toBe(790);
-    view.onPointerMove(pen(505,{pointerId:2}));expect(view.scrollEl.scrollTop).toBe(785);
+    view.onPointerMove(pen(505,{pointerId:2}));tick();expect(view.scrollEl.scrollTop).toBe(785);
     advance(40);view.onKeyUp(space);expect(view.lastSpaceTap?.mode).toBe("transform");
     view.onPointerMove(pen(505,{pointerId:2,button:5,buttons:32}));expect(view.lastSpaceTap).toBeNull();
     advance(40);view.onPointerMove(pen(505,{pointerId:2}));view.onKeyDown(space);advance(40);view.onKeyUp(space);
@@ -12279,14 +12347,31 @@ describe("canvas cursor recovery", () => {
     cursor.destroy();
   });
 
-  test("only a large pen jump after an input gap gets a short, frame-independent lerp", () => {
+  test("regular motion takes over after a short raw gap without interpolating an in-range pen", () => {
+    for (const [period, fallback] of [[4, 12], [8, 18], [16, 24]]) {
+      const {cursor, send, advance, frames} = cursorHarness();
+      send("pointerrawupdate", 100, 100);
+      advance(period); send("pointerrawupdate", 110, 100);
+      for (let t = 6; t <= fallback; t += 6) {
+        advance(6); send("pointermove", 110 + t, 100);
+        expect(cursor.position.x).toBe(t < fallback ? 110 : 110 + t);
+      }
+      advance(100); send("pointermove", 500, 300);
+      expect(cursor.position).toEqual({x:500,y:300}); expect(frames.size).toBe(0);
+      advance(120); send("pointerrawupdate", 150, 200, {buttons:2});
+      expect(cursor.position).toEqual({x:150,y:200}); expect(cursor.recovery).toBeNull();
+      cursor.destroy();
+    }
+  });
+
+  test("a large pen jump after leaving digitizer range gets a short, frame-independent lerp", () => {
     for (const schedule of [[40,40],[8,8,8,8,8,8,2,15,15],[80]]) {
       const {cursor,container,send,tick,advance,frames}=cursorHarness();
       send("pointermove");
       expect(cursor.position).toEqual({x:100,y:100});expect(frames.size).toBe(0);
       expect(cursor.element.hidden).toBe(false);
       expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(true);
-      advance(120);send("pointerrawupdate",500,300);
+      send("pointerout",100,100,{relatedTarget:null});advance(120);send("pointerrawupdate",500,300);
       expect(cursor.position).toEqual({x:100,y:100});expect(frames.size).toBe(1);
       expect(cursor.element.hidden).toBe(false);
       expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(true);
@@ -12320,7 +12405,7 @@ describe("canvas cursor recovery", () => {
 
   test("recovery follows new coordinates without restarting or adding continuous input lag", () => {
     const {cursor,send,tick,advance,frames}=cursorHarness();
-    send("pointermove");advance(200);send("pointermove",500,300);
+    send("pointermove");send("pointerout",100,100,{relatedTarget:null});advance(200);send("pointermove",500,300);
     tick(25);expect(cursor.position).toEqual({x:225,y:162.5});
     advance(8);send("pointermove",520,320);
     expect(cursor.position.x).toBeCloseTo(285,8);expect(cursor.position.y).toBeCloseTo(202.5,8);
@@ -12347,7 +12432,7 @@ describe("canvas cursor recovery", () => {
   test("contact and eraser input snap immediately; hover panning can recover without altering events", () => {
     for(const extra of [{type:"pointerdown",buttons:1},{buttons:1},{buttons:32},{pressure:.01},{type:"pointerup"}]){
       const {cursor,send,advance,tick,frames}=cursorHarness();
-      send("pointermove");advance(100);send("pointermove",500,300,{buttons:2});
+      send("pointermove");send("pointerout",100,100,{relatedTarget:null});advance(100);send("pointermove",500,300,{buttons:2});
       tick(20);expect(cursor.position).toEqual({x:200,y:150});
       const event=send(extra.type || "pointermove",550,350,extra);
       expect(cursor.position).toEqual({x:550,y:350});expect(frames.size).toBe(0);
@@ -12366,7 +12451,7 @@ describe("canvas cursor recovery", () => {
     expect(cursor.position).toEqual({x:140,y:130});
     advance(8);send("pointerrawupdate",160,150,{button:-1,buttons:2});
     expect(cursor.position).toEqual({x:160,y:150});expect(frames.size).toBe(0);
-    advance(120);send("pointermove",500,300,{button:-1,buttons:2});tick(20);
+    send("pointerout",160,150,{relatedTarget:null});advance(120);send("pointermove",500,300,{button:-1,buttons:2});tick(20);
     const position={...cursor.position},recovery=cursor.recovery;
     cursor.setSuspended(false);
     expect(cursor.position).toEqual(position);expect(cursor.recovery).toBe(recovery);expect(frames.size).toBe(1);
@@ -12381,7 +12466,7 @@ describe("canvas cursor recovery", () => {
   test("touch, other views, cancellation and blur hide the software cursor and clear recovery", () => {
     for(const reason of ["touch","outside","edge","pointercancel","blur"]){
       const {cursor,container,send,advance,tick,frames}=cursorHarness();
-      send("pointermove");advance(100);send("pointermove",500,300);
+      send("pointermove");send("pointerout",100,100,{relatedTarget:null});advance(100);send("pointermove",500,300);
       expect(frames.size).toBe(1);
       if(reason==="touch")send("pointermove",500,300,{pointerType:reason});
       else if(reason==="outside")send("pointerout",500,300,{relatedTarget:new Element()});
@@ -12398,7 +12483,7 @@ describe("canvas cursor recovery", () => {
   test("mouse hover, drawing and panning reuse the same crosshair with no lerp even after a gap", () => {
     const {cursor,container,send,advance,tick,frames}=cursorHarness();
     const element=cursor.element;
-    send("pointermove");advance(100);send("pointermove",500,300);tick(20);
+    send("pointermove");send("pointerout",100,100,{relatedTarget:null});advance(100);send("pointermove",500,300);tick(20);
     expect(cursor.recovery).not.toBeNull();
     for(const [type,buttons] of [["pointerover",0],["pointermove",0],["pointerdown",1],["pointermove",1],
       ["pointerup",0],["pointerdown",2],["pointermove",2],["pointerup",0]]){
@@ -12431,7 +12516,7 @@ describe("canvas cursor recovery", () => {
 
   test("reduced motion bypasses recovery and destruction removes overlays and all listeners", () => {
     const {cursor,container,doc,send,advance,frames,listeners,reduce}=cursorHarness();
-    send("pointermove");reduce();advance(200);send("pointermove",500,300);
+    send("pointermove");send("pointerout",100,100,{relatedTarget:null});reduce();advance(200);send("pointermove",500,300);
     expect(cursor.position).toEqual({x:500,y:300});expect(frames.size).toBe(0);
     cursor.destroy();expect(listeners.size).toBe(0);expect(doc.body.children).toHaveLength(0);
     expect(container.classList.contains("has-graphite-canvas-cursor")).toBe(false);
@@ -12440,7 +12525,7 @@ describe("canvas cursor recovery", () => {
   test("Pie-menu hides the crosshair and restores its current position at release without another move", () => {
     const {cursor,container,send,advance,frames}=cursorHarness(), {view}=harness();
     view.canvasCursor=cursor;view.scrollEl=container;view.drawing=true;
-    send("pointermove");advance(100);send("pointermove",500,300);
+    send("pointermove");send("pointerout",100,100,{relatedTarget:null});advance(100);send("pointermove",500,300);
     expect(cursor.element.hidden).toBe(false);expect(frames.size).toBe(1);
     view.enterPieMode();
     expect(cursor.element.hidden).toBe(true);expect(cursor.suspended).toBe(true);expect(frames.size).toBe(0);
@@ -12776,7 +12861,7 @@ describe("canvas navigation", () => {
       for (const count of [16, 64]) for (const reversal of [false, true]) for (const rounded of [false, true]) {
       const results = [];
       for (const batched of [false, true]) {
-        const { view, event, advance } = zoomHarness(mode); view.setZoom(1.5);
+        const { view, event, advance, tick } = zoomHarness(mode); view.setZoom(1.5);
         if (rounded) for (const key of ["scrollLeft", "scrollTop"]) {
           const descriptor = Object.getOwnPropertyDescriptor(view.scrollEl, key);
           Object.defineProperty(view.scrollEl, key, { ...descriptor, set:value => descriptor.set(Math.round(value)) });
@@ -12795,7 +12880,9 @@ describe("canvas navigation", () => {
         if (batched) view.onPointerRawUpdate({ ...pen(count), getCoalescedEvents:() => Array.from({ length:count }, (_, j) => pen(j + 1)) });
         else for (let i = 1; i <= count; i++) {
           view.movePanning(pen(i), { ...pen(i), observedAt:16 - count + i });
+          tick();
         }
+        if (batched) tick();
         results.push({ point:view.getPoint(pen(count)), origin:{ ...view.canvasOrigin }, ease:view.panState.easeDistance,
           samples:view.panState.samples.map(sample => ({ ...sample })) });
         if (batched && scenario !== "growth") {
@@ -13142,7 +13229,7 @@ describe("canvas navigation", () => {
 
   test("pen dragging and its cursor share raw motion instead of jumping to newer pointermove endpoints", () => {
     for(const mode of ["button","space"]){
-      const {view}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
+      const {view,tick}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
       const {cursor,send,advance,frames}=cursorHarness({isPanning:e=>Boolean(view.panState)||view.isPanPointer(e)});
       view.canvasCursor=cursor;
       const emit=(type,x,y,extra={})=>{
@@ -13150,6 +13237,7 @@ describe("canvas navigation", () => {
         if(type==="pointerrawupdate")view.onPointerRawUpdate(event);
         else if(type==="pointerdown")view.onPointerDown(event);
         else if(type==="pointermove")view.onPointerMove(event);
+        tick();
       };
       emit("pointerrawupdate",400,300);advance(8);emit("pointerrawupdate",410,310);
       const top=view.scrollEl.scrollTop,left=view.scrollEl.scrollLeft;
@@ -13175,7 +13263,7 @@ describe("canvas navigation", () => {
 
   test("dragging falls back when raw motion stops and reanchors once when raw motion resumes", () => {
     for(const pointerType of ["pen","mouse"]){
-      const {view}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
+      const {view,tick}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
       const {cursor,send,advance,frames}=cursorHarness({isPanning:e=>Boolean(view.panState)||view.isPanPointer(e)});
       view.canvasCursor=cursor;
       const emit=(type,x,y,extra={})=>{
@@ -13183,6 +13271,7 @@ describe("canvas navigation", () => {
         if(type==="pointerrawupdate")view.onPointerRawUpdate(event);
         else if(type==="pointerdown")view.onPointerDown(event);
         else view.onPointerMove(event);
+        tick();
       };
       send("pointerrawupdate",400,300,{pointerType});
       advance(8);emit("pointerdown",430,330,{button:2});
@@ -13192,7 +13281,7 @@ describe("canvas navigation", () => {
       ]});
       expect(cursor.position).toEqual({x:410,y:310});
       expect(view.scrollEl.scrollTop).toBe(top-10);expect(view.scrollEl.scrollLeft).toBe(left-10);
-      advance(80);emit("pointermove",420,320);
+      advance(24);emit("pointermove",420,320);
       expect(cursor.position).toEqual({x:420,y:320});
       expect(view.scrollEl.scrollTop).toBe(top-20);expect(view.scrollEl.scrollLeft).toBe(left-20);
       advance(8);emit("pointerrawupdate",415,315); // Source change establishes a new baseline.
@@ -13208,11 +13297,11 @@ describe("canvas navigation", () => {
 
   test("switching moving ink to pan anchors to the newest raw packet and keeps the cursor continuous", () => {
     for(const mode of ["button","space"]){
-      const {view,event}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
+      const {view,event,tick:paint}=zoomHarness("free-dots");view.scrollEl.scrollTop=800;view.scrollEl.scrollLeft=1200;
       const {cursor,send,advance,tick,frames}=cursorHarness({isPanning:e=>Boolean(view.panState)||view.isPanPointer(e)});
       view.canvasCursor=cursor;
       view.onPointerDown({...event(100,100,"pointerdown"),pointerId:11,pointerType:"pen",buttons:1});
-      send("pointermove",100,100);advance(120);send("pointerrawupdate",500,300);tick(20);
+      send("pointermove",100,100);send("pointerout",100,100,{relatedTarget:null});advance(120);send("pointerrawupdate",500,300);tick(20);
       const position={...cursor.position}, recovery=cursor.recovery;
       // This frame's movement has already updated the cursor; the mode-change
       // packet or last ink sample can still carry coordinates from a frame ago.
@@ -13225,6 +13314,7 @@ describe("canvas navigation", () => {
       view.onPointerMove({...event(490,290),pointerType:"pen",pointerId:11,button:-1,buttons:3,timeStamp:119,stopPropagation(){}});
       expect(view.scrollEl.scrollTop).toBe(top);expect(view.scrollEl.scrollLeft).toBe(left);
       advance(8);view.onPointerRawUpdate(send("pointerrawupdate",510,310,{button:-1,buttons:3,pressure:.1}));
+      paint();
       expect(view.scrollEl.scrollTop).toBe(top-10);expect(view.scrollEl.scrollLeft).toBe(left-10);
       expect(cursor.recovery).toBe(recovery);tick(52);
       expect(cursor.position).toEqual({x:510,y:310});expect(frames.size).toBe(0);
@@ -13304,7 +13394,7 @@ describe("canvas navigation", () => {
 
   test("Space plus pen contact or left mouse drag pans without requiring a right-button event", () => {
     for(const mode of ["a4-grid","free-dots"])for(const zoom of [.5,1,2])for(const pointerType of ["pen","mouse"]){
-      const {view,event}=zoomHarness(mode);view.setZoom(zoom);view.setSurfaceHeight(12000);
+      const {view,event,tick}=zoomHarness(mode);view.setZoom(zoom);view.setSurfaceHeight(12000);
       view.scrollEl.scrollTop=2192;if(mode==="free-dots")view.scrollEl.scrollLeft=1200;
       const original=view.engine.addStroke([{x:20,y:20},{x:30,y:35}],{preserveInk:true});
       const points=original.points,history=view.engine.history.entries.length,data=view.getViewData();
@@ -13323,6 +13413,7 @@ describe("canvas navigation", () => {
       expect(view.panState.mode).toBe("space");expect(view.panState.captureTarget).toBe(view.svg);
       const left=view.scrollEl.scrollLeft,top=view.scrollEl.scrollTop;
       view.onPointerMove(pen(430,350,"pointermove",{buttons:1,pressure: 0.07}));
+      tick();
       expect(view.scrollEl.scrollTop).toBe(top-50);
       expect(view.scrollEl.scrollLeft).toBe(mode==="free-dots"||zoom===2?left-30:0);
       view.onKeyUp(space);
@@ -13346,7 +13437,7 @@ describe("canvas navigation", () => {
     expect(view.drawing).toBe(false);expect(view.activePoints).toBeNull();expect(view.activeGroup.children).toHaveLength(0);
     expect(view.panState.mode).toBe("space");expect(view.panState.captureTarget).toBe(view.svg);
     expect(cancelled).toBe(2);
-    view.onPointerMove(pen(430,330,"pointermove"));expect(view.scrollEl.scrollTop).toBe(775);
+    view.onPointerMove(pen(430,330,"pointermove"));tick();expect(view.scrollEl.scrollTop).toBe(775);
     view.onKeyDown({code:"Space",repeat:true,preventDefault(){},stopPropagation(){}});
     expect(view.panState.x).toBe(430); // Auto-repeat cannot reset the drag anchor.
     view.app.workspace.activeLeaf={};
@@ -13384,7 +13475,7 @@ describe("canvas navigation", () => {
   });
 
   test("holding Space keeps pen pan continuous through contact, lift and capture changes", () => {
-    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    const {view,event,tick}=zoomHarness();view.scrollEl.scrollTop=800;
     view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
     const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
     for(let i=0;i<2;i++){
@@ -13394,7 +13485,7 @@ describe("canvas navigation", () => {
       view.onPointerEnd(pen(430+30*i,350+50*i,"lostpointercapture",{buttons:0}));
       expect(view.panState.mode).toBe("space");
     }
-    expect(view.spaceHeld).toBe(true);expect(view.scrollEl.scrollTop).toBe(700);
+    tick();expect(view.spaceHeld).toBe(true);expect(view.scrollEl.scrollTop).toBe(700);
     view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
     view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
     view.onPointerDown(pen(400,300,"pointerdown",{button:5,buttons:32}));
@@ -13416,20 +13507,21 @@ describe("canvas navigation", () => {
   });
 
   test("canvas contact restores keyboard focus after a control so Space can start dragging", () => {
-    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    const {view,event,tick}=zoomHarness();view.scrollEl.scrollTop=800;
     let focused={tagName:"BUTTON"},focusCount=0;
     view.scrollEl.focus=options=>{expect(options.preventScroll).toBe(true);focused=view.scrollEl;focusCount++;};
     const pen=(x,y,type)=>({...event(x,y,type),pointerType:"pen",buttons:1,stopPropagation(){}});
     view.onPointerDown(pen(400,300,"pointerdown"));
     view.onKeyDown({code:"Space",target:focused,preventDefault(){},stopPropagation(){}});
     view.onPointerMove(pen(430,350,"pointermove"));
+    tick();
     expect(focusCount).toBe(1);expect(view.panState.mode).toBe("space");expect(view.scrollEl.scrollTop).toBe(750);
     expect(view.engine.getContentStrokes()).toHaveLength(0);
   });
 
   test("zero-pressure pen movement pans on Space without contact or a pointer-capture request", () => {
     for(const mode of ["a4-grid","free-dots"]){
-      const {view,event}=zoomHarness(mode);view.scrollEl.scrollTop=800;
+      const {view,event,tick}=zoomHarness(mode);view.scrollEl.scrollTop=800;
       let captures=0,calibration=0;
       view.scrollEl.setPointerCapture=()=>{captures++;throw Error("A hovering pen cannot be captured");};
       view.svg.setPointerCapture=view.scrollEl.setPointerCapture;
@@ -13439,12 +13531,12 @@ describe("canvas navigation", () => {
       view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
       view.onPointerMove(pen(400,300));expect(view.panState.captureTarget).toBeNull();
       // Even a subpixel motion is applied with no pressure or distance threshold.
-      view.onPointerMove(pen(400.1,300.1));expect(view.scrollEl.scrollTop).toBeCloseTo(799.9,8);
+      view.onPointerMove(pen(400.1,300.1));tick();expect(view.scrollEl.scrollTop).toBeCloseTo(799.9,8);
       view.onPointerDown(pen(400.1,300.1,"pointerdown",{button:0,buttons:1,pressure:.001}));
-      view.onPointerMove(pen(430,350));expect(view.scrollEl.scrollTop).toBeCloseTo(750,8);
+      view.onPointerMove(pen(430,350));tick();expect(view.scrollEl.scrollTop).toBeCloseTo(750,8);
       view.onPointerEnd(pen(430,350,"pointerup"));
       view.onPointerEnd(pen(430,350,"lostpointercapture"));
-      view.onPointerMove(pen(450,370));expect(view.scrollEl.scrollTop).toBeCloseTo(730,8);
+      view.onPointerMove(pen(450,370));tick();expect(view.scrollEl.scrollTop).toBeCloseTo(730,8);
       expect(captures).toBe(0);expect(calibration).toBe(0);expect(view.engine.getContentStrokes()).toHaveLength(0);
       expect(view.engine.history.entries).toHaveLength(0);expect(view.dirty).toBe(false);
       view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.panState).toBeNull();
@@ -13462,6 +13554,7 @@ describe("canvas navigation", () => {
         view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});view.onPointerMove(pen(400,300));
       }else view.onPointerDown(pen(400,300,"pointerdown"));
       advance(16);view.onPointerMove(pen(410,310));advance(16);view.onPointerMove(pen(420,320));
+      tick();
       const top=view.scrollEl.scrollTop;
       if(pointerType==="pen"){
         view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
@@ -13726,6 +13819,7 @@ describe("canvas navigation", () => {
       view.scrollEl.scrollLeft=mode==="free-dots"?100:0;
       const mouse=(x,y,type="pointermove")=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
       view.onPointerDown(mouse(400,300,"pointerdown"));advance(16);view.onPointerMove(mouse(410,310));
+      tick();
       if(mode==="free-dots"){view.scrollEl.scrollTop=190*zoom;view.scrollEl.scrollLeft=190*zoom;}
       const before=view.getPoint(event(400,300));view.onPointerEnd({...mouse(410,310,"pointerup"),buttons:0});
       expect(view.panInertia).not.toBeNull();
@@ -13786,7 +13880,7 @@ describe("canvas navigation", () => {
   });
 
   test("hover pan can resume with a new pen pointer after leaving digitizer range", () => {
-    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    const {view,event,tick}=zoomHarness();view.scrollEl.scrollTop=800;
     const pen=(x,y,type="pointermove",extra={})=>({...event(x,y,type),pointerType:"pen",button:-1,buttons:0,pressure:0,stopPropagation(){},...extra});
     view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
     view.onPointerMove(pen(400,300));view.onPointerMove(pen(430,350));
@@ -13794,7 +13888,7 @@ describe("canvas navigation", () => {
     view.onPointerEnd(pen(430,350,"pointerout",{relatedTarget:null}));expect(view.panState).toBeNull();
     view.onPointerMove(pen(500,500,"pointermove",{pointerId:2}));
     expect(view.panState.pointerId).toBe(2);expect(view.scrollEl.scrollTop).toBe(750);
-    view.onPointerMove(pen(510,510,"pointermove",{pointerId:2}));expect(view.scrollEl.scrollTop).toBe(740);
+    view.onPointerMove(pen(510,510,"pointermove",{pointerId:2}));tick();expect(view.scrollEl.scrollTop).toBe(740);
     expect(view.engine.getContentStrokes()).toHaveLength(0);
   });
 
@@ -13844,6 +13938,7 @@ describe("canvas navigation", () => {
       const {view,event,advance,tick}=zoomHarness(mode);view.scrollEl.scrollLeft=100;view.scrollEl.scrollTop=100;
       const mouse=(x,y,type="pointermove")=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
       view.onPointerDown(mouse(400,300,"pointerdown"));advance(16);view.onPointerMove(mouse(410,310));
+      tick();
       if(mode==="free-dots"){view.scrollEl.scrollLeft=190;view.scrollEl.scrollTop=190;}
       else view.scrollEl.scrollTop=0;
       const before={x:view.scrollEl.scrollLeft+view.canvasOrigin.x,y:view.scrollEl.scrollTop+view.canvasOrigin.y};
@@ -13882,7 +13977,7 @@ describe("canvas navigation", () => {
   test("mouse and pen right-button drag pans at screen speed without ink, calibration or history changes", () => {
     for (const mode of ["a4-grid", "free-dots"]) for (const zoom of [.5, 1, 2])
       for (const [pointerType, buttons] of [["mouse",2],["pen",2],["pen",3]]) {
-      const {view, event} = zoomHarness(mode); view.setZoom(zoom);
+      const {view, event, tick} = zoomHarness(mode); view.setZoom(zoom);
       view.setSurfaceHeight(12000);
       const ink = view.engine.addStroke([{x:30,y:40},{x:45,y:55}],{preserveInk:true});
       view.renderAll();
@@ -13902,12 +13997,14 @@ describe("canvas navigation", () => {
       expect(view.scrollEl.classList.contains("is-panning")).toBe(true);
       expect(view.drawing).toBe(false); expect(view.activePoints).toBeNull();
       view.onPointerMove(mouse(450,350));
+      tick();
       expect(view.scrollEl.scrollTop).toBe(top-50);
       expect(view.scrollEl.scrollLeft).toBe(mode==="free-dots" || zoom===2?left-50:0);
       const moved = view.getPoint(mouse(450,350));
       if (mode==="free-dots" || zoom===2) expect(moved.x).toBeCloseTo(anchor.x,8);
       expect(moved.y).toBeCloseTo(anchor.y,8);
       view.onPointerMove(mouse(470,370));
+      tick();
       expect(view.scrollEl.scrollTop).toBe(top-70);
       view.onPointerEnd(mouse(470,370,"pointerup"));
       expect(view.panState).toBeNull(); expect(view.scrollEl.hasPointerCapture(1)).toBe(false);
@@ -13937,6 +14034,7 @@ describe("canvas navigation", () => {
       expect(view.activeGroup.children).toHaveLength(0);expect(cancelled).toBe(2);
       expect(view.panState.captureTarget).toBe(view.svg);expect(view.svg.hasPointerCapture(1)).toBe(true);
       view.onPointerMove(pen(430,330,"pointermove",{button:-1,buttons:3}));
+      tick();
       expect(view.scrollEl.scrollTop).toBe(775);
       view.onPointerMove(pen(430,330,"pointermove",{button:2,buttons:1}));
       expect(view.panState).toBeNull();expect(view.svg.hasPointerCapture(1)).toBe(false);expect(resumed).toBe(1);
@@ -13951,7 +14049,7 @@ describe("canvas navigation", () => {
 
   test("pen pan retains implicit capture instead of cancelling on its first captured move", () => {
     for (const mode of ["a4-grid", "free-dots"]) for (const childTarget of [false,true]) {
-      const {view,event}=zoomHarness(mode);view.scrollEl.scrollTop=800;
+      const {view,event,tick}=zoomHarness(mode);view.scrollEl.scrollTop=800;
       const target=childTarget?view.svg.appendChild(new Element()):view.svg;
       let captured=target,pending=target;
       for(const element of [target,view.svg,view.scrollEl]) {
@@ -13967,6 +14065,7 @@ describe("canvas navigation", () => {
         view.onPointerEnd(pen(430,350,"lostpointercapture",{target:old}));
       }
       view.onPointerMove(pen(430,350,"pointermove",{button:-1}));
+      tick();
       expect(view.panState).not.toBeNull();
       expect(view.panState.captureTarget).toBe(target);
       expect(view.scrollEl.scrollTop).toBe(750);
@@ -13978,11 +14077,12 @@ describe("canvas navigation", () => {
   });
 
   test("capture loss on a previous element does not terminate a new pan capture", () => {
-    const {view,event}=zoomHarness();view.scrollEl.scrollTop=800;
+    const {view,event,tick}=zoomHarness();view.scrollEl.scrollTop=800;
     const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:2,buttons:2,stopPropagation(){},...extra});
     view.onPointerDown(pen(400,300,"pointerdown"));
     view.onPointerEnd(pen(400,300,"lostpointercapture",{target:view.svg}));
     view.onPointerMove(pen(430,350,"pointermove",{button:-1}));
+    tick();
     expect(view.panState).not.toBeNull();expect(view.scrollEl.scrollTop).toBe(750);
     view.onPointerEnd(pen(430,350,"lostpointercapture",{target:view.scrollEl}));
     expect(view.panState).toBeNull();expect(view.engine.getContentStrokes()).toHaveLength(0);
@@ -14001,13 +14101,14 @@ describe("canvas navigation", () => {
   });
 
   test("free-canvas drag remains continuous after growing to the left and above", () => {
-    const {view,event} = zoomHarness("free-dots"); view.setZoom(2);
+    const {view,event,tick} = zoomHarness("free-dots"); view.setZoom(2);
     view.scrollEl.scrollLeft=100; view.scrollEl.scrollTop=100;
     const mouse=(x,y,type)=>({...event(x,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
     const anchor=view.getPoint(mouse(300,250,"pointerdown"));
     view.onPointerDown(mouse(300,250,"pointerdown"));
     for(const [x,y] of [[320,270],[350,300],[370,330]]){
       view.onPointerMove(mouse(x,y));
+      tick();
       const current=view.getPoint(mouse(x,y));
       expect(current.x).toBeCloseTo(anchor.x,8);expect(current.y).toBeCloseTo(anchor.y,8);
     }
@@ -14169,6 +14270,28 @@ describe("canvas zoom", () => {
     expect(view.surfaceHeight).toBeGreaterThan(2400);
   });
 
+  test("a pen Pan ending before paint commits its fractional endpoint once and cannot scroll the next drag", () => {
+    const { view, event, tick } = zoomHarness("free-dots");
+    view.preferences = { ...view.preferences, panInertia:false };
+    view.setCameraScroll(1200, 800);
+    const pen = (x, type, button) => ({ ...event(x, 300, type), pointerType:"pen", button,
+      buttons:type === "pointerup" ? 0 : 2, pressure:0, stopPropagation() {} });
+    const scroll = view.setCameraScroll.bind(view);
+    const writes = [];
+    view.setCameraScroll = (x, y) => { writes.push([x, y]); scroll(x, y); };
+    view.onPointerDown(pen(400, "pointerdown", 2));
+    // Cross the pen's drag threshold before reversing so the next press is
+    // independent of the double-tap handler, even with no intervening frame.
+    for (const x of [403, 445.5, 407.25]) view.onPointerMove(pen(x, "pointermove", -1));
+    expect(writes).toHaveLength(0);
+    view.onPointerEnd(pen(407.25, "pointerup", 2));
+    expect(writes).toEqual([[1192.75, 800]]);
+    view.onPointerDown(pen(500, "pointerdown", 2));
+    view.onPointerMove(pen(497, "pointermove", -1)); tick(16);
+    expect(writes).toEqual([[1192.75, 800], [1195.75, 800]]);
+    view.stopPanning();
+  });
+
   test("ordinary dragging starts no smooth-navigation loop and keeps a stable zero translation instead of toggling transforms", () => {
     const {view,event,tick,frames}=zoomHarness();view.scrollEl.scrollTop=800;
     let calls=0;const writes=[];
@@ -14177,6 +14300,7 @@ describe("canvas zoom", () => {
     const mouse=y=>({...event(400,y,"pointermove"),pointerType:"mouse",buttons:2,button:2,stopPropagation(){}});
     view.onPointerDown({...mouse(300),type:"pointerdown"});
     for(let i=1;i<=32;i++)view.onPointerMove(mouse(300+i*.125));
+    expect(frames.size).toBe(1);tick();expect(view.scrollEl.scrollTop).toBe(796);
     expect(frames.size).toBe(0);expect(calls).toBe(0);
     expect(view.zoomPreview).toBeNull();expect(view.wheelScroll).toBeNull();
     // Subpixel camera correction never alternates translate:none and translate:0,

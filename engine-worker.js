@@ -7631,7 +7631,7 @@ var require_arrow_fields = __commonJS((exports2, module2) => {
     return distance;
   }
   function arrowFieldCandidates(nodes, cellSize, canvas) {
-    return require_cooperative().drain(arrowFieldSteps(nodes, cellSize, canvas));
+    return require_cooperative().drain(arrowFieldSteps(nodes, cellSize, canvas)).map(({ index, targets }) => ({ index, targets: [...targets.keys()] }));
   }
   function* arrowFieldSteps(nodes, cellSize, canvas) {
     const arrows = [];
@@ -7669,16 +7669,36 @@ var require_arrow_fields = __commonJS((exports2, module2) => {
           continue;
         const distance = inkDistanceInRay(stroke, ray);
         if (Number.isFinite(distance))
-          hits.push({ owner, distance, order: order.get(stroke) });
+          hits.push({ owner, strokeId: stroke.id, distance, order: order.get(stroke) });
         if (++count % 32 === 0)
           yield;
       }
       hits.sort((a, b) => a.distance - b.distance || a.order - b.order);
-      results.push({ index, targets: [...new Set(hits.map((hit) => hit.owner))] });
+      const targets = new Map;
+      for (const hit of hits)
+        if (!targets.has(hit.owner))
+          targets.set(hit.owner, hit.strokeId);
+      results.push({ index, targets });
     }
     return results;
   }
-  module2.exports = { ARROW_SEARCH_CELLS, arrowFieldCandidates, arrowFieldSteps };
+  function legacyArrowTarget(arrow, strokes, excluded, cellSize) {
+    const ray = arrow?.arrow && tailRay(arrow.arrow, cellSize);
+    if (!ray)
+      return null;
+    let best = Infinity, target = null;
+    for (const stroke of strokes) {
+      if (excluded.has(stroke.id) || stroke.primitive === "arrow" || !!stroke.sketch !== !!arrow.sketch)
+        continue;
+      const distance = inkDistanceInRay(stroke, ray);
+      if (distance < best) {
+        best = distance;
+        target = stroke.id;
+      }
+    }
+    return target;
+  }
+  module2.exports = { ARROW_SEARCH_CELLS, arrowFieldCandidates, arrowFieldSteps, legacyArrowTarget };
 });
 
 // engine/highlight-geometry.js
@@ -8412,6 +8432,8 @@ var require_field_topology = __commonJS((exports2, module2) => {
       const descriptor = part.descriptor && typeof part.descriptor === "object" ? copy(part.descriptor) : {};
       for (const key of ["strokes", "topology", "vdb"])
         delete descriptor[key];
+      if (descriptor.arrowTargetStrokeId != null && !available.has(descriptor.arrowTargetStrokeId))
+        descriptor.arrowTargetStrokeId = null;
       parts.push({ id: part.id, strokeIds, descriptor });
     }
     const missing = strokes.filter((stroke) => !used.has(stroke.id)).map((stroke) => stroke.id);
@@ -8440,6 +8462,8 @@ var require_field_topology = __commonJS((exports2, module2) => {
     if (node.topology)
       return normalizeTopology(node.topology, node.strokes);
     const { strokes, vdb, topology, id, ...descriptor } = node;
+    if (node.arrowAttachmentResolved)
+      descriptor.arrowTargetStrokeId = null;
     return { parts: [{ id, strokeIds: strokes.map((stroke) => stroke.id), descriptor: copy(descriptor) }], joins: [] };
   }
   function partIds(node) {
@@ -10861,10 +10885,13 @@ var require_document = __commonJS((exports2, module2) => {
         }
       }
       const arrowCandidates = yield* arrowFieldSteps(contentNodes, this.cellSize, this.canvas);
+      const arrowTargets = new Map;
       for (const { index, targets } of arrowCandidates) {
-        for (const target of targets)
-          if (union(target, index))
+        for (const [target, strokeId] of targets)
+          if (union(target, index)) {
+            arrowTargets.set(contentNodes[index].strokes[0].id, strokeId);
             break;
+          }
         contentNodes[index].arrowAttachmentResolved = true;
       }
       const groups = new Map;
@@ -10928,8 +10955,16 @@ var require_document = __commonJS((exports2, module2) => {
           }
         };
         const topology = inheritTopology(group);
-        if (topology)
+        if (topology) {
+          for (const part of topology.parts) {
+            const target = arrowTargets.get(part.strokeIds[0]);
+            if (target !== undefined) {
+              part.descriptor.arrowAttachmentResolved = true;
+              part.descriptor.arrowTargetStrokeId = target;
+            }
+          }
           mergedNode.topology = topology;
+        }
         if (group.some((node) => node.autoMergeLocked))
           mergedNode.autoMergeLocked = true;
         if (allRenderedText) {
@@ -12422,7 +12457,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     return scratch ? { points, bbox, ...scratch, sharp: true } : null;
   }
   function createWorkspace() {
-    return { remaining: SEARCH_BUDGET, stack: [], fine: [], medium: [], coarse: [], broad: [], wide: [], merged: [] };
+    return { remaining: SEARCH_BUDGET, stack: [], fine: [], medium: [], coarse: [], broad: [], wide: [], merged: [], turns: [] };
   }
   function splitCorners(points, end, work) {
     const { stack, fine, medium, coarse, broad, wide } = work;
@@ -12478,12 +12513,12 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
   function detectScratch(points, end, work) {
     if (!splitCorners(points, end, work))
       return null;
-    const { fine, medium, coarse, broad, wide, merged } = work;
+    const { fine, medium, coarse, broad, wide, turns } = work;
     if (fine.length < 8)
       return null;
-    return scratchReversals(points, coarse, end, false) || fine.length !== coarse.length && scratchReversals(points, fine, end, false) || broad.length !== coarse.length && scratchReversals(points, broad, end, false) || mergedScratch(points, coarse, end, merged) || fine.length !== coarse.length && mergedScratch(points, fine, end, merged) || medium.length !== coarse.length && medium.length !== fine.length && mergedScratch(points, medium, end, merged) || wide.length !== coarse.length && mergedScratch(points, wide, end, merged) || null;
+    return scratchReversals(points, coarse, end, turns, false) || fine.length !== coarse.length && scratchReversals(points, fine, end, turns, false) || broad.length !== coarse.length && scratchReversals(points, broad, end, turns, false) || mergedScratch(points, coarse, end, work) || fine.length !== coarse.length && mergedScratch(points, fine, end, work) || medium.length !== coarse.length && medium.length !== fine.length && mergedScratch(points, medium, end, work) || wide.length !== coarse.length && mergedScratch(points, wide, end, work) || null;
   }
-  function mergedScratch(points, corners, end, merged) {
+  function mergedScratch(points, corners, end, { merged, turns }) {
     if (corners.length < 8)
       return null;
     merged.length = 0;
@@ -12498,14 +12533,58 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       a = b;
     }
     merged.push(end);
-    return scratchReversals(points, merged, end, true);
+    return scratchReversals(points, merged, end, turns, true);
   }
-  function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares) {
+  function retracesBand(start, turns, crisp) {
+    let axisX = 0, axisY = 0, shortest = Infinity, longest = 0;
+    for (let i = 1;i < 6; i++) {
+      const dx2 = turns[i].x - turns[i - 1].x, dy2 = turns[i].y - turns[i - 1].y;
+      axisX += i % 2 ? dx2 : -dx2;
+      axisY += i % 2 ? dy2 : -dy2;
+      const lengthSq = dx2 * dx2 + dy2 * dy2;
+      shortest = Math.min(shortest, lengthSq);
+      longest = Math.max(longest, lengthSq);
+    }
+    if (crisp && longest <= shortest * 1.25 ** 2)
+      return true;
+    if (longest > shortest * 1.8 ** 2) {
+      const entry = turns[1].t - turns[0].t;
+      const middle = Math.max(turns[2].t - turns[1].t, turns[3].t - turns[2].t, turns[4].t - turns[3].t);
+      if (middle > entry * 1.15)
+        return false;
+    }
+    axisX /= 5;
+    axisY /= 5;
+    const heightSq = axisX * axisX + axisY * axisY;
+    if (!heightSq)
+      return false;
+    const dx = 3 * (turns[2].x - turns[0].x + turns[3].x - turns[1].x) + 2 * (turns[4].x - turns[2].x + turns[5].x - turns[3].x);
+    const dy = 3 * (turns[2].y - turns[0].y + turns[3].y - turns[1].y) + 2 * (turns[4].y - turns[2].y + turns[5].y - turns[3].y);
+    const drift = Math.abs(dx * axisY - dy * axisX) / (20 * heightSq);
+    if (drift <= 0.1)
+      return true;
+    if (drift > 0.18)
+      return false;
+    const first = turns[0], last = turns[5];
+    const approach = Math.hypot(first.x - start.x, first.y - start.y) / Math.sqrt(heightSq);
+    const period = (last.t - first.t) / 5;
+    const lead = Math.min(first.t - start.t, period * Math.min(2, 0.5 + approach));
+    const initial = (lead + turns[3].t - first.t) / 4;
+    const final = (last.t - turns[3].t) / 2;
+    if (lead < period / 2 || Math.abs(last.t - turns[4].t - final) > final * 0.25)
+      return false;
+    return drift <= 0.11 + (initial / final - 1) / 6;
+  }
+  function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares, start, turns) {
     if (!Number.isFinite(sum))
       return !merged;
     const mean = sum / (count - 1);
     const variation = Math.sqrt(Math.max(0, sumSquares / (count - 1) - mean * mean)) / mean;
-    return angleSum / count >= Math.PI * 8 / 9 && variation <= 0.25 || !merged && (mean <= 50 || abrupt === count && variation <= 0.1);
+    const crisp = !merged && abrupt === count && variation <= 0.1;
+    const fast = !merged && mean <= 50;
+    if (!crisp && !fast && !(angleSum / count >= Math.PI * 8 / 9 && variation <= 0.25))
+      return false;
+    return fast && mean <= 30 || retracesBand(start, turns, crisp);
   }
   function nearCorner(points, end, index, direction, remaining) {
     let point = points[index];
@@ -12530,7 +12609,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     const a = nearCorner(points, end, index, -1, radius), c = nearCorner(points, end, index, 1, radius);
     return (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) < 0;
   }
-  function scratchReversals(points, corners, end, merged) {
+  function scratchReversals(points, corners, end, turns, merged) {
     if (corners.length < 8)
       return null;
     let reversals = 0, sharp = 0, abrupt = 0, previousSign = 0, previousAngle = 0;
@@ -12566,6 +12645,8 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       xx += bx * bx / lengthB ** 2;
       xy += bx * by / lengthB ** 2;
       yy += by * by / lengthB ** 2;
+      if (reversals < 6)
+        turns[reversals] = b;
       reversals++;
       previousSign = sign;
       previousAngle = angle;
@@ -12580,7 +12661,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       const alignment = Math.hypot(xx - yy, 2 * xy) / (xx + yy);
       const deliberate = angleSum / reversals >= Math.PI * 5 / 6 && alignment > 0.85 && (sharp >= 5 || sharp >= 4 && alignment > 0.92);
       const angularZigzag = sharp >= reversals * 0.9 && angleSum / reversals >= Math.PI * 7 / 9 && alignment > 0.75;
-      if ((deliberate || angularZigzag) && confirmsRhythm(merged, reversals, angleSum, abrupt, sum, sumSquares)) {
+      if ((deliberate || angularZigzag) && confirmsRhythm(merged, reversals, angleSum, abrupt, sum, sumSquares, points[0], turns)) {
         return { reversals, endIndex: rawIndex };
       }
     }
@@ -15444,6 +15525,7 @@ var require_tools = __commonJS((exports2, module2) => {
   var { copy, topologyOf, partIds, remapNodeReferences, partNode } = require_field_topology();
   var { pathsCross, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode, distanceToPath } = require_geometry();
   var { FieldResolver } = require_field_resolver();
+  var { legacyArrowTarget } = require_arrow_fields();
   function descriptorFor(node, strokes, split = false) {
     const { topology, vdb, ...descriptor } = node;
     const result = { ...descriptor, strokes };
@@ -15480,6 +15562,30 @@ var require_tools = __commonJS((exports2, module2) => {
       result.push(group);
     }
     return result;
+  }
+  function arrowEdges(node, topology, parts, cellSize) {
+    const arrows = parts.filter((part) => part.descriptor.arrowAttachmentResolved && part.descriptor.arrowTargetStrokeId !== null);
+    if (!arrows.length)
+      return [];
+    const owner = new Map, edges = [];
+    for (const part of parts)
+      for (const id of part.strokeIds)
+        owner.set(id, part.id);
+    let originalGroups;
+    for (const part of arrows) {
+      const descriptor = part.descriptor;
+      if (descriptor.arrowTargetStrokeId === undefined) {
+        originalGroups ||= components(topology.parts, topology.joins);
+        const connected = originalGroups.find((ids) => ids.has(part.id));
+        const excluded = new Set(topology.parts.filter((p) => connected.has(p.id)).flatMap((p) => p.strokeIds));
+        const arrow = node.strokes.find((stroke) => stroke.id === part.strokeIds[0]);
+        descriptor.arrowTargetStrokeId = legacyArrowTarget(arrow, node.strokes, excluded, cellSize);
+      }
+      const target = owner.get(descriptor.arrowTargetStrokeId);
+      if (target && target !== part.id)
+        edges.push({ fromPartId: part.id, toPartId: target });
+    }
+    return edges;
   }
   function retainCompatibleJoins(parts, joins, separations) {
     const groups = new Map(parts.map((part) => [part.id, new Set([part.id])])), retained = [];
@@ -15871,9 +15977,11 @@ var require_tools = __commonJS((exports2, module2) => {
           leftPartIds: item.leftPartIds.flatMap((id) => remapping.has(id) ? remapping.get(id).map((part) => part.id) : [id]),
           rightPartIds: item.rightPartIds.flatMap((id) => remapping.has(id) ? remapping.get(id).map((part) => part.id) : [id])
         }));
-        const compatibleJoins = retainCompatibleJoins(parts, joins, newSeparations);
+        const attachments = arrowEdges(node, topology, parts, document.cellSize);
+        const edges = retainCompatibleJoins(parts, attachments.concat(joins), newSeparations);
+        const compatibleJoins = edges.filter((edge) => edge.kind);
         removedJoins += joins.length - compatibleJoins.length;
-        const groups = components(parts, compatibleJoins);
+        const groups = components(parts, edges);
         const results = groups.map((ids, i) => nodeFromParts(node, parts.filter((part) => ids.has(part.id)), compatibleJoins.filter((join) => ids.has(join.fromPartId) && ids.has(join.toPartId)), i === 0 ? node.id : createId("node")));
         for (let i = 0;i < results.length; i++)
           for (let j = i + 1;j < results.length; j++)
