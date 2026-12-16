@@ -1870,6 +1870,7 @@ module.exports = {
   extractPrimitives,
   normalizeLineAngle,
   speedSensitivity,
+  pointSegmentDistanceSq,
   simplifyPoints,
   straightenEllipseStroke,
   straightenLineStroke,

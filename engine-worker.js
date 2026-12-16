@@ -4136,6 +4136,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     extractPrimitives,
     normalizeLineAngle,
     speedSensitivity,
+    pointSegmentDistanceSq,
     simplifyPoints,
     straightenEllipseStroke,
     straightenLineStroke,
@@ -12364,6 +12365,230 @@ var require_snapping = __commonJS((exports2, module2) => {
   module2.exports = { snapPrimitiveStroke };
 });
 
+// engine/scratch-motion.js
+var require_scratch_motion = __commonJS((exports2, module2) => {
+  var { computeBBox, strokeLength } = require_geometry2();
+  var { pointSegmentDistanceSq } = require_primitives();
+  var BEND = Math.PI / 5;
+  var MIN_TURN_SUM = 6 * Math.PI * 7 / 9;
+  var ABRUPT_RADIUS = 0.1;
+  var SEARCH_BUDGET = 262144;
+  var CORNER_COST = 24;
+  var WORK_PER_SAMPLE = 256;
+  function createScratchMotion() {
+    return { length: 0, dx: 0, dy: 0, turnSum: 0, possibleAbrupt: 0, nextCheck: 0, work: null };
+  }
+  function advanceScratch(motion, points, end, box) {
+    const point = points[end];
+    if (point.move)
+      motion.nextCheck = Infinity;
+    if (!end || end < motion.nextCheck)
+      return null;
+    const dx = point.x - points[end - 1].x, dy = point.y - points[end - 1].y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    if (!distance)
+      return null;
+    motion.length += distance;
+    if (motion.turnSum < MIN_TURN_SUM || motion.possibleAbrupt < 2) {
+      const dot = motion.dx * dx + motion.dy * dy;
+      if (distance < ABRUPT_RADIUS)
+        motion.possibleAbrupt = 2;
+      if (dot < 0)
+        motion.possibleAbrupt++;
+      if (motion.length > distance)
+        motion.turnSum += Math.abs(Math.atan2(motion.dx * dy - motion.dy * dx, dot));
+      motion.dx = dx;
+      motion.dy = dy;
+    }
+    if (end < 7 || motion.possibleAbrupt < 2 || motion.turnSum < MIN_TURN_SUM || motion.length < 60 || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18)
+      return null;
+    const work = motion.work ||= createWorkspace();
+    const before = work.remaining;
+    const scratch = detectScratch(points, end, work);
+    if (work.remaining <= 0)
+      motion.nextCheck = Infinity;
+    else if (work.remaining < SEARCH_BUDGET * 2 / 3) {
+      motion.nextCheck = end + Math.ceil((before - work.remaining) / WORK_PER_SAMPLE);
+    }
+    return scratch;
+  }
+  function analyzeEraseGesture(points) {
+    if (!Array.isArray(points) || points.length < 8 || points.some((point) => point.move))
+      return null;
+    const bbox = computeBBox(points);
+    if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18 || strokeLength({ points }) < 60)
+      return null;
+    const scratch = detectScratch(points, points.length - 1, createWorkspace());
+    return scratch ? { points, bbox, ...scratch, sharp: true } : null;
+  }
+  function createWorkspace() {
+    return { remaining: SEARCH_BUDGET, stack: [], fine: [], medium: [], coarse: [], broad: [], wide: [], merged: [] };
+  }
+  function splitCorners(points, end, work) {
+    const { stack, fine, medium, coarse, broad, wide } = work;
+    fine.length = medium.length = coarse.length = broad.length = wide.length = 0;
+    fine.push(0);
+    medium.push(0);
+    coarse.push(0);
+    broad.push(0);
+    wide.push(0);
+    let left = 0, right = end, ceiling = Infinity;
+    for (;; ) {
+      work.remaining -= right - left - 1;
+      if (work.remaining < 0)
+        return false;
+      let best = 0.25, index = -1;
+      const a = points[left], b = points[right];
+      for (let i = left + 1;i < right; i++) {
+        const d = pointSegmentDistanceSq(points[i], a, b);
+        if (d > best) {
+          best = d;
+          index = i;
+        }
+      }
+      if (index >= 0) {
+        work.remaining -= CORNER_COST;
+        ceiling = Math.min(ceiling, best);
+        stack.push(right, ceiling);
+        right = index;
+        continue;
+      }
+      if (!stack.length)
+        break;
+      left = right;
+      ceiling = stack.pop();
+      right = stack.pop();
+      fine.push(left);
+      if (ceiling > 1)
+        medium.push(left);
+      if (ceiling > 4)
+        coarse.push(left);
+      if (ceiling > 9)
+        broad.push(left);
+      if (ceiling > 16)
+        wide.push(left);
+    }
+    fine.push(end);
+    medium.push(end);
+    coarse.push(end);
+    broad.push(end);
+    wide.push(end);
+    return true;
+  }
+  function detectScratch(points, end, work) {
+    if (!splitCorners(points, end, work))
+      return null;
+    const { fine, medium, coarse, broad, wide, merged } = work;
+    if (fine.length < 8)
+      return null;
+    return scratchReversals(points, coarse, end, false) || fine.length !== coarse.length && scratchReversals(points, fine, end, false) || broad.length !== coarse.length && scratchReversals(points, broad, end, false) || mergedScratch(points, coarse, end, merged) || fine.length !== coarse.length && mergedScratch(points, fine, end, merged) || medium.length !== coarse.length && medium.length !== fine.length && mergedScratch(points, medium, end, merged) || wide.length !== coarse.length && mergedScratch(points, wide, end, merged) || null;
+  }
+  function mergedScratch(points, corners, end, merged) {
+    if (corners.length < 8)
+      return null;
+    merged.length = 0;
+    merged.push(0);
+    let a = points[0];
+    for (let i = 1;i < corners.length - 1; i++) {
+      const b = points[corners[i]], c = points[corners[i + 1]];
+      const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y;
+      if (Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) < BEND)
+        continue;
+      merged.push(corners[i]);
+      a = b;
+    }
+    merged.push(end);
+    return scratchReversals(points, merged, end, true);
+  }
+  function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares) {
+    if (!Number.isFinite(sum))
+      return !merged;
+    const mean = sum / (count - 1);
+    const variation = Math.sqrt(Math.max(0, sumSquares / (count - 1) - mean * mean)) / mean;
+    return angleSum / count >= Math.PI * 8 / 9 && variation <= 0.25 || !merged && (mean <= 50 || abrupt === count && variation <= 0.1);
+  }
+  function nearCorner(points, end, index, direction, remaining) {
+    let point = points[index];
+    for (let next = index + direction;next >= 0 && next <= end; next += direction) {
+      const target = points[next];
+      const length = Math.hypot(target.x - point.x, target.y - point.y);
+      if (length >= remaining) {
+        const u = remaining / length;
+        return { x: point.x + (target.x - point.x) * u, y: point.y + (target.y - point.y) * u };
+      }
+      remaining -= length;
+      point = target;
+    }
+    return point;
+  }
+  function sharpTurn(points, end, index, radius) {
+    const b = points[index];
+    const prev = points[index - 1], next = points[index + 1];
+    const ax = b.x - prev.x, ay = b.y - prev.y, bx = next.x - b.x, by = next.y - b.y;
+    if (ax * ax + ay * ay >= radius * radius && bx * bx + by * by >= radius * radius)
+      return ax * bx + ay * by < 0;
+    const a = nearCorner(points, end, index, -1, radius), c = nearCorner(points, end, index, 1, radius);
+    return (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) < 0;
+  }
+  function scratchReversals(points, corners, end, merged) {
+    if (corners.length < 8)
+      return null;
+    let reversals = 0, sharp = 0, abrupt = 0, previousSign = 0, previousAngle = 0;
+    let xx = 0, xy = 0, yy = 0, angleSum = 0, bends = 0;
+    let previousTime, sum = 0, sumSquares = 0;
+    for (let i = 1;i < corners.length - 1; i++) {
+      const rawIndex = corners[i];
+      const a = points[corners[i - 1]], b = points[rawIndex], c = points[corners[i + 1]];
+      const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y;
+      const lengthA = Math.hypot(ax, ay), lengthB = Math.hypot(bx, by);
+      if (Math.min(lengthA, lengthB) < 3)
+        continue;
+      const signedAngle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by), angle = Math.abs(signedAngle);
+      if (angle >= BEND)
+        bends++;
+      if (angle <= Math.PI * 13 / 18) {
+        reversals = 0;
+        continue;
+      }
+      const sign = Math.sign(signedAngle);
+      if (sign === previousSign && Math.max(angle, previousAngle) < Math.PI * 11 / 12)
+        reversals = 0;
+      if (!reversals) {
+        sharp = abrupt = angleSum = sum = sumSquares = 0;
+        xx = ax * ax / lengthA ** 2;
+        xy = ax * ay / lengthA ** 2;
+        yy = ay * ay / lengthA ** 2;
+      } else {
+        const dt = b.t - previousTime;
+        sum += dt > 0 && Number.isFinite(dt) ? dt : NaN;
+        sumSquares += dt * dt;
+      }
+      xx += bx * bx / lengthB ** 2;
+      xy += bx * by / lengthB ** 2;
+      yy += by * by / lengthB ** 2;
+      reversals++;
+      previousSign = sign;
+      previousAngle = angle;
+      previousTime = b.t;
+      angleSum += angle;
+      if (sharpTurn(points, end, rawIndex, Math.max(1.2, Math.min(lengthA, lengthB) * 0.1)))
+        sharp++;
+      if (sharpTurn(points, end, rawIndex, ABRUPT_RADIUS))
+        abrupt++;
+      if (reversals < 6 || reversals < bends * 0.8 || abrupt < 2)
+        continue;
+      const alignment = Math.hypot(xx - yy, 2 * xy) / (xx + yy);
+      const deliberate = angleSum / reversals >= Math.PI * 5 / 6 && alignment > 0.85 && (sharp >= 5 || sharp >= 4 && alignment > 0.92);
+      const angularZigzag = sharp >= reversals * 0.9 && angleSum / reversals >= Math.PI * 7 / 9 && alignment > 0.75;
+      if ((deliberate || angularZigzag) && confirmsRhythm(merged, reversals, angleSum, abrupt, sum, sumSquares)) {
+        return { reversals, endIndex: rawIndex };
+      }
+    }
+    return null;
+  }
+  module2.exports = { createScratchMotion, advanceScratch, analyzeEraseGesture };
+});
+
 // engine/erase-lasso.js
 var require_erase_lasso = __commonJS((exports2, module2) => {
   var { computeBBox } = require_geometry2();
@@ -12585,8 +12810,8 @@ var require_erase_lasso = __commonJS((exports2, module2) => {
 
 // engine/erase-gesture.js
 var require_erase_gesture = __commonJS((exports2, module2) => {
-  var { computeBBox, strokeLength, strokeSeparation } = require_geometry2();
-  var { simplifyPoints } = require_primitives();
+  var { computeBBox, strokeSeparation } = require_geometry2();
+  var { createScratchMotion, advanceScratch, analyzeEraseGesture } = require_scratch_motion();
   var { createEraseLasso, updateEraseLasso, pathTouchesEraseRegions, polygonsTouchEraseRegions } = require_erase_lasso();
   var contactCaches = new WeakMap;
   function contactCache(points, state) {
@@ -12600,9 +12825,7 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
         first: points[0],
         bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
         targets: new WeakMap,
-        prefixes: new Map,
-        analyzed: -1,
-        active: false
+        motion: state.active ? null : createScratchMotion()
       };
       contactCaches.set(state, cache);
     }
@@ -12612,151 +12835,25 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
       box.maxX = Math.max(box.maxX, x);
       box.minY = Math.min(box.minY, y);
       box.maxY = Math.max(box.maxY, y);
+      if (cache.motion) {
+        const gesture = advanceScratch(cache.motion, points, index, box);
+        if (gesture) {
+          state.active = true;
+          state.activationIndex = gesture.endIndex;
+          cache.motion = null;
+        }
+      }
     }
     cache.length = points.length;
     cache.last = points.at(-1);
     return cache;
   }
-  function analyzeEraseGesture(points, simplified) {
-    if (!Array.isArray(points) || points.length < 8 || points.some((point) => point.move))
-      return null;
-    const bbox = computeBBox(points);
-    if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18 || strokeLength({ points }) < 60)
-      return null;
-    simplified ||= simplifyPoints(points, 2);
-    const scratch = scratchReversals(points, simplified) || scratchReversals(points, simplifyPoints(points, 0.5)) || scratchReversals(points, simplifyPoints(points, 3));
-    return scratch ? { points, bbox, ...scratch, sharp: true } : null;
-  }
-  function scratchReversals(points, simplified) {
-    let reversals = 0, sharp = 0, abrupt = 0, previousSign = 0, previousAngle = 0;
-    let xx = 0, xy = 0, yy = 0;
-    let angleSum = 0, bends = 0;
-    const reset = () => {
-      reversals = sharp = abrupt = previousSign = xx = xy = yy = angleSum = 0;
-    };
-    const nearCorner = (index, direction, remaining) => {
-      let point = points[index];
-      for (let next = index + direction;next >= 0 && next < points.length; next += direction) {
-        const target = points[next];
-        const length = Math.hypot(target.x - point.x, target.y - point.y);
-        if (length >= remaining) {
-          const u = remaining / length;
-          return { x: point.x + (target.x - point.x) * u, y: point.y + (target.y - point.y) * u };
-        }
-        remaining -= length;
-        point = target;
-      }
-      return point;
-    };
-    for (let index = 1;index < simplified.length - 1; index += 1) {
-      const a = simplified[index - 1], b = simplified[index], c = simplified[index + 1];
-      const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y;
-      if (Math.min(Math.hypot(ax, ay), Math.hypot(bx, by)) < 3)
-        continue;
-      const signedAngle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by), angle = Math.abs(signedAngle);
-      if (angle >= Math.PI / 5)
-        bends++;
-      if (angle <= Math.PI * 13 / 18) {
-        reset();
-        continue;
-      }
-      const sign = Math.sign(signedAngle);
-      if (sign === previousSign && Math.max(angle, previousAngle) < Math.PI * 11 / 12)
-        reset();
-      const lengthA = Math.hypot(ax, ay), lengthB = Math.hypot(bx, by);
-      if (!reversals) {
-        xx = ax * ax / lengthA ** 2;
-        xy = ax * ay / lengthA ** 2;
-        yy = ay * ay / lengthA ** 2;
-      }
-      xx += bx * bx / lengthB ** 2;
-      xy += bx * by / lengthB ** 2;
-      yy += by * by / lengthB ** 2;
-      reversals++;
-      previousSign = sign;
-      previousAngle = angle;
-      angleSum += angle;
-      const rawIndex = points.indexOf(b);
-      const radius = Math.max(1.2, Math.min(lengthA, lengthB) * 0.1);
-      const before = nearCorner(rawIndex, -1, radius), after = nearCorner(rawIndex, 1, radius);
-      const ux = b.x - before.x, uy = b.y - before.y, vx = after.x - b.x, vy = after.y - b.y;
-      if (Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy)) > Math.PI / 2)
-        sharp++;
-      const rawBefore = nearCorner(rawIndex, -1, 0.1), rawAfter = nearCorner(rawIndex, 1, 0.1);
-      const rx = b.x - rawBefore.x, ry = b.y - rawBefore.y, sx = rawAfter.x - b.x, sy = rawAfter.y - b.y;
-      if (Math.abs(Math.atan2(rx * sy - ry * sx, rx * sx + ry * sy)) > Math.PI / 2)
-        abrupt++;
-      const alignment = Math.hypot(xx - yy, 2 * xy) / (xx + yy);
-      const deliberate = angleSum / reversals >= Math.PI * 5 / 6 && alignment > 0.85 && (sharp >= 5 || sharp >= 4 && alignment > 0.92);
-      const angularZigzag = sharp >= reversals * 0.9 && angleSum / reversals >= Math.PI * 7 / 9 && alignment > 0.75;
-      if (reversals >= 6 && reversals >= bends * 0.8 && abrupt >= 2 && (deliberate || angularZigzag)) {
-        return { reversals, endIndex: rawIndex };
-      }
-    }
-    return null;
-  }
-  function firstActivationIndex(points, end) {
-    const prefix = points.slice(0, 7);
-    for (let index = 7;index < end; index++) {
-      prefix.push(points[index]);
-      const gesture = analyzeEraseGesture(prefix);
-      if (gesture)
-        return gesture.endIndex;
-    }
-    return 0;
-  }
   function activateEraseGesture(points, state = null) {
     if (!Array.isArray(points) || points.length < 2)
       return false;
-    const cache = contactCache(points, state);
-    if (state?.active)
-      return true;
-    const box = cache?.bbox || computeBBox(points);
-    if (points.length < 8 || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18)
-      return false;
-    let active = cache?.active || false;
-    let activationIndex = cache?.activationIndex;
-    if (cache?.analyzed !== points.length) {
-      let activationEnd = points.length;
-      const corners = simplifyPoints(points, 2);
-      let gesture = analyzeEraseGesture(points, corners);
-      active = !!gesture;
-      if (gesture)
-        activationIndex = gesture.endIndex;
-      let end = 0;
-      for (let index = 7;!active && index < corners.length - 1; index++) {
-        while (points[end] !== corners[index])
-          end++;
-        if (cache?.prefixes.has(end))
-          gesture = cache.prefixes.get(end);
-        else {
-          const prefix = analyzeEraseGesture(points.slice(0, end + 1));
-          gesture = prefix ? { endIndex: prefix.endIndex } : null;
-          if (cache) {
-            cache.prefixes.set(end, gesture);
-            if (cache.prefixes.size > 64)
-              cache.prefixes.delete(cache.prefixes.keys().next().value);
-          }
-        }
-        active = !!gesture;
-        if (gesture) {
-          activationIndex = gesture.endIndex;
-          activationEnd = end + 1;
-        }
-      }
-      if (active && state)
-        activationIndex = firstActivationIndex(points, activationEnd);
-      if (cache) {
-        cache.analyzed = points.length;
-        cache.active = active;
-        cache.activationIndex = activationIndex;
-      }
-    }
-    if (active && state) {
-      state.active = true;
-      state.activationIndex = activationIndex;
-    }
-    return active;
+    state ||= { active: false };
+    contactCache(points, state);
+    return !!state.active;
   }
   function eraseRegions(points, state) {
     if (!Array.isArray(points) || points.length < 2)

@@ -80,6 +80,37 @@ describe("long writing regressions", () => {
     expect(findEraseTargets(scratch,targets,active)).toEqual([]);expect(active.active).toBe(true);expect(enumerations).toBe(1);
   });
 
+  test("long smooth writing only reads appended samples and their immediate neighbours", () => {
+    const { activateEraseGesture } = require("../engine/erase-gesture");
+    const points = [], state = { active: false };
+    let reads = 0;
+    for (let i = 0; i < 1440; i++) {
+      const y = 100 + 2 * Math.sin(i * .45) + 4 * Math.sin(i * .031);
+      points.push({ get x() { reads++; return 100 + i * .5; }, get y() { reads++; return y; }, t: i * 5 });
+      if (points.length % 4) continue;
+      reads = 0;
+      expect(activateEraseGesture(points, state)).toBe(false);
+      expect(reads).toBeLessThan(64);
+    }
+  });
+
+  test("one coalesced noisy word cannot trigger unlimited prefix scans or document searches", () => {
+    const { findEraseTargets } = require("../engine/erase-gesture");
+    let reads = 0;
+    const points = Array.from({ length: 1800 }, (_, i) => {
+      const y = 10 * Math.sin(i * .1) + 3 * Math.sin(i * .81);
+      return { get x() { reads++; return i * .75; }, get y() { reads++; return y; }, t: i * 5 };
+    });
+    const targets = () => { throw new Error("unexpected eraser activation"); };
+    const state = { active: false };
+    expect(findEraseTargets(points, targets, state)).toEqual([]);
+    expect(reads).toBeLessThan(5000000);
+    reads = 0;
+    points.push({ x: 1350, y: 12, t: 9000 });
+    expect(findEraseTargets(points, targets, state)).toEqual([]);
+    expect(reads).toBeLessThan(16);
+  });
+
   test("lasso handles a long approach and reuses an unchanged region without rereading old samples or enclosed ink", () => {
     const {findEraseTargets}=require("../engine/erase-gesture");let reads=0;
     const point=(x,y)=>({get x(){reads++;return x;},get y(){reads++;return y;}});

@@ -20,6 +20,19 @@ function path(vertices, steps = 16) {
 }
 const engine = (options = {}) => new GraphiteEngine({ cellSize: 16, smoothingCells: 0, blockingMaxGapCells: 0, ...options });
 const zigzag = () => path([[0,-18],[12,18],[24,-18],[36,18],[48,-18],[60,18],[72,-18],[84,18],[96,-18]]);
+// Identical down/up strokes can belong to a letter or to a scrub. The point
+// between two turns is deliberately off-centre in time and optionally in space.
+function timedRetrace(intervals, bow = 0) {
+  const points = [];
+  let t = 12000;
+  for (let i = 0; i <= 10; i++) {
+    points.push({ x: i * 6, y: i % 2 ? 30 : -30, t });
+    const dt = intervals[i % intervals.length];
+    if (i < 10) points.push({ x: i * 6 + 3 + bow, y: 0, t: t + dt * (i % 2 ? .8 : .2) });
+    t += dt;
+  }
+  return points;
+}
 const wave = (width = 100) => Array.from({ length: 241 }, (_, index) => ({
   x: width * index / 240, y: 16 * Math.sin(index / 240 * Math.PI * 8), t: index * 4
 }));
@@ -139,6 +152,51 @@ describe("scratch erasing", () => {
           expect(state.active,label).toBe(false);
         }
       }
+    }
+  });
+
+  test("uneven cursive retraces stay ink at every preview and pen-up, including over other ink", () => {
+    for (const bow of [0, 4]) {
+      const instance = engine({ scratchErase: true, automaticFormatting: false });
+      const target = instance.addStroke([{ x: 0, y: 0 }, { x: 80, y: 0 }]);
+      const points = timedRetrace([60, 190], bow), state = { active: false }, live = [];
+      expect(analyzeEraseGesture(points)).toBeNull();
+      for (const point of points) {
+        live.push(point);
+        expect(instance.previewEraseTargets(live, state)).toMatchObject({ active: false, strokeIds: [] });
+      }
+      const ink = instance.addStroke(live, { eraseState: state, erasePoints: live });
+      expect(ink.gesture).toBeUndefined();
+      expect(instance.getContentStrokes().map(s => s.id)).toEqual([target.id, ink.id]);
+    }
+  });
+
+  test("regular bent scrubs activate at the same turnaround across speeds and preview batches", () => {
+    for (const speed of [.5, 1, 2]) for (const batch of [1, 4, 50]) {
+      const instance = engine({ scratchErase: true });
+      const points = timedRetrace([95 * speed, 115 * speed], 4);
+      const target = instance.addStroke([{ x: 0, y: 0 }, { x: 80, y: 0 }]);
+      const live = [], state = { active: false };
+      for (let i = 0; i < points.length; i += batch) {
+        live.push(...points.slice(i, i + batch));
+        if (live.length < points.length) instance.previewEraseTargets(live, state);
+      }
+      if (batch === 1) expect(state.active).toBe(true);
+      expect(instance.addStroke(live, { eraseState: state, erasePoints: live })).toMatchObject({
+        gesture: "erase", erasedStrokeIds: [target.id]
+      });
+      expect(state.activationIndex).toBe(12);
+      expect(instance.undo()).toBe("erase");
+      expect(instance.getContentStrokes().map(s => s.id)).toEqual([target.id]);
+    }
+  });
+
+  test("a missing or repeated turn timestamp cannot confirm a weak bent scrub", () => {
+    for (const t of [undefined, 0]) {
+      const untimed = points => points.map(point => ({ ...point, t }));
+      const instance = engine({ scratchErase: true });
+      expect(instance.previewEraseTargets(untimed(timedRetrace([95], 4))).active).toBe(false);
+      expect(instance.previewEraseTargets(untimed(zigzag())).active).toBe(true);
     }
   });
 
