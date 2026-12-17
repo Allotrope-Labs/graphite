@@ -11144,22 +11144,30 @@ describe("gesture view feedback", () => {
   test("adaptive compiled ellipse redraws at pen-up and stays stable through worker previews and redo",async()=>{
     const {BackgroundEngine}=require("../engine/background");
     for(const worker of [false,true]){
-      const {view,tick,event}=harness(),background=worker?new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js")):null;
+      const {view,tick,event,document}=harness(),background=worker?new BackgroundEngine(path.resolve(__dirname,"../engine/worker.js")):null;
+      const animations=recordAnimations(document,"createElementNS");
       try{
         view.engine.configure({scratchErase:false});
         view.engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
         view.engine.compileWetStrokes();view.renderAll();
         const node=view.engine.getNodes()[0],stroke=node.strokes[0],oldPath=view.strokePaths.get(stroke.id).attributes.d;
+        expect(animations).toHaveLength(0);
         view.onPointerDown(event(390,300,"pointerdown"));view.onPointerEnd(event(420,300,"pointerup"));
         const expanded={...node.ellipse},newPath=view.strokePaths.get(stroke.id).attributes.d;
         expect(newPath).not.toBe(oldPath);expect(view.dirty).toBe(true);
+        expect(animations).toHaveLength(1);
+        expect(animations[0].keyframes).toEqual([{offset:0,d:`path("${oldPath}")`}]);
+        expect(animations[0].options).toEqual(require("../src/menu-motion").MENU_MOTION);
         if(background)view.runBackground=operation=>background.run(operation,view.engine.options,{
           wetStrokes:view.engine.getWetStrokes(),nodes:view.engine.getNodes(),canvas:view.engine.document.canvas});
         await view.prepareVdbPreview({symbols:false});tick();
         expect(view.strokePaths.get(stroke.id).attributes.d).toBe(newPath);
+        expect(animations[0].effect.target===view.strokePaths.get(stroke.id)).toBe(true);
         view.saveNow=async()=>{};
         await view.undo();expect(view.strokePaths.get(stroke.id).attributes.d).toBe(oldPath);
+        expect(animations[0].cancelled).toBe(true);
         await view.redo();
+        expect(animations).toHaveLength(1);
         expect(view.engine.getNodes()[0].ellipse).toEqual(expanded);
         expect(view.strokePaths.get(stroke.id).attributes.d).toBe(newPath);
       }finally{background?.close();}
@@ -11167,9 +11175,10 @@ describe("gesture view feedback", () => {
   });
 
   test("an ellipse drawn across existing ink fits that ink on pen-up in both paper modes",()=>{
-    const {ellipseContainsStroke}=require("../engine/primitives");
+    const {ellipseContainsStroke,sampleEllipse}=require("../engine/primitives");
     for(const mode of ["free-dots","a4-grid"])for(const compiled of [false,true]){
-      const {view,event}=harness(mode);view.engine.configure({scratchErase:false});
+      const {view,event,document}=harness(mode);view.engine.configure({scratchErase:false});
+      const animations=recordAnimations(document,"createElementNS");
       const ink=view.engine.addStroke([{x:390,y:300},{x:420,y:300}],{preserveInk:true});
       if(compiled)view.engine.compileWetStrokes();
       view.renderAll();
@@ -11180,7 +11189,78 @@ describe("gesture view feedback", () => {
       const ellipse=view.engine.getWetStrokes().find(stroke=>stroke.primitive==="ellipse");
       expect(ellipseContainsStroke(ellipse.ellipse,ink)).toBe(true);
       expect(view.strokePaths.get(ellipse.id).attributes.d).toBe(view.pathData(ellipse.points));
+      expect(animations).toHaveLength(1);
+      expect(animations[0].keyframes[0].d).toBe(`path("${view.pathData(sampleEllipse(ellipse.ellipseBase))}")`);
     }
+  });
+
+  function growingLoop() {
+    const h=harness(), {view,event,document}=h;
+    const animations=recordAnimations(document,"createElementNS");
+    view.motionQuery=new (require("../src/motion-preference").MotionPreference)(document.defaultView);
+    view.engine.configure({scratchErase:false});
+    view.engine.addStroke(Array.from({length:81},(_,i)=>({x:300+100*Math.cos(i*Math.PI/40),y:300+100*Math.sin(i*Math.PI/40)})));
+    view.engine.compileWetStrokes();view.renderAll();
+    const stroke=view.engine.getNodes()[0].strokes[0];
+    const grow=x=>{view.onPointerDown(event(390,300,"pointerdown"));view.onPointerEnd(event(x,300,"pointerup"));};
+    return {...h,stroke,grow,animations};
+  }
+
+  test("rapid ellipse growth continues at the painted contour, including after a worker replaced the path",()=>{
+    const {view,stroke,grow,animations}=growingLoop();
+    const base=stroke.ellipse;
+    grow(420);
+    const first=animations[0], stale=first.onfinish;
+    first.effect.getComputedTiming=()=>({progress:.4});
+    const target=stroke.ellipse;
+    stroke.points=stroke.points.slice();stroke.ellipse={...target};
+    const replacement=view.createStrokePath(stroke);
+    expect(first.effect.target===replacement).toBe(true);
+    grow(450);
+    expect(first.cancelled).toBe(true);
+    expect(animations).toHaveLength(2);
+    const mid={rotation:target.rotation};
+    for(const key of ["cx","cy","rx","ry"])mid[key]=base[key]+.4*(target[key]-base[key]);
+    expect(animations[1].keyframes[0].d).toBe(`path("${view.pathData(require("../engine/primitives").sampleEllipse(mid))}")`);
+    expect(stroke.ellipse.rx).toBeGreaterThan(target.rx);
+    stale();expect(view.ellipseMotion.active.size).toBe(1);
+    const committed=view.getViewData();
+    view.motionQuery.setEnabled(false);
+    expect(animations[1].cancelled).toBe(true);expect(view.ellipseMotion.active.size).toBe(0);
+    expect(view.motionQuery.listeners.size).toBe(0);
+    expect(view.getViewData()).toBe(committed);
+  });
+
+  test("ellipse fit is immediate when motion is disabled or pen-up is near the 60 Hz deadline",()=>{
+    for(const reason of ["preference","system","slow input","slow paint"]){
+      const {view,stroke,grow,animations,advance,tick}=growingLoop(), old=stroke.ellipse;
+      if(reason==="preference")view.motionQuery.setEnabled(false);
+      if(reason==="system")view.motionQuery.setWindow({matchMedia:()=>({matches:true})});
+      const add=view.engine.addStroke.bind(view.engine),sync=view.syncStrokeChange.bind(view);
+      if(reason==="slow input")view.engine.addStroke=(...args)=>{advance(12);return add(...args);};
+      if(reason==="slow paint")view.syncStrokeChange=()=>{sync();advance(12);};
+      grow(420);tick();view.renderAll();
+      expect(stroke.ellipse.rx).toBeGreaterThan(old.rx);
+      expect(view.strokePaths.get(stroke.id).attributes.d).toBe(view.pathData(stroke.points));
+      expect(animations,reason).toHaveLength(0);
+    }
+  });
+
+  test("many simultaneous fits keep a bounded number of effects and leave all paths final on blur",()=>{
+    const {view,stroke,animations}=growingLoop();
+    const {sampleEllipse}=require("../engine/primitives");
+    const rings=Array.from({length:12},(_,i)=>({...stroke,id:`ring-${i}`}));
+    for(const ring of rings)view.createStrokePath(ring);
+    view.ellipseMotion.render(()=>{
+      for(const ring of rings){
+        ring.ellipse={...ring.ellipse,rx:ring.ellipse.rx+20};ring.points=sampleEllipse(ring.ellipse);
+        view.createStrokePath(ring);
+      }
+    });
+    expect(animations).toHaveLength(4);
+    animations[0].onfinish();view.onWindowBlur();
+    expect(view.ellipseMotion.active.size).toBe(0);
+    for(const ring of rings)expect(view.strokePaths.get(ring.id).attributes.d).toBe(view.pathData(ring.points));
   });
 
   test("reprocessing a saved page cancels background work, renders arrows and saves one undoable change", async () => {

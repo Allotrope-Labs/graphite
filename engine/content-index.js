@@ -243,10 +243,15 @@ class EllipseGroups {
     return false;
   }
   query(stroke, grown) {
-    const found = new Set(this.spatial.query(enclosureBounds(stroke)));
+    const box = enclosureBounds(stroke);
+    const found = new Set(this.spatial.query(box));
     for (const group of this.owned.get(stroke.id) || []) found.add(group);
-    // Earlier ellipses can expand during this same pass.
-    for (const item of grown) for (const group of this.memberships.get(item) || []) found.add(group);
+    // The index still covers the old paths, siblings and VDB. Only a newly
+    // overlapping path can introduce another group during the same pass.
+    for (const item of grown) {
+      const groups = this.memberships.get(item);
+      if (groups && overlaps(box, visualInk(item).bbox)) for (const group of groups) found.add(group);
+    }
     return [...found].sort((a,b)=>this.rank.get(a)-this.rank.get(b));
   }
 }

@@ -4168,6 +4168,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     ellipseStrokeCoverage,
     ellipseTouchesStroke,
     ellipseVdbCoverage,
+    sampleEllipse,
     expandEllipseToPoints,
     expandEllipseToStrokes,
     extractLineStrokes,
@@ -9279,12 +9280,16 @@ var require_content_index = __commonJS((exports2, module2) => {
       return false;
     }
     query(stroke, grown) {
-      const found = new Set(this.spatial.query(enclosureBounds(stroke)));
+      const box = enclosureBounds(stroke);
+      const found = new Set(this.spatial.query(box));
       for (const group of this.owned.get(stroke.id) || [])
         found.add(group);
-      for (const item of grown)
-        for (const group of this.memberships.get(item) || [])
-          found.add(group);
+      for (const item of grown) {
+        const groups = this.memberships.get(item);
+        if (groups && overlaps(box, visualInk(item).bbox))
+          for (const group of groups)
+            found.add(group);
+      }
       return [...found].sort((a, b) => this.rank.get(a) - this.rank.get(b));
     }
   }

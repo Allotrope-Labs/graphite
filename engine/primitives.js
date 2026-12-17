@@ -1888,6 +1888,7 @@ module.exports = {
   ellipseStrokeCoverage,
   ellipseTouchesStroke,
   ellipseVdbCoverage,
+  sampleEllipse,
   expandEllipseToPoints,
   expandEllipseToStrokes,
   extractLineStrokes,

@@ -4,6 +4,7 @@ const { BackgroundEngine } = require("../engine/background.js");
 const { yieldToHost } = require('../engine/cooperative');
 const { bboxCenter, mergeCellRuns, pairsToCellSet } = require("../engine/geometry");
 const { InkPath, strokePathData } = require("./stroke-path");
+const { EllipseMotion } = require("./ellipse-motion");
 const { CanvasCursor, RAW_MOTION_DEFAULT_MS } = require("./canvas-cursor");
 const { SmoothValue } = require("./smooth-value");
 const { PenSmoothing } = require("./pen-smoothing");
@@ -256,6 +257,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.timerDeadline = 0;
     this.timerDone = false;
     this.strokePaths = new Map();
+    this.ellipseMotion = new EllipseMotion(this, performance);
     this.colorFeedback = new ColorFeedback(this, createSvgElement);
     this.pathCache = new Map();
     this.renderedNodes = new Map();
@@ -952,6 +954,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   async onClose() {
     this.closing = true;
+    this.ellipseMotion.clear();
     this.beginnerHint?.destroy(); this.beginnerHint = null;
     this.closeProtectedView();
     this.opening?.session?.close();
@@ -1652,7 +1655,12 @@ class GraphiteView extends (FileView || TextFileView) {
     this.styleCommentInk(path, stroke, detached);
     if (!detached) {
       this.strokePaths.set(stroke.id, path);
-      this.pathCache.set(stroke.id, { points: stroke.points, arrow: stroke.arrow, symbol:stroke.symbol, primitive:stroke.primitive, color:stroke.color, ink:stroke.ink, inkDynamics:stroke.inkDynamics, path });
+      const entry = { points: stroke.points, arrow: stroke.arrow, symbol:stroke.symbol, primitive:stroke.primitive, color:stroke.color, ink:stroke.ink, inkDynamics:stroke.inkDynamics, path };
+      if (stroke.primitive === "ellipse" && stroke.ellipse) {
+        entry.ellipse = stroke.ellipse;
+        this.ellipseMotion.attach(stroke, path, cached);
+      }
+      this.pathCache.set(stroke.id, entry);
     }
     return path;
   }
@@ -2615,6 +2623,7 @@ class GraphiteView extends (FileView || TextFileView) {
         edgeAt - ink.at > PAN_INK_RETRACT_MS || this.changeVersion !== ink.version + 1 ||
         Math.hypot(sample.clientX - ink.x, sample.clientY - ink.y) > PAN_INK_RETRACT_PX) return;
     if (!this.engine.history.rollback(ink.history, ink.entry)) return;
+    this.ellipseMotion.clear();
     this.clearRecentPanInk(); this.cancelTimer();
     const appended = this.engine.document.retractWetAppend(ink.entry.before, ink.entry.after);
     if (!appended) this.engine.document.restoreState(ink.entry.before);
@@ -3797,6 +3806,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   finishStroke(event = null) {
+    const commitStarted = performance.now();
     const eraseState = this.activeEraseState;
     const erasePoints = this.activeErasePoints;
     this.activeEraseState = null;
@@ -3869,7 +3879,7 @@ class GraphiteView extends (FileView || TextFileView) {
           this.alternativeMenu?.strokeCompleted(stroke);
           this.symbolSuggestion?.strokeCompleted(stroke);
         }
-        this.syncStrokeChange();
+        this.ellipseMotion.render(() => this.syncStrokeChange(), stroke, commitStarted);
         this.markDirty();
       }
     }
@@ -4106,6 +4116,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   onWindowBlur() {
+    this.ellipseMotion.clear();
     this.beginnerHint?.invalidate();
     this.canvasCursor?.hide?.();
     this.viewportScheduler?.ink?.pins.clear();
@@ -4142,6 +4153,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   async undo() {
+    this.ellipseMotion.clear();
     this.resetSpaceTaps();
     this.flushPendingHighlight();
     this.foldEditor?.close();
@@ -4169,6 +4181,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   async redo() {
+    this.ellipseMotion.clear();
     this.resetSpaceTaps();
     this.flushPendingHighlight();
     this.foldEditor?.close();
@@ -4256,6 +4269,16 @@ class GraphiteView extends (FileView || TextFileView) {
     }, VDB_PREVIEW_DELAY_MS + recoveryDelay);
   }
 
+  applyRecognitionPreview(result) {
+    const started = performance.now();
+    this.engine.applyBackgroundResult(result, "preview");
+    this.ellipseMotion.render(() => {
+      if (this.engine.getNodes().length) this.renderAll();
+      else { this.syncWetPaths(); this.renderWetVdbPreview(); }
+    }, null, started);
+    this.markDirty();
+  }
+
   async prepareVdbPreview(options = {}) {
     if (this.recognitionPaused) return;
     this.cancelPreviewWork();
@@ -4266,12 +4289,7 @@ class GraphiteView extends (FileView || TextFileView) {
       if (result === null) return;
       if (result) {
         if (!primitiveOnly && result.symbolSuggestions) this.engine.setSymbolSuggestions(result.symbolSuggestions);
-        if (result.changed > 0) {
-          this.engine.applyBackgroundResult(result, "preview");
-          if (this.engine.getNodes().length) this.renderAll();
-          else {this.syncWetPaths();this.renderWetVdbPreview();}
-          this.markDirty();
-        }
+        if (result.changed > 0) this.applyRecognitionPreview(result);
         this.syncAlternativeMenu();
         if(!result.changed)this.renderWetVdbPreview();
         return;
@@ -4281,12 +4299,8 @@ class GraphiteView extends (FileView || TextFileView) {
     const result=await this.runFallback(options.writingOnly?"writing-preview":primitiveOnly?"primitive-preview":"preview");
     if(!result)return;
     if(!primitiveOnly && result.symbolSuggestions)this.engine.setSymbolSuggestions(result.symbolSuggestions);
-    if(result.changed>0){
-      this.engine.applyBackgroundResult(result,"preview");
-      if(this.engine.getNodes().length)this.renderAll();
-      else {this.syncWetPaths();this.renderWetVdbPreview();}
-      this.markDirty();
-    }else this.renderWetVdbPreview();
+    if (result.changed > 0) this.applyRecognitionPreview(result);
+    else this.renderWetVdbPreview();
     this.syncAlternativeMenu();
   }
 
@@ -4487,7 +4501,7 @@ class GraphiteView extends (FileView || TextFileView) {
             if (cancelled())return;
           }
         }
-        if(this.pendingCompileRender===document)this.renderAll(viewport);
+        if (this.pendingCompileRender === document) this.ellipseMotion.render(() => this.renderAll(viewport));
       }
     } catch (error) {
       console.error("Graphite Files: compilation failed", error);
@@ -4960,6 +4974,7 @@ class GraphiteView extends (FileView || TextFileView) {
       return;
     }
     const resetZoom = !prepared?.keepCamera && (!this.documentLoaded || this.loadedFile !== this.file);
+    this.ellipseMotion.clear();
     this.diskRevision = null;
     if (resetZoom) this.setSketchMode(false);
     this.panContact = null; this.clearRecentPanInk();
@@ -5023,6 +5038,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   clear() {
+    this.ellipseMotion.clear();
     this.opening?.session?.close();
     this.opening = null;
     this.diskRevision = null;

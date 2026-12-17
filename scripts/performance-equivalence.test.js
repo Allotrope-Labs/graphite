@@ -474,6 +474,20 @@ test('reused ellipse measurements track the original loop, displayed paths, grou
   delete stroke.arrow;check();loop.rotation=Math.PI/2;check();loop.cx=12;loop.rx=22;check();
 });
 
+test('same-pass ellipse growth includes new overlaps without scanning distant fields',()=>{
+  const {EllipseGroups}=require('../engine/content-index');
+  const ring={id:'ring',ellipse:{cx:0,cy:0,rx:30,ry:20,rotation:0}};
+  const field=(id,x)=>({strokes:[{id,ellipse:{cx:x,cy:0,rx:5,ry:5,rotation:0},points:[{x:x-5,y:0},{x:x+5,y:0}]}],vdb:{cells:[],cellSize:8}});
+  const old=field('old',10), far=field('far',1000), next=field('next',50), owned=field('owned',300), vdb=field('vdb',80);
+  owned.strokes[0].ellipseId=ring.id;
+  vdb.vdb.cells=[[2,1]];
+  const groups=new EllipseGroups([old,far,next,owned,vdb]);
+  const query=grown=>groups.query(ring,grown).map(group=>group.strokes[0].id);
+  expect(query([])).toEqual(['old','owned','vdb']);
+  next.strokes[0].points=[{x:25,y:0},{x:55,y:0}];
+  expect(query([far.strokes[0],next.strokes[0]])).toEqual(['old','next','owned','vdb']);
+});
+
 test('growing an ellipse after refocus stays local and restores clipped fields, barriers and paths through undo and redo',()=>{
   const v=require('./view-fixture').makeView(),e=v.engine,d=e.document;
   e.setCanvas({mode:'free-dots'});
