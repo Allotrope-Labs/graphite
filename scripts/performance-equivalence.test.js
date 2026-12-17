@@ -336,7 +336,7 @@ test('incremental wet components agree with the full directed grid test after br
     d.addWetStroke(d.createStroke(points,{...meta,sketch:false}));check();
   }
   d.removeWetStroke('contact-5');check();
-  d.canvas.mode='a4-grid';d.canvas.widthCells=15;check();
+  d.canvas=require('../engine/paper').normalizeCanvas({...d.canvas,mode:'a4-grid',widthCells:15});check();
   d.wetStrokes.reverse();d.rebuildIndexesAndGrid();check();
 });
 
@@ -383,7 +383,7 @@ test('raw enclosure cells follow plain, mixed and composite fields through edits
   c.points=c.points.map(p=>({...p,x:p.x-160}));
   check(); b.sketch=true;check();delete b.sketch;check();
   a.points=a.points.map(p=>({...p,y:p.y+97}));check();
-  d.canvas={...d.canvas,mode:'a4-grid',widthCells:10};check();
+  d.canvas=require('../engine/paper').normalizeCanvas({...d.canvas,mode:'a4-grid',widthCells:10});check();
   d.smoothingCells=0;d.blockingMaxGapCells=0;check();
   e.tools.mergeFields(['f','g']);check();e.undo();check();e.redo();check();
 });

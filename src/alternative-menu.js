@@ -149,6 +149,7 @@ class AlternativeActionMenu {
   }
 
   select(item,keyboard) {
+    this.view?.resetSpaceTaps?.();
     const target=this.target,tool=this.availableTool(item.slot);if(!target || !tool)return false;
     const scope=this.scope;
     try { return this.onSelect(tool,{stroke:target.stroke,slot:item.slot,menuId:target.menuId,scope,keyboard}); }
@@ -205,6 +206,7 @@ class AlternativeActionMenu {
   consume(event) { event.preventDefault(); event.stopPropagation?.(); }
 
   handlePointer(event) {
+    if (this.isOpen && event.type === "pointerdown" && event.button === 0) this.view?.resetSpaceTaps?.();
     if (this.view?.embedPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.reservePanel?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
     if (this.view?.colorPicker?.session?.parent === this.menuEl && !this.menuEl.contains(event.target)) return false;
@@ -250,6 +252,7 @@ class AlternativeActionMenu {
 
   keyDown(event) {
     if (!this.isOpen) return false;
+    if (event.code !== "Space" && event.key !== " ") this.view?.resetSpaceTaps?.();
     for (const control of this.controls) if (control.keyDown(event)) { this.refreshControls(control); return true; }
     if (event.code === "Enter") {
       const item = this.buttons.find(item => !item.control && item.element === this.doc.activeElement), target = this.target;

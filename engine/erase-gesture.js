@@ -9,7 +9,7 @@ function contactCache(points, state) {
   if (!cache || cache.points !== points || cache.length > points.length ||
     cache.first !== points[0] || cache.last !== points[cache.length - 1]) {
     cache = { points, length: 0, first: points[0], bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
-      targets: new WeakMap(), motion: state.active ? null : createScratchMotion() };
+      targets: new WeakMap(), motion: state.active ? null : createScratchMotion(state.sensitivity) };
     contactCaches.set(state, cache);
   }
   for (let index = cache.length; index < points.length; index++) {
@@ -51,6 +51,11 @@ function previewEraseRegions(points,state) {
   return state?.active ? eraseRegions(points,state).map(region=>region.points) : [];
 }
 
+// Both the spatial query and the exact hit test use the same ink-width allowance.
+function eraseTolerance(width) {
+  return 3 + Math.max(0, width - 2) / 2;
+}
+
 function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
   if (!Array.isArray(points) || points.length < 2) return [];
   state ||= {active:false};
@@ -65,7 +70,7 @@ function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
   const tails = new Map();
   const touching = strokes.filter((stroke) => {
     const bbox = stroke.bbox || computeBBox(stroke.points);
-    const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
+    const tolerance = eraseTolerance(widthFor(stroke));
     const previous = cache?.targets.get(stroke);
     const reusable = previous?.points === stroke.points && previous.tolerance === tolerance;
     if (reusable && (previous.touching || previous.regionVersion === regionVersion && (previous.enclosed || previous.count === points.length))) return previous.touching || previous.enclosed;
@@ -97,4 +102,4 @@ function findHighlightEraseTargets(points,highlights,state = null,{isFragmentVis
   }).map(mark => mark.id);
 }
 
-module.exports = { analyzeEraseGesture,activateEraseGesture,findEraseTargets,findHighlightEraseTargets,previewEraseRegions };
+module.exports = { analyzeEraseGesture,activateEraseGesture,eraseTolerance,findEraseTargets,findHighlightEraseTargets,previewEraseRegions };

@@ -103,7 +103,7 @@ test("source and bundled workers and fallback apply current master and symbol mo
 test("category and sign exclusions survive wet snapshots, restart, worker compilation and subsequent packets",async()=>{
   const {normalizeSymbolSettings}=require("../engine/symbol-templates"),{CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
   const {createBackgroundProcessor}=require("../engine/background-processor"),{packState}=require("../engine/background-state");
-  const selected=normalizeSymbolSettings({disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")}),disabled={...selected,disabledCategories:["core"]};
+  const selected=normalizeSymbolSettings({mode:"auto",disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")}),disabled={...selected,disabledCategories:["core"]};
   const paths=DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="★").strokes.map(path=>path.map(([x,y])=>({x:300+x*.5,y:300+y*.5})));
   for(const filename of ["../engine/worker.js","../engine-worker.js",null]){
     const worker=filename?new BackgroundEngine(path.resolve(__dirname,filename)):null,process=createBackgroundProcessor({yieldTask:()=>Promise.resolve()});

@@ -2,6 +2,7 @@ const { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = requi
 const { freezeSettings } = require("./immutable-settings");
 
 const MIN_EXAMPLES = 7;
+const DEFAULT_SYMBOL_MODE = "off";
 const normalizedSettings = new WeakMap();
 
 function cleanSample(raw, source = "personal") {
@@ -30,7 +31,9 @@ function cleanSample(raw, source = "personal") {
 function normalizeSymbolSettings(raw = {}, previous) {
   if (!raw || typeof raw !== "object") raw = {};
   const trusted=previous&&normalizedSettings.get(previous);
-  const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
+  // Older preferences can opt in with just an enabled flag.
+  const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode
+    : raw.enabled === true ? "auto" : DEFAULT_SYMBOL_MODE;
   const value = { version: 2, enabled: mode !== "off", mode,
     standaloneBullets: raw.standaloneBullets === true,
     gestureMode: ["off","veto","soft"].includes(raw.gestureMode) ? raw.gestureMode : "veto",
@@ -78,4 +81,4 @@ function exportSamples(samples, debug = false) {
     provenance: "Recorded pen samples", templates: samples.map((sample) => ({ ...sample, pack: CATALOG.get(sample.symbol)?.pack })) }, null, 2);
 }
 
-module.exports = { MIN_EXAMPLES, cleanSample, normalizeSymbolSettings, migrateSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };
+module.exports = { MIN_EXAMPLES, DEFAULT_SYMBOL_MODE, cleanSample, normalizeSymbolSettings, migrateSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };

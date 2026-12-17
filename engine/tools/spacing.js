@@ -155,7 +155,7 @@ class SpacingSession {
     const next = this.select(direction), [axis, sign] = DIRECTIONS[direction];
     let amount = distance;
     if (this.canvas.mode === "a4-grid" && next.bounds) {
-      const box = next.bounds, width = this.canvas.widthCells * this.canvas.cellSize;
+      const box = next.bounds, width = this.canvas.widthPx;
       const limit = axis === "x" ? sign < 0 ? box.minX : width - box.maxX : sign < 0 ? box.minY : Infinity;
       amount = Math.min(amount, Math.max(0, limit));
     }

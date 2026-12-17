@@ -12,7 +12,7 @@ const {
   strokeEndTime,
   strokeTimeKnown
 } = require("./geometry");
-const { samePaperRegion } = require("./paper");
+const { marginX, samePaperRegion } = require("./paper");
 
 const CLUSTER_DEFAULTS = {
   xRadiusFast: 64,
@@ -118,7 +118,7 @@ function* clusterSteps(strokes, options = {}) {
   const owners = grid?.ownerLookup ?? grid?.owners;
   const cache = owners instanceof Map && !config.barrierCells && options.appendCache;
   const settings = cache && [grid,grid.cellSize,config.xRadiusFast,config.xRadiusSlow,config.yRadius,
-    config.fastTimeGapMs,config.canvas?.mode,config.canvas?.widthCells,config.canvas?.cellSize];
+    config.fastTimeGapMs,config.canvas?.mode,marginX(config.canvas),config.canvas?.cellSize];
   const reuse = cache && cache.refs && cache.refs.length <= strokes.length &&
     settings.every((value,i)=>value===cache.settings[i]) && cache.refs.every((ref,i)=>{
       const s=strokes[i], b=s.bbox, cells=owners.get(s.id);

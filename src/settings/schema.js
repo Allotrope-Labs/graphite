@@ -1,14 +1,15 @@
 const { FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { RECOGNITION_DEFAULTS } = require("../../engine/recognition-options");
+const { DEFAULT_SYMBOL_MODE } = require("../../engine/symbol-templates");
 const { FACTORY_DEFAULTS } = require("../default-preferences");
 const CATEGORIES = Object.freeze([
   ["controls","Управление","sliders-horizontal"], ["appearance","Внешний вид","palette"], ["pie","Pie-Menu","pie-chart"],
   ["alternative","Меню фигур","shapes"],
-  ["ergonomics","Распознавание","wand-2"], ["calibration","Калибровка","scan-line"],
+  ["ergonomics","Распознавание","wand-2"], ["calibration","Калибровка","scan-line",true],
   ["system","Оборудование","cpu"], ["vdb","Поля и VDB","grid"], ["storage","Хранение и перенос","hard-drive"]
-].map(([id,label,icon]) => Object.freeze({id,label,icon})));
+].map(([id,label,icon,beta=false]) => Object.freeze({id,label,icon,beta})));
 /** @typedef {{id:string,category:string,label:string,description:string,default:*,type:string,
- * scope:string,apply:string,min?:number,max?:number,step?:number,unit?:string,options?:Object}} SettingDescriptor */
+ * scope:string,apply:string,min?:number,max?:number,step?:number,unit?:string,options?:Object,beta?:boolean}} SettingDescriptor */
 const descriptors = [];
 function setting(id, category, label, description, value, extra = {}) {
   const configured = id.split(".").reduce((object,key) => object?.[key],FACTORY_DEFAULTS);
@@ -20,6 +21,7 @@ setting('newDocumentFormat','storage','Формат новых конспект�
 setting('viewportMode','storage','Отрисовка холста','Выбор видимых штрихов.','auto',{options:{auto:'Автоматически',full:'Весь документ',nodes:'По полям',strokes:'По штрихам','strokes-shadow':'Проверка границ'}});
 setting("smoothZoom","controls","Плавный зум","Мягкий разгон и затухание масштаба.",true);
 setting("scratchErase","controls","Штриховое удаление","Зигзаг по чернилам удаляет затронутые штрихи; доступно Undo.",RECOGNITION_DEFAULTS.scratchErase,{apply:"next-batch"});
+setting("scratchSensitivity","controls","Чувствительность распознавания","Насколько легко штриховка включает ластик.",FACTORY_DEFAULTS.scratchSensitivity,{min:0,max:100,step:1,unit:"%",apply:"next-gesture"});
 setting('beginnerMode','controls','Режим новичка','Контекстные подсказки на холсте.',true);
 setting('canvasCursorStyle','appearance','Курсор холста','Вид указателя при письме и перемещении.','crosshair',
   {options:{crosshair:'Перекрестие','hollow-dot':'Полая точка','filled-dot':'Заполненная точка',none:'Без курсора'}});
@@ -67,7 +69,7 @@ for (const [key,label,value,min,max,step,unit] of pieNumbers)
 setting("pressureSource","system","Источник давления","По умолчанию Pointer Events; Windows native включается явно. При недоступности native используется Pointer Events.","pointer",{scope:"device",apply:"idle-input",options:{auto:"Автоматически",pointer:"Pointer Events",native:"Windows native"}});
 setting("pieMenu.huionFix","system","Huion Fix","Восстановление после ложных отрывов и запоздавших событий кнопки/Space.",false,{scope:"device",apply:"idle-input"});
 setting("pieMenu.mousePressure","pie","Давление для мыши","Имитация нажима мышью в тестовом поле и на холсте.",.85,{min:.1,max:1,step:.01,scope:"device",apply:"next-gesture"});
-setting("symbols.mode","ergonomics","Режим форматирования","Преобразовывать символы автоматически или предлагать варианты.","auto",{apply:"next-batch",options:{auto:"Автоматически",suggest:"Предлагать",off:"Выключено"}});
+setting("symbols.mode","ergonomics","Режим форматирования","Преобразовывать символы автоматически или предлагать варианты.",DEFAULT_SYMBOL_MODE,{beta:true,apply:"next-batch",options:{auto:"Автоматически",suggest:"Предлагать",off:"Выключено"}});
 setting("symbols.sensitivity","calibration","Чувствительность символов","Порог сходства личных образцов.",.75,{min:.5,max:1,step:.01,apply:"next-batch"});
 setting("symbols.gestureMode","calibration","Проверка порядка движений","Учитывать последовательность штрихов личных примеров.","veto",{apply:"next-batch",options:{off:"Выключено",veto:"Проверять",soft:"Мягко"}});
 setting("symbols.standaloneBullets","calibration","Отдельные буллеты","Распознавать маленькие буллеты вне списка.",false,{apply:"next-batch"});

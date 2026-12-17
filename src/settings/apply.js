@@ -40,6 +40,7 @@ function applySettings(plugin, settings, paths) {
   const recognition = recognitionChanged ? {...normalizeRecognition(settings),symbols:plugin.runtimeSymbolSettings()} : null;
   for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) {
     const view = leaf.view;
+    if (previous?.scratchSensitivity !== settings.scratchSensitivity) view?.engine?.setScratchSensitivity?.(settings.scratchSensitivity);
     if (previewsChanged && view?.strokeLinks?.preview?.readController) view.strokeLinks.hideHover();
     if (previewsChanged) void view?.refreshProtectedView?.();
     if(presentationChanged) view?.applyPreferences?.(settings);

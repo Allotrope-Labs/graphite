@@ -65,7 +65,7 @@ function preparePreview(doc, raw, sourceIds, { reserveId, commentsVisible = fals
   const polygons = previewCardPolygons(data, payload, all, protectedPreview);
   // Whole-file previews show a stable starting viewport, independent of distant
   // ink. Source/backlink thumbnails still frame the selected logical strokes.
-  const width = canvas.mode === "a4-grid" ? canvas.widthCells * canvas.cellSize : Math.min(720, canvas.widthCells * canvas.cellSize), height = width * 9 / 16;
+  const width = canvas.mode === "a4-grid" ? canvas.widthPx : Math.min(720, canvas.widthCells * canvas.cellSize), height = width * 9 / 16;
   const crop = sourceIds ? null : canvas.mode === "a4-grid" ?
     { minX: 0, minY: 0, maxX: width, maxY: height } :
     { minX: -width / 2, minY: -height / 2, maxX: width / 2, maxY: height / 2 };

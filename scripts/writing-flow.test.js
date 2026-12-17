@@ -71,10 +71,11 @@ test("loop-bearing letters and text do not bypass ordinary-ink competition in li
   }
 });
 
-test("synthetic bullets retain list recognition in both input orders",()=>{
+test("synthetic bullets respect the size limit in both input orders",()=>{
   const fixture=require("./fixtures/glyphs");
+  const oversized=new Set(["dot-23","ring-23"]);
   for(const sample of fixture.templates.concat(fixture.test).filter(s=>["•","◦"].includes(s.label)))
-    expect(bulletMotion(sample.strokes,16).loop,sample.id).toBe(true);
+    expect(bulletMotion(sample.strokes,16).loop,sample.id).toBe(!oversized.has(sample.id));
   for(const sample of fixture.templates.filter(s=>["•","◦"].includes(s.label))){
     for(const markerFirst of [true,false]){
       const engine=new GraphiteEngine(options);
@@ -86,7 +87,7 @@ test("synthetic bullets retain list recognition in both input orders",()=>{
       for(const [i,p] of strokes.entries())engine.addStroke(p,{createdAt:1000+i*300,startedAt:900+i*300});
       for(const pass of [{writingOnly:true,symbols:false},{symbols:false},{}])engine.preparePrimitiveStrokes(pass);
       engine.compileWetStrokes();
-      expect(engine.getContentStrokes().some(bullet),`${sample.id}/${markerFirst}`).toBe(true);
+      expect(engine.getContentStrokes().some(bullet),`${sample.id}/${markerFirst}`).toBe(!oversized.has(sample.id));
     }
   }
 });

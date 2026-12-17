@@ -4,7 +4,7 @@ const {rejectsSymbol}=require("./ink-guard");
 const subset=require("./recognition-subset.json");
 const handwriting=require("./handwriting-profiles.json");
 const { GestureGrammar, gestureStructure }=require("./gesture-grammar");
-const { bulletMotion }=require("./bullet-guard");
+const { bulletMotion, MAX_BULLET_SIZE_PX }=require("./bullet-guard");
 const { strokeDistance }=require("./geometry");
 const { BoundedCache } = require("./bounded-cache");
 const { replacementAllowed, doubleArrowStructure } = require("./symbol-admissibility");
@@ -722,6 +722,12 @@ class SymbolMatcher {
     return pending;
   }
 
+  maxCircleSize(cellSize, useCalibration) {
+    const limit = useCalibration ? Math.max(cellSize * .85, this.calibratedCircleSize,
+      Math.min(cellSize * 1.75, this.hollowBulletSize)) : cellSize * .85;
+    return Math.min(MAX_BULLET_SIZE_PX, limit);
+  }
+
   reservesPrimitive(stroke, kind, cellSize) {
     if (stroke.primitive || stroke.preserveInk) return false;
     // Reserve ambiguous short glyph ink before any visible geometry is made.
@@ -737,8 +743,7 @@ class SymbolMatcher {
     }
     if (kind === "rectangle") return this.enabled.has("□") && box.aspect > .7 && box.aspect < 1.4 &&
       box.size <= Math.max(cellSize * 2.5, Math.min(cellSize * 5, (this.personalMaxSize.get("□") || 0) * 1.3));
-    if (kind === "ellipse") return this.enabled.has("◦") &&
-      box.size <= Math.max(cellSize * .85, this.calibratedCircleSize,Math.min(cellSize*1.75,this.hollowBulletSize));
+    if (kind === "ellipse") return this.enabled.has("◦") && box.size <= this.maxCircleSize(cellSize, true);
     if(kind==="angle"&&this.settings.handwritingProfiles!==false){
       const profile=this.handwritingMatch([stroke]);
       return profile?.positive?.label==="∠"&&profile.positive.distance<.07&&
@@ -966,8 +971,7 @@ class SymbolMatcher {
     const motion=options.bulletLead?bulletMotion(strokes,cellSize):{tap:false,loop:false};
     const simpleLoop = isSimpleLoop(originalPaths, box);
     const hollowBullet=isHollowBullet(originalPaths,box);
-    const maxCircleSize = options.bulletLead || options.isolated ? Math.max(cellSize * 0.85, this.calibratedCircleSize,
-      Math.min(cellSize*1.75,this.hollowBulletSize)) : cellSize * 0.85;
+    const maxCircleSize = this.maxCircleSize(cellSize, options.bulletLead || options.isolated);
     // Original geometry gates precede all shape comparisons. Dots/commas never
     // enter the expensive matcher; larger O/0 loops cannot become a small bullet.
     if (this.enabled.has("◦") && hollowBullet && motion.loop && options.bulletLead && box.size >= cellSize*.18 && box.size <= maxCircleSize) {

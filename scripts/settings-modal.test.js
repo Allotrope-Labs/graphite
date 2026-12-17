@@ -2,7 +2,7 @@ const { test, expect } = require("bun:test");
 const { createSettingsModal } = require("../src/settings/modal");
 const { SettingsStore } = require("../src/settings/store");
 const { migrateSettings } = require("../src/settings/migrations");
-const { clone, get } = require("../src/settings/normalize");
+const { clone, get, SCHEMA_VERSION } = require("../src/settings/normalize");
 const deferred = () => { let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
 
 class Events {
@@ -64,7 +64,7 @@ async function calibrationHarness(initial={}) {
   const load=(relative,replace)=>{const filename=path.resolve(__dirname,relative),native=createRequire(filename),module={exports:{}};vm.runInNewContext(fs.readFileSync(filename,"utf8"),{module,require:name=>replace(name)??native(name)});return module.exports;};
   const recorder=load("../src/symbol-recorder.js",name=>name==="obsidian"?{Modal:class {},Notice:class {}}:undefined);
   const factory=load("../src/settings/modal.js",name=>name==="../symbol-recorder"?recorder:undefined).createSettingsModal;
-  return harness(initial,"calibration",undefined,false,undefined,factory);
+  return harness({settingsVersion:SCHEMA_VERSION,...initial,symbols:{mode:"auto",...initial.symbols}},"calibration",undefined,false,undefined,factory);
 }
 async function appearanceHarness(initial={}) {
   const h=await harness(initial,"appearance"),frames=new Map();let id=0;
@@ -139,6 +139,20 @@ test("failed values stay retryable and a later edit cannot resurrect an older fa
   expect(await h.modal.commit({panSpeed:2})).toBe(false);expect(h.store.confirmed.panSpeed).toBe(1);expect(h.modal.failed.get("panSpeed")).toBe(2);expect(h.modal.retry.hidden).toBe(false);
   const first=deferred();h.setWrite(()=>first.promise);const retry=h.modal.retryChanges();const newer=h.modal.commit({panSpeed:1.5});first.resolve();await retry;await newer;
   expect(h.store.confirmed.panSpeed).toBe(1.5);expect(h.modal.failed.size).toBe(0);expect(h.modal.status.textContent).toBe("Сохранено");h.modal.forceClose();
+});
+
+test("eraser sensitivity persists at zero, follows its own switch and resets to the standard gesture",async()=>{
+  const h=await harness({scratchErase:false,automaticFormatting:false}),entry=h.modal.controls.get("scratchSensitivity");
+  expect(entry.descriptor).toMatchObject({category:"controls",group:"eraser",min:0,max:100,step:1,unit:"%"});
+  expect(entry.reason.hidden).toBe(false);
+  await h.modal.commit({scratchErase:true});expect(entry.reason.hidden).toBe(true);
+  entry.input.emit("pointerdown",{pointerId:3});entry.input.value="0";entry.input.emit("input");
+  expect(entry.number.value).toBe("0");expect(h.store.confirmed.scratchSensitivity).toBe(27);
+  entry.input.emit("pointerup",{pointerId:3});await h.store.io;h.modal.forceClose();
+  const next=await harness(h.disk()),restored=next.modal.controls.get("scratchSensitivity");
+  expect(restored.number.value).toBe("0");expect(next.store.confirmed.scratchErase).toBe(true);
+  restored.reset.extraSettingsEl.emit("click");await next.store.io;
+  expect(next.disk().scratchSensitivity).toBe(27);next.modal.forceClose();
 });
 
 test("Controls saves the quick edit switch and restores the enabled default",async()=>{
@@ -248,7 +262,7 @@ test("hardware diagnostics and reconnect follow the explicit pressure mode after
 
 test("single, category and full resets share the pinned defaults while keeping samples and the legacy profile",async()=>{
   const sample=require("../engine/symbol-templates").cleanSample(require("../default_templates.json").templates[0]);
-  const h=await harness({cellSize:64,paddingCells:4,ellipseSensitivity:.5,lineMinVoxels:24,scratchErase:false,
+  const h=await harness({cellSize:64,paddingCells:4,clusterYRadius:12,ellipseSensitivity:.5,lineMinVoxels:24,scratchErase:false,
     pressureSource:"native",pieMenu:{huionFix:true,minPressure:.8},penSettings:{smoothing:0,width:5},symbols:{samples:[sample],debugSamples:[sample]}});
   const baseline=clone(h.store.confirmed.legacyFieldDefaults);
   h.modal.selectCategory("ergonomics");h.modal.controls.get("ellipseSensitivity").reset.extraSettingsEl.emit("click");await h.store.io;
@@ -256,8 +270,10 @@ test("single, category and full resets share the pinned defaults while keeping s
   await h.modal.resetCategory("ergonomics");expect(h.store.confirmed.lineMinVoxels).toBe(6);expect(h.store.confirmed.scratchErase).toBe(false);
   h.modal.selectCategory("controls");await h.modal.resetCategory("controls");expect(h.store.confirmed.scratchErase).toBe(true);
   h.modal.selectCategory("vdb");await h.modal.resetCategory("vdb");
-  expect(h.store.confirmed).toMatchObject({cellSize:16,paddingCells:1,smoothingCells:3,clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:12});
+  expect(h.store.confirmed).toMatchObject({cellSize:16,paddingCells:0,smoothingCells:3,clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:28});
+  await h.modal.commit({"symbols.mode":"auto","symbols.enabled":true});
   h.modal.confirmReset();await h.click(h.modal.prompt,"Сбросить");
+  expect(h.store.confirmed.symbols).toMatchObject({mode:"off",enabled:false});
   expect(h.store.confirmed.pressureSource).toBe("pointer");expect(h.store.confirmed.pieMenu).toMatchObject({huionFix:false,minPressure:.4,holdDelayMs:180,slowMs:160,fastMs:110});
   expect(h.store.confirmed.penSettings).toMatchObject({smoothing:50,width:2});expect(h.store.confirmed.symbols.samples).toEqual([sample]);expect(h.store.confirmed.symbols.debugSamples).toHaveLength(1);
   expect(h.store.confirmed.legacyFieldDefaults).toEqual(baseline);expect(h.modal.prompt).toBeNull();expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(false);h.modal.forceClose();
@@ -547,17 +563,47 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();
   await h.modal.commit({zoomSpeed:1.5});expect(h.store.confirmed.density).toBe("compact");h.modal.forceClose();
 });
+test("first run skips calibration in navigation and search points to the mode that enables it",async()=>{
+  const h=await harness(),{modal,doc}=h;
+  expect(modal.calibrationButton.hidden).toBe(true);
+  modal.search.value="калибровка";modal.search.emit("input");
+  const matches=modal.results.querySelectorAll("button");expect(matches).toHaveLength(1);
+  matches[0].emit("click");expect(doc.activeElement).toBe(modal.controls.get("symbols.mode").input);
+  modal.navButtons.find(button=>button.dataset.category==="ergonomics").focus();
+  modal.nav.emit("keydown",{key:"ArrowDown"});expect(modal.category).toBe("system");
+  modal.nav.emit("keydown",{key:"ArrowUp"});expect(modal.category).toBe("ergonomics");
+  expect(modal.panels.has("calibration")).toBe(false);expect(h.writes).toHaveLength(0);modal.forceClose();
+});
+test("a mode change from another window closes calibration and preserves the saved samples",async()=>{
+  const sample=require("../engine/symbol-templates").cleanSample(require("../default_templates.json").templates[0]);
+  const h=await calibrationHarness({symbols:{samples:[sample]}}),{modal}=h;
+  modal.calibrationButton.focus();modal.search.value="Запись символов";modal.search.emit("input");
+  expect(modal.results.querySelector("button")).toBeTruthy();
+  const external=clone(h.disk());external.symbols.mode="off";external.symbols.enabled=false;h.setDisk(external);await h.store.reload();
+  expect(modal.calibrationButton.hidden).toBe(true);expect(modal.category).toBe("ergonomics");
+  expect(h.doc.activeElement).toBe(modal.controls.get("symbols.mode").input);
+  expect(modal.results.querySelector("button")).toBeNull();
+  await modal.controls.get("symbols.mode").component.onChange("suggest");
+  expect(modal.calibrationButton.hidden).toBe(false);modal.results.querySelector("button").emit("click");
+  expect(modal.calibrationPage).toBe("recording");expect(h.store.confirmed.symbols.samples).toHaveLength(1);modal.forceClose();
+});
 test("removed controls leave search and formatting mode follows automatic formatting in Recognition",async()=>{
-  const h=await calibrationHarness({showHints:false,angleSnap:false}),modal=h.modal;
+  const h=await calibrationHarness({showHints:false,angleSnap:false,symbols:{mode:"off"}}),modal=h.modal;
+  expect(modal.category).toBe("ergonomics");expect(modal.panels.has("calibration")).toBe(false);
   modal.selectCategory("appearance");modal.selectCategory("ergonomics");
   expect(modal.controls.has("showHints")).toBe(false);expect(modal.controls.has("angleSnap")).toBe(false);
   const automatic=modal.controls.get("automaticFormatting"),mode=modal.controls.get("symbols.mode");
-  expect(mode.descriptor.label).toBe("Режим форматирования");expect(mode.row.parentNode).toBe(automatic.row.parentNode);expect(mode.row.parentNode.children.indexOf(mode.row)).toBe(mode.row.parentNode.children.indexOf(automatic.row)+1);
-  expect(modal.calibrationPanels.parameters.contains(mode.row)).toBe(false);
+  expect(mode.row.parentNode).toBe(automatic.row.parentNode);expect(mode.row.parentNode.children.indexOf(mode.row)).toBe(mode.row.parentNode.children.indexOf(automatic.row)+1);
+  expect(mode.shown).toBe("off");
+  mode.component.onChange("auto");await h.store.io;expect(h.disk().symbols.enabled).toBe(true);
+  expect(modal.calibrationButton.hidden).toBe(false);modal.selectCategory("calibration");
+  expect(modal.calibrationPanels.parameters.contains(mode.row)).toBe(false);modal.selectCategory("ergonomics");
+  mode.reset.extraSettingsEl.emit("click");await h.store.io;expect(h.disk().symbols).toMatchObject({mode:"off",enabled:false});
+  expect(modal.calibrationButton.hidden).toBe(true);
   mode.component.onChange("suggest");await h.store.io;expect(h.store.confirmed.symbols).toMatchObject({mode:"suggest",enabled:true});
   for(const query of ["Подсказки на холсте","Выравнивание направлений","Режим символов"]){modal.search.value=query;modal.search.emit("input");expect(modal.results.querySelectorAll("button")).toHaveLength(0);}
   for(const [key,value]of [["rectanglePreset","soft"],["cornerPreset","strict"],["wavePreset","soft"]]){modal.controls.get(key).component.onChange(value);await h.store.io;expect(h.disk()[key]).toBe(value);}
-  await modal.resetCategory("calibration");expect(h.store.confirmed.symbols.mode).toBe("suggest");await modal.resetCategory("ergonomics");expect(h.store.confirmed.symbols).toMatchObject({mode:"auto",enabled:true});
+  await modal.resetCategory("calibration");expect(h.store.confirmed.symbols.mode).toBe("suggest");await modal.resetCategory("ergonomics");expect(h.store.confirmed.symbols).toMatchObject({mode:"off",enabled:false});
   expect(h.store.confirmed).toMatchObject({showHints:false,angleSnap:false});modal.forceClose();
 });
 test("settings recording keeps initial calibration progress and personal goals out of the tab",async()=>{
@@ -1016,11 +1062,7 @@ test("picker fade-out releases input immediately, starts at the painted opacity 
 });
 
 test("calibration starts with Parameters and slides directionally without rebuilding ink or retaining animations",async()=>{
-  const fs=require("fs"),path=require("path"),vm=require("vm"),{createRequire}=require("module");
-  const load=(relative,replace)=>{const filename=path.resolve(__dirname,relative),native=createRequire(filename),module={exports:{}};vm.runInNewContext(fs.readFileSync(filename,"utf8"),{module,require:name=>replace(name)??native(name)});return module.exports;};
-  const recorderModule=load("../src/symbol-recorder.js",name=>name==="obsidian"?{Modal:class {},Notice:class {}}:undefined);
-  const factory=load("../src/settings/modal.js",name=>name==="../symbol-recorder"?recorderModule:undefined).createSettingsModal;
-  const h=await harness({},"calibration",undefined,false,undefined,factory),modal=h.modal,viewport=modal.calibrationViewport,animations=[],timers=new Map();let sequence=0;
+  const h=await calibrationHarness(),modal=h.modal,viewport=modal.calibrationViewport,animations=[],timers=new Map();let sequence=0;
   h.win.setTimeout=fn=>{timers.set(++sequence,fn);return sequence;};h.win.clearTimeout=id=>timers.delete(id);
   h.win.getComputedStyle=()=>({opacity:"1",transform:"none",clipPath:"none",getPropertyValue:()=>""});
   const animate=Element.prototype.animate,rect=Element.prototype.getBoundingClientRect;

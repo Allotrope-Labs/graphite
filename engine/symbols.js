@@ -1,12 +1,12 @@
 const { SymbolMatcher } = require("./symbol-matcher");
 const { DEFAULT_TEMPLATES } = require("./symbol-catalog");
 const { computeBBox, bboxOfStrokes, boxesWithinDistance } = require("./geometry");
-const { samePaperRegion } = require("./paper");
+const { marginX, samePaperRegion } = require("./paper");
 const { featherPaths, fitSymbolPaths } = require("./feather");
 const { originIds, canCombineSources } = require("./stroke-identity");
 const { sameInkKind, isComment } = require("./comment-ink");
 const { replacementAllowed } = require("./symbol-admissibility");
-const { bulletMotion } = require("./bullet-guard");
+const { bulletMotion, MAX_BULLET_SIZE_PX } = require("./bullet-guard");
 
 // Longer than the 1.5s preview delay so a deliberate pause between pen paths
 // does not permanently split a multi-stroke marker.
@@ -62,7 +62,7 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
   const metadata=[proposeOnly,document.separations,document.retainedStrokeIds,
     document.strokeLinks,document.strokeTags,document.flashcards,document.strokeWidthModifiers,
     document.fileLinks,document.strokeColorGroups,document.markdownEmbeds,document.contentReserves,document.webLinks];
-  const scanKey=`${cellSize}:${document.canvas.mode}:${document.canvas.widthCells}:${!!options.final}`;
+  const scanKey=`${cellSize}:${document.canvas.mode}:${marginX(document.canvas)}:${!!options.final}`;
   const previousScan=matcher.scanStates.get(document);
   const scanWetIds=new Set(document.wetStrokes.map(stroke=>stroke.id));
   const signature=stroke=>[stroke.points,stroke.primitive,stroke.preserveInk,stroke.writingText,stroke.pendingPrimitive,stroke.color,stroke.comment,
@@ -143,16 +143,18 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
     const centerY=(box.minY+box.maxY)/2;
     const sameLine=item=>centerY>=item.bbox.minY-cellSize*.5&&centerY<=item.bbox.maxY+cellSize*.5;
     const isolated=!neighbours.some(item=>boxesWithinDistance(box,item.bbox,cellSize*2));
+    const small=Math.max(box.maxX-box.minX,box.maxY-box.minY);
+    const groupWriting=group.some(stroke=>stroke.writingText);
+    if(small>MAX_BULLET_SIZE_PX)return {cellSize,inWord,groupWriting,isolated,bulletIntent:false,standaloneBullet:false,bulletLead:false};
     const bulletLead=!neighbours.some(item=>sameLine(item)&&
       ((item.bbox.maxX>=box.minX&&item.bbox.minX<=box.maxX)||
         (item.bbox.maxX<=box.minX&&box.minX-item.bbox.maxX<cellSize*2)))&&
       ((document.canvas.mode==="a4-grid"&&box.minX>=0&&box.maxX<=cellSize*3)||
-        (isolated&&Math.max(box.maxX-box.minX,box.maxY-box.minY)>=cellSize*.18)||
+        (isolated&&small>=cellSize*.18)||
         neighbours.some(item=>item.bbox.minX>=box.maxX+Math.max(1,cellSize*.12)&&
           item.bbox.minX-box.maxX<cellSize*2&&sameLine(item)));
     // Repeated punctuation or the dot of i is not a leading list marker.
     // Do not infer a bullet just because every tiny isolated tap is "alone".
-    const small= Math.max(box.maxX-box.minX,box.maxY-box.minY);
     const listText=neighbours.some(item=>item.bbox.minX>=box.maxX+Math.max(2,cellSize*.25)&&
       item.bbox.minX-box.maxX<cellSize*2&&sameLine(item)&&
       Math.max(item.bbox.maxX-item.bbox.minX,item.bbox.maxY-item.bbox.minY)>=Math.max(cellSize*.6,small*.75));
@@ -160,7 +162,6 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
       Math.max(item.bbox.maxX-item.bbox.minX,item.bbox.maxY-item.bbox.minY)<cellSize*.45&&
       boxesWithinDistance(box,item.bbox,cellSize*1.2));
     const standaloneBullet=matcher.settings.standaloneBullets===true&&isolated&&!inWord;
-    const groupWriting=group.some(stroke=>stroke.writingText);
     const right=neighbours.filter(item=>item.bbox.minX>box.maxX&&sameLine(item));
     const rightHeight=Math.max(cellSize*.6,...right.map(item=>item.bbox.maxY-item.bbox.minY));
     const motion=bulletMotion(group,cellSize);

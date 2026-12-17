@@ -156,9 +156,16 @@ describe("settings normalization and migration",()=>{
     await store.initialize();expect(writes).toBe(1);expect(disk.symbols.packs).toEqual(ids);expect(disk.settingsVersion).toBe(SCHEMA_VERSION);
     await store.initialize();expect(writes).toBe(1);
   });
+  test("older settings default to standard gesture recognition and clamp imported sensitivity",()=>{
+    const older=migrateSettings({settingsVersion:4,scratchErase:false});
+    expect(older).toMatchObject({scratchErase:false,scratchSensitivity:27});
+    expect(applyPatch(older,{scratchSensitivity:-5}).scratchSensitivity).toBe(0);
+    expect(applyPatch(older,{scratchSensitivity:125}).scratchSensitivity).toBe(100);
+    expect(migrateSettings({scratchSensitivity:"0"}).scratchSensitivity).toBe(27);
+  });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(67);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
+    expect(SETTINGS).toHaveLength(68);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test('canvas preferences survive upgrades and stay independent of splash hints',async()=>{
@@ -181,14 +188,14 @@ describe("settings normalization and migration",()=>{
   });
   test("first-run factory preferences reproduce the configured writing experience with native and Huion recovery off",()=>{
     const value=migrateSettings({});
-    expect(value).toMatchObject({cellSize:16,paddingCells:1,smoothingCells:3,blockingMaxGapCells:16,
-      clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:12,fastTimeGapMs:400,lineTolerancePx:16,
-      lineMinVoxels:6,lineSensitivity:1,ellipseSensitivity:1.3,scratchErase:true,arrowGestures:true,
+    expect(value).toMatchObject({cellSize:16,paddingCells:0,smoothingCells:3,blockingMaxGapCells:16,
+      clusterXRadiusFast:76,clusterXRadiusSlow:34,clusterYRadius:28,fastTimeGapMs:400,lineTolerancePx:16,
+      lineMinVoxels:6,lineSensitivity:1,ellipseSensitivity:1.3,scratchErase:true,scratchSensitivity:27,arrowGestures:true,
       smoothZoom:true,smoothScroll:true,quickEditEnabled:true,recognitionLanguage:"auto",pressureSource:"pointer"});
     expect(value.penSettings).toEqual({smoothing:50,width:2,color:null,penType:"standard"});expect(value.penDefaults).toEqual(value.penSettings);
     expect(value.pieMenu).toEqual({minPressure:.4,maxPressure:.95,slowMs:160,fastMs:110,holdDelayMs:180,
       loadDeadZonePx:12,holdDeadZonePx:4.4,menuDeadZonePx:27,huionFix:false,mousePressure:.85});
-    expect(value.symbols).toMatchObject({mode:"auto",enabled:true,sensitivity:.75,gestureMode:"veto",standaloneBullets:false,packs:[],greek:[],samples:[],debugSamples:[]});
+    expect(value.symbols).toMatchObject({mode:"off",enabled:false,sensitivity:.75,gestureMode:"veto",standaloneBullets:false,packs:[],greek:[],samples:[],debugSamples:[]});
     expect(value.commentVisibility).toEqual({});
     // New-document preferences must not rewrite the version-pinned fallback
     // used to reconstruct an unconfigured legacy document.
@@ -197,10 +204,10 @@ describe("settings normalization and migration",()=>{
     expect(changed.cellSize).toBe(96);expect(migrateSettings({})).toEqual(value);
   });
   test("upgrading preserves explicit old preferences and device choices instead of imposing new defaults",async()=>{
-    const initial={cellSize:24,paddingCells:0,smoothingCells:0,ellipseSensitivity:.6,lineMinVoxels:12,scratchErase:false,
+    const initial={cellSize:24,paddingCells:1,clusterYRadius:12,smoothingCells:0,ellipseSensitivity:.6,lineMinVoxels:12,scratchErase:false,symbols:{mode:"auto"},
       pressureSource:"native",pieMenu:{huionFix:true,minPressure:.7},penSettings:{smoothing:0,width:3},commentVisibility:{"existing.graphite":false}};
     const value=migrateSettings(initial);
-    expect(value).toMatchObject(initial);expect(value.legacyFieldDefaults).toMatchObject({cellSize:24,paddingCells:0,smoothingCells:0});
+    expect(value).toMatchObject(initial);expect(value.legacyFieldDefaults).toMatchObject({cellSize:24,paddingCells:1,clusterYRadius:12,smoothingCells:0});
     let disk=clone(initial),local={version:1,initialized:true,values:{pressureSource:"auto",pieMenu:{huionFix:true}}};
     const store=new SettingsStore({initial,read:async()=>disk,write:async data=>{disk=clone(data);},
       deviceStorage:{scope:"device",read:async()=>clone(local),write:async data=>{local=clone(data);}}});

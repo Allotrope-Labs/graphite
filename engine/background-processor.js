@@ -64,7 +64,7 @@ function createBackgroundProcessor({yieldTask,symbolMatcher}={}) {
      const fieldChanged=state.fieldState&&!equalValue(require("./field-profile").documentFieldState(document),state.fieldState);
      if(fieldChanged){require("./field-profile").installFieldState(document,state.fieldState);engine.syncFieldOptions();}
      document.recognitionProfile=state.recognitionProfile;
-    const paperChanged=["mode","cellSize","widthCells"].some(k=>oldCanvas[k]!==document.canvas[k]);
+    const paperChanged=["mode","cellSize","widthPx","marginPx"].some(k=>oldCanvas[k]!==document.canvas[k]);
     if (!sameInk) {document.wetStrokes=state.wetStrokes;document.nodes=state.nodes;}
     for(const key of metadataKeys)if(!equalValue(document[key],state[key]))document[key]=structuredClone(state[key]);
     if(!sameInk||paperChanged||fieldChanged)yield* document.rebuildGridSteps();

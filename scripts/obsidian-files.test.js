@@ -181,6 +181,8 @@ test("whole-file previews crop the A4 top and absolute free-canvas origin indepe
   engine.document.addWetStroke(createStroke([{x:10000,y:20000},{x:10020,y:20010}],{id:"far"}));
   const doc=previewDocument();
   const top=staticPreview(doc,engine.serialize());expect(top.attributes.viewBox).toBe("0 0 640 360");expect(top.children).toHaveLength(1);
+  const coarse=JSON.parse(engine.serialize());coarse.canvas.cellSize=78;
+  expect(staticPreview(doc,coarse).attributes.viewBox).toBe("0 0 640 360");
   expect(Number(top.attributes.width)/Number(top.attributes.height)).toBeCloseTo(16/9);
   const free=JSON.parse(engine.serialize());free.canvas.mode="free-dots";const center=staticPreview(doc,JSON.stringify(free));
   expect(center.attributes.viewBox).toBe("-320 -180 640 360");expect(center.children).toHaveLength(1);

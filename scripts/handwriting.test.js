@@ -58,7 +58,7 @@ test("reported r/E/V contours cannot masquerade as symbols even with mislabeled 
   }
 });
 
-test("generated list bullets tolerate natural size and shape beside text", () => {
+test("generated list bullets beside text are recognized only up to 20 canvas pixels", () => {
   for(const sample of heldout.templates.filter(s=>["◦","•"].includes(s.label)))for(const textFirst of [false,true]){
     const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,symbols:{enabled:true}});
     const marker=sample.strokes.map(p=>p.map(([x,y])=>({x:x+200,y:y+100})));
@@ -70,7 +70,7 @@ test("generated list bullets tolerate natural size and shape beside text", () =>
     for(const [i,p] of marker.entries())engine.addStroke(p,{createdAt:1000+i*300});
     if(!textFirst)writeText();
     engine.preparePrimitiveStrokes({symbols:false});engine.preparePrimitiveStrokes();engine.compileWetStrokes();
-    expect(engine.getContentStrokes().filter(s=>s.symbol).map(s=>s.symbol.value),sample.id).toEqual([sample.label]);
+    expect(engine.getContentStrokes().filter(s=>s.symbol).map(s=>s.symbol.value),sample.id).toEqual(box.size<=20?[sample.label]:[]);
     expect(engine.getContentStrokes().find(s=>s.preserveInk).points).toEqual(require("../engine/geometry").createStroke(text).points);
   }
 });

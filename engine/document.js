@@ -2,7 +2,7 @@ const { VDBGrid } = require("./vdb-grid");
 const { drain } = require('./cooperative');
 const { CLUSTER_DEFAULTS, clusterSteps, shouldMerge, summarizeCluster } = require("./clustering");
 const { ellipseContainsStroke } = require("./primitives");
-const { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require("./paper");
+const { normalizeCanvas, marginX, marginCell, paperRegion, samePaperRegion } = require("./paper");
 const { normalizeSymbol } = require("./symbol-data");
 const { normalizeStrokeLinks, pruneStrokeLinks } = require("./stroke-links");
 const { normalizeFileLinks } = require("./file-links");
@@ -634,7 +634,7 @@ class GraphiteDocument {
       // Only geometry/configuration and global clipping can change an occupied
       // field. Reuse the complete VDB of stationary nodes during local edits.
       const references = [this.cellSize, paddingCells, this.smoothingCells, this.blockingMaxGapCells,
-        this.canvas.mode, this.canvas.widthCells, this.canvas.cellSize, this.barrierCells,
+        this.canvas.mode, marginX(this.canvas), this.canvas.cellSize, this.barrierCells,
         node.kind, node.primitive, node.barrier, node.topology, node.bbox,
         ...node.strokes.flatMap(stroke => [stroke.points,stroke.sketch,stroke.symbol,stroke.arrow]),
         this.ellipseRefs];
@@ -885,7 +885,7 @@ class GraphiteDocument {
       }
     }
     if (!isBarrierNode(node) && options.applyPaperClip !== false && marginX(this.canvas) !== null) {
-      const edgeCell = this.canvas.widthCells - 4;
+      const edgeCell = marginCell(this.canvas);
       const region = paperRegion(node.bbox ? node : { ...node, bbox: bboxOfStrokes(node.strokes || []) }, this.canvas);
       for (const key of cells) {
         const [cx] = parseCellKey(key);
@@ -904,7 +904,7 @@ class GraphiteDocument {
     if (!isBarrierNode(node)) {
       if (!node.strokes?.some(stroke => stroke.sketch)) subtractCells(field,this.barrierCells);
       if (marginX(this.canvas) !== null) {
-        const edgeCell = this.canvas.widthCells - 4;
+        const edgeCell = marginCell(this.canvas);
         const region = paperRegion(node, this.canvas);
         for (const key of field) {
           const [cx] = parseCellKey(key);
@@ -917,7 +917,7 @@ class GraphiteDocument {
 
   getWetVdbPreview(filter) {
     const included = filter ? this.wetStrokes.filter(stroke => filter(stroke)) : this.wetStrokes;
-    const refs = [this.cellSize, this.paddingCells, this.canvas.mode, this.canvas.widthCells,
+    const refs = [this.cellSize, this.paddingCells, this.canvas.mode, marginX(this.canvas),
       this.canvas.cellSize, this.barrierCells];
     for (const stroke of included) {
       const cells = this.grid.ownerLookup.get(stroke.id);
@@ -952,7 +952,7 @@ class GraphiteDocument {
       subtractCells(cells, barrierCells);
     };
     const paddingCells = this.getPaddingCells();
-    const edgeCell = marginX(this.canvas) === null ? null : this.canvas.widthCells - 4;
+    const edgeCell = marginCell(this.canvas);
     for (const [sketch, layer] of layers) for (const cells of [layer.content, layer.margin]) {
       if (!cells.size) continue;
       if (!sketch) cut(cells);
@@ -1634,7 +1634,7 @@ class GraphiteDocument {
     const whole = strokes.length === node.strokes.length;
     const source = whole ? node : {strokes};
     const refs = [this.cellSize, this.smoothingCells, this.blockingMaxGapCells,
-      this.canvas.mode, this.canvas.widthCells, this.canvas.cellSize, whole,
+      this.canvas.mode, marginX(this.canvas), this.canvas.cellSize, whole,
       source.topology, source.bbox, isBarrierNode(source)];
     for (const stroke of strokes) refs.push(stroke.id,stroke.points,stroke.sketch);
     const cached = this.enclosureCellCache.get(node);

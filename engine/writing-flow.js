@@ -52,6 +52,18 @@ function writingContext(stroke, content, options = {}) {
       peers.push(other);
     }
   }
+  // Circling an existing word can look like an inline advance between its
+  // two halves. Only a recognized loop covering actual prior ink overrides
+  // writing protection. An adjacent letter O still belongs to the line.
+  if (peers.length && Math.min(a.maxX-a.minX,height) >= cell*3 && peers.some(({bbox:b}) =>
+      a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY)) {
+    const { detectEllipse, ellipseStrokeCoverage } = require("./primitives");
+    const loop = detectEllipse(stroke, options);
+    if (loop && peers.some(peer => peer.createdAt <= start(stroke) &&
+        ellipseStrokeCoverage(loop.ellipse, peer) + 1e-9 >= require("./stroke-selection").ELLIPSE_SELECTION_RATIO)) {
+      return {text:false,peers:[]};
+    }
+  }
   return {text:peers.length>0,peers};
 }
 

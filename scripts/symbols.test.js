@@ -56,9 +56,10 @@ test("calibration requires seven examples of every selected sign and ignores eve
 });
 
 test("symbol modes migrate old settings and keep suggestions separate from automatic replacement", () => {
-  expect(normalizeSymbolSettings().mode).toBe("auto");
+  expect(normalizeSymbolSettings().mode).toBe("off");
+  expect(normalizeSymbolSettings({ enabled: true }).mode).toBe("auto");
   expect(normalizeSymbolSettings({ enabled: false }).mode).toBe("off");
-  expect(normalizeSymbolSettings({ mode: "invalid" }).mode).toBe("auto");
+  expect(normalizeSymbolSettings({ mode: "invalid" }).mode).toBe("off");
   for (const mode of ["auto", "suggest", "off"]) {
     const engine = new GraphiteEngine({ cellSize: 16, deferPrimitives: true, symbols: { ...all, mode } });
     for (const points of ink("★")) engine.addStroke(points, { createdAt: 1000 });
@@ -730,15 +731,25 @@ test("thin retained symbols tolerate horizontal pen noise without stretching eit
   expect(matcher.recognize(strokes, {cellSize:32})?.symbol).toBe("∫");
 });
 
-test("a calibrated larger open bullet needs list context and cannot relabel an ordinary O", () => {
+test("large calibration cannot turn an O into a bullet or reserve it from ellipse fitting", () => {
   const sample=cleanSample({...seed("◦"),strokes:ink("◦",.5),cellSize:32});
   const matcher=new SymbolMatcher({samples:[sample]});
-  expect(matcher.recognize(ink("◦",.5),{cellSize:32})).toBeNull();
-  expect(matcher.recognize(ink("◦",.5),{cellSize:32,bulletLead:true})?.symbol).toBe("◦");
+  for(const cellSize of [16,32,78]) {
+    const marker=ink("◦",.2);
+    expect(matcher.recognize(marker,{cellSize})).toBeNull();
+    expect(matcher.recognizeCandidate(marker,{cellSize,bulletLead:true})?.symbol).toBe("◦");
+    expect(matcher.reservesPrimitive({points:marker[0]},"ellipse",cellSize)).toBe(true);
+    for(const axis of ["x","y"]) {
+      const larger=marker.map(path=>path.map(p=>({...p,[axis]:p[axis]*1.0005})));
+      expect(matcher.recognizeCandidate(larger,{cellSize,bulletLead:true})).toBeNull();
+      expect(matcher.reservesPrimitive({points:larger[0]},"ellipse",cellSize)).toBe(false);
+    }
+    expect(matcher.recognize(ink("◦",.5),{cellSize,bulletLead:true})).toBeNull();
+  }
 });
 
 test("standalone calibration accepts natural marker size without relabelling large circles or checkboxes",()=>{
-  const loop=Array.from({length:49},(_,i)=>({x:300+22*Math.cos(i*Math.PI/24),y:300+18*Math.sin(i*Math.PI/24)}));
+  const loop=Array.from({length:49},(_,i)=>({x:300+10*Math.cos(i*Math.PI/24),y:300+8*Math.sin(i*Math.PI/24)}));
   const sample=cleanSample({symbol:"◦",strokes:[loop],cellSize:16});
   for(const standaloneBullets of [false,true]){
     const engine=new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false,
@@ -933,15 +944,17 @@ test("recent symbol completion uses originals across worker previews, reload and
   } finally {background.close();}
 });
 
-test("calibrated filled bullets use raw size and dense pen length, including the old cutoff gap", () => {
+test("calibrated filled bullets use raw size up to and including 20 px", () => {
   const sample=cleanSample({symbol:"•",strokes:personalInk["•"]});
   const matcher=new SymbolMatcher({samples:[sample]});
-  for(const scale of [.18,1,1.2]) {
-    expect(matcher.recognize(personalInk["•"].map((vertices)=>negativeInk.points(vertices,scale)),{cellSize:32,bulletLead:true})?.symbol).toBe("•");
+  // The personal sample is 28 px tall before scaling.
+  for(const height of [5,20,20.01,28]) {
+    const paths=personalInk["•"].map(vertices=>negativeInk.points(vertices,height/28));
+    expect(matcher.recognizeCandidate(paths,{cellSize:32,bulletLead:true})?.symbol).toBe(height<=20?"•":undefined);
   }
   const engine=new GraphiteEngine({symbols:{enabled:true,standaloneBullets:true,samples:[sample]}});
   engine.setCanvas({mode:"free-dots"});
-  engine.addStroke(negativeInk.points(personalInk["•"][0]));engine.prepareSymbolStrokes();
+  engine.addStroke(negativeInk.points(personalInk["•"][0],20/28));engine.prepareSymbolStrokes();
   expect(engine.getContentStrokes()[0].symbol?.value).toBe("•");
   for(const vertices of negativeInk.digits["0"])expect(matcher.recognize([negativeInk.points(vertices)],{cellSize:32,bulletLead:true})).toBeNull();
   const tap=new GraphiteEngine({symbols:{enabled:true,samples:[sample]}});

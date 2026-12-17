@@ -1726,20 +1726,31 @@ var require_arrows = __commonJS((exports2, module2) => {
 // engine/paper.js
 var require_paper = __commonJS((exports2, module2) => {
   var { computeBBox } = require_geometry2();
-  var PAPER_WIDTH_CELLS = 40;
-  var PAPER_MARGIN_CELLS = 4;
+  var PAPER_WIDTH_PX = 640;
+  var PAPER_MARGIN_PX = 64;
   function normalizeCanvas(raw = {}, cellSize = 16) {
     if (!raw || typeof raw !== "object")
       raw = {};
-    return {
+    const canvas = {
       mode: raw.mode === "a4-grid" ? "a4-grid" : "free-dots",
-      widthCells: Number.isFinite(raw.widthCells) ? Math.max(8, Math.min(200, Math.round(raw.widthCells))) : PAPER_WIDTH_CELLS,
       cellSize: Number.isFinite(raw.cellSize) && raw.cellSize >= 4 && raw.cellSize <= 128 ? raw.cellSize : cellSize,
       height: Number.isFinite(raw.height) ? Math.max(400, raw.height) : 2400
     };
+    const cells = Number.isFinite(raw.widthCells) ? Math.max(8, Math.min(200, Math.round(raw.widthCells))) : 40;
+    if (canvas.mode === "free-dots")
+      return { ...canvas, widthCells: cells };
+    const legacy = !Number.isFinite(raw.widthPx) && Number.isFinite(raw.widthCells);
+    canvas.widthPx = legacy ? cells * canvas.cellSize : Number.isFinite(raw.widthPx) && raw.widthPx >= 32 && raw.widthPx <= 25600 ? raw.widthPx : PAPER_WIDTH_PX;
+    const margin = legacy ? 4 * canvas.cellSize : Number.isFinite(raw.marginPx) && raw.marginPx > 0 ? raw.marginPx : PAPER_MARGIN_PX;
+    canvas.marginPx = Math.min(canvas.widthPx / 2, margin);
+    return canvas;
   }
   function marginX(canvas) {
-    return canvas?.mode === "a4-grid" ? (canvas.widthCells - PAPER_MARGIN_CELLS) * canvas.cellSize : null;
+    return canvas?.mode === "a4-grid" ? canvas.widthPx - canvas.marginPx : null;
+  }
+  function marginCell(canvas) {
+    const edge = marginX(canvas);
+    return edge === null ? null : Math.ceil(edge / canvas.cellSize - 0.5);
   }
   function paperRegion(item, canvas) {
     const edge = marginX(canvas);
@@ -1808,7 +1819,83 @@ var require_paper = __commonJS((exports2, module2) => {
     }
     return result;
   }
-  module2.exports = { PAPER_WIDTH_CELLS, normalizeCanvas, marginX, paperRegion, samePaperRegion, magnetizeStroke, magnetizeLineEnd };
+  module2.exports = { PAPER_WIDTH_PX, PAPER_MARGIN_PX, normalizeCanvas, marginX, marginCell, paperRegion, samePaperRegion, magnetizeStroke, magnetizeLineEnd };
+});
+
+// engine/ellipse-growth.js
+var require_ellipse_growth = __commonJS((exports2, module2) => {
+  var ELLIPSE_SEGMENTS = 72;
+  var EDGE = Math.cos(Math.PI / ELLIPSE_SEGMENTS);
+  var NORMALS = Array.from({ length: ELLIPSE_SEGMENTS / 4 }, (_, i) => {
+    const angle = (2 * i + 1) * Math.PI / ELLIPSE_SEGMENTS;
+    return { x: Math.cos(angle), y: Math.sin(angle) };
+  });
+  function fitEllipseBounds(ellipse, paths) {
+    if (!paths.length)
+      return ellipse;
+    const cos = Math.cos(ellipse.rotation), sin = Math.sin(ellipse.rotation);
+    const local = [];
+    let left = -ellipse.rx, right = ellipse.rx, top = -ellipse.ry, bottom = ellipse.ry;
+    for (const { points, clearance } of paths)
+      for (const point of points) {
+        const dx = point.x - ellipse.cx, dy = point.y - ellipse.cy;
+        const x = dx * cos + dy * sin, y = -dx * sin + dy * cos;
+        local.push({ x, y, clearance });
+        left = Math.min(left, x - clearance);
+        right = Math.max(right, x + clearance);
+        top = Math.min(top, y - clearance);
+        bottom = Math.max(bottom, y + clearance);
+      }
+    let rx = (right - left) / 2, ry = (bottom - top) / 2;
+    let cx = (right + left) / 2, cy = (bottom + top) / 2;
+    let centered;
+    for (let pass = 0;pass < 64; pass++) {
+      let worst, edge, excess = 0.000000001;
+      const minor = Math.min(rx, ry);
+      let planes;
+      for (const point of local) {
+        const x2 = Math.abs(point.x - cx), y2 = Math.abs(point.y - cy);
+        const safe = EDGE - point.clearance / minor;
+        if (safe > 0 && (x2 / rx) ** 2 + (y2 / ry) ** 2 <= safe * safe)
+          continue;
+        planes ||= NORMALS.map((n2) => ({ n: n2, x: n2.x / rx, y: n2.y / ry, length: Math.hypot(n2.x / rx, n2.y / ry) }));
+        for (const plane of planes) {
+          const error = plane.x * x2 + plane.y * y2 + point.clearance * plane.length - EDGE;
+          if (error > excess) {
+            excess = error;
+            worst = point;
+            edge = plane;
+          }
+        }
+      }
+      if (!worst)
+        break;
+      if (pass === 0) {
+        const scale = 1 + excess / EDGE;
+        centered = { cx, cy, rx: rx * scale, ry: ry * scale };
+      }
+      const x = worst.x - cx, y = worst.y - cy, { n, length } = edge;
+      const both = excess / (EDGE + n.x + n.y);
+      const single = (gain) => gain > excess ? excess / (gain - excess) : Infinity;
+      const onlyX = single(n.x + edge.x * Math.abs(x) + worst.clearance * (length - edge.y));
+      const onlyY = single(n.y + edge.y * Math.abs(y) + worst.clearance * (length - edge.x));
+      const growBoth = both * (2 + both) < Math.min(onlyX, onlyY);
+      const dx = rx * (growBoth ? both : onlyX <= onlyY ? onlyX : 0);
+      const dy = ry * (growBoth ? both : onlyY < onlyX ? onlyY : 0);
+      cx += x < 0 ? -dx : dx;
+      cy += y < 0 ? -dy : dy;
+      rx += dx;
+      ry += dy;
+      if (rx * ry >= centered.rx * centered.ry || pass === 63) {
+        ({ cx, cy, rx, ry } = centered);
+        break;
+      }
+    }
+    if (rx === ellipse.rx && ry === ellipse.ry)
+      return ellipse;
+    return { ...ellipse, cx: ellipse.cx + cx * cos - cy * sin, cy: ellipse.cy + cx * sin + cy * cos, rx, ry };
+  }
+  module2.exports = { ELLIPSE_SEGMENTS, fitEllipseBounds };
 });
 
 // engine/recognition-options.js
@@ -1864,70 +1951,6 @@ var require_recognition_options = __commonJS((exports2, module2) => {
   }
   var presetFactor = (preset) => preset === "strict" ? 0.8 : preset === "soft" ? 1.2 : 1;
   module2.exports = { RECOGNITION_DEFAULTS, normalizeRecognition, recognitionFor, primitiveEnabled, presetFactor };
-});
-
-// engine/ellipse-growth.js
-var require_ellipse_growth = __commonJS((exports2, module2) => {
-  function fitEllipseBounds(ellipse, points, clearance) {
-    if (!points.length)
-      return ellipse;
-    const cos = Math.cos(ellipse.rotation), sin = Math.sin(ellipse.rotation);
-    const local = points.map((point) => {
-      const x2 = point.x - ellipse.cx, y2 = point.y - ellipse.cy;
-      return { x: x2 * cos + y2 * sin, y: -x2 * sin + y2 * cos };
-    });
-    const bounds = { left: -ellipse.rx, right: ellipse.rx, top: -ellipse.ry, bottom: ellipse.ry };
-    const rho = (point, box) => Math.hypot((point.x - (box.left + box.right) / 2) / Math.max(0.000001, (box.right - box.left) / 2 - clearance), (point.y - (box.top + box.bottom) / 2) / Math.max(0.000001, (box.bottom - box.top) / 2 - clearance));
-    let changed = false;
-    for (let pass = 0;pass < 64; pass++) {
-      let worst = null, error = 1 + 0.000000001;
-      for (const point of local) {
-        const value = rho(point, bounds);
-        if (value > error) {
-          worst = point;
-          error = value;
-        }
-      }
-      if (!worst)
-        break;
-      const x2 = worst.x - (bounds.left + bounds.right) / 2, y2 = worst.y - (bounds.top + bounds.bottom) / 2;
-      const sx = x2 < 0 ? "left" : "right", sy = y2 < 0 ? "top" : "bottom";
-      const rx = Math.max(0.000001, (bounds.right - bounds.left) / 2 - clearance);
-      const ry = Math.max(0.000001, (bounds.bottom - bounds.top) / 2 - clearance);
-      const u = Math.abs(x2) / rx, v = Math.abs(y2) / ry;
-      const choices = [];
-      const propose = (growX, growY) => {
-        if (![growX, growY].every((value) => Number.isFinite(value) && value >= 0))
-          return;
-        const box = { ...bounds };
-        box[sx] += Math.sign(x2 || 1) * growX;
-        box[sy] += Math.sign(y2 || 1) * growY;
-        choices.push({ box, cost: (box.right - box.left) * (box.bottom - box.top) });
-      };
-      if (v < 1)
-        propose(Math.max(0, 2 * rx * ((u + 1) / (1 + Math.sqrt(1 - v * v)) - 1)) + 0.0000001, 0);
-      if (u < 1)
-        propose(0, Math.max(0, 2 * ry * ((v + 1) / (1 + Math.sqrt(1 - u * u)) - 1)) + 0.0000001);
-      const scale = u + v + 2 - Math.sqrt(2 * (u + 1) * (v + 1));
-      propose(2 * rx * Math.max(0, scale - 1) + 0.0000001, 2 * ry * Math.max(0, scale - 1) + 0.0000001);
-      choices.sort((a, b) => a.cost - b.cost);
-      if (!choices.length)
-        break;
-      Object.assign(bounds, choices[0].box);
-      changed = true;
-    }
-    if (!changed)
-      return ellipse;
-    const x = (bounds.left + bounds.right) / 2, y = (bounds.top + bounds.bottom) / 2;
-    return {
-      ...ellipse,
-      cx: ellipse.cx + x * cos - y * sin,
-      cy: ellipse.cy + x * sin + y * cos,
-      rx: (bounds.right - bounds.left) / 2,
-      ry: (bounds.bottom - bounds.top) / 2
-    };
-  }
-  module2.exports = { fitEllipseBounds };
 });
 
 // engine/stroke-selection.js
@@ -2339,6 +2362,8 @@ var require_primitives = __commonJS((exports2, module2) => {
   var { continuousArrow } = require_arrows();
   var { magnetizeStroke, magnetizeLineEnd } = require_paper();
   var { numericStroke } = require_ink_guard();
+  var { baseStrokeWidth } = require_ink_style();
+  var { ELLIPSE_SEGMENTS, fitEllipseBounds } = require_ellipse_growth();
   var analysisGeometry = new WeakMap;
   var { primitiveEnabled, presetFactor } = require_recognition_options();
   function analysisStroke(stroke) {
@@ -2374,10 +2399,11 @@ var require_primitives = __commonJS((exports2, module2) => {
     ellipseMinAspect: 0.2,
     ellipseCoverageGapDeg: 50,
     ellipseClosingDot: 0,
-    ellipseSmoothPoints: 72,
-    ellipseClearancePx: 3,
+    ellipseSmoothPoints: ELLIPSE_SEGMENTS,
+    ellipseClearancePx: 10,
     ellipseEnclosureRatio: 0.7,
     ellipseMaxExpansionScale: 1.6,
+    ellipseMaxWritingScale: 3,
     waveMinLengthCells: 4,
     waveMinCycles: 1.5,
     waveMaxCycles: 20,
@@ -3549,7 +3575,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       rotation: 0.5 * Math.atan2(b, a - c) + Math.PI / 2
     };
   }
-  function sampleEllipse(ellipse, count = 72) {
+  function sampleEllipse(ellipse, count = ELLIPSE_SEGMENTS) {
     const points = [];
     const cosR = Math.cos(ellipse.rotation);
     const sinR = Math.sin(ellipse.rotation);
@@ -3732,7 +3758,10 @@ var require_primitives = __commonJS((exports2, module2) => {
   }
   function expandEllipseToPoints(ellipse, points, options = {}) {
     const clearance = Number.isFinite(options.clearancePx) ? Math.max(0, options.clearancePx) : PRIMITIVE_DEFAULTS.ellipseClearancePx;
-    const expanded = require_ellipse_growth().fitEllipseBounds(ellipse, points, clearance);
+    return fitEllipsePaths(ellipse, [{ points, clearance }]);
+  }
+  function fitEllipsePaths(ellipse, paths) {
+    const expanded = fitEllipseBounds(ellipse, paths);
     return {
       ellipse: expanded,
       points: sampleEllipse(expanded, PRIMITIVE_DEFAULTS.ellipseSmoothPoints)
@@ -3819,6 +3848,15 @@ var require_primitives = __commonJS((exports2, module2) => {
     }
     return entry;
   }
+  function enclosedWriting(base, stroke, visual, values) {
+    if (stroke.primitive || stroke.barrier || stroke.symbol || stroke.arrow || stroke.sketch || values.scale > PRIMITIVE_DEFAULTS.ellipseMaxWritingScale)
+      return false;
+    const coverage = values.coverage ??= ellipseStrokeCoverage(base, visual);
+    if (coverage + 0.000000001 < require_stroke_selection().ELLIPSE_SELECTION_RATIO)
+      return false;
+    const { minX, maxX, minY, maxY } = visual.bbox;
+    return values.cursive ??= !visual.points.some((point, i) => i && point.move) && strokeLength(visual) > 1.8 * Math.hypot(maxX - minX, maxY - minY);
+  }
   function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     const base = options.baseEllipse || ellipse;
     const maxScale = Number.isFinite(options.maxExpansionScale) ? Math.max(1, options.maxExpansionScale) : PRIMITIVE_DEFAULTS.ellipseMaxExpansionScale;
@@ -3866,7 +3904,9 @@ var require_primitives = __commonJS((exports2, module2) => {
         candidates.add(stroke);
       }
     }
-    const points = [];
+    const paths = [];
+    const width = (stroke) => stroke && options.widths ? options.widths.width(stroke) : baseStrokeWidth(stroke);
+    const inset = clearance + width(options.ellipseStroke) / 2;
     for (const stroke of candidates) {
       const visual = ink.get(stroke), values = measure(visual);
       if (values.scale === undefined) {
@@ -3875,13 +3915,11 @@ var require_primitives = __commonJS((exports2, module2) => {
           scale = Math.max(scale, ellipseRho(base, point));
         values.scale = scale;
       }
-      const requiredScale = values.scale + clearance / Math.min(base.rx, base.ry);
-      if (owned.has(stroke) || requiredScale <= maxScale) {
-        for (const point of ink.get(stroke).points)
-          points.push(point);
+      if (owned.has(stroke) || values.scale <= maxScale || !Number.isFinite(options.maxExpansionScale) && enclosedWriting(base, stroke, visual, values)) {
+        paths.push({ points: visual.points, clearance: inset + width(stroke) / 2 });
       }
     }
-    return expandEllipseToPoints(ellipse, points, options);
+    return fitEllipsePaths(ellipse, paths);
   }
   function straightenEllipseStroke(stroke, options = {}) {
     const shape = detectEllipse(stroke, options);
@@ -5659,7 +5697,7 @@ var require_clustering = __commonJS((exports2, module2) => {
     strokeEndTime,
     strokeTimeKnown
   } = require_geometry2();
-  var { samePaperRegion } = require_paper();
+  var { marginX, samePaperRegion } = require_paper();
   var CLUSTER_DEFAULTS = {
     xRadiusFast: 64,
     xRadiusSlow: 24,
@@ -5762,7 +5800,7 @@ var require_clustering = __commonJS((exports2, module2) => {
       config.yRadius,
       config.fastTimeGapMs,
       config.canvas?.mode,
-      config.canvas?.widthCells,
+      marginX(config.canvas),
       config.canvas?.cellSize
     ];
     const reuse = cache && cache.refs && cache.refs.length <= strokes.length && settings.every((value, i) => value === cache.settings[i]) && cache.refs.every((ref, i) => {
@@ -9689,6 +9727,7 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
   var { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require_symbol_catalog();
   var { freezeSettings } = require_immutable_settings();
   var MIN_EXAMPLES = 7;
+  var DEFAULT_SYMBOL_MODE = "off";
   var normalizedSettings = new WeakMap;
   function cleanSample(raw, source = "personal") {
     if (!raw || !CATALOG.has(raw.symbol) || !Array.isArray(raw.strokes) || raw.strokes.length < 1 || raw.strokes.length > 12)
@@ -9730,7 +9769,7 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
     if (!raw || typeof raw !== "object")
       raw = {};
     const trusted = previous && normalizedSettings.get(previous);
-    const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : "auto";
+    const mode = raw.enabled === false ? "off" : ["auto", "suggest", "off"].includes(raw.mode) ? raw.mode : raw.enabled === true ? "auto" : DEFAULT_SYMBOL_MODE;
     const value = {
       version: 2,
       enabled: mode !== "off",
@@ -9783,7 +9822,7 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
       templates: samples.map((sample) => ({ ...sample, pack: CATALOG.get(sample.symbol)?.pack }))
     }, null, 2);
   }
-  module2.exports = { MIN_EXAMPLES, cleanSample, normalizeSymbolSettings, migrateSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };
+  module2.exports = { MIN_EXAMPLES, DEFAULT_SYMBOL_MODE, cleanSample, normalizeSymbolSettings, migrateSymbolSettings, sampleCounts, missingCalibration, importSamples, exportSamples };
 });
 
 // engine/document.js
@@ -9792,7 +9831,7 @@ var require_document = __commonJS((exports2, module2) => {
   var { drain } = require_cooperative();
   var { CLUSTER_DEFAULTS, clusterSteps, shouldMerge, summarizeCluster } = require_clustering();
   var { ellipseContainsStroke } = require_primitives();
-  var { normalizeCanvas, marginX, paperRegion, samePaperRegion } = require_paper();
+  var { normalizeCanvas, marginX, marginCell, paperRegion, samePaperRegion } = require_paper();
   var { normalizeSymbol } = require_symbol_data();
   var { normalizeStrokeLinks, pruneStrokeLinks } = require_stroke_links();
   var { normalizeFileLinks } = require_file_links();
@@ -10373,7 +10412,7 @@ var require_document = __commonJS((exports2, module2) => {
           this.smoothingCells,
           this.blockingMaxGapCells,
           this.canvas.mode,
-          this.canvas.widthCells,
+          marginX(this.canvas),
           this.canvas.cellSize,
           this.barrierCells,
           node.kind,
@@ -10610,7 +10649,7 @@ var require_document = __commonJS((exports2, module2) => {
         }
       }
       if (!isBarrierNode(node) && options.applyPaperClip !== false && marginX(this.canvas) !== null) {
-        const edgeCell = this.canvas.widthCells - 4;
+        const edgeCell = marginCell(this.canvas);
         const region = paperRegion(node.bbox ? node : { ...node, bbox: bboxOfStrokes(node.strokes || []) }, this.canvas);
         for (const key of cells) {
           const [cx] = parseCellKey(key);
@@ -10629,7 +10668,7 @@ var require_document = __commonJS((exports2, module2) => {
         if (!node.strokes?.some((stroke) => stroke.sketch))
           subtractCells(field, this.barrierCells);
         if (marginX(this.canvas) !== null) {
-          const edgeCell = this.canvas.widthCells - 4;
+          const edgeCell = marginCell(this.canvas);
           const region = paperRegion(node, this.canvas);
           for (const key of field) {
             const [cx] = parseCellKey(key);
@@ -10646,7 +10685,7 @@ var require_document = __commonJS((exports2, module2) => {
         this.cellSize,
         this.paddingCells,
         this.canvas.mode,
-        this.canvas.widthCells,
+        marginX(this.canvas),
         this.canvas.cellSize,
         this.barrierCells
       ];
@@ -10684,7 +10723,7 @@ var require_document = __commonJS((exports2, module2) => {
         subtractCells(cells, barrierCells);
       };
       const paddingCells = this.getPaddingCells();
-      const edgeCell = marginX(this.canvas) === null ? null : this.canvas.widthCells - 4;
+      const edgeCell = marginCell(this.canvas);
       for (const [sketch, layer] of layers)
         for (const cells of [layer.content, layer.margin]) {
           if (!cells.size)
@@ -11356,7 +11395,7 @@ var require_document = __commonJS((exports2, module2) => {
         this.smoothingCells,
         this.blockingMaxGapCells,
         this.canvas.mode,
-        this.canvas.widthCells,
+        marginX(this.canvas),
         this.canvas.cellSize,
         whole,
         source.topology,
@@ -11876,6 +11915,7 @@ var require_pipeline = __commonJS((exports2, module2) => {
   var { paperRegion } = require_paper();
   var { inheritWaveColor } = require_alternative_targets();
   var { isFieldBarrier } = require_field_policy();
+  var { StrokeWidthModifiers } = require_stroke_width_modifiers();
   var EMPTY_RECORD = { nodes: [], strokes: [] };
 
   class CompilePipeline {
@@ -11925,6 +11965,7 @@ var require_pipeline = __commonJS((exports2, module2) => {
           inheritWaveColor(item.stroke, { strokes, cellSize: this.document.cellSize });
       }
       const groups = primitive.shapes.some((item) => item.shape.kind === "ellipse") && (yield* this.document.ellipseGroupSteps(draft));
+      const widths = groups && new StrokeWidthModifiers(this);
       const grown = new Set;
       for (const item of primitive.shapes) {
         yield;
@@ -11938,13 +11979,14 @@ var require_pipeline = __commonJS((exports2, module2) => {
         const content = ellipseGroups.flatMap((group) => group.strokes).filter((stroke) => stroke.id !== item.stroke.id);
         const expanded = expandEllipseToStrokes(item.shape.ellipse, content, {
           baseEllipse: item.stroke.ellipseBase || item.shape.ellipse,
+          ellipseStroke: item.stroke,
+          widths,
           ellipseId: item.stroke.id,
           enclosurePoints: item.stroke.originalStrokes?.[0]?.points,
           groups: ellipseGroups
         });
-        if (expanded.ellipse.rx <= item.shape.ellipse.rx + 0.01 && expanded.ellipse.ry <= item.shape.ellipse.ry + 0.01) {
+        if (expanded.ellipse === item.shape.ellipse)
           continue;
-        }
         item.shape = {
           ...item.shape,
           ellipse: expanded.ellipse,
@@ -12400,18 +12442,39 @@ var require_snapping = __commonJS((exports2, module2) => {
   module2.exports = { snapPrimitiveStroke };
 });
 
+// engine/scratch-sensitivity.js
+var require_scratch_sensitivity = __commonJS((exports2, module2) => {
+  var DEFAULT_SCRATCH_SENSITIVITY = 27;
+  function normalizeScratchSensitivity(value) {
+    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : DEFAULT_SCRATCH_SENSITIVITY;
+  }
+  module2.exports = { DEFAULT_SCRATCH_SENSITIVITY, normalizeScratchSensitivity };
+});
+
 // engine/scratch-motion.js
 var require_scratch_motion = __commonJS((exports2, module2) => {
   var { computeBBox, strokeLength } = require_geometry2();
   var { pointSegmentDistanceSq } = require_primitives();
+  var { normalizeScratchSensitivity } = require_scratch_sensitivity();
   var BEND = Math.PI / 5;
-  var MIN_TURN_SUM = 6 * Math.PI * 7 / 9;
   var ABRUPT_RADIUS = 0.1;
   var SEARCH_BUDGET = 262144;
   var CORNER_COST = 24;
   var WORK_PER_SAMPLE = 256;
-  function createScratchMotion() {
-    return { length: 0, dx: 0, dy: 0, turnSum: 0, possibleAbrupt: 0, nextCheck: 0, work: null };
+  function thresholds(sensitivity) {
+    const bias = (normalizeScratchSensitivity(sensitivity) - 50) / 50;
+    const strict = Math.max(0, -bias), minTurns = bias >= 0.5 ? 5 : 6;
+    return {
+      minTurns,
+      minTurnSum: minTurns * Math.PI * 7 / 9,
+      fastMs: 50 - 20 * strict,
+      crispVariation: 0.1 - 0.05 * strict,
+      maxVariation: 0.25 + 0.05 * Math.max(0, bias),
+      earlyVariation: 0.1 + 0.1 * Math.max(0, bias - 0.5)
+    };
+  }
+  function createScratchMotion(sensitivity) {
+    return { limits: thresholds(sensitivity), length: 0, dx: 0, dy: 0, turnSum: 0, possibleAbrupt: 0, nextCheck: 0, work: null };
   }
   function advanceScratch(motion, points, end, box) {
     const point = points[end];
@@ -12424,7 +12487,8 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     if (!distance)
       return null;
     motion.length += distance;
-    if (motion.turnSum < MIN_TURN_SUM || motion.possibleAbrupt < 2) {
+    const { minTurns, minTurnSum } = motion.limits;
+    if (motion.turnSum < minTurnSum || motion.possibleAbrupt < 2) {
       const dot = motion.dx * dx + motion.dy * dy;
       if (distance < ABRUPT_RADIUS)
         motion.possibleAbrupt = 2;
@@ -12435,9 +12499,9 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       motion.dx = dx;
       motion.dy = dy;
     }
-    if (end < 7 || motion.possibleAbrupt < 2 || motion.turnSum < MIN_TURN_SUM || motion.length < 60 || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18)
+    if (end < minTurns + 1 || motion.possibleAbrupt < 2 || motion.turnSum < minTurnSum || motion.length < 60 || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18)
       return null;
-    const work = motion.work ||= createWorkspace();
+    const work = motion.work ||= createWorkspace(motion.limits);
     const before = work.remaining;
     const scratch = detectScratch(points, end, work);
     if (work.remaining <= 0)
@@ -12447,17 +12511,18 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     }
     return scratch;
   }
-  function analyzeEraseGesture(points) {
-    if (!Array.isArray(points) || points.length < 8 || points.some((point) => point.move))
+  function analyzeEraseGesture(points, sensitivity) {
+    const limits = thresholds(sensitivity);
+    if (!Array.isArray(points) || points.length < limits.minTurns + 2 || points.some((point) => point.move))
       return null;
     const bbox = computeBBox(points);
     if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18 || strokeLength({ points }) < 60)
       return null;
-    const scratch = detectScratch(points, points.length - 1, createWorkspace());
+    const scratch = detectScratch(points, points.length - 1, createWorkspace(limits));
     return scratch ? { points, bbox, ...scratch, sharp: true } : null;
   }
-  function createWorkspace() {
-    return { remaining: SEARCH_BUDGET, stack: [], fine: [], medium: [], coarse: [], broad: [], wide: [], merged: [], turns: [] };
+  function createWorkspace(limits) {
+    return { limits, remaining: SEARCH_BUDGET, stack: [], fine: [], medium: [], coarse: [], broad: [], wide: [], merged: [], turns: [] };
   }
   function splitCorners(points, end, work) {
     const { stack, fine, medium, coarse, broad, wide } = work;
@@ -12513,14 +12578,15 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
   function detectScratch(points, end, work) {
     if (!splitCorners(points, end, work))
       return null;
-    const { fine, medium, coarse, broad, wide, turns } = work;
-    if (fine.length < 8)
+    const { fine, medium, coarse, broad, wide } = work;
+    if (fine.length < work.limits.minTurns + 2)
       return null;
-    return scratchReversals(points, coarse, end, turns, false) || fine.length !== coarse.length && scratchReversals(points, fine, end, turns, false) || broad.length !== coarse.length && scratchReversals(points, broad, end, turns, false) || mergedScratch(points, coarse, end, work) || fine.length !== coarse.length && mergedScratch(points, fine, end, work) || medium.length !== coarse.length && medium.length !== fine.length && mergedScratch(points, medium, end, work) || wide.length !== coarse.length && mergedScratch(points, wide, end, work) || null;
+    return scratchReversals(points, coarse, end, work, false) || fine.length !== coarse.length && scratchReversals(points, fine, end, work, false) || broad.length !== coarse.length && scratchReversals(points, broad, end, work, false) || mergedScratch(points, coarse, end, work) || fine.length !== coarse.length && mergedScratch(points, fine, end, work) || medium.length !== coarse.length && medium.length !== fine.length && mergedScratch(points, medium, end, work) || wide.length !== coarse.length && mergedScratch(points, wide, end, work) || null;
   }
-  function mergedScratch(points, corners, end, { merged, turns }) {
-    if (corners.length < 8)
+  function mergedScratch(points, corners, end, work) {
+    if (corners.length < work.limits.minTurns + 2)
       return null;
+    const { merged } = work;
     merged.length = 0;
     merged.push(0);
     let a = points[0];
@@ -12533,11 +12599,12 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       a = b;
     }
     merged.push(end);
-    return scratchReversals(points, merged, end, turns, true);
+    return scratchReversals(points, merged, end, work, true);
   }
-  function retracesBand(start, turns, crisp) {
+  function retracesBand(start, turns, crisp, early) {
     let axisX = 0, axisY = 0, shortest = Infinity, longest = 0;
-    for (let i = 1;i < 6; i++) {
+    const sweeps = early ? 4 : 5;
+    for (let i = 1;i <= sweeps; i++) {
       const dx2 = turns[i].x - turns[i - 1].x, dy2 = turns[i].y - turns[i - 1].y;
       axisX += i % 2 ? dx2 : -dx2;
       axisY += i % 2 ? dy2 : -dy2;
@@ -12545,8 +12612,13 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       shortest = Math.min(shortest, lengthSq);
       longest = Math.max(longest, lengthSq);
     }
-    if (crisp && longest <= shortest * 1.25 ** 2)
+    if (crisp && longest <= shortest * (early ? 1.15 : 1.25) ** 2)
       return true;
+    if (early) {
+      const dx2 = turns[4].x - turns[0].x, dy2 = turns[4].y - turns[0].y;
+      const lengthSq = axisX * axisX + axisY * axisY;
+      return lengthSq > 0 && longest <= shortest * 1.35 ** 2 && Math.abs(dx2 * axisY - dy2 * axisX) <= 0.08 * lengthSq;
+    }
     if (longest > shortest * 1.8 ** 2) {
       const entry = turns[1].t - turns[0].t;
       const middle = Math.max(turns[2].t - turns[1].t, turns[3].t - turns[2].t, turns[4].t - turns[3].t);
@@ -12575,16 +12647,19 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       return false;
     return drift <= 0.11 + (initial / final - 1) / 6;
   }
-  function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares, start, turns) {
+  function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares, start, { turns, limits }) {
+    const early = count === 5;
     if (!Number.isFinite(sum))
-      return !merged;
+      return !merged && !early;
     const mean = sum / (count - 1);
     const variation = Math.sqrt(Math.max(0, sumSquares / (count - 1) - mean * mean)) / mean;
-    const crisp = !merged && abrupt === count && variation <= 0.1;
-    const fast = !merged && mean <= 50;
-    if (!crisp && !fast && !(angleSum / count >= Math.PI * 8 / 9 && variation <= 0.25))
+    const crisp = !merged && abrupt === count && variation <= limits.crispVariation;
+    const fast = !merged && mean <= limits.fastMs;
+    if (!crisp && !fast && !(angleSum / count >= Math.PI * 8 / 9 && variation <= limits.maxVariation))
       return false;
-    return fast && mean <= 30 || retracesBand(start, turns, crisp);
+    if (early && variation > limits.earlyVariation)
+      return false;
+    return !early && fast && mean <= 30 || retracesBand(start, turns, crisp, early);
   }
   function nearCorner(points, end, index, direction, remaining) {
     let point = points[index];
@@ -12609,8 +12684,9 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     const a = nearCorner(points, end, index, -1, radius), c = nearCorner(points, end, index, 1, radius);
     return (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) < 0;
   }
-  function scratchReversals(points, corners, end, turns, merged) {
-    if (corners.length < 8)
+  function scratchReversals(points, corners, end, work, merged) {
+    const { turns, limits } = work;
+    if (corners.length < limits.minTurns + 2)
       return null;
     let reversals = 0, sharp = 0, abrupt = 0, previousSign = 0, previousAngle = 0;
     let xx = 0, xy = 0, yy = 0, angleSum = 0, bends = 0;
@@ -12656,12 +12732,12 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
         sharp++;
       if (sharpTurn(points, end, rawIndex, ABRUPT_RADIUS))
         abrupt++;
-      if (reversals < 6 || reversals < bends * 0.8 || abrupt < 2)
+      if (reversals < limits.minTurns || reversals < bends * 0.8 || abrupt < 2)
         continue;
       const alignment = Math.hypot(xx - yy, 2 * xy) / (xx + yy);
       const deliberate = angleSum / reversals >= Math.PI * 5 / 6 && alignment > 0.85 && (sharp >= 5 || sharp >= 4 && alignment > 0.92);
       const angularZigzag = sharp >= reversals * 0.9 && angleSum / reversals >= Math.PI * 7 / 9 && alignment > 0.75;
-      if ((deliberate || angularZigzag) && confirmsRhythm(merged, reversals, angleSum, abrupt, sum, sumSquares, points[0], turns)) {
+      if ((deliberate || angularZigzag) && confirmsRhythm(merged, reversals, angleSum, abrupt, sum, sumSquares, points[0], work)) {
         return { reversals, endIndex: rawIndex };
       }
     }
@@ -12906,7 +12982,7 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
         first: points[0],
         bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
         targets: new WeakMap,
-        motion: state.active ? null : createScratchMotion()
+        motion: state.active ? null : createScratchMotion(state.sensitivity)
       };
       contactCaches.set(state, cache);
     }
@@ -12950,6 +13026,9 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
   function previewEraseRegions(points, state) {
     return state?.active ? eraseRegions(points, state).map((region) => region.points) : [];
   }
+  function eraseTolerance(width) {
+    return 3 + Math.max(0, width - 2) / 2;
+  }
   function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
     if (!Array.isArray(points) || points.length < 2)
       return [];
@@ -12966,7 +13045,7 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     const tails = new Map;
     const touching = strokes.filter((stroke) => {
       const bbox = stroke.bbox || computeBBox(stroke.points);
-      const tolerance = 3 + Math.max(0, widthFor(stroke) - 2) / 2;
+      const tolerance = eraseTolerance(widthFor(stroke));
       const previous = cache?.targets.get(stroke);
       const reusable = previous?.points === stroke.points && previous.tolerance === tolerance;
       if (reusable && (previous.touching || previous.regionVersion === regionVersion && (previous.enclosed || previous.count === points.length)))
@@ -12995,7 +13074,7 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
       return pathTouchesPolygons(points, polygons) || regions.length && polygonsTouchEraseRegions(polygons, regions);
     }).map((mark) => mark.id);
   }
-  module2.exports = { analyzeEraseGesture, activateEraseGesture, findEraseTargets, findHighlightEraseTargets, previewEraseRegions };
+  module2.exports = { analyzeEraseGesture, activateEraseGesture, eraseTolerance, findEraseTargets, findHighlightEraseTargets, previewEraseRegions };
 });
 
 // engine/handwriting-profiles.json
@@ -13323,6 +13402,7 @@ var require_gesture_grammar = __commonJS((exports2, module2) => {
 // engine/bullet-guard.js
 var require_bullet_guard = __commonJS((exports2, module2) => {
   var { penPaths, samplePath } = require_gesture_tokens();
+  var MAX_BULLET_SIZE_PX = 20;
   var distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   function bulletMotion(strokes, cellSize = 32) {
     const paths = penPaths(strokes), all = paths.flat();
@@ -13330,6 +13410,8 @@ var require_bullet_guard = __commonJS((exports2, module2) => {
       return { tap: false, loop: false };
     const xs = all.map((p) => p.x), ys = all.map((p) => p.y);
     const width = Math.max(...xs) - Math.min(...xs), height = Math.max(...ys) - Math.min(...ys), size = Math.max(width, height);
+    if (size > MAX_BULLET_SIZE_PX)
+      return { tap: false, loop: false };
     const length = paths.reduce((s, p) => s + p.slice(1).reduce((n, q, i) => n + distance(p[i], q), 0), 0);
     const tap = paths.length === 1 && size <= Math.min(1.5, cellSize * 0.06) && length <= Math.max(0.5, size * 2.5);
     if (tap || size < 0.5)
@@ -13374,7 +13456,7 @@ var require_bullet_guard = __commonJS((exports2, module2) => {
     }
     return { tap: false, loop: false };
   }
-  module2.exports = { bulletMotion };
+  module2.exports = { bulletMotion, MAX_BULLET_SIZE_PX };
 });
 
 // engine/bounded-cache.js
@@ -13500,7 +13582,7 @@ var require_symbol_matcher = __commonJS((exports2, module2) => {
   var subset = require_recognition_subset();
   var handwriting = require_handwriting_profiles();
   var { GestureGrammar, gestureStructure } = require_gesture_grammar();
-  var { bulletMotion } = require_bullet_guard();
+  var { bulletMotion, MAX_BULLET_SIZE_PX } = require_bullet_guard();
   var { strokeDistance } = require_geometry2();
   var { BoundedCache } = require_bounded_cache();
   var { replacementAllowed, doubleArrowStructure } = require_symbol_admissibility();
@@ -14282,6 +14364,10 @@ var require_symbol_matcher = __commonJS((exports2, module2) => {
       this.pendingPaths.set(stroke.points, { cellSize, pending });
       return pending;
     }
+    maxCircleSize(cellSize, useCalibration) {
+      const limit = useCalibration ? Math.max(cellSize * 0.85, this.calibratedCircleSize, Math.min(cellSize * 1.75, this.hollowBulletSize)) : cellSize * 0.85;
+      return Math.min(MAX_BULLET_SIZE_PX, limit);
+    }
     reservesPrimitive(stroke, kind, cellSize) {
       if (stroke.primitive || stroke.preserveInk)
         return false;
@@ -14295,7 +14381,7 @@ var require_symbol_matcher = __commonJS((exports2, module2) => {
       if (kind === "rectangle")
         return this.enabled.has("□") && box.aspect > 0.7 && box.aspect < 1.4 && box.size <= Math.max(cellSize * 2.5, Math.min(cellSize * 5, (this.personalMaxSize.get("□") || 0) * 1.3));
       if (kind === "ellipse")
-        return this.enabled.has("◦") && box.size <= Math.max(cellSize * 0.85, this.calibratedCircleSize, Math.min(cellSize * 1.75, this.hollowBulletSize));
+        return this.enabled.has("◦") && box.size <= this.maxCircleSize(cellSize, true);
       if (kind === "angle" && this.settings.handwritingProfiles !== false) {
         const profile = this.handwritingMatch([stroke]);
         return profile?.positive?.label === "∠" && profile.positive.distance < 0.07 && (!profile.negative || profile.positive.distance + 0.012 < profile.negative.distance);
@@ -14530,7 +14616,7 @@ var require_symbol_matcher = __commonJS((exports2, module2) => {
       const motion = options.bulletLead ? bulletMotion(strokes, cellSize) : { tap: false, loop: false };
       const simpleLoop = isSimpleLoop(originalPaths, box);
       const hollowBullet = isHollowBullet(originalPaths, box);
-      const maxCircleSize = options.bulletLead || options.isolated ? Math.max(cellSize * 0.85, this.calibratedCircleSize, Math.min(cellSize * 1.75, this.hollowBulletSize)) : cellSize * 0.85;
+      const maxCircleSize = this.maxCircleSize(cellSize, options.bulletLead || options.isolated);
       if (this.enabled.has("◦") && hollowBullet && motion.loop && options.bulletLead && box.size >= cellSize * 0.18 && box.size <= maxCircleSize) {
         return { symbol: "◦", confidence: 1, source: "geometry", distance: 0 };
       }
@@ -14716,12 +14802,12 @@ var require_symbols = __commonJS((exports2, module2) => {
   var { SymbolMatcher } = require_symbol_matcher();
   var { DEFAULT_TEMPLATES } = require_symbol_catalog();
   var { computeBBox, bboxOfStrokes, boxesWithinDistance } = require_geometry2();
-  var { samePaperRegion } = require_paper();
+  var { marginX, samePaperRegion } = require_paper();
   var { featherPaths, fitSymbolPaths } = require_feather();
   var { originIds, canCombineSources } = require_stroke_identity();
   var { sameInkKind, isComment } = require_comment_ink();
   var { replacementAllowed } = require_symbol_admissibility();
-  var { bulletMotion } = require_bullet_guard();
+  var { bulletMotion, MAX_BULLET_SIZE_PX } = require_bullet_guard();
   var MAX_GAP_MS = 4000;
   function cleanSymbolPaths(symbol, bbox, cellSize) {
     const feather = featherPaths(symbol, bbox);
@@ -14801,7 +14887,7 @@ var require_symbols = __commonJS((exports2, module2) => {
       document.contentReserves,
       document.webLinks
     ];
-    const scanKey = `${cellSize}:${document.canvas.mode}:${document.canvas.widthCells}:${!!options.final}`;
+    const scanKey = `${cellSize}:${document.canvas.mode}:${marginX(document.canvas)}:${!!options.final}`;
     const previousScan = matcher.scanStates.get(document);
     const scanWetIds = new Set(document.wetStrokes.map((stroke) => stroke.id));
     const signature = (stroke) => [
@@ -14918,12 +15004,14 @@ var require_symbols = __commonJS((exports2, module2) => {
       const centerY = (box.minY + box.maxY) / 2;
       const sameLine = (item) => centerY >= item.bbox.minY - cellSize * 0.5 && centerY <= item.bbox.maxY + cellSize * 0.5;
       const isolated = !neighbours.some((item) => boxesWithinDistance(box, item.bbox, cellSize * 2));
-      const bulletLead = !neighbours.some((item) => sameLine(item) && (item.bbox.maxX >= box.minX && item.bbox.minX <= box.maxX || item.bbox.maxX <= box.minX && box.minX - item.bbox.maxX < cellSize * 2)) && (document.canvas.mode === "a4-grid" && box.minX >= 0 && box.maxX <= cellSize * 3 || isolated && Math.max(box.maxX - box.minX, box.maxY - box.minY) >= cellSize * 0.18 || neighbours.some((item) => item.bbox.minX >= box.maxX + Math.max(1, cellSize * 0.12) && item.bbox.minX - box.maxX < cellSize * 2 && sameLine(item)));
       const small = Math.max(box.maxX - box.minX, box.maxY - box.minY);
+      const groupWriting = group.some((stroke) => stroke.writingText);
+      if (small > MAX_BULLET_SIZE_PX)
+        return { cellSize, inWord, groupWriting, isolated, bulletIntent: false, standaloneBullet: false, bulletLead: false };
+      const bulletLead = !neighbours.some((item) => sameLine(item) && (item.bbox.maxX >= box.minX && item.bbox.minX <= box.maxX || item.bbox.maxX <= box.minX && box.minX - item.bbox.maxX < cellSize * 2)) && (document.canvas.mode === "a4-grid" && box.minX >= 0 && box.maxX <= cellSize * 3 || isolated && small >= cellSize * 0.18 || neighbours.some((item) => item.bbox.minX >= box.maxX + Math.max(1, cellSize * 0.12) && item.bbox.minX - box.maxX < cellSize * 2 && sameLine(item)));
       const listText = neighbours.some((item) => item.bbox.minX >= box.maxX + Math.max(2, cellSize * 0.25) && item.bbox.minX - box.maxX < cellSize * 2 && sameLine(item) && Math.max(item.bbox.maxX - item.bbox.minX, item.bbox.maxY - item.bbox.minY) >= Math.max(cellSize * 0.6, small * 0.75));
       const punctuationRun = neighbours.some((item) => sameLine(item) && Math.max(item.bbox.maxX - item.bbox.minX, item.bbox.maxY - item.bbox.minY) < cellSize * 0.45 && boxesWithinDistance(box, item.bbox, cellSize * 1.2));
       const standaloneBullet = matcher.settings.standaloneBullets === true && isolated && !inWord;
-      const groupWriting = group.some((stroke) => stroke.writingText);
       const right = neighbours.filter((item) => item.bbox.minX > box.maxX && sameLine(item));
       const rightHeight = Math.max(cellSize * 0.6, ...right.map((item) => item.bbox.maxY - item.bbox.minY));
       const motion = bulletMotion(group, cellSize);
@@ -15472,7 +15560,7 @@ var require_spacing = __commonJS((exports2, module2) => {
       const next = this.select(direction), [axis, sign] = DIRECTIONS[direction];
       let amount = distance;
       if (this.canvas.mode === "a4-grid" && next.bounds) {
-        const box = next.bounds, width = this.canvas.widthCells * this.canvas.cellSize;
+        const box = next.bounds, width = this.canvas.widthPx;
         const limit = axis === "x" ? sign < 0 ? box.minX : width - box.maxX : sign < 0 ? box.minY : Infinity;
         amount = Math.min(amount, Math.max(0, limit));
       }
@@ -16059,6 +16147,13 @@ var require_writing_flow = __commonJS((exports2, module2) => {
         peers.push(other);
       }
     }
+    if (peers.length && Math.min(a.maxX - a.minX, height) >= cell * 3 && peers.some(({ bbox: b }) => a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY)) {
+      const { detectEllipse, ellipseStrokeCoverage } = require_primitives();
+      const loop = detectEllipse(stroke, options);
+      if (loop && peers.some((peer) => peer.createdAt <= start(stroke) && ellipseStrokeCoverage(loop.ellipse, peer) + 0.000000001 >= require_stroke_selection().ELLIPSE_SELECTION_RATIO)) {
+        return { text: false, peers: [] };
+      }
+    }
     return { text: peers.length > 0, peers };
   }
   function markWriting(strokes) {
@@ -16092,7 +16187,8 @@ var require_engine = __commonJS((exports2, module2) => {
   } = require_primitives();
   var { computeBBox, createId } = require_geometry2();
   var { snapPrimitiveStroke } = require_snapping();
-  var { findEraseTargets, findHighlightEraseTargets, previewEraseRegions } = require_erase_gesture();
+  var { findEraseTargets, findHighlightEraseTargets, previewEraseRegions, eraseTolerance } = require_erase_gesture();
+  var { DEFAULT_SCRATCH_SENSITIVITY, normalizeScratchSensitivity } = require_scratch_sensitivity();
   var { Highlights } = require_highlights();
   var { recognizeArrow, ARROW_GAP_MS } = require_arrows();
   var { normalizeCanvas, magnetizeStroke } = require_paper();
@@ -16129,6 +16225,7 @@ var require_engine = __commonJS((exports2, module2) => {
     smoothingCells: 2,
     blockingMaxGapCells: 16,
     scratchErase: false,
+    scratchSensitivity: DEFAULT_SCRATCH_SENSITIVITY,
     arrowGestures: true,
     deferPrimitives: false,
     historyLimit: 200
@@ -16157,6 +16254,7 @@ var require_engine = __commonJS((exports2, module2) => {
         blockingMaxGapCells: Math.max(0, pickNumber(options.blockingMaxGapCells, ENGINE_DEFAULTS.blockingMaxGapCells)),
         historyLimit: pickNumber(options.historyLimit, ENGINE_DEFAULTS.historyLimit),
         scratchErase: typeof options.scratchErase === "boolean" ? options.scratchErase : ENGINE_DEFAULTS.scratchErase,
+        scratchSensitivity: normalizeScratchSensitivity(options.scratchSensitivity),
         arrowGestures: typeof options.arrowGestures === "boolean" ? options.arrowGestures : ENGINE_DEFAULTS.arrowGestures
       };
       this.options.symbols = require_document().cloneRecognition(this.options.symbols);
@@ -16226,6 +16324,8 @@ var require_engine = __commonJS((exports2, module2) => {
           this.options[key] = options[key];
         }
       }
+      if (Number.isFinite(options.scratchSensitivity))
+        this.setScratchSensitivity(options.scratchSensitivity);
       const previousMergeOptions = { ...this.document.mergeOptions || {} };
       if (Number.isFinite(options.cellSize)) {
         this.options.cellSize = options.cellSize;
@@ -16543,7 +16643,11 @@ var require_engine = __commonJS((exports2, module2) => {
       if (!ellipses.length)
         return 0;
       const { saved, wet } = yield* document.ellipseGroupSteps(), grown = new Set, changes = [];
-      saved.settled ||= new WeakSet;
+      const widths = document === this.document ? this.widths : new StrokeWidthModifiers({ document });
+      if (saved.widthGroups !== document.strokeWidthModifiers) {
+        saved.widthGroups = document.strokeWidthModifiers;
+        saved.settled = new WeakSet;
+      }
       let changed = 0;
       for (const stroke of ellipses) {
         yield;
@@ -16560,12 +16664,14 @@ var require_engine = __commonJS((exports2, module2) => {
         }
         const expanded = expandEllipseToStrokes(stroke.ellipse, contentStrokes.filter((item) => item.id !== stroke.id), {
           baseEllipse: stroke.ellipseBase,
+          ellipseStroke: stroke,
+          widths,
           ellipseId: stroke.id,
           enclosurePoints: stroke.originalStrokes?.[0]?.points,
           coverageCache: saved.coverageCache ||= new WeakMap,
           groups
         });
-        if (expanded.ellipse.rx <= stroke.ellipse.rx + 0.01 && expanded.ellipse.ry <= stroke.ellipse.ry + 0.01) {
+        if (expanded.ellipse === stroke.ellipse) {
           if (!local.length && !grown.size)
             saved.settled.add(stroke);
           continue;
@@ -17249,11 +17355,16 @@ var require_engine = __commonJS((exports2, module2) => {
       record("stroke");
       return stroke;
     }
+    setScratchSensitivity(value) {
+      this.options.scratchSensitivity = normalizeScratchSensitivity(value);
+    }
     previewErase(points, state = null, sketchOnly = false) {
       if (!this.options.scratchErase || this.document.captureInk)
         return [];
+      state ||= { active: false };
+      state.sensitivity ??= this.options.scratchSensitivity;
       const maxWidth = require_ink_style().PEN_WIDTH_MAX * (1 + require_stroke_width_modifiers().STROKE_WIDTH_MAX / 100);
-      return findEraseTargets(points, (box) => this.document.content.query(box, 3 + (maxWidth - 2) / 2).filter((stroke) => (!sketchOnly || stroke.sketch) && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, (stroke) => this.widths.width(stroke));
+      return findEraseTargets(points, (box) => this.document.content.query(box, eraseTolerance(maxWidth)).filter((stroke) => (!sketchOnly || stroke.sketch) && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, (stroke) => this.widths.width(stroke));
     }
     previewEraseTargets(points, state = null, sketchOnly = false) {
       const result = { active: false, strokeIds: [], highlightIds: [], regions: [], revision: this.highlights.revision };
@@ -17590,7 +17701,9 @@ var require_engine = __commonJS((exports2, module2) => {
         return false;
       this.history.clear();
       this.recentGestureStrokes = [];
-      this.document.canvas = normalizeCanvas({ ...this.document.canvas, ...options }, this.options.cellSize);
+      const previous = this.document.canvas;
+      const canvas = options?.mode && options.mode !== previous.mode ? { height: previous.height, cellSize: previous.cellSize } : previous;
+      this.document.canvas = normalizeCanvas({ ...canvas, ...options }, this.options.cellSize);
       if (initialized)
         this.document.canvasModeStored = true;
       this.document.setCanvasHeight(this.document.canvas.height);
@@ -18007,7 +18120,7 @@ var require_background_processor = __commonJS((exports2, module2) => {
           engine.syncFieldOptions();
         }
         document.recognitionProfile = state.recognitionProfile;
-        const paperChanged = ["mode", "cellSize", "widthCells"].some((k) => oldCanvas[k] !== document.canvas[k]);
+        const paperChanged = ["mode", "cellSize", "widthPx", "marginPx"].some((k) => oldCanvas[k] !== document.canvas[k]);
         if (!sameInk) {
           document.wetStrokes = state.wetStrokes;
           document.nodes = state.nodes;

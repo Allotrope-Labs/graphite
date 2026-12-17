@@ -9,7 +9,8 @@ const {
 } = require("./primitives");
 const { computeBBox, createId } = require("./geometry");
 const { snapPrimitiveStroke } = require("./snapping");
-const { findEraseTargets, findHighlightEraseTargets, previewEraseRegions } = require("./erase-gesture");
+const { findEraseTargets, findHighlightEraseTargets, previewEraseRegions, eraseTolerance } = require("./erase-gesture");
+const { DEFAULT_SCRATCH_SENSITIVITY, normalizeScratchSensitivity } = require("./scratch-sensitivity");
 const { Highlights } = require("./highlights");
 const { recognizeArrow, ARROW_GAP_MS } = require("./arrows");
 const { normalizeCanvas, magnetizeStroke } = require("./paper");
@@ -47,6 +48,7 @@ const ENGINE_DEFAULTS = {
   smoothingCells: 2,
   blockingMaxGapCells: 16,
   scratchErase: false,
+  scratchSensitivity: DEFAULT_SCRATCH_SENSITIVITY,
   arrowGestures: true,
   deferPrimitives: false,
   historyLimit: 200
@@ -103,6 +105,7 @@ class GraphiteEngine {
       ),
       historyLimit: pickNumber(options.historyLimit, ENGINE_DEFAULTS.historyLimit),
       scratchErase: typeof options.scratchErase === "boolean" ? options.scratchErase : ENGINE_DEFAULTS.scratchErase,
+      scratchSensitivity: normalizeScratchSensitivity(options.scratchSensitivity),
       arrowGestures: typeof options.arrowGestures === "boolean" ? options.arrowGestures : ENGINE_DEFAULTS.arrowGestures
     };
     this.options.symbols = require('./document').cloneRecognition(this.options.symbols);
@@ -166,6 +169,7 @@ class GraphiteEngine {
         this.options[key] = options[key];
       }
     }
+    if (Number.isFinite(options.scratchSensitivity)) this.setScratchSensitivity(options.scratchSensitivity);
     const previousMergeOptions = { ...(this.document.mergeOptions || {}) };
     if (Number.isFinite(options.cellSize)) {
       this.options.cellSize = options.cellSize;
@@ -464,7 +468,11 @@ class GraphiteEngine {
       stroke.ellipse && !stroke.preserveInk && !stroke.manualTransform);
     if (!ellipses.length) return 0;
     const {saved,wet} = yield* document.ellipseGroupSteps(), grown = new Set(), changes=[];
-    saved.settled ||= new WeakSet();
+    const widths = document === this.document ? this.widths : new StrokeWidthModifiers({ document });
+    if (saved.widthGroups !== document.strokeWidthModifiers) {
+      saved.widthGroups = document.strokeWidthModifiers;
+      saved.settled = new WeakSet();
+    }
     let changed = 0;
     for (const stroke of ellipses) {
       yield;
@@ -482,12 +490,13 @@ class GraphiteEngine {
       const expanded = expandEllipseToStrokes(stroke.ellipse,
         contentStrokes.filter((item) => item.id !== stroke.id), {
         baseEllipse: stroke.ellipseBase,
+        ellipseStroke: stroke, widths,
         ellipseId: stroke.id,
         enclosurePoints: stroke.originalStrokes?.[0]?.points,
         coverageCache: saved.coverageCache ||= new WeakMap(),
         groups
       });
-      if (expanded.ellipse.rx <= stroke.ellipse.rx + 0.01 && expanded.ellipse.ry <= stroke.ellipse.ry + 0.01) {
+      if (expanded.ellipse === stroke.ellipse) {
         if (!local.length && !grown.size) saved.settled.add(stroke);
         continue;
       }
@@ -1104,11 +1113,18 @@ class GraphiteEngine {
     return stroke;
   }
 
+  setScratchSensitivity(value) {
+    // An input preference, independent of the recognition profile of wet ink.
+    this.options.scratchSensitivity = normalizeScratchSensitivity(value);
+  }
+
   previewErase(points, state = null, sketchOnly = false) {
     // Visibility/protection filters the victims, never the gesture itself.
     if (!this.options.scratchErase || this.document.captureInk) return [];
+    state ||= { active: false };
+    state.sensitivity ??= this.options.scratchSensitivity;
     const maxWidth = require('./ink-style').PEN_WIDTH_MAX * (1 + require('./stroke-width-modifiers').STROKE_WIDTH_MAX/100);
-    return findEraseTargets(points, box => this.document.content.query(box, 3 + (maxWidth - 2)/2).filter(stroke =>
+    return findEraseTargets(points, box => this.document.content.query(box, eraseTolerance(maxWidth)).filter(stroke =>
       (!sketchOnly || stroke.sketch) && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, stroke => this.widths.width(stroke));
   }
 
@@ -1442,7 +1458,11 @@ class GraphiteEngine {
     if (this.hasContent()) return false;
     this.history.clear();
     this.recentGestureStrokes = [];
-    this.document.canvas = normalizeCanvas({ ...this.document.canvas, ...options }, this.options.cellSize);
+    const previous = this.document.canvas;
+    // Free-canvas thumbnail dimensions do not define the size of a new sheet.
+    const canvas = options?.mode && options.mode !== previous.mode
+      ? { height: previous.height, cellSize: previous.cellSize } : previous;
+    this.document.canvas = normalizeCanvas({ ...canvas, ...options }, this.options.cellSize);
     if (initialized) this.document.canvasModeStored = true;
     this.document.setCanvasHeight(this.document.canvas.height);
     this.options.cellSize = this.document.canvas.cellSize;

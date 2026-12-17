@@ -1,20 +1,35 @@
 const { computeBBox } = require("./geometry");
 
-const PAPER_WIDTH_CELLS = 40;
-const PAPER_MARGIN_CELLS = 4;
+const PAPER_WIDTH_PX = 640;
+const PAPER_MARGIN_PX = 64;
 
 function normalizeCanvas(raw = {}, cellSize = 16) {
   if (!raw || typeof raw !== "object") raw = {};
-  return {
+  const canvas = {
     mode: raw.mode === "a4-grid" ? "a4-grid" : "free-dots",
-    widthCells: Number.isFinite(raw.widthCells) ? Math.max(8, Math.min(200, Math.round(raw.widthCells))) : PAPER_WIDTH_CELLS,
     cellSize: Number.isFinite(raw.cellSize) && raw.cellSize >= 4 && raw.cellSize <= 128 ? raw.cellSize : cellSize,
     height: Number.isFinite(raw.height) ? Math.max(400, raw.height) : 2400
   };
+  const cells = Number.isFinite(raw.widthCells) ? Math.max(8, Math.min(200, Math.round(raw.widthCells))) : 40;
+  if (canvas.mode === "free-dots") return { ...canvas, widthCells: cells };
+  // Freeze both dimensions of a legacy sheet once, using its own saved grid.
+  // Subsequent grid changes must never move the page edge or margin rule.
+  const legacy = !Number.isFinite(raw.widthPx) && Number.isFinite(raw.widthCells);
+  canvas.widthPx = legacy ? cells * canvas.cellSize :
+    Number.isFinite(raw.widthPx) && raw.widthPx >= 32 && raw.widthPx <= 25600 ? raw.widthPx : PAPER_WIDTH_PX;
+  const margin = legacy ? 4 * canvas.cellSize : Number.isFinite(raw.marginPx) && raw.marginPx > 0 ? raw.marginPx : PAPER_MARGIN_PX;
+  canvas.marginPx = Math.min(canvas.widthPx / 2, margin);
+  return canvas;
 }
 
 function marginX(canvas) {
-  return canvas?.mode === "a4-grid" ? (canvas.widthCells - PAPER_MARGIN_CELLS) * canvas.cellSize : null;
+  return canvas?.mode === "a4-grid" ? canvas.widthPx - canvas.marginPx : null;
+}
+
+// Only padding is clipped by cell centre. Actual ink keeps all occupied cells.
+function marginCell(canvas) {
+  const edge = marginX(canvas);
+  return edge === null ? null : Math.ceil(edge / canvas.cellSize - .5);
 }
 
 function paperRegion(item, canvas) {
@@ -86,4 +101,4 @@ function magnetizeStroke(stroke, canvas) {
   return result;
 }
 
-module.exports = { PAPER_WIDTH_CELLS, normalizeCanvas, marginX, paperRegion, samePaperRegion, magnetizeStroke, magnetizeLineEnd };
+module.exports = { PAPER_WIDTH_PX, PAPER_MARGIN_PX, normalizeCanvas, marginX, marginCell, paperRegion, samePaperRegion, magnetizeStroke, magnetizeLineEnd };

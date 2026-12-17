@@ -1,6 +1,7 @@
 const { get } = require("./normalize");
 const { presentation, dependency, APPLY_LABELS, defaultLabel } = require("./presentation");
 const { OptionPicker } = require("./option-picker");
+const { decorateLabel } = require("./beta-icon");
 
 function settingRow(Setting,panel,label,description,type) {
   const setting=new Setting(panel).setName(label);
@@ -12,6 +13,7 @@ function settingRow(Setting,panel,label,description,type) {
 
 function addControl(modal, panel, descriptor, Setting) {
   const d=presentation(descriptor),setting=settingRow(Setting,panel,d.label,d.description,d.type);
+  const label=decorateLabel(setting.nameEl,d);
   const row=setting.settingEl;row.dataset.setting=d.id;
   const controls=setting.controlEl,details=modal.el("details",setting.infoEl,"graphite-setting-details");
   modal.el("summary",details,"","Подробнее");modal.el("p",details,"graphite-setting-help",d.help);
@@ -27,7 +29,7 @@ function addControl(modal, panel, descriptor, Setting) {
       const sample=doc.createElement('span'); sample.className='graphite-cursor-sample';
       sample.setAttribute('data-cursor',option.value);return sample;
     } : undefined;
-    component=new OptionPicker(controls,{label:d.label,options:options.map(([value,label])=>({value,label})),value,onChange:value=>save(value),overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon,createIcon});
+    component=new OptionPicker(controls,{label,options:options.map(([value,label])=>({value,label})),value,onChange:value=>save(value),overlays:modal.overlays,motionQuery:modal.motionQuery,setIcon:modal.setIcon,createIcon});
     modal.disposables.push(component);input=component.button;
   } else if(d.type==="color") {
     component=new (require("./color-control").SettingsColorControl)(modal,controls,d,value=>save(value));modal.disposables.push(component);input=component.button;
@@ -39,7 +41,7 @@ function addControl(modal, panel, descriptor, Setting) {
     number.setAttribute("aria-label",d.label);for(const key of ["min","max","step"])number[key]=d[key];
     if(d.unit&&!(d.category==="controls"&&d.unit==="×"))modal.el("span",controls,"graphite-settings-unit",d.unit);
   }
-  input.id=`graphite-setting-${d.id.replace(/\./g,"-")}`;input.setAttribute("aria-label",d.label);input.setAttribute("aria-describedby",meta.id);
+  input.id=`graphite-setting-${d.id.replace(/\./g,"-")}`;input.setAttribute("aria-label",label);input.setAttribute("aria-describedby",meta.id);
   const entry={input,number,row,component,descriptor:d,editing:false,reason};modal.controls.set(d.id,entry);
   entry.focusEl=d.type==="boolean"&&input.tabIndex<0?input.querySelector("input")||input:input;
    entry.show=(value,force=false)=>{if(selectOptions&&!selectOptions.some(([option])=>option===String(value)))value=d.default;entry.rendering=true;try{if(force||d.type==="color"||entry.shown!==value){component.setValue(value);entry.shown=value;}if(number)number.value=String(value);const checkbox=d.type==="boolean"?input.querySelector("input"):null;if(checkbox)checkbox.checked=!!value;}finally{entry.rendering=false;}};

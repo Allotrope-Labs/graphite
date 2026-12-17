@@ -8,7 +8,7 @@ function loop(size, filled=false) {
   const ring = (count,r,step) => Array.from({length:count}, (_,i) =>
     [size/2*(1+r*Math.cos(i*step)),size/2*(1+r*Math.sin(i*step))]);
   const outline = ring(49,1,Math.PI/24);
-  return filled ? outline.concat(ring(32,.75,Math.PI/8)) : outline;
+  return filled ? outline.concat(ring(32,.6,Math.PI/8)) : outline;
 }
 
 function brace(i,height,width,right) {

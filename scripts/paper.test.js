@@ -46,10 +46,32 @@ describe("notebook paper", () => {
     } finally {background.close();}
   });
 
-  test("canvas mode, width, height and local VDB resolution survive reload and legacy files stay free", () => {
-    const engine=makeEngine(); engine.setCanvas({mode:"a4-grid",widthCells:40,cellSize:28,height:4500});
+  test("A4 uses a 640 px sheet and a 64 px margin independently of the VDB grid", () => {
+    for (const size of [8,16,28,78,128]) {
+      const engine=makeEngine(size);
+      engine.setCanvas({mode:"a4-grid"});
+      expect(engine.document.canvas).toMatchObject({widthPx:640,marginPx:64,cellSize:size});
+      engine.addStroke(ink(565),{id:"body",preserveInk:true});
+      engine.addStroke(ink(586),{id:"margin",preserveInk:true});
+      engine.compileWetStrokes();
+      const check=e=>{
+        expect(e.document.canvas.widthPx).toBe(640);
+        expect(marginX(e.document.canvas)).toBe(576);
+        expect(e.getNodes().map(n=>n.paperRegion).sort()).toEqual(["body","margin"]);
+      };
+      check(engine);
+      const profile=require("../engine/field-profile").documentFieldState(engine.document);
+      engine.rebuildFields({...profile,cellSize:size===78?16:78});check(engine);
+      engine.undo();check(engine);engine.redo();check(engine);
+      const loaded=makeEngine();loaded.load(engine.serialize());check(loaded);
+    }
+  });
+
+  test("legacy A4 dimensions are frozen at their original scale and legacy files without a mode stay free", () => {
+    const engine=makeEngine(8);
+    engine.load(JSON.stringify({canvas:{mode:"a4-grid",widthCells:40,cellSize:28,height:4500},nodes:[]}));
     const canvas=JSON.parse(engine.serialize()).canvas;
-    expect(canvas).toEqual({mode:"a4-grid",widthCells:40,cellSize:28,height:4500});
+    expect(canvas).toEqual({mode:"a4-grid",widthPx:1120,marginPx:112,cellSize:28,height:4500});
     expect(marginX(canvas)).toBe(1008);
     const loaded=makeEngine(8); loaded.load(engine.serialize());
     expect(loaded.options.cellSize).toBe(28);
@@ -159,7 +181,7 @@ describe("notebook paper", () => {
   });
 
   test("magnetic paper preserves right angles and snaps only nearby grid coordinates", () => {
-    const canvas={mode:"a4-grid",cellSize:28,widthCells:40};
+    const canvas={mode:"a4-grid",cellSize:28,widthPx:640,marginPx:64};
     const rectangle={...createStroke([[2,3],[282,3],[282,143],[2,143],[2,3]]),primitive:"rectangle",barrier:true};
     const snapped=magnetizeStroke(rectangle,canvas);
     expect(snapped.points.map(({x,y})=>[x,y])).toEqual([[0,0],[280,0],[280,140],[0,140],[0,0]]);

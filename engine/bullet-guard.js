@@ -2,6 +2,8 @@
 // for ONE substantial round trip; subsequent hatching may be completely chaotic.
 // No pen-up gap is ever used to close a loop.
 const { penPaths, samplePath } = require("./gesture-tokens");
+// Measure the whole marker in canvas pixels, before any template scaling.
+const MAX_BULLET_SIZE_PX = 20;
 const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
 
 function bulletMotion(strokes, cellSize = 32) {
@@ -9,6 +11,7 @@ function bulletMotion(strokes, cellSize = 32) {
   if(!all.length)return {tap:false,loop:false};
   const xs=all.map(p=>p.x),ys=all.map(p=>p.y);
   const width=Math.max(...xs)-Math.min(...xs),height=Math.max(...ys)-Math.min(...ys),size=Math.max(width,height);
+  if(size>MAX_BULLET_SIZE_PX)return {tap:false,loop:false};
   const length=paths.reduce((s,p)=>s+p.slice(1).reduce((n,q,i)=>n+distance(p[i],q),0),0);
   // A tap is actual near-stationary ink, not a small densely written letter.
   const tap=paths.length===1&&size<=Math.min(1.5,cellSize*.06)&&length<=Math.max(.5,size*2.5);
@@ -42,4 +45,4 @@ function bulletMotion(strokes, cellSize = 32) {
   return {tap:false,loop:false};
 }
 
-module.exports={bulletMotion};
+module.exports={bulletMotion,MAX_BULLET_SIZE_PX};

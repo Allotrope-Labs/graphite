@@ -6,6 +6,7 @@ const { normalizeAlternativeMenus, DEFAULT_ALTERNATIVE_MENUS } = require("../alt
 const { FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { MotionPreference } = require("../motion-preference");
 const { GROUPS, presentation } = require("./presentation");
+const { decorateLabel } = require("./beta-icon");
 const { SettingsOverlays } = require("./overlays");
 const { SettingsScrollRegion } = require("./scroll-region");
 const { OptionPicker, segmented } = require("./option-picker");
@@ -70,9 +71,11 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.navButtons = CATEGORIES.map(item => {
         const button = this.button(this.nav,"",() => this.selectCategory(item.id));
         const icon=this.el("span",button,"graphite-settings-nav-icon");icon.setAttribute("aria-hidden","true");setIcon?.(icon,item.icon);
-        this.el("span",button,"graphite-settings-nav-label",item.label);button.setAttribute("aria-label",item.label);
+        const label=this.el("span",button,"graphite-settings-nav-label",item.label);
+        button.setAttribute("aria-label",decorateLabel(label,item));
         button.dataset.category = item.id; return button;
       });
+      this.calibrationButton=this.navButtons.find(button=>button.dataset.category==="calibration");
       this.navResize=()=>{finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();for(const draft of this.drafts.values()){draft.cancelDrag();draft.finishMotion();}this.moveNavIndicator(true);};
       this.navObserver=this.ownerWin.ResizeObserver?new this.ownerWin.ResizeObserver(this.navResize):null;
       this.navObserver?.observe(this.nav);for(const button of this.navButtons)this.navObserver?.observe(button);
@@ -80,15 +83,16 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.motionChange=()=>{for(const el of [this.contentEl,this.overlayHost])el.classList.toggle("graphite-no-animations",this.motionQuery.matches);if(this.motionQuery.matches){this.panelAnimation?.cancel();this.searchAnimation?.cancel();finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();for(const disposable of this.disposables)disposable.finish?.();for(const draft of this.drafts.values())draft.finishMotion?.();}this.moveNavIndicator(true);};
       this.motionQuery.addEventListener("change",this.motionChange);this.motionChange();
       this.nav.addEventListener("keydown",event => {
-        const index = this.navButtons.indexOf(this.ownerDoc.activeElement);
+        const buttons = this.navButtons.filter(button=>!button.hidden);
+        const index = buttons.indexOf(this.ownerDoc.activeElement);
         let next = index;
-        if (event.key === "ArrowDown") next = (index+1)%this.navButtons.length;
-        else if (event.key === "ArrowUp") next = (index+this.navButtons.length-1)%this.navButtons.length;
+        if (event.key === "ArrowDown") next = (index+1)%buttons.length;
+        else if (event.key === "ArrowUp") next = (index+buttons.length-1)%buttons.length;
         else if (event.key === "Home") next = 0;
-        else if (event.key === "End") next = this.navButtons.length-1;
+        else if (event.key === "End") next = buttons.length-1;
         else return;
-        event.preventDefault(); this.navButtons[next].focus();
-        this.selectCategory(this.navButtons[next].dataset.category);
+        event.preventDefault(); buttons[next].focus();
+        this.selectCategory(buttons[next].dataset.category);
       });
       const footer = this.el("footer",this.contentEl,"graphite-settings-footer");
       this.status = this.el("span",footer); this.status.setAttribute("role","status"); this.status.setAttribute("aria-live","polite");
@@ -146,6 +150,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     selectCategory(id) {
       if (!this.work) { this.category = id; return; }
+      if (id === "calibration" && this.calibrationButton.hidden) id = "ergonomics";
       if (!CATEGORIES.some(item => item.id === id)) id = "controls";
       if(this.category===id&&this.panels.has(id))return;
       const previous=this.panels.get(this.category);
@@ -168,8 +173,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       let panel = this.panels.get(id);
       if (!panel) {
         panel = this.el("section",this.panelViewport,"graphite-settings-panel"); this.panels.set(id,panel);
-        panel.setAttribute("aria-label",CATEGORIES.find(item => item.id === id).label);
-        this.el("h3",panel,"",CATEGORIES.find(item => item.id === id).label);
+        const category=CATEGORIES.find(item => item.id === id);
+        const heading=this.el("h3",panel,"",category.label);
+        panel.setAttribute("aria-label",decorateLabel(heading,category));
         if (id === "controls") this.el("p",panel,"graphite-settings-help","Нижняя кнопка пера / Space: перемещение на холсте, альтернативные действия у фигуры; в открытом Pie — смена страницы.");
         if (id === "pie") {
           this.layoutEditor(panel,"pieLayout");
@@ -270,6 +276,21 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         ? `Не удалось сохранить: ${this.store.error?.message || "ошибка записи"}` : this.store.status === "saving" ? "Сохранение…" : "Сохранено";
       this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
       if (statusOnly === true && !this.store.readOnly) return;
+      // Use the selected mode. Runtime recognition waits for samples, so it
+      // cannot determine whether the user may open calibration to record them.
+      const hideCalibration = !this.store.value.symbols.enabled;
+      if (this.calibrationButton.hidden !== hideCalibration) {
+        const focused = this.ownerDoc.activeElement;
+        this.calibrationButton.hidden = hideCalibration;
+        if (!this.results.hidden) this.searchSettings();
+        if (hideCalibration && this.category === "calibration") {
+          this.selectCategory("ergonomics");
+          if (focused === this.calibrationButton || this.panels.get("calibration")?.contains(focused))
+            this.controls.get("symbols.mode").focusEl.focus();
+          return;
+        }
+        this.moveNavIndicator(true);
+      }
       for(const element of this.contentEl.querySelectorAll("[data-settings-write]"))element.disabled=!!this.store.readOnly;
       for(const collapse of this.collapses)collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:this.category==="ergonomics"});
       for (const [path,entry] of this.controls) {
@@ -295,29 +316,41 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       for(const binding of this.searchBindings||[])binding.destroy();this.searchBindings=[];
       const query = this.search.value.trim().toLocaleLowerCase(); this.results.replaceChildren(); this.results.hidden = !query;
       if (!query) return;
-      const aliases={alternative:"Альт. меню фигур альтернативные",ergonomics:"Эргономика рисования Эргономика и форматирование",system:"Система и совместимость Система и оборудование",vdb:"VDB и дополнительно"};
+      const aliases={alternative:"Альт. меню фигур альтернативные",ergonomics:"Эргономика рисования Эргономика и форматирование",calibration:"Калибровка β бета",system:"Система и совместимость Система и оборудование",vdb:"VDB и дополнительно"};
       const entries = SETTINGS.map(presentation).concat([
         ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:"Раскладка Pie 6 / 8",description:"слоты страницы переставить"},
         {id:"recording",category:"calibration",label:"Запись символов",description:"образцы импорт экспорт JSON следующий недостающий пример"},
         {id:"packs",category:"calibration",label:"Категории символов",description:"базовые задачи буллеты стрелки переходы акценты структура математика логика выбор знаков"},
         ...Object.entries(SHAPE_LABELS).map(([primitive,label]) => ({id:`alternativeMenus.${primitive}`,category:"alternative",label,description:"альт. меню фигур раскладка слоты действия"}))
-      ]).filter(item => `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
-      for (const item of entries) this.button(this.results,`${CATEGORIES.find(c => c.id === item.category).label} → ${item.label}`,() => {
-        this.selectCategory(item.category); this.results.hidden = true;
-        if(item.category==='storage'&&this.storagePanel){
-          this.storagePanel.show(item.storageAction);
-          if(item.storageAction)return;
-        }
-        if(item.id.startsWith("appearance.pie."))this.selectPieColors(item.id.split(".")[2]);
-        if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
-        if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
-        const entry = this.controls.get(item.id),collapsed=entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
-        const target = (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) || this.drafts.get(item.id)?.host.querySelector("button,[role=button]") || (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));
-        if(collapsed)this.announce("Включите автоформатирование, чтобы открыть найденную настройку.");
-        target?.scrollIntoView?.({block:"center"}); target?.focus();
-        const row=entry?.row||this.drafts.get(item.id)?.host;if(row?.animate&&!this.motionQuery.matches){this.searchAnimation?.cancel();this.searchAnimation=row.animate([{backgroundColor:"var(--background-modifier-hover)"},{backgroundColor:"transparent"}],{duration:600});}
-      },undefined,this.searchBindings);
+      ]).filter(item => (item.category !== "calibration" || !this.calibrationButton.hidden) &&
+        `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
+      for (const item of entries) {
+        const category=CATEGORIES.find(c => c.id === item.category);
+        const label=`${category.label} → ${item.label}`;
+        const button=this.button(this.results,label,() => {
+          this.selectCategory(item.category); this.results.hidden = true;
+          if(item.category==='storage'&&this.storagePanel){
+            this.storagePanel.show(item.storageAction);
+            if(item.storageAction)return;
+          }
+          if(item.id.startsWith("appearance.pie."))this.selectPieColors(item.id.split(".")[2]);
+          if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
+          if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
+          const entry = this.controls.get(item.id),collapsed=entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
+          const target = (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) ||
+            this.drafts.get(item.id)?.host.querySelector("button,[role=button]") ||
+            (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));
+          if(collapsed)this.announce("Включите автоформатирование, чтобы открыть найденную настройку.");
+          target?.scrollIntoView?.({block:"center"}); target?.focus();
+          const row=entry?.row||this.drafts.get(item.id)?.host;
+          if(row?.animate&&!this.motionQuery.matches){
+            this.searchAnimation?.cancel();
+            this.searchAnimation=row.animate([{backgroundColor:"var(--background-modifier-hover)"},{backgroundColor:"transparent"}],{duration:600});
+          }
+        },undefined,this.searchBindings);
+        if (category.beta || item.beta) button.setAttribute("aria-label",decorateLabel(button,{label,beta:true}));
+      }
       if (!entries.length) this.el("p",this.results,"","Ничего не найдено");
     }
     mountAlternative(panel) {
@@ -370,7 +403,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     syncPieSandbox() { const draft=this.drafts.get("pieLayout");this.piePanel?.setLayout?.(draft?.value||this.store.confirmed.pieLayout,{draft:!!draft?.dirty}); }
     mountCalibration(panel) {
       const { MIN_EXAMPLES, sampleCounts, missingCalibration } = require("../../engine/symbol-templates");
-      this.calibrationTabs=segmented(panel,{label:"Калибровка",options:[{value:"parameters",label:"Параметры"},{value:"recording",label:"Запись"}],value:"parameters",onChange:value=>this.selectCalibration(value)});
+      this.calibrationTabs=segmented(panel,{label:CATEGORIES.find(item=>item.id==="calibration").label,options:[{value:"parameters",label:"Параметры"},{value:"recording",label:"Запись"}],value:"parameters",onChange:value=>this.selectCalibration(value)});
       this.disposables.push(this.calibrationTabs);
       this.calibrationViewport=this.el("div",panel,"graphite-calibration-viewport");
       const parameters=this.el("div",this.calibrationViewport,"graphite-calibration-parameters"),recording=this.el("div",this.calibrationViewport,"graphite-calibration-recording");this.calibrationPanels={parameters,recording};
@@ -383,7 +416,11 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if(this.calibrationRefreshKey?.every((value,i)=>value===key[i]))return;this.calibrationRefreshKey=key;
         const counts=sampleCounts(symbols.samples),missing=missingCalibration(symbols);
         const enabled=require("../../engine/symbol-catalog").enabledSymbols(symbols);
-        summary.textContent=!enabled.size?"Символы не выбраны. Включите категорию и нужные знаки для калибровки.":missing.length ? `Символы временно неактивны: не хватает ${missing.reduce((sum,id)=>sum+Math.max(0,MIN_EXAMPLES-(counts.get(id)||0)),0)} образцов для ${missing.length} знаков. Письмо и геометрия доступны.` : `Калибровка готова. ${this.store.value.automaticFormatting===false?"Символы выключены вместе с автоформатированием.":symbols.enabled===false||symbols.mode==="off"?"Распознавание символов выключено в параметрах.":"Распознавание символов доступно."}`;
+        const remaining=missing.reduce((sum,id)=>sum+MIN_EXAMPLES-(counts.get(id)||0),0);
+        const progress=remaining ? `Для завершения калибровки осталось записать образцов — ${remaining}. Знаков без полной калибровки — ${missing.length}.` : "Калибровка готова.";
+        const status=this.store.value.automaticFormatting===false ? "Символы выключены вместе с автоформатированием."
+          : remaining ? "Письмо и геометрия доступны." : "Распознавание символов доступно.";
+        summary.textContent=enabled.size ? `${progress} ${status}` : "Символы не выбраны. Включите категорию и нужные знаки для калибровки.";
         this.symbolCategories.refresh();
         this.recorder.setReadOnly(!!this.store.readOnly);
         this.recorder.refreshSymbols();
@@ -509,7 +546,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     resetCategory(category) {
       const patch = Object.fromEntries(SETTINGS.filter(item => item.category === category).map(item => [item.id,item.default]));
-      if(category==="ergonomics")patch["symbols.enabled"]=true;
+      if(category==="ergonomics")patch["symbols.enabled"]=patch["symbols.mode"]!=="off";
       if(category==="calibration"){patch["symbols.packs"]=[];patch["symbols.disabledCategories"]=[];patch["symbols.disabledSymbols"]=[];}
       return this.commit(patch);
     }

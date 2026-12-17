@@ -2,6 +2,8 @@ const { computeBBox, strokeLength } = require("./geometry");
 const { continuousArrow } = require("./arrows");
 const { magnetizeStroke, magnetizeLineEnd } = require("./paper");
 const { numericStroke } = require("./ink-guard");
+const { baseStrokeWidth } = require("./ink-style");
+const { ELLIPSE_SEGMENTS, fitEllipseBounds } = require("./ellipse-growth");
 const analysisGeometry=new WeakMap();
 const { primitiveEnabled, presetFactor } = require("./recognition-options");
 function analysisStroke(stroke){
@@ -34,10 +36,11 @@ const PRIMITIVE_DEFAULTS = {
   ellipseMinAspect: 0.2,
   ellipseCoverageGapDeg: 50,
   ellipseClosingDot: 0,
-  ellipseSmoothPoints: 72,
-  ellipseClearancePx: 3,
+  ellipseSmoothPoints: ELLIPSE_SEGMENTS,
+  ellipseClearancePx: 10,
   ellipseEnclosureRatio: 0.7,
   ellipseMaxExpansionScale: 1.6,
+  ellipseMaxWritingScale: 3,
   waveMinLengthCells: 4,
   waveMinCycles: 1.5,
   waveMaxCycles: 20,
@@ -1273,7 +1276,7 @@ function fitEllipse(points) {
   };
 }
 
-function sampleEllipse(ellipse, count = 72) {
+function sampleEllipse(ellipse, count = ELLIPSE_SEGMENTS) {
   const points = [];
   const cosR = Math.cos(ellipse.rotation);
   const sinR = Math.sin(ellipse.rotation);
@@ -1483,7 +1486,11 @@ function expandEllipseToPoints(ellipse, points, options = {}) {
   const clearance = Number.isFinite(options.clearancePx)
     ? Math.max(0, options.clearancePx)
     : PRIMITIVE_DEFAULTS.ellipseClearancePx;
-  const expanded = require("./ellipse-growth").fitEllipseBounds(ellipse, points, clearance);
+  return fitEllipsePaths(ellipse, [{ points, clearance }]);
+}
+
+function fitEllipsePaths(ellipse, paths) {
+  const expanded = fitEllipseBounds(ellipse, paths);
   return {
     ellipse: expanded,
     points: sampleEllipse(expanded, PRIMITIVE_DEFAULTS.ellipseSmoothPoints)
@@ -1579,6 +1586,19 @@ function enclosureMeasurements(cache, base, enclosure) {
   return entry;
 }
 
+// A cursive word can cross both sides of a small loop. Require substantial
+// coverage of this continuous path itself, even when its entire field was
+// selected. A straight or elbow connector has little travel for its span.
+function enclosedWriting(base, stroke, visual, values) {
+  if (stroke.primitive || stroke.barrier || stroke.symbol || stroke.arrow || stroke.sketch ||
+      values.scale > PRIMITIVE_DEFAULTS.ellipseMaxWritingScale) return false;
+  const coverage = values.coverage ??= ellipseStrokeCoverage(base, visual);
+  if (coverage + 1e-9 < require("./stroke-selection").ELLIPSE_SELECTION_RATIO) return false;
+  const { minX, maxX, minY, maxY } = visual.bbox;
+  return values.cursive ??= !visual.points.some((point, i) => i && point.move) &&
+    strokeLength(visual) > 1.8 * Math.hypot(maxX - minX, maxY - minY);
+}
+
 function expandEllipseToStrokes(ellipse, strokes, options = {}) {
   // Always select against the original loop. Selecting against an already
   // expanded preview would repeatedly capture its neighbours on every pass.
@@ -1639,7 +1659,9 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
       candidates.add(stroke);
     }
   }
-  const points = [];
+  const paths = [];
+  const width = stroke => stroke && options.widths ? options.widths.width(stroke) : baseStrokeWidth(stroke);
+  const inset = clearance + width(options.ellipseStroke) / 2;
   for (const stroke of candidates) {
     // Ink explicitly started in this existing ellipse belongs to it even past
     // the original scale limit. Keep that limit for geometric guesses only.
@@ -1649,12 +1671,14 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
       for (const point of visual.points) scale = Math.max(scale, ellipseRho(base, point));
       values.scale = scale;
     }
-    const requiredScale = values.scale + clearance / Math.min(base.rx, base.ry);
-    if (owned.has(stroke) || requiredScale <= maxScale) {
-      for (const point of ink.get(stroke).points) points.push(point);
+    // Clearance belongs to the fit. Counting it against the reach of a stroke
+    // can exclude even fully enclosed ink when the loop is narrow.
+    if (owned.has(stroke) || values.scale <= maxScale ||
+        (!Number.isFinite(options.maxExpansionScale) && enclosedWriting(base, stroke, visual, values))) {
+      paths.push({ points: visual.points, clearance: inset + width(stroke) / 2 });
     }
   }
-  return expandEllipseToPoints(ellipse, points, options);
+  return fitEllipsePaths(ellipse, paths);
 }
 
 function straightenEllipseStroke(stroke, options = {}) {

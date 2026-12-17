@@ -6454,14 +6454,113 @@ describe("alternative action menu", () => {
     expect(menu.isAvailable).toBe(false);view.renderAll();expect(menu.isAvailable).toBe(false);
   });
 
-  test("short Space opens three slots on release without ink or camera motion; another tap closes", () => {
+  test("short Space opens three slots on release without ink or camera motion; a later click only closes", () => {
     const {view,menu,rectangle,space,advance}=setup();rectangle();
     const before=view.getViewData(),top=view.scrollEl.scrollTop;
     view.onKeyDown(space);expect(view.panState).toBeNull();expect(menu.isOpen).toBe(false);
     advance(80);view.onKeyUp(space);
     expect(menu.isOpen).toBe(true);expect(menu.buttons.map(item=>item.element.textContent)).toEqual(["Создать флеш-карточку","Добавить заливку","Встроить заметку"]);
     expect(view.scrollEl.scrollTop).toBe(top);expect(view.getViewData()).toBe(before);
-    view.onKeyDown(space);advance(80);view.onKeyUp(space);expect(menu.isOpen).toBe(false);
+    advance(351);view.onKeyDown(space);advance(80);view.onKeyUp(space);expect(menu.isOpen).toBe(false);
+    expect(view.getViewData()).toBe(before);expect(view.engine.canRedo()).toBe(false);
+  });
+
+  test("a shape indicator opens on the first click and a double click undoes exactly the last edit", async () => {
+    for (const huionFix of [false, true]) for (const source of ["space", "button", "space-first", "native-first"]) for (const extraInk of [false, true]) {
+      const {view,menu,rectangle,draw,pen,space,advance}=setup();
+      view.plugin.debugSettings.pieMenu={huionFix};
+      rectangle();
+      const shape=menu.target.stroke, fitted=view.getViewData();
+      if (extraInk) draw([[410,380],[430,389]]);
+      expect(menu.isAvailable).toBe(true);
+      const before=view.getViewData(), top=view.scrollEl.scrollTop;
+      let calls=0,pending;const undo=view.undo.bind(view);view.undo=()=>{calls++;return pending=undo();};
+      const barrel=buttons=>view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons}));
+      const click=()=>{
+        if (source==="space" || source==="space-first") view.onKeyDown(space);
+        if (source!=="space") barrel(2);
+        if (source==="native-first") view.onKeyDown(space);
+        expect(view.panState).toBeNull();
+        advance(40);
+        if (source==="space-first") view.onKeyUp(space);
+        if (source!=="space") barrel(0);
+        if (source==="space" || source==="native-first") view.onKeyUp(space);
+      };
+      view.onPointerMove(pen(400,300));
+      advance(500); // Stationary hover, no fresh coordinates between mapped clicks.
+      click();expect(menu.isOpen).toBe(true);expect(view.getViewData()).toBe(before);
+      advance(200);click();await pending;
+      expect(calls,`${huionFix}/${source}/${extraInk}`).toBe(1);
+      expect(menu.isOpen).toBe(false);expect(menu.isAvailable).toBe(false);expect(view.widthSession).toBeNull();
+      expect(view.engine.history.redoCount).toBe(1);
+      if (extraInk) expect(view.getViewData()).toBe(fitted);
+      else {
+        // The first Undo rejects the fit and restores the original pen contour.
+        const raw=view.engine.document.content.find(shape.id);
+        expect(raw.preserveInk).toBe(true);expect(raw.primitive).toBeUndefined();
+        expect(raw.points).toEqual(shape.originalStrokes[0].points);
+      }
+      expect(view.scrollEl.scrollTop).toBe(top);expect(view.alternativeButton.press).toBeNull();
+      const undone=view.getViewData();await view.redo();expect(view.getViewData()).toBe(before);
+      view.onKeyDown({...space,code:"KeyZ",key:"z",ctrlKey:true});await pending;
+      expect(view.getViewData()).toBe(undone);
+    }
+  });
+
+  test("a shape menu does not undo after a drag, hold, repeat, interrupted click or history change", () => {
+    for (const action of ["drag", "hold", "hold-first", "repeat", "dismiss", "escape", "history", "tip", "reopen", "slider", "out", "cancel", "lost-hover", "contact"]) {
+      const {view,menu,rectangle,pen,space,advance}=setup();rectangle();
+      if (action==="slider") menu.registry.configure({rectangle:["stroke-width"]});
+      let calls=0;view.undo=()=>{calls++;};
+      view.onPointerMove(pen(400,300));view.onKeyDown(space);advance(action==="hold-first"?251:40);view.onKeyUp(space);
+      expect(menu.isOpen).toBe(true);advance(70);
+      if (action==="reopen") {menu.close();menu.open();}
+      if (action==="slider") {
+        const control=menu.controls[0];
+        control.rail.getBoundingClientRect=()=>({left:100,width:200});
+        view.onPointerDown(pen(200,20,"pointerdown",{target:control.slider,button:0,buttons:1,pressure:.5}));
+        expect(view.widthSession.preview).toBe(75);
+      }
+      if (action==="dismiss") {
+        view.onPointerDown(pen(450,410,"pointerdown",{button:0,buttons:1,pressure:.5}));
+        view.onPointerEnd(pen(450,410,"pointerup",{button:0}));
+      }
+      if (action==="escape") view.onKeyDown({...space,code:"Escape",key:"Escape"});
+      if (action==="history") {view.engine.undo();view.engine.redo();}
+      if (action==="lost-hover") view.onPointerEnd(pen(400,300,"pointerout",{relatedTarget:null}));
+      if (action==="contact") {
+        view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{buttons:1,pressure:.5}));
+        view.onPointerMove(pen(400,300));
+      }
+      view.onKeyDown(space);
+      if (action==="drag") {view.onPointerMove(pen(450,340));expect(view.panState?.mode).toBe("space");}
+      if (action==="repeat") view.onKeyDown({...space,repeat:true});
+      if (action==="tip") view.onPointerMove(pen(400,300,"pointermove",{buttons:1,pressure:.5}));
+      if (action==="out") view.onPointerEnd(pen(400,300,"pointerout",{relatedTarget:null}));
+      if (action==="cancel") view.onPointerEnd(pen(400,300,"pointercancel"));
+      advance(action==="hold"?251:40);view.onKeyUp(space);
+      expect(calls,action).toBe(0);expect(view.panState).toBeNull();
+    }
+  });
+
+  test("copies of a pen button release cannot close the menu or count as a second click", () => {
+    for (const mapped of [false,true]) {
+      const {view,menu,rectangle,pen,space,advance}=setup();rectangle();
+      const before=view.getViewData();
+      view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons:2}));
+      if (mapped) view.onKeyDown(space);
+      advance(40);
+      if (mapped) view.onKeyUp(space);
+      view.onPointerRawUpdate(pen(400,300,"pointerrawupdate",{button:2,buttons:0}));
+      view.onPointerMove(pen(400,300,"pointermove",{button:2,buttons:0}));
+      view.onPointerEnd(pen(400,300,"pointerup",{button:2,buttons:0}));
+      expect(menu.isOpen).toBe(true);expect(view.getViewData()).toBe(before);
+      expect(view.alternativeButton.press).toBeNull();expect(view.panState).toBeNull();
+      advance(350);
+      view.onPointerDown(pen(400,300,"pointerdown",{button:2,buttons:2}));
+      advance(250);view.onPointerEnd(pen(400,300,"pointerup",{button:2,buttons:0}));
+      expect(menu.isOpen).toBe(false);expect(view.engine.history.redoCount).toBe(1);
+    }
   });
 
   test("slow clicks tolerate pen tremor with a stationary camera throughout the press and release", () => {
@@ -6870,14 +6969,17 @@ describe("alternative action menu", () => {
     }
   });
 
-  test("ellipse, wave and a four-contact rectangle activate through real recognition", () => {
+  test("ellipse, wave and a four-contact rectangle support menu clicks and Undo after real recognition", () => {
     for(const primitive of ["ellipse","wave","rectangle"]){
-      const {view,menu,draw}=setup();view.engine.configure({scratchErase:false,arrowGestures:false});
+      const {view,menu,draw,space,advance}=setup();view.engine.configure({scratchErase:false,arrowGestures:false});
       if(primitive==="ellipse")draw(Array.from({length:81},(_,i)=>[300+110*Math.cos(i*Math.PI/40),300+80*Math.sin(i*Math.PI/40)]));
       else if(primitive==="wave")draw(Array.from({length:161},(_,i)=>[100+i*4,300+48*Math.sin(i*6*Math.PI/160)]));
       else for(const side of [[[140,180],[340,180]],[[340,180],[340,340]],[[340,340],[140,340]],[[140,340],[140,180]]])draw(side);
       expect(menu.target?.stroke.primitive,primitive).toBe(primitive);
       expect(menu.element.classList.contains("is-visible"),primitive).toBe(true);
+      view.onKeyDown(space);advance(40);view.onKeyUp(space);expect(menu.isOpen).toBe(true);
+      advance(60);view.onKeyDown(space);advance(40);view.onKeyUp(space);
+      expect(menu.isAvailable).toBe(false);expect(view.engine.history.redoCount).toBe(1);
     }
   });
 
@@ -11100,6 +11202,41 @@ describe("gesture view feedback", () => {
     expect(view.engine.getContentStrokes()).toHaveLength(3);
   });
 
+  test("a sensitivity edit only affects the next contact, even before the first preview frame", () => {
+    const {applySettings}=require("../src/settings/apply");
+    for (const preview of [true, false]) {
+      const {view,event,tick}=harness();
+      view.plugin.settings=view.plugin.debugSettings;
+      view.plugin.app={workspace:{getLeavesOfType:()=>[{view}]}};
+      const sensitivity=value=>applySettings(view.plugin,{...view.plugin.settings,scratchSensitivity:value});
+      sensitivity(100);
+      view.engine.addStroke([{x:0,y:50},{x:90,y:50}],{preserveInk:true});view.renderAll();
+      const drawShort = () => {
+        view.onPointerDown({...event(0,32,"pointerdown"),timeStamp:1000});
+        sensitivity(0);
+        for (let i=1;i<=6;i++) view.onPointerMove({...event(i*12,i%2?68:32),timeStamp:1000+i*80});
+        if (preview) tick();
+        view.onPointerEnd({...event(72,32,"pointerup"),timeStamp:1490});
+      };
+      drawShort();expect(view.engine.getContentStrokes()).toHaveLength(0);
+      drawShort();expect(view.engine.getContentStrokes()).toHaveLength(1);
+    }
+  });
+
+  test("eraser preview and pen-up select the same neighbours at both sensitivity extremes", () => {
+    for (const scratchSensitivity of [0,100]) {
+      const {view,draw,event}=harness();
+      view.engine.addStroke([{x:5,y:50},{x:85,y:50}],{id:"center",preserveInk:true});
+      view.engine.addStroke([{x:98,y:32},{x:98,y:60}],{id:"nearby",preserveInk:true});
+      view.engine.addStroke([{x:100,y:32},{x:100,y:60}],{id:"outside",preserveInk:true});
+      view.renderAll();
+      view.applyDebugSettings({scratchSensitivity});
+      draw();expect([...view.erasePreviewIds]).toEqual(["center","nearby"]);
+      view.onPointerEnd(event(96,32,"pointerup"));
+      expect(view.engine.getContentStrokes().map(s=>s.id)).toEqual(["outside"]);
+    }
+  });
+
   test("an empty scratch has live eraser feedback, never dirties the page and preserves Redo", () => {
     for(const preview of [false,true]) {
       const {view,event,draw,tick,frames}=harness();
@@ -12189,7 +12326,7 @@ describe("paper view layout", () => {
     expect(view.canvasHeight()).toBe(height);
   });
 
-  test("document scale survives defaults changes; explicit rebuild updates paper and VDB together", () => {
+  test("a VDB rebuild changes grid resolution without moving legacy paper edges", () => {
     const {view}=harness();
     view.engine.setCanvas({mode:"a4-grid",cellSize:28,widthCells:32});view.applyCanvasLayout();
     expect(view.surfaceWidth).toBe(896);
@@ -12203,7 +12340,8 @@ describe("paper view layout", () => {
     view.applyCanvasLayout();view.markDirty();
     expect(view.engine.document.canvas.cellSize).toBe(32);
     expect(view.engine.document.grid.cellSize).toBe(32);
-    expect(view.surfaceWidth).toBe(1024);
+    expect(view.surfaceWidth).toBe(896);
+    expect(view.engine.document.canvas.marginPx).toBe(112);
     expect(view.dirty).toBe(true);
     expect(JSON.parse(view.getViewData()).canvas.cellSize).toBe(32);
   });

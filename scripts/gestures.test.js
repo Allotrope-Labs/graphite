@@ -58,6 +58,73 @@ describe("scratch erasing", () => {
     expect(instance.getContentStrokes()).toHaveLength(2);
   });
 
+  test("sensitivity changes the shortest confident scrub in both preview and batched pen-up", () => {
+    for (const [sensitivity, turns] of [[0,6],[50,6],[100,5]]) {
+      const points = zigzag().filter((_, i) => i % 16 === 0).slice(0, turns + 2);
+      const instance = engine({scratchErase:true, scratchSensitivity:sensitivity});
+      const target = instance.addStroke(path([[0,0],[90,0]]));
+      expect(instance.previewEraseTargets(points.slice(0,-1)).active).toBe(false);
+      expect(analyzeEraseGesture(points, sensitivity)?.reversals).toBe(turns);
+      expect(instance.previewEraseTargets(points)).toMatchObject({active:true, strokeIds:[target.id]});
+      expect(instance.addStroke(points)).toMatchObject({gesture:"erase",erasedStrokeIds:[target.id]});
+      expect(instance.undo()).toBe("erase");
+    }
+  });
+
+  test("lower recognition sensitivity rejects an uneven zigzag accepted at the standard setting", () => {
+    const points = zigzag().filter((_, i) => i % 16 === 0).map((p,i) => ({...p,t:i*80+(i%2)*6}));
+    const instance = engine({scratchErase:true});
+    expect(instance.previewEraseTargets(points).active).toBe(true);
+    instance.setScratchSensitivity(0);
+    expect(instance.previewEraseTargets(points).active).toBe(false);
+    expect(instance.addStroke(points).gesture).toBeUndefined();
+  });
+
+  test("a recognized scrub selects the same adjacent letters at every sensitivity", () => {
+    const row = {
+      left: [[-10,-16],[-1.5,-16],[-1.5,13],[-10,13]],
+      middle: [[2,-16],[2,14],[10,14],[10,-16]],
+      right: [[22,-16],[16,-16],[16,14],[22,14]]
+    };
+    const points = Array.from({length:9}, (_,i) => ({x:1.5*i,y:i%2?16:-16,t:80*i}));
+    const expected = ["left","middle"];
+    for (const sensitivity of [0,25,50,75,100]) {
+      const instance = engine({scratchErase:true, scratchSensitivity:sensitivity, automaticFormatting:false});
+      for (const [id,vertices] of Object.entries(row)) instance.addStroke(path(vertices),{id});
+      instance.compileWetStrokes();
+      const state = {active:false}, live = [];
+      for (const point of points) { live.push(point); instance.previewEraseTargets(live,state); }
+      expect(instance.previewEraseTargets(live,state)).toMatchObject({active:true,strokeIds:expected});
+      expect(instance.previewEraseTargets(points).strokeIds).toEqual(expected);
+      expect(instance.addStroke(live,{eraseState:state,erasePoints:live}).erasedStrokeIds).toEqual(expected);
+      expect(instance.getContentStrokes().map(s=>s.id)).toEqual(["right"]);
+      expect(instance.undo()).toBe("erase");
+      expect(instance.getContentStrokes().map(s=>s.id)).toEqual(Object.keys(row));
+    }
+  });
+
+  test("fine and enlarged ink retain their standard hit boundaries across sensitivity changes", () => {
+    const instance = engine({scratchErase:true});
+    const add = (id,x,width) => instance.addStroke([{x,y:-18},{x,y:0}],
+      {id,preserveInk:true,ink:{version:1,penType:"standard",width}});
+    add("fine",-3,.5); add("thick",-9.5,6); add("distant",-10,6);
+    instance.widths.set(["thick","distant"],150);
+    const points=zigzag();
+    for (const sensitivity of [0,50,100]) {
+      instance.setScratchSensitivity(sensitivity);
+      expect(instance.previewEraseTargets(points).strokeIds).toEqual(["fine","thick"]);
+    }
+    expect(instance.addStroke(points).erasedStrokeIds).toEqual(["fine","thick"]);
+  });
+
+  test("short cursive loops cannot take the high-sensitivity shortcut", () => {
+    const instance = engine({scratchErase:true,scratchSensitivity:100});
+    const loop = [[0,0],[-13,13],[3,-1],[-23,30],[18,-7],[-6,28],[21,-2]].map(([x,y],i)=>({x,y,t:100*i}));
+    expect(instance.previewEraseTargets(loop).active).toBe(false);
+    expect(instance.previewEraseTargets(zigzag().slice(0,97).map(({x,y})=>({x,y}))).active).toBe(false);
+    expect(instance.previewEraseTargets(wave()).active).toBe(false);
+  });
+
   test("preview and commit select the same strokes; undo never restores the eraser", () => {
     const instance = engine({ scratchErase: true });
     const target = instance.addStroke(path([[5,0],[90,0]]));

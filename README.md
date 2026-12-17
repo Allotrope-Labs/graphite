@@ -174,8 +174,9 @@ and offline converter.
   Double-tap the frame to open its menu, including removal while preserving the frame and ink.
   The frame has a wider, zoom-independent hitbox for easy tapping.
 - Open **Settings → Graphite Files → Открыть настройки плагина → Открыть**.
-  The **Калибровка символов** and **Настройки pie-menu** commands open their
-  respective categories in the same window.
+  The **Настройки pie-menu** command opens Pie-Menu settings. To show the
+  **Калибровка β** section and the **Калибровка символов** command, choose
+  Auto or Suggest under **Распознавание → Режим форматирования β**.
 - Draw a wave under ink and choose **Быстро выделить** for +75% stroke width and
   the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
   Choose **Добавить заливку** (“Add fill”) on a rectangle for a 12% backdrop. Double-tap an ink

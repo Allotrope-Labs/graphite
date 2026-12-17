@@ -78,12 +78,13 @@ test("file explorer menu creates and opens a Graphite document in the selected f
   expect(opened).toEqual([file]);
   const document=await require('../engine/storage/reader').openDocument(file.data);
   expect(document.format).toBe('grph');
-  expect(document.tree.canvas).toMatchObject({mode:"a4-grid",widthCells:40});
+  expect(document.tree.canvas).toMatchObject({mode:"a4-grid",widthPx:640,marginPx:64});
+  expect(document.tree.fieldProfile).toMatchObject({paddingCells:0,clusterYRadius:28});
   expect(document.tree.canvasModeStored).toBe(false);
   await plugin.updateSettings({newDocumentFormat:'json'});
   const sibling=await plugin.createGraphiteFile({parent:folder});
   expect(sibling.path).toBe("Notes/Без названия 2.graphite");
-  expect(JSON.parse(sibling.data).canvasModeStored).toBe(false);
+  expect(JSON.parse(sibling.data)).toMatchObject({canvasModeStored:false,fieldProfile:{paddingCells:0,clusterYRadius:28}});
   expect((await plugin.createGraphiteFile()).path).toBe("Без названия.graphite");
 });
 
@@ -270,16 +271,24 @@ test("Huion Fix defaults off, persists independently and updates every open view
 test("only an explicit calibration command with an empty personal database opens initial recording", async () => {
   const globals={document:{defaultView:{}}};
   const first=harness({},{globals});await first.plugin.onload();first.ready();
-  expect(first.modalOpens()).toBe(0);expect(first.plugin.runtimeSymbolSettings().enabled).toBe(false);
-  await first.plugin.commands.find(command=>command.id==="calibrate-symbols").callback();
+  expect(first.modalOpens()).toBe(0);expect(first.plugin.runtimeSymbolSettings()).toMatchObject({mode:"off",enabled:false});
+  expect(first.plugin.needsSymbolCalibration()).toBe(false);
+  const calibrate=first.plugin.commands.find(command=>command.id==="calibrate-symbols");
+  expect(calibrate.checkCallback(true)).toBe(false);expect(calibrate.checkCallback(false)).toBe(false);
+  expect(first.plugin.commands.find(command=>command.id==="record-default-symbols").checkCallback(true)).toBe(false);
+  await first.plugin.updateSymbolSettings({mode:"auto",enabled:true});
+  expect(calibrate.checkCallback(true)).toBe(true);expect(first.modalOpens()).toBe(0);
+  const open=first.plugin.openSymbolRecorder.bind(first.plugin);
+  let opening;first.plugin.openSymbolRecorder=options=>opening=open(options);
+  expect(calibrate.checkCallback(false)).toBe(true);await opening;
   expect(first.modalOpens()).toBe(1);first.plugin.onunload();
   const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog");
   const {cleanSample}=require("../engine/symbol-templates");
   const samples=CORE_SYMBOLS.flatMap((symbol)=>Array.from({length:7},()=>cleanSample(DEFAULT_TEMPLATES.templates.find((item)=>item.symbol===symbol))));
-  const complete=harness({settingsVersion:2,symbols:{version:2,samples}});await complete.plugin.onload();complete.ready();
+  const complete=harness({settingsVersion:2,symbols:{version:2,mode:"auto",samples}});await complete.plugin.onload();complete.ready();
   expect(complete.modalOpens()).toBe(0);expect(complete.plugin.runtimeSymbolSettings().enabled).toBe(true);
   let category;class SettingsModal { constructor(app,plugin,id){category=id;} open(){} forceClose(){} }
-  const partial=harness({settingsVersion:2,symbols:{version:2,samples:samples.slice(0,-1)}},{globals,settingsModal:SettingsModal});
+  const partial=harness({settingsVersion:2,symbols:{version:2,mode:"auto",samples:samples.slice(0,-1)}},{globals,settingsModal:SettingsModal});
   await partial.plugin.onload();expect(partial.plugin.runtimeSymbolSettings().enabled).toBe(false);
   await partial.plugin.openSymbolRecorder();expect(category).toBe("calibration");expect(partial.modalOpens()).toBe(0);
   partial.plugin.onunload();complete.plugin.onunload();
@@ -287,7 +296,7 @@ test("only an explicit calibration command with an empty personal database opens
 test("selected symbols alone gate calibration and runtime category exclusions survive reload",async()=>{
   const {CORE_SYMBOLS,DEFAULT_TEMPLATES}=require("../engine/symbol-catalog"),{cleanSample}=require("../engine/symbol-templates");
   const samples=Array.from({length:7},()=>cleanSample(DEFAULT_TEMPLATES.templates.find(item=>item.symbol==="★")));
-  const {plugin}=harness({settingsVersion:2,symbols:{version:2,samples,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")}});await plugin.onload();
+  const {plugin}=harness({settingsVersion:2,symbols:{version:2,mode:"auto",samples,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★")}});await plugin.onload();
   expect(plugin.needsSymbolCalibration()).toBe(false);expect(plugin.runtimeSymbolSettings()).toMatchObject({enabled:true,disabledSymbols:CORE_SYMBOLS.filter(symbol=>symbol!=="★"),disabledCategories:[]});
   await plugin.updateSymbolSettings({packs:["math"]});expect(plugin.needsSymbolCalibration()).toBe(true);expect(plugin.runtimeSymbolSettings().enabled).toBe(false);
   await plugin.updateSymbolSettings({packs:[],disabledCategories:["core"]});expect(plugin.needsSymbolCalibration()).toBe(false);
@@ -327,6 +336,7 @@ test("three symbol modes persist without disabling primitives or requiring calib
     expect(plugin.saved.symbols.enabled).toBe(mode !== "off");
     expect(plugin.saved.symbols.mode).toBe(mode);
     expect(plugin.runtimeSymbolSettings().mode).toBe(mode);
+    expect(plugin.commands.find(command=>command.id==="calibrate-symbols").checkCallback(true)).toBe(mode!=="off");
     const reloaded=harness(plugin.saved);await reloaded.plugin.onload();
     expect(reloaded.plugin.symbolSettings.mode).toBe(mode);reloaded.plugin.onunload();
   }

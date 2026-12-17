@@ -4,6 +4,7 @@ const { computeBBox, bboxOfStrokes, rasterizeStroke } = require("./geometry");
 const { paperRegion } = require("./paper");
 const { inheritWaveColor } = require("./alternative-targets");
 const { isFieldBarrier } = require("./field-policy");
+const { StrokeWidthModifiers } = require("./stroke-width-modifiers");
 
 const EMPTY_RECORD = { nodes: [], strokes: [] };
 
@@ -57,6 +58,7 @@ class CompilePipeline {
       for (const item of primitive.shapes) inheritWaveColor(item.stroke, { strokes, cellSize: this.document.cellSize });
     }
     const groups = primitive.shapes.some(item=>item.shape.kind === 'ellipse') && (yield* this.document.ellipseGroupSteps(draft));
+    const widths = groups && new StrokeWidthModifiers(this);
     const grown = new Set(); // replacements below leave the original group members untouched
     for (const item of primitive.shapes) {
       yield;
@@ -69,16 +71,12 @@ class CompilePipeline {
       const content = ellipseGroups.flatMap(group=>group.strokes).filter(stroke=>stroke.id!==item.stroke.id);
       const expanded = expandEllipseToStrokes(item.shape.ellipse, content, {
         baseEllipse: item.stroke.ellipseBase || item.shape.ellipse,
+        ellipseStroke: item.stroke, widths,
         ellipseId: item.stroke.id,
         enclosurePoints: item.stroke.originalStrokes?.[0]?.points,
         groups: ellipseGroups
       });
-      if (
-        expanded.ellipse.rx <= item.shape.ellipse.rx + 0.01 &&
-        expanded.ellipse.ry <= item.shape.ellipse.ry + 0.01
-      ) {
-        continue;
-      }
+      if (expanded.ellipse === item.shape.ellipse) continue;
       item.shape = {
         ...item.shape,
         ellipse: expanded.ellipse,
