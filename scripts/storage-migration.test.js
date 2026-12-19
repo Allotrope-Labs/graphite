@@ -1,9 +1,10 @@
 const {test,expect}=require('bun:test');
-const {documentFixture}=require('./fixtures/storage/document');
+const {documentFixture,compactFixture}=require('./fixtures/storage/document');
+const {legacyFile}=require('./fixtures/storage/legacy');
 const {fakeVault}=require('./fixtures/storage/vault');
 const {Migration,safePath}=require('../src/storage/migration');
 const {DocumentSession,image}=require('../src/storage/session');
-const {readDocument}=require('../engine/storage/reader');
+const {readDocument,openDocument}=require('../engine/storage/reader');
 const {sha,utf8,stringify,text}=require('../engine/storage/primitives');
 const {isBinary}=require('../src/storage/source');
 const {migrateSettings}=require('../src/settings/migrations');
@@ -14,10 +15,46 @@ function setup(vault=fakeVault(),views=[]){
 }
 const raw=()=>`\ufeff ${stringify(documentFixture(10),true)}\n`;
 test('storage preferences preserve the choice on upgrade and reject unsupported modes',()=>{
-  for(const format of ['grph','json'])expect(migrateSettings(migrateSettings({newDocumentFormat:format})).newDocumentFormat).toBe(format);
+  for(const format of ['grph','json','compact'])expect(migrateSettings(migrateSettings({newDocumentFormat:format})).newDocumentFormat).toBe(format);
   expect(migrateSettings().newDocumentFormat).toBe('grph');
   expect(migrateSettings({settingsVersion:4}).newDocumentFormat).toBe('grph');
   expect(migrateSettings({newDocumentFormat:'zip',viewportMode:'wrong'})).toMatchObject({newDocumentFormat:'grph',viewportMode:'auto'});
+});
+test('legacy upgrade, same-format profile changes and lossy rollback respect exact disk revisions',async()=>{
+  const {vault,m,views}=setup(),doc=compactFixture();doc.version=7;
+  const old=await legacyFile(doc),file=await vault.createBinary('Notes/A.gph',old);
+  const upgrade=await m.plan(m.files('Notes'),'grph');
+  const entry=upgrade.entries[0];expect(entry.status).toBe('planned');expect(entry.sizes.compact).toBeLessThan(entry.sizes.grph);
+  expect(entry.sizes.json).toBe(utf8(stringify(doc)).length);expect(vault.writes).toHaveLength(0);
+  await m.run(upgrade);expect((await openDocument(file.data)).major).toBe(2);
+  const exact=await sha(file.data),session=new DocumentSession(vault,file);await session.load();await session.checkOpen();
+  let reloads=0;views.push({file,session,onLoadFile:async()=>reloads++});
+  const compact=await m.plan([file],'compact');await m.run(compact);
+  expect(compact.entries[0].status).toBe('verified');expect(session.profile).toBe('compact');expect(reloads).toBe(1);
+  expect((await readDocument(file.data)).nodes[0].strokes[1].points).not.toEqual(doc.nodes[0].strokes[1].points);
+  expect((await m.plan([file],'compact')).entries[0].status).toBe('skipped');
+  const back=await m.plan([file],'grph');expect(back.entries[0].from).toBe('compact');await m.run(back);
+  expect(session.profile).toBe('exact');await m.rollback(back);expect(session.profile).toBe('compact');
+  await m.rollback(compact);expect(await sha(file.data)).toBe(exact);expect(session.profile).toBe('exact');expect(reloads).toBe(2);
+  await m.rollback(upgrade);expect(await sha(file.data)).toBe(await sha(old));await session.close();
+});
+test('compact rollback refuses later changes and retains the original as a separate copy',async()=>{
+  const {vault,m}=setup(),doc=compactFixture(),file=await vault.create('A.graphite',stringify(doc));
+  const batch=await m.plan([file],'compact');await m.run(batch);
+  const edited=(await image({...doc,note:'Later'},'compact')).bytes;file.data=edited;
+  await m.rollback(batch);expect(batch.entries[0].status).toBe('conflict');expect(file.data).toBe(edited);
+  const copy=await m.restore((await m.history.list())[0],'Original.gph');expect(await readDocument(copy.data)).toEqual(doc);
+});
+test('converting a just-autosaved compact drawing reloads the verified on-disk geometry',async()=>{
+  const {vault,m,views}=setup(),doc=compactFixture();
+  const file=await vault.createBinary('A.gph',(await image(documentFixture(5),'compact')).bytes);
+  const session=new DocumentSession(vault,file);await session.load();await session.checkOpen();
+  let reloads=0;views.push({file,session,onLoadFile:async()=>reloads++});
+  await session.save(stringify(doc),()=>true);expect(session.stats.compacted).toBe(1);
+  const saved=await readDocument(file.data),plan=await m.plan([file],'grph');
+  expect(plan.entries[0].reload).toBe(true);await m.run(plan);
+  expect(reloads).toBe(1);expect(session.profile).toBe('exact');expect(await readDocument(file.data)).toEqual(saved);
+  await session.close();
 });
 test('inventory is read-only, excludes service paths, flags invalid files and keeps a byte-exact backup',async()=>{
   const {vault,m}=setup(),source=raw(),file=await vault.create('A.graphite',source);

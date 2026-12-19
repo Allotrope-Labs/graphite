@@ -4874,7 +4874,7 @@ class GraphiteView extends (FileView || TextFileView) {
             const tree=document.serializationData(),blocks=[];
             const stable=this.toolHost?.stableTree?.(tree) ?? tree;
             const snapshot=stableSnapshot(stable,stable===tree && !this.toolHost?.busy ? this.engine.fieldRevision() : undefined);
-            let data=await cooperate(document.serializeSteps(blocks,snapshot),work);
+            let data=await cooperate(document.serializeSteps(blocks,snapshot,session?.format==='grph'),work);
             if(FileView && session.format==='json' && data.length>=BINARY_SAVE_MIN_CHARS)
               data=await cooperate(asciiJSON(blocks),work);
             const transfer=FileView ? session.queue.codec && data.length>=512*1024 :
@@ -5269,8 +5269,12 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.failedLoadData != null) return this.failedLoadData;
     this.flushPendingHighlight();
     const cached = this.preparedSerialized, height = this.canvasHeight();
-    const serialized = cached && cached.document===this.engine.document && cached.version===this.changeVersion && cached.height===height
-      ? cached.data : this.engine.serialize(height);
+    let serialized;
+    if(cached && cached.document===this.engine.document && cached.version===this.changeVersion && cached.height===height)serialized=cached.data;
+    else if(this.session?.format==='grph'){
+      this.engine.setCanvasHeight(height);
+      serialized=require('../engine/storage/primitives').stringify(this.engine.document.serializationData());
+    }else serialized=this.engine.serialize(height);
     const data = this.toolHost?.stableData(serialized) || serialized;
     if (!FileView && this.savingDocument===this.engine.document && this.file && !this.toolHost?.defersDocumentWork && data===serialized) {
       this.lastTagWrite = this.plugin.tagIndex?.prepareWrite?.(this.file,data,this.engine.document,
@@ -5451,7 +5455,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     }
     if(this.app.vault.adapter?.list)this.app.workspace.onLayoutReady?.(()=>{
       void this.migration.history.reconcile().then(pending=>{
-        if(pending.length&&!this.unloading)new Notice(`Graphite · Копий для проверки — ${pending.length}. Откройте «Хранение и перенос» → «Восстановление».`,12000);
+        if(this.settings.showRecoveryNotice && pending.length && !this.unloading)
+          new Notice(`Graphite · Копий для проверки — ${pending.length}. Откройте «Хранение и перенос» → «Восстановление».`,12000);
       }).catch(error=>console.warn('Graphite: recovery',error));
     });
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
@@ -5743,15 +5748,15 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       const engine = new GraphiteEngine(this.debugSettings);
       engine.setCanvas({ mode: this.settings.newCanvasMode }, { initialized: false });
       const format = this.settings.newDocumentFormat ?? FACTORY_DEFAULTS.newDocumentFormat;
-      const file = format==='grph'
-        ? await require('./storage/migration').createCopy(this.app.vault,path,(await require('./storage/session').image(engine.serialize(),'grph')).bytes)
+      const file = format==='grph'||format==='compact'
+        ? await require('./storage/migration').createCopy(this.app.vault,path,(await require('./storage/session').image(engine.serialize(),format)).bytes)
         : await this.app.vault.create(path, engine.serialize());
       await this.app.workspace.getLeaf(false).openFile(file);
       return file;
     } catch (error) {
       console.error("Graphite Files: failed to create drawing", error);
       new Notice(error.code==='UNSUPPORTED'
-        ? 'GRPH недоступен на этом устройстве. В разделе «Хранение и перенос» выберите JSON.'
+        ? 'GRPH недоступен на этом устройстве. В разделе «Хранение и перенос» выберите «Полный JSON».'
         : 'Не удалось создать файл Graphite');
       return null;
     }

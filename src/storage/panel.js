@@ -1,7 +1,8 @@
-const {readDocument}=require('../../engine/storage/reader');
+const {openDocument}=require('../../engine/storage/reader');
 const {check,utf8,LIMITS}=require('../../engine/storage/primitives');
 const {createCopy,freeName}=require('./migration');
-const {readBytes,isBinary}=require('./source');
+const {readBytes}=require('./source');
+const {formats,hints,modeOf}=require('./formats');
 const {settingRow}=require('../settings/controls');
 const {animateHeight}=require('../settings/disclosure');
 const {cloneMenuSurface,finishMenuPageTransition}=require('../menu-motion');
@@ -10,7 +11,7 @@ const {labels,size,resumable,problem,canRevert,showReport}=require('./report');
 
 const operations={
   file:['Экспорт в JSON','Сохранить отдельный файл с диска или из редактора.','проверка проверить файл .bak копия'],
-  convert:['Изменить формат','Преобразовать открытый конспект в GRPH или JSON.'],
+  convert:['Изменить формат','Сравнить размеры и оптимизировать открытый конспект.','сжатие оптимизация конвертер'],
   import:['Импорт из JSON','Создать новый конспект из файла на устройстве.','импортировать'],
   batch:['Папка или хранилище','Экспортировать или изменить формат нескольких конспектов.','массовый перенос папки'],
   recovery:['Восстановление','Восстановить копию или продолжить прерванный перенос.','резервные копии журнал откат']
@@ -18,9 +19,7 @@ const operations={
 const storageSearch=Object.entries(operations).map(([key,[label,description,keywords]])=>({
   id:`storage.${key}`,category:'storage',storageAction:key,label,description,keywords
 }));
-const formats=[{value:'grph',label:'Компактный GRPH'},{value:'json',label:'Читаемый JSON'}];
 const privacy='В копию попадут скрытые ответы, резервы и личные образцы почерка.';
-const compatibility='Для обычного конспекта нужен GRPH 1.0. После сохранения сайта нужен GRPH 1.1 и поддержка схемы 7 на всех устройствах.';
 const backupName=path=>path.replace(/\.(graphite|gph)$/i,' — копия.$1');
 const date=time=>new Date(time).toLocaleString('ru-RU');
 
@@ -58,7 +57,7 @@ function mountStorage(modal,panel){
     if(!file)return;
     const s=view.file===file?view.session:null;
     const parts=file.path.split('/');heading.textContent=parts.pop();heading.title=file.path;
-    meta.textContent=[labels[s?.format],size(file.stat?.size),s?.schema!=null?`схема ${s.schema}`:'',parts.join('/')].filter(Boolean).join(' · ');
+    meta.textContent=[labels[modeOf(s)],size(file.stat?.size),parts.join('/')].filter(Boolean).join(' · ');
     state.textContent=s?.conflict?'Конфликт версий':view.lastSaveError?'Ошибка записи':view.saveTask?'Сохранение…':
       view.dirty?'Есть изменения':s?.readOnly||!s?'Только чтение':'Сохранено';
     state.classList.toggle('graphite-storage-error',!!(s?.conflict||view.lastSaveError));
@@ -80,7 +79,7 @@ function mountStorage(modal,panel){
   }
   const help=el('details',panel,'graphite-setting-details');el('summary',help,'','Форматы и инструменты');
   const docs=el('p',help,'graphite-storage-docs');
-  for(const [label,path] of [['Инструкция','docs/format/README.md'],['Формат GRPH','docs/format/grph-1.0.md'],['Конвертер Python','tools/graphite.py']]){
+  for(const [label,path] of [['Инструкция','docs/format/README.md'],['Формат GRPH','docs/format/grph-2.0.md'],['Конвертер Python','tools/graphite.py']]){
     const a=el('a',docs,'external-link',label);a.href=`https://github.com/DM-13-Prod/graphite/blob/master/${path}`;a.rel='noopener noreferrer';a.target='_blank';
   }
 
@@ -152,9 +151,9 @@ function mountStorage(modal,panel){
   }
   function safeView(){check(view.file===file&&view.documentLoaded&&!view.saveTask&&!view.drawing,'Вернитесь к конспекту и дождитесь окончания записи.');}
   async function verify({signal}){
-    const data=await readBytes(vault,file,signal),tree=await readDocument(data,{signal});
-    const format=isBinary(data)?(tree.version===7?'GRPH 1.1':'GRPH 1.0'):'JSON';
-    return `Файл проверен · ${format} · схема ${tree.version??'legacy'} · ${size(data.length)}`;
+    const data=await readBytes(vault,file,signal),opened=await openDocument(data,{signal});
+    await opened.materialize();
+    return `Файл проверен · ${labels[modeOf(opened)]} · ${size(data.length)}`;
   }
   function exportForm(){
     if(view.session?.conflict||view.lastSaveError||view.dirty){
@@ -188,7 +187,7 @@ function mountStorage(modal,panel){
     modal.button(source.controlEl,'Выбрать файл…',()=>upload.click(),'',bindings);
     const {input}=field(body,'Новый конспект',freeName(vault,'Импорт.graphite'),'Укажите путь внутри хранилища.');
     const format=picker(body,'Формат конспекта',formats,modal.store.value.newDocumentFormat,update);
-    function update(){format.setting.setDesc(format.picker.value==='grph'?compatibility:'Graphite 0.19.6 читает JSON схемы 6. После сохранения сайта схема 7 сохраняется и в JSON.');message();}
+    function update(){format.setting.setDesc(hints[format.picker.value]);message();}
     const create=action(actions(body),'Проверить и создать',async({signal})=>{
       const source=upload.files[0];check(source&&source.size<=LIMITS.file,'Выберите JSON размером до 512 МиБ.');
       const data=await source.arrayBuffer();signal.throwIfAborted();
@@ -215,17 +214,18 @@ function mountStorage(modal,panel){
       const suggestions=el('datalist',body);suggestions.id='graphite-storage-folders';folder.input.setAttribute('list',suggestions.id);
       for(const dir of vault.getAllFolders?.()||[])el('option',suggestions).value=dir.path;
     }
-    const options=many?[{value:'export',label:'Создать копии в JSON',description:'Сохранить оригиналы на месте'},
-      ...formats.map(f=>({...f,label:`Преобразовать в ${labels[f.value]}`,description:'Изменить файлы на месте'}))]:formats;
-    const format=picker(body,many?'Действие':'Новый формат',options,many?'export':view.session?.format==='grph'?'json':'grph',update);
+    let exporting=many;
+    if(many)choice(row(body,'Действие').controlEl,'Действие',[{value:'export',label:'Создать копии в JSON'},
+      {value:'convert',label:'Изменить формат'}],'export',value=>{exporting=value==='export';update();});
+    const format=picker(body,'Новый формат',formats,'grph',update);
     const dest=many&&field(body,'Папка для копий','Graphite JSON',privacy);if(dest)dest.input.oninput=update;
     const output=el('div',body,'graphite-storage-report'),buttons=actions(body);
     const calculate=action(buttons,'Рассчитать план',async opts=>{
       reset();
-      const to=format.picker.value,destination=to==='export'?dest.input.value.trim():undefined;
+      const to=exporting?'export':format.picker.value,destination=exporting?dest.input.value.trim():undefined;
       if(many&&!all)check(folder.input.value.trim(),'Укажите папку или выберите «Всё хранилище».');
       const files=many?m.files(all?'':folder.input.value.trim(),destination):[file];
-      if(!many&&view.dirty&&!view.session?.conflict){safeView();await view.saveNow();}
+      if(!many)check(!view.dirty,'Сохраните правки перед расчётом.');
       opts.signal.throwIfAborted();
       plan=await m.plan(files,to,{...opts,destination});opts.signal.throwIfAborted();
       render();
@@ -244,9 +244,9 @@ function mountStorage(modal,panel){
     function reset(){plan=null;render();}
     function update(){
       reset();message();const to=format.picker.value;
-      if(dest)dest.setting.settingEl.hidden=to!=='export';
-      format.setting.setDesc(to==='export'?'Сохранить копии с исходной структурой папок. Оригиналы останутся на месте.':
-        `Формат изменится на месте. Перед заменой Graphite проверит резервную копию в ${m.history.root}.${to==='grph'?' '+compatibility:''}`);
+      if(dest)dest.setting.settingEl.hidden=!exporting;
+      format.setting.settingEl.hidden=exporting;
+      format.setting.setDesc(`${hints[to]} Перед заменой Graphite проверит резервную копию в ${m.history.root}.`);
     }
     update();
   }
@@ -258,7 +258,8 @@ function mountStorage(modal,panel){
     const work=batch.entries.filter(resumable);
     if(batch.to==='export')return `Создать копии в папке «${batch.destination}»? Файлов в плане — ${work.length}.`;
     const target=work.length===1?`файла «${work[0].path}»`:`выбранных файлов (${work.length})`;
-    return `Изменить формат ${target} на ${labels[batch.to]}? Graphite заменит оригиналы после проверки резервных копий.`;
+    const reload=work.some(e=>e.open&&(e.compacted||e.reload))?' Открытый конспект будет загружен заново. История действий сбросится.':'';
+    return `Изменить формат ${target} на «${labels[batch.to]}»? Graphite заменит оригиналы после проверки резервных копий.${reload}`;
   }
 
   function recoveryForm(){

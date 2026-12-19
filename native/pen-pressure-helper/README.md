@@ -28,7 +28,7 @@ Only an explicit **Windows native** selection enables Raw Input pressure. Source
 changes wait for idle input. The window shows the selected and last actual source, helper status,
 and a reconnect action. If native input is unavailable, Pointer Events remain active.
 
-Separately, **Управление → Планшет и перо → Диагностика Windows Native** allows
+Separately, **Управление → Диагностика → Диагностика Windows Native** allows
 an active input trace to retain the helper and observe independent HID switches.
 Selecting a tablet profile, enabling this permission or opening the capability
 pad does not start the helper. Stopping the trace releases its subscription.

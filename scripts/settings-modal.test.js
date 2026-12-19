@@ -51,7 +51,10 @@ async function harness(initial={},category="controls",targetView,legacy=false,op
   const plugin={settingsStore:store,settingsInputGates:new Set(),alternativeActions:require("../src/alternative-actions").createAlternativeActionRegistry(),manifest:{version:"0.18.0"},getActiveGraphiteView:()=>leaves[0]?.view,getPenPressureSource:()=>null,updateSettings:(...args)=>store.update(...args)};
   const app=plugin.app={workspace:{getLeavesOfType:()=>leaves}};
   class Modal{constructor(app){this.app=app;this.containerEl=doc.createElement("div");this.modalEl=this.containerEl.appendChild(doc.createElement("div"));this.contentEl=this.modalEl.appendChild(doc.createElement("div"));}get doc(){return this.containerEl.ownerDocument;}get win(){return this.doc.defaultView;}close(){this.onClose();}}
-  class Scope{register(modifiers,key,handler){this.key=key;this.handler=handler;}}
+  class Scope{
+    register(modifiers,key,handler){if(key===null)return this.any={handler};this.key=key;this.handler=handler;}
+    unregister(binding){if(binding===this.any)this.any=null;}
+  }
   const Setting=require("./settings-control-fixture").createSettingFixture(doc,{legacy});
   const Class=factory(Modal,Setting,()=>{},Scope);
   const modal=new Class(app,plugin,category,options);modal.mountPie=()=>{};plugin.settingsModal=modal;modal.onOpen();
@@ -83,29 +86,196 @@ test("settings capture an explicit owner drawing, including no drawing, instead 
   const empty=await harness({},"controls",active,false,{targetView:null});expect(empty.modal.targetView).toBeNull();expect(empty.modal.targetDocument).toBeUndefined();empty.modal.forceClose();
 });
 
-test('tablet controls update hints, reject duplicate keys and check hardware without a drawing or a helper',async()=>{
+test('Hardware selects the profile and only Surface exposes touch controls in the panel and search',async()=>{
+  const h=await harness(),{modal,store}=h,panel=modal.panels.get('controls');
+  const visibleGroups=()=>panel.querySelectorAll('.graphite-settings-group').filter(group=>!group.hidden);
+  const tablet=visibleGroups()[0],diagnostics=visibleGroups().at(-1);
+  expect(panel.children[1]).toBe(tablet);
+  expect(tablet.querySelectorAll('[data-setting]').map(row=>row.dataset.setting)).toEqual(['input.bindings','input.eraser','quickEditEnabled']);
+  expect(diagnostics.contains(modal.controls.get('input.nativeDiagnostics').row)).toBe(true);
+  expect(diagnostics.contains(h.button(panel,'Проверить перо'))).toBe(true);
+  modal.search.value='Профиль устройства';modal.search.emit('input');
+  await h.click(modal.results,'Оборудование → Профиль устройства');
+  const profile=modal.controls.get('input.profile'),hardware=modal.panels.get('system');
+  expect(hardware.querySelector('[data-setting]')).toBe(profile.row);
+  expect(h.doc.activeElement).toBe(profile.input);
+  expect(hardware.querySelector('.graphite-settings-note').textContent).toContain('«Управление»');
+  modal.search.value='Защита от ладони';modal.search.emit('input');
+  for(const value of ['dual','huion','surface','single','wacom']){
+    profile.component.choose(profile.component.options.findIndex(option=>option.value===value));await store.io;
+    expect(store.confirmed.input.profile).toBe(value);
+    expect(modal.results.querySelectorAll('button')).toHaveLength(value==='surface'?1:0);
+    modal.selectCategory('controls');
+    expect(visibleGroups()[1].dataset.group).toBe(value==='surface'?'touch':'zoom');
+    if(value==='surface'){
+      await h.click(modal.results,'Управление → Защита от ладони');
+      expect(h.doc.activeElement).toBe(modal.controls.get('input.palm').focusEl);
+      await modal.commit({'input.palm':false});modal.search.emit('input');
+    }
+    modal.selectCategory('system');
+  }
+  expect(store.confirmed.input.palm).toBe(false);
+  await modal.resetCategory('controls');expect(store.confirmed.input).toMatchObject({profile:'wacom',palm:true});
+  await modal.resetCategory('system');expect(store.confirmed.input.profile).toBe('dual');
+  modal.forceClose();
+});
+
+test('tablet controls reject duplicate keys and check hardware without a drawing or a helper',async()=>{
   const h=await harness(),{modal,plugin}=h,panel=modal.panels.get('controls');
   let requests=0,trace;
   plugin.getPenPressureSource=()=>requests++;
   plugin.inputDiagnosticCommand=detailed=>{trace={detailed,closed:modal.closed,blocked:plugin.settingsInputGates.has(h.doc)};};
-  expect(modal.controlsHelp.textContent).toContain('F9');
   expect(await modal.commit({'input.profile':'surface','input.lower':'F13'})).toBe(true);
-  expect(modal.controlsHelp.textContent).toContain('двойной клик');expect(modal.controlsHelp.textContent).toContain('F13');
-  const upper=modal.controls.get('input.upper').component;
-  upper.choose(upper.options.findIndex(o=>o.value==='F13'));
-  expect(upper.value).toBe('F8');expect(modal.status.textContent).toContain('разные клавиши');
+  expect(await modal.commit({'input.upper':'F13'})).toBe(false);
+  expect(modal.bindingControl.keys.map(item=>item.key.textContent)).toEqual(['F13','F8']);
+  expect(modal.status.textContent).toContain('разные клавиши');
   await h.click(panel,'Проверить перо');
   const pad=panel.querySelector('.graphite-input-check-pad');
   pad.emit('pointermove',{pointerType:'pen',pointerId:4,buttons:2,pressure:0});
   pad.emit('pointerdown',{pointerType:'pen',pointerId:4,buttons:1,pressure:.35});
   pad.emit('keydown',{code:'F13'});
   expect(panel.textContent).toContain('В воздухе: ✓');expect(panel.textContent).toContain('Давление: ✓');
-  expect(panel.textContent).toContain('Нижняя клавиша: ✓');
+  expect(panel.textContent).toContain('Клавиша действия (F13): ✓');
+  expect(pad.emit('keydown',{code:'F8',ctrlKey:true}).defaultPrevented).toBeUndefined();
+  expect(panel.textContent).toContain('Клавиша эскиза (F8): —');
   await h.click(panel,'Проверить сенсорный экран');
   for(let id=0;id<3;id++)pad.emit('pointerdown',{pointerType:'touch',pointerId:id,buttons:1});
   expect(panel.textContent).toContain('Касаний: 3');expect(requests).toBe(0);expect(trace).toBeUndefined();
   h.win.emit('blur');expect(pad.hidden).toBe(true);expect(pad.hasPointerCapture(2)).toBe(false);
   await h.click(panel,'Записать события');expect(trace).toEqual({detailed:true,closed:true,blocked:false});
+});
+
+async function bindingHarness() {
+  const h=await harness(),{modal,store,win}=h,control=modal.bindingControl;
+  const local=[],updates=[];
+  store.deviceStorage={scope:'device',label:'Локально',write:async data=>local.push(data.values)};
+  h.plugin.updateSettings=(patch,options)=>{updates.push({patch,options});return store.update(patch,options);};
+  const key=(type,code,extra)=>win.emit(type,{code,key:code,target:h.doc.activeElement,view:win,...extra});
+  const press=code=>{key('keydown',code);key('keyup',code);};
+  const settle=async()=>{await store.io;await Promise.resolve();await Promise.resolve();};
+  return {...h,control,local,updates,key,press,settle};
+}
+
+test('pen keyboard training owns the local scope, ignores pen copies and commits only on the second release',async()=>{
+  const h=await bindingHarness(),{modal,control:c,store,key,press,doc,win}=h;
+  await store.update({'input.profile':'huion','pieMenu.huionFix':true});
+  await h.click(modal.panels.get('controls'),'Проверить перо');
+  const check=doc.activeElement;check.emit('pointerdown',{pointerType:'pen',pointerId:4,buttons:1});
+  const listeners=()=>['keydown','keyup','keypress','focus','blur'].map(type=>win.listeners.get(type)?.size||0);
+  const original=listeners();await h.click(c.row,'Обучить раскладку');
+  const d=c.dialog;expect(check.hidden).toBe(true);expect(check.hasPointerCapture(4)).toBe(false);
+  expect(modal.contentEl.inert).toBe(true);expect(doc.activeElement).toBe(d.pad);
+  expect(d.dialog.textContent).toContain('Huion · Huion Fix включён');
+  expect(d.dialog.querySelectorAll('kbd').slice(0,2).map(el=>el.textContent)).toEqual(['F9','F8']);
+  expect(key('keydown','KeyA',{view:{}}).defaultPrevented).toBeUndefined();
+  const foreign={type:'keydown',key:'a',code:'KeyA',view:null,target:{ownerDocument:{}}};
+  expect(modal.scope.any.handler(foreign)).toBeUndefined();
+  expect(modal.scope.handler({...foreign,key:'Escape',code:'Escape'})).toBeUndefined();
+  expect(d.learner.held).toBeNull();expect(c.dialog).toBe(d);
+  const tab={type:'keydown',key:'Tab',preventDefault(){},stopImmediatePropagation(){}};
+  expect(modal.scope.any.handler(tab)).toBe(false);d.onKey(tab);expect(doc.activeElement).toBe(d.cancelButton);
+  expect(key('keydown','Enter').defaultPrevented).toBeUndefined();key('keydown','Tab',{shiftKey:true});expect(doc.activeElement).toBe(d.pad);
+  const pen=(type,pointerId,button,buttons)=>d.surface.emit(type,{pointerType:'pen',pointerId,button,buttons});
+  pen('pointerdown',13,2,2);expect(d.hint.textContent).toContain('без клавиши');
+  key('keydown','F8');key('keydown','F8',{repeat:true});expect(key('keypress','F8').defaultPrevented).toBe(true);
+  pen('pointerup',13,2,0);key('keyup','F10');expect(d.learner.held).toBe('F8');expect(d.progress.textContent).toContain('1 из 2');
+  key('keyup','F8');pen('lostpointercapture',13,-1,0);pen('pointerdown',14,0,1);
+  expect(pen('contextmenu',88,2,0).defaultPrevented).toBe(true);expect(d.progress.textContent).toContain('2 из 2');
+  press('F8');expect(d.hint.textContent).toContain('уже назначена');
+  key('keydown','F9');expect(h.updates).toHaveLength(0);expect(store.confirmed.input.lower).toBe('F9');
+  key('keyup','F9');press('KeyB');await h.settle();
+  expect(h.updates).toEqual([{patch:{'input.lower':'F8','input.upper':'F9'},options:{expected:{'input.lower':'F9','input.upper':'F8','input.profile':'huion','pieMenu.huionFix':true}}}]);
+  expect(h.local.at(-1).input).toMatchObject({profile:'huion',lower:'F8',upper:'F9'});expect(h.writes).toHaveLength(0);
+  expect(c.dialog).toBeNull();expect(modal.scope.any).toBeNull();expect(listeners()).toEqual(original);
+  expect(modal.contentEl.inert).toBe(false);expect(doc.activeElement).toBe(c.trigger);expect(c.undo.hidden).toBe(false);
+  await h.click(c.feedback,'Отменить изменение');expect(store.confirmed.input).toMatchObject({lower:'F9',upper:'F8'});expect(c.undo.hidden).toBe(true);
+  modal.forceClose();expect(h.plugin.settingsInputGates.has(doc)).toBe(false);
+});
+
+test('every profile learns all five pairs without changing Huion Fix or writing shared data',async()=>{
+  const h=await bindingHarness(),{modal,control:c,store,key,press}=h;
+  for(const {profile,huionFix,lower,upper} of require('./binding-matrix').bindings()) {
+    await store.update({'input.profile':profile,'pieMenu.huionFix':huionFix});
+    const before=store.confirmed.input, count=h.updates.length;
+    c.reveal();c.trigger.emit('click');const d=c.dialog;
+    expect(d.dialog.textContent).toContain(huionFix?'Huion Fix включён':'Huion Fix выключен');
+    expect(d.dialog.textContent).toContain(require('../src/input/input-profile').PROFILES[profile]);
+    expect(d.dialog.querySelectorAll('kbd').slice(0,2).map(el=>el.textContent)).toEqual(['F9','F8']);
+    press(lower);key('keydown',upper);expect(store.confirmed.input).toBe(before);expect(h.updates).toHaveLength(count);
+    key('keyup',upper);await h.settle();expect(h.updates).toHaveLength(count+1);expect(c.dialog).toBeNull();
+    expect(store.confirmed.input).toMatchObject({profile,lower,upper});expect(store.confirmed.pieMenu.huionFix).toBe(huionFix);
+  }
+  expect(h.writes).toHaveLength(0);modal.forceClose();
+});
+
+test('search exposes shared keyboard roles on one-button hardware, and pair reset and undo survive profile changes',async()=>{
+  const h=await bindingHarness(),{modal,control:c,store,press}=h;
+  for(const profile of ['surface','single','wacom','huion','dual']){
+    await store.update({'input.profile':profile});
+    const single=['surface','single'].includes(profile);
+    expect(c.singleInfo.hidden).toBe(!single);expect(c.fold.contains(c.trigger)).toBe(single);
+    modal.search.value='input.upper';modal.search.emit('input');expect(modal.results.children).toHaveLength(1);
+    await h.click(modal.results,'Управление → '+(single?'Клавиши управления с клавиатуры':'Клавиши пера'));
+    expect(h.doc.activeElement).toBe(c.trigger);if(single)expect(c.fold.open).toBe(true);
+    c.open();expect(c.dialog.dialog.textContent.includes('Нижняя')).toBe(!single);
+    if(profile==='surface') {press('KeyA');press('Numpad2');await h.settle();}
+    else c.dialog.cross.emit('click');
+    expect(c.keys.map(item=>item.key.textContent)).toEqual(['A','Num 2']);
+    expect(c.undo.hidden).toBe(false);
+  }
+  modal.search.value='Num 2';modal.search.emit('input');expect(modal.results.children).toHaveLength(1);
+  c.reset.emit('click');await h.settle();expect(store.confirmed.input).toMatchObject({lower:'F9',upper:'F8'});
+  await h.click(c.feedback,'Отменить изменение');expect(store.confirmed.input).toMatchObject({lower:'KeyA',upper:'Numpad2'});
+  await modal.resetCategory('controls');expect(c.feedback.hidden).toBe(true);expect(c.keys.map(item=>item.key.textContent)).toEqual(['F9','F8']);
+  modal.forceClose();
+});
+
+test('a late release belongs to the training pad after Tab; rejected chords stop waiting on the final release',async()=>{
+  const h=await bindingHarness(),{modal,control:c,win,key,press,doc}=h;
+  let timer;win.setTimeout=fn=>(timer=fn);win.clearTimeout=id=>{if(timer===id)timer=null;};
+  c.open();const d=c.dialog;
+  key('keydown','Space');timer();press('Tab');expect(doc.activeElement).toBe(d.retry);
+  expect(key('keyup','Space').defaultPrevented).toBe(true);
+  expect(d.learner.lower).toBe('Space');expect(doc.activeElement).toBe(d.pad);expect(d.retry.hidden).toBe(true);
+  key('keydown','KeyA');key('keydown','KeyB');key('keyup','KeyB');timer();
+  expect(d.retry.hidden).toBe(false);key('keyup','KeyA');
+  expect(d.retry.hidden).toBe(true);expect(timer).toBeNull();expect(d.hint.textContent).toContain('только одну');
+  expect(d.learner.upper).toBeNull();expect(h.updates).toHaveLength(0);modal.forceClose();
+});
+
+test('interrupted training can resume, restart or cancel; hardware changes, read-only and disposal invalidate a draft',async()=>{
+  const h=await bindingHarness(),{modal,control:c,store,win,key,press}=h;
+  let timer;win.setTimeout=fn=>(timer=fn);win.clearTimeout=id=>{if(timer===id)timer=null;};
+  c.open();press('KeyA');key('keydown','Digit1');win.emit('blur');press('Digit2');win.emit('focus');key('keyup','Digit1');
+  expect(c.dialog.learner.lower).toBe('KeyA');expect(c.dialog.learner.held).toBeNull();
+  key('keydown','Digit1');timer();expect(c.dialog.retry.hidden).toBe(false);
+  key('keydown','Tab');key('keydown','Tab');expect(h.doc.activeElement).toBe(c.dialog.retry);
+  key('keydown','ShiftLeft',{shiftKey:true});key('keydown','Tab',{shiftKey:true});key('keyup','Tab');key('keyup','ShiftLeft');
+  expect(h.doc.activeElement).toBe(c.dialog.back);press('Tab');expect(h.doc.activeElement).toBe(c.dialog.retry);
+  expect(key('keydown','Enter').defaultPrevented).toBeUndefined();
+  c.dialog.retry.emit('click');key('keyup','Digit1');expect(c.dialog.learner.lower).toBe('KeyA');
+  c.dialog.back.emit('click');expect(c.dialog.learner.lower).toBeNull();
+  key('keydown','KeyQ');modal.scope.handler({type:'keydown',key:'Escape',preventDefault(){},stopImmediatePropagation(){}});
+  key('keydown','Escape',{repeat:true});
+  expect(timer).toBeNull();expect(c.dialog).toBeNull();expect(modal.closed).not.toBe(true);
+  c.open();press('F14');await store.update({'input.profile':'surface'});expect(c.dialog).toBeNull();
+  c.open();press('F14');await store.update({'input.upper':'F15'});expect(c.dialog).toBeNull();
+  store.readOnly=true;store.notify();c.open();expect(c.dialog).toBeNull();expect(c.reset.disabled).toBe(true);
+  store.readOnly=false;store.notify();c.open();press('F14');key('keydown','Digit5');modal.forceClose();
+  expect(timer).toBeNull();expect(key('keyup','Digit5').defaultPrevented).toBeUndefined();expect(h.updates).toHaveLength(0);
+});
+
+test('a failed device write keeps both working assignments, retries together and does not overwrite later changes',async()=>{
+  const h=await bindingHarness(),{modal,control:c,store,press}=h;
+  const adapter=store.deviceStorage.write,write=deferred();store.deviceStorage.write=()=>write.promise;
+  c.open();press('KeyA');press('KeyB');expect(c.dialog.saving).toBe(true);expect(c.keys[0].key.textContent).toBe('F9');
+  write.reject(new Error('quota'));await h.settle();
+  expect(store.confirmed.input).toMatchObject({lower:'F9',upper:'F8'});expect(c.dialog.retry.hidden).toBe(false);
+  store.deviceStorage.write=adapter;await h.click(c.dialog.dialog,'Повторить');expect(c.dialog).toBeNull();
+  expect(store.confirmed.input).toMatchObject({lower:'KeyA',upper:'KeyB'});
+  store.deviceStorage.write=async()=>{throw Error('quota');};c.reset.emit('click');await h.settle();expect(c.retry.hidden).toBe(false);
+  store.deviceStorage.write=adapter;await store.update({'input.lower':'F20'});expect(c.feedback.hidden).toBe(true);
+  c.retryChange();expect(store.confirmed.input.lower).toBe('F20');modal.forceClose();
 });
 
 test("settings opened by splash news return focus only to a connected visible source",async()=>{
@@ -1051,7 +1221,16 @@ test("shape pickup lifts only the source icon and hover moves original buttons w
 });
 test("select setting help gives each option its own line",async()=>{
   const h=await harness(),{SETTINGS}=require("../src/settings/schema"),{presentation}=require("../src/settings/presentation");
-  for(const descriptor of SETTINGS.filter(item=>item.type==="select")){const help=presentation(descriptor).help,lines=help.split("\n");for(const label of Object.values(descriptor.options))expect(lines.some(line=>line.startsWith(`${label} —`)),descriptor.id).toBe(true);if(descriptor.category!=="calibration"){h.modal.selectCategory(descriptor.category);expect(h.modal.controls.get(descriptor.id).row.querySelector(".graphite-setting-help").textContent).toBe(help);}}
+  for(const descriptor of SETTINGS.filter(item=>item.type==="select")){
+    if(['input.lower','input.upper'].includes(descriptor.id)){
+      expect(h.modal.controls.has(descriptor.id)).toBe(false);
+      expect(h.modal.bindingControl.help.textContent).toContain('Num Lock');
+      continue;
+    }
+    const help=presentation(descriptor).help,lines=help.split("\n");
+    for(const label of Object.values(descriptor.options))expect(lines.some(line=>line.startsWith(`${label} —`)),descriptor.id).toBe(true);
+    if(descriptor.category!=="calibration"){h.modal.selectCategory(descriptor.category);expect(h.modal.controls.get(descriptor.id).row.querySelector(".graphite-setting-help").textContent).toBe(help);}
+  }
   h.modal.forceClose();
 });
 

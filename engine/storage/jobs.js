@@ -1,7 +1,27 @@
-const {check,utf8,text,checkJSONTokens,sha,compress,inflate,equal,equalTree,join,MAGIC}=require('./primitives');
-const {readDocument}=require('./reader');
+const {check,bytes,utf8,text,checkJSONTokens,sha,compress,inflate,equal,equalTree,join,MAGIC}=require('./primitives');
+const {readDocument,openDocument}=require('./reader');
 const {encodeDocument}=require('./writer');
 const {tagProjection}=require('../tag-projection');
+
+// Plan from one immutable input. Return estimates and a receipt, not three
+// large byte arrays. The publisher checks both the source and target again.
+async function compare(input,format,signal){
+  input=typeof input==='string'?utf8(input):bytes(input);
+  const opened=await openDocument(input,{signal}),tree=await opened.materialize();
+  const from=opened.profile==='compact'?'compact':opened.format;
+  const json=from==='json'?input:utf8(require('./primitives').stringify(tree));
+  const sizes={json:json.length};let chosen=format==='json'?json:null,compacted=0;
+  if([6,7].includes(tree.version)&&typeof CompressionStream==='function'&&typeof DecompressionStream==='function'){
+    for(const mode of ['grph','compact']){
+      const result=await encodeDocument(tree,{profile:mode==='compact'?'compact':'exact',signal,verify:true});
+      sizes[mode]=result.bytes.length;
+      if(mode===format){chosen=result.bytes;compacted=result.stats.compacted;}
+    }
+  }
+  check(chosen,'Невозможно записать выбранный формат','UNSUPPORTED');
+  const skip=from===format&&(from==='json'||opened.major===2&&chosen.length>=input.length);
+  return {from,sizes,compacted,skip,targetBytes:skip?input.length:chosen.length,after:await sha(skip?input:chosen)};
+}
 
 // This module also runs in the standalone worker, with no host or vault access.
 async function probe(){
@@ -15,8 +35,9 @@ async function probe(){
   }
   return {bytes:input,hash:await sha(input)};
 }
-async function codecJob({task,input,format},previous,signal){
+async function codecJob({task,input,format,profile,preserveGeometry},previous,signal){
   if(task==='probe')return probe();
+  if(task==='compare')return compare(input,format,signal);
   if(task==='scanJSON'){
     // The editor parses these same bytes in slices and checks the schema.
     // Only return the fingerprint across the worker boundary.
@@ -26,9 +47,9 @@ async function codecJob({task,input,format},previous,signal){
   check(task==='encode'||task==='convert','Unknown codec operation');
   const tree=await readDocument(input,{signal});
   let result;
-  if(format==='grph'){
+  if(format==='grph'||format==='compact'){
     check(typeof CompressionStream==='function'&&typeof DecompressionStream==='function','Требуется поддержка gzip','UNSUPPORTED');
-    result=await encodeDocument(tree,{signal,previous,verify:task!=='convert'});
+    result=await encodeDocument(tree,{signal,previous,verify:true,profile:format==='compact'?'compact':profile,preserveGeometry});
   }else{
     check(format==='json','Unknown output format');
     // Return a transferred UTF-8 snapshot verbatim after full validation.
@@ -37,7 +58,7 @@ async function codecJob({task,input,format},previous,signal){
     result={bytes:raw?input:utf8(task==='encode'&&typeof input==='string'?input:require('./primitives').stringify(tree))};
   }
   const projection=tagProjection(tree);
-  if(task==='convert'){
+  if(task==='convert'&&format==='json'){
     const restored=await readDocument(result.bytes,{signal});
     check(equalTree(restored,tree)&&equalTree(projection,tagProjection(restored)),'Расхождение после преобразования');
   }

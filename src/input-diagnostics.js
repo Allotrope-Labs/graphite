@@ -109,7 +109,7 @@ function captureInputDiagnostics(view, onComplete, {detailed=false,limit=detaile
       graphite:view.plugin?.manifest?.version,obsidian:view.plugin?.apiVersion || window.navigator.userAgent.match(/Obsidian\/([\d.]+)/i)?.[1],
       electron:globalThis.process?.versions?.electron, chromium:globalThis.process?.versions?.chrome,
       input,profile:input.profile,lower:input.lower,upper:input.upper,pressureSource:view.pressureMode,huionFix:view.huionFix,
-      devicePixelRatio:window.devicePixelRatio,zoom:view.zoom,nativeStatus,capabilities:capabilities.result,summary:capabilities.summary(),
+      devicePixelRatio:window.devicePixelRatio,zoom:view.zoom,nativeStatus,capabilities:capabilities.result,summary:capabilities.summary(input),
       durationMs:Math.round(window.performance.now()-started), limit, overflow, events } : null);
   };
   timer = window.setTimeout(stop, 15000);

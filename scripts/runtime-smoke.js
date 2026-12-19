@@ -32,6 +32,16 @@ async function main() {
       assert.equal(b.stats.encoded,0);assert.equal(b.stats.reused,a.stats.blocks);
       const back=await codec.run({task:'convert',input:b.bytes,format:'json'},{session:23,transfer:true});
       assert.deepEqual(JSON.parse(new TextDecoder().decode(back.bytes)),input);
+      const {sha,utf8}=require('../engine/storage/primitives');
+      const compact=JSON.stringify(require('./fixtures/storage/document').compactFixture());
+      const plan=await codec.run({task:'compare',input:utf8(compact),format:'compact'},{session:25,transfer:true});
+      assert.equal(plan.from,'json');assert.equal(plan.sizes.json,utf8(compact).length);
+      assert.ok(plan.sizes.compact<plan.sizes.grph);assert.equal(plan.compacted,1);
+      const packed=await codec.run({task:'convert',input:utf8(compact),format:'compact'},{session:25,transfer:true});
+      assert.equal(await sha(packed.bytes),plan.after);assert.equal(packed.bytes.length,plan.targetBytes);
+      const saved=await codec.run({task:'encode',input:compact,format:'grph',profile:'compact'},{session:25,previous:packed.cache});
+      assert.equal(saved.stats.encoded,0);assert.equal(await sha(saved.bytes),plan.after);
+      checks.push('storage worker compares three formats and reproduces the verified Compact plan on save');
       const controller=new AbortController();
       const interrupted=codec.run(message,{session:24,signal:controller.signal});
       await Promise.resolve();controller.abort();await assert.rejects(interrupted);

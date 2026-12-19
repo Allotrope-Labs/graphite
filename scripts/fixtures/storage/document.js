@@ -15,4 +15,13 @@ function documentFixture(count=4101){
       wetStrokes:[stroke('archived')],nodes:[{id:'r',strokes:[stroke('other')]}]}],
     recognitionProfile:{symbols:{samples:Array.from({length:33},(_,id)=>({id,strokes:[stroke('source')]}))}}};
 }
-module.exports={documentFixture};
+function compactFixture(){
+  const doc=documentFixture(8);
+  const stroke=doc.nodes[0].strokes[1];
+  stroke.points=Array.from({length:600},(_,i)=>({x:100+Math.sin(i/9)*13+i*.2,y:20+Math.sin(i/12)*23,
+    pressure:(i%1024)/1024,t:100-i/4}));
+  stroke.ink={version:1,penType:'handwriting',width:2};
+  stroke.inkDynamics={version:1,profile:'handwriting-v1',source:'pressure',factors:stroke.points.map(p=>.2+p.pressure)};
+  return doc;
+}
+module.exports={documentFixture,compactFixture};

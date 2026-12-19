@@ -4,6 +4,47 @@ const { migrateSettings } = require("../src/settings/migrations");
 const { SCHEMA_VERSION, applyPatch, clone } = require("../src/settings/normalize");
 const { createDeviceStorage, rootKey, LOCAL_KEY } = require("../src/settings/storage");
 
+describe('pen keyboard learning',()=>{
+  const {BindingLearner}=require('../src/input/binding-learner');
+  const {bindingLabel}=require('../src/input/binding-codes');
+  const {mapped,lowerKey}=require('../src/input/key-bindings');
+  const {normalizeInput}=require('../src/input/input-profile');
+  test('only matching releases advance, including long holds, swapped keys and physical codes across layouts',()=>{
+    const l=new BindingLearner();
+    l.keyDown({code:'F8',repeat:true});l.keyUp({code:'F8'});expect(l.lower).toBeNull();
+    l.keyDown({code:'F8'});l.keyDown({code:'F8'});l.keyDown({code:'F8',repeat:true});l.keyUp({code:'F9'});
+    expect(l.held).toBe('F8');expect(l.lower).toBeNull();
+    l.keyUp({code:'F8'});l.keyDown({code:'F8'});l.keyUp({code:'F8'});
+    expect(l.error).toBe('duplicate');expect(l.complete).toBe(false);
+    l.keyDown({code:'F9'});l.keyUp({code:'F9'});expect(l.complete).toBe(true);
+    expect(normalizeInput(l)).toMatchObject({lower:'F8',upper:'F9'});
+    l.back();l.keyDown({code:'KeyA',key:'ф'});l.keyUp({code:'KeyA',key:'a'});
+    l.keyDown({key:' '});l.keyUp({code:'Space'});
+    expect(normalizeInput(l)).toMatchObject({lower:'KeyA',upper:'Space'});
+    expect(['KeyA','Digit5','Numpad2','Backslash','Space','F24'].map(bindingLabel)).toEqual(['A','5','Num 2','\\','Пробел','F24']);
+  });
+  test('reject chords, IME and reserved or unknown codes; reset on blur loses only the interrupted step',()=>{
+    const l=new BindingLearner();
+    for(const event of [{code:'KeyA',shiftKey:true},{code:'KeyA',keyCode:229},{code:'KeyZ',ctrlKey:true},
+      {code:'Quote',key:'Dead'},{code:'KeyA',isComposing:true},{key:'a'},
+      ...['ControlLeft','AltRight','Escape','Tab','Enter','Delete','ArrowUp','PageUp','Backspace','F25','__proto__'].map(code=>({code}))]){
+      l.keyDown(event);l.keyUp(event);expect(l.lower).toBeNull();
+    }
+    l.keyDown({code:'Digit1'});l.keyDown({code:'KeyA'});l.keyUp({code:'Digit1'});l.keyUp({code:'KeyA'});
+    expect(l.lower).toBeNull();expect(l.error).toBe('overlap');
+    l.keyDown({code:'Comma'});l.keyUp({code:'Comma'});l.keyDown({code:'KeyA'});l.resetPress();l.keyUp({code:'KeyA'});
+    expect(l.lower).toBe('Comma');expect(l.complete).toBe(false);
+  });
+  test('Num Lock navigation does not start gestures or training but releases a held keypad key',()=>{
+    const l=new BindingLearner(),input=normalizeInput({lower:'Numpad2'});
+    const off={code:'Numpad2',key:'ArrowDown',getModifierState:()=>false};
+    const on={code:'Numpad2',key:'2',getModifierState:()=>true};
+    l.keyDown(off);l.keyUp(off);expect(l.error).toBe('numLock');expect(lowerKey(off,input)).toBe(false);
+    l.keyDown(on);l.keyUp(on);expect(l.lower).toBe('Numpad2');expect(lowerKey(on,input)).toBe(true);
+    expect(mapped({...off,type:'keyup'},input.lower)).toBe(true);
+  });
+});
+
 describe('pen edits on a shared settings file', () => {
   async function fixture() {
     const {PenFile} = require('../src/settings/pen-file');
@@ -165,7 +206,7 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(79);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
+    expect(SETTINGS).toHaveLength(80);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test('canvas preferences survive upgrades and stay independent of splash hints',async()=>{
@@ -382,6 +423,12 @@ describe("compatible device storage",()=>{
     expect(disk.smoothScroll).toBe(false);const next=await open();expect(next.confirmed.input).toMatchObject(input);
     await expect(next.update({'input.lower':'F12'})).rejects.toThrow('разные клавиши');
     expect(next.confirmed.input).toMatchObject(input);expect(disk.input).toBeUndefined();
+    const expected={'input.lower':'Space','input.upper':'F12'};
+    await next.update({'input.lower':'KeyA','input.upper':'Numpad2'},{expected});
+    await expect(next.update({'input.lower':'F13','input.upper':'F14'},{expected})).rejects.toMatchObject({code:'SETTINGS_CONFLICT'});
+    const restored=await open();
+    expect(restored.confirmed.input).toMatchObject({...input,lower:'KeyA',upper:'Numpad2'});
+    expect(restored.confirmed.pieMenu.huionFix).toBe(true);expect(disk.input).toBeUndefined();
   });
   const app=base=>({vault:{adapter:{getBasePath:()=>base}}});
   function host() { const values=new Map();return {values,localStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value)}}; }

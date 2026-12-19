@@ -8,7 +8,8 @@ function harness(saved = {}, options = {}) {
   const filename=options.filename || path.resolve(__dirname,"../src/main.js"),nativeRequire=createRequire(filename);
   const files=new Map(),events=new Map(),opened=[],settings=[];
   class TFolder { constructor(path) {this.path=path;} }
-  let modalOpens=0,layoutReady;
+  const layoutReady=[],notices=[];
+  let modalOpens=0;
   class Plugin {
     constructor() {this.commands=[];this.cleanups=[];}
     async loadData() {return this.saved || saved;}
@@ -41,7 +42,7 @@ function harness(saved = {}, options = {}) {
         onChange:fn=>{this.change=fn;return dropdown;}};callback(dropdown);return this;
     }
   }
-  const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {},Platform:options.platform,
+  const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {constructor(message){notices.push(message);}},Platform:options.platform,
     normalizePath:(value)=>value.replace(/\\/g,"/").replace(/\/+/g,"/")};
   const context={module:{exports:{}},console:options.console || console,performance,setTimeout,clearTimeout,Buffer:options.denyNode?undefined:Buffer,process:options.denyNode?undefined:process,
     crypto,TextEncoder,TextDecoder,Blob,CompressionStream,DecompressionStream,...options.globals,
@@ -61,9 +62,31 @@ function harness(saved = {}, options = {}) {
     createBinary:(path,data)=>plugin.app.vault.create(path,data.slice(0)),
     readBinary:async file=>typeof file.data==='string'?new TextEncoder().encode(file.data).buffer:file.data.slice(0)
   },workspace:{on:(name,callback)=>{events.set(name,callback);return {};},
-    getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],getActiveViewOfType:()=>null,onLayoutReady:(fn)=>{layoutReady=fn;}}};
-  return {plugin,files,events,opened,TFolder,settings,context,ready:()=>layoutReady(),modalOpens:()=>modalOpens};
+    getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],getActiveViewOfType:()=>null,onLayoutReady:fn=>layoutReady.push(fn)}};
+  return {plugin,files,events,opened,TFolder,settings,context,notices,ready:()=>layoutReady.forEach(fn=>fn()),modalOpens:()=>modalOpens};
 }
+
+test('startup checks recovery copies silently unless reminders are enabled and copies need review',async()=>{
+  async function start(saved,count){
+    const h=harness(saved),{plugin}=h;
+    plugin.app.vault.adapter={list:async()=>({files:[]})};
+    await plugin.onload();
+    let checks=0;
+    plugin.migration.history.reconcile=async()=>{checks++;return Array(count);};
+    h.ready();await Bun.sleep(0);
+    expect(checks).toBe(1);
+    return h;
+  }
+  const initial=await start({},2);
+  expect(initial.notices).toEqual([]);
+  await initial.plugin.updateSettings({showRecoveryNotice:true});
+  const enabled=await start(initial.plugin.saved,2);
+  expect(enabled.notices).toHaveLength(1);
+  expect(enabled.notices[0]).toContain('Копий для проверки — 2');
+  expect((await start(initial.plugin.saved,0)).notices).toEqual([]);
+  await enabled.plugin.updateSettings({showRecoveryNotice:false});
+  expect((await start(enabled.plugin.saved,2)).notices).toEqual([]);
+});
 
 test("file explorer menu creates and opens a Graphite document in the selected folder without overwriting names", async () => {
   const {plugin,files,events,opened,TFolder}=harness();await plugin.onload();
@@ -78,6 +101,7 @@ test("file explorer menu creates and opens a Graphite document in the selected f
   expect(opened).toEqual([file]);
   const document=await require('../engine/storage/reader').openDocument(file.data);
   expect(document.format).toBe('grph');
+  expect(document.profile).toBe('exact');
   expect(document.tree.canvas).toMatchObject({mode:"a4-grid",widthPx:640,marginPx:64});
   expect(document.tree.fieldProfile).toMatchObject({paddingCells:0,clusterYRadius:28});
   expect(document.tree.canvasModeStored).toBe(false);
@@ -86,6 +110,9 @@ test("file explorer menu creates and opens a Graphite document in the selected f
   expect(sibling.path).toBe("Notes/Без названия 2.graphite");
   expect(JSON.parse(sibling.data)).toMatchObject({canvasModeStored:false,fieldProfile:{paddingCells:0,clusterYRadius:28}});
   expect((await plugin.createGraphiteFile()).path).toBe("Без названия.graphite");
+  await plugin.updateSettings({newDocumentFormat:'compact'});
+  const compact=await plugin.createGraphiteFile();
+  expect((await require('../engine/storage/reader').openDocument(compact.data)).profile).toBe('compact');
 });
 
 test("the full plugin lifecycle, indexing and file commands work without any community plugins", async () => {

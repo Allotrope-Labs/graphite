@@ -1,9 +1,10 @@
 const {test,expect}=require('bun:test');
-const {documentFixture}=require('./fixtures/storage/document');
+const {documentFixture,compactFixture}=require('./fixtures/storage/document');
+const {legacyFile}=require('./fixtures/storage/legacy');
 const {encodeDocument}=require('../engine/storage/writer');
 const {openDocument,readDocument,readProjection,exportJSON}=require('../engine/storage/reader');
 const {encodePoints}=require('../engine/storage/points');
-const {sha,utf8,stringify,parseJSON,digest,join}=require('../engine/storage/primitives');
+const {sha,utf8,stringify,parseJSON,digest,join,equalTree}=require('../engine/storage/primitives');
 const {tagProjection}=require('../engine/tag-projection');
 const {BlockWriter}=require('../engine/storage/container');
 const {resolve}=require('path');
@@ -18,20 +19,38 @@ function python(cmd,input,ok=true){
   if(!ok)expect(r.exitCode).toBeGreaterThan(0);
   return r.stdout;
 }
-test('GRPH 1.1 survives Python and JS conversion, including reserved ink, and rejects mismatched revisions',async()=>{
+test('GRPH 2.0 survives Python and JS conversion, including reserved ink, and rejects mismatched revisions',async()=>{
   const doc=documentFixture(5);doc.version=7;
   doc.webLinks=[{id:'g',sourceStrokeIds:[doc.wetStrokes[0].id,doc.contentReserves[0].wetStrokes[0].id],
     targets:[{id:'site',kind:'web',alias:'Статья',url:'https://example.org/A%2Fb?x=Y#Top'}]}];
   for(const data of [(await encodeDocument(doc,{verify:true})).bytes,python('pack',utf8(stringify(doc)))]){
-    expect(data[10]).toBe(1);expect(await readDocument(data)).toEqual(doc);
+    expect([data[8],data[10]]).toEqual([2,0]);expect(await readDocument(data)).toEqual(doc);
     expect(JSON.parse(python('export',data).toString())).toEqual(doc);
-    expect(JSON.parse(python('verify',data).toString())).toMatchObject({format:'GRPH 1.1',schema:7,checked:'all'});
+    expect(JSON.parse(python('verify',data).toString())).toMatchObject({format:'GRPH 2.0',profile:'exact',schema:7,checked:'all'});
     const bad=Uint8Array.from(data),end=64+new DataView(bad.buffer).getUint32(16,true);
-    bad[10]=0;bad.set(await digest(join([bad.subarray(0,32),bad.subarray(64,end)])),32);
+    bad[10]=1;bad.set(await digest(join([bad.subarray(0,32),bad.subarray(64,end)])),32);
     await expect(readDocument(bad)).rejects.toThrow('UNSUPPORTED');python('verify',bad,false);
   }
   const wrong=await new BlockWriter().finish(utf8(stringify(doc)),6);
   await expect(readDocument(wrong.bytes)).rejects.toThrow('UNSUPPORTED');python('verify',wrong.bytes,false);
+});
+test('offline reader exports old revisions, compact columns and auxiliary layouts with signed zero',async()=>{
+  for(const version of [6,7]){
+    const doc={...documentFixture(8),version},data=await legacyFile(doc);
+    expect(JSON.parse(python('verify',data).toString()).format).toBe(`GRPH 1.${version-6}`);
+    expect(equalTree(JSON.parse(python('export',data).toString()),doc)).toBe(true);
+  }
+  const tree=compactFixture(),s=tree.nodes[0].strokes[0];
+  s.symbol={paths:[[{x:-0,y:Number.MIN_VALUE}]],originalStrokes:[{points:s.points},{points:s.points}]};
+  s.arrow={shaft:{$aux:[123]},head:[{x:1,y:2}]};
+  tree.nodes[0].symbol=structuredClone(s.symbol);
+  tree.nodes[0].topology={parts:[{descriptor:{arrow:structuredClone(s.arrow)}}]};
+  const values=Array.from({length:512},(_,i)=>[i*.125,Math.sin(i),i%3?.5:-0,i%2?-i-.25:i+.125]);
+  tree.recognitionProfile.symbols.samples=[{strokes:[values,values]}];
+  const compact=await encodeDocument(tree,{profile:'compact',verify:true});
+  expect(JSON.parse(python('verify',compact.bytes).toString()).profile).toBe('compact');
+  expect(equalTree(JSON.parse(python('export',compact.bytes).toString()),await readDocument(compact.bytes))).toBe(true);
+  expect(equalTree(tree,await readDocument(python('pack',utf8(stringify(tree)))))).toBe(true);
 });
 test('wire vector, signs, extensions and Python interoperability in both directions',async()=>{
   const p=encodePoints([{x:1,y:-2,pressure:.5,t:0},{x:1.25,y:-1.5,pressure:1,t:16,move:true}]);

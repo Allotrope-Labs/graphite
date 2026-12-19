@@ -6398,6 +6398,17 @@ describe("independent symbol suggestion indicator", () => {
     expect(indicator.isAvailable).toBe(false);
   });
 
+  test('a remapped physical letter confirms a symbol across languages and is displayed as a key',()=>{
+    for(const profile of ['huion','surface']){
+      const {view,indicator,space}=setup();
+      view.applyPreferences({input:{profile,lower:'KeyA',upper:'KeyB'}});
+      expect(indicator.element.getAttribute('aria-label')).toContain('или A');
+      view.onKeyDown(space);view.onKeyUp(space);expect(indicator.isAvailable).toBe(true);
+      view.onKeyDown({...space,code:'KeyA',key:'ф'});view.onKeyUp({...space,code:'KeyA',key:'a'});
+      expect(view.engine.getContentStrokes()[0].symbol.value).toBe('★');
+    }
+  });
+
   test("native lower pen button confirms without a menu; movement pans without confirmation", () => {
     for (const move of [false, true]) {
       const { view, indicator, event } = setup();
@@ -7945,14 +7956,15 @@ describe("field tool view integration", () => {
 
   const pieReleaseGraceMs = require("../src/pie-menu").PIE_RELEASE_GRACE_MS;
 
-  function sectionHarness(mode = null, settings = {}) {
-    const h = harness(), { view, event, attachPie, advance, tick } = h,
-      pie = attachPie({ settings: { holdDelayMs: 0, fastMs: 20, ...settings } });
+  function sectionHarness(mode = null, settings = {}, lower='Space') {
+    const h = harness(), { view, event, attachPie, advance, tick } = h;
+    view.input=require('../src/input/input-profile').normalizeInput({...view.input,lower});
+    const pie = attachPie({ settings: { holdDelayMs: 0, fastMs: 20, ...settings } });
     view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
     let time = 0;
     const pen = (x = 200, y = 200, type = "pointermove", extra = {}) => ({ ...event(x, y, type), pointerType: "pen",
       buttons: type === "pointerup" ? 0 : 1, pressure: type === "pointerup" ? 0 : 1, timeStamp: ++time, target: view.svg, stopPropagation() {}, ...extra });
-    const space = (extra = {}) => ({ code: "Space", key: " ", target: view.scrollEl, preventDefault() {}, stopPropagation() {}, ...extra });
+    const space = (extra = {}) => ({ code: lower, key: lower==='Space'?' ':lower, target: view.scrollEl, preventDefault() {}, stopPropagation() {}, ...extra });
     if (mode) view.activateTool(mode);
     const open = () => { view.onPointerDown(pen(200, 200, "pointerdown")); advance(0); tick(16); tick(32); expect(pie.isOpen).toBe(true); };
     const tap = () => { view.onKeyDown(space()); view.onKeyUp(space()); };
@@ -8867,8 +8879,8 @@ describe("field tool view integration", () => {
   });
 
   test("independent lifts and low-force new contacts retire Pie instead of reviving a stale page", () => {
-    for (const trace of require("./fixtures/pie-input").independentContacts) {
-      const { view, pie, pen, tap, advance } = huionHarness();
+    for (const lower of ['Space','KeyA','F13']) for (const trace of require("./fixtures/pie-input").independentContacts) {
+      const { view, pie, pen, tap, advance } = sectionHarness(null,{huionFix:true},lower);
       pie.menuCenter = { x: trace.up[1], y: trace.up[2] }; pie.position = { ...pie.menuCenter };
       tap(); advance(180);
       let time = trace.up[0];
@@ -12880,14 +12892,14 @@ describe('offline input replay',()=>{
     }
   });
   test('Huion button interruptions survive both legacy and current key bindings',()=>{
-    for(const lower of ['Space','F9']) {
+    for(const [lower,upper] of require('./binding-matrix').pairs) {
       const h=start(),pie=h.attachPie({settings:{holdDelayMs:0,fastMs:20,huionFix:true}}),sections=[];
       pie.onSectionChange=section=>sections.push(section);
       const rows=require("./fixtures/pie-input").switches;
       const events=[[1200,'pointerdown',36,320,240,0,1,1],...rows];
-      const result=replay(h,{events,profile:'huion'},{lower});
-      expect(sections.slice(0,4)).toEqual(['settings','tools','settings','tools']);
-      expect(result.strokes).toBe(0);pie.destroy();
+      const result=replay(h,{events,profile:'huion',upper},{lower});
+      expect(sections).toEqual(['settings','tools','settings','tools']);
+      expect(pie.sectionButton.isHeld).toBe(false);expect(result.strokes).toBe(0);pie.destroy();
     }
   });
   test('an unbound Space and modified, composing or text-field F9 stay with the host',()=>{
@@ -13559,8 +13571,9 @@ describe("canvas cursor recovery", () => {
 });
 
 describe("canvas navigation", () => {
-  function panContactHarness({ alternative = false, huionFix = false } = {}) {
+  function panContactHarness({ alternative = false, huionFix = false, lower='Space' } = {}) {
     const h = zoomHarness("free-dots"), { view, event } = h;
+    view.input=require('../src/input/input-profile').normalizeInput({...view.input,lower});
     view.engine.configure({ scratchErase: false }); view.scrollEl.scrollTop = 800;
     if (alternative) {
       const menu = h.attachAlternative();
@@ -13571,7 +13584,7 @@ describe("canvas navigation", () => {
     const pen = (x, y, type = "pointermove", extra = {}) => ({ ...event(x, y, type), target: view.svg,
       pointerType: "pen", pointerId: 12, button: -1, buttons: 1, pressure: .1, timeStamp: ++time,
       stopPropagation() {}, ...extra });
-    const space = { code: "Space", key: " ", preventDefault() {}, stopPropagation() {} };
+    const space = { code: lower, key: lower==='Space'?' ':lower, preventDefault() {}, stopPropagation() {} };
     const send = (x, y, type = "pointermove", extra = {}) => {
       const e = pen(x, y, type, extra);
       if (type === "pointerdown") view.onPointerDown(e);
@@ -13582,6 +13595,43 @@ describe("canvas navigation", () => {
     };
     return { ...h, pie, pen, space, send };
   }
+
+  test('learned keys drive Pan, Pie, sketch, Quick Edit and a single Undo across hardware and independent Huion Fix settings',async()=>{
+    for(const {profile,huionFix,lower,upper} of require('./binding-matrix').bindings()){
+      const {view,pie,send,advance,tick}=panContactHarness({huionFix});
+      const label=`${profile}/${huionFix}/${lower}/${upper}`;
+      view.applyPreferences({input:{profile,lower,upper},pieMenu:{holdDelayMs:0,fastMs:20,huionFix},panInertia:false});
+      expect(view.input,label).toMatchObject({profile,lower,upper});expect(view.huionFix).toBe(huionFix);
+      const key=(code,extra={})=>({code,key:code==='KeyA'?'ф':code==='KeyB'?'и':code==='Space'?' ':code,
+        target:view.scrollEl,preventDefault(){this.prevented=true;},stopPropagation(){},...extra});
+      const tap=code=>{view.onKeyDown(key(code));advance(40);view.onKeyUp(key(code));};
+      for(const code of [lower,upper])for(const extra of [{target:{tagName:'TEXTAREA'}},{target:{isContentEditable:true}},
+        {ctrlKey:true},{altKey:true},{metaKey:true},{shiftKey:true},{isComposing:true},{key:'Dead'}]){
+        const e=key(code,extra);view.onKeyDown(e);expect(e.prevented,label).toBeUndefined();
+        expect(view.lowerKeyHeld || view.upperButton.keyHeld).toBe(false);
+      }
+      for(const old of ['F9','F8','Space'])if(old!==lower && old!==upper){
+        const e=key(old);view.onKeyDown(e);expect(e.prevented,label).toBeUndefined();view.onKeyUp(e);
+      }
+      tap(upper);expect(view.sketchMode,label).toBe(true);tap(upper);expect(view.sketchMode).toBe(false);
+      view.onKeyDown(key(upper));advance(250);expect(view.toolHost.quickEditing,label).toBe(true);
+      view.onKeyUp(key(upper));expect(view.toolHost.quickEditing).toBe(false);expect(view.sketchMode).toBe(false);
+      view.applyPreferences({quickEditEnabled:false});view.onKeyDown(key(upper));advance(2000);
+      expect(view.toolHost.quickEditing).toBe(false);expect(view.sketchMode).toBe(false);
+      view.onKeyUp(key(upper));expect(view.sketchMode).toBe(true);tap(upper);
+      const hover=y=>send(400,y,'pointermove',{buttons:0,pressure:0});
+      hover(300);view.onKeyDown(key(lower));for(const y of [308,316,340,370])hover(y);tick(16);
+      expect(view.panState,label).toBeTruthy();view.onKeyUp(key(lower));expect(view.panState).toBeNull();
+      expect(view.scrollEl.scrollTop,label).not.toBe(800);expect(view.engine.history.undoCount).toBe(0);
+      advance(500);view.engine.addStroke([{x:40,y:20},{x:60,y:30}],{preserveInk:true});
+      hover(370);tap(lower);advance(80);tap(lower);await Promise.resolve();
+      expect(view.engine.history.undoCount,label).toBe(0);expect(view.engine.canRedo()).toBe(true);
+      advance(500);send(200,200,'pointerdown',{button:0,pressure:1});advance(0);tick(16);tick(32);
+      expect(pie.isOpen,label).toBe(true);tap(lower);expect(pie.section,label).toBe('settings');
+      expect(pie.sectionButton.isHeld || view.lowerKeyHeld || view.upperButton.keyHeld).toBe(false);
+      view.onWindowBlur();pie.destroy();
+    }
+  });
 
   test("ordinary Pan preserves completed ink when a late button and renewed contact arrive, including hover and replacement IDs", () => {
     for (const alternative of [false, true]) for (const source of ["space", "button", "mixed"])
@@ -13680,7 +13730,7 @@ describe("canvas navigation", () => {
   test("Pan release tail uses 125ms and the same nearby pointer by default, with expanded recovery only in Huion mode", () => {
     for (const huionFix of [false, true]) for (const source of ["space", "button", "mixed"])
       for (const delay of [124, 126, 141]) for (const recontact of ["near", "far", "replacement"]) {
-      const { view, pie, send, space, advance } = panContactHarness({ huionFix });
+      const { view, pie, send, space, advance } = panContactHarness({ huionFix, lower:recontact==='replacement'?'KeyA':'Space' });
       expect(view.panReleaseGraceMs).toBe(huionFix ? 140 : 125);
       const before = view.getViewData(), buttons = source === "space" ? 1 : 3;
       if (source !== "button") view.onKeyDown(space);
@@ -13724,8 +13774,8 @@ describe("canvas navigation", () => {
   });
 
   test("Huion Pan recovery consumes one button-release gap and cannot swallow later independent contacts", () => {
-    for (const alternative of [false, true]) for (const tail of [false, true]) {
-      const { view, pie, send, space, advance } = panContactHarness({ alternative, huionFix: true });
+    for (const lower of ['Space','KeyA','F13']) for (const alternative of [false, true]) for (const tail of [false, true]) {
+      const { view, pie, send, space, advance } = panContactHarness({ alternative, huionFix: true, lower });
       view.onKeyDown(space); send(200, 200, "pointerdown", { button: 0 });
       for (const delta of [8, 16, 24, 50]) send(200 + delta, 200 + delta, "pointerrawupdate");
       view.onKeyUp(space);
@@ -15405,6 +15455,22 @@ describe("canvas zoom", () => {
       view.onWheel({...anchor,deltaY:120});
       expect(prevented).toBe(1);
     }
+  });
+
+  test('remapped Z/Y and punctuation leave Ctrl Undo, Redo and zoom available',async()=>{
+    const {view}=zoomHarness();
+    const shortcut=async code=>{
+      const event={code,ctrlKey:true,target:view.scrollEl,preventDefault(){},stopPropagation(){}};
+      view.onKeyDown(event);view.onKeyUp({...event,type:'keyup'});await Promise.resolve();
+      expect(view.lowerKeyHeld || view.upperButton.keyHeld || view.sketchMode).toBe(false);
+    };
+    view.applyPreferences({input:{lower:'KeyZ',upper:'KeyY'}});
+    view.engine.addStroke([{x:10,y:10},{x:30,y:20}],{preserveInk:true});
+    await shortcut('KeyZ');expect(view.engine.history.undoCount).toBe(0);
+    await shortcut('KeyY');expect(view.engine.history.undoCount).toBe(1);
+    view.applyPreferences({input:{lower:'Equal',upper:'Minus'}});view.smoothZoom=false;
+    await shortcut('Equal');expect(view.zoom).toBeCloseTo(1.2);
+    await shortcut('Minus');expect(view.zoom).toBeCloseTo(1);
   });
 
   test("Ctrl plus/minus, numpad and reset stay local to the active non-editable view and respect limits", () => {

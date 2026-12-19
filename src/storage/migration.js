@@ -1,8 +1,9 @@
 const {check,sha,exact,utf8,stringify,equalTree,bytes,LIMITS}=require('../../engine/storage/primitives');
-const {readDocument}=require('../../engine/storage/reader');
+const {readDocument,openDocument}=require('../../engine/storage/reader');
 const {codecJob}=require('../../engine/storage/jobs');
-const {coordinatorFor,image}=require('./session');
+const {coordinatorFor}=require('./session');
 const {readBytes,isBinary,currentFile}=require('./source');
+const {modeOf}=require('./formats');
 
 function safePath(value){
   const path=String(value||'').trim().replace(/\\/g,'/');
@@ -11,6 +12,13 @@ function safePath(value){
 }
 function drawing(path){return /\.(graphite|gph)$/i.test(path);}
 const identity=path=>path.normalize('NFC').toLowerCase();
+const actions=['json','grph','compact','export'];
+function adopt(session,mode,hash,cache=null){
+  if(!session)return;
+  session.format=mode==='compact'?'grph':mode;
+  session.profile=mode==='json'?undefined:mode==='compact'?'compact':'exact';
+  session.hash=hash;session.cache=cache;session.verifiedText=null;session.stats=null;
+}
 function freeName(vault,path){
   const names=new Set(vault.getFiles().map(f=>identity(f.path)));
   const ext=path.match(/\.[^./]+$/)?.[0]||'',base=path.slice(0,path.length-ext.length);
@@ -35,8 +43,8 @@ class Migration {
   }
   views(){return this.plugin.app.workspace.getLeavesOfType('graphite-canvas').map(l=>l.view);}
   owner(file){return this.views().find(v=>v.file===file&&v.session&&!v.session.readOnly);}
-  convert(input,format,signal,session){
-    const message={task:'convert',input,format};
+  convert(input,format,signal,session,task='convert'){
+    const message={task,input,format};
     return this.queue.codec?this.queue.codec.run(message,{signal,transfer:true,session:session?.id}):codecJob(message,null,signal);
   }
   files(folder='',destination){
@@ -52,20 +60,21 @@ class Migration {
     check(drawing(path)&&safePath(path)===path,'Выберите файл Graphite');
     if(view?.saveTask)await view.saveTask;
     const data=await readBytes(this.vault,file,signal);
-    const before=await sha(data),from=isBinary(data)?'grph':'json';
+    const before=await sha(data),from=view?.session.hash===before?modeOf(view.session):isBinary(data)?'grph':'json';
     const entry={path,from,to,before,bytes:data.length,open:!!view,status:'planned'};
     if(to!=='export'&&view&&(!view.session||view.session.conflict||view.session.hash!==before||view.dirty||view.drawing||view.saveTask||view.toolHost?.busy))
       return {...entry,status:'conflict',error:'Вкладка занята или есть несохранённые изменения'};
-    if(from===to){await readDocument(data,{signal});return {...entry,status:'skipped',targetBytes:data.length,after:before};}
     if(to==='export'){
-      const result=utf8(stringify(await readDocument(data,{signal}),true));
-      return {...entry,targetBytes:result.length,after:await sha(result)};
+      const opened=await openDocument(data,{signal}),result=utf8(stringify(await opened.materialize(),true));
+      return {...entry,from:modeOf(opened),targetBytes:result.length,after:await sha(result)};
     }
-    const result=await this.convert(data,to,signal);currentFile(this.vault,file,path);
-    return {...entry,targetBytes:result.bytes.length,after:await sha(result.bytes)};
+    const {skip,...result}=await this.convert(data,to,signal,null,'compare');currentFile(this.vault,file,path);
+    // Autosave keeps the editor's precise points and undo stack. An explicit
+    // conversion, however, must continue editing the exact bytes it converted.
+    return {...entry,...result,reload:!!view?.session.stats?.compacted,status:skip?'skipped':'planned'};
   }
   async plan(files,to,{signal,progress=()=>{},destination}={}){
-    check(['json','grph','export'].includes(to),'Неверное направление');
+    check(actions.includes(to),'Неверное направление');
     if(to==='export')destination=safePath(destination||'');
     const batch={id:`${Date.now()}-${crypto.randomUUID()}`,to,destination,entries:[],sequence:0};
     const seen=new Set();
@@ -101,7 +110,7 @@ class Migration {
       if(!/\.batch[01]$/.test(path))continue;
       try{
         const batch=JSON.parse(await a.read(path));
-        if(this.history.path(batch.id,`batch${batch.sequence%2}`)!==path||!Array.isArray(batch.entries)||!['grph','json','export'].includes(batch.to))continue;
+        if(this.history.path(batch.id,`batch${batch.sequence%2}`)!==path||!Array.isArray(batch.entries)||!actions.includes(batch.to))continue;
         if(!seen.has(batch.id)||seen.get(batch.id).sequence<batch.sequence)seen.set(batch.id,batch);
       }catch{/* The other slot retains the previous complete checkpoint. */}
     }
@@ -111,6 +120,7 @@ class Migration {
     check(drawing(safePath(entry.path))&&entry.to===batch.to,'Некорректная запись плана');
     const file=this.vault.getAbstractFileByPath(entry.path);check(file,'Исходник перемещён','CONFLICT');
     const view=entry.to==='export'?null:this.owner(file),session=view?.session;
+    const reload=!!session?.stats?.compacted;
     if(view)check(!view.drawing&&!view.toolHost?.busy&&!view.saveTask&&!view.dirty&&!session.conflict&&!view.storageBusy,'Вкладка занята','CONFLICT');
     if(view)view.storageBusy=true;
     try{
@@ -131,12 +141,14 @@ class Migration {
           const record=(await this.history.list()).find(r=>r.id===entry.backup&&r.operation===batch.id&&r.path===entry.path&&r.before===entry.before&&r.after===hash);
           check(record,'Не найдена запись переноса','CONFLICT');await this.history.read(record);
           if(record.status==='prepared')await this.history.record(record,'verified');
-          if(session&&session.hash===entry.before){session.format=entry.to;session.hash=hash;session.cache=null;}
+          if(session&&session.hash===entry.before)adopt(session,entry.to,hash);
           return;
         }
         check(hash===entry.before&&(!session||session.hash===hash),'Источник изменился','CONFLICT');
         const out=await this.convert(data,entry.to,signal,session);
-        entry.after=await sha(out.bytes);
+        const target=await sha(out.bytes);
+        check(!entry.sizes||target===entry.after,'Расчёт изменился. Рассчитайте план заново.','CONFLICT');
+        entry.after=target;entry.compacted=out.stats?.compacted||0;
         const current=()=>file.path===entry.path&&(!view||view.session===session&&view.file===file&&!view.dirty&&!view.drawing&&!view.closing);
         const result=await this.queue.publish(file,hash,out.bytes,{session,kind:'migration',signal,current,operation:batch.id,
           onPrepared:async record=>{
@@ -144,8 +156,9 @@ class Migration {
             entry.status='writing';await this.checkpoint(batch);
           }});
         entry.backup=result.record?.id;
-        if(session){session.format=entry.to;session.hash=result.hash;session.cache=out.cache;}
+        adopt(session,entry.to,result.hash,out.cache);
       });
+      if(view&&(entry.compacted||reload)&&view.session===session)await view.onLoadFile?.(file,{replace:true});
       await this.plugin.tagIndex?.read(file);
     }finally{if(view)view.storageBusy=false;}
   }
@@ -195,21 +208,29 @@ class Migration {
     // must never turn a request for a separate copy into a replacement.
     const copy=arguments.length>1;
     if(copy)check(drawing(safePath(destination)),'Укажите имя .graphite или .gph');
-    const data=await this.history.read(record);await readDocument(data);
+    const data=await this.history.read(record),original=await openDocument(data),tree=await original.materialize();
     if(copy)return createCopy(this.vault,destination,data);
     check(record.kind==='migration'&&record.status==='verified'&&drawing(safePath(record.path)),'Выберите проверенную копию переноса');
     const file=this.vault.getAbstractFileByPath(record.path);check(file,'Файл перемещён','CONFLICT');
     const view=this.owner(file),session=view?.session;
     if(view){check(!view.dirty&&!view.saveTask&&!view.drawing&&!view.toolHost?.busy&&!view.storageBusy&&session.hash===record.after,'Сохраните копию рядом','CONFLICT');view.storageBusy=true;}
+    let reload=false;
     try{
       await this.queue.run(file,async()=>{
         const current=await readBytes(this.vault,file);
-        check(await sha(current)===record.after&&equalTree(await readDocument(current),await readDocument(data)),
-          'После переноса файл изменился. Восстановите копию рядом.','CONFLICT');
+        check(await sha(current)===record.after,'После переноса файл изменился. Восстановите копию рядом.','CONFLICT');
+        const opened=await openDocument(current),saved=await opened.materialize();
+        reload=!equalTree(saved,tree);
+        if(reload){
+          check(opened.profile==='compact','Копия не соответствует файлу','CONFLICT');
+          const approved=await this.convert(data.slice(),'compact');
+          check(equalTree(saved,await readDocument(approved.bytes)),'Копия не соответствует файлу','CONFLICT');
+        }
         const result=await this.queue.publish(file,record.after,data,{kind:'rollback',session,current:()=>file.path===record.path&&(!view||view.session===session&&!view.dirty&&!view.closing)});
-        if(session){session.hash=result.hash;session.cache=null;session.format=isBinary(data)?'grph':'json';}
+        adopt(session,modeOf(original),result.hash);
         await this.history.record(record,'restored');
       });
+      if(view&&reload&&view.session===session)await view.onLoadFile?.(file,{replace:true});
       await this.plugin.tagIndex?.read(file);return file;
     }finally{if(view)view.storageBusy=false;}
   }
@@ -217,8 +238,7 @@ class Migration {
     check(drawing(safePath(path)),'Укажите имя .graphite или .gph');
     input=typeof input==='string'?utf8(input):bytes(input);
     check(!isBinary(input),'Выберите JSON');
-    const tree=await readDocument(input);
-    return createCopy(this.vault,path,(await image(tree,format)).bytes);
+    return createCopy(this.vault,path,(await this.convert(input.slice(),format)).bytes);
   }
   async exportRaw(file,path){
     check(/\.bak$/i.test(safePath(path)),'Укажите имя .bak');

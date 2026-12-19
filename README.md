@@ -20,14 +20,21 @@ Graphite brings handwritten notes, sketches and structured diagrams into your
 Obsidian vault. Start with ink, then move, reshape and connect your ideas without
 leaving the canvas.
 
-New drawings use the compact **GRPH** format by default. You can choose readable
-JSON in the storage settings. Both formats store vector strokes and metadata in
-`.graphite` or `.gph` files. Existing drawings keep their format until you
-[convert them](docs/format/README.md).
-Graphite 0.19.6 reads v6 JSON. Convert GRPH 1.0 drawings to JSON before downgrading.
-**Update every device before attaching a website.** The first save with a website
-requires v7 JSON or [GRPH 1.1](docs/format/grph-1.1.md). Removing links or changing
-the file format preserves v7. Older readers need the verified [pre-upgrade copy](docs/format/README.md#drawing-recovery).
+New drawings default to **Полный GRPH** (lossless). Under **Хранение и перенос →
+Формат новых конспектов**, choose **Полный JSON** for readable text and Git, or opt
+into **Компактный GRPH** to save more space. Compact keeps every point and may
+round coordinates only when it saves space and the stroke passes the visual
+checks. Restoring the original precision requires a backup.
+
+Existing `.graphite` and `.gph` drawings keep their format and profile. The
+[converter](docs/format/README.md) compares all three sizes before you change
+a drawing, folder or vault. Graphite reads GRPH 1.0 and 1.1 and writes
+[GRPH 2.0](docs/format/grph-2.0.md) on the next binary save.
+
+**Update every device before saving GRPH or attaching a website.** Graphite
+0.19.6 reads v6 JSON. The first save with a website uses schema 7. Removing
+links or converting to JSON preserves v7. Older readers need the verified
+[pre-upgrade copy](docs/format/README.md#drawing-recovery) in a compatible format.
 
 ### Writing and navigation
 
@@ -187,12 +194,19 @@ These controls describe the **development build after 0.20.4**. In the published
 
 ### Tablet and touch controls
 
-Open **Управление → Планшет и перо** in Graphite settings. Select the profile
-manually. The default is a two-button pen. For Huion or Wacom on Windows, enable
+Select your tablet or pen under **Оборудование → Профиль устройства** in Graphite
+settings. The default is a two-button pen. For Huion or Wacom on Windows, enable
 Windows Ink and map **lower → F9**, **upper → F8** in the driver's Obsidian profile.
-For a single-button pen, use its native side button. Both keyboard shortcuts can be
-changed to distinct F1–F24 keys or Space. If the driver still sends Space, change
-it to F9 or explicitly select Space in Graphite. By default Space is free for the UI.
+To change both keys, go to **Управление → Планшет и перо → Обучить раскладку**.
+Press and release the lower key, then the upper key. The second release saves the
+pair. Use **Отменить изменение** to undo, or ↺ to restore F9/F8. The same pair applies
+to all profiles on this device in this vault. Huion Fix is a separate setting.
+
+Choose two different physical keys: F1–F24, A–Z, digits, supported punctuation,
+Space (including legacy drivers) or the numeric keypad with Num Lock on. Match the
+keys in the driver and make sure it sends key-up when you release the button. On
+Surface or a single-button pen, keep the native side button. Expand **Клавиши
+управления с клавиатуры** to change the independent keyboard shortcuts.
 
 | Action | Two buttons (including Huion/Wacom) | Surface / single button |
 | --- | --- | --- |
@@ -205,8 +219,9 @@ it to F9 or explicitly select Space in Graphite. By default Space is free for th
 The two shortcuts retain their separate roles in every profile. Hold the tip still to
 open Pie. The reverse tip erases entire strokes from first contact; lift to commit
 one Undo step. Two fingers pan and pinch together; **tap with two to undo, three
-to redo**. Pen contact stops inertia and takes priority over touch. See **Сенсорный
-экран** for individual switches, including palm rejection.
+to redo**. Pen contact stops inertia and takes priority over touch. Only the
+**Microsoft Surface** profile shows the gesture and palm rejection settings
+under **Управление → Сенсорный экран**.
 
 Use **Управление → Диагностика** to check which signals actually arrive. Some
 drivers report buttons only on contact. See the [hardware checks and 15-second

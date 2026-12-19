@@ -5,11 +5,12 @@ const { normalizePieLayout, DEFAULT_LAYOUT } = require("../pie-layout");
 const { normalizeAlternativeMenus, DEFAULT_ALTERNATIVE_MENUS } = require("../alternative-layout");
 const { FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { MotionPreference } = require("../motion-preference");
-const { GROUPS, presentation } = require("./presentation");
+const { GROUPS, presentation, bindingSearch } = require("./presentation");
 const { decorateLabel } = require("./beta-icon");
 const { SettingsOverlays } = require("./overlays");
 const { SettingsScrollRegion } = require("./scroll-region");
-const { mountInputCheck, controlsHelp } = require('./input-check');
+const { mountInputCheck } = require('./input-check');
+const { BindingControl } = require('./binding-control');
 const { OptionPicker, segmented } = require("./option-picker");
 const { LayoutEditor, SHAPE_LABELS } = require("./layout-editor");
 const { HudButtonInput } = require("../hud-button-input");
@@ -29,7 +30,10 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.targetDocument = this.targetView?.engine.document;
       // Obsidian's keymap runs before window capture listeners. Own Escape in
       // the public modal scope so native root-close cannot skip local cancel.
-      if(Scope){this.scope=new Scope();this.scope.register(null,"Escape",event=>{this.keyDown(event);return false;});}
+      if(Scope){this.scope=new Scope();this.scope.register(null,"Escape",event=>{
+        if(!this.ownsKey(event))return;
+        this.keyDown(event);return false;
+      });}
     }
     el(tag,parent,cls,text) {
       const el = this.ownerDoc.createElement(tag); if (cls) el.className = cls;
@@ -128,7 +132,17 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
             const preview=new (require("./appearance-preview").AppearanceInkPreview)(this,art,id);this.inkPreviews.push(preview);this.disposables.push(preview);
             fields=this.el("div",body,"graphite-settings-appearance-fields");
           }
-          for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id))this.addControl(fields,d);
+          for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id)) {
+            if(d.id==='input.lower') {
+              this.bindingControl=new BindingControl(this,fields);
+              this.disposables.push(this.bindingControl);
+            } else if(d.id!=='input.upper')this.addControl(fields,d);
+          }
+        }
+        if(category==='controls' && id==='touch') this.touchGroup=group;
+        if(category==='controls' && id==='diagnostics') {
+          this.inputCheck=mountInputCheck(this,group);
+          this.disposables.push(this.inputCheck);
         }
         if(dependent){const collapse=new SettingsCollapse(this,wrapper);this.collapses.push(collapse);this.disposables.push(collapse);collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:false});}
       }
@@ -178,7 +192,6 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         const category=CATEGORIES.find(item => item.id === id);
         const heading=this.el("h3",panel,"",category.label);
         panel.setAttribute("aria-label",decorateLabel(heading,category));
-        if (id === 'controls') this.controlsHelp=this.el('p',panel,'graphite-settings-help');
         if (id === "pie") {
           this.layoutEditor(panel,"pieLayout");
           const grid=this.el("div",panel,"graphite-settings-pie-grid"),controls=this.el("div",grid,"graphite-settings-pie-controls");
@@ -188,10 +201,6 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if (id === "alternative") this.mountAlternative(panel);
         if (id === "calibration") this.mountCalibration(panel);
         if (id === "system") this.mountHardware(panel);
-        if (id === 'controls') {
-          this.inputCheck=mountInputCheck(this,panel);
-          this.disposables.push(this.inputCheck);
-        }
         if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
         if (id === "vdb") this.mountVdb(panel);
         if (id === "appearance") this.mountPaper(panel);
@@ -227,7 +236,6 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if(this.closed||this.store.readOnly)return false;
       if (('input.lower' in patch || 'input.upper' in patch) &&
           (patch['input.lower'] ?? this.store.value.input.lower) === (patch['input.upper'] ?? this.store.value.input.upper)) {
-        for (const key of ['input.lower','input.upper']) this.controls.get(key)?.show(get(this.store.value,key),true);
         this.status.textContent='Выберите разные клавиши для нижней и верхней кнопок пера.';
         return false;
       }
@@ -288,7 +296,15 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         ? `Не удалось сохранить: ${this.store.error?.message || "ошибка записи"}` : this.store.status === "saving" ? "Сохранение…" : "Сохранено";
       this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
       if (statusOnly === true && !this.store.readOnly) return;
-      if (this.controlsHelp) this.controlsHelp.textContent=controlsHelp(this.store.confirmed.input);
+      this.bindingControl?.refresh();
+      this.inputCheck?.syncInput(this.store.confirmed.input);
+      const input=this.store.value.input,showTouch=input.profile==='surface';
+      if (this.touchGroup) this.touchGroup.hidden = !showTouch;
+      if (this.showTouchSettings !== showTouch || this.searchInput!==input) {
+        this.searchInput=input;
+        this.showTouchSettings = showTouch;
+        if (!this.results.hidden) this.searchSettings();
+      }
       // Use the selected mode. Runtime recognition waits for samples, so it
       // cannot determine whether the user may open calibration to record them.
       const hideCalibration = !this.store.value.symbols.enabled;
@@ -330,13 +346,15 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       const query = this.search.value.trim().toLocaleLowerCase(); this.results.replaceChildren(); this.results.hidden = !query;
       if (!query) return;
       const aliases={alternative:"Альт. меню фигур альтернативные",ergonomics:"Эргономика рисования Эргономика и форматирование",calibration:"Калибровка β бета",system:"Система и совместимость Система и оборудование",vdb:"VDB и дополнительно"};
-      const entries = SETTINGS.map(presentation).concat([
+      const entries = SETTINGS.filter(item=>item.id!=='input.lower'&&item.id!=='input.upper').map(presentation).concat([
+        bindingSearch(this.store.value.input),
         ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:"Раскладка Pie 6 / 8",description:"слоты страницы переставить"},
         {id:"recording",category:"calibration",label:"Запись символов",description:"образцы импорт экспорт JSON следующий недостающий пример"},
         {id:"packs",category:"calibration",label:"Категории символов",description:"базовые задачи буллеты стрелки переходы акценты структура математика логика выбор знаков"},
         ...Object.entries(SHAPE_LABELS).map(([primitive,label]) => ({id:`alternativeMenus.${primitive}`,category:"alternative",label,description:"альт. меню фигур раскладка слоты действия"}))
-      ]).filter(item => (item.category !== "calibration" || !this.calibrationButton.hidden) &&
+      ]).filter(item => (item.group !== 'touch' || this.showTouchSettings) &&
+        (item.category !== "calibration" || !this.calibrationButton.hidden) &&
         `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
       for (const item of entries) {
         const category=CATEGORIES.find(c => c.id === item.category);
@@ -351,7 +369,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
           if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
           if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
           const entry = this.controls.get(item.id),collapsed=entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
-          const target = (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) ||
+          const target = (item.id==='input.bindings' && this.bindingControl.reveal()) ||
+            (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) ||
             this.drafts.get(item.id)?.host.querySelector("button,[role=button]") ||
             (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));
           if(collapsed)this.announce("Включите автоформатирование, чтобы открыть найденную настройку.");
@@ -587,8 +606,20 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       playMenuEntrance(this,prompt);
     }
     dismissPrompt(){const shell=playMenuExit(this,this.prompt,{owner:this.contentEl,zIndex:"1004"});shell?.classList.add("graphite-settings");finishMenuMotion(this.prompt);for(const binding of this.promptBindings||[])binding.destroy();this.promptBindings=[];this.prompt?.remove();this.prompt=null;for(const child of this.contentEl.children)child.inert=false;if(this.overlayHost)this.overlayHost.inert=false;this.afterClose=null;this.promptFocus?.focus?.();}
+    ownsKey(event) {
+      // Obsidian's Scope is shared by popouts. Synthetic driver events can
+      // have a null view, but still carry the originating DOM document.
+      const target=event.target;
+      const doc=target?.ownerDocument || target?.document || (target?.nodeType===9 ? target : null);
+      return (!doc || doc===this.ownerDoc) && (!event.view || event.view===this.ownerWin);
+    }
     keyDown(event) {
-      if(event.defaultPrevented)return;
+      if(event.defaultPrevented || !this.ownsKey(event))return;
+      // Holding Escape after dismissing a child must not close its parent.
+      if(event.key==='Escape' && event.repeat){event.preventDefault();event.stopImmediatePropagation();return;}
+      if(this.bindingControl?.dialog && event.key==='Escape') {
+        this.bindingControl.dialog.cancel();event.preventDefault();event.stopImmediatePropagation();return;
+      }
       if(this.colorEditor?.picker?.session&&(event.key==="Escape"||event.key==="Tab")){this.colorEditor.keyDown(event);return;}
       if(event.key==="Tab"){
         if(this.overlays.active)return;

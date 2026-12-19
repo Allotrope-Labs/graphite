@@ -45,6 +45,11 @@ function addControl(modal, panel, descriptor, Setting) {
     if(d.unit&&!(d.category==="controls"&&d.unit==="×"))modal.el("span",controls,"graphite-settings-unit",d.unit);
   }
   input.id=`graphite-setting-${d.id.replace(/\./g,"-")}`;input.setAttribute("aria-label",label);input.setAttribute("aria-describedby",meta.id);
+  if(d.note){
+    const note=modal.el("p",panel,"graphite-settings-help graphite-settings-note",d.note);
+    note.id=`${input.id}-note`;
+    input.setAttribute("aria-describedby",`${note.id} ${meta.id}`);
+  }
   const entry={input,number,row,component,descriptor:d,editing:false,reason};modal.controls.set(d.id,entry);
   entry.focusEl=d.type==="boolean"&&input.tabIndex<0?input.querySelector("input")||input:input;
    entry.show=(value,force=false)=>{if(selectOptions&&!selectOptions.some(([option])=>option===String(value)))value=d.default;entry.rendering=true;try{if(force||d.type==="color"||entry.shown!==value){component.setValue(value);entry.shown=value;}if(number)number.value=String(value);const checkbox=d.type==="boolean"?input.querySelector("input"):null;if(checkbox)checkbox.checked=!!value;}finally{entry.rendering=false;}};

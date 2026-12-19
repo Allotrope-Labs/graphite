@@ -1,12 +1,10 @@
 const { InputCapabilities } = require('../input/input-trace');
 const { mapped } = require('../input/key-bindings');
-const { singleButton } = require('../input/input-profile');
+const { modified, composing, numpadNavigation } = require('../input/binding-codes');
 
 // This pad only observes local DOM events. It works without an open drawing,
 // never creates a stroke or history entry, and does not retain the helper.
-function mountInputCheck(modal, panel) {
-  const group = modal.el('section', panel, 'graphite-settings-group');
-  modal.el('h4', group, 'graphite-settings-group-title', 'Диагностика');
+function mountInputCheck(modal, group) {
   const actions = modal.el('div', group, 'graphite-input-check-actions');
   modal.button(actions, 'Проверить перо', () => start('pen'));
   modal.button(actions, 'Проверить сенсорный экран', () => start('touch'));
@@ -20,7 +18,7 @@ function mountInputCheck(modal, panel) {
   pad.setAttribute('role', 'group');
   const output = modal.el('p', group, 'graphite-settings-help');
   output.setAttribute('role', 'status');
-  let capabilities, mode;
+  let capabilities, mode, input;
   const release = () => {
     for (const id of capabilities?.active.keys() || []) {
       if (pad.hasPointerCapture?.(id)) pad.releasePointerCapture(id);
@@ -30,12 +28,13 @@ function mountInputCheck(modal, panel) {
   };
   const show = () => {
     const native = modal.plugin.penPressureSource?.status || (modal.plugin.isWindowsNativeAvailable?.() ? 'выключен' : 'недоступен');
-    const text = `${capabilities.summary()} · Windows Native: ${native}`;
+    const text = `${capabilities.summary(input)} · Windows Native: ${native}`;
     if (output.textContent !== text) output.textContent = text;
   };
   function start(kind) {
     release();
     mode = kind;
+    input = modal.store.confirmed.input;
     capabilities = new InputCapabilities();
     pad.hidden = output.hidden = false;
     pad.textContent = mode === 'pen'
@@ -58,22 +57,16 @@ function mountInputCheck(modal, panel) {
     pad.addEventListener(type, observe);
   pad.addEventListener('contextmenu', event => event.preventDefault());
   for (const type of ['keydown', 'keyup']) pad.addEventListener(type, event => {
-    const input = modal.store.confirmed.input;
-    if (!capabilities || mode !== 'pen' || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+    if (!capabilities || mode !== 'pen' || modified(event) || composing(event) || numpadNavigation(event) ||
         !(mapped(event, input.lower) || mapped(event, input.upper))) return;
     event.preventDefault();
     capabilities.observe(event, input);
     show();
   });
   release();
-  return { suspend: release, destroy: release };
+  return { suspend: release, destroy: release, syncInput(next) {
+    if (capabilities && (next.profile!==input.profile || next.lower!==input.lower || next.upper!==input.upper)) release();
+  } };
 }
 
-function controlsHelp(input) {
-  const buttons = singleButton(input)
-    ? 'Боковая кнопка: клик — действие, двойной клик — эскиз, удержание — быстрое редактирование. Перемещайте холст двумя пальцами или с клавишей ' + input.lower + '.'
-    : `Нижняя кнопка или ${input.lower} — действие у фигуры, с движением — перемещение холста. Верхняя кнопка или ${input.upper} — эскиз или быстрое редактирование.`;
-  return `${buttons} В открытом Pie кнопка или ${input.lower} меняет страницу. Для старого назначения Space выберите его в списке или перенастройте драйвер на F9.`;
-}
-
-module.exports = { mountInputCheck, controlsHelp };
+module.exports = { mountInputCheck };

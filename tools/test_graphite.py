@@ -46,6 +46,19 @@ class Offline(unittest.TestCase):
             run('export', source, '-o', dest/'bad', code=4)
             self.assertEqual(list(dest.iterdir()), [target])
 
+    def test_columns(self):
+        pts = [dict(x=-0.0 if i == 0 else math.sin(i), y=i*.5, pressure=(i % 1025)/1024,
+                    t=-i+.25, **({'move': True} if i % 3 else {})) for i in range(2048)]
+        data = g.encode_columns(pts)
+        self.assertTrue(g.same(pts, g.decode_columns(data, len(pts))))
+        self.assertFalse(g.same(0, -0.0))
+        for bad in (data[:-1], data+b'\0', data[:2]+b'\xff'+data[3:]):
+            with self.assertRaises(g.Invalid):
+                g.decode_columns(bad, len(pts))
+        for bad in (b'\x80\0', b'\xff'*5, b'\x80'):
+            with self.assertRaises(g.Invalid):
+                g.read_varint(io.BytesIO(bad))
+
 
 if __name__ == '__main__':
     unittest.main()

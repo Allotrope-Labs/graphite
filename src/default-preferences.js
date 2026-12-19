@@ -8,6 +8,7 @@ const { DEFAULT_SCRATCH_SENSITIVITY } = require("../engine/scratch-sensitivity")
 const FACTORY_DEFAULTS = Object.freeze({
   newDocumentFormat: 'grph',
   viewportMode: 'auto',
+  showRecoveryNotice: false,
   appearance: APPEARANCE_DEFAULTS,
   cellSize: 16,
   paddingCells: 0,

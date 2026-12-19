@@ -41,7 +41,7 @@ class SettingsCollapse {
 
 function animateDetails(modal,root) {
   for(const element of root.querySelectorAll("details")){
-    if(element.dataset.graphiteDisclosure)return;
+    if(element.dataset.graphiteDisclosure)continue;
     element.dataset.graphiteDisclosure="true";modal.disposables.push(new SettingsCollapse(modal,element,{details:true}));
   }
 }

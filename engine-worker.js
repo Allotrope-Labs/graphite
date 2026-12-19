@@ -9892,283 +9892,6 @@ var require_content_index = __commonJS((exports2, module2) => {
   module2.exports = { ContentIndex, EllipseGroups, groupBounds };
 });
 
-// engine/serialization.js
-var require_serialization = __commonJS((exports2, module2) => {
-  var { isImmutableSettings } = require_immutable_settings();
-  var records = new WeakMap;
-  var profiles = new WeakMap;
-  var savedNodes = new WeakMap;
-  var savedPages = new WeakMap;
-  var { changedSlots } = require_field_revisions();
-  function stableNode(node) {
-    const prior = savedNodes.get(node);
-    if (prior && matches(node, prior.node) && node.strokes.length === prior.strokes.length && node.strokes.every((s, i) => matches(s, prior.strokes[i])))
-      return prior.copy;
-    const copy = { ...node, strokes: node.strokes.map((s) => ({ ...s })) };
-    savedNodes.set(node, { node: snapshot(node), strokes: node.strokes.map(snapshot), copy });
-    return copy;
-  }
-  function snapshotNodes(nodes, revision) {
-    if (!revision || revision.page.nodes !== nodes)
-      return nodes.map(stableNode);
-    const previous = savedPages.get(revision.page);
-    const slots = changedSlots(nodes, previous?.revision, revision);
-    if (slots && !slots.length)
-      return previous.copy;
-    const copy = slots ? previous.copy.slice() : nodes.map(stableNode);
-    if (slots)
-      for (const i of slots)
-        copy[i] = stableNode(nodes[i]);
-    savedPages.set(revision.page, { revision, copy });
-    return copy;
-  }
-  function stableSnapshot(data, revision) {
-    const copy = { ...data };
-    for (const [key, value] of Object.entries(copy)) {
-      if (!value || typeof value !== "object" || isImmutableSettings(value))
-        continue;
-      if (key === "nodes")
-        copy.nodes = snapshotNodes(value, revision);
-      else if (key === "wetStrokes" || key === "highlights")
-        copy[key] = value.map((s) => ({ ...s }));
-      else if (key === "contentReserves")
-        copy[key] = value.map((r) => stableSnapshot(r));
-      else
-        copy[key] = structuredClone(value);
-    }
-    return copy;
-  }
-  function* parseSteps(text, budget = 131072, deferred) {
-    if (text.length <= budget || !/^[\t\r\n ]*\{/.test(text))
-      return JSON.parse(text);
-    const arrays = new Map, outer = [];
-    let depth = 0, quoted = false, member = 0, members = 1, chunk = 0, start = 0, next = budget, active = null;
-    for (let i = 0;i < text.length; i++) {
-      if (i >= next) {
-        next = i + budget;
-        yield;
-      }
-      const ch = text.charCodeAt(i);
-      if (quoted) {
-        if (ch === 92)
-          i++;
-        else if (ch === 34)
-          quoted = false;
-        continue;
-      }
-      if (ch === 34)
-        quoted = true;
-      else if (ch === 123 || ch === 91) {
-        if (depth === 0)
-          member = i + 1;
-        if (ch === 91 && depth === 1 && i - member <= 64) {
-          const key = /^[\t\r\n ]*"(nodes|wetStrokes)"[\t\r\n ]*:[\t\r\n ]*$/.exec(text.slice(member, i))?.[1];
-          if (key) {
-            active = [];
-            arrays.set(key, active);
-            outer.push(text.slice(start, i + 1));
-            chunk = i + 1;
-          }
-        }
-        depth++;
-      } else if (ch === 44 && depth === 1) {
-        member = i + 1;
-        members++;
-      } else if (ch === 93 || ch === 125 || ch === 44) {
-        if (active && ch === 125 && depth === 2)
-          throw new SyntaxError("Unclosed array");
-        if (active && depth === 2 && (ch === 93 || ch === 44)) {
-          const record = text.slice(chunk, i);
-          if (ch === 44 || active.length || !/^[\t\r\n ]*$/.test(record)) {
-            active.push(deferred ? record : JSON.parse(record));
-          }
-          if (ch === 93) {
-            start = i;
-            active = null;
-          }
-          chunk = i + 1;
-          if (record.length >= budget)
-            yield;
-        }
-        if (ch !== 44)
-          depth--;
-      }
-    }
-    if (active || !arrays.size)
-      return JSON.parse(text);
-    outer.push(text.slice(start));
-    const page = JSON.parse(outer.join(""));
-    if (Object.keys(page).length !== members)
-      return JSON.parse(text);
-    for (const [key, records2] of arrays) {
-      if (deferred)
-        deferred.set(key, records2);
-      else
-        page[key] = records2;
-    }
-    return page;
-  }
-  function snapshot(record) {
-    const keys = Object.keys(record);
-    return { keys, values: keys.map((key) => record[key]) };
-  }
-  function matches(record, saved) {
-    const keys = Object.keys(record);
-    if (keys.length !== saved.keys.length)
-      return false;
-    for (let i = 0;i < keys.length; i++) {
-      const key = keys[i];
-      if (key !== saved.keys[i] || record[key] !== saved.values[i])
-        return false;
-    }
-    return true;
-  }
-
-  class Output {
-    constructor(blocks, collectText = true) {
-      this.text = collectText ? "" : null;
-      this.tokens = [];
-      this.size = 0;
-      this.blocks = blocks;
-    }
-    append(text) {
-      if (this.text !== null)
-        this.text += text;
-      this.blocks?.push(text);
-    }
-    write(part) {
-      if (this.size + part.length > 65536 || this.tokens.length > 4096)
-        this.flush();
-      if (part.length >= 65536)
-        this.append(part);
-      else {
-        this.tokens.push(part);
-        this.size += part.length;
-      }
-    }
-    flush() {
-      if (this.tokens.length)
-        this.append(this.tokens.join(""));
-      this.tokens = [];
-      this.size = 0;
-    }
-    finish() {
-      this.flush();
-      return this.text;
-    }
-  }
-  function* emitCached(out, blocks) {
-    out.flush();
-    for (const block of blocks) {
-      out.append(block);
-      if (block.length >= 32768)
-        yield;
-    }
-  }
-  function* encode(value, out, depth = 0, field = "") {
-    if (Array.isArray(value)) {
-      out.write("[");
-      const nodes = depth === 1 && field === "nodes";
-      for (let i = 0;i < value.length; ) {
-        if (i)
-          out.write(",");
-        const item = value[i];
-        if (nodes) {
-          yield* encodeNode(item, out);
-          i++;
-        } else if (typeof item === "number" || item && typeof item.x === "number" && typeof item.y === "number" || (field === "cells" || field === "boundary") && Array.isArray(item) && item.length === 2) {
-          const end = Math.min(i + 256, value.length);
-          out.write(JSON.stringify(value.slice(i, end)).slice(1, -1));
-          i = end;
-        } else {
-          yield* encode(item, out, depth + 1);
-          i++;
-          if (i % 128)
-            continue;
-        }
-        yield;
-      }
-      out.write("]");
-    } else if (value && typeof value === "object") {
-      out.write("{");
-      let first = true;
-      for (const [key, item] of Object.entries(value)) {
-        if (item === undefined || typeof item === "function" || typeof item === "symbol")
-          continue;
-        if (!first)
-          out.write(",");
-        first = false;
-        out.write(JSON.stringify(key));
-        out.write(":");
-        if (depth === 0 && key === "recognitionProfile" && isImmutableSettings(item)) {
-          if (!profiles.has(item)) {
-            const profile = new Output([], false);
-            yield* encode(item, profile, depth + 1, key);
-            profile.flush();
-            profiles.set(item, profile.blocks);
-          }
-          yield* emitCached(out, profiles.get(item));
-        } else
-          yield* encode(item, out, depth + 1, key);
-      }
-      out.write("}");
-    } else
-      out.write(JSON.stringify(value) ?? "null");
-  }
-  function* encodeNode(node, out) {
-    const cached = records.get(node);
-    if (cached && matches(node, cached.node) && node.strokes.length === cached.strokes.length && node.strokes.every((stroke, i) => matches(stroke, cached.strokes[i]))) {
-      yield* emitCached(out, cached.blocks);
-      return;
-    }
-    const local = new Output([], false);
-    const entry = { node: snapshot(node), strokes: node.strokes.map(snapshot) };
-    yield* encode(node, local, 2);
-    local.flush();
-    entry.blocks = local.blocks;
-    records.set(node, entry);
-    yield* emitCached(out, entry.blocks);
-  }
-  function* serializeSteps(data, blocks) {
-    const out = new Output(blocks);
-    yield* encode(data, out);
-    return out.finish();
-  }
-  function* asciiJSON(blocks) {
-    const { Buffer } = require("buffer");
-    let result = "";
-    for (let i = 0;i < blocks.length; i++) {
-      const part = blocks[i];
-      if (/[^\x00-\x7f]/.test(part)) {
-        const ascii = part.replace(/[^\x00-\x7f]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
-        blocks[i] = Buffer.from(ascii, "ascii").toString("latin1");
-      }
-      result += blocks[i];
-      yield;
-    }
-    return result;
-  }
-  function* encodeUtf8(blocks) {
-    const { Buffer } = require("buffer");
-    let length = 0;
-    for (const block of blocks) {
-      length += Buffer.byteLength(block, "utf8");
-      yield;
-    }
-    const result = Buffer.from(new ArrayBuffer(length));
-    let offset = 0;
-    for (let i = 0;i < blocks.length; i++) {
-      offset += result.write(blocks[i], offset, "utf8");
-      blocks[i] = null;
-      yield;
-    }
-    if (offset !== length)
-      throw Error("Incorrect Graphite UTF-8 size");
-    return result.buffer;
-  }
-  module2.exports = { serializeSteps, encodeUtf8, asciiJSON, parseSteps, stableSnapshot };
-});
-
 // engine/storage/primitives.js
 var require_primitives2 = __commonJS((exports2, module2) => {
   var MAGIC = Uint8Array.of(71, 82, 80, 72, 13, 10, 26, 10);
@@ -10376,6 +10099,288 @@ var require_primitives2 = __commonJS((exports2, module2) => {
     return out;
   }
   module2.exports = { MAGIC, BLOCK, DIRECTORY, COUNT, LIMITS, PARTIAL, representable, equalTree, StorageError, check, bytes, exact, join, equal, hex, digest, sha, utf8, text, checkJSONTokens, parseJSON, stringify, sourceOf, read, compress, inflate };
+});
+
+// engine/serialization.js
+var require_serialization = __commonJS((exports2, module2) => {
+  var { isImmutableSettings } = require_immutable_settings();
+  var records = new WeakMap;
+  var profiles = new WeakMap;
+  var exactRecords = new WeakMap;
+  var exactProfiles = new WeakMap;
+  var savedNodes = new WeakMap;
+  var savedPages = new WeakMap;
+  var { changedSlots } = require_field_revisions();
+  function stableNode(node) {
+    const prior = savedNodes.get(node);
+    if (prior && matches(node, prior.node) && node.strokes.length === prior.strokes.length && node.strokes.every((s, i) => matches(s, prior.strokes[i])))
+      return prior.copy;
+    const copy = { ...node, strokes: node.strokes.map((s) => ({ ...s })) };
+    savedNodes.set(node, { node: snapshot(node), strokes: node.strokes.map(snapshot), copy });
+    return copy;
+  }
+  function snapshotNodes(nodes, revision) {
+    if (!revision || revision.page.nodes !== nodes)
+      return nodes.map(stableNode);
+    const previous = savedPages.get(revision.page);
+    const slots = changedSlots(nodes, previous?.revision, revision);
+    if (slots && !slots.length)
+      return previous.copy;
+    const copy = slots ? previous.copy.slice() : nodes.map(stableNode);
+    if (slots)
+      for (const i of slots)
+        copy[i] = stableNode(nodes[i]);
+    savedPages.set(revision.page, { revision, copy });
+    return copy;
+  }
+  function stableSnapshot(data, revision) {
+    const copy = { ...data };
+    for (const [key, value] of Object.entries(copy)) {
+      if (!value || typeof value !== "object" || isImmutableSettings(value))
+        continue;
+      if (key === "nodes")
+        copy.nodes = snapshotNodes(value, revision);
+      else if (key === "wetStrokes" || key === "highlights")
+        copy[key] = value.map((s) => ({ ...s }));
+      else if (key === "contentReserves")
+        copy[key] = value.map((r) => stableSnapshot(r));
+      else
+        copy[key] = structuredClone(value);
+    }
+    return copy;
+  }
+  function* parseSteps(text, budget = 131072, deferred) {
+    if (text.length <= budget || !/^[\t\r\n ]*\{/.test(text))
+      return JSON.parse(text);
+    const arrays = new Map, outer = [];
+    let depth = 0, quoted = false, member = 0, members = 1, chunk = 0, start = 0, next = budget, active = null;
+    for (let i = 0;i < text.length; i++) {
+      if (i >= next) {
+        next = i + budget;
+        yield;
+      }
+      const ch = text.charCodeAt(i);
+      if (quoted) {
+        if (ch === 92)
+          i++;
+        else if (ch === 34)
+          quoted = false;
+        continue;
+      }
+      if (ch === 34)
+        quoted = true;
+      else if (ch === 123 || ch === 91) {
+        if (depth === 0)
+          member = i + 1;
+        if (ch === 91 && depth === 1 && i - member <= 64) {
+          const key = /^[\t\r\n ]*"(nodes|wetStrokes)"[\t\r\n ]*:[\t\r\n ]*$/.exec(text.slice(member, i))?.[1];
+          if (key) {
+            active = [];
+            arrays.set(key, active);
+            outer.push(text.slice(start, i + 1));
+            chunk = i + 1;
+          }
+        }
+        depth++;
+      } else if (ch === 44 && depth === 1) {
+        member = i + 1;
+        members++;
+      } else if (ch === 93 || ch === 125 || ch === 44) {
+        if (active && ch === 125 && depth === 2)
+          throw new SyntaxError("Unclosed array");
+        if (active && depth === 2 && (ch === 93 || ch === 44)) {
+          const record = text.slice(chunk, i);
+          if (ch === 44 || active.length || !/^[\t\r\n ]*$/.test(record)) {
+            active.push(deferred ? record : JSON.parse(record));
+          }
+          if (ch === 93) {
+            start = i;
+            active = null;
+          }
+          chunk = i + 1;
+          if (record.length >= budget)
+            yield;
+        }
+        if (ch !== 44)
+          depth--;
+      }
+    }
+    if (active || !arrays.size)
+      return JSON.parse(text);
+    outer.push(text.slice(start));
+    const page = JSON.parse(outer.join(""));
+    if (Object.keys(page).length !== members)
+      return JSON.parse(text);
+    for (const [key, records2] of arrays) {
+      if (deferred)
+        deferred.set(key, records2);
+      else
+        page[key] = records2;
+    }
+    return page;
+  }
+  function snapshot(record) {
+    const keys = Object.keys(record);
+    return { keys, values: keys.map((key) => record[key]) };
+  }
+  function matches(record, saved) {
+    const keys = Object.keys(record);
+    if (keys.length !== saved.keys.length)
+      return false;
+    for (let i = 0;i < keys.length; i++) {
+      const key = keys[i];
+      if (key !== saved.keys[i] || !Object.is(record[key], saved.values[i]))
+        return false;
+    }
+    return true;
+  }
+
+  class Output {
+    constructor(blocks, collectText = true, exact = false) {
+      this.text = collectText ? "" : null;
+      this.tokens = [];
+      this.size = 0;
+      this.blocks = blocks;
+      this.exact = exact;
+    }
+    append(text) {
+      if (this.text !== null)
+        this.text += text;
+      this.blocks?.push(text);
+    }
+    write(part) {
+      if (this.size + part.length > 65536 || this.tokens.length > 4096)
+        this.flush();
+      if (part.length >= 65536)
+        this.append(part);
+      else {
+        this.tokens.push(part);
+        this.size += part.length;
+      }
+    }
+    flush() {
+      if (this.tokens.length)
+        this.append(this.tokens.join(""));
+      this.tokens = [];
+      this.size = 0;
+    }
+    finish() {
+      this.flush();
+      return this.text;
+    }
+  }
+  function* emitCached(out, blocks) {
+    out.flush();
+    for (const block of blocks) {
+      out.append(block);
+      if (block.length >= 32768)
+        yield;
+    }
+  }
+  function* encode(value, out, depth = 0, field = "") {
+    if (Array.isArray(value)) {
+      out.write("[");
+      const nodes = depth === 1 && field === "nodes";
+      for (let i = 0;i < value.length; ) {
+        if (i)
+          out.write(",");
+        const item = value[i];
+        if (nodes) {
+          yield* encodeNode(item, out);
+          i++;
+        } else if (typeof item === "number" || item && typeof item.x === "number" && typeof item.y === "number" || (field === "cells" || field === "boundary") && Array.isArray(item) && item.length === 2) {
+          const end = Math.min(i + 256, value.length);
+          const chunk = value.slice(i, end);
+          out.write((out.exact ? require_primitives2().stringify(chunk) : JSON.stringify(chunk)).slice(1, -1));
+          i = end;
+        } else {
+          yield* encode(item, out, depth + 1);
+          i++;
+          if (i % 128)
+            continue;
+        }
+        yield;
+      }
+      out.write("]");
+    } else if (value && typeof value === "object") {
+      out.write("{");
+      let first = true;
+      for (const [key, item] of Object.entries(value)) {
+        if (item === undefined || typeof item === "function" || typeof item === "symbol")
+          continue;
+        if (!first)
+          out.write(",");
+        first = false;
+        out.write(JSON.stringify(key));
+        out.write(":");
+        if (depth === 0 && key === "recognitionProfile" && isImmutableSettings(item)) {
+          const cache = out.exact ? exactProfiles : profiles;
+          if (!cache.has(item)) {
+            const profile = new Output([], false, out.exact);
+            yield* encode(item, profile, depth + 1, key);
+            profile.flush();
+            cache.set(item, profile.blocks);
+          }
+          yield* emitCached(out, cache.get(item));
+        } else
+          yield* encode(item, out, depth + 1, key);
+      }
+      out.write("}");
+    } else
+      out.write(out.exact && typeof value === "number" ? require_primitives2().stringify(value) : JSON.stringify(value) ?? "null");
+  }
+  function* encodeNode(node, out) {
+    const cache = out.exact ? exactRecords : records, cached = cache.get(node);
+    if (cached && matches(node, cached.node) && node.strokes.length === cached.strokes.length && node.strokes.every((stroke, i) => matches(stroke, cached.strokes[i]))) {
+      yield* emitCached(out, cached.blocks);
+      return;
+    }
+    const local = new Output([], false, out.exact);
+    const entry = { node: snapshot(node), strokes: node.strokes.map(snapshot) };
+    yield* encode(node, local, 2);
+    local.flush();
+    entry.blocks = local.blocks;
+    cache.set(node, entry);
+    yield* emitCached(out, entry.blocks);
+  }
+  function* serializeSteps(data, blocks, exact = false) {
+    const out = new Output(blocks, true, exact);
+    yield* encode(data, out);
+    return out.finish();
+  }
+  function* asciiJSON(blocks) {
+    const { Buffer } = require("buffer");
+    let result = "";
+    for (let i = 0;i < blocks.length; i++) {
+      const part = blocks[i];
+      if (/[^\x00-\x7f]/.test(part)) {
+        const ascii = part.replace(/[^\x00-\x7f]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+        blocks[i] = Buffer.from(ascii, "ascii").toString("latin1");
+      }
+      result += blocks[i];
+      yield;
+    }
+    return result;
+  }
+  function* encodeUtf8(blocks) {
+    const { Buffer } = require("buffer");
+    let length = 0;
+    for (const block of blocks) {
+      length += Buffer.byteLength(block, "utf8");
+      yield;
+    }
+    const result = Buffer.from(new ArrayBuffer(length));
+    let offset = 0;
+    for (let i = 0;i < blocks.length; i++) {
+      offset += result.write(blocks[i], offset, "utf8");
+      blocks[i] = null;
+      yield;
+    }
+    if (offset !== length)
+      throw Error("Incorrect Graphite UTF-8 size");
+    return result.buffer;
+  }
+  module2.exports = { serializeSteps, encodeUtf8, asciiJSON, parseSteps, stableSnapshot };
 });
 
 // engine/symbol-templates.js
@@ -12313,8 +12318,8 @@ var require_document = __commonJS((exports2, module2) => {
     serialize() {
       return JSON.stringify(this.serializationData());
     }
-    *serializeSteps(blocks, data = this.serializationData()) {
-      return yield* require_serialization().serializeSteps(data, blocks);
+    *serializeSteps(blocks, data = this.serializationData(), exact = false) {
+      return yield* require_serialization().serializeSteps(data, blocks, exact);
     }
     needsCooperativeSave() {
       let size = 0;
@@ -20097,135 +20102,6 @@ var require_background_processor = __commonJS((exports2, module2) => {
   module2.exports = { createBackgroundProcessor };
 });
 
-// engine/storage/container.js
-var require_container = __commonJS((exports2, module2) => {
-  var { MAGIC, BLOCK, DIRECTORY, COUNT, LIMITS, check, join, equal, digest, sha, hex, utf8, text, parseJSON, read, sourceOf, compress, inflate } = require_primitives2();
-  async function openContainer(input, { signal, limits = {}, fingerprint = false } = {}) {
-    const source = sourceOf(input), budget = { ...LIMITS, ...limits };
-    check(Number.isSafeInteger(source.size) && source.size > 0, "Empty or invalid file");
-    check(source.size <= budget.file, "File size", "LIMIT");
-    const h = await read(source, 0, Math.min(64, source.size), signal);
-    if (!equal(h.subarray(0, 8), MAGIC)) {
-      const data = await read(source, 0, source.size, signal), raw = text(data, true);
-      check(/^[\t\r\n ]*[\[{]/.test(raw), "Unknown file format");
-      const hash = fingerprint && globalThis.crypto?.subtle ? await sha(data) : null;
-      signal?.throwIfAborted();
-      return { format: "json", raw, budget, fingerprint: hash };
-    }
-    check(h.length === 64, "Truncated header");
-    const v = new DataView(h.buffer, h.byteOffset, 64), n = v.getUint32(16, true);
-    const minor = v.getUint16(10, true);
-    check(v.getUint16(8, true) === 1 && minor <= 1 && !v.getUint32(12, true) && !v.getUint32(20, true), "GRPH version or flags", "UNSUPPORTED");
-    check(n > 0 && n <= DIRECTORY && v.getBigUint64(24, true) === BigInt(source.size), "Invalid file length");
-    const dir = await read(source, 64, n, signal);
-    check(equal(h.subarray(32), await digest(join([h.subarray(0, 32), dir]))), "Directory checksum", "HASH");
-    const index = parseJSON(text(dir));
-    check(index?.schema === 6 + minor && Object.keys(index).length === 2, "Unsupported document schema", "UNSUPPORTED");
-    check(Array.isArray(index.blocks) && index.blocks.length && index.blocks.length <= COUNT, "Block count", "LIMIT");
-    let at = 0, decoded = 0, metadata = 0, points = 0;
-    const entries = new Map, meta = [];
-    for (const row of index.blocks) {
-      check(Array.isArray(row) && row.length === 7, "Invalid directory row");
-      const [id, type, mode, offset, size, length, hash] = row;
-      check([id, offset, size, length].every(Number.isSafeInteger) && id > 0 && id <= 4294967295 && !entries.has(id), "Invalid block id or integer");
-      check(["meta", "ink", "samples"].includes(type) && ["raw", "gzip"].includes(mode), "Unknown block type or codec", "UNSUPPORTED", { id });
-      check(offset === at && size > 0 && size <= BLOCK && length > 0 && length <= BLOCK && (mode !== "raw" || size === length) && typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash), "Invalid block entry", "INVALID", { id });
-      if (type === "meta") {
-        check(meta.length === entries.size, "Non-contiguous metadata");
-        meta.push(id);
-        metadata += length;
-      } else if (type === "ink") {
-        check(length % 33 === 0 && length <= 4096 * 33, "Ink length");
-        points += length / 33;
-      }
-      entries.set(id, { id, type, mode, offset: 64 + n + offset, size, length, hash });
-      at += size;
-      decoded += length;
-    }
-    check(meta.length > 0 && 64 + n + at === source.size, "Incomplete block directory");
-    check(metadata <= budget.metadata, "Metadata budget", "LIMIT");
-    async function block(id, abort = signal) {
-      const entry = entries.get(id);
-      check(entry, "Missing block");
-      const data = await read(source, entry.offset, entry.size, abort);
-      check(await sha(data) === entry.hash, "Block checksum", "HASH", entry);
-      abort?.throwIfAborted();
-      return entry.mode === "raw" ? data : inflate(data, entry.length);
-    }
-    const parts = [];
-    for (const id of meta)
-      parts.push(await block(id));
-    const tree = parseJSON(text(join(parts)));
-    check(tree?.version === index.schema, "GRPH metadata version", "UNSUPPORTED");
-    return { format: "grph", entries, block, tree, budget, decoded, points, metadata, fingerprint: hex(h.subarray(32)) };
-  }
-
-  class BlockWriter {
-    constructor({ previous, signal, raw = false, limits = {} } = {}) {
-      this.previous = previous;
-      this.signal = signal;
-      this.raw = raw;
-      this.budget = { ...LIMITS, ...limits };
-      this.blocks = new Map;
-      this.next = previous?.next || 1;
-      this.reused = 0;
-      this.encoded = 0;
-      this.assignments = new Map;
-      this.lists = [];
-      this.meta = [];
-    }
-    allocate() {
-      check(this.next <= 4294967295, "Block id exhausted", "LIMIT");
-      return this.next++;
-    }
-    async add(id, type, plain) {
-      this.signal?.throwIfAborted();
-      check(plain.length && plain.length <= BLOCK && !this.blocks.has(id) && this.blocks.size < COUNT, "Block size/count", "LIMIT");
-      const key = await sha(plain), old = this.previous?.blocks.get(id);
-      if (old?.key === key && old.type === type && (!this.raw || old.mode === "raw") && await sha(old.data) === old.hash) {
-        this.blocks.set(id, old);
-        this.reused++;
-        return;
-      }
-      const data = this.raw ? plain : await compress(plain);
-      this.blocks.set(id, { type, data, key, hash: data === plain ? key : await sha(data), mode: data === plain ? "raw" : "gzip", length: plain.length });
-      if (type === "ink")
-        this.encoded++;
-    }
-    async finish(metadata, schema = 6) {
-      check(metadata.length <= this.budget.metadata, "Metadata size", "LIMIT");
-      for (let i = 0;i < metadata.length; i += BLOCK) {
-        const id = this.previous?.meta[this.meta.length] ?? this.allocate();
-        this.meta.push(id);
-        await this.add(id, "meta", metadata.slice(i, i + BLOCK));
-      }
-      const rows = [], payload = [];
-      let at = 0, decoded = 0;
-      const order = [...this.meta, ...Array.from(this.blocks.keys()).filter((id) => this.blocks.get(id).type !== "meta")];
-      for (const id of order) {
-        const { type, data, mode, length, hash } = this.blocks.get(id);
-        rows.push([id, type, mode, at, data.length, length, hash]);
-        payload.push(data);
-        at += data.length;
-        decoded += length;
-      }
-      const index = utf8(JSON.stringify({ schema, blocks: rows })), size = 64 + index.length + at;
-      check(index.length <= DIRECTORY && size <= this.budget.file && decoded <= this.budget.decoded, "Container size", "LIMIT");
-      const header = new Uint8Array(64), v = new DataView(header.buffer);
-      header.set(MAGIC);
-      v.setUint16(8, 1, true);
-      v.setUint32(16, index.length, true);
-      v.setBigUint64(24, BigInt(size), true);
-      v.setUint16(10, schema - 6, true);
-      header.set(await digest(join([header.subarray(0, 32), index])), 32);
-      this.signal?.throwIfAborted();
-      const { blocks, next, assignments, lists, meta, reused, encoded } = this;
-      return { bytes: join([header, index, ...payload]), cache: { blocks, next, assignments, lists, meta }, stats: { reused, encoded, blocks: blocks.size, decoded } };
-    }
-  }
-  module2.exports = { openContainer, BlockWriter };
-});
-
 // engine/storage/points.js
 var require_points = __commonJS((exports2, module2) => {
   var { check, representable } = require_primitives2();
@@ -20270,6 +20146,569 @@ var require_points = __commonJS((exports2, module2) => {
     return result;
   }
   module2.exports = { packable, encodePoints, decodePoints };
+});
+
+// engine/storage/columns.js
+var require_columns = __commonJS((exports2, module2) => {
+  var { check, join } = require_primitives2();
+  var { packable } = require_points();
+  var FIELDS = ["x", "y", "pressure", "t"];
+  var SCALE = [2, 2, 1024, 1];
+  var maskSize = (n) => Math.ceil(n / 8);
+  var sign = (x) => x < 0 ? -2 * x - 1 : 2 * x;
+  var signed = (x) => x % 2 ? -(x + 1) / 2 : x / 2;
+  var fits = (d) => Number.isInteger(d) && Math.abs(d) <= 2147483647;
+  function put(out, v) {
+    while (v >= 128) {
+      out.push(v & 127 | 128);
+      v >>>= 7;
+    }
+    out.push(v);
+  }
+  function take(data, cursor) {
+    let value = 0;
+    for (let i = 0;i < 5; i++) {
+      const b = data[cursor.at++];
+      check(b !== undefined && (i < 4 || b < 16), "Invalid column integer");
+      value += (b & 127) * 2 ** (7 * i);
+      if (b < 128) {
+        check(!i || b, "Non-minimal column integer");
+        return value;
+      }
+    }
+  }
+  function floats(values, mode) {
+    const n = values.length, out = new Uint8Array(8 * n), word = new DataView(new ArrayBuffer(8));
+    let lo = 0, hi = 0;
+    for (let i = 0;i < n; i++) {
+      word.setFloat64(0, values[i], true);
+      if (mode === 1) {
+        const a = word.getUint32(0, true), b = word.getUint32(4, true);
+        const l = a - lo, h = b - hi - (a < lo ? 1 : 0), neg = h >> 31;
+        word.setUint32(0, l << 1 ^ neg, true);
+        word.setUint32(4, (h << 1 | l >>> 31) ^ neg, true);
+        lo = a;
+        hi = b;
+      }
+      for (let j = 0;j < 8; j++)
+        out[j * n + i] = word.getUint8(j);
+    }
+    if (mode === 0)
+      for (let j = 0;j < 8; j++)
+        for (let i = (j + 1) * n - 1;i > j * n; i--)
+          out[i] -= out[i - 1];
+    return out;
+  }
+  function readFloats(data, n, mode) {
+    check(data.length === 8 * n, "Invalid Float64 column");
+    const values = new Float64Array(n), word = new DataView(new ArrayBuffer(8));
+    let lo = 0, hi = 0;
+    for (let i = 0;i < n; i++) {
+      for (let j = 0;j < 8; j++)
+        word.setUint8(j, data[j * n + i] + (mode === 0 ? word.getUint8(j) : 0));
+      if (mode === 1) {
+        const a = word.getUint32(0, true), b = word.getUint32(4, true), neg = -(a & 1);
+        const sum = lo + (((a >>> 1 | b << 31) ^ neg) >>> 0);
+        lo = sum >>> 0;
+        hi = hi + (b >>> 1 ^ neg) + (sum > 4294967295 ? 1 : 0) >>> 0;
+        word.setUint32(0, lo, true);
+        word.setUint32(4, hi, true);
+      }
+      values[i] = word.getFloat64(0, true);
+      check(Number.isFinite(values[i]), "Invalid Float64 value");
+    }
+    return values;
+  }
+  function predicted(values, c, grid = false) {
+    const codes = [], exceptions = [], mask = new Uint8Array(grid ? maskSize(values.length) : 0);
+    let last = 0, before = 0;
+    for (let i = 0;i < values.length; i++) {
+      const x = values[i], pred = c === 2 ? 2 * last - before : last;
+      if (grid) {
+        const value = x * 4096, d = value - last;
+        if (Number.isSafeInteger(value) && fits(d) && Object.is((last + d) / 4096, x)) {
+          put(codes, sign(d));
+          last = value;
+        } else {
+          mask[i >> 3] |= 1 << (i & 7);
+          exceptions.push(x);
+        }
+      } else {
+        const d = Math.round((x - pred) * SCALE[c]);
+        if (fits(d) && Object.is(pred + d / SCALE[c], x))
+          put(codes, sign(d) + 1);
+        else {
+          codes.push(0);
+          exceptions.push(x);
+        }
+        before = last;
+        last = x;
+      }
+      if (exceptions.length > values.length * 0.3)
+        return null;
+    }
+    return join([mask, Uint8Array.from(codes), floats(exceptions)]);
+  }
+  function readMask(data, n) {
+    const mask = data.subarray(0, maskSize(n));
+    check(mask.length === maskSize(n) && (!(n % 8) || !(mask.at(-1) >> n % 8)), "Invalid bit mask");
+    return mask;
+  }
+  function readPredicted(data, n, c, grid) {
+    const mask = grid ? readMask(data, n) : null, cursor = { at: mask?.length || 0 }, values = new Float64Array(n);
+    let count = 0;
+    for (let i = 0;i < n; i++) {
+      const code = grid ? mask[i >> 3] & 1 << (i & 7) ? 0 : take(data, cursor) + 1 : take(data, cursor);
+      if (!code)
+        count++;
+      values[i] = code;
+    }
+    const exceptions = readFloats(data.subarray(cursor.at), count);
+    let pos = 0, last = 0, before = 0;
+    for (let i = 0;i < n; i++) {
+      const code = values[i];
+      if (grid) {
+        if (code)
+          last += signed(code - 1);
+        values[i] = code ? last / 4096 : exceptions[pos++];
+      } else {
+        values[i] = code ? (c === 2 ? 2 * last - before : last) + signed(code - 1) / SCALE[c] : exceptions[pos++];
+        before = last;
+        last = values[i];
+      }
+    }
+    return values;
+  }
+  function dictionary(values, time) {
+    const dict = [], index = new Map, ids = [], codes = [];
+    let last = 0;
+    for (const x of values) {
+      const base = time ? Math.round(x) : last, d = x - base;
+      if (!Object.is(base + d, x) || Object.is(d, -0))
+        return null;
+      if (time) {
+        if (!fits(base - last))
+          return null;
+        put(codes, sign(base - last));
+      }
+      last = time ? base : x;
+      if (!index.has(d)) {
+        index.set(d, dict.length);
+        dict.push(d);
+        if (dict.length > values.length * 0.55)
+          return null;
+      }
+      ids.push(index.get(d));
+    }
+    const n = dict.length, indices = new Uint8Array(ids.length * (n <= 256 ? 1 : 2));
+    if (n <= 256)
+      indices.set(ids);
+    else
+      ids.forEach((id, i) => {
+        indices[2 * i] = id;
+        indices[2 * i + 1] = id >> 8;
+      });
+    return join([Uint8Array.of(n, n >> 8), floats(dict), Uint8Array.from(codes), indices]);
+  }
+  function readDictionary(data, n, time) {
+    const count = data[0] + 256 * data[1], cursor = { at: 2 + 8 * count };
+    check(count > 0 && count <= n, "Invalid dictionary length");
+    const dict = readFloats(data.subarray(2, cursor.at), count), values = new Float64Array(n);
+    let last = 0;
+    if (time)
+      for (let i = 0;i < n; i++)
+        values[i] = last += signed(take(data, cursor));
+    check(data.length === cursor.at + n * (count <= 256 ? 1 : 2), "Invalid dictionary indices");
+    for (let i = 0;i < n; i++) {
+      const id = data[cursor.at++] + (count > 256 ? 256 * data[cursor.at++] : 0);
+      check(id < count, "Dictionary index out of bounds");
+      values[i] = (time ? values[i] : last) + dict[id];
+      last = values[i];
+    }
+    return values;
+  }
+  function column(values, c) {
+    const scaled = predicted(values, c);
+    if (c < 2) {
+      const steps = dictionary(values, false);
+      if (steps && (!scaled || steps.length < scaled.length))
+        return [3, steps];
+      if (!scaled) {
+        const grid = predicted(values, c, true);
+        if (grid)
+          return [5, grid];
+      }
+    } else if (c === 3) {
+      const time = dictionary(values, true);
+      if (time && (!scaled || time.length < scaled.length))
+        return [4, time];
+    }
+    if (scaled)
+      return [2, scaled];
+    const mode = c < 2 ? 1 : 0;
+    return [mode, floats(values, mode)];
+  }
+  function encodeColumns(points) {
+    const n = points.length, header = new Uint8Array(18), mask = new Uint8Array(maskSize(n)), parts = [header];
+    check(n > 0 && n <= 4096, "Invalid point count");
+    header[0] = n;
+    header[1] = n >> 8;
+    for (let c = 0;c < 4; c++) {
+      const [mode, data] = column(points.map((p) => p[FIELDS[c]]), c), len = data.length;
+      header.set([mode, len, len >> 8, len >> 16], 2 + 4 * c);
+      parts.push(data);
+    }
+    for (let i = 0;i < n; i++)
+      if (points[i].move)
+        mask[i >> 3] |= 1 << (i & 7);
+    return join([...parts, mask]);
+  }
+  function decodeColumns(data, n) {
+    check(n > 0 && n <= 4096 && data.length >= 18 && data[0] + 256 * data[1] === n, "Invalid column header");
+    const cols = [];
+    let pos = 18;
+    for (let c = 0;c < 4; c++) {
+      const p = 2 + 4 * c, mode = data[p], length = data[p + 1] + 256 * data[p + 2] + 65536 * data[p + 3];
+      check(length > 0 && pos + length <= data.length, "Invalid column size");
+      const bytes = data.subarray(pos, pos + length);
+      pos += length;
+      if (mode <= 1)
+        cols.push(readFloats(bytes, n, mode));
+      else if (mode === 2 || mode === 5 && c < 2)
+        cols.push(readPredicted(bytes, n, c, mode === 5));
+      else if (mode === 3 && c < 2 || mode === 4 && c === 3)
+        cols.push(readDictionary(bytes, n, mode === 4));
+      else
+        check(false, "Unsupported column transform", "UNSUPPORTED");
+    }
+    check(pos + maskSize(n) === data.length, "Invalid column tail");
+    const mask = readMask(data.subarray(pos), n), points = [];
+    for (let i = 0;i < n; i++) {
+      const p = { x: cols[0][i], y: cols[1][i], pressure: cols[2][i], t: cols[3][i] };
+      if (mask[i >> 3] & 1 << (i & 7))
+        p.move = true;
+      check(packable(p), "Invalid decoded point");
+      points.push(p);
+    }
+    return points;
+  }
+  module2.exports = { encodeColumns, decodeColumns };
+});
+
+// engine/storage/container.js
+var require_container = __commonJS((exports2, module2) => {
+  var { MAGIC, BLOCK, DIRECTORY, COUNT, LIMITS, check, join, equal, digest, sha, hex, utf8, text, parseJSON, read, sourceOf, compress, inflate } = require_primitives2();
+  async function openContainer(input, { signal, limits = {}, fingerprint = false } = {}) {
+    const source = sourceOf(input), budget = { ...LIMITS, ...limits };
+    check(Number.isSafeInteger(source.size) && source.size > 0, "Empty or invalid file");
+    check(source.size <= budget.file, "File size", "LIMIT");
+    const h = await read(source, 0, Math.min(64, source.size), signal);
+    if (!equal(h.subarray(0, 8), MAGIC)) {
+      const data = await read(source, 0, source.size, signal), raw = text(data, true);
+      check(/^[\t\r\n ]*[\[{]/.test(raw), "Unknown file format");
+      const hash = fingerprint && globalThis.crypto?.subtle ? await sha(data) : null;
+      signal?.throwIfAborted();
+      return { format: "json", raw, budget, fingerprint: hash };
+    }
+    check(h.length === 64, "Truncated header");
+    const v = new DataView(h.buffer, h.byteOffset, 64), n = v.getUint32(16, true);
+    const major = v.getUint16(8, true), minor = v.getUint16(10, true), legacy = major === 1;
+    check((legacy ? minor <= 1 : major === 2 && minor === 0) && !v.getUint32(12, true) && !v.getUint32(20, true), "GRPH version or flags", "UNSUPPORTED");
+    check(n > 0 && n <= DIRECTORY && v.getBigUint64(24, true) === BigInt(source.size), "Invalid file length");
+    const dir = await read(source, 64, n, signal);
+    check(equal(h.subarray(32), await digest(join([h.subarray(0, 32), dir]))), "Directory checksum", "HASH");
+    const index = parseJSON(text(dir));
+    check(legacy ? index?.schema === 6 + minor && Object.keys(index).length === 2 : [6, 7].includes(index?.schema) && ["exact", "compact"].includes(index.profile) && Object.keys(index).length === 3, "Unsupported document schema", "UNSUPPORTED");
+    check(Array.isArray(index.blocks) && index.blocks.length && index.blocks.length <= COUNT, "Block count", "LIMIT");
+    let at = 0, decoded = 0, metadata = 0, points = 0;
+    const entries = new Map, meta = [];
+    for (const row of index.blocks) {
+      check(Array.isArray(row) && row.length === (legacy ? 7 : 9), "Invalid directory row");
+      const [id, type, mode, offset, size, length, hash, transform = 0, count = type === "ink" ? length / 33 : 0] = row;
+      check([id, offset, size, length].every(Number.isSafeInteger) && id > 0 && id <= 4294967295 && !entries.has(id), "Invalid block id or integer");
+      const geometry = type === "ink" || !legacy && ["extra", "training"].includes(type);
+      check((geometry || type === "meta" || type === "samples") && ["raw", "gzip"].includes(mode), "Unknown block type or codec", "UNSUPPORTED", { id });
+      check(offset === at && size > 0 && size <= BLOCK && length > 0 && length <= BLOCK && (mode !== "raw" || size === length) && typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash), "Invalid block entry", "INVALID", { id });
+      if (geometry) {
+        check(Number.isInteger(count) && count > 0 && count <= 4096 && (transform === 0 ? length === 33 * count : transform === 1 && length >= 22 + Math.ceil(count / 8)), "Invalid point block");
+        points += count;
+      } else
+        check(transform === 0 && count === 0, "Unexpected point transform");
+      if (type === "meta") {
+        check(meta.length === entries.size, "Non-contiguous metadata");
+        meta.push(id);
+        metadata += length;
+      }
+      entries.set(id, { id, type, mode, offset: 64 + n + offset, size, length, hash, transform, count });
+      at += size;
+      decoded += length;
+    }
+    check(meta.length > 0 && 64 + n + at === source.size, "Incomplete block directory");
+    check(metadata <= budget.metadata, "Metadata budget", "LIMIT");
+    async function block(id, abort = signal) {
+      const entry = entries.get(id);
+      check(entry, "Missing block");
+      const data = await read(source, entry.offset, entry.size, abort);
+      check(await sha(data) === entry.hash, "Block checksum", "HASH", entry);
+      abort?.throwIfAborted();
+      return entry.mode === "raw" ? data : inflate(data, entry.length);
+    }
+    const parts = [];
+    for (const id of meta)
+      parts.push(await block(id));
+    const tree = parseJSON(text(join(parts)));
+    check(tree?.version === index.schema, "GRPH metadata version", "UNSUPPORTED");
+    return { format: "grph", major, minor, profile: index.profile ?? "exact", entries, block, tree, budget, decoded, points, metadata, fingerprint: hex(h.subarray(32)) };
+  }
+
+  class BlockWriter {
+    constructor({ previous, signal, raw = false, limits = {}, profile = "exact" } = {}) {
+      check(["exact", "compact"].includes(profile), "Unknown storage profile", "UNSUPPORTED");
+      this.profile = profile;
+      this.aux = { extra: [], training: [] };
+      this.points = 0;
+      this.previous = previous;
+      this.signal = signal;
+      this.raw = raw;
+      this.budget = { ...LIMITS, ...limits };
+      this.blocks = new Map;
+      this.next = previous?.next || 1;
+      this.reused = 0;
+      this.encoded = 0;
+      this.assignments = new Map;
+      this.lists = [];
+      this.meta = [];
+    }
+    allocate() {
+      check(this.next <= 4294967295, "Block id exhausted", "LIMIT");
+      return this.next++;
+    }
+    async candidate(plain, transform = 0) {
+      const data = this.raw ? plain : await compress(plain);
+      this.signal?.throwIfAborted();
+      return { data, mode: data === plain ? "raw" : "gzip", length: plain.length, transform };
+    }
+    async geometry(points, plain) {
+      const { encodeColumns } = require_columns();
+      const [legacy, columns] = await Promise.all([this.candidate(plain), this.candidate(encodeColumns(points), 1)]);
+      return columns.data.length < legacy.data.length ? columns : legacy;
+    }
+    async add(id, type, plain, points, candidate = {}) {
+      this.signal?.throwIfAborted();
+      check(plain.length && plain.length <= BLOCK && !this.blocks.has(id) && this.blocks.size < COUNT, "Block size/count", "LIMIT");
+      const key = candidate.key ?? await sha(plain), old = this.previous?.blocks.get(id);
+      if (old?.key === key && old.type === type && this.previous.raw === this.raw && await sha(old.data) === old.hash) {
+        this.blocks.set(id, old);
+        this.reused++;
+        return old;
+      }
+      const exact = points ? await this.geometry(points, plain) : await this.candidate(plain);
+      const { alternative } = candidate;
+      const compact = alternative && await this.geometry(alternative, require_points().encodePoints(alternative));
+      const cost = (b) => b.data.length + b.mode.length + String(b.length).length + String(b.data.length).length;
+      const changed = !!compact && compact.data.length < exact.data.length && cost(compact) + 2 < cost(exact);
+      const best = changed ? compact : exact;
+      const block = { ...best, type, key, changed, hash: !candidate.key && best.data === plain ? key : await sha(best.data), count: points?.length ?? (type === "ink" ? plain.length / 33 : 0) };
+      this.blocks.set(id, block);
+      if (type === "ink")
+        this.encoded++;
+      return block;
+    }
+    async finish(metadata, schema = 6) {
+      check(metadata.length <= this.budget.metadata, "Metadata size", "LIMIT");
+      for (let i = 0;i < metadata.length; i += BLOCK) {
+        const id = this.previous?.meta[this.meta.length] ?? this.allocate();
+        this.meta.push(id);
+        await this.add(id, "meta", metadata.slice(i, i + BLOCK));
+      }
+      const rows = [], payload = [];
+      let at = 0, decoded = 0;
+      const order = [...this.meta, ...Array.from(this.blocks.keys()).filter((id) => this.blocks.get(id).type !== "meta")];
+      for (const id of order) {
+        const { type, data, mode, length, hash, transform, count } = this.blocks.get(id);
+        rows.push([id, type, mode, at, data.length, length, hash, transform, count]);
+        payload.push(data);
+        at += data.length;
+        decoded += length;
+      }
+      const index = utf8(JSON.stringify({ schema, profile: this.profile, blocks: rows })), size = 64 + index.length + at;
+      check(index.length <= DIRECTORY && size <= this.budget.file && decoded <= this.budget.decoded, "Container size", "LIMIT");
+      const header = new Uint8Array(64), v = new DataView(header.buffer);
+      header.set(MAGIC);
+      v.setUint16(8, 2, true);
+      v.setUint32(16, index.length, true);
+      v.setBigUint64(24, BigInt(size), true);
+      header.set(await digest(join([header.subarray(0, 32), index])), 32);
+      this.signal?.throwIfAborted();
+      const { blocks, next, assignments, lists, meta, reused, encoded, aux, profile, raw } = this;
+      return { bytes: join([header, index, ...payload]), profile, cache: { blocks, next, assignments, lists, meta, aux, profile, raw }, stats: { reused, encoded, blocks: blocks.size, decoded } };
+    }
+  }
+  module2.exports = { openContainer, BlockWriter };
+});
+
+// engine/storage/auxiliary.js
+var require_auxiliary = __commonJS((exports2, module2) => {
+  var { check, representable, equalTree } = require_primitives2();
+  var { packable, encodePoints } = require_points();
+  function mapGeometry(item, slot, sample = false, root = true) {
+    if (!item || typeof item !== "object" || Array.isArray(item))
+      return item;
+    const copy = { ...item };
+    if (!root && Object.hasOwn(item, "points"))
+      copy.points = slot(item.points);
+    for (const key of ["originalStrokes", "primitiveSources"])
+      if (Array.isArray(item[key]))
+        copy[key] = item[key].map((s) => mapGeometry(s, slot, false, false));
+    if (Array.isArray(item.paths))
+      copy.paths = item.paths.map(slot);
+    if (item.symbol && typeof item.symbol === "object")
+      copy.symbol = mapGeometry(item.symbol, slot);
+    if (item.arrow && typeof item.arrow === "object" && !Array.isArray(item.arrow)) {
+      copy.arrow = { ...item.arrow };
+      for (const key of ["shaft", "head", "shaftCurve", "headCurve"])
+        if (Object.hasOwn(item.arrow, key))
+          copy.arrow[key] = slot(item.arrow[key]);
+    }
+    if (sample && Array.isArray(item.strokes))
+      copy.strokes = item.strokes.map((s) => s && Object.hasOwn(s, "points") ? mapGeometry(s, slot, false, false) : slot(s));
+    return copy;
+  }
+  function mapAreas(doc, slot) {
+    const visit = (s) => mapGeometry(s, slot);
+    function area(a) {
+      a.wetStrokes = a.wetStrokes.map(visit);
+      a.nodes = a.nodes.map((node) => {
+        const copy = visit(node);
+        copy.strokes = node.strokes.map(visit);
+        const topology = node.topology;
+        if (Array.isArray(topology?.parts))
+          copy.topology = { ...topology, parts: topology.parts.map((part) => part?.descriptor ? { ...part, descriptor: visit(part.descriptor) } : part) };
+        return copy;
+      });
+    }
+    area(doc);
+    for (const a of doc.contentReserves || [])
+      area(a);
+  }
+  var marker = (v) => v && typeof v === "object" && !Array.isArray(v) && Object.hasOwn(v, "$aux");
+  function layoutOf(list) {
+    if (list.every(packable))
+      return 1;
+    if (list.every((p) => p && !Array.isArray(p) && Object.keys(p).length === 2 && representable(p.x) && representable(p.y)))
+      return 2;
+    if (list.every((p) => Array.isArray(p) && p.length === 4 && p.every(representable) && p[2] >= 0 && p[2] <= 1))
+      return 3;
+    return 0;
+  }
+  async function packAuxiliary(meta, writer, type) {
+    const batches = [], ids = writer.aux[type], seen = new Map;
+    function slot(list) {
+      if (marker(list))
+        return { $aux: null, value: list };
+      if (!Array.isArray(list) || !list.length)
+        return list;
+      const layout = layoutOf(list);
+      if (!layout)
+        return list;
+      writer.points += list.length;
+      check(writer.points <= writer.budget.points, "Too many points", "LIMIT");
+      const hint = [layout, list.length, list[0].x ?? list[0][0], list.at(-1).y ?? list.at(-1)[1], list[list.length >> 1].x ?? list[list.length >> 1][0]].join(":");
+      const prior = seen.get(hint);
+      if (prior && equalTree(prior.list, list))
+        return prior.ref;
+      const spans = [];
+      for (let start = 0;start < list.length; ) {
+        let batch = batches.at(-1);
+        if (!batch || batch.length === 2048) {
+          batch = [];
+          batches.push(batch);
+          ids.push(writer.previous?.aux?.[type][ids.length] ?? writer.allocate());
+        }
+        const n = Math.min(list.length - start, 2048 - batch.length);
+        spans.push([ids.at(-1), batch.length, n]);
+        for (let i = 0;i < n; i++) {
+          const p = list[start++];
+          batch.push(layout === 1 ? p : layout === 2 ? { x: p.x, y: p.y, pressure: 0, t: 0 } : { x: p[0], y: p[1], pressure: p[2], t: p[3] });
+        }
+      }
+      const ref = { $aux: [layout, ...spans] };
+      seen.set(hint, { list, ref });
+      return ref;
+    }
+    if (type === "extra")
+      mapAreas(meta, slot);
+    else {
+      const p = meta.recognitionProfile, samples = p?.symbols?.samples;
+      if (samples?.length)
+        meta.recognitionProfile = { ...p, symbols: { ...p.symbols, samples: samples.map((s) => mapGeometry(s, slot, true)) } };
+    }
+    for (const [i, points] of batches.entries())
+      await writer.add(ids[i], type, encodePoints(points), points);
+  }
+  async function restoreAuxiliary(doc, file, load, full) {
+    const jobs = new Map;
+    let expanded = 0;
+    function slot(type) {
+      return (value) => {
+        if (!marker(value))
+          return value;
+        if (value.$aux === null) {
+          check(Object.keys(value).length === 2 && marker(value.value), "Invalid literal point field");
+          return value.value;
+        }
+        const ref = value.$aux;
+        check(Object.keys(value).length === 1 && Array.isArray(ref) && ref.length > 1 && [1, 2, 3].includes(ref[0]), "Invalid auxiliary reference");
+        const result = [];
+        for (let i = 1;i < ref.length; i++) {
+          const span = ref[i];
+          check(Array.isArray(span) && span.length === 3 && span.every(Number.isSafeInteger), "Invalid auxiliary span");
+          const [id, start, count] = span, entry = file.entries.get(id);
+          check(entry?.type === type && start >= 0 && count > 0 && start <= entry.count - count, "Invalid auxiliary range");
+          expanded += count;
+          check(expanded <= file.budget.points, "Expanded point budget", "LIMIT");
+          if (!jobs.has(id))
+            jobs.set(id, new Map);
+          const ranges = jobs.get(id), prior = ranges.get(start);
+          if (prior)
+            check(prior.count === count && prior.layout === ref[0], "Conflicting auxiliary slices");
+          const range = prior || { layout: ref[0], count, targets: [] };
+          ranges.set(start, range);
+          range.targets.push([result, result.length]);
+          result.length += count;
+        }
+        return result;
+      };
+    }
+    mapAreas(doc, slot("extra"));
+    const p = doc.recognitionProfile, samples = p?.symbols?.samples;
+    if (samples?.length)
+      doc.recognitionProfile = { ...p, symbols: { ...p.symbols, samples: samples.map((s) => mapGeometry(s, slot("training"), true)) } };
+    for (const { id, type, count } of file.entries.values()) {
+      if (type !== "extra" && type !== "training")
+        continue;
+      const ranges = jobs.get(id);
+      if (!ranges && !full)
+        continue;
+      check(ranges, "Unreferenced auxiliary block");
+      let cursor = 0, extra = 0;
+      for (const [start, r] of [...ranges].sort((a, b) => a[0] - b[0])) {
+        check(full ? cursor === start : cursor <= start, "Overlapping or missing auxiliary spans");
+        cursor = start + r.count;
+        extra += (r.targets.length - 1) * r.count;
+      }
+      check(!full || cursor === count, "Missing auxiliary geometry");
+      const points = await load(id, extra);
+      for (const [start, { layout, count: n, targets }] of ranges)
+        for (let i = 0;i < n; i++) {
+          const p2 = points[start + i];
+          check(layout === 1 || !p2.move && (layout === 3 || Object.is(p2.pressure, 0) && Object.is(p2.t, 0)), "Invalid auxiliary layout");
+          for (const [list, pos] of targets)
+            list[pos + i] = layout === 1 ? { ...p2 } : layout === 2 ? { x: p2.x, y: p2.y } : [p2.x, p2.y, p2.pressure, p2.t];
+        }
+    }
+  }
+  module2.exports = { packAuxiliary, restoreAuxiliary };
 });
 
 // engine/tag-projection.js
@@ -20384,6 +20823,8 @@ var require_tag_projection = __commonJS((exports2, module2) => {
 var require_reader = __commonJS((exports2, module2) => {
   var { openContainer } = require_container();
   var { decodePoints } = require_points();
+  var { decodeColumns } = require_columns();
+  var { restoreAuxiliary } = require_auxiliary();
   var { text, parseJSON, check, stringify, PARTIAL } = require_primitives2();
   var { readFieldProfile } = require_field_profile();
   var { drain } = require_cooperative();
@@ -20450,7 +20891,7 @@ var require_reader = __commonJS((exports2, module2) => {
           for (const span of spans) {
             check(Array.isArray(span) && span.length === 3 && span.every(Number.isSafeInteger), "Invalid span");
             const [id, first, count] = span, block = entries.get(id);
-            check(block?.type === "ink" && first >= 0 && count > 0 && first <= block.length / 33 - count, "Point span outside ink");
+            check(block?.type === "ink" && first >= 0 && count > 0 && first <= block.count - count, "Point span outside ink");
             if (!intervals.has(id))
               intervals.set(id, []);
             intervals.get(id).push(span);
@@ -20465,7 +20906,7 @@ var require_reader = __commonJS((exports2, module2) => {
         lists.add(id);
       }
     }
-    for (const { id, type, length } of entries.values()) {
+    for (const { id, type, count: total } of entries.values()) {
       if (type === "samples")
         check(lists.has(id), "Orphan samples");
       if (type !== "ink")
@@ -20475,7 +20916,7 @@ var require_reader = __commonJS((exports2, module2) => {
         check(first === cursor, "Overlapping or missing point spans");
         cursor += count;
       }
-      check(cursor === length / 33, "Unreferenced geometry");
+      check(cursor === total, "Unreferenced geometry");
     }
     return { refs, lists };
   }
@@ -20518,9 +20959,9 @@ var require_reader = __commonJS((exports2, module2) => {
           let pos = 0;
           for (const [id, first, n] of spans) {
             if (!requested.has(id)) {
-              const { length } = file.entries.get(id);
+              const { length, count } = file.entries.get(id);
               used += length;
-              points += length / 33;
+              points += count;
               check(used <= budget.decoded && points <= budget.points, "Point budget", "LIMIT");
               requested.set(id, []);
             }
@@ -20549,8 +20990,12 @@ var require_reader = __commonJS((exports2, module2) => {
             job.target = copies.get(job.target);
         doc[PARTIAL] = true;
       }
+      async function geometry(id) {
+        const { transform, count } = file.entries.get(id), data = await file.block(id, signal);
+        return transform === 1 ? decodeColumns(data, count) : decodePoints(data);
+      }
       for (const [id, jobs] of requested) {
-        const block = decodePoints(await file.block(id, signal));
+        const block = await geometry(id);
         for (const { target, first, n, pos } of jobs)
           for (let i = 0;i < n; i++)
             target.points[pos + i] = block[first + i];
@@ -20571,6 +21016,14 @@ var require_reader = __commonJS((exports2, module2) => {
         } else
           delete doc.recognitionProfile;
       }
+      if (file.major === 2)
+        await restoreAuxiliary(doc, file, (id, extra) => {
+          const entry = file.entries.get(id);
+          used += entry.length;
+          points += entry.count + extra;
+          check(used <= budget.decoded && points <= budget.points, "Auxiliary point budget", "LIMIT");
+          return geometry(id);
+        }, !select && withSamples);
       signal?.throwIfAborted();
       return doc;
     }
@@ -20588,12 +21041,866 @@ var require_reader = __commonJS((exports2, module2) => {
   module2.exports = { openDocument, readDocument, readProjection, exportJSON, validate, validateSteps };
 });
 
+// src/stroke-path.js
+var require_stroke_path = __commonJS((exports2, module2) => {
+  var svgNumber = (value) => Math.round(value * 1000) / 1000;
+  function smoothDisplayTurn(a, b, c) {
+    const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+    const lengthA = Math.hypot(ux, uy), lengthB = Math.hypot(vx, vy);
+    const deviation = Math.hypot(a.x + c.x - 2 * b.x, a.y + c.y - 2 * b.y) / 8;
+    const dot = ux * vx + uy * vy;
+    return (dot >= lengthA * lengthB * 0.5 || dot >= 0 && Math.max(lengthA, lengthB) <= 2) && deviation <= 0.75;
+  }
+
+  class InkPath {
+    constructor(points = []) {
+      this.prefix = "";
+      this.count = 0;
+      for (const point of points)
+        this.add(point);
+    }
+    add(point) {
+      if (point.move && this.count) {
+        this.prefix = this.data() + ` M ${svgNumber(point.x)} ${svgNumber(point.y)}`;
+        this.before = null;
+        this.last = point;
+        this.count = 1;
+        return;
+      }
+      if (!this.count) {
+        this.prefix = `M ${svgNumber(point.x)} ${svgNumber(point.y)}`;
+      } else if (this.count === 1) {
+        this.prefix += ` L ${svgNumber((this.last.x + point.x) / 2)} ${svgNumber((this.last.y + point.y) / 2)}`;
+      } else {
+        const a = this.before, b = this.last, c = point;
+        if (smoothDisplayTurn(a, b, c)) {
+          this.prefix += ` Q ${svgNumber(b.x)} ${svgNumber(b.y)} ${svgNumber((b.x + c.x) / 2)} ${svgNumber((b.y + c.y) / 2)}`;
+        } else {
+          this.prefix += ` L ${svgNumber(b.x)} ${svgNumber(b.y)} L ${svgNumber((b.x + c.x) / 2)} ${svgNumber((b.y + c.y) / 2)}`;
+        }
+      }
+      this.before = this.last;
+      this.last = point;
+      this.count += 1;
+    }
+    data() {
+      if (!this.count)
+        return "";
+      const { x, y } = this.last;
+      return `${this.prefix} L ${svgNumber(this.count === 1 ? x + 0.01 : x)} ${svgNumber(y)}`;
+    }
+  }
+  var displayPoint = (point, factor) => ({ x: svgNumber(point.x), y: svgNumber(point.y), factor });
+  var displayMidpoint = (a, b) => ({ x: svgNumber((a.x + b.x) / 2), y: svgNumber((a.y + b.y) / 2), factor: (a.factor + b.factor) / 2 });
+  var displayLine = (from, to) => ({ type: "L", from, to });
+
+  class InkPathSegments {
+    constructor() {
+      this.count = 0;
+      this.current = null;
+    }
+    add(point, factor = 1) {
+      const added = [], value = { x: point.x, y: point.y, factor };
+      if (point.move && this.count) {
+        added.push(...this.tail());
+        this.count = 0;
+      }
+      if (!this.count) {
+        this.current = displayPoint(value, factor);
+        added.push({ type: "M", to: this.current });
+        this.before = null;
+      } else if (this.count === 1) {
+        const to = displayMidpoint(this.last, value);
+        added.push(displayLine(this.current, to));
+        this.current = to;
+      } else {
+        const to = displayMidpoint(this.last, value), control = displayPoint(this.last, this.last.factor);
+        if (smoothDisplayTurn(this.before, this.last, value))
+          added.push({ type: "Q", from: this.current, control, to });
+        else
+          added.push(displayLine(this.current, control), displayLine(control, to));
+        this.current = to;
+      }
+      this.before = this.last;
+      this.last = value;
+      this.count++;
+      return added;
+    }
+    tail() {
+      if (!this.count)
+        return [];
+      const point = this.last;
+      return [displayLine(this.current, {
+        x: svgNumber(this.count === 1 ? point.x + 0.01 : point.x),
+        y: svgNumber(point.y),
+        factor: point.factor
+      })];
+    }
+  }
+  function displayPathSegments(points, factors = []) {
+    const builder = new InkPathSegments, segments = [];
+    for (let index = 0;index < (points?.length || 0); index++)
+      segments.push(...builder.add(points[index], factors[index] ?? 1));
+    segments.push(...builder.tail());
+    return segments;
+  }
+  function bufferedInkPath(points, buffer) {
+    buffer.reset();
+    let count = 0;
+    for (let i = 0;i <= points.length; i++) {
+      if (buffer.length + 128 > buffer.bytes.length)
+        buffer.flush();
+      const b = points[i - 1], c = points[i];
+      if (count && (!c || c.move)) {
+        buffer.command(76);
+        buffer.centerlinePoint(count === 1 ? b.x + 0.01 : b.x, b.y);
+        count = 0;
+      }
+      if (!c)
+        break;
+      if (!count) {
+        if (i)
+          buffer.command(77);
+        else
+          buffer.text("M ");
+        buffer.centerlinePoint(c.x, c.y);
+      } else {
+        if (count > 1) {
+          const smooth = smoothDisplayTurn(points[i - 2], b, c);
+          buffer.command(smooth ? 81 : 76);
+          buffer.centerlinePoint(b.x, b.y);
+          if (smooth)
+            buffer.bytes[buffer.length++] = 32;
+          else
+            buffer.command(76);
+        } else
+          buffer.command(76);
+        buffer.centerlinePoint((b.x + c.x) / 2, (b.y + c.y) / 2);
+      }
+      count++;
+    }
+    return buffer.data();
+  }
+  function strokePathData(points, smooth = false, buffer = null) {
+    if (smooth && buffer)
+      return bufferedInkPath(points, buffer);
+    if (smooth)
+      return new InkPath(points).data();
+    if (!points?.length)
+      return "";
+    let data = `M ${points[0].x} ${points[0].y}`;
+    for (let index = 1;index < points.length; index += 1)
+      data += ` ${points[index].move ? "M" : "L"} ${points[index].x} ${points[index].y}`;
+    if (points.length === 1)
+      data += ` L ${points[0].x + 0.01} ${points[0].y}`;
+    return data;
+  }
+  module2.exports = { InkPath, strokePathData, InkPathSegments, displayPathSegments, smoothDisplayTurn, svgNumber };
+});
+
+// src/ink-outline.js
+var require_ink_outline = __commonJS((exports2, module2) => {
+  var { InkPathSegments, strokePathData, smoothDisplayTurn, svgNumber } = require_stroke_path();
+  var { baseStrokeWidth, isHandwriting } = require_ink_style();
+  var OUTLINE_TOLERANCE = 0.015;
+  var MAX_CURVE_DEPTH = 9;
+  var clampFactor = (value) => Number.isFinite(value) ? Math.max(0.15, Math.min(1, value)) : 1;
+  var widthValue = (width) => Number.isFinite(width) && width > 0 ? width : 2;
+  var number = (value) => Math.round(value * 1e4) / 1e4;
+  var xy = (point) => `${number(point.x)} ${number(point.y)}`;
+  var emptyBounds = () => ({ minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity });
+  function include(bounds, point, radius = 0) {
+    bounds.minX = Math.min(bounds.minX, point.x - radius);
+    bounds.minY = Math.min(bounds.minY, point.y - radius);
+    bounds.maxX = Math.max(bounds.maxX, point.x + radius);
+    bounds.maxY = Math.max(bounds.maxY, point.y + radius);
+  }
+  function mergeBounds(target, source) {
+    target.minX = Math.min(target.minX, source.minX);
+    target.minY = Math.min(target.minY, source.minY);
+    target.maxX = Math.max(target.maxX, source.maxX);
+    target.maxY = Math.max(target.maxY, source.maxY);
+    return target;
+  }
+  var finiteBounds = (bounds) => Number.isFinite(bounds.minX) ? { ...bounds } : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  var midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, factor: (a.factor + b.factor) / 2 });
+  function diskPath(point, radius) {
+    const r = number(radius);
+    return `M ${number(point.x + radius)} ${number(point.y)} A ${r} ${r} 0 1 1 ${number(point.x - radius)} ${number(point.y)}` + ` A ${r} ${r} 0 1 1 ${number(point.x + radius)} ${number(point.y)} Z`;
+  }
+  var digitTable;
+  function decimalTable() {
+    const digits = new Uint32Array(1e4), lengths = new Uint8Array(1e4);
+    for (let i = 0;i < 1e4; i++) {
+      digits[i] = 808464432 + (i / 1000 | 0) + ((i / 100 | 0) % 10 << 8) + ((i / 10 | 0) % 10 << 16) + (i % 10 << 24);
+      lengths[i] = i % 10 ? 4 : i % 100 ? 3 : i % 1000 ? 2 : 1;
+    }
+    return { digits, lengths };
+  }
+
+  class OutlineBuffer {
+    constructor() {
+      this.bytes = new Uint8Array(32768);
+      this.words = new DataView(this.bytes.buffer);
+      this.table = digitTable ||= decimalTable();
+      this.decoder = new TextDecoder;
+      this.reset();
+    }
+    reset() {
+      this.length = 0;
+      this.prefix = "";
+    }
+    flush() {
+      this.prefix += this.decoder.decode(this.bytes.subarray(0, this.length));
+      this.length = 0;
+    }
+    text(s) {
+      for (let i = 0;i < s.length; i++)
+        this.bytes[this.length++] = s.charCodeAt(i);
+    }
+    coordinate(value) {
+      this.fixed(Math.round(value * 1e4));
+    }
+    fixed(fixed) {
+      if (!(Math.abs(fixed) < 1000000000000))
+        return this.text(String(fixed / 1e4));
+      const out = this.bytes;
+      let n = this.length;
+      if (fixed < 0) {
+        out[n++] = 45;
+        fixed = -fixed;
+      }
+      const whole = fixed / 1e4 | 0;
+      const { digits, lengths } = this.table;
+      if (whole >= 1e4) {
+        const high = whole / 1e4 | 0, skip = high < 10 ? 3 : high < 100 ? 2 : high < 1000 ? 1 : 0;
+        this.words.setUint32(n, digits[high] >>> skip * 8, true);
+        n += 4 - skip;
+        this.words.setUint32(n, digits[whole % 1e4], true);
+        n += 4;
+      } else {
+        const skip = whole < 10 ? 3 : whole < 100 ? 2 : whole < 1000 ? 1 : 0;
+        this.words.setUint32(n, digits[whole] >>> skip * 8, true);
+        n += 4 - skip;
+      }
+      const fraction = fixed - whole * 1e4;
+      if (fraction) {
+        out[n++] = 46;
+        this.words.setUint32(n, digits[fraction], true);
+        n += lengths[fraction];
+      }
+      this.length = n;
+    }
+    point(x, y) {
+      this.coordinate(x);
+      this.bytes[this.length++] = 32;
+      this.coordinate(y);
+    }
+    centerlinePoint(x, y) {
+      if (Math.abs(x) < 1e8)
+        this.fixed(Math.round(x * 1000) * 10);
+      else
+        this.text(String(svgNumber(x)));
+      this.bytes[this.length++] = 32;
+      if (Math.abs(y) < 1e8)
+        this.fixed(Math.round(y * 1000) * 10);
+      else
+        this.text(String(svgNumber(y)));
+    }
+    repeat(start, end) {
+      const bytes = this.bytes;
+      let n = this.length;
+      for (let i = start;i < end; i++)
+        bytes[n++] = bytes[i];
+      this.length = n;
+    }
+    begin() {
+      if (this.length + 512 > this.bytes.length)
+        this.flush();
+      if (this.length || this.prefix)
+        this.bytes[this.length++] = 32;
+    }
+    command(code) {
+      const out = this.bytes, n = this.length;
+      out[n] = 32;
+      out[n + 1] = code;
+      out[n + 2] = 32;
+      this.length = n + 3;
+    }
+    arc(radius, large) {
+      this.command(65);
+      const start = this.length;
+      this.coordinate(radius);
+      const end = this.length;
+      this.bytes[this.length++] = 32;
+      this.repeat(start, end);
+      const out = this.bytes, n = this.length;
+      out[n] = 32;
+      out[n + 1] = 48;
+      out[n + 2] = 32;
+      out[n + 3] = large ? 49 : 48;
+      out[n + 4] = 32;
+      out[n + 5] = 49;
+      out[n + 6] = 32;
+      this.length = n + 7;
+    }
+    data() {
+      this.flush();
+      return this.prefix;
+    }
+  }
+  function diskSweep(a, b, width, buffer) {
+    const ra = width * clampFactor(a.factor) / 2, rb = width * clampFactor(b.factor) / 2;
+    const dx = b.x - a.x, dy = b.y - a.y, distance = Math.hypot(dx, dy);
+    if (distance <= Math.abs(ra - rb) + 0.0000000001) {
+      const disk = diskPath(ra >= rb ? a : b, Math.max(ra, rb));
+      if (!buffer)
+        return disk;
+      buffer.begin();
+      buffer.text(disk);
+      return;
+    }
+    const ux = dx / distance, uy = dy / distance, q = Math.max(-1, Math.min(1, (ra - rb) / distance));
+    const side = Math.sqrt(Math.max(0, 1 - q * q));
+    const nx = ux * q - uy * side, ny = uy * q + ux * side;
+    const mx = ux * q + uy * side, my = uy * q - ux * side;
+    if (buffer) {
+      const x = a.x + ra * mx, y = a.y + ra * my;
+      buffer.begin();
+      buffer.text("M ");
+      const start = buffer.length;
+      buffer.point(x, y);
+      const end = buffer.length;
+      buffer.command(76);
+      buffer.point(b.x + rb * mx, b.y + rb * my);
+      buffer.arc(rb, q < 0);
+      buffer.point(b.x + rb * nx, b.y + rb * ny);
+      buffer.command(76);
+      buffer.point(a.x + ra * nx, a.y + ra * ny);
+      buffer.arc(ra, q > 0);
+      buffer.repeat(start, end);
+      buffer.text(" Z");
+      return;
+    }
+    const aTop = { x: a.x + ra * nx, y: a.y + ra * ny }, bTop = { x: b.x + rb * nx, y: b.y + rb * ny };
+    const aBottom = { x: a.x + ra * mx, y: a.y + ra * my }, bBottom = { x: b.x + rb * mx, y: b.y + rb * my };
+    return `M ${xy(aBottom)} L ${xy(bBottom)} A ${number(rb)} ${number(rb)} 0 ${q < 0 ? 1 : 0} 1 ${xy(bTop)}` + ` L ${xy(aTop)} A ${number(ra)} ${number(ra)} 0 ${q > 0 ? 1 : 0} 1 ${xy(aBottom)} Z`;
+  }
+  function flatEnough(from, control, to, width, tolerance) {
+    const error = Math.hypot(from.x + to.x - 2 * control.x, from.y + to.y - 2 * control.y) / 4;
+    const radiusError = Math.abs(from.factor + to.factor - 2 * control.factor) * width / 8;
+    return error + radiusError <= tolerance;
+  }
+  function flattenQuadratic(from, control, to, width, emit, tolerance, depth = 0) {
+    if (depth && (depth >= MAX_CURVE_DEPTH || flatEnough(from, control, to, width, tolerance))) {
+      emit(from, to);
+      return;
+    }
+    const a = midpoint(from, control), b = midpoint(control, to), mid = midpoint(a, b);
+    flattenQuadratic(from, a, mid, width, emit, tolerance, depth + 1);
+    flattenQuadratic(mid, b, to, width, emit, tolerance, depth + 1);
+  }
+  function segmentOutline(segment, width, bounds, tolerance = OUTLINE_TOLERANCE, buffer, boundsOnly = false) {
+    if (segment.type === "M") {
+      include(bounds, segment.to, width * clampFactor(segment.to.factor) / 2);
+      if (boundsOnly)
+        return "";
+      const disk = diskPath(segment.to, width * clampFactor(segment.to.factor) / 2);
+      if (!buffer)
+        return disk;
+      buffer.begin();
+      buffer.text(disk);
+      return "";
+    }
+    let result = "";
+    if (segment.type !== "Q" || flatEnough(segment.from, segment.control, segment.to, width, tolerance)) {
+      const { from: a, to: b } = segment;
+      include(bounds, a, width * clampFactor(a.factor) / 2);
+      include(bounds, b, width * clampFactor(b.factor) / 2);
+      return boundsOnly ? "" : diskSweep(a, b, width, buffer);
+    }
+    const emit = (a, b) => {
+      include(bounds, a, width * clampFactor(a.factor) / 2);
+      include(bounds, b, width * clampFactor(b.factor) / 2);
+      if (boundsOnly)
+        return;
+      if (buffer)
+        diskSweep(a, b, width, buffer);
+      else
+        result += (result ? " " : "") + diskSweep(a, b, width);
+    };
+    flattenQuadratic(segment.from, segment.control, segment.to, width, emit, tolerance);
+    return result;
+  }
+  function sameTranslatedPath(points, dx, dy) {
+    let a = { x: 0, y: 0 }, b = { x: 0, y: 0 }, c = { x: 0, y: 0 }, count = 0;
+    for (let i = 0;i < points.length; i++) {
+      const p = points[i];
+      if (!Number.isFinite(p?.x) || !Number.isFinite(p.y))
+        return false;
+      if (p.move)
+        count = 0;
+      c.x = p.x + dx;
+      c.y = p.y + dy;
+      if (svgNumber(c.x) - dx !== svgNumber(p.x) || svgNumber(c.y) - dy !== svgNumber(p.y))
+        return false;
+      if (!count && (!points[i + 1] || points[i + 1].move) && svgNumber(c.x + 0.01) - dx !== svgNumber(p.x + 0.01))
+        return false;
+      if (count) {
+        const prev = points[i - 1];
+        if (svgNumber((b.x + c.x) / 2) - dx !== svgNumber((prev.x + p.x) / 2) || svgNumber((b.y + c.y) / 2) - dy !== svgNumber((prev.y + p.y) / 2))
+          return false;
+        if (count > 1 && smoothDisplayTurn(a, b, c) !== smoothDisplayTurn(points[i - 2], prev, p))
+          return false;
+      }
+      const tmp = a;
+      a = b;
+      b = c;
+      c = tmp;
+      count++;
+    }
+    return true;
+  }
+  function scratchPoint() {
+    return { x: 0, y: 0, factor: 1 };
+  }
+  function splitPoint(out, a, b) {
+    out.x = (a.x + b.x) / 2;
+    out.y = (a.y + b.y) / 2;
+    out.factor = (a.factor + b.factor) / 2;
+  }
+
+  class PreviewOutline {
+    constructor() {
+      this.buffer = new OutlineBuffer;
+      this.work = Array.from({ length: MAX_CURVE_DEPTH }, () => [scratchPoint(), scratchPoint(), scratchPoint()]);
+      this.samples = Array.from({ length: 3 }, scratchPoint);
+      this.local = Array.from({ length: 3 }, scratchPoint);
+    }
+    curve(a, b, c, depth) {
+      if (depth >= MAX_CURVE_DEPTH || flatEnough(a, b, c, this.width, this.tolerance)) {
+        diskSweep(a, c, this.width, this.buffer);
+        return;
+      }
+      const row = this.work[depth], left = row[0], mid = row[1], right = row[2];
+      splitPoint(left, a, b);
+      splitPoint(right, b, c);
+      splitPoint(mid, left, right);
+      this.curve(a, left, mid, depth + 1);
+      this.curve(mid, right, c, depth + 1);
+    }
+    point(out, x, y, factor) {
+      out.x = (svgNumber(x) - this.tx) / this.scale;
+      out.y = (svgNumber(y) - this.ty) / this.scale;
+      out.factor = factor;
+    }
+    path(stroke, width, scale, tx, ty, original) {
+      const { points } = stroke;
+      if (scale === 1 && original != null && Number.isInteger(tx * 1000) && Number.isInteger(ty * 1000) && sameTranslatedPath(points, tx, ty))
+        return original;
+      const buffer = this.buffer, factors = strokeFactors(stroke);
+      this.scale = scale;
+      this.tx = tx;
+      this.ty = ty;
+      this.width = widthValue(width) / Math.abs(scale);
+      this.tolerance = OUTLINE_TOLERANCE / Math.abs(scale);
+      let [a, b, c] = this.samples, [from, to, control] = this.local, count = 0;
+      buffer.reset();
+      for (let i = 0;i <= points.length; i++) {
+        const p = points[i];
+        if (i < points.length && (!Number.isFinite(p?.x) || !Number.isFinite(p.y)))
+          continue;
+        if (count && (!p || p.move)) {
+          this.point(to, count === 1 ? b.x + 0.01 : b.x, b.y, b.factor);
+          diskSweep(from, to, this.width, buffer);
+          count = 0;
+        }
+        if (!p)
+          break;
+        c.x = p.x * scale + tx;
+        c.y = p.y * scale + ty;
+        c.factor = clampFactor(factors[i] ?? 1);
+        if (!count) {
+          this.point(to, c.x, c.y, c.factor);
+          buffer.begin();
+          buffer.text(diskPath(to, this.width * c.factor / 2));
+        } else {
+          this.point(to, (b.x + c.x) / 2, (b.y + c.y) / 2, (b.factor + c.factor) / 2);
+          if (count === 1)
+            diskSweep(from, to, this.width, buffer);
+          else {
+            this.point(control, b.x, b.y, b.factor);
+            if (smoothDisplayTurn(a, b, c))
+              this.curve(from, control, to, 0);
+            else {
+              diskSweep(from, control, this.width, buffer);
+              diskSweep(control, to, this.width, buffer);
+            }
+          }
+        }
+        const prev = a;
+        a = b;
+        b = c;
+        c = prev;
+        const tmp = from;
+        from = to;
+        to = tmp;
+        count++;
+      }
+      return buffer.data();
+    }
+  }
+
+  class InkOutlinePath {
+    constructor(points = [], factors = [], width = 2, options = {}) {
+      if (typeof points === "number") {
+        width = points;
+        points = [];
+        factors = [];
+      }
+      this.width = widthValue(width);
+      this.centerline = new InkPathSegments;
+      this.prefix = "";
+      this.prefixBounds = emptyBounds();
+      this.tail = "";
+      this.tailBounds = emptyBounds();
+      this.version = 0;
+      const transform = options.transform || options;
+      this.scale = Number.isFinite(transform.scale) && transform.scale !== 0 ? transform.scale : 1;
+      const origin = transform.origin || { x: 0, y: 0 };
+      this.translateX = (Number.isFinite(transform.dx) ? transform.dx : 0) + (Number.isFinite(origin.x) ? origin.x : 0) * (1 - this.scale);
+      this.translateY = (Number.isFinite(transform.dy) ? transform.dy : 0) + (Number.isFinite(origin.y) ? origin.y : 0) * (1 - this.scale);
+      this.transformed = this.scale !== 1 || this.translateX !== 0 || this.translateY !== 0;
+      this.tolerance = OUTLINE_TOLERANCE / Math.abs(this.scale);
+      this.boundsOnly = options.boundsOnly === true;
+      this.segments = this.boundsOnly ? null : options.segmentCache;
+      this.buffer = this.boundsOnly || this.segments ? null : options.buffer;
+      this.buffer?.reset();
+      this.segmentIndex = 0;
+      for (let i = 0;i < points.length; i++)
+        this.add(points[i], factors[i] ?? 1, true);
+      if (this.buffer && options.complete) {
+        for (const segment of this.centerline.tail())
+          this.outline(segment, this.tailBounds);
+        this.prefix = this.buffer.data();
+        this.buffer = null;
+        return;
+      }
+      if (this.buffer) {
+        this.prefix = this.buffer.data();
+        this.buffer = null;
+      }
+      if (this.centerline.count)
+        this.updateTail();
+      if (this.segments)
+        this.segments.length = this.segmentIndex;
+    }
+    localSegment(segment) {
+      if (!this.transformed)
+        return segment;
+      const local = (point) => ({
+        x: (point.x - this.translateX) / this.scale,
+        y: (point.y - this.translateY) / this.scale,
+        factor: point.factor
+      });
+      const from = segment.from === this.previousTo ? this.previousLocal : segment.from && local(segment.from);
+      this.previousTo = segment.to;
+      this.previousLocal = local(segment.to);
+      return { type: segment.type, from, to: this.previousLocal, control: segment.control && local(segment.control) };
+    }
+    outline(segment, bounds) {
+      const local = this.localSegment(segment);
+      if (!this.segments)
+        return segmentOutline(local, this.width, bounds, this.tolerance, this.buffer, this.boundsOnly);
+      const index = this.segmentIndex++, saved = this.segments[index];
+      if (saved && saved.width === this.width && saved.tolerance === this.tolerance && saved.local.type === local.type && samePoint(saved.local.from, local.from) && samePoint(saved.local.to, local.to) && samePoint(saved.local.control, local.control)) {
+        mergeBounds(bounds, saved.bounds);
+        return saved.data;
+      }
+      const box = emptyBounds(), data = segmentOutline(local, this.width, box, this.tolerance);
+      this.segments[index] = { local, width: this.width, tolerance: this.tolerance, data, bounds: box };
+      mergeBounds(bounds, box);
+      return data;
+    }
+    add(point, factor = 1, batch = false) {
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y))
+        return this;
+      const display = this.transformed ? {
+        x: point.x * this.scale + this.translateX,
+        y: point.y * this.scale + this.translateY,
+        move: point.move
+      } : point;
+      for (const segment of this.centerline.add(display, clampFactor(factor))) {
+        const d = this.outline(segment, this.prefixBounds);
+        if (d)
+          this.prefix += (this.prefix ? " " : "") + d;
+      }
+      if (!batch)
+        this.updateTail();
+      this.version++;
+      this.cached = null;
+      return this;
+    }
+    updateTail() {
+      this.tailBounds = emptyBounds();
+      this.tail = this.centerline.tail().map((segment) => this.outline(segment, this.tailBounds)).join(" ");
+    }
+    data() {
+      return this.cached ??= this.prefix + (this.prefix && this.tail ? " " : "") + this.tail;
+    }
+    toString() {
+      return this.data();
+    }
+    bounds() {
+      return finiteBounds(mergeBounds({ ...this.prefixBounds }, this.tailBounds));
+    }
+  }
+  function buildInkOutline(points, factors, width = 2) {
+    return new InkOutlinePath(points || [], factors || [], width).data();
+  }
+  function handwritingStroke(stroke) {
+    return isHandwriting(stroke) && !stroke.icon && !stroke.iconPaths && !stroke.paths;
+  }
+  var outlineCache = new WeakMap;
+  var renderBuffer;
+  var samePoint = (a, b) => a === b || !!(a && b && a.x === b.x && a.y === b.y && a.factor === b.factor);
+  function retainLiveOutline(stroke, outline) {
+    const points = stroke.points, factors = strokeFactors(stroke);
+    if (!handwritingStroke(stroke) || outline.version !== points.length || factors.length !== points.length || outline.width !== baseStrokeWidth(stroke) || outline.transformed)
+      return false;
+    outlineCache.set(stroke, {
+      points,
+      pointCount: points.length,
+      dynamics: stroke.inkDynamics,
+      factors,
+      factorCount: factors.length,
+      key: `${outline.width}:1:0:0:0:0`,
+      d: outline.data(),
+      bounds: outline.bounds()
+    });
+    return true;
+  }
+  function preparedOutline(stroke, width, options = {}, boundsOnly = false) {
+    const transform = options.transform || options;
+    const scale = Number.isFinite(transform.scale) && transform.scale !== 0 ? transform.scale : 1;
+    const dx = Number.isFinite(transform.dx) ? transform.dx : 0, dy = Number.isFinite(transform.dy) ? transform.dy : 0;
+    const ox = Number.isFinite(transform.origin?.x) ? transform.origin.x : 0, oy = Number.isFinite(transform.origin?.y) ? transform.origin.y : 0;
+    const points = stroke.points || [], factors = strokeFactors(stroke), cached = outlineCache.get(stroke);
+    const actualWidth = widthValue(width) / Math.abs(scale);
+    const key = `${actualWidth}:${scale}:${dx}:${dy}:${ox}:${oy}`;
+    if (cached?.points === points && cached.pointCount === points.length && cached.dynamics === stroke.inkDynamics && cached.factors === factors && cached.factorCount === factors.length && cached.key === key)
+      return cached;
+    if (boundsOnly)
+      return { bounds: new InkOutlinePath(points, factors, actualWidth, { transform, boundsOnly: true }).bounds() };
+    const buffer = options.transform && options.buffer;
+    const segmentCache = options.transform && !buffer && (cached?.segmentCache || []);
+    const pathOptions = segmentCache ? { ...options, buffer: null, segmentCache } : !options.transform && !options.buffer ? { ...options, buffer: renderBuffer ||= new OutlineBuffer } : options;
+    const path = new InkOutlinePath(points, factors, actualWidth, { ...pathOptions, complete: true });
+    const entry = {
+      points,
+      pointCount: points.length,
+      dynamics: stroke.inkDynamics,
+      factors,
+      factorCount: factors.length,
+      key,
+      d: path.data(),
+      bounds: path.bounds(),
+      segmentCache
+    };
+    outlineCache.set(stroke, entry);
+    return entry;
+  }
+  function inkOutline(stroke, width = baseStrokeWidth(stroke)) {
+    if (!handwritingStroke(stroke))
+      return "";
+    return preparedOutline(stroke, width).d;
+  }
+  var NO_FACTORS = Object.freeze([]);
+  function strokeFactors(stroke) {
+    const dynamics = stroke.inkDynamics, factors = dynamics?.factors;
+    return dynamics?.version === 1 && dynamics.profile === "handwriting-v1" && ["pressure", "velocity"].includes(dynamics.source) && Array.isArray(factors) && factors.length === stroke.points?.length ? factors : NO_FACTORS;
+  }
+  function canonicalPath(stroke) {
+    if (stroke.symbol)
+      return (stroke.symbol.paths || []).map((points) => strokePathData(points)).join(" ");
+    if (stroke.primitive === "arrow" && stroke.arrow) {
+      const { shaftCurve, headCurve, shaft, head } = stroke.arrow, p = (point) => `${point.x} ${point.y}`;
+      const body = shaftCurve?.length === 4 ? `M ${p(shaftCurve[0])} C ${p(shaftCurve[1])} ${p(shaftCurve[2])} ${p(shaftCurve[3])}` : strokePathData(shaft);
+      const wings = headCurve?.length === 5 ? `M ${p(headCurve[0])} Q ${p(headCurve[1])} ${p(headCurve[2])} Q ${p(headCurve[3])} ${p(headCurve[4])}` : strokePathData(head);
+      return body + " " + wings;
+    }
+    if (!stroke.primitive && stroke.points?.length >= 8 && typeof TextDecoder !== "undefined")
+      return strokePathData(stroke.points, true, renderBuffer ||= new OutlineBuffer);
+    return strokePathData(stroke.points, !stroke.primitive);
+  }
+  function prepareStrokePath(stroke, width = baseStrokeWidth(stroke), options = {}) {
+    if (typeof width === "object") {
+      options = width;
+      width = baseStrokeWidth(stroke);
+    }
+    if (!handwritingStroke(stroke))
+      return { d: canonicalPath(stroke), outline: false };
+    return { d: preparedOutline(stroke, width, options).d, outline: true };
+  }
+  function inkPaintedBounds(stroke, width = baseStrokeWidth(stroke), options = {}) {
+    const paths = stroke.symbol?.paths || (stroke.primitive === "arrow" && stroke.arrow ? [stroke.arrow.shaft, stroke.arrow.head] : [stroke.points || []]);
+    if (handwritingStroke(stroke))
+      return { ...preparedOutline(stroke, width, options, true).bounds };
+    const bounds = emptyBounds(), radius = widthValue(width) / 2;
+    for (const path of paths) {
+      for (const point of path)
+        include(bounds, point, radius);
+      if (path.length === 1)
+        include(bounds, { x: path[0].x + 0.01, y: path[0].y }, radius);
+    }
+    if (stroke.primitive === "arrow" && stroke.arrow)
+      for (const curve of [stroke.arrow.shaftCurve, stroke.arrow.headCurve])
+        for (const point of curve || [])
+          include(bounds, point, radius);
+    return finiteBounds(bounds);
+  }
+  module2.exports = {
+    OUTLINE_TOLERANCE,
+    InkOutlinePath,
+    OutlineBuffer,
+    PreviewOutline,
+    buildInkOutline,
+    inkOutline,
+    prepareStrokePath,
+    inkPaintedBounds,
+    handwritingStroke,
+    retainLiveOutline,
+    diskSweep
+  };
+});
+
+// engine/storage/compact.js
+var require_compact = __commonJS((exports2, module2) => {
+  var { computeBBox, rasterizeStroke } = require_geometry2();
+  var { svgNumber, smoothDisplayTurn } = require_stroke_path();
+  var { prepareStrokePath } = require_ink_outline();
+  var { equalTree, stringify, utf8, join, sha, inflate } = require_primitives2();
+  var { baseStrokeWidth } = require_ink_style();
+  var ordinary = new Set([
+    "id",
+    "points",
+    "bbox",
+    "createdAt",
+    "startedAt",
+    "originIds",
+    "color",
+    "ink",
+    "inkDynamics",
+    "writingText",
+    "manualTransform",
+    "ellipseExclusions"
+  ]);
+  function eligible(s) {
+    const { ink, inkDynamics: d } = s;
+    return Object.keys(s).every((k) => ordinary.has(k)) && (!s.originIds || Array.isArray(s.originIds)) && (!ink || ink.version === 1 && ["standard", "handwriting"].includes(ink.penType) && Object.keys(ink).every((k) => ["version", "penType", "width", "color"].includes(k))) && (!d || ink?.penType === "handwriting" && d.version === 1 && d.profile === "handwriting-v1" && ["pressure", "velocity"].includes(d.source) && Object.keys(d).every((k) => ["version", "profile", "source", "factors"].includes(k)) && Array.isArray(d.factors) && d.factors.length === s.points.length && d.factors.every(Number.isFinite)) && !s.points.some((p) => p.move);
+  }
+  var offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5];
+  function coordinate(a, b, c, min, max) {
+    if (b === min || b === max || Number.isInteger(b * 4096))
+      return b;
+    const center = Math.round(b * 4096), value = svgNumber(b), left = svgNumber((a + b) / 2), right = svgNumber((b + c) / 2);
+    for (const offset of offsets) {
+      const v = (center + offset) / 4096;
+      if (v > min && v < max && Math.abs(v - b) <= 0.0005 && svgNumber(v) === value && svgNumber((a + v) / 2) === left && svgNumber((v + c) / 2) === right)
+        return v;
+    }
+    return b;
+  }
+  function turn(points, i) {
+    return smoothDisplayTurn(points[i - 1], points[i], points[i + 1]);
+  }
+  function compactStroke(stroke, cellSize, width) {
+    const src = stroke.points, n = src.length;
+    let extent = 0;
+    for (let i = 1;i < n; i++)
+      extent += Math.abs(src[i].x - src[i - 1].x) + Math.abs(src[i].y - src[i - 1].y);
+    if (extent > cellSize * 32768)
+      return src;
+    const box = computeBBox(src), points = src.slice();
+    for (let pass = 0;pass < 4; pass++) {
+      let changed = false;
+      for (let i = 1;i < n - 1; i++) {
+        const a = points[i - 1], b = points[i], c = points[i + 1];
+        const x = coordinate(a.x, b.x, c.x, box.minX, box.maxX), y = coordinate(a.y, b.y, c.y, box.minY, box.maxY);
+        if (x === b.x && y === b.y)
+          continue;
+        points[i] = { ...b, x, y };
+        for (let k = Math.max(1, i - 1);k <= Math.min(n - 2, i + 1); k++)
+          if (turn(src, k) !== turn(points, k)) {
+            points[i] = b;
+            break;
+          }
+        if (points[i] !== b)
+          changed = true;
+      }
+      if (changed)
+        continue;
+      if (!pass || !equalTree(box, computeBBox(points)))
+        return src;
+      if (!equalTree([...rasterizeStroke(src, cellSize)], [...rasterizeStroke(points, cellSize)]))
+        return src;
+      const next = { ...stroke, points };
+      if (prepareStrokePath(stroke).d !== prepareStrokePath(next).d)
+        return src;
+      if (width !== baseStrokeWidth(stroke) && prepareStrokePath(stroke, width).d !== prepareStrokePath(next, width).d)
+        return src;
+      return points;
+    }
+    return src;
+  }
+  async function compactGroup(writer, id, items, points, plain, cellSize, widths) {
+    const candidates = [];
+    let offset = 0;
+    for (const { s, finished, n } of items) {
+      if (finished && n >= 5 && n === s.points.length && eligible(s))
+        candidates.push({ s, offset, n, width: widths?.width(s) ?? baseStrokeWidth(s) });
+      offset += n;
+    }
+    if (!candidates.length)
+      return {};
+    const context = stringify([cellSize, candidates.map(({ s, offset: offset2, n, width }) => [offset2, n, width, s.ink, s.inkDynamics])]);
+    const key = "compact:" + await sha(join([plain, utf8(context)])), old = writer.previous?.blocks.get(id);
+    if (old?.key === key && writer.previous.raw === writer.raw && await sha(old.data) === old.hash) {
+      if (!old.changed)
+        return { key };
+      const data = old.mode === "raw" ? old.data : await inflate(old.data, old.length);
+      const stored = old.transform ? require_columns().decodeColumns(data, old.count) : require_points().decodePoints(data);
+      const edits2 = [];
+      for (const { s, offset: offset2, n } of candidates) {
+        const next = stored.slice(offset2, offset2 + n);
+        if (!equalTree(next, s.points))
+          edits2.push([s, next]);
+      }
+      return { key, edits: edits2 };
+    }
+    let alternative;
+    const edits = [];
+    for (const { s, offset: offset2, n, width } of candidates) {
+      const next = compactStroke(s, cellSize, width);
+      if (next === s.points)
+        continue;
+      alternative ??= points.slice();
+      for (let i = 0;i < n; i++)
+        alternative[offset2 + i] = next[i];
+      edits.push([s, next]);
+    }
+    return { key, alternative, edits };
+  }
+  module2.exports = { compactGroup };
+});
+
 // engine/storage/writer.js
 var require_writer = __commonJS((exports2, module2) => {
   var { BlockWriter } = require_container();
   var { check, BLOCK, utf8, stringify, parseJSON, equalTree, PARTIAL } = require_primitives2();
   var { packable, encodePoints } = require_points();
   var { validate, readDocument } = require_reader();
+  var { packAuxiliary } = require_auxiliary();
   function split(items, emit) {
     if (!items.length)
       return;
@@ -20612,9 +21919,18 @@ var require_writer = __commonJS((exports2, module2) => {
     split(items.slice(m), emit);
   }
   function partition(tree, writer) {
-    let order = 0, pointCount = 0;
-    const pending = new Map, buckets = new Map, groups = [];
-    function group(items, id = writer.allocate()) {
+    let order = 0;
+    const pending = new Map, buckets = new Map, groups = [], claimed = new Set;
+    const canonical = writer.profile === "compact";
+    function group(items, id) {
+      if (canonical && writer.previous) {
+        const prior = writer.previous.assignments.get(items[0].key)?.id;
+        if (prior && !claimed.has(prior)) {
+          id = prior;
+          claimed.add(id);
+        }
+      }
+      id ??= writer.allocate();
       const points = [];
       for (const { s, out, start, n, key } of items) {
         writer.assignments.set(key, { id, order: points.length, exclusive: s.points.length > 2048 });
@@ -20622,7 +21938,7 @@ var require_writer = __commonJS((exports2, module2) => {
         for (let i = 0;i < n; i++)
           points.push(s.points[start + i]);
       }
-      groups.push({ id, points });
+      groups.push({ id, points, items });
     }
     function area(data, where) {
       function list(input, node) {
@@ -20633,11 +21949,11 @@ var require_writer = __commonJS((exports2, module2) => {
           if (!s.points.every(packable))
             return s;
           const out = { ...s, points: { $points: [] } };
-          pointCount += s.points.length;
-          check(pointCount <= writer.budget.points, "Too many points", "LIMIT");
+          writer.points += s.points.length;
+          check(writer.points <= writer.budget.points, "Too many points", "LIMIT");
           for (let start = 0;start < s.points.length; start += 2048) {
             const n = Math.min(2048, s.points.length - start), key = JSON.stringify([where, node?.id ?? null, s.id, start]);
-            const old = writer.previous?.assignments.get(key);
+            const old = canonical ? undefined : writer.previous?.assignments.get(key);
             let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
             for (let i = start;i < start + n; i++) {
               const { x, y } = s.points[i];
@@ -20646,7 +21962,7 @@ var require_writer = __commonJS((exports2, module2) => {
               top = Math.min(top, y);
               bottom = Math.max(bottom, y);
             }
-            const item = { s, out, start, n, key, x: (left + right) / 2, y: (top + bottom) / 2, order: old?.order ?? order++ };
+            const item = { s, out, start, n, key, finished: !!node && where === null, x: (left + right) / 2, y: (top + bottom) / 2, order: old?.order ?? order++ };
             if (s.points.length > 2048) {
               group([item], old?.exclusive ? old.id : undefined);
               continue;
@@ -20709,14 +22025,36 @@ var require_writer = __commonJS((exports2, module2) => {
     check([6, 7].includes(tree?.version), "Only v6 and v7 can be packed", "UNSUPPORTED");
     validate(tree, true);
     const writer = new BlockWriter(options), { meta, groups } = partition(tree, writer);
-    for (const { id, points } of groups)
-      await writer.add(id, "ink", encodePoints(points));
+    const approved = new Map, compact = writer.profile === "compact" && !options.preserveGeometry;
+    let widths;
+    if (compact && tree.strokeWidthModifiers?.length) {
+      const { StrokeWidthModifiers, normalizeStrokeWidthModifiers } = require_stroke_width_modifiers();
+      widths = new StrokeWidthModifiers({ document: { strokeWidthModifiers: normalizeStrokeWidthModifiers(tree.strokeWidthModifiers) } });
+    }
+    for (const { id, points, items } of groups) {
+      options.signal?.throwIfAborted();
+      const plain = encodePoints(points);
+      const candidate = compact ? await require_compact().compactGroup(writer, id, items, points, plain, tree.canvas.cellSize, widths) : {};
+      const block = await writer.add(id, "ink", plain, points, candidate);
+      if (block.changed)
+        for (const [stroke, next] of candidate.edits)
+          approved.set(stroke, next);
+    }
+    await packAuxiliary(meta, writer, "extra");
+    await packAuxiliary(meta, writer, "training");
     await writeSamples(meta, writer);
     const result = await writer.finish(utf8(stringify(meta)), tree.version);
     result.schema = tree.version;
+    result.stats.compacted = approved.size;
     if (options.verify) {
       const restored = await readDocument(result.bytes, options);
-      check(equalTree(restored, tree), "Round trip mismatch");
+      const expected = approved.size ? { ...tree, nodes: tree.nodes.map((node) => ({
+        ...node,
+        strokes: node.strokes.map((s) => approved.has(s) ? { ...s, points: approved.get(s) } : s)
+      })) } : tree;
+      check(equalTree(restored, expected), "Round trip mismatch");
+      if (approved.size)
+        check(equalTree(require_tag_projection().tagProjection(restored), require_tag_projection().tagProjection(tree)), "Projection mismatch");
     }
     return result;
   }
@@ -20725,10 +22063,31 @@ var require_writer = __commonJS((exports2, module2) => {
 
 // engine/storage/jobs.js
 var require_jobs = __commonJS((exports2, module2) => {
-  var { check, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join, MAGIC } = require_primitives2();
-  var { readDocument } = require_reader();
+  var { check, bytes, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join, MAGIC } = require_primitives2();
+  var { readDocument, openDocument } = require_reader();
   var { encodeDocument } = require_writer();
   var { tagProjection } = require_tag_projection();
+  async function compare(input, format, signal) {
+    input = typeof input === "string" ? utf8(input) : bytes(input);
+    const opened = await openDocument(input, { signal }), tree = await opened.materialize();
+    const from = opened.profile === "compact" ? "compact" : opened.format;
+    const json = from === "json" ? input : utf8(require_primitives2().stringify(tree));
+    const sizes = { json: json.length };
+    let chosen = format === "json" ? json : null, compacted = 0;
+    if ([6, 7].includes(tree.version) && typeof CompressionStream === "function" && typeof DecompressionStream === "function") {
+      for (const mode of ["grph", "compact"]) {
+        const result = await encodeDocument(tree, { profile: mode === "compact" ? "compact" : "exact", signal, verify: true });
+        sizes[mode] = result.bytes.length;
+        if (mode === format) {
+          chosen = result.bytes;
+          compacted = result.stats.compacted;
+        }
+      }
+    }
+    check(chosen, "Невозможно записать выбранный формат", "UNSUPPORTED");
+    const skip = from === format && (from === "json" || opened.major === 2 && chosen.length >= input.length);
+    return { from, sizes, compacted, skip, targetBytes: skip ? input.length : chosen.length, after: await sha(skip ? input : chosen) };
+  }
   async function probe() {
     const input = new Uint8Array(1024), data = await compress(input);
     check(data !== input && equal(input, await inflate(data, input.length)), "gzip unavailable", "UNSUPPORTED");
@@ -20745,9 +22104,11 @@ var require_jobs = __commonJS((exports2, module2) => {
     }
     return { bytes: input, hash: await sha(input) };
   }
-  async function codecJob({ task, input, format }, previous, signal) {
+  async function codecJob({ task, input, format, profile, preserveGeometry }, previous, signal) {
     if (task === "probe")
       return probe();
+    if (task === "compare")
+      return compare(input, format, signal);
     if (task === "scanJSON") {
       checkJSONTokens(text(input, true));
       return { hash: await sha(input) };
@@ -20755,16 +22116,16 @@ var require_jobs = __commonJS((exports2, module2) => {
     check(task === "encode" || task === "convert", "Unknown codec operation");
     const tree = await readDocument(input, { signal });
     let result;
-    if (format === "grph") {
+    if (format === "grph" || format === "compact") {
       check(typeof CompressionStream === "function" && typeof DecompressionStream === "function", "Требуется поддержка gzip", "UNSUPPORTED");
-      result = await encodeDocument(tree, { signal, previous, verify: task !== "convert" });
+      result = await encodeDocument(tree, { signal, previous, verify: true, profile: format === "compact" ? "compact" : profile, preserveGeometry });
     } else {
       check(format === "json", "Unknown output format");
       const raw = task === "encode" && input instanceof Uint8Array && !equal(input.subarray(0, 8), MAGIC);
       result = { bytes: raw ? input : utf8(task === "encode" && typeof input === "string" ? input : require_primitives2().stringify(tree)) };
     }
     const projection = tagProjection(tree);
-    if (task === "convert") {
+    if (task === "convert" && format === "json") {
       const restored = await readDocument(result.bytes, { signal });
       check(equalTree(restored, tree) && equalTree(projection, tagProjection(restored)), "Расхождение после преобразования");
     }

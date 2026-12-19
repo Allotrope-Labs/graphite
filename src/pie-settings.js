@@ -3,6 +3,7 @@ const { PenSettingsPopover } = require("./pen-settings-popover");
 const { normalizePenSettings } = require("./pen-settings");
 const { colorLabel } = require("../engine/color-values");
 const { isSettingsControl } = require("./settings/overlays");
+const { bindingLabel } = require('./input/binding-codes');
 
 const STATE_LABELS = {
   idle: "ожидание",
@@ -217,7 +218,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       this.syncInput=()=>{
         if (this.testPointerId!=null || this.testPie?.isActive || this.testPie?.pendingRelease || this.smoothingPanel?.pinned) return;
         Object.assign(input,this.plugin?.settings?.input);
-        instructions.textContent=`Перо использует реальное давление; для мыши задайте его ползунком. Кнопка пера или ${input.lower} переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Выбор инструмента изолирован от холста.`;
+        instructions.textContent=`Перо использует реальное давление; для мыши задайте его ползунком. Кнопка пера или ${bindingLabel(input.lower)} переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Выбор инструмента изолирован от холста.`;
       };
       this.syncInput();
 
@@ -256,7 +257,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
-        onOpen: () => {pad.classList.add("is-pie");this.setStatus(`Меню открыто — выберите сектор. Кнопка / ${input.lower} — другой режим.`);},
+        onOpen: () => {pad.classList.add("is-pie");this.setStatus(`Меню открыто — выберите сектор. Кнопка / ${bindingLabel(input.lower)} — другой режим.`);},
         onPresentationEnd: () => pad.classList.remove("is-pie"),
         onSectionChange: section => this.setStatus(section === "settings" ? "Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку." : "Основной режим — выберите сектор.")
       });
@@ -283,7 +284,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
             void this.smoothingPanel.resetSetting(result.resetId).catch(() => {}); return;
           }
           if (["smoothing", "width", "color", "penType"].includes(result.settingId)) {
-            this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(`${result.item.label}: новое касание редактирует. Esc отменяет; ${input.lower} возвращает к полю.`); return;
+            this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(`${result.item.label}: новое касание редактирует. Esc отменяет; ${bindingLabel(input.lower)} возвращает к полю.`); return;
           }
           if (result.action?.kind === "pen") {
             this.testPenId = result.action.penId;

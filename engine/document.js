@@ -1874,8 +1874,8 @@ class GraphiteDocument {
     return JSON.stringify(this.serializationData());
   }
 
-  *serializeSteps(blocks, data = this.serializationData()) {
-    return yield* require('./serialization').serializeSteps(data,blocks);
+  *serializeSteps(blocks, data = this.serializationData(), exact=false) {
+    return yield* require('./serialization').serializeSteps(data,blocks,exact);
   }
 
   needsCooperativeSave() {

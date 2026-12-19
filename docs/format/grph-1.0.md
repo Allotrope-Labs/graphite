@@ -1,5 +1,7 @@
 # GRPH 1.0 wire specification
 
+Legacy reader reference. New binary saves use [GRPH 2.0](grph-2.0.md).
+
 Recognize the eight bytes `47 52 50 48 0D 0A 1A 0A` before attempting UTF-8. Otherwise accept a single optional UTF-8 BOM and a Graphite JSON object or legacy array. Reject unsupported versions, empty input, duplicate JSON keys, invalid UTF-8, non-finite values and numeric overflow. The interoperable JSON profile uses binary64 and safe integer values. Retain negative zero. Preserve all array orders, unknown properties, nulls and absent fields. Never run recognition when converting.
 
 ## Layout

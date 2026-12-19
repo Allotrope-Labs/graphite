@@ -17,8 +17,9 @@ function setting(id, category, label, description, value, extra = {}) {
     type: typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : "select",
     scope: "vault", apply: "presentation", ...extra }));
 }
-setting('newDocumentFormat','storage','Формат новых конспектов','Существующие документы сохраняют свой формат.',FACTORY_DEFAULTS.newDocumentFormat,{apply:'new-document',options:{grph:'Компактный GRPH',json:'Читаемый JSON'}});
+setting('newDocumentFormat','storage','Формат новых конспектов','Существующие документы сохраняют свой формат.',FACTORY_DEFAULTS.newDocumentFormat,{apply:'new-document',options:require('../storage/formats').names});
 setting('viewportMode','storage','Отрисовка холста','Выбор видимых штрихов.','auto',{options:{auto:'Автоматически',full:'Весь документ',nodes:'По полям',strokes:'По штрихам','strokes-shadow':'Проверка границ'}});
+setting('showRecoveryNotice','storage','Уведомления о резервных копиях','При запуске показывать количество копий, которые нужно проверить.',FACTORY_DEFAULTS.showRecoveryNotice,{apply:'startup'});
 setting("smoothZoom","controls","Плавный зум","Мягкий разгон и затухание масштаба.",true);
 setting("scratchErase","controls","Штриховое удаление","Зигзаг по чернилам удаляет затронутые штрихи; доступно Undo.",RECOGNITION_DEFAULTS.scratchErase,{apply:"next-batch"});
 setting("scratchSensitivity","controls","Чувствительность распознавания","Насколько легко штриховка включает ластик.",FACTORY_DEFAULTS.scratchSensitivity,{min:0,max:100,step:1,unit:"%",apply:"next-gesture"});
@@ -30,7 +31,7 @@ for (const [id,label] of [["zoomSpeed","Скорость зума"],["scrollSpee
   setting(id,"controls",label,"Множитель скорости. Pan применяется после распознавания перемещения, без скачка камеры.",1,{min:.25,max:3,step:.05,unit:"×"});
 setting("panInertia","controls","Инерция pan","Продолжать движение камеры после отпускания.",true);
 for (const [key,label,description,options] of require('../input/input-profile').INPUT_FIELDS)
-  setting(`input.${key}`,"controls",label,description,FACTORY_DEFAULTS.input[key],{scope:"device",apply:"idle-input",options});
+  setting(`input.${key}`,key === "profile" ? "system" : "controls",label,description,FACTORY_DEFAULTS.input[key],{scope:"device",apply:"idle-input",options});
 setting("quickEditEnabled","controls","Быстрое редактирование","Редактировать поля при удержании кнопки пера или назначенной клавиши.",true);
 setting("showVdb","vdb","Показывать VDB","Показывать поля постоянно, в том числе во время письма.",false);
 setting("animations","appearance","Анимации","Системное уменьшение движения всегда имеет приоритет.",true);

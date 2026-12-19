@@ -1,8 +1,9 @@
+const {names}=require('./formats');
 const labels={
   planned:'В плане',prepared:'Копия готова',writing:'Запись',verified:'Готово',skipped:'Без изменений',
   conflict:'Конфликт',failed:'Ошибка',restored:'Восстановлено',unchanged:'Без изменений',
   save:'Сохранение',unsaved:'Локальная версия',migration:'Перенос',rollback:'Откат',
-  'web-upgrade':'До первого сохранения сайта',grph:'GRPH',json:'JSON',export:'Экспорт в JSON'
+  'web-upgrade':'До первого сохранения сайта',...names,export:'Экспорт в JSON'
 };
 const resumable=e=>e.before&&['planned','prepared','writing','failed'].includes(e.status);
 const number=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -27,6 +28,18 @@ function showReport(el,host,batch){
   if(!batch)return;
   const rows=batch.entries,work=rows.filter(resumable);
   if(!rows.length){el('p',host,'graphite-settings-help','В выбранной области нет конспектов Graphite.');return;}
+  const estimates=rows.filter(e=>e.sizes);
+  if(estimates.length){
+    const current=estimates.reduce((n,e)=>n+e.bytes,0);
+    el('div',host,'',`На диске: ${size(current)} · файлов: ${estimates.length}`);
+    for(const mode of Object.keys(names)){
+      if(estimates.some(e=>e.sizes[mode]==null))continue;
+      const total=estimates.reduce((n,e)=>n+e.sizes[mode],0),delta=total-current;
+      const change=delta?`${delta>0?'+':'−'}${number.format(Math.abs(delta)*100/current)}%`:'без изменений';
+      el('div',host,mode===batch.to?'':'setting-item-description',`${labels[mode]}: ${size(total)} (${change})`);
+    }
+    if(batch.to==='compact'&&!estimates.some(e=>e.compacted))el('div',host,'setting-item-description','Округление не дало выигрыша. Координаты сохранены точно.');
+  }
   if(rows.length===1){
     const e=rows[0];
     el('div',host,problem(e)?'graphite-storage-error':'',describe(e));

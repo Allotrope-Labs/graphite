@@ -53,7 +53,7 @@ describe('web destinations',()=>{
     }
     for(const binary of [false,true]){
       const bytes=binary?(await encodeDocument(doc,{verify:true})).bytes:e.serialize();
-      if(binary)expect(bytes[10]).toBe(1);
+      if(binary)expect([bytes[8],bytes[10]]).toEqual([2,0]);
       const loaded=new GraphiteEngine();loaded.load({verifiedGraphiteTree:await readDocument(bytes)});
       expect(loaded.destinations.remove(['a'],loaded.destinations.selection(['a'])[0])).toBe(true);
       const empty=JSON.parse(loaded.serialize());expect(empty.version).toBe(7);expect(empty.webLinks).toBeUndefined();

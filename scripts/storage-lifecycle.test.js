@@ -8,6 +8,39 @@ const {sha,text,utf8}=require('../engine/storage/primitives');
 const {ToolHost}=require('../src/tools');
 async function open(vault,file){const s=new DocumentSession(vault,file);await s.load();await s.checkOpen();return s;}
 function page(){const engine=new GraphiteEngine();engine.setCanvas({mode:'free-dots'});return engine.serialize();}
+test('compact profile follows autosaves, reopen and a closed-file reference update',async()=>{
+  const {compactFixture}=require('./fixtures/storage/document');
+  const {openDocument}=require('../engine/storage/reader');
+  const {stringify,equalTree}=require('../engine/storage/primitives');
+  const {codecJob}=require('../engine/storage/jobs');
+  const vault=fakeVault(),file=await vault.createBinary('small.gph',(await image(page(),'compact')).bytes);
+  const session=await open(vault,file);expect(session.profile).toBe('compact');
+  session.queue.codec={run:(message,options)=>codecJob(message,options?.previous)};
+  const doc=compactFixture();doc.extension.zero=-0;
+  await session.save(stringify(doc),()=>true);expect(session.stats.compacted).toBe(1);
+  const saved=await readDocument(file.data);await session.close();
+  const reopened=await open(vault,file);expect(reopened.profile).toBe('compact');
+  saved.note='edited';await reopened.save(stringify(saved),()=>true);await reopened.close();
+  await session.queue.update(file,tree=>{tree.fileLinks[0].targets[0].linkText='Moved';return true;});
+  const final=await openDocument(file.data);expect(final.profile).toBe('compact');
+  saved.fileLinks[0].targets[0].linkText='Moved';expect(equalTree(saved,await final.materialize())).toBe(true);
+});
+test('an unavailable worker still compares byte sizes and ignores a superseded queued save',async()=>{
+  const {StorageCodec}=require('../src/storage/codec');
+  const {compactFixture}=require('./fixtures/storage/document');
+  const codec=new StorageCodec(()=>{throw Error('No worker');});
+  const vault=fakeVault(),file=await vault.createBinary('compact.gph',(await image(page(),'compact')).bytes);
+  const session=await open(vault,file);session.queue.codec=codec;
+  try{
+    expect(await codec.probe()).toBe(false);
+    const input=JSON.stringify(compactFixture()),plan=await codec.run({task:'compare',input,format:'compact'});
+    expect(plan.sizes.json).toBe(utf8(input).length);expect(plan.sizes.compact).toBeLessThan(plan.sizes.grph);
+    const prior=session.save(page(),()=>true),latest=session.save(input,()=>true);
+    await expect(prior).rejects.toThrow('STALE');await latest;
+    expect(vault.writes).toEqual(['binary']);expect(await sha(file.data)).toBe(plan.after);
+    expect(session.profile).toBe('compact');expect(session.committed).toBe(2);
+  }finally{codec.close();await session.close();}
+});
 test('cooperative UTF-8 and ASCII saves preserve Unicode, escaped literals, byte ranges and validated JSON tokens',async()=>{
   const {asciiJSON,encodeUtf8,serializeSteps}=require('../engine/serialization');
   const {drain}=require('../engine/cooperative');
@@ -104,7 +137,7 @@ test('a replica closing during conflict verification cannot claim ownership over
   unblock();await closing;
   expect(next.readOnly).toBe(false);expect(reader.readOnly).toBe(true);await next.close();
 });
-for(const format of ['json','grph']){
+for(const format of ['json','grph','compact']){
   test(`FileView ${format} snapshots a large page while moving a field and publishes only committed positions`,async()=>{
     const vault=fakeVault(),v=makeView({fileView:true});v.app={vault,workspace:{activeLeaf:v.leaf}};
     const file=v.file=await vault.createBinary('moving.graphite',(await image(page(),format)).bytes);
@@ -213,7 +246,7 @@ for(const format of ['json','grph']){
   test(`FileView ${format} load, edit, verify, reopen and clean unload`,async()=>{
     const vault=fakeVault(),view=makeView({fileView:true});view.app={vault,workspace:{activeLeaf:view.leaf}};
     const file=view.file=await vault.createBinary('A.gph',(await image(page(),format)).bytes);
-    await view.onLoadFile(file);expect(view.session.format).toBe(format);expect(view.session.readOnly).toBe(false);
+    await view.onLoadFile(file);expect(require('../src/storage/formats').modeOf(view.session)).toBe(format);expect(view.session.readOnly).toBe(false);
     view.engine.addStroke([{x:10,y:20,pressure:.54321,t:12},{x:50,y:100,pressure:.998,t:15}],{id:'added'});
     view.markDirty();await view.saveNow();expect(view.dirty).toBe(false);
     const saved=await readDocument(file.data);

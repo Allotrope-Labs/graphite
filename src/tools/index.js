@@ -156,8 +156,9 @@ class ToolHost {
     let exit='';
     if (tool && !message && tool!==QUICK_EDIT && tool!==SPACING_TOOL) {
       const {singleButton,INPUT_DEFAULTS}=require('../input/input-profile');
+      const {bindingLabel}=require('../input/binding-codes');
       const input=this.view.input || INPUT_DEFAULTS;
-      exit=` · два нажатия ${singleButton(input)?'':'нижней кнопки пера / '}${input.lower}: выход`;
+      exit=` · два нажатия ${singleButton(input)?'':'нижней кнопки пера / '}${bindingLabel(input.lower)}: выход`;
     }
     element.textContent = tool ? `${tool.title} · ${message || tool.hint}${exit}` : "";
     element.setAttribute("title", tool ? `${tool.title}. Нажмите, чтобы вернуться к письму.` : "");
@@ -640,7 +641,8 @@ class ToolHost {
   stableData(data) {
     const session=this.gesture?.session;
     if (!session?.before || session.deferred) return data;
-    return JSON.stringify(beforeGesture(JSON.parse(data),session.before));
+    const stable=beforeGesture(JSON.parse(data),session.before);
+    return this.view?.session?.format==='grph'?require('../../engine/storage/primitives').stringify(stable):JSON.stringify(stable);
   }
 
   resumeRecognition() { if (this.view.ready) this.view.resumeRecognition(); }

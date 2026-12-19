@@ -2,6 +2,7 @@ const { primitiveEnabled } = require('../engine/recognition-options');
 const { DEFAULT_ALTERNATIVE_MENUS } = require('./alternative-layout');
 const { normalizePenSettings } = require('./pen-settings');
 const {singleButton,INPUT_DEFAULTS}=require('./input/input-profile');
+const {bindingLabel}=require('./input/binding-codes');
 
 const shapes = { ellipse:'Эллипс', wave:'Волна', rectangle:'Прямоугольник' };
 const families = { ellipse:['сослаться','ссылки'], wave:['форматировать','стиль'], rectangle:['структурировать','структура'] };
@@ -50,7 +51,7 @@ function blocked(view) {
 function hintText(view, base, compact) {
   if (blocked(view)) return '';
   const pie = view.pieMenu, panel = view.smoothingPanel, menu = view.alternativeMenu;
-  const input=view.input || INPUT_DEFAULTS, key=input.lower, single=singleButton(input);
+  const input=view.input || INPUT_DEFAULTS, key=bindingLabel(input.lower), single=singleButton(input);
   const button=single?'Боковая кнопка пера':'Нижняя кнопка пера';
   if (pie?.isPresenting) return pieHint(pie,compact,key,button);
   if (pie?.isCharging) return 'Удерживайте перо для открытия Pie-Menu';
@@ -65,7 +66,7 @@ function hintText(view, base, compact) {
   if (view.panInertia || view.zoomMotion || view.zoomPreview || view.wheelScroll || view.strokeLinks?.navigation?.motion) return '';
   if (view.foldEditor?.session) return 'Рамка · Перетащите ручку · Esc — отменить';
   if (view.toolHost?.mode || view.toolHost?.adapter) return '';
-  if (view.sketchMode) return `Эскиз · ${single?'Двойной клик':'Верхняя кнопка пера'} или ${input.upper} — вернуться к письму`;
+  if (view.sketchMode) return `Эскиз · ${single?'Двойной клик':'Верхняя кнопка пера'} или ${bindingLabel(input.upper)} — вернуться к письму`;
   const shape = shapes[menu?.target?.stroke.primitive] || 'Фигура';
   if (menu?.isOpen) {
     if (menu.hintCovered) return '';

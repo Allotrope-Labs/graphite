@@ -12,9 +12,9 @@ function coordinatorFor(vault){
 
 async function image(tree,format,options={}){
   check(!tree?.[PARTIAL],'Неполный документ','PARTIAL');
-  if(format==='grph'){
+  if(format==='grph'||format==='compact'){
     check(typeof CompressionStream==='function'&&typeof DecompressionStream==='function','Требуется поддержка gzip','UNSUPPORTED');
-    return encodeDocument(tree,{...options,verify:true});
+    return encodeDocument(tree,{...options,profile:format==='compact'?'compact':options.profile,verify:true});
   }
   check(format==='json','Неизвестный формат','UNSUPPORTED');
   const data=typeof tree==='string'?tree:stringify(tree),bytes=utf8(data);
@@ -96,9 +96,12 @@ class SaveCoordinator {
   }
   async update(file,rewrite){
     return this.run(file,async()=>{
-      const data=await readBytes(this.vault,file),tree=await readDocument(data);
+      const data=await readBytes(this.vault,file),opened=await openDocument(data),tree=await opened.materialize();
       if(!rewrite(tree))return false;
-      const out=await image(tree,isBinary(data)?'grph':'json');
+      const {format,profile}=opened;
+      const out=this.codec&&format==='grph'
+        ?await this.codec.run({task:'encode',input:stringify(tree),format,profile,preserveGeometry:true})
+        :await image(tree,format,{profile,preserveGeometry:true});
       await this.publish(file,await sha(data),out.bytes);return true;
     });
   }
@@ -129,10 +132,10 @@ class DocumentSession {
         })
       ]);
       await cooperate(validateSteps(parsed,true),work);
-      tree=parsed;this.hash=result.hash;this.schema=tree.version;this.format='json';
+      tree=parsed;this.hash=result.hash;this.schema=tree.version;this.format='json';this.profile=undefined;
     }else{
       const opened=await openDocument(bytes,{signal});tree=await opened.materialize();raw=opened.raw;
-      this.hash=await sha(bytes);this.format=opened.format;this.schema=tree.version;
+      this.hash=await sha(bytes);this.format=opened.format;this.profile=opened.profile;this.schema=tree.version;
     }
     this.verifiedText=this.format==='json'?{hash:this.hash,raw}:null;
     this.path=path;this.openGeneration=generation;
@@ -148,22 +151,24 @@ class DocumentSession {
   }
   invalidate(){this.preparing?.abort(new StorageError('STALE','Снимок устарел'));}
   save(raw,current,{onEncoded,binary}={}){
+    this.invalidate();
     const request=++this.requested;
     this.pending=raw;
     return this.queue.run(this.file,async()=>{
+      this.signal.throwIfAborted();check(request===this.requested,'Снимок устарел','STALE');
       check(!this.readOnly&&!this.conflict,'Запись приостановлена. Сохраните копию','CONFLICT');
-      const prepare=this.preparing=new AbortController(),signal=prepare.signal,format=this.format;
+      const prepare=this.preparing=new AbortController(),signal=prepare.signal,{format,profile}=this;
       this.writing=request;
       try{
-        const options={signal,previous:this.cache,session:this.id,revision:request,priority:3,transfer:!!binary};
+        const options={signal,previous:this.cache,session:this.id,revision:request,priority:3,transfer:!!binary,profile};
         const out=this.queue.codec
-          ?await this.queue.codec.run({task:'encode',input:binary?new Uint8Array(binary):raw,format},options):await image(raw,format,options);
+          ?await this.queue.codec.run({task:'encode',input:binary?new Uint8Array(binary):raw,format,profile},options):await image(raw,format,options);
         signal.throwIfAborted();this.preparing=null;
-        check(this.schema!==7||out.schema===7,'Снимок создан до перехода на схему 7','STALE');
+        check(this.schema!==7||out.schema===7,'Снимок устарел','STALE');
         const upgrade=this.schema!==7&&out.schema===7;
         if(out.projection && current())onEncoded?.(out.projection,exact(out.bytes));
         const json=format==='json'?raw:undefined;
-        const result=await this.queue.publish(this.file,this.hash,out.bytes,{kind:upgrade?'web-upgrade':'save',session:this,json,signal:this.signal,current:()=>current()&&format===this.format&&request===this.requested});
+        const result=await this.queue.publish(this.file,this.hash,out.bytes,{kind:upgrade?'web-upgrade':'save',session:this,json,signal:this.signal,current:()=>current()&&format===this.format&&profile===this.profile&&request===this.requested});
         this.verifiedText=json?{hash:result.hash,raw:json}:null;
         this.hash=result.hash;this.schema=out.schema;this.cache=out.cache;this.committed=request;
         this.stats=out.stats;

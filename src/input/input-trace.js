@@ -1,5 +1,7 @@
 const {buttonsOf} = require('./pointer-state');
 const {mapped} = require('./key-bindings');
+const {bindingLabel} = require('./binding-codes');
+const {singleButton} = require('./input-profile');
 class InputCapabilities {
   constructor() {
     this.contacts=new Set(); this.active=new Map();
@@ -31,11 +33,13 @@ class InputCapabilities {
     }
     return {pressed:mask & ~previous, released:previous & ~mask};
   }
-  summary() {
-    const r=this.result;
+  summary(input) {
+    const r=this.result,single=input && singleButton(input);
+    const key=(label,role)=>input?`${label} (${bindingLabel(input[role])})`:label;
     return [['Перо',r.pen],['Давление',r.pressure],['Наконечник',r.tip],['Боковая кнопка',r.barrel],
       ['В воздухе',r.hoverBarrel],['Вторая кнопка',r.middle],['Ластик',r.eraser],
-      ['Нижняя клавиша',r.lowerKey],['Верхняя клавиша',r.upperKey]]
+      [key(single?'Клавиша действия':'Нижняя клавиша','lower'),r.lowerKey],
+      [key(single?'Клавиша эскиза':'Верхняя клавиша','upper'),r.upperKey]]
       .map(([label,seen])=>`${label}: ${seen?'✓':'—'}`).join(' · ')+` · Касаний: ${r.touches}`;
   }
 }

@@ -1,6 +1,7 @@
 const { cleanSymbolPaths } = require("../engine/symbols");
 const { computeBBox } = require("../engine/geometry");
 const { INPUT_DEFAULTS, singleButton } = require('./input/input-profile');
+const { bindingLabel } = require('./input/binding-codes');
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SIZE = 24;
 const PADDING = 8;
@@ -63,7 +64,7 @@ class SymbolSuggestionIndicator {
     this.input=input;
     if (!this.target) return;
     const button=singleButton(input)?'боковая':'нижняя';
-    this.element.setAttribute('aria-label',`Заменить на ${this.target.suggestion.match.symbol}: ${button} кнопка пера или ${input.lower}`);
+    this.element.setAttribute('aria-label',`Заменить на ${this.target.suggestion.match.symbol}: ${button} кнопка пера или ${bindingLabel(input.lower)}`);
   }
 
   renderIcon(symbol) {

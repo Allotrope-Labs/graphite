@@ -1,24 +1,42 @@
 // Display copy is deliberately independent of validation, defaults and storage.
+const { bindingLabel } = require('../input/binding-codes');
+const { INPUT_FIELDS, singleButton } = require('../input/input-profile');
+const { formats, hints: formatHints } = require('../storage/formats');
 const GROUPS = {
   storage: [["defaults","Конспекты"],["document","Открытый конспект"],["transfer","Перенос и восстановление"]],
-  controls: [["zoom","Масштабирование"],["eraser","Ластик"],["scroll","Прокрутка"],["pan","Перемещение холста"],["tablet","Планшет и перо"],["touch","Сенсорный экран"],["hints","Подсказки"]],
+  controls: [["tablet","Планшет и перо"],["touch","Сенсорный экран"],["zoom","Масштабирование"],["eraser","Ластик"],["scroll","Прокрутка"],["pan","Перемещение холста"],["hints","Подсказки"],["diagnostics","Диагностика"]],
   appearance: [["motion","Движение интерфейса"],["canvas","Холст"],["accent","Акцент интерфейса"],["pie-main","Pie-menu"],["pie-alternative","Pie-menu · альтернативный режим"],["base-ink","Базовые штрихи"],["quick-highlight","Быстрое выделение"],["accent-ink","Акцентная ручка"],["paper","Бумага"]],
   pie: [["pressure","Давление"],["timing","Выдержка и заполнение"],["zones","Мёртвые зоны"]],
   ergonomics: [["automatic","Автоформатирование"],["lines","Линии"],["shapes","Фигуры"],["snapping","Привязки"],["gestures","Жесты"]],
   calibration: [["symbols","Распознавание символов"],["verification","Проверка написания"]],
-  system: [["input","Давление пера"],["compatibility","Совместимость"]],
+  system: [["profile","Планшет"],["input","Давление пера"],["compatibility","Совместимость"]],
   vdb: [["diagnostics","Отображение"],["field","Построение полей"],["clustering","Объединение штрихов"],["rows","Строки"]]
 };
 const COPY = {};
-for (const [key,label,description,options] of require('../input/input-profile').INPUT_FIELDS)
-  copy(`input.${key}`,['profile','lower','upper','eraser','nativeDiagnostics'].includes(key)?'tablet':'touch',label,description,
+const inputGroups = {profile:'profile', lower:'tablet', upper:'tablet', eraser:'tablet', nativeDiagnostics:'diagnostics'};
+const inputKeywords = {
+  profile:'планшет перо универсальный Huion Microsoft Surface Wacom однокнопочное',
+  tablet:'планшет перо',
+  touch:'сенсорный экран касания жесты',
+  diagnostics:'диагностика ввода HID Windows Native'
+};
+for (const [key,label,description,options] of INPUT_FIELDS) {
+  const group = inputGroups[key] || 'touch';
+  copy(`input.${key}`,group,label,description,
     [`${description} Настройка применяется после завершения жеста на этом устройстве.`,
-      ...Object.entries(options||{}).map(([code,name])=>`${name} — ${key==='profile' ?
-        (['surface','single'].includes(code)?'одна боковая кнопка.':'две боковые кнопки.') : code==='Space'?'для прежней раскладки драйвера.':`назначить ${name} в драйвере.`}`)].join('\n'), 'планшет перо Huion Surface Wacom F9 F8 касание');
+      ...Object.entries(key==='profile'?options:{}).map(([profile,name])=>`${name} — ${singleButton({profile})?'одна боковая кнопка.':'две боковые кнопки.'}`)].join('\n'), inputKeywords[group]);
+}
+function bindingSearch(input) {
+  return {id:'input.bindings',category:'controls',label:singleButton(input)?'Клавиши управления с клавиатуры':'Клавиши пера',
+    description:'Клавиши пера настроить клавиши обучить раскладку обучение назначение клавиш привязка кнопок планшет драйвер клавиатура нижняя кнопка пера верхняя кнопка пера',
+    keywords:`input.lower input.upper F9 F8 пробел Space Num Lock ${input.lower} ${input.upper} ${bindingLabel(input.lower)} ${bindingLabel(input.upper)}`};
+}
+COPY['input.profile'].note = 'Выбранный профиль может изменить список настроек на вкладке «Управление».';
 copy('beginnerMode','hints','Режим новичка','Показывать подсказки в правом нижнем углу холста.','Подсказки следуют вашей раскладке меню. Например, «Эллипс — сослаться». Через текст можно рисовать.','подсказки обучение фигуры жесты Pie');
 copy('canvasCursorStyle','canvas','Курсор холста','Указатель для письма, инструментов и перемещения холста.','Перекрестие — крест 24 × 24 px.\nПолая точка — кольцо диаметром 6 px.\nЗаполненная точка — сплошной круг диаметром 6 px.\nБез курсора — скрывает указатель на бумаге. В меню и на ручках рамки действуют собственные указатели.','курсор перекрестие точка кольцо заполненная закрашенная скрыть');
-copy('newDocumentFormat','defaults','Формат новых конспектов','Уже созданные конспекты сохранят свой формат.','Компактный GRPH — занимает меньше места на больших страницах. Для схемы 6 нужен GRPH 1.0.\nЧитаемый JSON — схема 6 совместима с Graphite 0.19.6.\nСайты переводят конспект на схему 7 в JSON или GRPH 1.1. Обновите Graphite на всех устройствах.','хранение файлы сжатие json grph сайты');
+copy('newDocumentFormat','defaults','Формат новых конспектов','Уже созданные конспекты сохранят свой формат.',formats.map(({value,label})=>`${label} — ${formatHints[value]}`).join('\n'),'хранение файлы сжатие json grph конвертер оптимизация');
 copy('viewportMode','defaults','Отрисовка холста','Для больших страниц рекомендуем автоматический режим.','Автоматически — Graphite подбирает режим по размеру страницы и масштабу.\nВесь документ — рисовать все штрихи, в том числе за пределами экрана.\nПо полям — рисовать целиком поля рядом с видимой областью.\nПо штрихам — рисовать только штрихи в окне и у его краёв.\nПроверка границ — искать пропуски при отрисовке по штрихам.','скорость память виртуализация svg');
+copy('showRecoveryNotice','transfer','Уведомления о резервных копиях','При запуске показывать количество копий, которые нужно проверить.','Graphite проверяет копии в фоне независимо от этой настройки. Посмотреть их можно в разделе «Восстановление».','копий для проверки резервные копии напоминание сообщение при входе');
 function copy(id, group, label, description, help, keywords = "", requires) {
   COPY[id] = { group, label, description, help, keywords, requires };
 }
@@ -28,7 +46,7 @@ copy("smoothScroll","scroll","Плавная прокрутка","Мягко п�
 copy("scrollSpeed","scroll","Скорость прокрутки","Расстояние прокрутки за один шаг колёсика.","Больше — дальше перемещение за тот же поворот колеса.","колесо scroll");
 copy("panSpeed","pan","Скорость перемещения","Чувствительность перемещения холста пером или мышью.","Больше — холст проходит большее расстояние. Множитель включается после распознавания pan, без скачка камеры.","pan панорамирование перетаскивание");
 copy("panInertia","pan","Инерция перемещения","Продолжать движение после отпускания холста.","Плавное затухание после pan. Новый контакт останавливает движение; уменьшение движения отключает инерцию.","pan инерция");
-copy("quickEditEnabled","tablet","Быстрое редактирование","Удерживайте верхнюю кнопку, единственную кнопку Surface или назначенную верхнюю клавишу 250 мс.","Пока кнопка нажата, можно соединять и разрезать поля несколькими касаниями. Эскиз переключается коротким нажатием верхней кнопки или двойным нажатием единственной кнопки.","эскиз перо F8 скрепка ножницы VDB");
+copy("quickEditEnabled","tablet","Быстрое редактирование","Удерживайте верхнюю кнопку пера или назначенную ей клавишу 250 мс. Если у пера одна боковая кнопка, удерживайте её.","Пока кнопка нажата, можно соединять и разрезать поля несколькими касаниями. Эскиз переключается коротким нажатием верхней кнопки или двойным нажатием единственной кнопки.","эскиз перо F8 скрепка ножницы VDB");
 copy("animations","motion","Анимации интерфейса","Плавные переходы меню и настроек.","Системное уменьшение движения всегда имеет приоритет. Его изменение учитывается сразу, в том числе в открытом окне.","движение reduced motion эффекты");
 copy("appearance.accent","accent","Цвет акцента и выделения","Общий цвет выбора в интерфейсе Graphite.","Используется в меню, селекторах, меню фигур и других элементах выбора. Выделение основного Pie-menu по умолчанию связано с ним; цвет акцентной ручки настраивается отдельно.","акцент выделение селектор меню цвет");
 for(const [page,title]of [["main","Основной режим"],["alternative","Альтернативный режим"]])for(const [key,label]of [["selection","Выделенный элемент"],["separator","Разделяющие линии"],["cursor","Курсор"]])
@@ -84,7 +102,7 @@ copy("clusterXRadiusSlow","clustering","Горизонталь: после па�
 copy("clusterYRadius","clustering","Вертикальное расстояние","Допустимый разрыв по вертикали при объединении.","Больше — объединять более разнесённые по высоте штрихи. Слишком большое значение может сближать соседние строки.","вертикальный радиус y");
 copy("fastTimeGapMs","clustering","Граница быстрого письма","Пауза, до которой используется радиус быстрого письма.","Больше — дольше использовать fast-радиус. Результат зависит от обоих горизонтальных радиусов; увеличение не всегда усиливает объединение.","быстрая пауза интервал время");
 copy("lineTolerancePx","rows","Допуск строки","Допустимое различие нижних уровней штрихов одной строки.","Больше — свободнее объединение неровного письма в строки. Меньше — строже разделение соседних уровней.","baseline базовая линия");
-const APPLY_LABELS = { presentation:"Сразу", "new-document":"Для новых рисунков", "next-batch":"Со следующего пакета распознавания", "next-gesture":"Со следующего жеста", "next-action":"Со следующего действия", "idle-input":"После завершения ввода" };
+const APPLY_LABELS = { presentation:"Сразу", startup:"При следующем запуске Graphite", "new-document":"Для новых рисунков", "next-batch":"Со следующего пакета распознавания", "next-gesture":"Со следующего жеста", "next-action":"Со следующего действия", "idle-input":"После завершения ввода" };
 function presentation(descriptor) { return { ...descriptor, ...COPY[descriptor.id] }; }
 function dependency(descriptor, settings) {
   const item = COPY[descriptor.id];
@@ -94,4 +112,4 @@ function dependency(descriptor, settings) {
   return item?.requires && settings[item.requires[0]] === false ? item.requires[1] : "";
 }
 function defaultLabel(d) { const value=d.type==="color"?d.inherit?d.inherit==="appearance.accent"?"Из акцента интерфейса":"Из основного режима":d.default?require("../../engine/color-values").colorLabel(d.default):"По теме":d.type==="boolean"?(d.default?"Включено":"Выключено"):d.options?.[d.default]??String(d.default);return `${value}${d.unit ? ` ${d.unit}` : ""}`; }
-module.exports = { GROUPS, COPY, APPLY_LABELS, presentation, dependency, defaultLabel };
+module.exports = { GROUPS, COPY, APPLY_LABELS, presentation, dependency, defaultLabel, bindingSearch };

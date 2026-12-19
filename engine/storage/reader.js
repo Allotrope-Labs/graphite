@@ -1,5 +1,7 @@
 const {openContainer}=require('./container');
 const {decodePoints}=require('./points');
+const {decodeColumns}=require('./columns');
+const {restoreAuxiliary}=require('./auxiliary');
 const {text,parseJSON,check,stringify,PARTIAL}=require('./primitives');
 const {readFieldProfile}=require('../field-profile');
 const {drain}=require('../cooperative');
@@ -50,7 +52,7 @@ function references({tree,entries},preview){
     for(const span of spans){
       check(Array.isArray(span)&&span.length===3&&span.every(Number.isSafeInteger),'Invalid span');
       const [id,first,count]=span,block=entries.get(id);
-      check(block?.type==='ink'&&first>=0&&count>0&&first<=block.length/33-count,'Point span outside ink');
+      check(block?.type==='ink'&&first>=0&&count>0&&first<=block.count-count,'Point span outside ink');
       if(!intervals.has(id))intervals.set(id,[]);intervals.get(id).push(span);
     }
     refs.set(s,spans);
@@ -60,14 +62,14 @@ function references({tree,entries},preview){
     check(object(samples)&&Object.keys(samples).length===1&&Array.isArray(samples.$lists)&&samples.$lists.length,'Invalid samples reference');
     for(const id of samples.$lists){check(entries.get(id)?.type==='samples'&&!lists.has(id),'Duplicate or unknown samples');lists.add(id);}
   }
-  for(const {id,type,length} of entries.values()){
+  for(const {id,type,count:total} of entries.values()){
     if(type==='samples')check(lists.has(id),'Orphan samples');
     if(type!=='ink')continue;
     let cursor=0;
     for(const [,first,count] of (intervals.get(id)||[]).sort((a,b)=>a[1]-b[1])){
       check(first===cursor,'Overlapping or missing point spans');cursor+=count;
     }
-    check(cursor===length/33,'Unreferenced geometry');
+    check(cursor===total,'Unreferenced geometry');
   }
   return {refs,lists};
 }
@@ -99,7 +101,7 @@ async function openDocument(input,options={}){
         let pos=0;
         for(const [id,first,n] of spans){
           if(!requested.has(id)){
-            const {length}=file.entries.get(id);used+=length;points+=length/33;
+            const {length,count}=file.entries.get(id);used+=length;points+=count;
             check(used<=budget.decoded&&points<=budget.points,'Point budget','LIMIT');
             requested.set(id,[]);
           }
@@ -122,8 +124,12 @@ async function openDocument(input,options={}){
       for(const jobs of requested.values())for(const job of jobs)job.target=copies.get(job.target);
       doc[PARTIAL]=true;
     }
+    async function geometry(id){
+      const {transform,count}=file.entries.get(id),data=await file.block(id,signal);
+      return transform===1?decodeColumns(data,count):decodePoints(data);
+    }
     for(const [id,jobs] of requested){
-      const block=decodePoints(await file.block(id,signal));
+      const block=await geometry(id);
       for(const {target,first,n,pos} of jobs)for(let i=0;i<n;i++)target.points[pos+i]=block[first+i];
     }
     if(lists.size){
@@ -138,6 +144,11 @@ async function openDocument(input,options={}){
         doc.recognitionProfile={...profile,symbols:{...profile.symbols,samples}};
       } else delete doc.recognitionProfile;
     }
+    if(file.major===2)await restoreAuxiliary(doc,file,(id,extra)=>{
+      const entry=file.entries.get(id);used+=entry.length;points+=entry.count+extra;
+      check(used<=budget.decoded&&points<=budget.points,'Auxiliary point budget','LIMIT');
+      return geometry(id);
+    },!select&&withSamples);
     signal?.throwIfAborted();return doc;
   }
   return {...file,materialize};

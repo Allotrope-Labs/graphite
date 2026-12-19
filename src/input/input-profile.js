@@ -1,13 +1,13 @@
 // No device probing: a profile describes interpretation, never transport.
 const PROFILES = Object.freeze({ dual:"Универсальный · две кнопки", huion:"Huion", wacom:"Wacom",
   surface:"Microsoft Surface", single:"Однокнопочное перо" });
-const KEYS = Object.freeze(Object.fromEntries([...Array.from({length:24}, (_,i)=>`F${i+1}`), "Space"].map(code=>[code,code])));
+const { BINDING_CODES } = require('./binding-codes');
 const INPUT_DEFAULTS = Object.freeze({profile:"dual", lower:"F9", upper:"F8", eraser:true,
   pan:true, pinch:true, inertia:true, undo:true, redo:true, palm:true, nativeDiagnostics:false});
 const INPUT_FIELDS = [
-  ["profile","Профиль устройства","Surface и однокнопочное перо: клик — действие, двойной клик — эскиз, удержание — быстрое редактирование.",PROFILES],
-  ["lower","Нижняя кнопка пера","Назначьте ту же клавишу в драйвере. Двигайте перо или мышь без нажатия ЛКМ. Для старого профиля выберите Space.",KEYS],
-  ["upper","Верхняя кнопка пера","Клик переключает эскиз, удержание 250 мс включает быстрое редактирование.",KEYS],
+  ["profile","Профиль устройства","Выберите свой планшет или тип пера. Профиль определяет, как Graphite реагирует на нажатия и удержание кнопок пера.",PROFILES],
+  ["lower","Нижняя кнопка пера","Подтверждение действия, переключение раздела Pie и перемещение холста.",BINDING_CODES],
+  ["upper","Верхняя кнопка пера","Клик переключает эскиз, удержание 250 мс включает быстрое редактирование.",BINDING_CODES],
   ["eraser","Аппаратный ластик","Обратный наконечник стирает штрихи при касании, без зигзага."],
   ["nativeDiagnostics","Диагностика Windows Native","Только на время записи отчёта: дополнительно проверить сигналы HID Windows. Для обычной работы достаточно Pointer Events."],
   ["pan","Навигация двумя пальцами","Перемещать холст вслед за двумя пальцами."],
@@ -27,4 +27,4 @@ function normalizeInput(input) {
   if (next.lower===next.upper) { next.lower=INPUT_DEFAULTS.lower; next.upper=INPUT_DEFAULTS.upper; }
   return Object.freeze(next);
 }
-module.exports = { INPUT_DEFAULTS, INPUT_FIELDS, normalizeInput, singleButton };
+module.exports = { INPUT_DEFAULTS, INPUT_FIELDS, PROFILES, normalizeInput, singleButton };

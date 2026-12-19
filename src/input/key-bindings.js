@@ -1,10 +1,13 @@
 const { INPUT_DEFAULTS } = require('./input-profile');
+const { physicalCode, modified, composing, numpadNavigation } = require('./binding-codes');
 function mapped(event, code) {
-  return event.code === code || (!event.code && code === 'Space' && event.key === ' ');
+  // Once held, the physical release still belongs to us after a Num Lock,
+  // modifier, focus or composition change.
+  return physicalCode(event) === code && (event.type==='keyup' || !numpadNavigation(event) && !composing(event));
 }
 function reserved(event, allowControl=false) {
   const el = event.target;
-  return event.isComposing || event.keyCode === 229 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+  return composing(event) || modified(event) ||
     el?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName || '') ||
     el?.closest?.("input, textarea, select, [contenteditable='true'], .modal-container, .menu, .cm-editor") ||
     (!allowControl && mapped(event,'Space') && (el?.closest?.("button, a, [role='button']") || /^(BUTTON|A)$/.test(el?.tagName || '')));

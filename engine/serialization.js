@@ -4,6 +4,8 @@ const {isImmutableSettings} = require('./immutable-settings');
 // geometry and sidecars, but may change record keys and stroke order in place.
 const records = new WeakMap();
 const profiles = new WeakMap();
+const exactRecords = new WeakMap();
+const exactProfiles = new WeakMap();
 const savedNodes = new WeakMap();
 const savedPages = new WeakMap();
 const {changedSlots}=require('./field-revisions');
@@ -108,7 +110,7 @@ function matches(record, saved) {
   if (keys.length !== saved.keys.length) return false;
   for (let i=0;i<keys.length;i++) {
     const key = keys[i];
-    if (key !== saved.keys[i] || record[key] !== saved.values[i]) return false;
+    if (key !== saved.keys[i] || !Object.is(record[key],saved.values[i])) return false;
   }
   return true;
 }
@@ -116,7 +118,7 @@ function matches(record, saved) {
 // Flush small blocks as we go. A final join of millions of token strings can
 // monopolize the renderer even when each preceding step is short.
 class Output {
-  constructor(blocks, collectText=true) { this.text=collectText?'':null; this.tokens=[]; this.size=0; this.blocks=blocks; }
+  constructor(blocks, collectText=true,exact=false) { this.text=collectText?'':null; this.tokens=[]; this.size=0; this.blocks=blocks;this.exact=exact; }
   append(text) { if(this.text!==null)this.text+=text; this.blocks?.push(text); }
   write(part) {
     if (this.size+part.length > 65536 || this.tokens.length > 4096) this.flush();
@@ -153,7 +155,8 @@ function* encode(value,out,depth=0,field='') {
       } else if (typeof item==='number' || item && typeof item.x==='number' && typeof item.y==='number' ||
           (field==='cells' || field==='boundary') && Array.isArray(item) && item.length===2) {
         const end=Math.min(i+256,value.length);
-        out.write(JSON.stringify(value.slice(i,end)).slice(1,-1));
+        const chunk=value.slice(i,end);
+        out.write((out.exact?require('./storage/primitives').stringify(chunk):JSON.stringify(chunk)).slice(1,-1));
         i=end;
       } else {
         yield* encode(item,out,depth+1);
@@ -172,37 +175,38 @@ function* encode(value,out,depth=0,field='') {
       first=false;
       out.write(JSON.stringify(key)); out.write(':');
       if (depth===0 && key==='recognitionProfile' && isImmutableSettings(item)) {
-        if (!profiles.has(item)) {
-          const profile = new Output([],false);
+        const cache=out.exact?exactProfiles:profiles;
+        if (!cache.has(item)) {
+          const profile = new Output([],false,out.exact);
           yield* encode(item,profile,depth+1,key);
           profile.flush();
-          profiles.set(item,profile.blocks);
+          cache.set(item,profile.blocks);
         }
-        yield* emitCached(out,profiles.get(item));
+        yield* emitCached(out,cache.get(item));
       } else yield* encode(item,out,depth+1,key);
     }
     out.write('}');
-  } else out.write(JSON.stringify(value) ?? 'null');
+  } else out.write(out.exact&&typeof value==='number'?require('./storage/primitives').stringify(value):JSON.stringify(value) ?? 'null');
 }
 
 function* encodeNode(node,out) {
-  const cached=records.get(node);
+  const cache=out.exact?exactRecords:records,cached=cache.get(node);
   if (cached && matches(node,cached.node) && node.strokes.length===cached.strokes.length &&
       node.strokes.every((stroke,i)=>matches(stroke,cached.strokes[i]))) {
     yield* emitCached(out,cached.blocks);
     return;
   }
-  const local=new Output([],false);
+  const local=new Output([],false,out.exact);
   const entry={node:snapshot(node),strokes:node.strokes.map(snapshot)};
   yield* encode(node,local,2);
   local.flush();
   entry.blocks=local.blocks;
-  records.set(node,entry);
+  cache.set(node,entry);
   yield* emitCached(out,entry.blocks);
 }
 
-function* serializeSteps(data,blocks) {
-  const out=new Output(blocks);
+function* serializeSteps(data,blocks,exact=false) {
+  const out=new Output(blocks,true,exact);
   yield* encode(data,out);
   return out.finish();
 }
