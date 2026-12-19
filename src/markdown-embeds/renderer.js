@@ -57,8 +57,8 @@ class MarkdownEmbedRenderer {
     if (this.view.drawing || this.hasContact) { this.pendingRefresh = true; return; }
     this.sync();
   }
-  viewport() {
-    if (this.view.flashcards) return this.view.flashcards.viewport();
+  viewport(layout = null) {
+    if (this.view.flashcards) return this.view.flashcards.viewport(layout);
     const v = this.view, rect = v.svg.getBoundingClientRect(), viewport = v.scrollEl.getBoundingClientRect();
     return { minX: v.canvasOrigin.x + (viewport.left - rect.left) / v.zoom, minY: v.canvasOrigin.y + (viewport.top - rect.top) / v.zoom,
       maxX: v.canvasOrigin.x + (viewport.right - rect.left) / v.zoom, maxY: v.canvasOrigin.y + (viewport.bottom - rect.top) / v.zoom };
@@ -251,7 +251,7 @@ class MarkdownEmbedRenderer {
     if (this.reading) this.maskReadingInk();
     // A viewport update can replace every visible page, including during
     // compositor-only coast. Render newcomers before retiring the old readers.
-    if (refreshReading && this.reading && !this.doc.hidden && !this.view.drawing && (!this.hasContact || this.canvasPointer)) { this.sync(); return; }
+    if (refreshReading && this.reading && !this.doc.hidden && !this.view.drawing && (!this.hasContact || this.canvasPointer)) { this.sync(undefined,viewport); return; }
     const cards = this.view.flashcards?.cards || [];
     for (const item of this.items.values()) {
       const source = bounds(item.basePolygon), box = bounds(item.polygon);
@@ -402,7 +402,7 @@ class MarkdownEmbedRenderer {
     if (this.view.foldEditor?.session) return false;
     this.setFoldOpen(item, true);
     if (this.reading) { this.syncVisibility(); if (this.focusReading(item)) return true; this.setFoldOpen(item, false, false); return false; }
-    this.exitReading(); this.returns.finish(); this.view.stopSmoothNavigation(); this.view.stopPanInertia(); this.view.cancelTimer();
+    this.exitReading(); this.returns.finish(); this.view.stopSmoothNavigation(); this.view.stopPanInertia(); this.view.pauseRecognition();
     this.view.flashcards?.cancelContact(); this.view.flashcards?.closeMenu(); this.view.strokeLinks?.reset();
     this.reading = { id, pages: new Map() };
     this.view.beginnerHint?.invalidate();

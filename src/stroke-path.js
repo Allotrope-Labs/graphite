@@ -103,7 +103,40 @@ function displayPathSegments(points, factors = []) {
   return segments;
 }
 
-function strokePathData(points, smooth = false) {
+// The complete path has no mutable tail. Write the same commands as InkPath
+// into reusable storage instead of allocating a string per coordinate.
+function bufferedInkPath(points, buffer) {
+  buffer.reset();
+  let count=0;
+  for (let i=0;i<=points.length;i++) {
+    // At most a tail and a new M, or a pair of L commands, per sample.
+    if (buffer.length+128>buffer.bytes.length) buffer.flush();
+    const b=points[i-1], c=points[i];
+    if (count && (!c || c.move)) {
+      buffer.command(76); // L
+      buffer.centerlinePoint(count===1 ? b.x+.01 : b.x,b.y);
+      count=0;
+    }
+    if (!c) break;
+    if (!count) {
+      if (i) buffer.command(77); else buffer.text('M ');
+      buffer.centerlinePoint(c.x,c.y);
+    } else {
+      if (count>1) {
+        const smooth=smoothDisplayTurn(points[i-2],b,c);
+        buffer.command(smooth ? 81 : 76); // Q or L
+        buffer.centerlinePoint(b.x,b.y);
+        if (smooth) buffer.bytes[buffer.length++]=32; else buffer.command(76);
+      } else buffer.command(76);
+      buffer.centerlinePoint((b.x+c.x)/2,(b.y+c.y)/2);
+    }
+    count++;
+  }
+  return buffer.data();
+}
+
+function strokePathData(points, smooth = false, buffer = null) {
+  if (smooth && buffer) return bufferedInkPath(points, buffer);
   if (smooth) return new InkPath(points).data();
   if (!points?.length) return "";
   let data = `M ${points[0].x} ${points[0].y}`;
@@ -112,4 +145,4 @@ function strokePathData(points, smooth = false) {
   return data;
 }
 
-module.exports = { InkPath, strokePathData, InkPathSegments, displayPathSegments, smoothDisplayTurn };
+module.exports = { InkPath, strokePathData, InkPathSegments, displayPathSegments, smoothDisplayTurn, svgNumber };

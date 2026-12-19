@@ -507,16 +507,14 @@
   flex-shrink: 0;
   margin: 0 auto;
   box-shadow: 0 0 0 1px var(--background-modifier-border), 0 8px 32px rgba(0, 0, 0, 0.15);
+  /* Chromium quantizes separate background periods independently. Keep both
+     rulings in one tile per axis so the half-cell can never drift on long sheets. */
   background-image:
-    linear-gradient(to right, var(--background-modifier-border) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--background-modifier-border) 1px, transparent 1px),
-    linear-gradient(to right, color-mix(in srgb, var(--background-modifier-border) 38%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, var(--background-modifier-border) 38%, transparent) 1px, transparent 1px);
-  background-size:
-    24px 24px,
-    24px 24px,
-    12px 12px,
-    12px 12px;
+    linear-gradient(to right, var(--background-modifier-border) 1px, transparent 1px 50%,
+      color-mix(in srgb, var(--background-modifier-border) 38%, transparent) 50% calc(50% + 1px), transparent calc(50% + 1px)),
+    linear-gradient(to bottom, var(--background-modifier-border) 1px, transparent 1px 50%,
+      color-mix(in srgb, var(--background-modifier-border) 38%, transparent) 50% calc(50% + 1px), transparent calc(50% + 1px));
+  background-size: 24px 24px;
 }
 
 .graphite-paper-margin {
@@ -985,12 +983,9 @@
   align-items: end;
   gap: 8px 16px;
   pointer-events: none;
-  /* Release the timer's space only after its fade completes. */
-  transition: padding-right 0s .25s;
 }
 /* The hint stays below menus. Only the controls and status need the HUD layer. */
 .graphite-hud, .graphite-tool-status, .graphite-pen-save-status { z-index: 10; }
-.graphite-timer:not(.is-hidden) ~ .graphite-bottom-bar { padding-right: 76px; transition-delay: 0s; }
 .graphite-hud { display: flex; align-items: center; gap: 8px; flex-wrap: wrap-reverse; }
 .graphite-hud-button {
   height: var(--input-height, 30px);
@@ -1055,23 +1050,22 @@
   .graphite-comments-slash, .graphite-comments-toggle.is-visible .graphite-comments-slash { transition: none; }
 }
 
-/* Keep the fade on the SVG group. A composited opacity transition on this
-   large surface can spend multiple frames rebuilding Chromium's layers. */
-@property --graphite-vdb-opacity {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
-}
-.graphite-debug-group {
-  --graphite-vdb-opacity: 0;
-  opacity: var(--graphite-vdb-opacity);
-  visibility: hidden;
+/* An independent, scroll-clipped SVG lets the compositor fade the field
+   graphics without repainting the pressure paths on every frame. */
+.graphite-debug-surface {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  contain: strict;
+  opacity: 0;
   pointer-events: none;
-  transition: --graphite-vdb-opacity 120ms cubic-bezier(.4,0,.6,1), visibility 0s linear 120ms;
+  transition: opacity 120ms cubic-bezier(.4,0,.6,1);
 }
-.graphite-debug-group.is-vdb-visible { --graphite-vdb-opacity: 1; visibility: visible; transition-delay: 0s; }
+.graphite-debug-surface:is(.is-preparing, .is-vdb-visible) { will-change: opacity; }
+.graphite-debug-surface.is-vdb-visible { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
-  .graphite-debug-group { transition: none; }
+  .graphite-debug-surface { transition: none; }
 }
 
 .graphite-node-debug,
@@ -1349,69 +1343,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .graphite-canvas-chooser, .graphite-canvas-chooser *, .graphite-release-container, .graphite-release-container * { animation: none !important; transition: none !important; }
-}
-
-.graphite-timer {
-  position: absolute;
-  right: 24px;
-  bottom: 24px;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 50%;
-  background: var(--background-secondary);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
-  pointer-events: none;
-  opacity: 1;
-  transition: opacity 0.25s ease, transform 0.25s ease;
-}
-
-.graphite-timer.is-hidden {
-  opacity: 0;
-  transform: translateY(8px) scale(0.9);
-}
-
-.graphite-timer svg {
-  position: absolute;
-  inset: 4px;
-  width: 48px;
-  height: 48px;
-  transform: rotate(-90deg);
-}
-
-.graphite-timer circle {
-  fill: none;
-  stroke-width: 3;
-}
-
-.graphite-timer-bg {
-  stroke: var(--background-modifier-border);
-}
-
-.graphite-timer-ring {
-  stroke: var(--interactive-accent);
-  stroke-linecap: round;
-  transition: stroke 0.2s ease;
-}
-
-.graphite-timer-text {
-  position: relative;
-  color: var(--text-normal);
-  font-size: 14px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.graphite-timer.is-done .graphite-timer-ring {
-  stroke: var(--color-green, var(--interactive-accent));
-}
-
-.graphite-timer.is-done .graphite-timer-text {
-  color: var(--color-green, var(--interactive-accent));
 }
 
 .graphite-recognized-text {

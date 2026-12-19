@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.4] - 2026-12-19
+
+### Changed
+
+- Update ink fields as you write and animate ellipse growth around enclosed handwriting.
+- Reuse visible ink and field geometry during camera movement, selection previews and Quick Edit. Large moves and spacing adjustments preview before committing a single history step.
+
 ## [0.20.1] - 2026-12-16
 
 ### Added

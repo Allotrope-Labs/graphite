@@ -1161,6 +1161,75 @@ var require_callouts = __commonJS((exports2, module2) => {
   module2.exports = { CALLOUT_OPACITY, normalizeCallout, setRectangleCallout };
 });
 
+// engine/immutable-settings.js
+var require_immutable_settings = __commonJS((exports2, module2) => {
+  var frozen = new WeakSet;
+  var packedCosts = new WeakMap;
+  function measure(value, seen = new Set) {
+    if (seen.has(value))
+      return 0;
+    seen.add(value);
+    let bytes = 48;
+    for (const child of Object.values(value)) {
+      bytes += typeof child === "string" ? child.length * 2 : 8;
+      if (child && typeof child === "object")
+        bytes += measure(child, seen);
+    }
+    return bytes;
+  }
+  function freezeSettings(value) {
+    if (!value || typeof value !== "object" || frozen.has(value))
+      return value;
+    frozen.add(value);
+    for (const child of Object.values(value))
+      freezeSettings(child);
+    if (value && !Array.isArray(value))
+      for (const key of ["samples", "defaultTemplates", "templates"]) {
+        const array = value[key];
+        if (Array.isArray(array) && !packedCosts.has(array))
+          packedCosts.set(array, measure(array));
+      }
+    return Object.freeze(value);
+  }
+  function isImmutableSettings(value) {
+    return frozen.has(value);
+  }
+  function accountSamples(points) {
+    if (points?.length && !packedCosts.has(points))
+      packedCosts.set(points, measure(points));
+  }
+  var sampleBlocks = new WeakSet;
+  function sealPoints(points, moves) {
+    if (sampleBlocks.has(points))
+      return points;
+    if (moves === undefined) {
+      moves = 0;
+      for (const point of points) {
+        if (point.move)
+          moves++;
+        Object.freeze(point);
+      }
+    }
+    packedCosts.set(points, 48 + 88 * points.length + 8 * moves);
+    sampleBlocks.add(points);
+    return Object.freeze(points);
+  }
+  function sealFactors(factors) {
+    packedCosts.set(factors, 48 + 8 * factors.length);
+    sampleBlocks.add(factors);
+    return Object.freeze(factors);
+  }
+  module2.exports = {
+    freezeSettings,
+    isImmutableSettings,
+    accountSamples,
+    packedCost: (value) => packedCosts.get(value),
+    sealPoints,
+    sealFactors,
+    isSampleBlock: (value) => sampleBlocks.has(value)
+  };
+});
+
 // engine/ink-sources.js
 var require_ink_sources = __commonJS((exports2, module2) => {
   function inkSources(strokes) {
@@ -2012,7 +2081,7 @@ var require_stroke_selection = __commonJS((exports2, module2) => {
           this.buckets.get(key).push(stroke);
         }
     }
-    relocate(stroke, previous) {
+    remove(stroke, previous = this.bounds(stroke)) {
       const range = this.range(previous);
       if (!range.every(Number.isSafeInteger) || (range[2] - range[0] + 1) * (range[3] - range[1] + 1) > 2048) {
         this.large = this.large.filter((value) => value !== stroke);
@@ -2028,6 +2097,9 @@ var require_stroke_selection = __commonJS((exports2, module2) => {
             if (!bucket.length)
               this.buckets.delete(key);
           }
+    }
+    relocate(stroke, previous) {
+      this.remove(stroke, previous);
       this.add(stroke);
     }
     range(box) {
@@ -2183,6 +2255,7 @@ var require_stroke_selection = __commonJS((exports2, module2) => {
 var require_geometry = __commonJS((exports2, module2) => {
   var { computeBBox, bboxOfStrokes, closestPointOnSegment } = require_geometry2();
   var { ellipseContainsStroke } = require_primitives();
+  var { isSampleBlock, sealPoints } = require_immutable_settings();
   function distanceToPath(p, points) {
     let best = Infinity;
     for (let i = 0;i < points.length; i++) {
@@ -2295,6 +2368,11 @@ var require_geometry = __commonJS((exports2, module2) => {
       ry: value.ry * scale
     };
     const result = { ...stroke, points: stroke.points.map(p), manualTransform: true };
+    if (isSampleBlock(stroke.points))
+      sealPoints(result.points);
+    delete result.recognitionPending;
+    delete result.pendingPrimitive;
+    delete result.writingPending;
     if (Number.isFinite(stroke.length))
       result.length = stroke.length * scale;
     result.bbox = computeBBox(result.points);
@@ -2358,7 +2436,7 @@ var require_geometry = __commonJS((exports2, module2) => {
 
 // engine/primitives.js
 var require_primitives = __commonJS((exports2, module2) => {
-  var { computeBBox, strokeLength } = require_geometry2();
+  var { computeBBox, strokeLength, hasPenLift, takePathDistances } = require_geometry2();
   var { continuousArrow } = require_arrows();
   var { magnetizeStroke, magnetizeLineEnd } = require_paper();
   var { numericStroke } = require_ink_guard();
@@ -2492,7 +2570,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 2) {
       return null;
     }
-    if (stroke.points.some((p) => p.move))
+    if (hasPenLift(stroke.points))
       return null;
     stroke = analysisStroke(stroke);
     const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
@@ -2862,7 +2940,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
       return null;
     }
-    if (stroke.points.some((p) => p.move))
+    if (hasPenLift(stroke.points))
       return null;
     stroke = analysisStroke(stroke);
     const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
@@ -3209,8 +3287,8 @@ var require_primitives = __commonJS((exports2, module2) => {
     return snapped;
   }
   function resamplePath(points, count = 128) {
-    const distances = [0];
-    for (let index = 1;index < points.length; index += 1) {
+    const distances = takePathDistances(points) || [0];
+    for (let index = distances.length;index < points.length; index += 1) {
       distances.push(distances[index - 1] + Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y));
     }
     const total = distances[distances.length - 1];
@@ -3392,7 +3470,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 3) {
       return null;
     }
-    if (stroke.points.some((p) => p.move))
+    if (hasPenLift(stroke.points))
       return null;
     stroke = analysisStroke(stroke);
     const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
@@ -3679,7 +3757,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
       return null;
     }
-    if (stroke.points.some((p) => p.move))
+    if (hasPenLift(stroke.points))
       return null;
     stroke = analysisStroke(stroke);
     const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
@@ -4424,35 +4502,6 @@ var require_checkboxes = __commonJS((exports2, module2) => {
   module2.exports = { MIN_CHECKBOX_CELLS, MAX_CHECKBOX_CELLS, fitCheckbox, checkboxPoints, checkboxTarget, applyCheckboxMark, normalizeCheckbox, markKind };
 });
 
-// engine/field-policy.js
-var require_field_policy = __commonJS((exports2, module2) => {
-  var CONTENT_PRIMITIVES = new Set(["symbol", "wave", "checkbox"]);
-  var BARRIER_PRIMITIVES = new Set(["line", "angle", "open-rectangle", "rectangle", "ellipse"]);
-  function isFieldBarrier(item) {
-    if (!item)
-      return false;
-    if (CONTENT_PRIMITIVES.has(item.primitive) || item.primitive === "arrow")
-      return false;
-    return BARRIER_PRIMITIVES.has(item.primitive) || item.kind === "line" || item.barrier === true;
-  }
-  function isFieldContent(stroke) {
-    return !isFieldBarrier(stroke) && (!stroke.primitive || CONTENT_PRIMITIVES.has(stroke.primitive));
-  }
-  function fieldContentStrokes(node) {
-    if (node.topology)
-      return node.topology.parts.flatMap((part) => fieldContentStrokes({
-        ...part.descriptor,
-        strokes: node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id))
-      }));
-    if (node.primitive)
-      return CONTENT_PRIMITIVES.has(node.primitive) ? node.strokes : [];
-    if (isFieldBarrier(node) || ![undefined, "text", "drawing", "symbol", "shape"].includes(node.kind))
-      return [];
-    return node.strokes.filter(isFieldContent);
-  }
-  module2.exports = { isFieldBarrier, isFieldContent, fieldContentStrokes };
-});
-
 // engine/cooperative.js
 var require_cooperative = __commonJS((exports2, module2) => {
   class Cancelled extends Error {
@@ -4509,12 +4558,599 @@ var require_cooperative = __commonJS((exports2, module2) => {
   module2.exports = { Cancelled, drain, cooperate, equalValue, yieldToHost };
 });
 
+// engine/clustering.js
+var require_clustering = __commonJS((exports2, module2) => {
+  var {
+    bboxOfStrokes,
+    bboxGapX,
+    bboxGapY,
+    strokeGroupAngle,
+    preparedMoment,
+    createId,
+    median,
+    parseCellKey,
+    strokeSeparation,
+    strokeTimeGap,
+    strokeStartTime,
+    strokeEndTime,
+    strokeTimeKnown
+  } = require_geometry2();
+  var { marginX, samePaperRegion } = require_paper();
+  var CLUSTER_DEFAULTS = {
+    xRadiusFast: 64,
+    xRadiusSlow: 24,
+    yRadius: 20,
+    fastTimeGapMs: 400,
+    lineTolerancePx: 16
+  };
+  function barrierBlocksPair(a, b, options) {
+    if (a.sketch)
+      return false;
+    const barrierCells = options.barrierCells;
+    if (!barrierCells || barrierCells.size === 0) {
+      return false;
+    }
+    const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
+    const minCx = Math.floor(Math.min(a.bbox.minX, b.bbox.minX) / cellSize);
+    const minCy = Math.floor(Math.min(a.bbox.minY, b.bbox.minY) / cellSize);
+    const maxCx = Math.floor(Math.max(a.bbox.maxX, b.bbox.maxX) / cellSize);
+    const maxCy = Math.floor(Math.max(a.bbox.maxY, b.bbox.maxY) / cellSize);
+    if ((maxCx - minCx + 1) * (maxCy - minCy + 1) < barrierCells.size && [minCx, minCy, maxCx, maxCy].every(Number.isSafeInteger)) {
+      for (let x = minCx;x <= maxCx; x++)
+        for (let y = minCy;y <= maxCy; y++) {
+          if (barrierCells.has(`${x},${y}`))
+            return true;
+        }
+      return false;
+    }
+    for (const key of barrierCells) {
+      const [cx, cy] = parseCellKey(key);
+      if (cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function shouldMerge(a, b, options, probe = false) {
+    if (!!a.sketch !== !!b.sketch)
+      return false;
+    if (!samePaperRegion(a, b, options.canvas))
+      return false;
+    const gap = strokeTimeGap(a, b);
+    const scale = a.sketch ? 0.5 : 1;
+    const radiusX = (gap <= options.fastTimeGapMs ? options.xRadiusFast : options.xRadiusSlow) * scale;
+    const radiusY = options.yRadius * scale;
+    const minX = bboxGapX(a.bbox, b.bbox) / radiusX;
+    const minY = bboxGapY(a.bbox, b.bbox) / radiusY;
+    if (minX * minX + minY * minY > 1 || barrierBlocksPair(a, b, options))
+      return false;
+    if (a.points.length > 1024 || b.points.length > 1024) {
+      const limit = Math.min(radiusX, radiusY);
+      if (limit >= 1 && a.points.length && b.points.length) {
+        const stepsA = Math.min(a.points.length - 1, 32), stepsB = Math.min(b.points.length - 1, 32);
+        for (let i = 0;i <= stepsA; i++) {
+          const p = a.points[Math.floor(i * (a.points.length - 1) / (stepsA || 1))];
+          for (let j = 0;j <= stepsB; j++) {
+            const q = b.points[Math.floor(j * (b.points.length - 1) / (stepsB || 1))];
+            if (Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(q.x), Math.abs(q.y)) < 1e9 && Math.hypot(p.x - q.x, p.y - q.y) < limit * 0.99)
+              return true;
+          }
+        }
+      }
+      if (probe)
+        return null;
+    }
+    const separation = strokeSeparation(a, b);
+    const nx = Math.abs(separation.dx) / radiusX;
+    const ny = Math.abs(separation.dy) / radiusY;
+    return nx * nx + ny * ny <= 1;
+  }
+  function clusterStrokes(strokes, options = {}) {
+    return require_cooperative().drain(clusterSteps(strokes, options));
+  }
+  function* clusterSteps(strokes, options = {}) {
+    const config = {
+      xRadiusFast: Number.isFinite(options.xRadiusFast) ? options.xRadiusFast : CLUSTER_DEFAULTS.xRadiusFast,
+      xRadiusSlow: Number.isFinite(options.xRadiusSlow) ? options.xRadiusSlow : CLUSTER_DEFAULTS.xRadiusSlow,
+      yRadius: Number.isFinite(options.yRadius) ? options.yRadius : CLUSTER_DEFAULTS.yRadius,
+      fastTimeGapMs: Number.isFinite(options.fastTimeGapMs) ? options.fastTimeGapMs : CLUSTER_DEFAULTS.fastTimeGapMs,
+      barrierCells: options.barrierCells || null,
+      canvas: options.canvas,
+      cellSize: Number.isFinite(options.cellSize) ? options.cellSize : 32
+    };
+    const grid = options.grid || null;
+    const indexById = new Map;
+    for (let i = 0;i < strokes.length; i += 1) {
+      indexById.set(strokes[i].id, i);
+    }
+    const parent = strokes.map((_, index) => index);
+    const find = (index) => {
+      let root = index;
+      while (parent[root] !== root) {
+        root = parent[root];
+      }
+      while (parent[index] !== index) {
+        const next = parent[index];
+        parent[index] = root;
+        index = next;
+      }
+      return root;
+    };
+    const union = (a, b) => {
+      const rootA = find(a);
+      const rootB = find(b);
+      if (rootA !== rootB) {
+        parent[rootB] = rootA;
+      }
+    };
+    const searchRadius = Math.max(config.xRadiusFast, config.xRadiusSlow, config.yRadius);
+    const owners = grid?.ownerLookup ?? grid?.owners;
+    const cache = owners instanceof Map && !config.barrierCells && options.appendCache;
+    const settings = cache && [
+      grid,
+      grid.cellSize,
+      config.xRadiusFast,
+      config.xRadiusSlow,
+      config.yRadius,
+      config.fastTimeGapMs,
+      config.canvas?.mode,
+      marginX(config.canvas),
+      config.canvas?.cellSize
+    ];
+    const reuse = cache && cache.refs && cache.refs.length <= strokes.length && settings.every((value, i) => value === cache.settings[i]) && cache.refs.every((ref, i) => {
+      const s = strokes[i], b = s.bbox, cells = owners.get(s.id);
+      return ref.stroke === s && ref.id === s.id && ref.points === s.points && ref.sketch === s.sketch && ref.start === strokeStartTime(s) && ref.end === strokeEndTime(s) && ref.known === strokeTimeKnown(s) && ref.cells === cells && ref.cellCount === cells?.size && ref.minX === b.minX && ref.maxX === b.maxX && ref.minY === b.minY && ref.maxY === b.maxY;
+    });
+    const prefix = reuse ? cache.refs.length : 0;
+    if (prefix) {
+      for (let i = 0;i < prefix; i++)
+        parent[i] = cache.parent[i];
+      for (let j = prefix;j < strokes.length; j++) {
+        const stroke = strokes[j];
+        for (let i = 0;i < prefix; i++) {
+          const previous = strokes[i];
+          if (find(i) === find(j) || bboxGapX(previous.bbox, stroke.bbox) > searchRadius || bboxGapY(previous.bbox, stroke.bbox) > searchRadius)
+            continue;
+          if (grid.queryOwnersInBBox(previous.bbox, searchRadius).has(stroke.id) && shouldMerge(previous, stroke, config))
+            union(i, j);
+        }
+      }
+    }
+    for (let i = prefix;i + 1 < strokes.length; i += 1) {
+      yield;
+      const stroke = strokes[i];
+      if (!grid) {
+        for (let j = i + 1;j < strokes.length; j += 1) {
+          if (j % 64 === 0)
+            yield;
+          if (shouldMerge(stroke, strokes[j], config)) {
+            union(i, j);
+          }
+        }
+        continue;
+      }
+      const candidates = grid.queryOwnersInBBox(stroke.bbox, searchRadius);
+      let processed = 0;
+      for (const ownerId of candidates) {
+        if (++processed % 64 === 0)
+          yield;
+        const j = indexById.get(ownerId);
+        if (j === undefined || j <= i) {
+          continue;
+        }
+        if (find(i) !== find(j) && shouldMerge(stroke, strokes[j], config)) {
+          union(i, j);
+        }
+      }
+    }
+    const groups = new Map;
+    for (let i = 0;i < strokes.length; i += 1) {
+      const root = find(i);
+      if (!groups.has(root)) {
+        groups.set(root, []);
+      }
+      groups.get(root).push(strokes[i]);
+    }
+    if (cache) {
+      cache.settings = settings;
+      cache.parent = parent;
+      cache.refs = strokes.map((s, i) => {
+        if (i < prefix)
+          return cache.refs[i];
+        const cells = owners.get(s.id);
+        return {
+          stroke: s,
+          id: s.id,
+          points: s.points,
+          sketch: s.sketch,
+          start: strokeStartTime(s),
+          end: strokeEndTime(s),
+          known: strokeTimeKnown(s),
+          cells,
+          cellCount: cells?.size,
+          ...s.bbox
+        };
+      });
+    }
+    return Array.from(groups.values());
+  }
+  var moments = new WeakMap;
+  function accumulate(a, b) {
+    if (!b.n)
+      return;
+    const n = a.n + b.n, dx = b.x - a.x, dy = b.y - a.y, weight = a.n * b.n / n;
+    a.xx += b.xx + dx * dx * weight;
+    a.yy += b.yy + dy * dy * weight;
+    a.xy += b.xy + dx * dy * weight;
+    a.x += dx * b.n / n;
+    a.y += dy * b.n / n;
+    a.n = n;
+  }
+  function lineAngle(strokes) {
+    if (strokes.length < 16)
+      return strokeGroupAngle(strokes);
+    const total = { n: 0, x: 0, y: 0, xx: 0, yy: 0, xy: 0 };
+    for (const { points } of strokes) {
+      let m = preparedMoment(points) || moments.get(points);
+      if (!m) {
+        m = { n: 0, x: 0, y: 0, xx: 0, yy: 0, xy: 0 };
+        for (const { x, y } of points)
+          accumulate(m, { n: 1, x, y, xx: 0, yy: 0, xy: 0 });
+        moments.set(points, m);
+      }
+      accumulate(total, m);
+    }
+    const { xx, xy, yy } = total;
+    if (Math.abs(xx - yy) + Math.abs(xy) < (xx + yy) * 0.000000000001)
+      return strokeGroupAngle(strokes);
+    return 0.5 * Math.atan2(2 * xy, xx - yy) * 180 / Math.PI;
+  }
+  function buildLines(strokes, options = {}) {
+    const tolerance = Number.isFinite(options.lineTolerancePx) ? options.lineTolerancePx : CLUSTER_DEFAULTS.lineTolerancePx;
+    const sorted = strokes.slice().sort((a, b) => a.bbox.maxY - b.bbox.maxY || a.bbox.minX - b.bbox.minX);
+    const groups = [];
+    for (const stroke of sorted) {
+      let best = groups.at(-1);
+      if (!best || stroke.bbox.maxY - best.baselineValue > tolerance) {
+        best = { strokes: [], bottoms: [], baselineValue: stroke.bbox.maxY };
+        groups.push(best);
+      }
+      best.strokes.push(stroke);
+      best.bottoms.push(stroke.bbox.maxY);
+      const middle = best.bottoms.length >> 1;
+      best.baselineValue = best.bottoms.length % 2 ? best.bottoms[middle] : (best.bottoms[middle - 1] + best.bottoms[middle]) / 2;
+    }
+    const lines = groups.map((group) => {
+      return {
+        id: createId("line"),
+        strokeIds: group.strokes.map((stroke) => stroke.id),
+        bbox: bboxOfStrokes(group.strokes),
+        baseline: group.baselineValue,
+        angle: lineAngle(group.strokes)
+      };
+    });
+    lines.sort((a, b) => a.baseline - b.baseline || a.bbox.minX - b.bbox.minX);
+    return lines;
+  }
+  function summarizeCluster(strokes, options = {}) {
+    const lines = buildLines(strokes, options);
+    let angle = 0;
+    let weight = 0;
+    for (const line of lines) {
+      const lineWeight = Math.max(1, line.strokeIds.length);
+      angle += line.angle * lineWeight;
+      weight += lineWeight;
+    }
+    if (weight > 0) {
+      angle /= weight;
+    }
+    return {
+      lines,
+      angle,
+      baseline: lines.length > 0 ? median(lines.map((line) => line.baseline)) : 0
+    };
+  }
+  module2.exports = {
+    CLUSTER_DEFAULTS,
+    buildLines,
+    clusterSteps,
+    clusterStrokes,
+    shouldMerge,
+    summarizeCluster
+  };
+});
+
+// engine/tools/field-topology.js
+var require_field_topology = __commonJS((exports2, module2) => {
+  var { createId, bboxOfStrokes, unionBBox, rasterizeStroke, pointToBBoxDistanceSq } = require_geometry2();
+  var { summarizeCluster } = require_clustering();
+  var copy = (value) => JSON.parse(JSON.stringify(value));
+  var point = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+  function splitByPart(strokes, parts) {
+    const buckets = parts.map(() => []), owners = new Map;
+    for (let i = 0;i < parts.length; i++)
+      for (const id of parts[i].strokeIds) {
+        const prior = owners.get(id);
+        if (prior === undefined)
+          owners.set(id, i);
+        else if (prior !== i)
+          return parts.map((part) => {
+            const ids = new Set(part.strokeIds);
+            return strokes.filter((stroke) => ids.has(stroke.id));
+          });
+      }
+    for (const stroke of strokes) {
+      const i = owners.get(stroke.id);
+      if (i !== undefined)
+        buckets[i].push(stroke);
+    }
+    return buckets;
+  }
+  function normalizeTopology(raw, strokes) {
+    if (!raw || !Array.isArray(raw.parts))
+      return null;
+    const available = new Set(strokes.map((stroke) => stroke.id)), used = new Set, ids = new Set;
+    const parts = [];
+    for (const part of raw.parts) {
+      if (!part || typeof part.id !== "string" || ids.has(part.id))
+        continue;
+      const strokeIds = (Array.isArray(part.strokeIds) ? part.strokeIds : []).filter((id) => available.has(id) && !used.has(id));
+      if (!strokeIds.length)
+        continue;
+      ids.add(part.id);
+      strokeIds.forEach((id) => used.add(id));
+      const descriptor = part.descriptor && typeof part.descriptor === "object" ? copy(part.descriptor) : {};
+      for (const key of ["strokes", "topology", "vdb"])
+        delete descriptor[key];
+      if (descriptor.arrowTargetStrokeId != null && !available.has(descriptor.arrowTargetStrokeId))
+        descriptor.arrowTargetStrokeId = null;
+      parts.push({ id: part.id, strokeIds, descriptor });
+    }
+    const missing = strokes.filter((stroke) => !used.has(stroke.id)).map((stroke) => stroke.id);
+    if (missing.length)
+      parts.push({ id: createId("part"), strokeIds: missing, descriptor: { kind: "drawing" } });
+    const partIds2 = new Set(parts.map((part) => part.id)), joins = [], joinIds = new Set;
+    for (const join of Array.isArray(raw.joins) ? raw.joins : []) {
+      if (!join || !partIds2.has(join.fromPartId) || !partIds2.has(join.toPartId) || join.fromPartId === join.toPartId || !["bridge", "tether"].includes(join.kind) || !point(join.a) || !point(join.b))
+        continue;
+      const id = typeof join.id === "string" ? join.id : createId("join");
+      if (joinIds.has(id))
+        continue;
+      joinIds.add(id);
+      joins.push({
+        id,
+        kind: join.kind,
+        fromPartId: join.fromPartId,
+        toPartId: join.toPartId,
+        a: { x: join.a.x, y: join.a.y },
+        b: { x: join.b.x, y: join.b.y }
+      });
+    }
+    return { parts, joins };
+  }
+  function topologyOf(node) {
+    if (node.topology)
+      return normalizeTopology(node.topology, node.strokes);
+    const { strokes, vdb, topology, id, ...descriptor } = node;
+    if (node.arrowAttachmentResolved)
+      descriptor.arrowTargetStrokeId = null;
+    return { parts: [{ id, strokeIds: strokes.map((stroke) => stroke.id), descriptor: copy(descriptor) }], joins: [] };
+  }
+  function partIds(node) {
+    return new Set(node.topology?.parts.map((part) => part.id) || [node.id]);
+  }
+  function normalizeSeparations(raw) {
+    return (Array.isArray(raw) ? raw : []).filter((item) => item && Array.isArray(item.leftPartIds) && Array.isArray(item.rightPartIds)).map((item) => ({
+      id: typeof item.id === "string" ? item.id : createId("separation"),
+      leftPartIds: [...new Set(item.leftPartIds.filter((id) => typeof id === "string"))],
+      rightPartIds: [...new Set(item.rightPartIds.filter((id) => typeof id === "string"))]
+    })).filter((item) => item.leftPartIds.length && item.rightPartIds.length);
+  }
+  function canAutoMerge(a, b, separations, newNodeIds = new Set) {
+    a = Array.isArray(a) ? a : [a];
+    b = Array.isArray(b) ? b : [b];
+    if (a.some((node) => node.autoMergeLocked) && b.some((node) => !newNodeIds.has(node.id)) || b.some((node) => node.autoMergeLocked) && a.some((node) => !newNodeIds.has(node.id)))
+      return false;
+    const left = new Set(a.flatMap((node) => [...partIds(node)]));
+    const right = new Set(b.flatMap((node) => [...partIds(node)]));
+    return !separations.some((item) => item.leftPartIds.some((id) => left.has(id)) && item.rightPartIds.some((id) => right.has(id)) || item.rightPartIds.some((id) => left.has(id)) && item.leftPartIds.some((id) => right.has(id)));
+  }
+  function inheritTopology(group) {
+    const protectedNodes = group.filter((node) => node.topology || node.autoMergeLocked || node.primitive || node.strokes.some((stroke) => stroke.primitive));
+    if (!protectedNodes.length)
+      return null;
+    const topologies = protectedNodes.map(topologyOf);
+    const parts = topologies.flatMap((t) => t.parts), joins = topologies.flatMap((t) => t.joins);
+    const allStrokes = group.flatMap((node) => node.strokes);
+    const byId = new Map(allStrokes.map((stroke) => [stroke.id, stroke]));
+    const boxes = new Map, changed = new Set;
+    const unique = allStrokes.length === byId.size;
+    const bounds = (part) => {
+      if (!boxes.has(part)) {
+        const ids = new Set(part.strokeIds);
+        boxes.set(part, bboxOfStrokes(unique ? part.strokeIds.map((id) => byId.get(id)) : allStrokes.filter((s) => ids.has(s.id))));
+      }
+      return boxes.get(part);
+    };
+    for (const node of group.filter((node2) => !protectedNodes.includes(node2))) {
+      const contentParts = parts.filter((part) => !part.descriptor.primitive && !!byId.get(part.strokeIds[0])?.sketch === !!node.strokes[0]?.sketch);
+      if (!contentParts.length) {
+        parts.push(...topologyOf(node).parts);
+        continue;
+      }
+      for (const stroke of node.strokes) {
+        const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
+        let best = contentParts[0], distance = Infinity;
+        for (const part of contentParts) {
+          const bbox = bounds(part);
+          const next = pointToBBoxDistanceSq(center.x, center.y, bbox);
+          if (next < distance) {
+            best = part;
+            distance = next;
+          }
+        }
+        if (unique)
+          boxes.set(best, unionBBox(bounds(best), stroke.bbox));
+        else
+          boxes.delete(best);
+        best.strokeIds.push(stroke.id);
+        changed.add(best);
+      }
+    }
+    if (changed.size) {
+      const updates = [...changed], groups = splitByPart(allStrokes, updates);
+      updates.forEach((part, i) => {
+        for (const key of ["recognizedText", "recognition", "renderMode"])
+          delete part.descriptor[key];
+        if (part.descriptor.kind === "text")
+          Object.assign(part.descriptor, summarizeCluster(groups[i]));
+      });
+    }
+    return { parts, joins };
+  }
+  function remapNodeReferences(nodes, idMap) {
+    const remap = (node) => {
+      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
+        if (idMap.has(node[key])) {
+          node[key] = idMap.get(node[key]);
+          if (key === "targetNodeId")
+            node.targetLineId = null;
+        }
+      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
+        if (Array.isArray(node[key])) {
+          node[key] = [...new Set(node[key].map((id) => idMap.get(id) || id).filter((id) => id !== node.id))];
+        }
+    };
+    for (const node of nodes) {
+      remap(node);
+      if (node.topology)
+        node.topology = { ...node.topology, parts: node.topology.parts.map((part) => {
+          const descriptor = { ...part.descriptor };
+          remap(descriptor);
+          return { ...part, descriptor };
+        }) };
+    }
+  }
+  function topologyCells(document, node, options) {
+    const cells = new Set;
+    const groups = splitByPart(node.strokes, node.topology.parts);
+    for (const [i, part] of node.topology.parts.entries()) {
+      const strokes = groups[i];
+      const descriptor = { ...part.descriptor, strokes, bbox: bboxOfStrokes(strokes) };
+      for (const key of document.computeNodeCells(descriptor, options, part))
+        cells.add(key);
+    }
+    for (const join of node.topology.joins)
+      if (join.kind === "bridge") {
+        for (const key of rasterizeStroke([join.a, join.b], document.cellSize))
+          cells.add(key);
+      }
+    return cells;
+  }
+  function remapSplitReferences(document, splits) {
+    const nodes = new Map(document.nodes.map((node) => [node.id, node]));
+    const update = (node) => {
+      let result = node;
+      const assign = (key, value) => {
+        if (result === node)
+          result = { ...node };
+        result[key] = value;
+      };
+      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
+        if (node[key]?.some((id) => splits.has(id))) {
+          assign(key, [...new Set(node[key].flatMap((id) => splits.get(id) || [id]).filter((id) => id !== node.id))]);
+        }
+      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
+        if (splits.has(node[key])) {
+          const point2 = { x: (node.bbox.minX + node.bbox.maxX) / 2, y: (node.bbox.minY + node.bbox.maxY) / 2 };
+          const candidates = splits.get(node[key]).map((id) => nodes.get(id)).filter((item) => item && item.id !== node.id);
+          candidates.sort((a, b) => pointToBBoxDistanceSq(point2.x, point2.y, a.bbox) - pointToBBoxDistanceSq(point2.x, point2.y, b.bbox));
+          assign(key, candidates[0]?.id || null);
+          if (key === "targetNodeId")
+            assign("targetLineId", null);
+        }
+      if (node.topology) {
+        const parts = node.topology.parts.map((part) => {
+          const descriptor = update(part.descriptor);
+          return descriptor === part.descriptor ? part : { ...part, descriptor };
+        });
+        if (parts.some((part, i) => part !== node.topology.parts[i]))
+          assign("topology", { ...node.topology, parts });
+      }
+      return result;
+    };
+    document.nodes = document.nodes.map(update);
+    document.contentReserves = document.contentReserves.map((reserve) => {
+      const next = reserve.nodes.map(update);
+      return next.some((node, i) => node !== reserve.nodes[i]) ? { ...reserve, nodes: next } : reserve;
+    });
+  }
+  function pruneTopology(node) {
+    if (!node.topology)
+      return;
+    node.topology = normalizeTopology(node.topology, node.strokes);
+  }
+  function partNode(node, part, strokes) {
+    return {
+      ...copy(part.descriptor || {}),
+      id: part.id,
+      strokes,
+      bbox: bboxOfStrokes(strokes),
+      createdAt: node.createdAt
+    };
+  }
+  module2.exports = {
+    copy,
+    normalizeTopology,
+    topologyOf,
+    partIds,
+    splitByPart,
+    normalizeSeparations,
+    canAutoMerge,
+    inheritTopology,
+    remapNodeReferences,
+    remapSplitReferences,
+    topologyCells,
+    pruneTopology,
+    partNode
+  };
+});
+
+// engine/field-policy.js
+var require_field_policy = __commonJS((exports2, module2) => {
+  var CONTENT_PRIMITIVES = new Set(["symbol", "wave", "checkbox"]);
+  var BARRIER_PRIMITIVES = new Set(["line", "angle", "open-rectangle", "rectangle", "ellipse"]);
+  function isFieldBarrier(item) {
+    if (!item)
+      return false;
+    if (CONTENT_PRIMITIVES.has(item.primitive) || item.primitive === "arrow")
+      return false;
+    return BARRIER_PRIMITIVES.has(item.primitive) || item.kind === "line" || item.barrier === true;
+  }
+  function isFieldContent(stroke) {
+    return !isFieldBarrier(stroke) && (!stroke.primitive || CONTENT_PRIMITIVES.has(stroke.primitive));
+  }
+  function fieldContentStrokes(node) {
+    if (node.topology) {
+      const groups = require_field_topology().splitByPart(node.strokes, node.topology.parts);
+      return node.topology.parts.flatMap((part, i) => fieldContentStrokes({ ...part.descriptor, strokes: groups[i] }));
+    }
+    if (node.primitive)
+      return CONTENT_PRIMITIVES.has(node.primitive) ? node.strokes : [];
+    if (isFieldBarrier(node) || ![undefined, "text", "drawing", "symbol", "shape"].includes(node.kind))
+      return [];
+    return node.strokes.filter(isFieldContent);
+  }
+  module2.exports = { isFieldBarrier, isFieldContent, fieldContentStrokes };
+});
+
 // engine/geometry.js
 var require_geometry2 = __commonJS((exports2, module2) => {
   var { normalizeSymbol } = require_symbol_data();
   var { normalizeColor } = require_color_values();
   var { normalizeCallout } = require_callouts();
   var { normalizeInk, normalizeInkDynamics } = require_ink_style();
+  var { sealPoints, sealFactors, isSampleBlock } = require_immutable_settings();
   var idCounter = 0;
   function createId(prefix = "id") {
     idCounter += 1;
@@ -4550,6 +5186,9 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     return null;
   }
   function computeBBox(points) {
+    const prepared = preparedBounds.get(points);
+    if (prepared)
+      return { ...prepared };
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -4581,9 +5220,10 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     const keys = Object.keys(point);
     return keys[0] === "x" && keys[1] === "y" && keys[2] === "pressure" && keys[3] === "t" && (keys.length === 4 || keys.length === 5 && keys[4] === "move" && point.move === true);
   }
-  function createStroke(rawPoints, options = {}, owned = false) {
+  function createStroke(rawPoints, options = {}, owned = false, immutable = owned) {
     const source = Array.isArray(rawPoints) ? rawPoints : [];
-    const points = owned === true && source.every(canonicalPoint) ? source : [];
+    const prepared = immutable && preparedBounds.get(source);
+    const points = prepared || owned === true && source.every(canonicalPoint) ? source : [];
     const ink = normalizeInk(options.ink), dynamics = ink?.penType === "handwriting" ? normalizeInkDynamics(options.inkDynamics, source.length) : null;
     const accepted = dynamics && points !== source ? [] : null;
     if (points !== source)
@@ -4598,7 +5238,14 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     if (points.length === 0) {
       return null;
     }
-    const bbox = isValidBBox(options.bbox) ? normalizeBBox(options.bbox) : computeBBox(points);
+    const bbox = isValidBBox(options.bbox) ? normalizeBBox(options.bbox) : prepared ? { ...prepared } : computeBBox(points);
+    if (dynamics && points.length !== source.length)
+      dynamics.factors = accepted.map((index) => dynamics.factors[index]);
+    if (immutable) {
+      sealPoints(points);
+      if (dynamics)
+        sealFactors(dynamics.factors);
+    }
     return {
       id: typeof options.id === "string" && options.id ? options.id : createId("stroke"),
       points,
@@ -4610,12 +5257,12 @@ var require_geometry2 = __commonJS((exports2, module2) => {
       ...Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter((id) => typeof id === "string" && id))] } : {},
       ...normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {},
       ...ink ? { ink } : {},
-      ...dynamics ? { inkDynamics: points.length === source.length ? dynamics : { ...dynamics, factors: accepted.map((index) => dynamics.factors[index]) } } : {}
+      ...dynamics ? { inkDynamics: dynamics } : {}
     };
   }
-  function normalizeStroke(raw, owned = false) {
+  function normalizeStroke(raw, owned = false, immutable = owned) {
     if (Array.isArray(raw)) {
-      return createStroke(raw, {}, owned);
+      return createStroke(raw, {}, owned, immutable);
     }
     if (!raw || typeof raw !== "object" || !Array.isArray(raw.points)) {
       return null;
@@ -4631,7 +5278,7 @@ var require_geometry2 = __commonJS((exports2, module2) => {
       sketch: raw.sketch,
       checkboxId: raw.checkboxId,
       originIds: raw.originIds
-    }, owned);
+    }, owned, immutable);
     if (!stroke)
       return null;
     if (typeof raw.primitive === "string") {
@@ -4671,6 +5318,8 @@ var require_geometry2 = __commonJS((exports2, module2) => {
       stroke.symbol = symbol;
     if (raw.preserveInk === true)
       stroke.preserveInk = true;
+    if (!stroke.primitive && !stroke.preserveInk && !raw.manualTransform && raw.recognitionPending === true)
+      stroke.recognitionPending = true;
     if (!stroke.primitive && raw.writingText === true)
       stroke.writingText = true;
     if (!stroke.primitive && !stroke.writingText && raw.writingPending === true)
@@ -4898,26 +5547,60 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     return (sorted[middle - 1] + sorted[middle]) / 2;
   }
   function computePrincipalAngle(points) {
-    if (!Array.isArray(points) || points.length < 2) {
+    return Array.isArray(points) ? strokeGroupAngle([{ points }]) : 0;
+  }
+  function strokeGroupAngle(strokes) {
+    const first = strokes[0]?.points, seeded = preparedStats.get(first);
+    if (strokes.length === 1 && seeded?.angle !== undefined)
+      return seeded.angle;
+    let count = 0, meanX = seeded?.sumX ?? 0, meanY = seeded?.sumY ?? 0;
+    for (const { points } of strokes) {
+      if (!count && seeded) {
+        count = points.length;
+        continue;
+      }
+      count += points.length;
+      const chunks = preparedStats.get(points)?.chunks;
+      if (chunks)
+        for (const xy of chunks) {
+          for (let i = 0;i < xy.length; i += 2) {
+            meanX += xy[i];
+            meanY += xy[i + 1];
+          }
+        }
+      else
+        for (let i = 0;i < points.length; i++) {
+          meanX += points[i].x;
+          meanY += points[i].y;
+        }
+    }
+    if (count < 2)
       return 0;
-    }
-    let meanX = 0;
-    let meanY = 0;
-    for (const point of points) {
-      meanX += point.x;
-      meanY += point.y;
-    }
-    meanX /= points.length;
-    meanY /= points.length;
+    meanX /= count;
+    meanY /= count;
     let sxx = 0;
     let syy = 0;
     let sxy = 0;
-    for (const point of points) {
-      const dx = point.x - meanX;
-      const dy = point.y - meanY;
-      sxx += dx * dx;
-      syy += dy * dy;
-      sxy += dx * dy;
+    for (const { points } of strokes) {
+      const chunks = preparedStats.get(points)?.chunks;
+      if (chunks)
+        for (const xy of chunks) {
+          for (let i = 0;i < xy.length; i += 2) {
+            const dx = xy[i] - meanX, dy = xy[i + 1] - meanY;
+            sxx += dx * dx;
+            syy += dy * dy;
+            sxy += dx * dy;
+          }
+        }
+      else
+        for (let i = 0;i < points.length; i++) {
+          const point = points[i];
+          const dx = point.x - meanX;
+          const dy = point.y - meanY;
+          sxx += dx * dx;
+          syy += dy * dy;
+          sxy += dx * dy;
+        }
     }
     if (sxx + syy === 0) {
       return 0;
@@ -4929,6 +5612,8 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     while (degrees < -90) {
       degrees += 180;
     }
+    if (strokes.length === 1 && seeded)
+      seeded.angle = degrees;
     return degrees;
   }
   function strokeStartTime(stroke) {
@@ -5138,35 +5823,88 @@ var require_geometry2 = __commonJS((exports2, module2) => {
   function pointToCell(x, y, cellSize) {
     return [Math.floor(x / cellSize), Math.floor(y / cellSize)];
   }
+  var preparedBounds = new WeakMap;
+  var preparedStats = new WeakMap;
+  var ANGLE_CHUNK = 1024;
+  var MAX_CHUNKS = 1024;
+  var angleBlocks = [];
+  var chunkCount = 0;
+  var pendingDistances;
+  function keepCoordinates(stats, chunks, count) {
+    if (!chunks || chunks.length > MAX_CHUNKS)
+      return;
+    while (chunkCount + chunks.length > MAX_CHUNKS) {
+      const oldest = angleBlocks.shift();
+      chunkCount -= oldest.chunks.length;
+      oldest.chunks = null;
+    }
+    const tail = count % ANGLE_CHUNK;
+    if (tail)
+      chunks[chunks.length - 1] = chunks.at(-1).subarray(0, tail * 2);
+    stats.chunks = chunks;
+    chunkCount += chunks.length;
+    angleBlocks.push(stats);
+  }
+  function hasPenLift(points) {
+    const stats = preparedStats.get(points);
+    return stats ? stats.moves > 0 : points.some((p) => p.move);
+  }
+  function takePathDistances(points) {
+    const stats = preparedStats.get(points);
+    if (!stats || pendingDistances?.stats !== stats)
+      return;
+    const { distances } = pendingDistances;
+    pendingDistances = undefined;
+    return distances;
+  }
+  var rasters = new WeakMap;
   function rasterizeStroke(points, cellSize, sketch = false) {
-    const cells = new Set;
+    if (!isSampleBlock(points))
+      return rasterizeRaw(points, cellSize, sketch);
+    let entry = rasters.get(points);
+    if (!entry || entry.cellSize !== cellSize || entry.sketch !== !!sketch) {
+      entry = { cellSize, sketch: !!sketch, cells: rasterizeRaw(points, cellSize, sketch) };
+      rasters.set(points, entry);
+    }
+    return new Set(entry.cells);
+  }
+  function rasterizeRaw(points, cellSize, sketch) {
     if (!Array.isArray(points) || points.length === 0 || !Number.isFinite(cellSize) || cellSize <= 0) {
-      return cells;
+      return new Set;
     }
-    if (points.some((point, index) => index > 0 && point.move)) {
-      let start = 0;
-      for (let end = 1;end <= points.length; end += 1) {
-        if (end < points.length && !points[end].move)
-          continue;
-        for (const key of rasterizeStroke(points.slice(start, end), cellSize, sketch))
-          cells.add(key);
-        start = end;
+    const state = new StrokeRaster(cellSize, sketch);
+    for (const point of points)
+      state.add(point);
+    return state.finish();
+  }
+
+  class StrokeRaster {
+    constructor(cellSize, sketch) {
+      this.cellSize = cellSize;
+      this.threshold = cellSize * (sketch ? 0.75 : 0.4);
+      this.cells = new Set;
+      this.lengths = new Map;
+    }
+    add(b) {
+      const a = this.last;
+      if (!a || b.move) {
+        if (a)
+          this.finish();
+        this.first = this.last = b;
+        this.hit = false;
+        this.cx = this.cy = NaN;
+        this.key = null;
+        this.lengths.clear();
+        return;
       }
-      return cells;
-    }
-    const lengths = new Map;
-    const threshold = cellSize * (sketch ? 0.75 : 0.4);
-    for (let i = 0;i < points.length - 1; i += 1) {
-      const a = points[i];
-      const b = points[i + 1];
-      if (b.move)
-        continue;
+      this.last = b;
+      const { cellSize, lengths, threshold, cells } = this;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const length = Math.hypot(dx, dy);
       if (!length)
-        continue;
-      let [cx, cy] = pointToCell(a.x, a.y, cellSize);
+        return;
+      let cx = Math.floor(a.x / cellSize), cy = Math.floor(a.y / cellSize);
       const sx = Math.sign(dx), sy = Math.sign(dy);
       const stepX = dx ? cellSize / Math.abs(dx) : Infinity;
       const stepY = dy ? cellSize / Math.abs(dy) : Infinity;
@@ -5176,11 +5914,20 @@ var require_geometry2 = __commonJS((exports2, module2) => {
       while (t < 1) {
         const next = Math.min(1, nextX, nextY);
         if (next > t) {
-          const key = cellKey(cx, cy);
-          const covered = (lengths.get(key) || 0) + (next - t) * length;
-          lengths.set(key, covered);
-          if (covered + 0.00000001 >= threshold)
-            cells.add(key);
+          if (cx !== this.cx || cy !== this.cy) {
+            if (this.key !== null)
+              lengths.set(this.key, this.covered);
+            this.cx = cx;
+            this.cy = cy;
+            this.key = cellKey(cx, cy);
+            this.covered = lengths.get(this.key) || 0;
+            this.admitted = false;
+          }
+          this.covered += (next - t) * length;
+          if (!this.admitted && this.covered + 0.00000001 >= threshold) {
+            this.admitted = this.hit = true;
+            cells.add(this.key);
+          }
         }
         if (next === 1)
           break;
@@ -5197,18 +5944,116 @@ var require_geometry2 = __commonJS((exports2, module2) => {
         t = next;
       }
     }
-    if (!cells.size) {
-      let seed = cellKey(...pointToCell(points[0].x, points[0].y, cellSize)), longest = 0;
-      for (const [key, length] of lengths)
-        if (length > longest) {
-          seed = key;
-          longest = length;
-        }
-      cells.add(seed);
+    finish() {
+      if (!this.hit && this.first) {
+        if (this.key !== null)
+          this.lengths.set(this.key, this.covered);
+        let seed = cellKey(...pointToCell(this.first.x, this.first.y, this.cellSize)), longest = 0;
+        for (const [key, length] of this.lengths)
+          if (length > longest) {
+            seed = key;
+            longest = length;
+          }
+        this.cells.add(seed);
+      }
+      return this.cells;
     }
-    return cells;
+  }
+  function prepareInk(cellSize, sketch = false) {
+    const raster = new StrokeRaster(cellSize, sketch), points = [];
+    const bbox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    let moves = 0, valid = true, finished = false, sumX = 0, sumY = 0, chunks = null;
+    let distances = sketch ? null : [0];
+    const moment = { n: 0, x: 0, y: 0, xx: 0, yy: 0, xy: 0 };
+    return {
+      add(raw) {
+        if (finished)
+          throw new Error("Cannot append to finished ink");
+        const point = normalizePoint(raw);
+        if (!point) {
+          valid = false;
+          return;
+        }
+        const previous = points[points.length - 1];
+        if (point.move || points.length >= MAX_CHUNKS * ANGLE_CHUNK)
+          distances = null;
+        if (distances && previous)
+          distances.push(distances[points.length - 1] + Math.hypot(point.x - previous.x, point.y - previous.y));
+        sumX += point.x;
+        sumY += point.y;
+        const dx = point.x - moment.x, dy = point.y - moment.y, n = moment.n + 1, w = moment.n / n;
+        moment.xx += dx * dx * w;
+        moment.yy += dy * dy * w;
+        moment.xy += dx * dy * w;
+        moment.x += dx / n;
+        moment.y += dy / n;
+        moment.n = n;
+        if (points.length === ANGLE_CHUNK) {
+          const xy = new Float64Array(2 * ANGLE_CHUNK);
+          for (let i = 0;i < ANGLE_CHUNK; i++) {
+            xy[i * 2] = points[i].x;
+            xy[i * 2 + 1] = points[i].y;
+          }
+          chunks = [xy];
+        }
+        if (points.length === MAX_CHUNKS * ANGLE_CHUNK)
+          chunks = null;
+        if (chunks) {
+          const j = 2 * (points.length % ANGLE_CHUNK);
+          if (!j)
+            chunks.push(new Float64Array(2 * ANGLE_CHUNK));
+          const xy = chunks[chunks.length - 1];
+          xy[j] = point.x;
+          xy[j + 1] = point.y;
+        }
+        points.push(Object.freeze(point));
+        if (point.move)
+          moves++;
+        if (point.x < bbox.minX)
+          bbox.minX = point.x;
+        if (point.y < bbox.minY)
+          bbox.minY = point.y;
+        if (point.x > bbox.maxX)
+          bbox.maxX = point.x;
+        if (point.y > bbox.maxY)
+          bbox.maxY = point.y;
+        raster.add(point);
+      },
+      finish(raw) {
+        if (!valid || !points.length || points.length !== raw?.length)
+          return raw;
+        for (let i = 0;i < points.length; i++) {
+          const p = raw[i], q = points[i];
+          if (p && p.x === q.x && p.y === q.y && p.t === q.t && p.pressure === q.pressure && p.move === true === !!q.move)
+            continue;
+          const normalized = normalizePoint(p);
+          if (!normalized || normalized.x !== q.x || normalized.y !== q.y || normalized.t !== q.t || normalized.pressure !== q.pressure || normalized.move !== q.move)
+            return raw;
+        }
+        if (finished)
+          return points;
+        finished = true;
+        sealPoints(points, moves);
+        preparedBounds.set(points, bbox);
+        const stats = { moves, sumX, sumY, moment: Object.freeze(moment) };
+        preparedStats.set(points, stats);
+        keepCoordinates(stats, chunks, points.length);
+        pendingDistances = distances && chunks ? { stats, distances } : undefined;
+        distances = chunks = null;
+        rasters.set(points, { cellSize, sketch: !!sketch, cells: raster.finish() });
+        return points;
+      }
+    };
   }
   function dilateCellSet(cells, radiusCells) {
+    if (!Number.isFinite(radiusCells))
+      return new Set(cells);
+    const radius = Math.round(radiusCells);
+    if (cells instanceof Set && cells.size >= 64 && cells.size <= 32768 && radius > 0 && radius <= 16) {
+      const result = closeLocalCells(cells, radius, true);
+      if (result)
+        return result;
+    }
     return require_cooperative().drain(dilateCellSteps(cells, radiusCells));
   }
   function* dilateCellSteps(cells, radiusCells) {
@@ -5265,7 +6110,7 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     }
     return erodeCellSet(dilateCellSet(cells, radiusCells), radiusCells);
   }
-  function closeLocalCells(cells, radius) {
+  function closeLocalCells(cells, radius, dilationOnly = false) {
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     const points = [];
     for (const key of cells) {
@@ -5299,6 +6144,10 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     next:
       for (let i = 0;i < count; i++) {
         const p = order[i], x = Math.floor(p / height), y = p % height;
+        if (dilationOnly) {
+          closed.add(cellKey(left + (x - radius), top + (y - radius)));
+          continue;
+        }
         if (x < radius || x >= width - radius || y < radius || y >= height - radius)
           continue;
         for (let dx = -radius;dx <= radius; dx++) {
@@ -5397,7 +6246,9 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     for (let pass = 0;pass < passes; pass += 1) {
       const before = result.size;
       result = fillLCorners(result);
-      result = bridgeCellRuns(result, maxGapCells);
+      const corners = result;
+      result = bridgeCellRuns(corners, maxGapCells);
+      options.stages?.push({ corners, cells: result });
       if (result.size === before) {
         break;
       }
@@ -5478,6 +6329,20 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     runs.sort((a, b) => a.cy - b.cy || a.start - b.start);
     return runs;
   }
+  function runsFromPairs(pairs) {
+    const runs = [];
+    let run;
+    for (const pair of pairs || []) {
+      if (!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1]) || run && (pair[1] < run.cy || pair[1] === run.cy && pair[0] <= run.end))
+        return mergeCellRuns(pairsToCellSet(pairs));
+      const [x, cy] = pair;
+      if (run && cy === run.cy && x === run.end + 1)
+        run.end = x;
+      else
+        runs.push(run = { cy, start: x, end: x });
+    }
+    return runs;
+  }
   module2.exports = {
     normalizeArrow,
     bboxCenter,
@@ -5498,6 +6363,10 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     closestPointsBetweenSegments,
     computeBBox,
     computePrincipalAngle,
+    strokeGroupAngle,
+    preparedMoment: (points) => preparedStats.get(points)?.moment,
+    hasPenLift,
+    takePathDistances,
     createId,
     createStroke,
     dilateCellSet,
@@ -5510,6 +6379,7 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     isValidBBox,
     median,
     mergeCellRuns,
+    runsFromPairs,
     normalizePoint,
     normalizeStroke,
     pairsToCellSet,
@@ -5517,6 +6387,7 @@ var require_geometry2 = __commonJS((exports2, module2) => {
     pointInBBox,
     pointToBBoxDistanceSq,
     pointToCell,
+    prepareInk,
     rasterizeStroke,
     strokeDistance,
     strokeDistanceSq,
@@ -5682,273 +6553,6 @@ var require_vdb_grid = __commonJS((exports2, module2) => {
   module2.exports = { VDBGrid };
 });
 
-// engine/clustering.js
-var require_clustering = __commonJS((exports2, module2) => {
-  var {
-    bboxOfStrokes,
-    bboxGapX,
-    bboxGapY,
-    computePrincipalAngle,
-    createId,
-    median,
-    parseCellKey,
-    strokeSeparation,
-    strokeTimeGap,
-    strokeStartTime,
-    strokeEndTime,
-    strokeTimeKnown
-  } = require_geometry2();
-  var { marginX, samePaperRegion } = require_paper();
-  var CLUSTER_DEFAULTS = {
-    xRadiusFast: 64,
-    xRadiusSlow: 24,
-    yRadius: 20,
-    fastTimeGapMs: 400,
-    lineTolerancePx: 16
-  };
-  function barrierBlocksPair(a, b, options) {
-    if (a.sketch)
-      return false;
-    const barrierCells = options.barrierCells;
-    if (!barrierCells || barrierCells.size === 0) {
-      return false;
-    }
-    const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
-    const minCx = Math.floor(Math.min(a.bbox.minX, b.bbox.minX) / cellSize);
-    const minCy = Math.floor(Math.min(a.bbox.minY, b.bbox.minY) / cellSize);
-    const maxCx = Math.floor(Math.max(a.bbox.maxX, b.bbox.maxX) / cellSize);
-    const maxCy = Math.floor(Math.max(a.bbox.maxY, b.bbox.maxY) / cellSize);
-    if ((maxCx - minCx + 1) * (maxCy - minCy + 1) < barrierCells.size && [minCx, minCy, maxCx, maxCy].every(Number.isSafeInteger)) {
-      for (let x = minCx;x <= maxCx; x++)
-        for (let y = minCy;y <= maxCy; y++) {
-          if (barrierCells.has(`${x},${y}`))
-            return true;
-        }
-      return false;
-    }
-    for (const key of barrierCells) {
-      const [cx, cy] = parseCellKey(key);
-      if (cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy) {
-        return true;
-      }
-    }
-    return false;
-  }
-  function shouldMerge(a, b, options) {
-    if (!!a.sketch !== !!b.sketch)
-      return false;
-    if (!samePaperRegion(a, b, options.canvas))
-      return false;
-    const gap = strokeTimeGap(a, b);
-    const scale = a.sketch ? 0.5 : 1;
-    const radiusX = (gap <= options.fastTimeGapMs ? options.xRadiusFast : options.xRadiusSlow) * scale;
-    const radiusY = options.yRadius * scale;
-    const minX = bboxGapX(a.bbox, b.bbox) / radiusX;
-    const minY = bboxGapY(a.bbox, b.bbox) / radiusY;
-    if (minX * minX + minY * minY > 1 || barrierBlocksPair(a, b, options))
-      return false;
-    const separation = strokeSeparation(a, b);
-    const nx = Math.abs(separation.dx) / radiusX;
-    const ny = Math.abs(separation.dy) / radiusY;
-    return nx * nx + ny * ny <= 1;
-  }
-  function clusterStrokes(strokes, options = {}) {
-    return require_cooperative().drain(clusterSteps(strokes, options));
-  }
-  function* clusterSteps(strokes, options = {}) {
-    const config = {
-      xRadiusFast: Number.isFinite(options.xRadiusFast) ? options.xRadiusFast : CLUSTER_DEFAULTS.xRadiusFast,
-      xRadiusSlow: Number.isFinite(options.xRadiusSlow) ? options.xRadiusSlow : CLUSTER_DEFAULTS.xRadiusSlow,
-      yRadius: Number.isFinite(options.yRadius) ? options.yRadius : CLUSTER_DEFAULTS.yRadius,
-      fastTimeGapMs: Number.isFinite(options.fastTimeGapMs) ? options.fastTimeGapMs : CLUSTER_DEFAULTS.fastTimeGapMs,
-      barrierCells: options.barrierCells || null,
-      canvas: options.canvas,
-      cellSize: Number.isFinite(options.cellSize) ? options.cellSize : 32
-    };
-    const grid = options.grid || null;
-    const indexById = new Map;
-    for (let i = 0;i < strokes.length; i += 1) {
-      indexById.set(strokes[i].id, i);
-    }
-    const parent = strokes.map((_, index) => index);
-    const find = (index) => {
-      let root = index;
-      while (parent[root] !== root) {
-        root = parent[root];
-      }
-      while (parent[index] !== index) {
-        const next = parent[index];
-        parent[index] = root;
-        index = next;
-      }
-      return root;
-    };
-    const union = (a, b) => {
-      const rootA = find(a);
-      const rootB = find(b);
-      if (rootA !== rootB) {
-        parent[rootB] = rootA;
-      }
-    };
-    const searchRadius = Math.max(config.xRadiusFast, config.xRadiusSlow, config.yRadius);
-    const owners = grid?.ownerLookup ?? grid?.owners;
-    const cache = owners instanceof Map && !config.barrierCells && options.appendCache;
-    const settings = cache && [
-      grid,
-      grid.cellSize,
-      config.xRadiusFast,
-      config.xRadiusSlow,
-      config.yRadius,
-      config.fastTimeGapMs,
-      config.canvas?.mode,
-      marginX(config.canvas),
-      config.canvas?.cellSize
-    ];
-    const reuse = cache && cache.refs && cache.refs.length <= strokes.length && settings.every((value, i) => value === cache.settings[i]) && cache.refs.every((ref, i) => {
-      const s = strokes[i], b = s.bbox, cells = owners.get(s.id);
-      return ref.stroke === s && ref.id === s.id && ref.points === s.points && ref.sketch === s.sketch && ref.start === strokeStartTime(s) && ref.end === strokeEndTime(s) && ref.known === strokeTimeKnown(s) && ref.cells === cells && ref.cellCount === cells?.size && ref.minX === b.minX && ref.maxX === b.maxX && ref.minY === b.minY && ref.maxY === b.maxY;
-    });
-    const prefix = reuse ? cache.refs.length : 0;
-    if (prefix) {
-      for (let i = 0;i < prefix; i++)
-        parent[i] = cache.parent[i];
-      for (let j = prefix;j < strokes.length; j++) {
-        const stroke = strokes[j];
-        for (let i = 0;i < prefix; i++) {
-          const previous = strokes[i];
-          if (find(i) === find(j) || bboxGapX(previous.bbox, stroke.bbox) > searchRadius || bboxGapY(previous.bbox, stroke.bbox) > searchRadius)
-            continue;
-          if (grid.queryOwnersInBBox(previous.bbox, searchRadius).has(stroke.id) && shouldMerge(previous, stroke, config))
-            union(i, j);
-        }
-      }
-    }
-    for (let i = prefix;i + 1 < strokes.length; i += 1) {
-      yield;
-      const stroke = strokes[i];
-      if (!grid) {
-        for (let j = i + 1;j < strokes.length; j += 1) {
-          if (j % 64 === 0)
-            yield;
-          if (shouldMerge(stroke, strokes[j], config)) {
-            union(i, j);
-          }
-        }
-        continue;
-      }
-      const candidates = grid.queryOwnersInBBox(stroke.bbox, searchRadius);
-      let processed = 0;
-      for (const ownerId of candidates) {
-        if (++processed % 64 === 0)
-          yield;
-        const j = indexById.get(ownerId);
-        if (j === undefined || j <= i) {
-          continue;
-        }
-        if (find(i) !== find(j) && shouldMerge(stroke, strokes[j], config)) {
-          union(i, j);
-        }
-      }
-    }
-    const groups = new Map;
-    for (let i = 0;i < strokes.length; i += 1) {
-      const root = find(i);
-      if (!groups.has(root)) {
-        groups.set(root, []);
-      }
-      groups.get(root).push(strokes[i]);
-    }
-    if (cache) {
-      cache.settings = settings;
-      cache.parent = parent;
-      cache.refs = strokes.map((s, i) => {
-        if (i < prefix)
-          return cache.refs[i];
-        const cells = owners.get(s.id);
-        return {
-          stroke: s,
-          id: s.id,
-          points: s.points,
-          sketch: s.sketch,
-          start: strokeStartTime(s),
-          end: strokeEndTime(s),
-          known: strokeTimeKnown(s),
-          cells,
-          cellCount: cells?.size,
-          ...s.bbox
-        };
-      });
-    }
-    return Array.from(groups.values());
-  }
-  function buildLines(strokes, options = {}) {
-    const tolerance = Number.isFinite(options.lineTolerancePx) ? options.lineTolerancePx : CLUSTER_DEFAULTS.lineTolerancePx;
-    const sorted = strokes.slice().sort((a, b) => a.bbox.maxY - b.bbox.maxY || a.bbox.minX - b.bbox.minX);
-    const groups = [];
-    for (const stroke of sorted) {
-      let best = null;
-      let bestDifference = Infinity;
-      for (const group of groups) {
-        const difference = Math.abs(stroke.bbox.maxY - group.baselineValue);
-        if (difference <= tolerance && difference < bestDifference) {
-          best = group;
-          bestDifference = difference;
-        }
-      }
-      if (!best) {
-        best = { strokes: [], bottoms: [], baselineValue: stroke.bbox.maxY };
-        groups.push(best);
-      }
-      best.strokes.push(stroke);
-      best.bottoms.push(stroke.bbox.maxY);
-      best.baselineValue = median(best.bottoms);
-    }
-    const lines = groups.map((group) => {
-      const points = [];
-      for (const stroke of group.strokes) {
-        for (const point of stroke.points) {
-          points.push(point);
-        }
-      }
-      return {
-        id: createId("line"),
-        strokeIds: group.strokes.map((stroke) => stroke.id),
-        bbox: bboxOfStrokes(group.strokes),
-        baseline: median(group.strokes.map((stroke) => stroke.bbox.maxY)),
-        angle: computePrincipalAngle(points)
-      };
-    });
-    lines.sort((a, b) => a.baseline - b.baseline || a.bbox.minX - b.bbox.minX);
-    return lines;
-  }
-  function summarizeCluster(strokes, options = {}) {
-    const lines = buildLines(strokes, options);
-    let angle = 0;
-    let weight = 0;
-    for (const line of lines) {
-      const lineWeight = Math.max(1, line.strokeIds.length);
-      angle += line.angle * lineWeight;
-      weight += lineWeight;
-    }
-    if (weight > 0) {
-      angle /= weight;
-    }
-    return {
-      lines,
-      angle,
-      baseline: lines.length > 0 ? median(lines.map((line) => line.baseline)) : 0
-    };
-  }
-  module2.exports = {
-    CLUSTER_DEFAULTS,
-    buildLines,
-    clusterSteps,
-    clusterStrokes,
-    shouldMerge,
-    summarizeCluster
-  };
-});
-
 // engine/tag-names.js
 var require_tag_names = __commonJS((exports2, module2) => {
   function tagKey(tag) {
@@ -6026,6 +6630,21 @@ var require_retained_content = __commonJS((exports2, module2) => {
     for (const node of nodes)
       edit(node);
   }
+  function remapMergedFields(nodes, idMap, affectedIds) {
+    editNodeReferences(nodes, (node) => {
+      if (idMap.has(node.targetNodeId) || affectedIds.has(node.targetNodeId)) {
+        node.targetNodeId = idMap.get(node.targetNodeId) || node.targetNodeId;
+        node.targetLineId = null;
+      }
+      for (const key of ["fromNodeId", "toNodeId"])
+        if (idMap.has(node[key]))
+          node[key] = idMap.get(node[key]);
+      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
+        if (Array.isArray(node[key])) {
+          node[key] = [...new Set(node[key].map((id) => idMap.get(id) || id))];
+        }
+    });
+  }
   var referenceKeys = ["targetNodeId", "targetLineId", "fromNodeId", "toNodeId", "groupedNodeIds", "enclosedNodeIds"];
   function nodeReferences(node) {
     return {
@@ -6056,7 +6675,7 @@ var require_retained_content = __commonJS((exports2, module2) => {
       return { ...reserve, nodes: reserve.nodes.map((node) => update(node, nodes.get(node.id))) };
     });
   }
-  module2.exports = { retainedStrokes, retainedIds, retainedIndex, retainedIndexSteps, retainedNodes, editNodeReferences, nodeReferences, applyReserveReferences };
+  module2.exports = { retainedStrokes, retainedIds, retainedIndex, retainedIndexSteps, retainedNodes, editNodeReferences, remapMergedFields, nodeReferences, applyReserveReferences };
 });
 
 // engine/stroke-tags.js
@@ -8449,261 +9068,6 @@ var require_document_format = __commonJS((exports2, module2) => {
   module2.exports = { DOCUMENT_FORMAT, DOCUMENT_VERSION, DOCUMENT_FORMAT_VERSION };
 });
 
-// engine/tools/field-topology.js
-var require_field_topology = __commonJS((exports2, module2) => {
-  var { createId, bboxOfStrokes, rasterizeStroke, pointToBBoxDistanceSq } = require_geometry2();
-  var { summarizeCluster } = require_clustering();
-  var copy = (value) => JSON.parse(JSON.stringify(value));
-  var point = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
-  function normalizeTopology(raw, strokes) {
-    if (!raw || !Array.isArray(raw.parts))
-      return null;
-    const available = new Set(strokes.map((stroke) => stroke.id)), used = new Set, ids = new Set;
-    const parts = [];
-    for (const part of raw.parts) {
-      if (!part || typeof part.id !== "string" || ids.has(part.id))
-        continue;
-      const strokeIds = (Array.isArray(part.strokeIds) ? part.strokeIds : []).filter((id) => available.has(id) && !used.has(id));
-      if (!strokeIds.length)
-        continue;
-      ids.add(part.id);
-      strokeIds.forEach((id) => used.add(id));
-      const descriptor = part.descriptor && typeof part.descriptor === "object" ? copy(part.descriptor) : {};
-      for (const key of ["strokes", "topology", "vdb"])
-        delete descriptor[key];
-      if (descriptor.arrowTargetStrokeId != null && !available.has(descriptor.arrowTargetStrokeId))
-        descriptor.arrowTargetStrokeId = null;
-      parts.push({ id: part.id, strokeIds, descriptor });
-    }
-    const missing = strokes.filter((stroke) => !used.has(stroke.id)).map((stroke) => stroke.id);
-    if (missing.length)
-      parts.push({ id: createId("part"), strokeIds: missing, descriptor: { kind: "drawing" } });
-    const partIds2 = new Set(parts.map((part) => part.id)), joins = [], joinIds = new Set;
-    for (const join of Array.isArray(raw.joins) ? raw.joins : []) {
-      if (!join || !partIds2.has(join.fromPartId) || !partIds2.has(join.toPartId) || join.fromPartId === join.toPartId || !["bridge", "tether"].includes(join.kind) || !point(join.a) || !point(join.b))
-        continue;
-      const id = typeof join.id === "string" ? join.id : createId("join");
-      if (joinIds.has(id))
-        continue;
-      joinIds.add(id);
-      joins.push({
-        id,
-        kind: join.kind,
-        fromPartId: join.fromPartId,
-        toPartId: join.toPartId,
-        a: { x: join.a.x, y: join.a.y },
-        b: { x: join.b.x, y: join.b.y }
-      });
-    }
-    return { parts, joins };
-  }
-  function topologyOf(node) {
-    if (node.topology)
-      return normalizeTopology(node.topology, node.strokes);
-    const { strokes, vdb, topology, id, ...descriptor } = node;
-    if (node.arrowAttachmentResolved)
-      descriptor.arrowTargetStrokeId = null;
-    return { parts: [{ id, strokeIds: strokes.map((stroke) => stroke.id), descriptor: copy(descriptor) }], joins: [] };
-  }
-  function partIds(node) {
-    return new Set(node.topology?.parts.map((part) => part.id) || [node.id]);
-  }
-  function normalizeSeparations(raw) {
-    return (Array.isArray(raw) ? raw : []).filter((item) => item && Array.isArray(item.leftPartIds) && Array.isArray(item.rightPartIds)).map((item) => ({
-      id: typeof item.id === "string" ? item.id : createId("separation"),
-      leftPartIds: [...new Set(item.leftPartIds.filter((id) => typeof id === "string"))],
-      rightPartIds: [...new Set(item.rightPartIds.filter((id) => typeof id === "string"))]
-    })).filter((item) => item.leftPartIds.length && item.rightPartIds.length);
-  }
-  function canAutoMerge(a, b, separations, newNodeIds = new Set) {
-    a = Array.isArray(a) ? a : [a];
-    b = Array.isArray(b) ? b : [b];
-    if (a.some((node) => node.autoMergeLocked) && b.some((node) => !newNodeIds.has(node.id)) || b.some((node) => node.autoMergeLocked) && a.some((node) => !newNodeIds.has(node.id)))
-      return false;
-    const left = new Set(a.flatMap((node) => [...partIds(node)]));
-    const right = new Set(b.flatMap((node) => [...partIds(node)]));
-    return !separations.some((item) => item.leftPartIds.some((id) => left.has(id)) && item.rightPartIds.some((id) => right.has(id)) || item.rightPartIds.some((id) => left.has(id)) && item.leftPartIds.some((id) => right.has(id)));
-  }
-  function inheritTopology(group) {
-    const protectedNodes = group.filter((node) => node.topology || node.autoMergeLocked || node.primitive || node.strokes.some((stroke) => stroke.primitive));
-    if (!protectedNodes.length)
-      return null;
-    const parts = protectedNodes.flatMap((node) => topologyOf(node).parts), joins = protectedNodes.flatMap((node) => topologyOf(node).joins);
-    const allStrokes = group.flatMap((node) => node.strokes);
-    const byId = new Map(allStrokes.map((stroke) => [stroke.id, stroke]));
-    for (const node of group.filter((node2) => !protectedNodes.includes(node2))) {
-      const contentParts = parts.filter((part) => !part.descriptor.primitive && !!byId.get(part.strokeIds[0])?.sketch === !!node.strokes[0]?.sketch);
-      if (!contentParts.length) {
-        parts.push(...topologyOf(node).parts);
-        continue;
-      }
-      for (const stroke of node.strokes) {
-        const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
-        let best = contentParts[0], distance = Infinity;
-        for (const part of contentParts) {
-          const bbox = bboxOfStrokes(allStrokes.filter((item) => part.strokeIds.includes(item.id)));
-          const next = pointToBBoxDistanceSq(center.x, center.y, bbox);
-          if (next < distance) {
-            best = part;
-            distance = next;
-          }
-        }
-        best.strokeIds = best.strokeIds.concat(stroke.id);
-        best.descriptor = { ...best.descriptor };
-        for (const key of ["recognizedText", "recognition", "renderMode"])
-          delete best.descriptor[key];
-        if (best.descriptor.kind === "text")
-          Object.assign(best.descriptor, summarizeCluster(allStrokes.filter((item) => best.strokeIds.includes(item.id))));
-      }
-    }
-    return { parts, joins };
-  }
-  function remapNodeReferences(nodes, idMap) {
-    const remap = (node) => {
-      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
-        if (idMap.has(node[key])) {
-          node[key] = idMap.get(node[key]);
-          if (key === "targetNodeId")
-            node.targetLineId = null;
-        }
-      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
-        if (Array.isArray(node[key])) {
-          node[key] = [...new Set(node[key].map((id) => idMap.get(id) || id).filter((id) => id !== node.id))];
-        }
-    };
-    for (const node of nodes) {
-      remap(node);
-      if (node.topology)
-        node.topology = { ...node.topology, parts: node.topology.parts.map((part) => {
-          const descriptor = { ...part.descriptor };
-          remap(descriptor);
-          return { ...part, descriptor };
-        }) };
-    }
-  }
-  function topologyCells(document, node, options) {
-    const cells = new Set;
-    for (const part of node.topology.parts) {
-      const strokes = node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id));
-      const descriptor = { ...part.descriptor, strokes, bbox: bboxOfStrokes(strokes) };
-      for (const key of document.computeNodeCells(descriptor, options, part))
-        cells.add(key);
-    }
-    for (const join of node.topology.joins)
-      if (join.kind === "bridge") {
-        for (const key of rasterizeStroke([join.a, join.b], document.cellSize))
-          cells.add(key);
-      }
-    return cells;
-  }
-  function remapSplitReferences(document, splits) {
-    const nodes = new Map(document.nodes.map((node) => [node.id, node]));
-    const update = (node) => {
-      let result = node;
-      const assign = (key, value) => {
-        if (result === node)
-          result = { ...node };
-        result[key] = value;
-      };
-      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
-        if (node[key]?.some((id) => splits.has(id))) {
-          assign(key, [...new Set(node[key].flatMap((id) => splits.get(id) || [id]).filter((id) => id !== node.id))]);
-        }
-      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
-        if (splits.has(node[key])) {
-          const point2 = { x: (node.bbox.minX + node.bbox.maxX) / 2, y: (node.bbox.minY + node.bbox.maxY) / 2 };
-          const candidates = splits.get(node[key]).map((id) => nodes.get(id)).filter((item) => item && item.id !== node.id);
-          candidates.sort((a, b) => pointToBBoxDistanceSq(point2.x, point2.y, a.bbox) - pointToBBoxDistanceSq(point2.x, point2.y, b.bbox));
-          assign(key, candidates[0]?.id || null);
-          if (key === "targetNodeId")
-            assign("targetLineId", null);
-        }
-      if (node.topology) {
-        const parts = node.topology.parts.map((part) => {
-          const descriptor = update(part.descriptor);
-          return descriptor === part.descriptor ? part : { ...part, descriptor };
-        });
-        if (parts.some((part, i) => part !== node.topology.parts[i]))
-          assign("topology", { ...node.topology, parts });
-      }
-      return result;
-    };
-    document.nodes = document.nodes.map(update);
-    document.contentReserves = document.contentReserves.map((reserve) => {
-      const next = reserve.nodes.map(update);
-      return next.some((node, i) => node !== reserve.nodes[i]) ? { ...reserve, nodes: next } : reserve;
-    });
-  }
-  function pruneTopology(node) {
-    if (!node.topology)
-      return;
-    node.topology = normalizeTopology(node.topology, node.strokes);
-  }
-  function partNode(node, part, strokes) {
-    return {
-      ...copy(part.descriptor || {}),
-      id: part.id,
-      strokes,
-      bbox: bboxOfStrokes(strokes),
-      createdAt: node.createdAt
-    };
-  }
-  module2.exports = {
-    copy,
-    normalizeTopology,
-    topologyOf,
-    partIds,
-    normalizeSeparations,
-    canAutoMerge,
-    inheritTopology,
-    remapNodeReferences,
-    remapSplitReferences,
-    topologyCells,
-    pruneTopology,
-    partNode
-  };
-});
-
-// engine/immutable-settings.js
-var require_immutable_settings = __commonJS((exports2, module2) => {
-  var frozen = new WeakSet;
-  var packedCosts = new WeakMap;
-  function measure(value, seen = new Set) {
-    if (seen.has(value))
-      return 0;
-    seen.add(value);
-    let bytes = 48;
-    for (const child of Object.values(value)) {
-      bytes += typeof child === "string" ? child.length * 2 : 8;
-      if (child && typeof child === "object")
-        bytes += measure(child, seen);
-    }
-    return bytes;
-  }
-  function freezeSettings(value) {
-    if (!value || typeof value !== "object" || frozen.has(value))
-      return value;
-    frozen.add(value);
-    for (const child of Object.values(value))
-      freezeSettings(child);
-    if (value && !Array.isArray(value))
-      for (const key of ["samples", "defaultTemplates", "templates"]) {
-        const array = value[key];
-        if (Array.isArray(array) && !packedCosts.has(array))
-          packedCosts.set(array, measure(array));
-      }
-    return Object.freeze(value);
-  }
-  function isImmutableSettings(value) {
-    return frozen.has(value);
-  }
-  function accountSamples(points) {
-    if (points?.length && !packedCosts.has(points))
-      packedCosts.set(points, measure(points));
-  }
-  module2.exports = { freezeSettings, isImmutableSettings, accountSamples, packedCost: (value) => packedCosts.get(value) };
-});
-
 // engine/field-profile.js
 var require_field_profile = __commonJS((exports2, module2) => {
   var FIELD_DEFAULTS = Object.freeze({
@@ -8792,6 +9156,46 @@ var require_field_profile = __commonJS((exports2, module2) => {
     installFieldState,
     documentFieldState
   };
+});
+
+// engine/field-revisions.js
+var require_field_revisions = __commonJS((exports2, module2) => {
+  var pages = new WeakMap;
+  function fieldRevision(engine) {
+    const d = engine.document;
+    if (!d.liveFields || d.wetStrokes.length)
+      return;
+    let page = pages.get(d);
+    if (!page || page.history !== engine.history.revision || page.nodes !== d.nodes || page.count !== d.nodes.length) {
+      page = { history: engine.history.revision, nodes: d.nodes, count: d.nodes.length, edits: [] };
+      pages.set(d, page);
+    }
+    return { page, version: page.edits.length };
+  }
+  function invalidateFields(document) {
+    pages.delete(document);
+  }
+  function recordFields(engine, oldNodes, positions) {
+    const d = engine.document, page = pages.get(d);
+    if (!page)
+      return;
+    if (!positions || page.nodes !== oldNodes || page.history + 1 !== engine.history.revision || page.edits.length >= 256 || d.wetStrokes.length || d.nodes.length < page.count || d.nodes.length > page.count + 1 || d.nodes.length > page.count && !positions.includes(page.count) || positions.some((i) => !Number.isInteger(i) || !d.nodes[i]))
+      return invalidateFields(d);
+    page.nodes = d.nodes;
+    page.count = d.nodes.length;
+    page.history = engine.history.revision;
+    page.edits.push(positions.slice());
+  }
+  function changedSlots(nodes, previous, current) {
+    if (!current || previous?.page !== current.page || current.page.nodes !== nodes || current.version !== current.page.edits.length || previous.version > current.version)
+      return null;
+    const slots = new Set;
+    for (let i = previous.version;i < current.version; i++)
+      for (const pos of current.page.edits[i])
+        slots.add(pos);
+    return [...slots].sort((a, b) => a - b);
+  }
+  module2.exports = { fieldRevision, invalidateFields, recordFields, changedSlots };
 });
 
 // engine/history.js
@@ -9013,6 +9417,11 @@ var require_content_index = __commonJS((exports2, module2) => {
       this.nodes = nodes;
       this.nodeCount = nodes.length;
       this.nodeIds = [];
+      this.offsets = new Map;
+      this.nextOrder = nodes.length;
+      this.tethered = new Set;
+      this.mixedComments = new Set;
+      this.pending = new Set;
       this.ellipseOffsets = new Map;
       this.wetCount = 0;
       this.direct = new Map;
@@ -9039,46 +9448,200 @@ var require_content_index = __commonJS((exports2, module2) => {
       for (const node of this.nodes) {
         const offset = this.nodeIds.length;
         this.nodeIds.push(node.id);
-        for (const stroke of node.strokes) {
-          this.add(stroke, node);
-          if (stroke.primitive === "ellipse")
-            this.ellipseOffsets.set(node, offset);
-          this.lastSavedTime = Math.max(this.lastSavedTime, stroke.createdAt);
-          if (!stroke.sketch && (!this.latestSavedInk || stroke.createdAt > this.latestSavedInk.createdAt))
-            this.latestSavedInk = stroke;
-          if (this.savedContacts) {
-            const sources = stroke.originalStrokes;
-            for (let i = sources ? Math.max(0, sources.length - 2) : -1;i < (sources?.length || 0); i++) {
-              const time = i < 0 ? stroke.createdAt : sources[i].createdAt;
-              if (!Number.isFinite(time) || time > stroke.createdAt) {
-                this.savedContacts = null;
-                break;
-              }
-              const list = this.savedContacts;
-              if (list.length === 2 && time < list[0].time)
-                continue;
-              const contact = { item: stroke, offset: i, time };
-              if (list.length && time < list.at(-1).time)
-                list.splice(list.length - 1, 0, contact);
-              else
-                list.push(contact);
-              if (list.length > 2)
-                list.shift();
-            }
-          }
+        this.offsets.set(node, offset);
+        if (node.topology?.joins.length)
+          this.tethered.add(node.id);
+        for (const [i, stroke] of node.strokes.entries()) {
+          this.add(stroke, node, i);
+          this.recordContact(stroke, node, offset);
           if (this.rank.size % 128 === 0)
             yield;
         }
       }
       return this;
     }
+    recordContact(stroke, node, offset) {
+      if (!!stroke.comment !== !!node.strokes[0].comment)
+        this.mixedComments.add(node.id);
+      if (stroke.primitive === "ellipse")
+        this.ellipseOffsets.set(node, offset);
+      if (stroke.recognitionPending && !stroke.manualTransform && !stroke.preserveInk)
+        this.pending.add(stroke);
+      this.lastSavedTime = Math.max(this.lastSavedTime, stroke.createdAt);
+      if (!stroke.sketch && (!this.latestSavedInk || stroke.createdAt > this.latestSavedInk.createdAt))
+        this.latestSavedInk = stroke;
+      if (this.savedContacts) {
+        const sources = stroke.originalStrokes;
+        for (let i = sources ? Math.max(0, sources.length - 2) : -1;i < (sources?.length || 0); i++) {
+          const time = i < 0 ? stroke.createdAt : sources[i].createdAt;
+          if (!Number.isFinite(time) || time > stroke.createdAt) {
+            this.savedContacts = null;
+            break;
+          }
+          const list = this.savedContacts;
+          if (list.length === 2 && time < list[0].time)
+            continue;
+          const contact = { item: stroke, offset: i, time };
+          if (list.length && time < list.at(-1).time)
+            list.splice(list.length - 1, 0, contact);
+          else
+            list.push(contact);
+          if (list.length > 2)
+            list.shift();
+        }
+      }
+    }
+    publish(stroke, node) {
+      const previous = {
+        lastSavedTime: this.lastSavedTime,
+        latestSavedInk: this.latestSavedInk,
+        savedContacts: this.savedContacts?.slice() ?? null,
+        mixed: this.mixedComments.has(node.id)
+      };
+      let offset = this.offsets.get(node);
+      if (offset === undefined) {
+        offset = this.nextOrder++;
+        this.nodeCount++;
+        this.offsets.set(node, offset);
+        this.nodeIds.push(node.id);
+      }
+      this.wetCount--;
+      this.owner.set(stroke, node);
+      this.rank.set(stroke, offset * 2 ** 32 + node.strokes.length - 1);
+      this.recordContact(stroke, node, offset);
+      return previous;
+    }
+    position(node) {
+      const slot = this.offsets.get(node);
+      if (slot === undefined)
+        return -1;
+      if (this.nodes[slot] === node)
+        return slot;
+      let low = 0, high = Math.min(slot, this.nodes.length);
+      while (low < high) {
+        const mid = low + high >>> 1;
+        if (this.offsets.get(this.nodes[mid]) < slot)
+          low = mid + 1;
+        else
+          high = mid;
+      }
+      return this.nodes[low] === node ? low : -1;
+    }
+    absorb(primary, removed) {
+      for (let i = removed.length - 1;i >= 0; i--) {
+        const node = removed[i], at = this.position(node);
+        this.nodes.splice(at, 1);
+        this.nodeIds.splice(at, 1);
+        this.nodeCount--;
+        this.offsets.delete(node);
+        this.mixedComments.delete(node.id);
+        this.tethered.delete(node.id);
+      }
+      if (primary.topology?.joins.length)
+        this.tethered.add(primary.id);
+      const base = this.offsets.get(primary) * 2 ** 32;
+      for (const [i, s] of primary.strokes.entries()) {
+        this.owner.set(s, primary);
+        this.rank.set(s, base + i);
+        if (!!s.comment !== !!primary.strokes[0].comment)
+          this.mixedComments.add(primary.id);
+      }
+    }
+    replaceFields(nodes, previous, next) {
+      const drop = (map, key, s) => {
+        const rest = map.get(key)?.filter((item) => item !== s);
+        if (rest?.length)
+          map.set(key, rest);
+        else
+          map.delete(key);
+      };
+      const prior = previous.length === 1 && previous[0], fitted = next.size === 1 && next.values().next().value;
+      const offset = this.offsets.get(prior), raw = prior?.strokes?.[0], line = fitted?.strokes?.[0];
+      const single = nodes === this.nodes && fitted && prior && this.nodeCount === nodes.length && nodes.at(-1) === fitted && prior.id === fitted.id && offset !== undefined && prior.strokes.length === 1 && fitted.strokes.length === 1 && raw.id === line.id && !raw.primitive && !raw.originalStrokes && line.primitive === "line" && !raw.sketch && !line.sketch && raw.createdAt === line.createdAt && line.originalStrokes?.length === 1 && line.originalStrokes[0].createdAt === raw.createdAt;
+      for (const node of previous) {
+        this.indexReferences(node, this.references, true);
+        this.offsets.delete(node);
+        this.ellipseOffsets.delete(node);
+        this.mixedComments.delete(node.id);
+        this.tethered.delete(node.id);
+        for (const s of node.strokes) {
+          this.spatial?.remove(s);
+          this.pending.delete(s);
+          this.owner.delete(s);
+          this.rank.delete(s);
+          drop(this.direct, s.id, s);
+          for (const id of strokeIdentityIds(s))
+            drop(this.aliases, id, s);
+          if (s.primitive)
+            drop(this.byPrimitive, s.primitive, s);
+        }
+      }
+      if (single) {
+        this.offsets.set(fitted, offset);
+        this.indexReferences(fitted);
+        this.add(line, fitted);
+        if (this.latestSavedInk === raw)
+          this.latestSavedInk = line;
+        if (this.savedContacts)
+          this.savedContacts = this.savedContacts.map((c) => c.item === raw ? { ...c, item: line, offset: 0 } : c);
+        return;
+      }
+      this.nodes = nodes;
+      this.nodeCount = this.nextOrder = nodes.length;
+      this.nodeIds = nodes.map((n) => n.id);
+      this.lastSavedTime = -Infinity;
+      this.latestSavedInk = null;
+      this.savedContacts = [];
+      for (let offset2 = 0;offset2 < nodes.length; offset2++) {
+        const node = nodes[offset2], moved = this.offsets.get(node) !== offset2, changed = next.has(node);
+        if (moved)
+          this.offsets.set(node, offset2);
+        if (changed) {
+          this.indexReferences(node);
+          if (node.topology?.joins.length)
+            this.tethered.add(node.id);
+        }
+        for (let i = 0;i < node.strokes.length; i++) {
+          const stroke = node.strokes[i];
+          if (changed)
+            this.add(stroke, node, i);
+          else if (moved)
+            this.rank.set(stroke, offset2 * 2 ** 32 + i);
+          this.recordContact(stroke, node, offset2);
+        }
+      }
+    }
+    retract({ node, stroke, created, previous }) {
+      this.spatial?.remove(stroke);
+      this.owner.delete(stroke);
+      this.rank.delete(stroke);
+      this.pending.delete(stroke);
+      this.direct.delete(stroke.id);
+      for (const id of strokeIdentityIds(stroke)) {
+        const remaining = this.aliases.get(id).filter((s) => s !== stroke);
+        if (remaining.length)
+          this.aliases.set(id, remaining);
+        else
+          this.aliases.delete(id);
+      }
+      if (created) {
+        this.nodeCount--;
+        this.nodeIds.pop();
+        this.offsets.delete(node);
+      }
+      if (!previous.mixed)
+        this.mixedComments.delete(node.id);
+      this.lastSavedTime = previous.lastSavedTime;
+      this.latestSavedInk = previous.latestSavedInk;
+      this.savedContacts = previous.savedContacts;
+    }
     valid(document) {
       return this.wet === document.wetStrokes && this.wetCount === this.wet.length && this.nodes === document.nodes && this.nodeCount === this.nodes.length;
     }
-    add(stroke, node) {
+    add(stroke, node, position = 0) {
       if (node)
         this.owner.set(stroke, node);
-      this.rank.set(stroke, node ? this.rank.size : this.wetCount++ - 2 ** 32);
+      this.rank.set(stroke, node ? this.offsets.get(node) * 2 ** 32 + position : this.wetCount++ - 2 ** 32);
       append(this.direct, stroke.id, stroke);
       for (const id of strokeIdentityIds(stroke))
         append(this.aliases, id, stroke);
@@ -9161,11 +9724,10 @@ var require_content_index = __commonJS((exports2, module2) => {
           result.add(node);
       return result;
     }
-    *referenceSteps() {
-      if (this.references)
-        return this.references;
-      const refs = new Map;
-      const visit = (item, node) => {
+    indexReferences(node, refs = this.references, remove = false) {
+      if (!refs)
+        return;
+      const visit = (item) => {
         for (const id of [
           item.targetNodeId,
           item.fromNodeId,
@@ -9173,13 +9735,28 @@ var require_content_index = __commonJS((exports2, module2) => {
           ...item.groupedNodeIds || [],
           ...item.enclosedNodeIds || []
         ])
-          if (id)
-            append(refs, id, node);
+          if (id) {
+            if (!remove)
+              append(refs, id, node);
+            else if (refs.has(id)) {
+              const rest = refs.get(id).filter((n) => n !== node);
+              if (rest.length)
+                refs.set(id, rest);
+              else
+                refs.delete(id);
+            }
+          }
         for (const part of item.topology?.parts || [])
-          visit(part.descriptor, node);
+          visit(part.descriptor);
       };
+      visit(node);
+    }
+    *referenceSteps() {
+      if (this.references)
+        return this.references;
+      const refs = new Map;
       for (let i = 0;i < this.nodes.length; i++) {
-        visit(this.nodes[i], this.nodes[i]);
+        this.indexReferences(this.nodes[i], refs);
         if (i % 128 === 127)
           yield;
       }
@@ -9224,9 +9801,11 @@ var require_content_index = __commonJS((exports2, module2) => {
 
   class EllipseGroups {
     constructor(groups) {
+      this.byFirst = new WeakMap;
       this.owned = new Map;
       this.memberships = new Map;
       this.rank = new Map;
+      this.nextOrder = 0;
       const boxes = this.boxes = new Map;
       this.spatial = new StrokeSpatialIndex([], 128, (group) => boxes.get(group));
       if (groups)
@@ -9237,7 +9816,8 @@ var require_content_index = __commonJS((exports2, module2) => {
     }
     *populate(groups) {
       for (const group of groups) {
-        this.rank.set(group, this.rank.size);
+        this.byFirst.set(group.strokes[0], group);
+        this.rank.set(group, this.nextOrder++);
         for (const stroke of group.strokes) {
           if (stroke.ellipse)
             append(this.memberships, stroke, group);
@@ -9256,6 +9836,22 @@ var require_content_index = __commonJS((exports2, module2) => {
       group.vdb = vdb;
       this.boxes.set(group, groupBounds(group));
       this.spatial.relocate(group, previous);
+    }
+    remove(group) {
+      this.spatial.remove(group);
+      this.boxes.delete(group);
+      this.rank.delete(group);
+      this.byFirst.delete(group.strokes[0]);
+      for (const s of group.strokes) {
+        for (const [map, key] of [[this.memberships, s], [this.owned, s.ellipseId]])
+          if (map.has(key)) {
+            const rest = map.get(key).filter((g) => g !== group);
+            if (rest.length)
+              map.set(key, rest);
+            else
+              map.delete(key);
+          }
+      }
     }
     wake(groups) {
       if (!this.settled)
@@ -9301,6 +9897,47 @@ var require_serialization = __commonJS((exports2, module2) => {
   var { isImmutableSettings } = require_immutable_settings();
   var records = new WeakMap;
   var profiles = new WeakMap;
+  var savedNodes = new WeakMap;
+  var savedPages = new WeakMap;
+  var { changedSlots } = require_field_revisions();
+  function stableNode(node) {
+    const prior = savedNodes.get(node);
+    if (prior && matches(node, prior.node) && node.strokes.length === prior.strokes.length && node.strokes.every((s, i) => matches(s, prior.strokes[i])))
+      return prior.copy;
+    const copy = { ...node, strokes: node.strokes.map((s) => ({ ...s })) };
+    savedNodes.set(node, { node: snapshot(node), strokes: node.strokes.map(snapshot), copy });
+    return copy;
+  }
+  function snapshotNodes(nodes, revision) {
+    if (!revision || revision.page.nodes !== nodes)
+      return nodes.map(stableNode);
+    const previous = savedPages.get(revision.page);
+    const slots = changedSlots(nodes, previous?.revision, revision);
+    if (slots && !slots.length)
+      return previous.copy;
+    const copy = slots ? previous.copy.slice() : nodes.map(stableNode);
+    if (slots)
+      for (const i of slots)
+        copy[i] = stableNode(nodes[i]);
+    savedPages.set(revision.page, { revision, copy });
+    return copy;
+  }
+  function stableSnapshot(data, revision) {
+    const copy = { ...data };
+    for (const [key, value] of Object.entries(copy)) {
+      if (!value || typeof value !== "object" || isImmutableSettings(value))
+        continue;
+      if (key === "nodes")
+        copy.nodes = snapshotNodes(value, revision);
+      else if (key === "wetStrokes" || key === "highlights")
+        copy[key] = value.map((s) => ({ ...s }));
+      else if (key === "contentReserves")
+        copy[key] = value.map((r) => stableSnapshot(r));
+      else
+        copy[key] = structuredClone(value);
+    }
+    return copy;
+  }
   function* parseSteps(text, budget = 131072, deferred) {
     if (text.length <= budget || !/^[\t\r\n ]*\{/.test(text))
       return JSON.parse(text);
@@ -9497,6 +10134,20 @@ var require_serialization = __commonJS((exports2, module2) => {
     yield* encode(data, out);
     return out.finish();
   }
+  function* asciiJSON(blocks) {
+    const { Buffer } = require("buffer");
+    let result = "";
+    for (let i = 0;i < blocks.length; i++) {
+      const part = blocks[i];
+      if (/[^\x00-\x7f]/.test(part)) {
+        const ascii = part.replace(/[^\x00-\x7f]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+        blocks[i] = Buffer.from(ascii, "ascii").toString("latin1");
+      }
+      result += blocks[i];
+      yield;
+    }
+    return result;
+  }
   function* encodeUtf8(blocks) {
     const { Buffer } = require("buffer");
     let length = 0;
@@ -9515,7 +10166,7 @@ var require_serialization = __commonJS((exports2, module2) => {
       throw Error("Incorrect Graphite UTF-8 size");
     return result.buffer;
   }
-  module2.exports = { serializeSteps, encodeUtf8, parseSteps };
+  module2.exports = { serializeSteps, encodeUtf8, asciiJSON, parseSteps, stableSnapshot };
 });
 
 // engine/storage/primitives.js
@@ -9885,7 +10536,29 @@ var require_document = __commonJS((exports2, module2) => {
   function isBarrierNode(node) {
     return isFieldBarrier(node);
   }
-  var { freezeSettings, isImmutableSettings, accountSamples } = require_immutable_settings();
+  var { freezeSettings, isImmutableSettings, accountSamples, isSampleBlock } = require_immutable_settings();
+  function detachStroke(stroke) {
+    if (!isSampleBlock(stroke.points))
+      return cloneValue(stroke);
+    const copy = { ...stroke };
+    for (const key of Object.keys(copy)) {
+      const value = copy[key];
+      if (!value || typeof value !== "object" || key === "points")
+        continue;
+      if (key === "inkDynamics" && isSampleBlock(value.factors)) {
+        copy[key] = { ...value };
+      } else if (key === "bbox" || key === "ink")
+        copy[key] = { ...value };
+      else
+        copy[key] = cloneValue(value);
+    }
+    return copy;
+  }
+  function detachNode(node) {
+    const copy = cloneValue({ ...node, strokes: [] });
+    copy.strokes = node.strokes.map(detachStroke);
+    return copy;
+  }
   function cloneRecognition(value) {
     return !value || isImmutableSettings(value) ? value : freezeSettings(cloneValue(value));
   }
@@ -10107,6 +10780,7 @@ var require_document = __commonJS((exports2, module2) => {
         return false;
       }
       node.renderMode = "text";
+      require_field_revisions().invalidateFields(this);
       node.recognizedText = nextText;
       node.recognition = {
         provider,
@@ -10123,6 +10797,7 @@ var require_document = __commonJS((exports2, module2) => {
         return false;
       }
       node.renderMode = "ink";
+      require_field_revisions().invalidateFields(this);
       delete node.recognizedText;
       delete node.recognition;
       return true;
@@ -10195,7 +10870,7 @@ var require_document = __commonJS((exports2, module2) => {
       if (cached && keys.length === cached.keys.length && keys.every((key, i) => key === cached.keys[i] && cached.source[key] === stroke[key]))
         return cached.copy;
       const source = { ...stroke };
-      const copy = cloneValue(stroke);
+      const copy = detachStroke(stroke);
       accountSamples(copy.points);
       accountSamples(copy.inkDynamics?.factors);
       this.historyStrokeCache.set(stroke, { keys, source, copy });
@@ -10209,7 +10884,11 @@ var require_document = __commonJS((exports2, module2) => {
         return cached.copy;
       }
       const source = Object.fromEntries(keys.filter((key) => key !== "strokes").map((key) => [key, node[key]]));
-      const detached = cloneValue(source);
+      const detached = this.liveFields ? {
+        ...cloneValue({ ...source, vdb: undefined, lines: undefined }),
+        vdb: source.vdb,
+        lines: source.lines
+      } : cloneValue(source);
       const copy = Object.fromEntries(keys.map((key) => [key, key === "strokes" ? strokes : detached[key]]));
       this.historyNodeCache.set(node, { keys, source, copy });
       return copy;
@@ -10221,7 +10900,7 @@ var require_document = __commonJS((exports2, module2) => {
       if (contact && !fields)
         return { ...base, nodes: [], fieldPatch: { offsets: [], remove: [] }, contact: true };
       const nodes = fields ? [] : this.nodes, offsets = [];
-      if (contact && fieldOffsets?.length === fields.size && fieldOffsets.every((i, k) => (!k || i > fieldOffsets[k - 1]) && fields.has(this.nodes[i]?.id))) {
+      if (fields && fieldOffsets?.length === fields.size && fieldOffsets.every((i, k) => (!k || i > fieldOffsets[k - 1]) && fields.has(this.nodes[i]?.id))) {
         for (const i of fieldOffsets) {
           nodes.push(this.nodes[i]);
           offsets.push(i);
@@ -10263,7 +10942,7 @@ var require_document = __commonJS((exports2, module2) => {
       }
       const { equalValue } = require_cooperative();
       const sameGrid = equalValue(state.fieldState, documentFieldState(this)) && equalValue(this.canvas, state.canvas);
-      const localWet = state.contact && !state.nodes.length && sameGrid && !this.wetStrokes.some(isFieldBarrier) && !state.wetStrokes.some(isFieldBarrier);
+      const localWet = state.contact && !state.nodes.length && !state.fieldPatch?.remove.length && sameGrid && !this.wetStrokes.some(isFieldBarrier) && !state.wetStrokes.some(isFieldBarrier);
       if (state.canvas) {
         this.canvas = { ...state.canvas };
         this.canvasHeight = state.canvas.height;
@@ -10276,7 +10955,7 @@ var require_document = __commonJS((exports2, module2) => {
       if (localWet) {
         const next = state.wetStrokes.map((stroke) => {
           const live2 = this.wetIndex.get(stroke.id);
-          return live2 && equalValue(live2, stroke) ? live2 : cloneValue(stroke);
+          return live2 && equalValue(live2, stroke) ? live2 : detachStroke(stroke);
         });
         const live = new Set(next);
         for (const stroke of this.wetStrokes)
@@ -10295,14 +10974,17 @@ var require_document = __commonJS((exports2, module2) => {
         this.invalidateContent({ wetOnly: true });
         return;
       }
-      const localFields = !state.contact && state.fieldPatch && sameGrid && equalValue(this.wetStrokes, state.wetStrokes);
+      const localFields = state.fieldPatch && sameGrid && equalValue(this.wetStrokes, state.wetStrokes);
       const previous = localFields && state.fieldPatch.remove.map((id) => this.nodeIndex.get(id)).filter(Boolean);
       if (!localFields)
-        this.wetStrokes = cloneValue(state.wetStrokes || []);
-      const restored = cloneValue(state.nodes || []);
+        this.wetStrokes = (state.wetStrokes || []).map(detachStroke);
+      const restored = (state.nodes || []).map(detachNode);
       this.nodes = state.fieldPatch ? require_history().expandFields({ ...state, nodes: restored }, this.nodes).nodes : restored;
       if (state.contact) {
-        this.rebuildIndexesAndGrid();
+        if (localFields)
+          this.updateFields(previous, restored);
+        else
+          this.rebuildIndexesAndGrid();
         return;
       }
       this.separations = normalizeSeparations(state.separations);
@@ -10323,6 +11005,38 @@ var require_document = __commonJS((exports2, module2) => {
       else
         this.rebuildIndexesAndGrid();
       reconcileHighlights(this);
+    }
+    retractFieldAppend({ before, after, strokeId }, field) {
+      if (!field || field.removed || this.lastContactSnapshot !== after || !before.contact || !after.contact || after.nodes.length !== 1 || after.nodes[0].id !== field.node.id || field.stroke.id !== strokeId || field.node.strokes.at(-1) !== field.stroke || this.nodeIndex.get(field.node.id) !== field.node || this.wetStrokes.length || field.stroke.primitive || !this.canUpdateFields([field.node]))
+        return false;
+      const node = field.node, index = this.content, offset = index.position(node);
+      if (this.nodes[offset] !== node || (field.created ? before.nodes.length || offset !== this.nodes.length - 1 : before.nodes[0]?.id !== node.id))
+        return false;
+      const original = before.nodes[0];
+      if (original && (!original.vdb || original.strokes.length !== node.strokes.length - 1 || original.strokes.some((s, i) => s !== after.nodes[0].strokes[i])))
+        return false;
+      this.lastContactSnapshot = null;
+      this.recognitionProfile = before.recognitionProfile;
+      index.retract(field);
+      this.grid.unregisterOwner(node.id);
+      if (field.created) {
+        this.nodes.pop();
+        this.nodeIndex.delete(node.id);
+      } else {
+        const restored = { ...original, strokes: node.strokes.slice(0, -1) };
+        for (const key of Object.keys(node))
+          if (!(key in restored))
+            delete node[key];
+        Object.assign(node, restored);
+        const cells = pairsToCellSet(node.vdb.cells);
+        this.grid.registerCells(node.id, cells);
+        this.orderGridOwners(cells, index);
+      }
+      this.growingCells?.delete(node);
+      this.nodeFieldCache.delete(node);
+      this.nodeCellCache.delete(node);
+      this._ellipseGroups = null;
+      return true;
     }
     retractWetAppend(before, after) {
       if (!before || !after || after.wetStrokes.length !== before.wetStrokes.length + 1 || this.wetStrokes.length !== after.wetStrokes.length || !before.contact && this.nodes.length !== after.nodes.length || before.nodes.length !== after.nodes.length)
@@ -10348,6 +11062,7 @@ var require_document = __commonJS((exports2, module2) => {
       return drain(this.rebuildGridSteps());
     }
     *rebuildGridSteps() {
+      this.growingCells = null;
       const previousRefs = this.ellipseRefs, previousFields = this.ellipseFields;
       this.invalidateContent();
       this.wetIndex.clear();
@@ -10378,8 +11093,9 @@ var require_document = __commonJS((exports2, module2) => {
           this.normalizedTopologies.set(node, { topology: node.topology, strokeIds: node.strokes.map((stroke) => stroke.id) });
         }
         if (node.topology) {
-          for (const part of node.topology.parts) {
-            const descriptor = partNode(node, part, node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id)));
+          const groups = require_field_topology().splitByPart(node.strokes, node.topology.parts);
+          for (const [i, part] of node.topology.parts.entries()) {
+            const descriptor = partNode(node, part, groups[i]);
             if (isBarrierNode(descriptor))
               for (const key of this.computeNodeCells(descriptor, { applyBarriers: false }))
                 addBarrier(key);
@@ -10524,6 +11240,7 @@ var require_document = __commonJS((exports2, module2) => {
       this.wetFieldCache = null;
       for (const node of affected) {
         this.nodeFieldCache.delete(node);
+        this.growingCells?.delete(node);
         const cells = this.computeNodeCells(node), paddingCells = this.fieldPadding(node.strokes);
         node.vdb = {
           cellSize: this.cellSize,
@@ -10542,7 +11259,7 @@ var require_document = __commonJS((exports2, module2) => {
     canUpdateFields(nodes) {
       return nodes.every((node) => !isBarrierNode(node) && !node.topology?.parts.some((p) => isBarrierNode(p.descriptor)));
     }
-    updateFields(previous, next) {
+    updateFields(previous, next, { paperclip = false } = {}) {
       if (!this.canUpdateFields(previous) || !this.canUpdateFields(next)) {
         this.rebuildIndexesAndGrid();
         return;
@@ -10553,10 +11270,17 @@ var require_document = __commonJS((exports2, module2) => {
         this.nodeIndex.delete(node.id);
       }
       const touched = new Set;
+      const sources = paperclip && new Map(previous.filter((n) => !n.topology).map((n) => [n.id, n]));
       for (const node of next) {
         if (node.topology) {
           pruneTopology(node);
           this.normalizedTopologies.set(node, { topology: node.topology, strokeIds: node.strokes.map((s) => s.id) });
+          if (sources)
+            for (const part of node.topology.parts) {
+              const cached = this.nodeCellCache.get(sources.get(part.id));
+              if (cached)
+                this.nodeCellCache.set(part, cached);
+            }
         }
         this.nodeIndex.set(node.id, node);
         const cells = this.computeNodeCells(node), paddingCells = this.fieldPadding(node.strokes);
@@ -10573,6 +11297,20 @@ var require_document = __commonJS((exports2, module2) => {
       }
       this.orderGridOwners(touched);
       this.nodeIndex = new Map(this.nodes.map((node) => [node.id, node]));
+    }
+    canExtendPastEllipses(node, stroke) {
+      if (stroke.sketch)
+        return true;
+      if (!this.ellipseFields || stroke.ellipseId || node.strokes.some((s) => s.ellipseId))
+        return false;
+      const first = node.strokes[0] && require_stroke_selection().visualInk(node.strokes[0]).points[0];
+      if (!first)
+        return false;
+      const possible = this.ellipseFields.query({ minX: first.x, maxX: first.x, minY: first.y, maxY: first.y });
+      for (const other of possible)
+        if (other !== node && other.ellipse && nodeInsideEllipse(node, other.ellipse))
+          return false;
+      return true;
     }
     computeNodeCells(node, options = {}, cacheKey = node) {
       if (node.topology)
@@ -10622,14 +11360,16 @@ var require_document = __commonJS((exports2, module2) => {
         }
         const smoothed = cells;
         const blocking = !isBarrierNode(node) && this.blockingMaxGapCells > 0 && cells.size > 0;
+        const stages = blocking && this.liveFields && strokes.length >= 32 ? [] : undefined;
         if (options.applyBlocking !== false && blocking) {
           cells = blockCellSet(cells, {
             maxGapCells: this.blockingMaxGapCells,
-            passes: BLOCKING_PASSES
+            passes: BLOCKING_PASSES,
+            stages
           });
         }
         if (paperInk.size) {
-          this.nodeCellCache.set(cacheKey, { references, cells: options.applyBlocking === false && blocking ? null : cells, smoothed, ink: paperInk });
+          this.nodeCellCache.set(cacheKey, { references, cells: options.applyBlocking === false && blocking ? null : cells, smoothed, ink: paperInk, stages });
           cells = new Set(options.applyBlocking === false ? smoothed : cells);
         }
       }
@@ -10638,7 +11378,7 @@ var require_document = __commonJS((exports2, module2) => {
       }
       if (!sketch && options.applyEllipseClip !== false && !isBarrierNode(node) && cells.size > 0) {
         const point = node.strokes?.length && require_stroke_selection().visualInk(node.strokes[0]).points[0];
-        const candidates = point && this.ellipseFields ? this.ellipseFields.query({ minX: point.x, maxX: point.x, minY: point.y, maxY: point.y }) : this.nodes;
+        const candidates = point && this.ellipseFields ? this.ellipseFields.query({ minX: point.x, maxX: point.x, minY: point.y, maxY: point.y }) : this.liveFields && this._content?.valid(this) && !this._content.byPrimitive.has("ellipse") ? [] : this.nodes;
         for (const ellipseNode of candidates) {
           if (ellipseNode === node || ellipseNode.primitive !== "ellipse" || !ellipseNode.ellipse || !nodeInsideEllipse(node, ellipseNode.ellipse)) {
             continue;
@@ -11037,34 +11777,13 @@ var require_document = __commonJS((exports2, module2) => {
         nextNodes.push(replacements.get(node.id) || node);
       }
       this.nodes = nextNodes;
-      require_retained_content().editNodeReferences(require_retained_content().retainedNodes(this), (node) => {
-        if (typeof node.targetNodeId === "string") {
-          const mapped = idMap.get(node.targetNodeId);
-          if (mapped) {
-            node.targetNodeId = mapped;
-            node.targetLineId = null;
-          } else if (affectedIds.has(node.targetNodeId)) {
-            node.targetLineId = null;
-          }
-        }
-        if (typeof node.fromNodeId === "string" && idMap.has(node.fromNodeId)) {
-          node.fromNodeId = idMap.get(node.fromNodeId);
-        }
-        if (typeof node.toNodeId === "string" && idMap.has(node.toNodeId)) {
-          node.toNodeId = idMap.get(node.toNodeId);
-        }
-        if (Array.isArray(node.groupedNodeIds)) {
-          node.groupedNodeIds = Array.from(new Set(node.groupedNodeIds.map((id) => idMap.get(id) || id)));
-        }
-        if (Array.isArray(node.enclosedNodeIds)) {
-          node.enclosedNodeIds = Array.from(new Set(node.enclosedNodeIds.map((id) => idMap.get(id) || id)));
-        }
-      });
+      const { remapMergedFields, retainedNodes } = require_retained_content();
+      remapMergedFields(retainedNodes(this), idMap, affectedIds);
       yield* this.rebuildGridSteps();
       return { merged: replacements.size, idMap, affectedIds };
     }
     createStroke(rawPoints, options = {}) {
-      return createStroke(rawPoints, options);
+      return createStroke(rawPoints, options, false, this.liveFields);
     }
     addWetStroke(stroke) {
       if (!stroke || typeof stroke.id !== "string") {
@@ -11308,6 +12027,7 @@ var require_document = __commonJS((exports2, module2) => {
       }
     }
     invalidateContent({ wetOnly = false, keepFields = false } = {}) {
+      require_field_revisions().invalidateFields(this);
       this.wetComponents = null;
       this.lastContactSnapshot = null;
       this._content = null;
@@ -11337,6 +12057,51 @@ var require_document = __commonJS((exports2, module2) => {
       const groups = this.getEllipseContentGroups([], added);
       drain(cache.saved.populate(groups));
       cache.saved.wake(groups);
+    }
+    replaceRecognizedFields(previous, next, counts) {
+      const index = this._content, cache = this._ellipseGroups;
+      this.wetComponents = this.wetFieldCache = this.lastContactSnapshot = null;
+      index.replaceFields(this.nodes, previous, next);
+      for (const node of previous)
+        this.nodeIndex.delete(node.id);
+      for (const node of next)
+        this.nodeIndex.set(node.id, node);
+      if (counts && this.barrierCounts) {
+        for (const [cell, n] of counts)
+          if (n)
+            this.barrierCounts.set(cell, n);
+          else
+            this.barrierCounts.delete(cell);
+      } else
+        this.barrierCounts = null;
+      if (!cache)
+        return;
+      const { saved, mixed, boxes } = cache;
+      for (const node of previous) {
+        const group = saved.byFirst.get(node.strokes.find((s) => !s.sketch));
+        if (group)
+          saved.remove(group);
+        if (boxes.has(node)) {
+          mixed.remove(node);
+          boxes.delete(node);
+        }
+      }
+      cache.nodes = this.nodes;
+      const groups = this.getEllipseContentGroups([], next);
+      drain(saved.populate(groups));
+      for (const node of next) {
+        if (!node.strokes.some((s) => s.points.length))
+          cache.local = false;
+        if (!node.strokes.some((s) => s.sketch) || !node.topology && node.strokes.every((s) => s.sketch))
+          continue;
+        const cells = this.computeNodeCells(node, { applyBarriers: false, applyEllipseClip: false });
+        boxes.set(node, require_content_index().groupBounds({ strokes: node.strokes, vdb: { cellSize: this.cellSize, cells: cellPairs(cells) } }));
+        mixed.add(node);
+      }
+      for (const group of saved.rank.keys())
+        saved.rank.set(group, index.offsets.get(index.owner.get(group.strokes[0])));
+      saved.nextOrder = this.nodes.length;
+      saved.wake(groups);
     }
     get content() {
       if (!this._content?.valid(this))
@@ -11384,7 +12149,7 @@ var require_document = __commonJS((exports2, module2) => {
           if (++count % 64 === 0)
             yield;
         }
-        this._ellipseGroups = { nodes: this.nodes, saved, mixed, local };
+        this._ellipseGroups = { nodes: this.nodes, saved, mixed, boxes, local };
       }
       const wet = yield* EllipseGroups.build(yield* this.ellipseContentSteps(strokes, []));
       return { saved: this._ellipseGroups.saved, wet };
@@ -11394,6 +12159,11 @@ var require_document = __commonJS((exports2, module2) => {
     }
     enclosureCells(node, strokes) {
       const whole = strokes.length === node.strokes.length;
+      const growth = whole && !node.topology && marginX(this.canvas) === null && this.growingCells?.get(node);
+      if (growth && growth.vdb === node.vdb && growth.strokes === node.strokes && growth.cellSize === this.cellSize && growth.radius === this.smoothingCells && growth.gap === this.blockingMaxGapCells) {
+        const raw2 = growth.passes.at(-1)?.cells || growth.smooth;
+        return raw2.size === node.vdb.cells.length ? node.vdb.cells : cellPairs(raw2);
+      }
       const source = whole ? node : { strokes };
       const refs = [
         this.cellSize,
@@ -11475,14 +12245,14 @@ var require_document = __commonJS((exports2, module2) => {
       }
       return groups;
     }
-    normalizeNode(raw, deferGrid = false, owned = false) {
+    normalizeNode(raw, deferGrid = false, owned = false, immutable = owned) {
       if (!raw || typeof raw !== "object") {
         return null;
       }
       const strokes = [];
       if (Array.isArray(raw.strokes)) {
         for (const rawStroke of raw.strokes) {
-          const stroke = normalizeStroke(rawStroke, owned);
+          const stroke = normalizeStroke(rawStroke, owned, immutable);
           if (stroke) {
             strokes.push(stroke);
           }
@@ -11522,7 +12292,7 @@ var require_document = __commonJS((exports2, module2) => {
         version: this.webLinks.length ? 7 : this.publishedVersion,
         fieldProfile: this.fieldProfile,
         canvasModeStored: this.canvasModeStored,
-        ...this.wetStrokes.length && this.recognitionProfile ? { recognitionProfile: this.recognitionProfile } : {},
+        ...(this.wetStrokes.length || this.liveFields && this.content.pending.size) && this.recognitionProfile ? { recognitionProfile: this.recognitionProfile } : {},
         ...this.captureInk ? { captureInk: true } : {},
         canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
         wetStrokes: this.wetStrokes,
@@ -11543,8 +12313,8 @@ var require_document = __commonJS((exports2, module2) => {
     serialize() {
       return JSON.stringify(this.serializationData());
     }
-    *serializeSteps(blocks) {
-      return yield* require_serialization().serializeSteps(this.serializationData(), blocks);
+    *serializeSteps(blocks, data = this.serializationData()) {
+      return yield* require_serialization().serializeSteps(data, blocks);
     }
     needsCooperativeSave() {
       let size = 0;
@@ -11574,7 +12344,7 @@ var require_document = __commonJS((exports2, module2) => {
         document = new GraphiteDocument(options.legacyFieldDefaults || options);
         for (const rawStroke of data) {
           yield;
-          const stroke = normalizeStroke(rawStroke, true);
+          const stroke = normalizeStroke(rawStroke, !verified, true);
           if (stroke) {
             document.addWetStroke(stroke);
           }
@@ -11651,14 +12421,14 @@ var require_document = __commonJS((exports2, module2) => {
       }
       for (const rawStroke of records("wetStrokes", wetList)) {
         yield;
-        const stroke = normalizeStroke(rawStroke, true);
+        const stroke = normalizeStroke(rawStroke, !verified, true);
         if (stroke) {
           document.addWetStroke(stroke);
         }
       }
       for (const rawNode of records("nodes", nodeList)) {
         yield;
-        const node = document.normalizeNode(rawNode, true, true);
+        const node = document.normalizeNode(rawNode, true, !verified, true);
         if (!node || document.nodeIndex.has(node.id))
           continue;
         if (document.wetIndex.has(node.id))
@@ -11671,7 +12441,7 @@ var require_document = __commonJS((exports2, module2) => {
       if (wetList.length === 0 && nodeList.length === 0 && Array.isArray(data.strokes)) {
         for (const rawStroke of data.strokes) {
           yield;
-          const stroke = normalizeStroke(rawStroke, true);
+          const stroke = normalizeStroke(rawStroke, !verified, true);
           if (stroke) {
             document.addWetStroke(stroke);
           }
@@ -15111,14 +15881,14 @@ var require_symbols = __commonJS((exports2, module2) => {
     matcher.scanStates.set(document, { key: scanKey, metadata, strokes: new Map(document.getContentStrokes().map((stroke) => [stroke.id, { refs: signature(stroke), box: stroke.bbox }])), suggestions: (options.suggestions || []).slice(), deferred: new Set(options.deferredBulletIds) });
     return changed;
   }
-  module2.exports = { SymbolMatcher, recognizeSymbolStrokes, recognizeSymbolSteps, cleanSymbolPaths, symbolReplacement };
+  module2.exports = { SymbolMatcher, recognizeSymbolStrokes, recognizeSymbolSteps, cleanSymbolPaths, symbolReplacement, MAX_GAP_MS };
 });
 
 // engine/tools/field-resolver.js
 var require_field_resolver = __commonJS((exports2, module2) => {
   var { pointToBBoxDistanceSq, bboxOfStrokes, computeBBox, rasterizeStroke, parseCellKey, cellPairs, extractBoundary } = require_geometry2();
   var { containsStroke, distanceToPath } = require_geometry();
-  var { partNode } = require_field_topology();
+  var { partNode, splitByPart } = require_field_topology();
   var { visualInk } = require_stroke_selection();
 
   class FieldResolver {
@@ -15183,14 +15953,46 @@ var require_field_resolver = __commonJS((exports2, module2) => {
     at(point, radius = 12) {
       const candidates = [];
       const box = { minX: point.x, maxX: point.x, minY: point.y, maxY: point.y };
-      const nearby = this.candidates(box, radius + this.engine.document.cellSize);
+      const document = this.engine.document, index = document.content, size = document.cellSize;
+      const nearby = radius >= 0 ? this.candidates(box, radius + size) : null;
+      const local = nearby && (!this.engine.strokeInteractionFilter || this.engine.commentVisibilityFilter === this.engine.strokeInteractionFilter);
+      const paths = new Map, distances = new Map;
+      if (local) {
+        const minX = Math.floor((point.x - radius) / size) - 1, minY = Math.floor((point.y - radius) / size) - 1;
+        const maxX = Math.floor((point.x + radius) / size), maxY = Math.floor((point.y + radius) / size);
+        for (let x = minX;x <= maxX; x++)
+          for (let y = minY;y <= maxY; y++) {
+            const bucket = document.grid.cells.get(`${x},${y}`);
+            if (!bucket)
+              continue;
+            const dist = Math.sqrt(pointToBBoxDistanceSq(point.x, point.y, { minX: x * size, minY: y * size, maxX: (x + 1) * size, maxY: (y + 1) * size }));
+            for (const id of bucket)
+              if (dist < (distances.get(id) ?? Infinity))
+                distances.set(id, dist);
+          }
+      }
       if (nearby)
-        for (const stroke of this.engine.document.content.query(box, radius)) {
-          const owner = this.engine.document.content.owner.get(stroke);
-          if (owner)
-            nearby.add(owner.id);
+        for (const stroke of index.query(box, radius)) {
+          const owner = index.owner.get(stroke);
+          if (!owner)
+            continue;
+          nearby.add(owner.id);
+          if (local && distances.get(owner.id) !== 0) {
+            if (!paths.has(owner))
+              paths.set(owner, []);
+            paths.get(owner).push(stroke);
+          }
         }
-      for (const source of this.engine.document.nodes) {
+      let sources = document.nodes;
+      if (local) {
+        for (const id of index.tethered)
+          nearby.add(id);
+        if (this.engine.strokeInteractionFilter)
+          for (const id of index.mixedComments)
+            nearby.add(id);
+        sources = [...nearby].map((id) => document.nodeIndex.get(id)).filter(Boolean).sort((a, b) => index.offsets.get(a) - index.offsets.get(b));
+      }
+      for (const source of sources) {
         if (nearby && !nearby.has(source.id) && !this.needsDirectTest(source))
           continue;
         const node = this.interactionNode(source);
@@ -15198,13 +16000,21 @@ var require_field_resolver = __commonJS((exports2, module2) => {
           continue;
         if (pointToBBoxDistanceSq(point.x, point.y, node.bbox) > (radius + this.engine.document.cellSize * 2) ** 2 && !node.topology?.joins.length)
           continue;
-        let distance = Math.min(...node.strokes.map((stroke) => distanceToPath(point, stroke.points)));
-        for (const [cx, cy] of node.vdb?.cells || []) {
-          const size = node.vdb.cellSize;
-          distance = Math.min(distance, Math.sqrt(pointToBBoxDistanceSq(point.x, point.y, { minX: cx * size, minY: cy * size, maxX: (cx + 1) * size, maxY: (cy + 1) * size })));
+        const indexed = local && node === source && node.vdb?.cellSize === size && document.grid.hasOwner(node.id);
+        let distance = indexed ? distances.get(node.id) ?? Infinity : Infinity;
+        for (const stroke of indexed ? paths.get(node) || [] : node.strokes) {
+          if (distance === 0)
+            break;
+          distance = Math.min(distance, distanceToPath(point, stroke.points));
         }
-        for (const join of node.topology?.joins || [])
-          distance = Math.min(distance, distanceToPath(point, [join.a, join.b]));
+        if (!indexed && distance)
+          for (const [cx, cy] of node.vdb?.cells || []) {
+            const size2 = node.vdb.cellSize;
+            distance = Math.min(distance, Math.sqrt(pointToBBoxDistanceSq(point.x, point.y, { minX: cx * size2, minY: cy * size2, maxX: (cx + 1) * size2, maxY: (cy + 1) * size2 })));
+          }
+        if (distance)
+          for (const join of node.topology?.joins || [])
+            distance = Math.min(distance, distanceToPath(point, [join.a, join.b]));
         if (distance <= radius)
           candidates.push({ node: source, distance });
       }
@@ -15235,7 +16045,7 @@ var require_field_resolver = __commonJS((exports2, module2) => {
           } else
             for (const part of node.topology.parts)
               if (container(part.descriptor)) {
-                const strokes = node.strokes.filter((s) => part.strokeIds.includes(s.id));
+                const strokes = splitByPart(node.strokes, [part])[0];
                 if (strokes.length && strokes.every((s) => selected.has(s.id)))
                   shapes.push(partNode(node, part, strokes));
               }
@@ -15272,8 +16082,9 @@ var require_field_resolver = __commonJS((exports2, module2) => {
               node.strokes.forEach(include);
           } else {
             const parts = node.topology?.parts || [{ strokeIds: node.strokes.map((stroke) => stroke.id), descriptor: {} }];
-            for (const part of parts) {
-              const strokes = node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id));
+            const groups = splitByPart(node.strokes, parts);
+            for (const [i, part] of parts.entries()) {
+              const strokes = groups[i];
               if (part.descriptor.primitive) {
                 if (shapes.some((shape) => strokes.every((stroke) => encloses(shape, stroke))))
                   strokes.forEach(include);
@@ -15296,10 +16107,18 @@ var require_field_resolver = __commonJS((exports2, module2) => {
     }
     nearest(a, b) {
       const size = this.engine.document.cellSize;
-      const cells = (node) => [...new Set(node.strokes.flatMap((stroke) => [...rasterizeStroke(stroke.points, size, stroke.sketch)]))].map((key) => {
-        const [x, y] = parseCellKey(key);
-        return { x: (x + 0.5) * size, y: (y + 0.5) * size };
-      });
+      const cells = (node) => {
+        const keys = new Set, centers = [];
+        for (const stroke of node.strokes)
+          for (const key of rasterizeStroke(stroke.points, size, stroke.sketch)) {
+            if (keys.has(key))
+              continue;
+            keys.add(key);
+            const [x, y] = parseCellKey(key);
+            centers.push({ x: (x + 0.5) * size, y: (y + 0.5) * size });
+          }
+        return centers;
+      };
       let best = { distance: Infinity };
       const aCells = cells(a), bCells = cells(b);
       const consider = (p, q) => {
@@ -15313,6 +16132,23 @@ var require_field_resolver = __commonJS((exports2, module2) => {
             consider(p, q);
         return best;
       }
+      const box = computeBBox(bCells);
+      const left = computeBBox(aCells);
+      const dx = Math.max(0, box.minX - left.maxX, left.minX - box.maxX);
+      const dy = Math.max(0, box.minY - left.maxY, left.minY - box.maxY);
+      const lower = Math.hypot(dx, dy);
+      if (lower > 0 && Number.isSafeInteger(size) && lower < 1e7 && [...Object.values(box), ...Object.values(left)].every((n) => Math.abs(n) < 1e9)) {
+        const stepX = box.minX > left.maxX ? dx : -dx, stepY = box.minY > left.maxY ? dy : -dy;
+        const edge = new Map;
+        for (const q of bCells)
+          if ((!dx || q.x === (stepX > 0 ? box.minX : box.maxX)) && (!dy || q.y === (stepY > 0 ? box.minY : box.maxY)))
+            edge.set(dx ? q.y : q.x, q);
+        for (const p of aCells) {
+          const q = edge.get(dx ? p.y + stepY : p.x + stepX);
+          if (q && q.x - p.x === stepX && q.y - p.y === stepY)
+            return { distance: lower, a: p, b: q };
+        }
+      }
       const build = (items, depth = 0) => {
         if (!items.length)
           return null;
@@ -15323,6 +16159,8 @@ var require_field_resolver = __commonJS((exports2, module2) => {
       };
       const tree = build(bCells.map((point, index) => ({ point, index })));
       for (const p of aCells) {
+        if (Math.max(box.minX - p.x, p.x - box.maxX, box.minY - p.y, p.y - box.maxY) > best.distance)
+          continue;
         let nearest = null, distance = best.distance;
         const visit = (branch) => {
           if (!branch)
@@ -15356,10 +16194,19 @@ var require_spacing = __commonJS((exports2, module2) => {
   var { visualInk, StrokeSpatialIndex } = require_stroke_selection();
   var { strokeIdentityIds } = require_stroke_identity();
   var { containsStroke } = require_geometry();
-  var { partNode } = require_field_topology();
+  var { partNode, splitByPart } = require_field_topology();
   var { equalValue } = require_cooperative();
   var DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y", 1], up: ["y", -1] });
   function sideMeasure(strokes, axis, boundary) {
+    if (strokes.length === 1) {
+      const ink = visualInk(strokes[0]);
+      if (ink.points.length) {
+        if ((axis === "x" ? ink.bbox.minX : ink.bbox.minY) > boundary)
+          return 1;
+        if ((axis === "x" ? ink.bbox.maxX : ink.bbox.maxY) < boundary)
+          return -1;
+      }
+    }
     let score = 0, length = 0, first = 0;
     for (const stroke of strokes) {
       const points = visualInk(stroke).points;
@@ -15409,10 +16256,15 @@ var require_spacing = __commonJS((exports2, module2) => {
       this.originals = [];
       this.wetOriginals = [];
       this.units = this.buildUnits();
+      this.sides = new Map;
     }
     buildUnits() {
-      const groups = this.sourceWet.map((stroke) => [stroke]).concat(this.sourceNodes.flatMap((node) => node.primitive || node.topology?.joins.length ? [node.strokes] : node.topology ? node.topology.parts.flatMap((part) => {
-        const strokes = node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id));
+      const parts = new Map;
+      for (const node of this.sourceNodes)
+        if (node.topology)
+          parts.set(node, splitByPart(node.strokes, node.topology.parts));
+      const groups = this.sourceWet.map((stroke) => [stroke]).concat(this.sourceNodes.flatMap((node) => node.primitive || node.topology?.joins.length ? [node.strokes] : node.topology ? node.topology.parts.flatMap((part, i) => {
+        const strokes = parts.get(node)[i];
         return part.descriptor.primitive ? [strokes] : strokes.map((stroke) => [stroke]);
       }) : node.strokes.map((stroke) => [stroke])));
       const parents = groups.map((_, i) => i), sizes = groups.map((group) => group.length), aliases = new Map, groupByStroke = new Map;
@@ -15453,7 +16305,7 @@ var require_spacing = __commonJS((exports2, module2) => {
           join(groupByStroke.get(stroke.id), groupByStroke.get(parent.id));
         }
       }
-      const shapes = this.sourceNodes.flatMap((node) => node.topology ? node.topology.parts.map((part) => partNode(node, part, node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id)))) : [node]).concat(this.strokes.map((stroke) => ({ primitive: stroke.primitive, ellipse: stroke.ellipse, strokes: [stroke] }))).filter((node) => ["rectangle", "ellipse"].includes(node.primitive) && node.strokes.length);
+      const shapes = this.sourceNodes.flatMap((node) => node.topology ? node.topology.parts.map((part, i) => partNode(node, part, parts.get(node)[i])) : [node]).concat(this.strokes.map((stroke) => ({ primitive: stroke.primitive, ellipse: stroke.ellipse, strokes: [stroke] }))).filter((node) => ["rectangle", "ellipse"].includes(node.primitive) && node.strokes.length);
       const index = shapes.length && new StrokeSpatialIndex(this.strokes), seen = new Set;
       for (const shape of shapes) {
         const key = shape.strokes.map((stroke) => stroke.id).join("\x00");
@@ -15483,12 +16335,17 @@ var require_spacing = __commonJS((exports2, module2) => {
       if (this.cache.has(direction))
         return this.cache.get(direction);
       const [axis, sign] = DIRECTIONS[direction], selected = new Set;
-      for (const unit of this.units) {
-        const visible = unit.filter((stroke) => this.visibleIds.has(stroke.id));
-        if (sideMeasure(visible.length ? visible : unit, axis, this.point[axis]) === sign)
+      if (!this.sides.has(axis))
+        this.sides.set(axis, this.units.map((unit) => {
+          const visible = unit.length === 1 ? unit : unit.filter((stroke) => this.visibleIds.has(stroke.id));
+          return sideMeasure(visible.length ? visible : unit, axis, this.point[axis]);
+        }));
+      const sides = this.sides.get(axis);
+      this.units.forEach((unit, i) => {
+        if (sides[i] === sign)
           for (const stroke of unit)
             selected.add(stroke.id);
-      }
+      });
       const strokes = this.strokes.filter((stroke) => selected.has(stroke.id));
       const selection = {
         nodeIds: this.nodes.filter((node) => node.strokes.some((stroke) => selected.has(stroke.id))).map((node) => node.id),
@@ -15615,7 +16472,7 @@ var require_spacing = __commonJS((exports2, module2) => {
 var require_tools = __commonJS((exports2, module2) => {
   var { createId, computeBBox } = require_geometry2();
   var { summarizeCluster } = require_clustering();
-  var { copy, topologyOf, partIds, remapNodeReferences, partNode } = require_field_topology();
+  var { topologyOf, partIds, remapNodeReferences, partNode, splitByPart } = require_field_topology();
   var { pathsCross, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode, distanceToPath } = require_geometry();
   var { FieldResolver } = require_field_resolver();
   var { legacyArrowTarget } = require_arrow_fields();
@@ -15724,13 +16581,13 @@ var require_tools = __commonJS((exports2, module2) => {
             next.push(node);
             continue;
           }
-          const moving = node.strokes.filter((stroke) => ids.has(stroke.id));
-          if (!moving.length || moving.length === node.strokes.length) {
+          const moving2 = node.strokes.filter((stroke) => ids.has(stroke.id));
+          if (!moving2.length || moving2.length === node.strokes.length) {
             next.push(node);
             continue;
           }
           const stationary = node.strokes.filter((stroke) => !ids.has(stroke.id));
-          const left = descriptorFor(node, stationary, true), right = descriptorFor(node, moving, true);
+          const left = descriptorFor(node, stationary, true), right = descriptorFor(node, moving2, true);
           const topology = topologyOf(node), remapping = new Map;
           const stationaryParts = [], movingParts = [];
           for (const part of topology.parts) {
@@ -15738,7 +16595,8 @@ var require_tools = __commonJS((exports2, module2) => {
             const children = groups.map((strokeIds) => {
               if (!strokeIds.length)
                 return null;
-              const strokes = node.strokes.filter((stroke) => strokeIds.includes(stroke.id));
+              const members = new Set(strokeIds);
+              const strokes = node.strokes.filter((stroke) => members.has(stroke.id));
               const descriptor = descriptorFor(partNode(node, part, strokes), strokes, true);
               delete descriptor.strokes;
               return { id: groups.every((group) => group.length) ? createId("part") : part.id, strokeIds, descriptor };
@@ -15769,8 +16627,9 @@ var require_tools = __commonJS((exports2, module2) => {
         document.separations = this.nextSeparations;
         document.rebuildIndexesAndGrid();
       }
-      this.originals = copy(whole ? [...affected] : next.filter((node) => node.strokes.some((stroke) => ids.has(stroke.id))));
-      this.wetOriginals = copy((options.sourceWet || document.wetStrokes).filter((stroke) => ids.has(stroke.id)));
+      const moving = whole ? [...affected] : next.filter((node) => node.strokes.some((stroke) => ids.has(stroke.id)));
+      this.originals = moving.map((node) => document.copyHistoryNode(node));
+      this.wetOriginals = (options.sourceWet || document.wetStrokes).filter((stroke) => ids.has(stroke.id)).map((stroke) => document.copyHistoryStroke(stroke));
       this.stationaryEllipseIds = [];
       const collect = (stroke) => {
         if (stroke.primitive === "ellipse" && stroke.ellipse && !ids.has(stroke.id))
@@ -15827,8 +16686,9 @@ var require_tools = __commonJS((exports2, module2) => {
         if (node.topology) {
           node.topology = { ...node.topology };
           node.topology.joins = node.topology.joins.map((join) => ({ ...join, a: p(join.a), b: p(join.b) }));
-          node.topology.parts = node.topology.parts.map((part) => {
-            const strokes = node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id));
+          const groups = splitByPart(node.strokes, node.topology.parts);
+          node.topology.parts = node.topology.parts.map((part, i) => {
+            const strokes = groups[i];
             const descriptor = descriptorFor({ ...part.descriptor, strokes }, strokes);
             if (Number.isFinite(part.descriptor.length))
               descriptor.length = part.descriptor.length * scale;
@@ -15904,7 +16764,7 @@ var require_tools = __commonJS((exports2, module2) => {
       this.engine.recentGestureStrokes = [];
       this.engine.primitiveCache = new WeakMap;
       this.engine.pipeline = this.engine.createPipeline();
-      this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState({ fields }) });
+      this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState({ fields }), exactGeometry: true });
     }
     beginTransform(nodeIds, options) {
       return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options);
@@ -15959,10 +16819,23 @@ var require_tools = __commonJS((exports2, module2) => {
       const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 6;
       for (let i = 1;i < nodes.length; i++) {
         const nearest = this.resolver.nearest(nodes[i - 1], nodes[i]);
-        const partAt = (node, parts, p) => parts.reduce((best, part) => {
-          const distance = Math.min(...node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id)).map((stroke) => distanceToPath(p, stroke.points)));
-          return !best || distance < best.distance ? { part, distance } : best;
-        }, null).part.id;
+        const partAt = (node, parts, p) => {
+          if (parts.length === 1)
+            return parts[0].id;
+          const groups = splitByPart(node.strokes, parts);
+          let best = parts[0], distance = Infinity;
+          for (const [i2, part] of parts.entries())
+            for (const stroke of groups[i2]) {
+              const next = distanceToPath(p, stroke.points);
+              if (next < distance) {
+                best = part;
+                distance = next;
+              }
+              if (!distance)
+                return best.id;
+            }
+          return best.id;
+        };
         topology.joins.push({
           id: createId("join"),
           kind: nearest.distance <= (threshold + 1) * document.cellSize ? "bridge" : "tether",
@@ -15991,11 +16864,13 @@ var require_tools = __commonJS((exports2, module2) => {
         ...[...dependents].filter((node) => !ids.has(node.id)),
         ...document.contentReserves.flatMap((reserve) => reserve.nodes)
       ], remapped);
-      document.updateFields(nodes, [merged]);
+      document.updateFields(nodes, [merged], { paperclip: true });
       this.record("paperclip", before, fields);
+      if (fields && options.change)
+        Object.assign(options.change, { previous: nodes, next: new Set([merged]) });
       return merged;
     }
-    separateFields(points) {
+    separateFields(points, options = {}) {
       const path = (Array.isArray(points) ? points : []).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
       if (path.length < 2 || path.every((p) => Math.hypot(p.x - path[0].x, p.y - path[0].y) < 1))
         return null;
@@ -16023,8 +16898,9 @@ var require_tools = __commonJS((exports2, module2) => {
         }
         const topology = topologyOf(node), parts = [], remapping = new Map;
         let changed = false;
-        for (const part of topology.parts) {
-          const strokes = node.strokes.filter((stroke) => part.strokeIds.includes(stroke.id));
+        const groupsByPart = splitByPart(node.strokes, topology.parts);
+        for (const [index, part] of topology.parts.entries()) {
+          const strokes = groupsByPart[index];
           const descriptor = partNode(node, part, strokes);
           const hitDescriptor = this.resolver.interactionNode(descriptor);
           if (!hitDescriptor) {
@@ -16095,6 +16971,8 @@ var require_tools = __commonJS((exports2, module2) => {
       document.separations = separations.concat(newSeparations);
       document.updateFields(previous, changedNodes);
       this.record("scissors", before, fields);
+      if (fields && options.change)
+        Object.assign(options.change, { previous, next: new Set(changedNodes) });
       return { nodeIds: splits, removedJoins };
     }
   }
@@ -16179,6 +17057,678 @@ var require_writing_flow = __commonJS((exports2, module2) => {
   module2.exports = { WRITING_SETTLE_MS, writingContext, markWriting, uncertainPrimitive };
 });
 
+// engine/field-cells.js
+var require_field_cells = __commonJS((exports2, module2) => {
+  var {
+    cellKey,
+    parseCellKey,
+    dilateCellSet,
+    extractBoundary,
+    fillLCorners,
+    bboxOfStrokes,
+    bridgeCellRuns,
+    rasterizeStroke
+  } = require_geometry2();
+  var { marginCell, paperRegion } = require_paper();
+  var { splitByPart } = require_field_topology();
+  var { isFieldBarrier } = require_field_policy();
+  function insert(target, keys) {
+    const added = new Set;
+    for (const key of keys)
+      if (!target.has(key)) {
+        target.add(key);
+        added.add(key);
+      }
+    return added;
+  }
+  function closeAdded(cache, added, r) {
+    if (!r)
+      return insert(cache.smooth, added);
+    const expanded = insert(cache.dilated, dilateCellSet(added, r));
+    const result = new Set;
+    next:
+      for (const key of dilateCellSet(expanded, r)) {
+        if (cache.smooth.has(key))
+          continue;
+        const [x, y] = parseCellKey(key);
+        for (let i = x - r;i <= x + r; i++)
+          for (let j = y - r;j <= y + r; j++)
+            if (!cache.dilated.has(cellKey(i, j)))
+              continue next;
+        cache.smooth.add(key);
+        result.add(key);
+      }
+    return result;
+  }
+  var axes = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  function blockAdded(source, added, pass, gap) {
+    const corners = new Set(added);
+    for (const key of added) {
+      const [x, y] = parseCellKey(key);
+      for (const [dx, dy] of axes) {
+        const a = x + dx, b = y + dy, k = cellKey(a, b);
+        if (!pass.corners.has(k) && (source.has(cellKey(a + dy, b + dx)) || source.has(cellKey(a - dy, b - dx))))
+          corners.add(k);
+      }
+    }
+    const seeds = insert(pass.corners, corners), bridged = new Set(seeds);
+    for (const key of seeds) {
+      const [x, y] = parseCellKey(key);
+      for (const [dx, dy] of axes)
+        for (let distance = 1;distance <= gap + 1; distance++) {
+          if (!pass.corners.has(cellKey(x + dx * distance, y + dy * distance)))
+            continue;
+          for (let i = 1;i < distance; i++)
+            bridged.add(cellKey(x + dx * i, y + dy * i));
+          break;
+        }
+    }
+    return insert(pass.cells, bridged);
+  }
+  function patchPairs(previous, added, removed = new Set) {
+    if (!added.size && !removed.size)
+      return previous;
+    const pairs = previous.slice();
+    const at = ([x, y]) => {
+      let lo = 0, hi = pairs.length;
+      while (lo < hi) {
+        const mid = lo + hi >>> 1, p = pairs[mid];
+        if (p[1] < y || p[1] === y && p[0] < x)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      return lo;
+    };
+    for (const key of removed)
+      pairs.splice(at(parseCellKey(key)), 1);
+    for (const key of added) {
+      const pair = parseCellKey(key);
+      pairs.splice(at(pair), 0, pair);
+    }
+    return pairs;
+  }
+  function seedPart(document, strokes, key) {
+    const base = document.nodeCellCache.get(key);
+    if (!base?.ink || !base.smoothed || base.references.length !== 5 + strokes.length * 2 || base.references[0] !== document.cellSize || base.references[1] !== document.smoothingCells || base.references[2] !== document.blockingMaxGapCells || base.references[3] || !base.references[4] || strokes.some((s, i) => s.points !== base.references[5 + i * 2] || s.sketch !== base.references[6 + i * 2]))
+      return null;
+    const { smoothingCells: r, blockingMaxGapCells: gap } = document;
+    const cache = {
+      ink: new Set(base.ink),
+      smooth: new Set(base.smoothed),
+      dilated: r ? dilateCellSet(base.ink, r) : null,
+      passes: []
+    };
+    let source = cache.smooth;
+    if (gap)
+      for (let i = 0;i < 2; i++) {
+        const stage = base.stages?.[i] || base.stages?.at(-1);
+        const corners = stage ? new Set(stage.corners) : fillLCorners(source);
+        const cells = stage ? new Set(stage.cells) : bridgeCellRuns(corners, gap);
+        cache.passes.push({ corners, cells });
+        source = cells;
+      }
+    return cache;
+  }
+  function seed(document, node) {
+    const cache = node.topology ? { parts: new Map } : seedPart(document, node.strokes, node);
+    if (!cache)
+      return null;
+    const cells = document.grid.ownerLookup.get(node.id);
+    if (!cells)
+      return null;
+    Object.assign(cache, {
+      vdb: node.vdb,
+      strokes: node.strokes,
+      topology: node.topology,
+      barriers: document.barrierCells,
+      cellSize: document.cellSize,
+      radius: document.smoothingCells,
+      gap: document.blockingMaxGapCells
+    });
+    cache.padding = document.nodeBoundaryCells(node, cells, node.vdb.paddingCells);
+    cache.boundary = extractBoundary(cache.padding);
+    return cache;
+  }
+  function primeField(document, node) {
+    if (node.primitive || node.strokes.length < 32)
+      return;
+    const cache = seed(document, node);
+    if (cache)
+      (document.growingCells ||= new WeakMap).set(node, cache);
+  }
+  function growingPart(document, node, stroke, topology, cache) {
+    const old = node.topology;
+    if (!topology || !old || old.parts.length !== topology.parts.length || old.joins.length !== topology.joins.length || marginCell(document.canvas) !== null || node.strokes.some((s) => !!s.sketch !== !!stroke.sketch))
+      return null;
+    let changed = -1;
+    for (let i = 0;i < old.parts.length; i++) {
+      const part2 = old.parts[i], next = topology.parts[i];
+      if (part2.id !== next.id || part2.strokeIds.some((id, j) => id !== next.strokeIds[j]))
+        return null;
+      if (next.strokeIds.length !== part2.strokeIds.length) {
+        if (changed !== -1 || next.strokeIds.length !== part2.strokeIds.length + 1 || next.strokeIds.at(-1) !== stroke.id || part2.descriptor.primitive || isFieldBarrier(part2.descriptor))
+          return null;
+        changed = i;
+      }
+    }
+    if (changed === -1)
+      return null;
+    const part = old.parts[changed];
+    let growth = cache.parts.get(part.id);
+    if (!growth) {
+      const strokes = splitByPart(node.strokes, [part])[0];
+      const field = { ...part.descriptor, strokes, bbox: bboxOfStrokes(strokes) };
+      if (document.ellipseRefs?.length && !document.canExtendPastEllipses(field, stroke))
+        return null;
+      growth = seedPart(document, strokes, part);
+      if (!growth) {
+        document.computeNodeCells(field, {}, part);
+        growth = seedPart(document, strokes, part);
+      }
+      if (!growth)
+        return null;
+      cache.parts.set(part.id, growth);
+    } else if (document.ellipseRefs?.length)
+      return null;
+    cache.topology = topology;
+    return growth;
+  }
+  function extendField(document, node, stroke, raster, topology) {
+    const caches = document.growingCells ||= new WeakMap;
+    let cache = caches.get(node);
+    if (!cache || cache.vdb !== node.vdb || cache.strokes !== node.strokes || cache.barriers !== document.barrierCells || cache.topology !== node.topology || cache.cellSize !== document.cellSize || cache.radius !== document.smoothingCells || cache.gap !== document.blockingMaxGapCells)
+      cache = seed(document, node);
+    if (!cache)
+      return null;
+    const part = cache.parts ? growingPart(document, node, stroke, topology, cache) : cache;
+    if (!part)
+      return null;
+    const ink = insert(part.ink, raster || rasterizeStroke(stroke.points, document.cellSize, stroke.sketch));
+    let added = closeAdded(part, ink, document.smoothingCells), source = part.smooth;
+    for (const pass of part.passes) {
+      added = blockAdded(source, added, pass, document.blockingMaxGapCells);
+      source = pass.cells;
+    }
+    const edge = marginCell(document.canvas), left = paperRegion(node, document.canvas) === "body";
+    const clipped = (key) => edge !== null && parseCellKey(key)[0] < edge !== left;
+    const owners = document.grid.ownerLookup.get(node.id), occupied = new Set;
+    for (const key of [...added, ...ink])
+      if (!owners.has(key) && (stroke.sketch || !document.barrierCells.has(key)) && (part.ink.has(key) || !clipped(key)))
+        occupied.add(key);
+    const expanded = dilateCellSet(occupied, node.vdb.paddingCells);
+    for (const key of expanded)
+      if (!stroke.sketch && document.barrierCells.has(key) || clipped(key) && !occupied.has(key) && !owners.has(key))
+        expanded.delete(key);
+    const touched = insert(cache.padding, expanded), plus = new Set, minus = new Set, check = new Set(touched);
+    for (const key of touched) {
+      const [x, y] = parseCellKey(key);
+      for (const [dx, dy] of axes)
+        check.add(cellKey(x + dx, y + dy));
+    }
+    for (const key of check) {
+      if (!cache.padding.has(key))
+        continue;
+      const [x, y] = parseCellKey(key);
+      if (axes.some(([dx, dy]) => !cache.padding.has(cellKey(x + dx, y + dy)))) {
+        if (!cache.boundary.has(key)) {
+          cache.boundary.add(key);
+          plus.add(key);
+        }
+      } else if (cache.boundary.delete(key))
+        minus.add(key);
+    }
+    cache.vdb = { ...node.vdb, cells: patchPairs(node.vdb.cells, occupied), boundary: patchPairs(node.vdb.boundary, plus, minus) };
+    caches.set(node, cache);
+    return { cache, occupied, plus, minus };
+  }
+  module2.exports = { extendField, primeField };
+});
+
+// engine/live-fields.js
+var require_live_fields = __commonJS((exports2, module2) => {
+  var { createId, bboxOfStrokes, cellPairs, dilateCellSet, extractBoundary, parseCellKey, cellKey } = require_geometry2();
+  var { shouldMerge, summarizeCluster } = require_clustering();
+  var { isFieldContent, isFieldBarrier, fieldContentStrokes } = require_field_policy();
+  var { samePaperRegion, paperRegion, marginX } = require_paper();
+  var { extendField, primeField } = require_field_cells();
+  var { canAutoMerge, inheritTopology } = require_field_topology();
+  function descriptor(d, stroke) {
+    const primitive = stroke.primitive;
+    const node = {
+      id: createId("node"),
+      kind: !primitive ? "text" : primitive === "line" ? "line" : primitive === "symbol" ? "symbol" : "shape",
+      strokes: [stroke],
+      bbox: { ...stroke.bbox },
+      createdAt: stroke.createdAt
+    };
+    if (primitive) {
+      Object.assign(node, { primitive, barrier: isFieldBarrier(stroke), closed: ["ellipse", "rectangle", "checkbox"].includes(primitive) });
+      for (const key of ["angle", "wave", "ellipse", "arrow", "symbol", "length", "straightness", "speed", "speedFactor"])
+        if (stroke[key] != null)
+          node[key] = stroke[key];
+    } else
+      Object.assign(node, summarizeCluster(node.strokes, d.mergeOptions));
+    if (marginX(d.canvas) !== null)
+      node.paperRegion = paperRegion(node, d.canvas);
+    return node;
+  }
+  function neighbours(d, s, index) {
+    const { mergeOptions: options, cellSize: size } = d, radius = d.getPaddingCells(s.sketch);
+    const config = {
+      canvas: d.canvas,
+      cellSize: size,
+      barrierCells: d.barrierCells,
+      xRadiusFast: options.bridgeXRadiusPx,
+      xRadiusSlow: options.bridgeXRadiusSlowPx,
+      yRadius: options.bridgeYRadiusPx,
+      fastTimeGapMs: options.bridgeTimeGapMs
+    };
+    const gap = Math.max(config.xRadiusFast, config.xRadiusSlow, config.yRadius), found = new Set;
+    const pending = [];
+    for (const other of index.query(s.bbox, gap)) {
+      const node = index.owner.get(other);
+      if (!node || found.has(node) || !isFieldContent(other) || !samePaperRegion(node, s, d.canvas))
+        continue;
+      const match = shouldMerge(other, s, config, true);
+      if (match === false || node.topology && !fieldContentStrokes(node).includes(other))
+        continue;
+      if (match)
+        found.add(node);
+      else
+        pending.push(other);
+    }
+    for (const other of pending) {
+      const node = index.owner.get(other);
+      if (!found.has(node) && shouldMerge(other, s, config))
+        found.add(node);
+    }
+    const fresh = d.computeNodeCells({ strokes: [s], bbox: s.bbox }, { applyBlocking: false, wetCluster: true });
+    const candidates = new Set(found);
+    for (const key of dilateCellSet(fresh, 2 * radius)) {
+      for (const id of d.grid.cells.get(key) || []) {
+        const node = d.nodeIndex.get(id);
+        if (node && samePaperRegion(node, s, d.canvas))
+          candidates.add(node);
+      }
+    }
+    if (candidates.size === found.size && found.size <= 1)
+      return [...found];
+    const padded = dilateCellSet(fresh, radius);
+    const overlap = new Map;
+    for (const node of candidates) {
+      const strokes = fieldContentStrokes(node).filter((item) => !!item.sketch === !!s.sketch);
+      if (!strokes.length)
+        continue;
+      const source = strokes.length === node.strokes.length ? node : { strokes, bbox: bboxOfStrokes(strokes) };
+      const cells = d.growingCells?.get(node);
+      const smooth = cells?.smooth && cells.vdb === node.vdb && !d.barrierCells.size && marginX(d.canvas) === null ? cells.smooth : d.computeNodeCells(source, { applyBlocking: false });
+      let order = 0;
+      for (const cell of padded) {
+        const [x, y] = parseCellKey(cell);
+        let hit = false, blocked = false;
+        for (let i = -radius;i <= radius; i++)
+          for (let j = -radius;j <= radius; j++) {
+            const near = cellKey(x + i, y + j);
+            if (smooth.has(near))
+              hit = true;
+            if (!s.sketch && d.barrierCells.has(near))
+              blocked = true;
+          }
+        if (hit && !blocked) {
+          found.add(node);
+          overlap.set(node, order);
+          break;
+        }
+        order++;
+      }
+    }
+    return [...found].sort((a, b) => (overlap.get(a) ?? Infinity) - (overlap.get(b) ?? Infinity) || index.offsets.get(a) - index.offsets.get(b));
+  }
+  function updateEnclosures(d, node, created, removed) {
+    const cache = d._ellipseGroups;
+    if (!cache)
+      return;
+    const { saved, mixed, boxes } = cache;
+    for (const old of removed || []) {
+      const group = saved.byFirst.get(old.strokes.find((s) => !s.sketch));
+      if (group)
+        saved.remove(group);
+      if (boxes.has(old)) {
+        mixed.remove(old);
+        boxes.delete(old);
+      }
+    }
+    if (node.strokes.some((s) => s.sketch) && (node.topology || node.strokes.some((s) => !s.sketch))) {
+      const cells = d.computeNodeCells(node, { applyBarriers: false, applyEllipseClip: false });
+      if (boxes.has(node))
+        mixed.remove(node);
+      boxes.set(node, require_content_index().groupBounds({ strokes: node.strokes, vdb: { cellSize: d.cellSize, cells: cellPairs(cells) } }));
+      mixed.add(node);
+    }
+    if (!removed && node.strokes.at(-1).sketch)
+      return;
+    const groups = d.getEllipseContentGroups([], [node]);
+    if (!groups.length)
+      return;
+    const first = groups[0].strokes[0];
+    if (created || !saved.byFirst.has(first))
+      require_cooperative().drain(saved.populate(groups));
+    else {
+      const group = saved.byFirst.get(first);
+      const additions = removed ? groups[0].strokes : [node.strokes.at(-1)];
+      for (const { ellipseId: owner } of additions)
+        if (owner) {
+          const list = saved.owned.get(owner) || [];
+          if (!list.includes(group))
+            list.push(group);
+          saved.owned.set(owner, list);
+        }
+      group.strokes = groups[0].strokes;
+      saved.relocate(group, groups[0].vdb);
+    }
+    saved.wake([saved.byFirst.get(first)]);
+  }
+  function joinedFields(adjacent, index, separations) {
+    if (adjacent.length < 2)
+      return adjacent;
+    const group = [adjacent[0]];
+    for (let i = 1;i < adjacent.length; i++)
+      if (canAutoMerge(group, adjacent[i], separations))
+        group.push(adjacent[i]);
+    return group.sort((a, b) => index.offsets.get(a) - index.offsets.get(b));
+  }
+  function joinFields(d, index, group, incoming, retain) {
+    const [primary, ...removed] = group, ids = new Set(group.map((n) => n.id));
+    const idMap = new Map(removed.map((n) => [n.id, primary.id]));
+    const dependents = index.dependents(ids);
+    for (const node of group)
+      dependents.delete(node);
+    for (const node of [...group, ...dependents]) {
+      retain(node);
+      index.indexReferences(node, index.references, true);
+    }
+    const all = group.concat(incoming), strokes = all.flatMap((n) => n.strokes);
+    const topology = inheritTopology(all);
+    const merged = {
+      id: primary.id,
+      kind: all.some((n) => n.kind === "text") ? "text" : "drawing",
+      strokes,
+      bbox: bboxOfStrokes(strokes),
+      createdAt: Math.min(...all.map((n) => n.createdAt ?? Date.now())),
+      ...summarizeCluster(strokes, d.mergeOptions)
+    };
+    if (marginX(d.canvas) !== null)
+      merged.paperRegion = paperRegion(primary, d.canvas);
+    if (topology)
+      merged.topology = topology;
+    for (const key of Object.keys(primary))
+      if (!Object.hasOwn(merged, key))
+        delete primary[key];
+    Object.assign(primary, merged);
+    const changed = [primary, ...dependents];
+    require_retained_content().remapMergedFields(changed, idMap, ids);
+    for (const node of changed)
+      index.indexReferences(node);
+    for (const node of removed) {
+      d.grid.unregisterOwner(node.id);
+      d.nodeIndex.delete(node.id);
+    }
+    index.absorb(primary, removed);
+    d.growingCells?.delete(primary);
+    return removed;
+  }
+  function hasLineTarget(node, id) {
+    return node.targetNodeId === id && node.targetLineId !== null || node.topology?.parts.some((part) => hasLineTarget(part.descriptor, id));
+  }
+  function refreshLineTargets(index, node, retain) {
+    const affected = [];
+    for (const other of index.dependents([node.id]))
+      if (hasLineTarget(other, node.id)) {
+        retain(other);
+        affected.push(other);
+      }
+    if (affected.length)
+      require_retained_content().editNodeReferences(affected, (item) => {
+        if (item.targetNodeId === node.id)
+          item.targetLineId = null;
+      });
+  }
+  function publish(d, stroke, retain = () => {}, promote = () => {}) {
+    const index = d.content;
+    if (!stroke.primitive && !stroke.sketch && !stroke.preserveInk && !stroke.manualTransform && !stroke.writingText)
+      stroke.recognitionPending = true;
+    const adjacent = isFieldContent(stroke) ? neighbours(d, stroke, index) : [];
+    const group = joinedFields(adjacent, index, d.separations), target = group[0], multiple = group.length > 1;
+    const composite = target && (target.topology || target.autoMergeLocked || target.primitive || stroke.primitive || target.strokes.some((s) => s.primitive || !!s.sketch !== !!stroke.sketch));
+    const incoming = (multiple || composite) && descriptor(d, stroke);
+    const complex = target && (d.contentReserves.some((r) => multiple ? require_content_index().ContentIndex.dependents(r.nodes || [], group.map((n) => n.id)).size : r.nodes?.some((n) => hasLineTarget(n, target.id))) || (multiple || composite) && (!d.canUpdateFields(group) || !canAutoMerge(group, incoming, d.separations, new Set([incoming.id])) || multiple && group.some((n) => n.strokes.some((s) => index.direct.get(s.id)?.length !== 1)))) || stroke.primitive === "arrow" || d.wetStrokes.at(-1) !== stroke;
+    if (complex)
+      promote();
+    const raster = d.grid.ownerLookup.get(stroke.id);
+    const node = complex || !target ? incoming || descriptor(d, stroke) : target;
+    const created = node !== target;
+    const { vdb: oldVdb, bbox: oldBox, renderMode: oldMode } = node;
+    let removed;
+    if (!complex && multiple)
+      removed = joinFields(d, index, group, incoming, retain);
+    else if (!complex) {
+      retain(node, created);
+      if (!created)
+        refreshLineTargets(index, node, retain);
+    }
+    if (d.wetStrokes.at(-1) === stroke)
+      d.wetStrokes.pop();
+    else
+      d.wetStrokes.splice(d.wetStrokes.indexOf(stroke), 1);
+    d.wetIndex.delete(stroke.id);
+    d.grid.unregisterOwner(stroke.id);
+    d.wetComponents = d.wetFieldCache = null;
+    if (complex) {
+      d.addNode(node);
+      d.mergeContentNodesByFieldOverlap({ ...d.mergeOptions, newNodeIds: new Set([node.id]) });
+      return null;
+    }
+    let delta;
+    if (created) {
+      d.nodes.push(node);
+      d.nodeIndex.set(node.id, node);
+    } else if (!removed) {
+      const topology = composite && inheritTopology([node, incoming]);
+      if ((!composite || node.topology && !stroke.primitive) && d.smoothingCells <= 8 && d.blockingMaxGapCells <= 48 && (!index.byPrimitive.has("ellipse") || d.canExtendPastEllipses(node, stroke)))
+        delta = extendField(d, node, stroke, raster, topology);
+      const kind = node.kind === "text" || !stroke.primitive ? "text" : "drawing";
+      const createdAt = Math.min(node.createdAt ?? stroke.createdAt, stroke.createdAt);
+      const strokes = node.strokes.concat(stroke), bbox = bboxOfStrokes([node, stroke]);
+      const merged = { id: node.id, kind, strokes, bbox, createdAt, ...summarizeCluster(strokes, d.mergeOptions) };
+      if (marginX(d.canvas) !== null)
+        merged.paperRegion = paperRegion(node, d.canvas);
+      if (topology)
+        merged.topology = topology;
+      if (node.autoMergeLocked)
+        merged.autoMergeLocked = true;
+      if (!topology && (node.targetNodeId || node.fromNodeId || node.toNodeId || node.groupedNodeIds || node.enclosedNodeIds))
+        index.references = null;
+      for (const key of Object.keys(node))
+        if (key !== "vdb" && !Object.hasOwn(merged, key))
+          delete node[key];
+      Object.assign(node, merged);
+      if (delta)
+        delta.cache.strokes = node.strokes;
+    }
+    const previous = index.publish(stroke, node);
+    if (isFieldBarrier(stroke)) {
+      d.rebuildIndexesAndGrid();
+      return null;
+    }
+    const cells = delta?.occupied || d.computeNodeCells(node);
+    if (delta)
+      node.vdb = delta.cache.vdb;
+    else {
+      const paddingCells = d.fieldPadding(node.strokes);
+      node.vdb = {
+        cellSize: d.cellSize,
+        paddingCells,
+        cells: cellPairs(cells),
+        boundary: cellPairs(extractBoundary(d.nodeBoundaryCells(node, cells, paddingCells)))
+      };
+      if (!created)
+        d.grid.unregisterOwner(node.id);
+    }
+    d.nodeFieldCache.delete(node);
+    d.grid.registerCells(node.id, cells);
+    d.orderGridOwners(cells, index);
+    updateEnclosures(d, node, created, removed);
+    return {
+      node,
+      created,
+      stroke,
+      cells,
+      previous,
+      removed,
+      oldVdb,
+      oldBox,
+      oldMode,
+      surface: delta ? "delta" : "replace",
+      boundaryAdded: delta?.plus,
+      boundaryRemoved: delta?.minus
+    };
+  }
+  function* publishLegacy(d) {
+    const pending = d.wetStrokes.slice(), ids = new Set;
+    if (!pending.length)
+      return;
+    const groups = yield* require_clustering().clusterSteps(pending.filter((s) => !s.primitive), {
+      xRadiusFast: d.mergeOptions.bridgeXRadiusPx,
+      xRadiusSlow: d.mergeOptions.bridgeXRadiusSlowPx,
+      yRadius: d.mergeOptions.bridgeYRadiusPx,
+      fastTimeGapMs: d.mergeOptions.bridgeTimeGapMs,
+      grid: d.grid,
+      barrierCells: d.barrierCells,
+      canvas: d.canvas,
+      cellSize: d.cellSize
+    });
+    for (const stroke of pending)
+      if (stroke.primitive)
+        groups.push([stroke]);
+    for (const strokes of groups) {
+      const node = descriptor(d, strokes[0]);
+      for (const s of strokes)
+        if (!s.primitive && !s.sketch && !s.manualTransform && !s.preserveInk && !s.writingText)
+          s.recognitionPending = true;
+      if (strokes.length > 1)
+        Object.assign(node, { strokes, bbox: bboxOfStrokes(strokes) }, summarizeCluster(strokes, d.mergeOptions));
+      ids.add(node.id);
+      d.nodes.push(node);
+      yield;
+    }
+    d.wetStrokes = [];
+    yield* d.rebuildGridSteps();
+    yield* d.mergeFieldSteps({ ...d.mergeOptions, newNodeIds: ids });
+  }
+  function* recognizeFields(engine, options) {
+    const d = engine.document, index = yield* d.contentSteps();
+    const pending = new Set(index.pending);
+    engine.lastSymbolChange = 0;
+    if (!pending.size)
+      return 0;
+    const owners = new Map, retained = [], originals = d.nodes;
+    const { pruneTopology, remapNodeReferences } = require_field_topology();
+    const partial = (node, strokes) => {
+      const part = { ...node, strokes, bbox: bboxOfStrokes(strokes) };
+      pruneTopology(part);
+      return part;
+    };
+    for (const node of originals) {
+      const keep = [];
+      for (const s of node.strokes) {
+        if (pending.has(s))
+          owners.set(s.id, node);
+        else
+          keep.push(s);
+      }
+      if (keep.length)
+        retained.push(keep.length === node.strokes.length ? node : partial(node, keep));
+      if (retained.length % 64 === 0)
+        yield;
+    }
+    d.nodes = retained;
+    d.wetStrokes = [...pending].sort((a, b) => a.createdAt - b.createdAt);
+    yield* d.rebuildGridSteps();
+    engine.deferredBulletIds = new Set;
+    engine.recentGestureStrokes = [];
+    if (engine.options.automaticFormatting !== false)
+      yield* engine.preparePrimitiveSteps(options);
+    const replacements = new Map, remap = new Map, extra = [];
+    for (const s of d.wetStrokes) {
+      const owner = owners.get(s.id);
+      if (!s.primitive && !s.preserveInk && !s.manualTransform && (!options.final || engine.deferredBulletIds.has(s.id)))
+        s.recognitionPending = true;
+      else
+        delete s.recognitionPending;
+      if (!owner) {
+        extra.push(descriptor(d, s));
+        continue;
+      }
+      replacements.set(s.id, s);
+      for (const source of s.symbol?.originalStrokes || s.originalStrokes || []) {
+        const prior = owners.get(source.id);
+        if (prior && prior !== owner)
+          remap.set(prior.id, owner.id);
+      }
+    }
+    const remaining = new Map(d.nodes.map((node) => [node.id, node])), next = [], newFields = new Set;
+    let structural = false;
+    for (const node of originals) {
+      const rest = remaining.get(node.id);
+      if (!node.strokes.some((s) => owners.has(s.id))) {
+        if (rest)
+          next.push(rest);
+        continue;
+      }
+      const raw = [], fitted = [];
+      for (const s of node.strokes) {
+        const result = owners.has(s.id) ? replacements.get(s.id) : s;
+        if (!result) {
+          structural = true;
+          continue;
+        }
+        if (result.primitive && owners.has(s.id)) {
+          fitted.push(result);
+          structural = true;
+        } else
+          raw.push(result);
+      }
+      if (raw.length) {
+        const part = raw.length === node.strokes.length ? { ...node, strokes: raw } : partial(node, raw);
+        if (raw.length !== node.strokes.length && !part.topology)
+          Object.assign(part, summarizeCluster(raw, d.mergeOptions));
+        next.push(part);
+        remap.delete(node.id);
+      }
+      for (const [i, s] of fitted.entries()) {
+        const field = descriptor(d, s);
+        if (!i && !raw.length) {
+          field.id = node.id;
+          remap.delete(node.id);
+        } else
+          newFields.add(field.id);
+        next.push(field);
+      }
+      yield;
+    }
+    d.nodes = next.concat(extra);
+    d.wetStrokes = [];
+    if (remap.size)
+      remapNodeReferences(require_retained_content().retainedNodes(d), remap);
+    yield* d.rebuildGridSteps();
+    if (structural || extra.length)
+      yield* d.mergeFieldSteps({ ...d.mergeOptions, newNodeIds: newFields });
+    return Number(structural || extra.length > 0);
+  }
+  module2.exports = { publish, publishLegacy, primeField, recognizeFields };
+});
+
 // engine/index.js
 var require_engine = __commonJS((exports2, module2) => {
   var { GraphiteDocument } = require_document();
@@ -16214,6 +17764,7 @@ var require_engine = __commonJS((exports2, module2) => {
   var { originIds, canCombineSources } = require_stroke_identity();
   var { sameInkKind } = require_comment_ink();
   var { isFieldBarrier } = require_field_policy();
+  var { fieldRevision, recordFields, invalidateFields } = require_field_revisions();
   var { normalizeFieldState, installFieldState, documentFieldState } = require_field_profile();
   var { normalizeRecognition, RECOGNITION_DEFAULTS } = require_recognition_options();
   var ENGINE_DEFAULTS = {
@@ -16268,6 +17819,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.recognitionRevision = 0;
       this.legacyFieldDefaults = normalizeFieldState(options.legacyFieldDefaults || this.options);
       this.document = new GraphiteDocument(this.options);
+      this.document.liveFields = !!this.options.liveFields;
       this.document.mergeOptions = this.getMergeOptions();
       this.primitiveCache = new WeakMap;
       this.symbolMatcher = options.symbols?.enabled && options.symbols.mode !== "off" && this.options.automaticFormatting !== false ? symbolMatcher || new SymbolMatcher(options.symbols) : null;
@@ -16371,7 +17923,7 @@ var require_engine = __commonJS((exports2, module2) => {
       Object.assign(this.options, normalizeRecognition({ ...this.options, ...options }));
       this.refreshSymbolMatcher();
       this.document.fieldProfile = require_field_profile().fieldProfile(this.options);
-      if (this.document.wetStrokes.length)
+      if (this.hasRecognitionInput())
         this.document.recognitionProfile = this.recognitionSnapshot();
       this.pendingRecognition = null;
       this.recognitionRevision++;
@@ -16401,13 +17953,14 @@ var require_engine = __commonJS((exports2, module2) => {
         deferGrid: true,
         sliced
       });
+      document.liveFields = !!this.options.liveFields;
       if (document.captureInk) {
         for (const stroke of document.getContentStrokes())
           if (!stroke.primitive)
             stroke.preserveInk = true;
       }
       if (!document.captureInk && desired.automaticFormatting !== false && desired.recognizeRectangles !== false) {
-        const profile = document.recognitionProfile && document.wetStrokes.length ? document.recognitionProfile : desired;
+        const profile = document.recognitionProfile && (document.wetStrokes.length || document.liveFields) ? document.recognitionProfile : desired;
         const checkboxOptions = { ...this.options, ...profile, automaticFormatting: desired.automaticFormatting, cellSize: document.cellSize };
         for (const stroke of document.getContentStrokes()) {
           yield;
@@ -16424,10 +17977,21 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       document.mergeOptions = require_field_profile().mergeOptions(documentFieldState(document));
       yield* document.rebuildGridSteps();
-      yield* document.mergeFieldSteps();
+      if (document.liveFields && document.wetStrokes.length)
+        yield* require_live_fields().publishLegacy(document);
+      else
+        yield* document.mergeFieldSteps();
       if (document.nodes.length) {
         const index = yield* document.contentSteps();
         yield* index.spatialSteps();
+        if (document.liveFields) {
+          yield* index.referenceSteps();
+          for (const node of document.nodes)
+            if (node.strokes.length >= 32) {
+              require_field_cells().primeField(document, node);
+              yield;
+            }
+        }
         if (index.byPrimitive.has("ellipse")) {
           yield* index.referenceSteps();
           yield* this.adaptEllipseSteps(null, true, document);
@@ -16446,7 +18010,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.rejectedFormattingIds.clear();
       this.recognitionBusy = false;
       this.pendingRecognition = null;
-      if (document.recognitionProfile && document.wetStrokes.length) {
+      if (document.recognitionProfile && this.hasRecognitionInput()) {
         this.pendingRecognition = desired;
         Object.assign(this.options, document.recognitionProfile);
       } else
@@ -16509,10 +18073,14 @@ var require_engine = __commonJS((exports2, module2) => {
         this.symbolMatcher = null;
       this.symbolSuggestions = [];
     }
+    hasRecognitionInput() {
+      const d = this.document;
+      return !!(d.wetStrokes.length || d.liveFields && d.content.pending.size);
+    }
     beginRecognitionBatch() {
       this.applyPendingRecognition();
       this.recognitionBusy = true;
-      if (!this.document.wetStrokes.length)
+      if (!this.hasRecognitionInput())
         this.document.recognitionProfile = this.recognitionSnapshot();
     }
     endRecognitionBatch() {
@@ -16521,7 +18089,7 @@ var require_engine = __commonJS((exports2, module2) => {
     }
     restoreRecognition() {
       const desired = this.pendingRecognition || this.recognitionSnapshot();
-      if (this.document.wetStrokes.length && this.document.recognitionProfile) {
+      if (this.hasRecognitionInput() && this.document.recognitionProfile) {
         this.pendingRecognition = desired;
         Object.assign(this.options, this.document.recognitionProfile);
         this.applyRecognitionModes(desired);
@@ -16536,7 +18104,7 @@ var require_engine = __commonJS((exports2, module2) => {
       if (!this.pendingRecognition || this.recognitionBusy || this.recognitionReplay)
         return false;
       this.applyRecognitionModes(this.pendingRecognition);
-      if (this.document.wetStrokes.length)
+      if (this.hasRecognitionInput())
         return false;
       const next = this.pendingRecognition;
       this.pendingRecognition = null;
@@ -16556,7 +18124,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.options.automaticFormatting = desired.automaticFormatting;
       if (next)
         this.options.symbols = freezeSettings({ ...symbols, mode: next.mode, enabled: next.enabled });
-      if (this.document.wetStrokes.length && this.document.recognitionProfile)
+      if (this.hasRecognitionInput() && this.document.recognitionProfile)
         this.document.recognitionProfile = freezeSettings({
           ...this.document.recognitionProfile,
           automaticFormatting: this.options.automaticFormatting,
@@ -16587,6 +18155,9 @@ var require_engine = __commonJS((exports2, module2) => {
       }
     }
     preparePrimitiveStrokes(options = {}) {
+      if (this.document.liveFields && !this.document.wetStrokes.length) {
+        return require_cooperative().drain(require_live_fields().recognizeFields(this, options));
+      }
       return require_cooperative().drain(this.preparePrimitiveSteps(options));
     }
     *preparePrimitiveSteps(options = {}) {
@@ -16852,7 +18423,10 @@ var require_engine = __commonJS((exports2, module2) => {
       this.document.addWetStroke(replacement);
       this.symbolSuggestions = [];
       this.recentGestureStrokes = [];
-      this.document.rebuildIndexesAndGrid();
+      if (this.document.liveFields)
+        require_live_fields().publish(this.document, replacement);
+      else
+        this.document.rebuildIndexesAndGrid();
       this.history.record({ label: "symbols", before, after: this.document.captureHistoryState() });
       return true;
     }
@@ -16874,29 +18448,43 @@ var require_engine = __commonJS((exports2, module2) => {
             bbox: computeBBox(original.points)
           });
       }
-      this.document.rebuildIndexesAndGrid();
+      if (this.document.liveFields)
+        require_cooperative().drain(require_live_fields().publishLegacy(this.document));
+      else
+        this.document.rebuildIndexesAndGrid();
       pruneStrokeLinks(this.document);
       this.highlights.reconcile();
       this.history.record({ label, before, after: this.document.captureHistoryState() });
       return strokes.length;
     }
-    applyBackgroundResult(result, operation) {
+    fieldRevision() {
+      return fieldRevision(this);
+    }
+    applyBackgroundResult(result, operation, change = null) {
       if (!result)
         return false;
       const document = this.document;
       const { nodes: savedNodes, wetStrokes: previousWet } = document;
-      const delta = operation === "compile" && result.state.nodeOrder;
-      let fields = delta ? new Set([...result.state.removedNodes, ...result.state.nodes.map((node) => node.id)]) : null;
-      if (fields) {
+      const publishFields = operation === "compile" || result.live;
+      const delta = publishFields && result.state.nodeOrder;
+      const slot = result.state.replaceAt, single = slot !== undefined;
+      const { equalValue } = require_cooperative();
+      if (single) {
+        const old = savedNodes[slot], node = result.state.nodes[0], s = result.changedStrokes[0];
+        if (delta || !result.live || operation === "compile" || !result.grid.delta || !Number.isInteger(slot) || slot !== savedNodes.length - 1 || !old || old.id !== node?.id || result.state.nodes.length !== 1 || result.state.removedNodes.length || previousWet.length || result.state.wetStrokes.length || old.strokes.length !== 1 || !old.strokes[0].recognitionPending || node.strokes.length !== 1 || result.changedStrokes.length !== 1 || node.strokes[0] !== s?.id || old.strokes[0].id !== s.id || s.primitive !== "line" || !equalValue(s.originalStrokes?.[0]?.points, old.strokes[0].points))
+          return false;
+      }
+      let fields = delta || single ? new Set([...result.state.removedNodes, ...result.state.nodes.map((node) => node.id)]) : null;
+      if (delta) {
         const common = document.nodes.filter((node) => !fields.has(node.id));
         let i = 0;
         if (delta.some((id) => !fields.has(id) && common[i++]?.id !== id) || i !== common.length)
           fields = null;
       }
-      const before = operation === "compile" || result.symbolChanged ? document.captureHistoryState({ fields }) : null;
+      const fieldOffsets = single ? [slot] : null;
+      const before = operation === "compile" || result.symbolChanged || result.formatted ? document.captureHistoryState({ fields, fieldOffsets }) : null;
       if (result.state.canvasModeStored === true)
         document.canvasModeStored = true;
-      const { equalValue } = require_cooperative();
       for (const key of ["strokeLinks", "fileLinks", "webLinks", "strokeTags", "strokeWidthModifiers", "flashcards", "strokeColorGroups", "markdownEmbeds"])
         if (result.state[key] && !equalValue(document[key], result.state[key]))
           document[key] = result.state[key];
@@ -16911,8 +18499,10 @@ var require_engine = __commonJS((exports2, module2) => {
         existing.set(stroke.id, stroke);
       }
       const wet = result.state.wetStrokes.map(lookup);
+      const local = fields && result.live && result.grid.delta && !wet.length && !previousWet.length && document._content?.valid(document) && !result.state.removedNodes.some((id) => !document.nodeIndex.has(id));
+      let patch;
       let changedSavedInk = false;
-      if (operation === "compile") {
+      if (publishFields) {
         const previousNodes = document.nodeIndex;
         const nodes = result.state.nodes.map((node) => {
           const previous = previousNodes.get(node.id);
@@ -16923,9 +18513,20 @@ var require_engine = __commonJS((exports2, module2) => {
             return previous;
           return next;
         });
-        if (delta) {
+        if (single) {
+          const previous = [document.nodes[slot]];
+          document.nodes[slot] = nodes[0];
+          if (local)
+            patch = { previous, next: new Set(nodes) };
+        } else if (delta) {
           const changes = new Map(nodes.map((node) => [node.id, node]));
           document.nodes = delta.map((id) => changes.get(id) || previousNodes.get(id));
+          if (local) {
+            const previous = [...fields].map((id) => previousNodes.get(id)).filter(Boolean);
+            const hasEllipse = (node) => node.primitive === "ellipse" || node.strokes.some((s) => s.ellipse);
+            if (!previous.some(hasEllipse) && !nodes.some(hasEllipse))
+              patch = { previous, next: new Set(nodes) };
+          }
         } else
           document.nodes = nodes;
         document.separations = result.state.separations || document.separations;
@@ -16948,16 +18549,22 @@ var require_engine = __commonJS((exports2, module2) => {
             node.vdb = vdb;
         }
       }
-      document.wetStrokes = wet;
-      document.wetIndex = new Map(wet.map((stroke) => [stroke.id, stroke]));
       const stableBarriers = result.grid.delta && !result.grid.barriers && !previousWet.some(isFieldBarrier) && !wet.some(isFieldBarrier);
-      if (stableBarriers && delta && document.nodes.length >= savedNodes.length && savedNodes.every((node, i) => node === document.nodes[i])) {
-        document.invalidateAppendedFields(savedNodes, savedNodes.length);
-      } else if (stableBarriers && operation !== "compile" && !changedSavedInk && !result.nodeGeometry?.length && !result.nodeVdb?.length) {
-        document.invalidateContent({ wetOnly: true });
-      } else
-        document.invalidateContent();
-      document.nodeIndex = new Map(document.nodes.map((node) => [node.id, node]));
+      if (patch) {
+        document.replaceRecognizedFields(patch.previous, patch.next, result.grid.barrierCounts);
+        if (change)
+          Object.assign(change, patch);
+      } else {
+        document.wetStrokes = wet;
+        document.wetIndex = new Map(wet.map((stroke) => [stroke.id, stroke]));
+        if (stableBarriers && delta && document.nodes.length >= savedNodes.length && savedNodes.every((node, i) => node === document.nodes[i])) {
+          document.invalidateAppendedFields(savedNodes, savedNodes.length);
+        } else if (stableBarriers && !publishFields && !changedSavedInk && !result.nodeGeometry?.length && !result.nodeVdb?.length) {
+          document.invalidateContent({ wetOnly: true });
+        } else
+          document.invalidateContent();
+        document.nodeIndex = new Map(document.nodes.map((node) => [node.id, node]));
+      }
       if (result.grid.delta) {
         const touched = new Set;
         for (const [id, cells] of result.grid.owners) {
@@ -16968,8 +18575,8 @@ var require_engine = __commonJS((exports2, module2) => {
               touched.add(key);
           }
         }
-        if (result.grid.owners.size || operation === "compile")
-          document.orderGridOwners(touched);
+        if (result.grid.owners.size || publishFields)
+          document.orderGridOwners(touched, patch ? document.content : null);
       } else {
         document.grid.cells = result.grid.cells;
         document.grid.owners = result.grid.owners;
@@ -16981,11 +18588,13 @@ var require_engine = __commonJS((exports2, module2) => {
       this.highlights.reconcile();
       if (operation === "compile") {
         this.history.record({ label: "compile", before, after: document.captureHistoryState({ fields }) });
-      } else if (result.symbolChanged) {
-        this.history.record({ label: "symbols", before, after: document.captureHistoryState() });
+      } else if (result.symbolChanged || result.formatted) {
+        this.history.record({ label: result.symbolChanged ? "symbols" : "format", before, after: document.captureHistoryState({ fields, fieldOffsets }) });
       }
-      if (operation === "compile")
+      if (publishFields)
         this.applyPendingRecognition();
+      const replaced = patch && result.formatted && patch.previous.length === 1 && patch.next.size === 1 && savedNodes.length === document.nodes.length && patch.previous[0].id === result.state.nodes[0].id && (single || savedNodes.every((n, i) => n.id === document.nodes[i].id));
+      recordFields(this, savedNodes, replaced ? [single ? slot : document.content.position(document.nodeIndex.get(patch.previous[0].id))] : null);
       return true;
     }
     getWetVdbPreview(filter) {
@@ -17022,7 +18631,7 @@ var require_engine = __commonJS((exports2, module2) => {
       if (!stroke) {
         return null;
       }
-      if (!this.document.wetStrokes.length && !this.recognitionReplay)
+      if (!this.hasRecognitionInput() && !this.recognitionReplay)
         this.document.recognitionProfile = this.recognitionSnapshot();
       if (meta.manualTransform === true) {
         stroke.manualTransform = true;
@@ -17042,6 +18651,7 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       this.document.canvasModeStored = true;
       const d = this.document;
+      const live = d.liveFields && !this.recognitionReplay;
       const fresh = !d.content.aliases.has(stroke.id) && !d.nodeIndex.has(stroke.id) && !d.retainedStrokeIds?.includes(stroke.id) && !d.contentReserves.some((r) => r.ownerStrokeIds?.includes(stroke.id));
       let simple = fresh && !eraseTargets.active && !checkboxEdit && !meta.originIds && !meta.originalStrokes && !meta.primitiveSources;
       let before = meta.recordHistory === false ? null : d.captureHistoryState({ contact: simple });
@@ -17049,37 +18659,62 @@ var require_engine = __commonJS((exports2, module2) => {
         if (!simple)
           return;
         simple = false;
-        if (before)
-          before = { ...d.captureHistoryState(), wetStrokes: before.wetStrokes };
+        if (before) {
+          const full = d.captureHistoryState();
+          for (const [i, offset] of before.fieldPatch.offsets.entries())
+            full.nodes[offset] = before.nodes[i];
+          before = { ...full, wetStrokes: before.wetStrokes };
+        }
       };
       const ellipseEdits = new Set;
-      const retainEllipse = (item) => {
-        const index = d.content, owner = index.owner.get(item);
+      const retainField = (owner, created = false) => {
         if (!owner || !simple || ellipseEdits.has(owner.id))
           return;
+        ellipseEdits.add(owner.id);
+        if (!before)
+          return;
+        before.fieldPatch.remove.push(owner.id);
+        if (created)
+          return;
+        const offset = d.content.position(owner);
+        const at = before.fieldPatch.offsets.filter((i) => i < offset).length;
+        before.fieldPatch.offsets.splice(at, 0, offset);
+        before.nodes.splice(at, 0, d.copyHistoryNode(owner));
+      };
+      const retainEllipse = (item) => {
         if (d.highlights.length) {
           promote();
           return;
         }
-        ellipseEdits.add(owner.id);
-        if (!before)
-          return;
-        const indexed = index.ellipseOffsets.get(owner);
-        const offset = d.nodes[indexed] === owner ? indexed : d.nodes.indexOf(owner);
-        const at = before.fieldPatch.offsets.filter((i) => i < offset).length;
-        before.fieldPatch.offsets.splice(at, 0, offset);
-        before.fieldPatch.remove.push(owner.id);
-        before.nodes.splice(at, 0, d.copyHistoryNode(owner));
+        retainField(d.content.owner.get(item));
       };
       const saveContact = (label) => {
-        if (!before)
+        if (live && d.wetIndex.get(stroke.id) === stroke) {
+          const edit = require_live_fields().publish(d, stroke, retainField, promote);
+          this.lastStrokeChange.nodesChanged = true;
+          if (edit && simple)
+            this.lastStrokeChange.field = edit;
+        } else if (live && label === "arrow") {
+          d.mergeContentNodesByFieldOverlap({ ...d.mergeOptions, newNodeIds: new Set([d.content.owner.get(stroke)?.id]) });
+        }
+        if (!before) {
+          invalidateFields(d);
           return;
-        const after = d.captureHistoryState({
-          contact: simple,
-          fields: ellipseEdits.size ? ellipseEdits : null,
-          fieldOffsets: before.fieldPatch?.offsets
-        });
+        }
+        const field = this.lastStrokeChange.field;
+        let fieldOffsets = before.fieldPatch?.offsets;
+        if (simple && field?.created)
+          fieldOffsets = fieldOffsets.concat(d.nodes.length - 1);
+        let fields = simple && ellipseEdits.size ? ellipseEdits : null;
+        if (simple && field?.removed) {
+          fields = new Set([...ellipseEdits].filter((id) => d.nodeIndex.has(id)));
+          fieldOffsets = [...fields].map((id) => d.content.position(d.nodeIndex.get(id))).sort((a, b) => a - b);
+        }
+        const after = d.captureHistoryState({ contact: simple, fields, fieldOffsets });
+        if (simple && field?.removed)
+          after.fieldPatch.remove = [...ellipseEdits];
         this.history.record({ label, strokeId: stroke.id, before, after });
+        recordFields(this, d.nodes, simple && field && !field.removed && !this.lastStrokeChange.grownFields ? after.fieldPatch.offsets : null);
         d.lastContactSnapshot = simple ? after : null;
         if (simple && (!ellipseEdits.size || this.lastStrokeChange.grownFields) && (!stroke.primitive || stroke.primitive === "wave") && !stroke.barrier && after.wetStrokes.length === before.wetStrokes.length + 1 && before.wetStrokes.every((item, i) => item === after.wetStrokes[i] || item.id === after.wetStrokes[i].id))
           this.lastStrokeChange.appended = stroke;
@@ -17123,8 +18758,8 @@ var require_engine = __commonJS((exports2, module2) => {
       if (this.options.automaticFormatting === false) {
         const startedAt2 = stroke.startedAt;
         const recent = this.recentGestureStrokes.filter((item) => {
-          const live = d.wetIndex.get(item.id);
-          return live && !live.primitive && !live.manualTransform && !live.writingText && item.createdAt <= startedAt2 && sameInkKind(stroke, live) && require_cooperative().equalValue(live.points, item.points);
+          const current = d.wetIndex.get(item.id) || live && d.content.find(item.id);
+          return current && !current.primitive && !current.manualTransform && !current.writingText && item.createdAt <= startedAt2 && sameInkKind(stroke, current) && require_cooperative().equalValue(current.points, item.points);
         });
         const windowStart2 = recent.reduce((earliest, item) => startedAt2 - item.createdAt <= ARROW_GAP_MS ? Math.min(earliest, item.startedAt ?? item.createdAt) : earliest, startedAt2);
         this.recentGestureStrokes = recent.filter((item) => windowStart2 - item.createdAt <= ARROW_GAP_MS);
@@ -17181,9 +18816,19 @@ var require_engine = __commonJS((exports2, module2) => {
         symbolPair: (a, b) => this.symbolMatcher?.isSymbolPair(a, b)
       });
       const keepWriting = () => {
-        if (flow.peers.some((item) => !item.writingText && d.content.owner.has(item)))
-          promote();
+        for (const peer of flow.peers)
+          if (!peer.writingText && d.content.owner.has(peer)) {
+            if (live)
+              retainField(d.content.owner.get(peer));
+            else
+              promote();
+          }
         markWriting([stroke, ...flow.peers]);
+        if (live)
+          for (const peer of flow.peers) {
+            delete peer.recognitionPending;
+            d.content.pending.delete(peer);
+          }
         this.recentGestureStrokes = this.recentGestureStrokes.filter((item) => !flow.peers.some((peer) => peer.id === item.id));
         this.document.addWetStroke(stroke);
         record("stroke");
@@ -17231,7 +18876,9 @@ var require_engine = __commonJS((exports2, module2) => {
       let arrow = this.options.arrowGestures ? this.matchArrow(stroke, startedAt) : null;
       if (arrow?.stroke && deferLines && !meta.resolveWriting && uncertainPrimitive(arrow.stroke, this.options)) {
         for (const id of arrow.consumed) {
-          const source = this.document.getWetStroke(id);
+          const source = this.document.getWetStroke(id) || live && d.content.find(id);
+          if (source && live)
+            retainField(d.content.owner.get(source));
           if (source && !source.primitive) {
             source.writingPending = true;
             source.pendingPrimitive = true;
@@ -17263,6 +18910,8 @@ var require_engine = __commonJS((exports2, module2) => {
         const latestContact = index.latestInkAt(startedAt);
         return candidates.flatMap((item) => {
           const node = index.owner.get(item);
+          if (live && node && item.recognitionPending && !item.manualTransform && !item.writingText && !node.topology && !node.autoMergeLocked && startedAt - item.createdAt <= 4000)
+            return [{ stroke: item, owner: node }];
           if (!node)
             return item.writingText ? [] : [{
               stroke: item,
@@ -17287,6 +18936,8 @@ var require_engine = __commonJS((exports2, module2) => {
         writingPending = true;
         for (const target of snapped.targets)
           if (!target.stroke.primitive) {
+            if (live && target.owner)
+              retainField(target.owner);
             target.stroke.writingPending = true;
             target.stroke.pendingPrimitive = true;
           }
@@ -17297,7 +18948,9 @@ var require_engine = __commonJS((exports2, module2) => {
           promote();
         stroke = require_checkboxes().fitCheckbox(snapped.stroke, this.options) || (this.options.gridSnap === false ? snapped.stroke : magnetizeStroke(snapped.stroke, this.document.canvas));
         for (const target of snapped.targets) {
-          if (!target.node)
+          if (target.owner)
+            this.document.removeStrokes([target.stroke.id], null, { preserveLinks: true });
+          else if (!target.node)
             this.document.removeWetStroke(target.stroke.id, { preserveHighlights: true });
         }
       }
@@ -17617,7 +19270,16 @@ var require_engine = __commonJS((exports2, module2) => {
       const before = expandFields(input.before, pending.nodes);
       const original = before.contact ? { ...pending, ...before } : { ...before };
       delete original.contact;
-      const state = { ...original, wetStrokes: original.wetStrokes.concat(raw) };
+      let state = { ...original, wetStrokes: original.wetStrokes.concat(raw) };
+      if (this.document.liveFields) {
+        const d = new GraphiteDocument(this.options);
+        d.liveFields = true;
+        d.mergeOptions = this.document.mergeOptions;
+        d.restoreState(original);
+        d.addWetStroke(raw);
+        require_live_fields().publish(d, raw);
+        state = d.captureHistoryState();
+      }
       this.history.splitFormatting(compiled ? 2 : 1, { ...input, before: original }, state, formatted);
     }
     undo() {
@@ -17656,7 +19318,7 @@ var require_engine = __commonJS((exports2, module2) => {
       this.preserveRejectedFormatting();
       this.restoreRecognition();
       this.syncFieldOptions();
-      if (entry.label !== "field-profile")
+      if (!entry.exactGeometry && entry.label !== "field-profile")
         this.adaptEllipses();
       return entry.label;
     }
@@ -17669,6 +19331,8 @@ var require_engine = __commonJS((exports2, module2) => {
         stroke.preserveInk = true;
         delete stroke.pendingPrimitive;
         delete stroke.writingPending;
+        delete stroke.recognitionPending;
+        this.document._content?.pending.delete(stroke);
       }
     }
     canUndo() {
@@ -17733,6 +19397,7 @@ var require_background_state = __commonJS((exports2, module2) => {
   var { sameColor } = require_color_values();
   var { equalValue } = require_cooperative();
   var { isImmutableSettings } = require_immutable_settings();
+  var { changedSlots } = require_field_revisions();
   var metadataKeys = [
     "separations",
     "strokeLinks",
@@ -17762,7 +19427,7 @@ var require_background_state = __commonJS((exports2, module2) => {
     }
     return true;
   }
-  function* packDelta(packet, nodes, versions) {
+  function* packDelta(packet, nodes, versions, slots, sent) {
     const last = versions.page;
     const revision = (last?.revision || 0) + 1;
     const descriptors = new Map, metadata = {};
@@ -17778,8 +19443,10 @@ var require_background_state = __commonJS((exports2, module2) => {
       if (descriptors.size % 64 === 0)
         yield;
     }
-    const order = nodes.map((node) => node.id);
-    if (!last || !equalValue(last.order, order))
+    const order = slots ? last.order.concat(nodes.filter((n, i) => slots[i] >= last.order.length).map((n) => n.id)) : nodes.map((node) => node.id);
+    if (last && versions.appendOrder !== false && order.length > last.order.length && (slots || last.order.every((id, i) => order[i] === id))) {
+      packet.appendOrder = { revision: last.revision, offset: last.order.length, ids: order.slice(last.order.length) };
+    } else if (!last || (slots ? order.length !== last.order.length : !equalValue(last.order, order)))
       packet.nodeOrder = order;
     for (const key of [...metadataKeys, "recognitionProfile"]) {
       const value = packet[key];
@@ -17790,14 +19457,27 @@ var require_background_state = __commonJS((exports2, module2) => {
         metadata[key] = isImmutableSettings(value) ? value : structuredClone(value);
       }
     }
-    versions.page = { revision, descriptors, order, metadata };
+    if (slots) {
+      versions.commit = () => {
+        for (const [id, s] of sent)
+          versions.sent.set(id, s);
+        for (const [id, n] of descriptors)
+          last.descriptors.set(id, n);
+        delete versions.commit;
+      };
+    } else
+      versions.sent = sent;
+    versions.page = { revision, descriptors: slots ? last.descriptors : descriptors, order, metadata };
     return packet;
   }
   function expandDelta(packet, previous) {
     const last = packet.revision === 1 ? null : received.get(previous);
     if (!previous || packet.revision !== (last?.revision || 0) + 1)
       throw new Error("Missing worker input revision");
-    const order = packet.nodeOrder || last.order;
+    const tail = packet.appendOrder;
+    if (tail && (!last || packet.nodeOrder || tail.revision !== last.revision || tail.offset !== last.order.length))
+      throw new Error("Missing worker order revision");
+    const order = tail ? last.order.concat(tail.ids) : packet.nodeOrder || last.order;
     const changes = new Map(packet.nodes.map((node) => [node.id, node]));
     const descriptors = new Map;
     for (const id of order) {
@@ -17815,18 +19495,61 @@ var require_background_state = __commonJS((exports2, module2) => {
       previous.clear();
     return { ...packet, ...metadata, nodes: [...descriptors.values()] };
   }
+  function* stageAppend(packet, previous, fit) {
+    const tail = packet.appendOrder, last = received.get(previous);
+    if (!last || !tail || packet.nodeOrder || tail.revision !== last.revision || packet.revision !== last.revision + 1 || tail.offset !== last.order.length || tail.ids.length !== 1 || packet.removed.length || packet.wetStrokes.length || packet.strokes.length !== 2 || packet.nodes.length !== 2 || packet.symbolSuggestions?.length || metadataKeys.some((k) => Object.hasOwn(packet, k)) || Object.hasOwn(packet, "recognitionProfile"))
+      return;
+    const [confirmed, node] = packet.nodes, [prior, added] = packet.strokes;
+    if (node.id !== tail.ids[0] || last.descriptors.has(node.id) || node.strokes.length !== 1 || node.strokes[0] !== added.id || previous.has(added.id) || !added.points || !equalValue(confirmed, fit.node) || prior.id !== fit.stroke.id)
+      return;
+    const changes = [];
+    for (const record of [prior, added]) {
+      const { moves, ...header } = record;
+      const points = record.points ? yield* unpackPoints(packet.samples, record) : previous.get(record.id)?.input.points;
+      if (!points)
+        return;
+      const input = { ...header, points };
+      changes.push({ input, points, stroke: { ...input }, version: packet.geometryVersions.find(([id]) => id === input.id)?.[1] });
+    }
+    if (!equalValue(changes[0].input, fit.stroke))
+      return;
+    return { node, stroke: changes[1].input, profile: last.metadata.recognitionProfile, commit() {
+      last.revision = packet.revision;
+      last.order.push(node.id);
+      for (const n of packet.nodes)
+        last.descriptors.set(n.id, n);
+      for (const item of changes)
+        previous.set(item.input.id, item);
+    } };
+  }
   function packState(state, versions = null) {
     return require_cooperative().drain(packStateSteps(state, versions));
   }
-  function* packStateSteps(state, versions = null) {
+  function* packStateSteps(state, versions = null, staged = false) {
+    const last = versions?.page;
+    let slots = last && !state.wetStrokes.length && changedSlots(state.nodes, last.fields, state.fieldsRevision);
+    if (slots)
+      for (const pos of slots) {
+        if (pos >= last.order.length)
+          continue;
+        const node = state.nodes[pos], old = last.descriptors.get(node.id);
+        if (last.order[pos] !== node.id || !old || old.strokes.some((id, i) => node.strokes[i]?.id !== id)) {
+          slots = null;
+          break;
+        }
+      }
+    const nodes = slots ? slots.map((i) => state.nodes[i]) : state.nodes;
     const byId = new Map;
     for (const stroke of state.wetStrokes) {
       byId.set(stroke.id, stroke);
       if (byId.size % 512 === 0)
         yield;
     }
-    for (const node of state.nodes)
+    let unique = true;
+    for (const node of nodes)
       for (const stroke of node.strokes) {
+        if (byId.has(stroke.id))
+          unique = false;
         byId.set(stroke.id, stroke);
         if (byId.size % 512 === 0)
           yield;
@@ -17849,7 +19572,7 @@ var require_background_state = __commonJS((exports2, module2) => {
       if (!cached || cached.points !== stroke.points)
         length += stroke.points.length * 4;
     }
-    if (incremental) {
+    if (incremental && !slots) {
       for (const id of versions.sent.keys())
         if (!byId.has(id))
           removed.push(id);
@@ -17912,8 +19635,11 @@ var require_background_state = __commonJS((exports2, module2) => {
       wetStrokes: state.wetStrokes.map((stroke) => stroke.id)
     };
     if (incremental) {
-      yield* packDelta(packet, state.nodes, versions);
-      versions.sent = sent;
+      yield* packDelta(packet, nodes, versions, slots, sent);
+      if (unique && !state.wetStrokes.length && versions.page.descriptors.size + (packet.appendOrder && slots ? packet.appendOrder.ids.length : 0) === state.nodes.length)
+        versions.page.fields = state.fieldsRevision;
+      if (!staged)
+        versions.commit?.();
       return packet;
     }
     packet.nodes = state.nodes.map((node) => ({ ...node, strokes: node.strokes.map((s) => s.id) }));
@@ -17965,7 +19691,7 @@ var require_background_state = __commonJS((exports2, module2) => {
         byId.set(stroke.id, { ...metadata2, points: points2 });
         continue;
       }
-      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && cached.stroke.comment === stroke.comment && cached.stroke.sketch === stroke.sketch && equalValue(cached.stroke.ink, stroke.ink) && equalValue(cached.stroke.inkDynamics, stroke.inkDynamics) && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform && cached.stroke.checkboxId === stroke.checkboxId && equalValue(cached.stroke.ellipseExclusions, stroke.ellipseExclusions) && equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) && equalValue(cached.stroke.originalStrokes, stroke.originalStrokes) && equalValue(cached.stroke.checkbox, stroke.checkbox) && equalValue(cached.stroke.symbol, stroke.symbol) && equalValue(cached.stroke.arrow, stroke.arrow)) {
+      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.recognitionPending === stroke.recognitionPending && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && cached.stroke.comment === stroke.comment && cached.stroke.sketch === stroke.sketch && equalValue(cached.stroke.ink, stroke.ink) && equalValue(cached.stroke.inkDynamics, stroke.inkDynamics) && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform && cached.stroke.checkboxId === stroke.checkboxId && equalValue(cached.stroke.ellipseExclusions, stroke.ellipseExclusions) && equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) && equalValue(cached.stroke.originalStrokes, stroke.originalStrokes) && equalValue(cached.stroke.checkbox, stroke.checkbox) && equalValue(cached.stroke.symbol, stroke.symbol) && equalValue(cached.stroke.arrow, stroke.arrow)) {
         byId.set(stroke.id, cached.stroke);
         continue;
       }
@@ -18053,36 +19779,120 @@ var require_background_state = __commonJS((exports2, module2) => {
       owner[field].symbols[key] = lists[part];
     }
   }
-  module2.exports = { packState, packStateSteps, transferSteps, restoreLists, unpackState, unpackStateSteps, metadataKeys };
+  module2.exports = { packState, packStateSteps, transferSteps, restoreLists, unpackState, unpackStateSteps, metadataKeys, stageAppend };
 });
 
 // engine/background-processor.js
 var require_background_processor = __commonJS((exports2, module2) => {
   var { GraphiteEngine } = require_engine();
-  var { unpackStateSteps, metadataKeys } = require_background_state();
+  var { unpackStateSteps, metadataKeys, stageAppend } = require_background_state();
   var { cooperate, Cancelled, equalValue } = require_cooperative();
   var { isImmutableSettings, freezeSettings } = require_immutable_settings();
+  var { StrokeSpatialIndex } = require_stroke_selection();
+  var { groupBounds } = require_content_index();
+  var { computeBBox, unionBBox } = require_geometry2();
   var descriptor = (node) => ({ ...node, strokes: node.strokes.map((s) => s.id) });
+  function lineFit(result) {
+    const { nodes, removedNodes } = result.state;
+    const stroke = result.changedStrokes[0], node = nodes?.[0];
+    return result.live && result.formatted && nodes.length === 1 && !removedNodes.length && result.changedStrokes.length === 1 && node.primitive === "line" && stroke.primitive === "line" && node.strokes.length === 1 && node.strokes[0] === stroke.id && result.grid.barriers && !result.state.wetStrokes.length && { node, stroke };
+  }
+  function fieldExtent(node) {
+    let box = unionBBox(node.bbox, groupBounds(node));
+    for (const stroke of node.strokes)
+      box = unionBBox(box, stroke.bbox);
+    return box;
+  }
+  function* indexSettledPage(document, fit, packed, options) {
+    if (!fit || !packed.revision || packed.wetStrokes.length || packed.symbolSuggestions?.length || options.arrowGestures || options.geometrySnap !== false || options.symbols?.enabled || metadataKeys.some((k) => document[k]?.length) || document.nodes.at(-1)?.id !== fit.node.id)
+      return;
+    const spatial = new StrokeSpatialIndex([], 128, (box) => box), ids = new Set;
+    for (const node of document.nodes) {
+      if (node.topology || !node.strokes.length || node.primitive && node.primitive !== "line")
+        return;
+      for (const s of node.strokes) {
+        if (s.recognitionPending || s.primitive && s.primitive !== "line" || s.symbol || s.arrow || s.ellipse || s.checkbox || s.originIds || !s.points.length || ids.has(s.id))
+          return;
+        ids.add(s.id);
+      }
+      spatial.add(fieldExtent(node));
+      yield;
+    }
+    return { fit, spatial, ids, barriers: new Set(document.barrierCells), canvas: packed.canvas, fields: packed.fieldState };
+  }
   function createBackgroundProcessor({ yieldTask, symbolMatcher } = {}) {
     const previousStrokes = new Map;
-    let engine, optionsKey, requestedOptions = {}, matcherGeneration = 0;
+    let engine, optionsKey, settled, requestedOptions = {}, matcherGeneration = 0;
     return async ({ id, operation, options, packed, cancellation, isCancelled }) => {
       const receivedAt = performance.now();
       const signal = cancellation && new Int32Array(cancellation);
       const cancelled = () => isCancelled?.() || signal && Atomics.load(signal, 0) !== 0;
+      if (options && !equalValue(requestedOptions, options))
+        settled = null;
       if (options)
         requestedOptions = { ...options };
-      const schedule = { budgetMs: yieldTask ? 3 : 4, yieldTask: yieldTask || (globalThis.scheduler?.yield ? () => globalThis.scheduler.yield() : undefined) };
+      const schedule = { budgetMs: yieldTask ? 2 : 4, yieldTask: yieldTask || (globalThis.scheduler?.yield ? () => globalThis.scheduler.yield() : undefined) };
       try {
+        const base = settled;
+        settled = null;
+        if (base && operation === "primitive-preview" && !cancelled() && equalValue(base.fields, packed.fieldState) && equalValue(base.canvas, packed.canvas)) {
+          const staged = await cooperate(stageAppend(packed, previousStrokes, base.fit), schedule);
+          if (staged && !cancelled()) {
+            const local = await cooperate(isolatedSteps(base, staged), schedule);
+            if (local) {
+              staged.commit();
+              if (cancelled())
+                throw new Cancelled;
+              return local;
+            }
+          }
+        }
         const state = await cooperate(unpackStateSteps(packed, previousStrokes), schedule);
         return await cooperate(processSteps(state), { ...schedule, cancelled });
       } catch (error) {
-        engine = null;
+        engine = settled = null;
         if (error instanceof Cancelled)
           return { id, cancelled: true };
         return { id, error: error.stack || String(error) };
       }
-      function* processSteps(state) {
+      function* isolatedSteps(base, staged) {
+        const { node, stroke, profile } = staged, size = engine.document.cellSize;
+        if (!stroke.recognitionPending || !stroke.pendingPrimitive || stroke.originalStrokes || stroke.originIds || stroke.primitive || stroke.sketch || stroke.manualTransform || stroke.preserveInk || stroke.ellipseId || node.topology || node.primitive || !node.vdb || !stroke.points.length || stroke.points.length > 4096 || base.ids.has(stroke.id) || !equalValue(stroke.bbox, computeBBox(stroke.points)))
+          return;
+        const field = { ...node, strokes: [{ ...stroke }] };
+        const gap = Math.max(8, engine.document.paddingCells + 2) * size;
+        if (base.spatial.query(fieldExtent(field), gap).length)
+          return;
+        const state = {
+          nodes: [field],
+          wetStrokes: [],
+          canvas: packed.canvas,
+          fieldState: packed.fieldState,
+          canvasModeStored: packed.canvasModeStored,
+          recognitionProfile: profile
+        };
+        for (const key of metadataKeys)
+          state[key] = [];
+        const result = yield* processSteps(state, true);
+        const fit = lineFit(result);
+        if (!fit || fit.node.id !== node.id || !equalValue(fit.stroke.originalStrokes?.[0]?.points, stroke.points))
+          return;
+        const box = fieldExtent(engine.document.nodes[0]);
+        if (base.spatial.query(box, gap).length)
+          return;
+        for (const key of result.grid.barriers)
+          base.barriers.add(key);
+        result.grid.barriers = new Set(base.barriers);
+        delete result.state.nodeOrder;
+        result.state.replaceAt = packed.appendOrder.offset;
+        result.diagnostics.local = true;
+        base.ids.add(stroke.id);
+        base.spatial.add(box);
+        base.fit = fit;
+        settled = base;
+        return result;
+      }
+      function* processSteps(state, isolated = false) {
         const currentOptions = { ...requestedOptions, ...state.recognitionProfile };
         if (typeof requestedOptions.automaticFormatting === "boolean")
           currentOptions.automaticFormatting = requestedOptions.automaticFormatting;
@@ -18099,13 +19909,15 @@ var require_background_processor = __commonJS((exports2, module2) => {
           matcherGeneration++;
         }
         const document = engine.document;
-        const inputNodes = operation === "compile" && packed.revision ? new Map : null;
+        const live = document.liveFields && operation !== "compile";
+        const fields = operation === "compile" || live;
+        const inputNodes = fields && (packed.revision || live) ? new Map : null;
         const beforeVdb = new Map, beforeNodes = new Map;
         for (let i = 0;i < state.nodes.length; i++) {
           const node = state.nodes[i], old = document.nodeIndex.get(node.id);
           if (inputNodes)
             inputNodes.set(node.id, descriptor(node));
-          if (operation !== "compile") {
+          if (!fields) {
             beforeVdb.set(node.id, node.vdb);
             beforeNodes.set(node.id, { ellipse: node.ellipse, bbox: node.bbox, strokes: node.strokes.map((s) => s.id) });
           }
@@ -18144,17 +19956,17 @@ var require_background_processor = __commonJS((exports2, module2) => {
             yield;
         }
         const beforeGrid = new Map(document.grid.owners), beforeBarriers = document.barrierCells;
+        const beforeCounts = live && document.barrierCounts;
         const prepareAt = performance.now();
         const primitiveOnly = operation === "primitive-preview" || operation === "writing-preview";
-        const changed = yield* engine.preparePrimitiveSteps({
-          symbols: !primitiveOnly,
-          writingOnly: operation === "writing-preview",
-          final: operation === "compile"
-        });
+        const params = { symbols: !primitiveOnly, writingOnly: operation === "writing-preview", final: operation === "compile" || operation === "settle" };
+        if (live && document.wetStrokes.length)
+          yield* require_live_fields().publishLegacy(document);
+        const changed = live ? yield* require_live_fields().recognizeFields(engine, params) : yield* engine.preparePrimitiveSteps(params);
         const compileAt = performance.now();
         if (operation === "compile")
           yield* engine.pipeline.steps({ prepare: false });
-        if (cancelled())
+        if (!isolated && cancelled())
           throw new Cancelled;
         const changedStrokes = [];
         let count = 0;
@@ -18171,7 +19983,7 @@ var require_background_processor = __commonJS((exports2, module2) => {
         const reserveRefs = (reserves) => reserves.map((reserve) => ({ id: reserve.id, nodes: reserve.nodes.map(require_retained_content().nodeReferences) }));
         if (!equalValue(reserveRefs(document.contentReserves), reserveRefs(state.contentReserves)))
           updates.reserveReferences = reserveRefs(document.contentReserves);
-        if (operation === "compile") {
+        if (fields) {
           updates.nodes = [];
           const edited = new Set(changedStrokes.map((s) => s.id));
           if (inputNodes)
@@ -18189,7 +20001,7 @@ var require_background_processor = __commonJS((exports2, module2) => {
           if (inputNodes)
             updates.removedNodes = [...inputNodes.keys()];
         }
-        const nodeVdb = operation !== "compile" ? [] : undefined, nodeGeometry = nodeVdb ? [] : undefined;
+        const nodeVdb = !fields ? [] : undefined, nodeGeometry = nodeVdb ? [] : undefined;
         if (nodeVdb)
           for (const node of document.nodes) {
             if (!equalValue(beforeVdb.get(node.id), node.vdb))
@@ -18218,10 +20030,25 @@ var require_background_processor = __commonJS((exports2, module2) => {
         for (const [id2] of nodeVdb || [])
           ownerUpdates.set(id2, document.grid.owners.get(id2) || new Set);
         const barriers = equalValue(beforeBarriers, document.barrierCells) ? undefined : document.barrierCells;
+        let barrierCounts;
+        if (beforeCounts && document.barrierCounts) {
+          barrierCounts = new Map;
+          if (beforeCounts !== document.barrierCounts) {
+            for (const [key, n] of document.barrierCounts)
+              if (beforeCounts.get(key) !== n)
+                barrierCounts.set(key, n);
+            for (const key of beforeCounts.keys())
+              if (!document.barrierCounts.has(key))
+                barrierCounts.set(key, 0);
+          }
+        }
         const previewDelta = nodeVdb && (changedStrokes.length || nodeGeometry.length || ownerUpdates.size || barriers || Object.keys(updates).some((key) => key !== "wetStrokes" && key !== "canvasModeStored") || !equalValue(updates.wetStrokes, packed.wetStrokes));
+        const liveDelta = live && (updates.nodes.length || updates.removedNodes.length || ownerUpdates.size || barriers);
         const result = {
           id,
-          changed: changed + (nodeVdb?.length || 0) || (previewDelta ? 1 : 0),
+          live,
+          formatted: live && !!changed,
+          changed: changed + (nodeVdb?.length || 0) || (liveDelta || previewDelta ? 1 : 0),
           symbolChanged: engine.lastSymbolChange || 0,
           changedIds: changedStrokes.map((s) => s.id),
           changedStrokes,
@@ -18230,6 +20057,7 @@ var require_background_processor = __commonJS((exports2, module2) => {
           durationMs: performance.now() - prepareAt,
           timings: { unpackMs: prepareAt - receivedAt, prepareMs: compileAt - prepareAt, compileMs: performance.now() - compileAt, totalMs: performance.now() - receivedAt },
           diagnostics: {
+            appendOrder: true,
             matcherGeneration,
             rankings: engine.symbolMatcher?.stats.rankings || 0,
             features: engine.symbolMatcher?.stats.features || 0,
@@ -18241,8 +20069,13 @@ var require_background_processor = __commonJS((exports2, module2) => {
           },
           nodeVdb,
           nodeGeometry,
-          grid: { delta: true, owners: ownerUpdates, barriers }
+          grid: { delta: true, owners: ownerUpdates, barriers, barrierCounts }
         };
+        if (!isolated && operation === "primitive-preview" && !symbolMatcher) {
+          const fit = lineFit(result);
+          if (fit && updates.nodeOrder?.length === state.nodes.length && updates.nodeOrder.every((id2, i) => state.nodes[i].id === id2))
+            settled = yield* indexSettledPage(document, fit, packed, currentOptions);
+        }
         return result;
       }
     };
@@ -18878,7 +20711,7 @@ var require_writer = __commonJS((exports2, module2) => {
 
 // engine/storage/jobs.js
 var require_jobs = __commonJS((exports2, module2) => {
-  var { check, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join } = require_primitives2();
+  var { check, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join, MAGIC } = require_primitives2();
   var { readDocument } = require_reader();
   var { encodeDocument } = require_writer();
   var { tagProjection } = require_tag_projection();
@@ -18913,7 +20746,8 @@ var require_jobs = __commonJS((exports2, module2) => {
       result = await encodeDocument(tree, { signal, previous, verify: task !== "convert" });
     } else {
       check(format === "json", "Unknown output format");
-      result = { bytes: utf8(task === "encode" && typeof input === "string" ? input : require_primitives2().stringify(tree)) };
+      const raw = task === "encode" && input instanceof Uint8Array && !equal(input.subarray(0, 8), MAGIC);
+      result = { bytes: raw ? input : utf8(task === "encode" && typeof input === "string" ? input : require_primitives2().stringify(tree)) };
     }
     const projection = tagProjection(tree);
     if (task === "convert") {

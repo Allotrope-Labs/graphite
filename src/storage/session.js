@@ -1,9 +1,9 @@
-const {check,sha,exact,utf8,text,stringify,equalTree,PARTIAL,StorageError}=require('../../engine/storage/primitives');
+const {check,exact,utf8,text,stringify,equalTree,PARTIAL,StorageError}=require('../../engine/storage/primitives');
 const {readDocument,openDocument,validateSteps}=require('../../engine/storage/reader');
 const {cooperate,yieldToHost}=require('../../engine/cooperative');
 const {parseSteps}=require('../../engine/serialization');
 const {encodeDocument}=require('../../engine/storage/writer');
-const {readBytes,currentFile,isBinary}=require('./source');
+const {readBytes,readRevision,currentFile,isBinary,imageHash:sha}=require('./source');
 const {RecoveryStore}=require('./recovery');
 const shared=new WeakMap();
 function coordinatorFor(vault){
@@ -43,7 +43,7 @@ class SaveCoordinator {
     // tab may also have already reloaded the new bytes before the writer exits.
     let hash=session.hash;
     if(session.conflict||[...readers].some(reader=>reader.hash!==hash)){
-      try{hash=await sha(await readBytes(this.vault,file));}
+      try{hash=(await readRevision(this.vault,file,this.local)).hash;}
       catch{for(const reader of readers)reader.onRefresh?.();return;}
       if(this.owners.has(file))return;
     }
@@ -58,31 +58,37 @@ class SaveCoordinator {
     this.jobs.set(file,job);
     const clean=()=>{if(this.jobs.get(file)===job)this.jobs.delete(file);};job.then(clean,clean);return job;
   }
-  async publish(file,expected,output,{kind='save',current=()=>true,signal,session,operation,onPrepared}={}){
+  async publish(file,expected,output,{kind='save',current=()=>true,signal,session,operation,onPrepared,json}={}){
     const vault=this.vault,path=file.path;
     const checkCurrent=()=>{
       signal?.throwIfAborted();currentFile(vault,file,path);
       check(!this.owners.has(file)||this.owners.get(file)===session,'Документ открыт в другом редакторе','CONFLICT');
       check(current(),'Снимок устарел','STALE');
     };
-    checkCurrent();const original=await readBytes(vault,file,signal),before=await sha(original),after=await sha(output);
+    checkCurrent();
+    const {data:original,hash:before}=await readRevision(vault,file,this.local,signal,true);
     check(before===expected,'Файл изменён извне. Сохраните локальную копию','CONFLICT');
+    const after=await sha(output);
     checkCurrent();if(before===after)return {hash:before,unchanged:true};
-    const record=await this.history.prepare(file,original,after,kind,operation);
+    const record=await this.history.prepare(file,original,after,kind,operation,before);
     if(onPrepared)await onPrepared(record);
     checkCurrent();
     if(!isBinary(original)&&!isBinary(output)&&vault.process&&kind!=='rollback'){
-      const old=text(original,true),next=text(output,true);
+      // Keep Vault.process's atomic comparison. Reuse only the text paired
+      // with the verified disk hash, never the current view's newer content.
+      const old=session?.verifiedText?.hash===before?session.verifiedText.raw:text(original,true);
+      const next=json??text(output,true);
       await vault.process(file,raw=>{
-        checkCurrent();check(raw===old||raw===text(original),'Файл изменён извне','CONFLICT');return next;
+        checkCurrent();check(raw===old||raw.charCodeAt(0)===0xfeff&&raw===text(original),'Файл изменён извне','CONFLICT');return next;
       });
     }else{
-      check(await sha(await readBytes(vault,file,signal))===before,'Файл изменён извне','CONFLICT');
+      check((await readRevision(vault,file,this.local,signal)).hash===before,'Файл изменён извне','CONFLICT');
       checkCurrent();await vault.modifyBinary(file,exact(output));
     }
     // No cancellation after the host has accepted the write. A new revision
     // must be based on the actual confirmed bytes, even if the user drew again.
-    currentFile(vault,file,path);const hash=await sha(await readBytes(vault,file));
+    currentFile(vault,file,path);const {hash}=await readRevision(vault,file,this.local);
+    currentFile(vault,file,path);
     check(hash===after,`Версия на диске отличается. Копия ${record.id}`,'CONFLICT');
     try{await this.history.record(record,'verified');}catch(error){console.warn('Graphite: recovery receipt',error);}
     if(kind==='save'&&!this.pruning)this.pruning=this.history.prune().catch(error=>console.warn('Graphite: recovery pruning',error)).finally(()=>{this.pruning=null;});
@@ -128,19 +134,20 @@ class DocumentSession {
       const opened=await openDocument(bytes,{signal});tree=await opened.materialize();raw=opened.raw;
       this.hash=await sha(bytes);this.format=opened.format;this.schema=tree.version;
     }
+    this.verifiedText=this.format==='json'?{hash:this.hash,raw}:null;
     this.path=path;this.openGeneration=generation;
     return {tree,raw};
   }
   async checkOpen(){
     const {signal,path}=this;
     signal.throwIfAborted();currentFile(this.vault,this.file,path);
-    const hash=await sha(await readBytes(this.vault,this.file,signal));
+    const {hash}=await readRevision(this.vault,this.file,this.queue.local,signal);
     signal.throwIfAborted();currentFile(this.vault,this.file,path);
     check(this.openGeneration===this.generation&&hash===this.hash,'Файл изменён при открытии','CONFLICT');
     this.queue.register(this);
   }
   invalidate(){this.preparing?.abort(new StorageError('STALE','Снимок устарел'));}
-  save(raw,current){
+  save(raw,current,{onEncoded,binary}={}){
     const request=++this.requested;
     this.pending=raw;
     return this.queue.run(this.file,async()=>{
@@ -148,13 +155,16 @@ class DocumentSession {
       const prepare=this.preparing=new AbortController(),signal=prepare.signal,format=this.format;
       this.writing=request;
       try{
-        const options={signal,previous:this.cache,session:this.id,revision:request,priority:3};
-        const out=this.queue.codec&&(format==='grph'||raw.length>=512*1024)
-          ?await this.queue.codec.run({task:'encode',input:raw,format},options):await image(raw,format,options);
+        const options={signal,previous:this.cache,session:this.id,revision:request,priority:3,transfer:!!binary};
+        const out=this.queue.codec
+          ?await this.queue.codec.run({task:'encode',input:binary?new Uint8Array(binary):raw,format},options):await image(raw,format,options);
         signal.throwIfAborted();this.preparing=null;
         check(this.schema!==7||out.schema===7,'Снимок создан до перехода на схему 7','STALE');
         const upgrade=this.schema!==7&&out.schema===7;
-        const result=await this.queue.publish(this.file,this.hash,out.bytes,{kind:upgrade?'web-upgrade':'save',session:this,signal:this.signal,current:()=>current()&&format===this.format&&request===this.requested});
+        if(out.projection && current())onEncoded?.(out.projection,exact(out.bytes));
+        const json=format==='json'?raw:undefined;
+        const result=await this.queue.publish(this.file,this.hash,out.bytes,{kind:upgrade?'web-upgrade':'save',session:this,json,signal:this.signal,current:()=>current()&&format===this.format&&request===this.requested});
+        this.verifiedText=json?{hash:result.hash,raw:json}:null;
         this.hash=result.hash;this.schema=out.schema;this.cache=out.cache;this.committed=request;
         this.stats=out.stats;
         if(this.pending===raw)this.pending=null;
@@ -165,14 +175,14 @@ class DocumentSession {
   }
   async changed(){
     const pending=this.queue.jobs.get(this.file);if(pending)await pending.catch(()=>{});
-    return await sha(await readBytes(this.vault,this.file,this.signal))!==this.hash;
+    return (await readRevision(this.vault,this.file,this.queue.local,this.signal)).hash!==this.hash;
   }
   async rescue(raw){
     check(typeof raw==='string'&&raw,'Нет снимка восстановления');
     return this.queue.history.prepare(this.file,utf8(raw),null,'unsaved');
   }
   close(){
-    this.controller.abort();this.preparing?.abort();this.cache=this.pending=null;
+    this.controller.abort();this.preparing?.abort();this.cache=this.pending=this.verifiedText=null;
     this.onPromote=this.onRefresh=null;
     return this.queue.release(this);
   }

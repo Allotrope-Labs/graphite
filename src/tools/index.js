@@ -1,10 +1,65 @@
 const { bboxOfStrokes, pointInBBox, cellPairs, extractBoundary } = require("../../engine/geometry");
-const { renderOverlay, corners } = require("./overlay");
+const { renderOverlay, updateGesturePath, corners } = require("./overlay");
 const { StrokeLinkTool, STROKE_LINK_TOOL } = require("./stroke-link");
 const { SpacingTool, SPACING_TOOL } = require("./spacing");
-const { prepareStrokePath, handwritingStroke, OutlineBuffer } = require("../ink-outline");
+const { prepareStrokePath, handwritingStroke, PreviewOutline } = require("../ink-outline");
 const TRANSFORM_TAP_DRIFT_PX = 4;
+const WINDOWED_OUTLINES = 64;
 const QUICK_EDIT = { id: "quick-edit", title: "Быстрое редактирование", hint: "Между полями — скрепка · поперёк поля или связи — ножницы" };
+
+function beforeGesture(tree,state) {
+  const {fieldState,contact,...snapshot}=require('../../engine/history').expandFields(state,tree.nodes);
+  return {...tree,...snapshot};
+}
+
+// The split preview normally paints stationary strokes first. Reuse mounted
+// paths only for ordinary ink with a clear gap that grows with this motion.
+// That preserves painter order even when the moving strokes came first.
+function spacingPaths(view, session, rendered, moving) {
+  if (!session.direction || rendered.showText || rendered.comments?.length ||
+      !rendered.entries || rendered.entries.length < 32 || moving.strokes.length > 256) return null;
+  const vertical = session.direction === 'down' || session.direction === 'up';
+  const sign = session.direction === 'down' || session.direction === 'right' ? 1 : -1;
+  const axis = vertical ? 'y' : 'x', selected = new Set(moving.strokes.map(stroke => stroke.id));
+  let first = Infinity, last = -Infinity;
+  const paths = [];
+  for (const {stroke,path} of rendered.entries) {
+    if (stroke.primitive || stroke.symbol || stroke.arrow || stroke.callout || handwritingStroke(stroke) ||
+        path.parentNode !== rendered.nodeLayer || path.hasAttribute('transform') || path.hasAttribute('mask') ||
+        path.hasAttribute('clip-path') || view.engine.flashcards.forStroke(stroke) || view.engine.embeds.forStroke(stroke)) return null;
+    const included = selected.has(stroke.id), pad = view.strokeWidth(stroke) / 2 + .012 + 2 / view.zoom;
+    for (const p of stroke.points) {
+      const position = sign * p[axis];
+      if (included) first = Math.min(first, position - pad);
+      else last = Math.max(last, position + pad);
+    }
+    if (included) paths.push(path);
+    if (!(first > last)) return null;
+  }
+  return paths.length === selected.size && Number.isFinite(first) && Number.isFinite(last) ? paths : null;
+}
+
+// A contiguous run can move under one matrix while retaining its exact slot
+// in the field. Short or interleaved runs cost less to transform individually.
+// Keep the original layout when pressure paths are invalidated every frame.
+function stageSpacingPaths(host, preview, rendered, paths, movingOutlines) {
+  const parent=rendered.nodeLayer, first=rendered.entries.findIndex(entry=>entry.path===paths[0]);
+  if (movingOutlines || paths.length<16 || parent.children.length!==rendered.entries.length ||
+      !paths.every((path,i)=>parent.children[first+i]===path)) {
+    preview.layers.push(...paths);
+    return;
+  }
+  const group=host.svg('g',{});
+  const run={parent,group,paths};
+  (preview.runs ||= []).push(run);
+  mountSpacingRun(run);
+  preview.layers.push(group);
+}
+
+function mountSpacingRun({parent,group,paths}) {
+  parent.insertBefore(group,paths[0]);
+  for (const path of paths) group.appendChild(path);
+}
 
 const TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({ id: "transform", title: "Режим трансформации", icon: "move", hint: "Перенос · ручки: масштаб · тап на пересечении: выбор слоя · два нажатия нижней кнопки пера / Space: выход" }),
@@ -63,7 +118,7 @@ class ToolHost {
     this.view.tagPicker?.close();
     this.view.markdownEmbeds?.exitReading(); this.view.embedPicker?.close(); this.view.reservePanel?.close();
     this.view.resetSpaceTaps();
-    this.cancelGesture(); this.view.abortActiveStroke(); this.view.cancelTimer();
+    this.cancelGesture(); this.view.abortActiveStroke(); this.view.pauseRecognition();
     this.adapter?.destroy();this.adapter=null;
     this.mode = id; this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
     if(id==="stroke-link")this.adapter=new StrokeLinkTool(this,context);
@@ -72,7 +127,7 @@ class ToolHost {
     this.view.refreshLinkStyles?.();
     this.view.scrollEl.classList.add("has-field-tool");
     this.view.syncVdbVisibility();
-    this.status(); this.render(); this.resumeTimer();
+    this.status(); this.render(); this.resumeRecognition();
     return true;
   }
 
@@ -86,7 +141,7 @@ class ToolHost {
     this.view.scrollEl.classList.remove("has-field-tool");
     this.view.syncVdbVisibility();
     this.status(); this.render();
-    this.resumeTimer();
+    this.resumeRecognition();
   }
 
   status(message) {
@@ -137,7 +192,7 @@ class ToolHost {
     if (!this.mode || !event.isPrimary || (event.button !== 0 && !(this.quickEditing && (event.buttons & 1)))) return false;
     if (this.busy) return true;
     this.view.resetSpaceTaps();
-    event.preventDefault(); this.view.cancelTimer();
+    event.preventDefault(); this.view.pauseRecognition();
     const p = this.view.getPoint(event), radius = 14 / this.view.zoom, tools = this.view.engine.tools;
     let handle = -1;
     if (this.mode === "transform" && this.bbox) handle = corners(this.bbox).findIndex(q => Math.hypot(q.x - p.x, q.y - p.y) <= radius);
@@ -154,8 +209,8 @@ class ToolHost {
         const node = tapIds ? overlaps[Math.max(0, tapIndex)] : candidates[0];
         this.selectTarget(node);
       }
-      if (!this.selectedTargets.length) { this.bbox = null; this.render(); this.resumeTimer(); return true; }
-      if (this.view.engine.getNodes().some(node => !this.view.renderedNodes.has(node.id))) this.view.renderAll();
+      if (!this.selectedTargets.length) { this.bbox = null; this.render(); this.resumeRecognition(); return true; }
+      if (!this.view.nodeViewport && this.view.engine.getNodes().some(node => !this.view.renderedNodes.has(node.id))) this.view.renderAll();
       const session = this.selectedHighlightIds.length ? tools.beginTargetTransform(this.selectedTargets[0],{deferred:true}) : tools.beginTransform(this.selectedIds, { deferred:true });
       this.selectedIds = session.nodeIds;
       this.bbox = session.selection.kind === "highlight" ? session.selection.bbox : bboxOfStrokes(session.originals.flatMap(node => node.strokes).filter(stroke => this.view.isStrokeVisible(stroke)));
@@ -168,7 +223,7 @@ class ToolHost {
       this.gesture = { pointerId: event.pointerId, start: p, points: [p], fromId: this.selectedIds[0] };
     }
     try { this.view.svg.setPointerCapture(event.pointerId); }
-    catch (error) { this.cancelGesture(); this.resumeTimer(); console.error("Graphite: tool pointer capture failed", error); }
+    catch (error) { this.cancelGesture(); this.resumeRecognition(); console.error("Graphite: tool pointer capture failed", error); }
     this.render(); return true;
   }
 
@@ -178,8 +233,8 @@ class ToolHost {
     const gesture = this.gesture;
     if (!gesture || gesture.pointerId !== event.pointerId) return true;
     event.preventDefault();
-    const p = this.view.getPoint(event);
     if (gesture.session) {
+      const p = this.view.getPoint(event);
       const dx = p.x - gesture.start.x, dy = p.y - gesture.start.y;
       if (gesture.tapIds && !gesture.moved) {
         const samples = [...(event.getCoalescedEvents?.() || []), event];
@@ -197,20 +252,26 @@ class ToolHost {
       if (this.frame === null) this.frame = this.requestFrame(() => { this.frame = null; this.flushTransform(); });
     } else {
       const samples = event.getCoalescedEvents?.() || [];
-      for (const sample of [...samples, event]) {
-        const point = this.view.getPoint(sample), last = gesture.points.at(-1);
+      const rect = this.view.zoomPreview ? null : this.view.svg.getBoundingClientRect();
+      for (let i=0; i<=samples.length; i++) {
+        const point = this.view.getPoint(i===samples.length ? event : samples[i],rect), last = gesture.points.at(-1);
         if (Math.hypot(point.x - last.x, point.y - last.y) * this.view.zoom >= 1) gesture.points.push(point);
       }
-      this.render();
+      // Hit testing consumes all packets immediately, including pointerup.
+      // Only the visible line needs a frame. Leave field decoration attached.
+      if (this.frame===null && gesture.drawn!==gesture.points.length) this.frame=this.requestFrame(()=>{
+        this.frame=null;
+        if (this.gesture===gesture) updateGesturePath(gesture);
+      });
     }
     return true;
   }
 
-  flushTransform() {
+  flushTransform(render = true) {
     const gesture = this.gesture;
     if (!gesture?.pending) return;
     gesture.session.update(gesture.pending); gesture.pending = null;
-    this.updateBBox(); this.render();
+    if (render) { this.updateBBox(); this.render(); }
   }
 
   renderTransformPreview(session = this.gesture?.session) {
@@ -219,6 +280,11 @@ class ToolHost {
     if (this.previewSession && this.previewSession !== session) this.clearTransformPreview();
     this.previewSession = session;
     this.transformPreviews ||= new Map();
+    // Read the camera before modifying the previous direction's SVG layers.
+    // The same rectangle is used for the preview outlines and moving embeds.
+    const camera=this.view.nodeViewport && (!this.transformPreview || this.transformPreview.key!==key ||
+      this.view.flashcards.viewportPending || this.transformPreview.effects?.embeds || this.lastPreviewEffects?.embeds)
+      ? this.view.flashcards.viewport() : null;
     if (this.transformPreview && this.transformPreview.key !== key) {
       this.restoreTransformPreview(this.transformPreview); this.transformPreview = null;
     }
@@ -226,6 +292,7 @@ class ToolHost {
     if (!preview) {
       preview = this.transformPreviews.get(key);
       if (preview) {
+        for (const run of preview.runs || []) mountSpacingRun(run);
         for (const { layer, parent, before } of preview.placements) parent.insertBefore(layer, before);
         for (const { layer } of preview.hidden) layer.style.visibility = "hidden";
       }
@@ -234,9 +301,12 @@ class ToolHost {
       const document = this.view.engine.document;
       const nodeMap = document.nodeIndex, index = document.content;
       const sourceFor = original => index.owner.get(index.find(original.strokes[0].id));
-      if (this.view.nodeViewport) this.view.syncNodeWindow(this.view.flashcards.viewport(),false,
+      const viewport = camera;
+      if (viewport) this.view.syncNodeWindow(viewport,false,
         session.originals.map(node=>sourceFor(node)?.id));
       preview = { key, nodes:[], layers:[], temporary:[], placements:[], hidden:[], widthPaths:[], transforms:[] };
+      const movingOutlines = session.direction && (session.originals.some(node=>node.strokes.some(handwritingStroke)) ||
+        session.wetOriginals?.some(handwritingStroke));
       for (const stroke of session.wetOriginals || []) {
         const path = this.view.strokePaths.get(stroke.id);
         if (path) { preview.layers.push(path); preview.widthPaths.push({ path, stroke, width:this.view.strokeWidth(stroke) }); }
@@ -254,7 +324,8 @@ class ToolHost {
         } else {
           // A container may own only some strokes of a text node. Stage its
           // moving/stationary fragments without splitting the real document.
-          for (const layer of [rendered.nodeLayer,rendered.debugLayer]) {
+          const paths = rendered.entries?.length === source.strokes.length && spacingPaths(this.view, session, rendered, original);
+          for (const layer of paths ? [rendered.debugLayer] : [rendered.nodeLayer,rendered.debugLayer]) {
             preview.hidden.push({layer,visibility:layer.style.visibility}); layer.style.visibility = "hidden";
           }
           const stationary = session.draftNodes.find(node => node.id === source.id);
@@ -262,6 +333,19 @@ class ToolHost {
             const cells = document.computeNodeCells(node), padding = document.fieldPadding(node.strokes);
             const visual = { ...node, vdb:{ cellSize:document.cellSize, paddingCells:padding, cells:cellPairs(cells),
               boundary:cellPairs(extractBoundary(document.nodeBoundaryCells(node,cells,padding))) } };
+            if (paths) {
+              const debug = this.view.renderNodeDebug(visual, nodeMap, this.view.colorForNode(visual.id),
+                this.view.engine.tools.resolver.interactionNode(visual));
+              this.view.debugGroup.insertBefore(debug, rendered.debugLayer);
+              preview.temporary.push(debug);
+              preview.placements.push({layer:debug, parent:this.view.debugGroup, before:rendered.debugLayer});
+              if (moving) {
+                preview.nodes.push(visual);
+                preview.layers.push(debug);
+                stageSpacingPaths(this,preview,rendered,paths,movingOutlines);
+              }
+              continue;
+            }
             const fragment = this.view.renderNode(visual,nodeMap,true);
             this.view.nodeGroup.insertBefore(fragment.nodeLayer,rendered.nodeLayer);
             this.view.debugGroup.insertBefore(fragment.debugLayer,rendered.debugLayer);
@@ -282,25 +366,31 @@ class ToolHost {
         entry.original = entry.path.getAttribute('d');
         entry.last = entry.original;
       }
+      preview.outlines = preview.widthPaths.filter(entry=>entry.original!=null);
+      preview.windowed = preview.outlines.length >= WINDOWED_OUTLINES ||
+        preview.outlines.reduce((total,entry)=>total+entry.original.length,0)>=256000;
+      if (preview.windowed) preview.viewport = viewport;
       this.transformPreviews.set(key, preview);
     }
     this.transformPreview = preview;
     const { scale = 1, dx = 0, dy = 0, origin = { x:0, y:0 } } = session.transform || {};
-    const matrix = `matrix(${scale} 0 0 ${scale} ${dx + origin.x * (1 - scale)} ${dy + origin.y * (1 - scale)})`;
+    const tx=dx + origin.x * (1 - scale), ty=dy + origin.y * (1 - scale);
+    const matrix = `matrix(${scale} 0 0 ${scale} ${tx} ${ty})`;
+    if (preview.windowed && this.view.nodeViewport &&
+        (!preview.viewport || this.view.flashcards.viewportPending)) {
+      const box=camera || this.view.flashcards.viewport();
+      if (preview.matrix === matrix) this.refreshPreviewWindow(box);
+      else preview.viewport=box;
+    }
     if (preview.matrix === matrix) return matrix;
     preview.matrix = matrix;
     for (const layer of preview.layers) layer.setAttribute("transform",matrix);
     // Geometry scales, visual pen width does not. Match the committed transform.
-    for (const entry of preview.widthPaths) {
-      const {path,stroke,width}=entry;
-      if (preview.scale !== scale) path.style.setProperty("--graphite-stroke-width",String(width / scale));
-      if (entry.original != null) {
-        if (scale !== 1 && typeof TextDecoder !== 'undefined') this.outlineBuffer ||= new OutlineBuffer();
-        const d = prepareStrokePath(stroke,width,{transform:session.transform || {},buffer:this.outlineBuffer}).d;
-        if (entry.last !== d) {path.setAttribute('d',d);entry.last=d;}
-      }
-    }
+    if ((preview.scale ?? 1) !== scale) for (const {path,width} of preview.widthPaths)
+      path.style.setProperty("--graphite-stroke-width",String(width / scale));
     preview.scale = scale;
+    preview.tx=tx;preview.ty=ty;preview.transform=session.transform || {};
+    this.updatePreviewOutlines(preview,preview.outlines);
     const engine = this.view.engine;
     if (!preview.effects) {
       const strokes = engine.document.content.resolve(session.selection.strokeIds,true);
@@ -315,29 +405,73 @@ class ToolHost {
     if (effects.callouts || previous?.callouts) this.view.syncCallouts?.(moving);
     // Always publish the selection, including direction changes within one
     // spacing gesture. A subsequent camera update needs the current transform.
-    this.view.markdownEmbeds?.sync(moving,null,!!(effects.embeds || previous?.embeds || effects.cards || previous?.cards));
+    this.view.markdownEmbeds?.sync(moving,camera,!!(effects.embeds || previous?.embeds || effects.cards || previous?.cards));
     if (engine.document.highlights.length) this.view.highlightRenderer?.sync({moving:session});
     this.lastPreviewEffects = effects;
     return matrix;
   }
 
+  refreshPreviewWindow(box) {
+    const preview=this.transformPreview;
+    if (!box || !preview?.windowed) return;
+    preview.viewport=box;
+    // Scrolling can expose a path even when the gesture matrix is unchanged.
+    if (preview.matrix && preview.skipped?.length) this.updatePreviewOutlines(preview,preview.skipped);
+  }
+
+  updatePreviewOutlines(preview,entries) {
+    if (!entries.length) return;
+    const {scale,tx,ty,transform,viewport}=preview;
+    const identity=scale===1 && tx===0 && ty===0;
+    if (!identity && typeof TextDecoder !== 'undefined') this.outlineBuffer ||= new PreviewOutline();
+    const margin=this.view.zoom>0 ? 96/this.view.zoom : Infinity;
+    preview.skipped=[];
+    for (const entry of entries) {
+      const {path,stroke,width}=entry, b=stroke.bbox;
+      if (!identity && viewport && b && scale>0 && viewport.maxX>viewport.minX && viewport.maxY>viewport.minY) {
+        // Rounded quadratic centerlines stay in the sample hull. Include the
+        // nib and isolated .01 tails of BOTH the old and new path, since the
+        // previous local outline is still mounted under the new SVG matrix.
+        const pad=margin+(width/2+.012)*Math.max(1,scale/(entry.drawnScale||1))+.001*scale;
+        if (b.maxX*scale+tx < viewport.minX-pad || b.minX*scale+tx > viewport.maxX+pad ||
+            b.maxY*scale+ty < viewport.minY-pad || b.minY*scale+ty > viewport.maxY+pad) {
+          preview.skipped.push(entry);
+          continue;
+        }
+      }
+      const d=identity ? entry.original : this.outlineBuffer
+        ? this.outlineBuffer.path(stroke,width,scale,tx,ty,entry.original)
+        : prepareStrokePath(stroke,width,{transform}).d;
+      if (entry.last!==d) {path.setAttribute('d',d);entry.last=d;}
+      entry.drawnScale=scale;
+    }
+  }
+
   restoreTransformPreview(preview) {
+    const scaled=preview.scale!==1;
     preview.matrix = null;
     preview.scale = null;
+    preview.viewport = null;
+    preview.skipped = null;
     for (const { layer, transform } of preview.transforms) {
       if (transform === null) layer.removeAttribute("transform"); else layer.setAttribute("transform",transform);
     }
     for (const entry of preview.widthPaths) {
-      entry.path.style.setProperty("--graphite-stroke-width",String(entry.width));
+      entry.drawnScale=1;
+      if (scaled) entry.path.style.setProperty("--graphite-stroke-width",String(entry.width));
       if (entry.original != null && entry.last !== entry.original) {
         entry.path.setAttribute('d',entry.original);entry.last=entry.original;
       }
     }
     for (const layer of preview.temporary) layer.parentNode?.removeChild(layer);
+    for (const {parent,group,paths} of preview.runs || []) {
+      for (const path of paths) parent.insertBefore(path,group);
+      group.remove();
+    }
     for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
   }
 
-  clearTransformPreview() {
+  clearTransformPreview({ rerender = false, camera = null } = {}) {
     const preview = this.transformPreview;
     if (!preview && !this.transformPreviews) return;
     if (preview) this.restoreTransformPreview(preview);
@@ -345,10 +479,13 @@ class ToolHost {
     this.transformPreviews = null; this.previewSession = null;
     this.outlineBuffer = null;
     this.lastPreviewEffects = null;
+    // A successful commit immediately rebuilds all dependent visuals in
+    // renderAll, after the gesture and its pointer capture have been cleared.
+    if (rerender) return;
     if (this.view.engine.tags?.all.length) this.view.syncTagBackdrops();
     this.view.syncCallouts?.();
-    this.view.flashcards?.sync();
-    this.view.markdownEmbeds?.sync(null);
+    this.view.flashcards?.sync(null, null, camera);
+    this.view.markdownEmbeds?.sync(null, camera?.box);
     this.view.highlightRenderer?.sync();
   }
 
@@ -362,7 +499,7 @@ class ToolHost {
       // Never reach through the starting field to another coincident layer in auto mode.
       const target = this.quickEditing ? targets[0] : targets.find(node => node.id !== fromId);
       if (target && target.id !== fromId) {
-        const merged = engine.tools.mergeFields([fromId, target.id]);
+        const merged = engine.tools.mergeFields([fromId, target.id],{change:gesture.change={}});
         this.selectedIds = merged ? [merged.id] : [];
         this.status(merged ? "Поля сшиты" : "Не удалось сшить поля");
         return Boolean(merged);
@@ -371,7 +508,7 @@ class ToolHost {
     if (this.mode === "paperclip") {
       this.selectedIds = []; this.status("Начните и закончите линию в двух разных полях"); return false;
     }
-    const result = engine.tools.separateFields(points);
+    const result = engine.tools.separateFields(points,{change:gesture.change={}});
     this.selectedIds = result?.nodeIds || [];
     this.status(result ? "Поля разделены" : "Разрез не разделил поле или связь");
     return Boolean(result);
@@ -382,11 +519,12 @@ class ToolHost {
     if (!this.mode) return false;
     if (!this.gesture || this.gesture.pointerId !== event.pointerId) return true;
     event.preventDefault();
-    if (event.type === "pointercancel" || event.type === "lostpointercapture") { this.cancelGesture(); this.resumeTimer(); return true; }
+    if (event.type === "pointercancel" || event.type === "lostpointercapture") { this.cancelGesture(); this.resumeRecognition(); return true; }
     this.pointerMove(event);
     if (this.frame !== null) this.cancelFrame(this.frame);
-    this.frame = null; this.flushTransform();
+    this.frame = null; this.flushTransform(false);
     const gesture = this.gesture;
+    const camera = gesture.session && this.view.flashcards?.layout?.();
     let changed = false;
     try {
       if (gesture.session) {
@@ -404,13 +542,17 @@ class ToolHost {
       this.status("Не удалось применить инструмент");
       console.error("Graphite: field tool failed", error);
     } finally {
-      this.clearTransformPreview();
+      this.clearTransformPreview({ rerender: changed && !!gesture.session, camera });
       this.gesture = null;
       this.release(gesture.pointerId);
     }
-    this.updateBBox(); this.view.renderAll();
+    this.updateBBox();
+    if(changed && gesture.change?.next && this.view.viewportScheduler?.document===this.view.engine.document &&
+       !this.view.panInertia?.animation && !this.view.engine.document.wetStrokes.length){
+      this.view.syncRecognitionFields(gesture.change);
+    }else this.view.renderAll(null, camera);
     if (changed) { this.view.markDirty(); this.view.adjustHeightToContent(); this.view.saveNow(); }
-    this.resumeTimer(); return true;
+    this.resumeRecognition(); return true;
   }
 
   release(pointerId) {
@@ -428,7 +570,7 @@ class ToolHost {
     if (releasePointer) this.release(gesture.pointerId);
     if (gesture.session) this.restoreSelection(gesture.session);
     this.updateBBox(); this.render();
-    this.resumeTimer();
+    this.resumeRecognition();
   }
 
   keyDown(event) {
@@ -442,7 +584,7 @@ class ToolHost {
     }
     if (!this.mode || event.code !== "Escape") return false;
     event.preventDefault(); event.stopPropagation();
-    if (this.busy) { this.cancelGesture(); this.resumeTimer(); } else this.deactivate();
+    if (this.busy) { this.cancelGesture(); this.resumeRecognition(); } else this.deactivate();
     return true;
   }
 
@@ -480,15 +622,18 @@ class ToolHost {
     layer.appendChild(button);
   }
 
-  stableData(data) {
-    const state = this.gesture?.session?.before;
-    if (!state || this.gesture.session.deferred) return data;
-    const tree=JSON.parse(data);
-    const {fieldState,contact,...snapshot}=require('../../engine/history').expandFields(state,tree.nodes);
-    return JSON.stringify({...tree,...snapshot});
+  stableTree(tree) {
+    const session=this.gesture?.session;
+    return session?.before && !session.deferred ? beforeGesture(tree,session.before) : tree;
   }
 
-  resumeTimer() { if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer(); }
+  stableData(data) {
+    const session=this.gesture?.session;
+    if (!session?.before || session.deferred) return data;
+    return JSON.stringify(beforeGesture(JSON.parse(data),session.before));
+  }
+
+  resumeRecognition() { if (this.view.ready) this.view.resumeRecognition(); }
   render() { if(this.view.foldEditor?.session){this.view.foldEditor.refresh();return;}if(this.adapter){this.adapter.render();return;}this.renderTransformPreview(); renderOverlay(this); }
   destroy() { this.deactivate(); }
 }

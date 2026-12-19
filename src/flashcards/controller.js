@@ -44,14 +44,14 @@ class FlashcardController {
       maxX: v.canvasOrigin.x + ((scroll.right ?? scroll.left + v.scrollEl.clientWidth) - left) / v.zoom,
       maxY: v.canvasOrigin.y + ((scroll.bottom ?? scroll.top + v.scrollEl.clientHeight) - top) / v.zoom } };
   }
-  viewport() { return this.layout().box; }
+  viewport(layout = null) { return (layout || this.layout()).box; }
   isVisible(card, box = this.viewport()) {
     if (!card) return false;
     if (!overlaps(card.box, box)) return false;
     const rectangle = [{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.minY }, { x: box.maxX, y: box.maxY }, { x: box.minX, y: box.maxY }];
     return card.polygon.some(p => contains(p, rectangle)) || rectangle.some(p => contains(p, card.polygon)) || fragments([...card.polygon, card.polygon[0]], [rectangle]).length > 0;
   }
-  sync(preview = null) {
+  sync(preview = null, changedNodes = null, layout = null) {
     const previousPreview = this.preview;
     this.preview = preview;
     const engine = this.view.engine;
@@ -88,7 +88,7 @@ class FlashcardController {
     if (changed) this.frameTap = null;
     if (this.menu && !ids.has(this.menu.id) && !this.rectangle(this.menu.id)) this.closeMenu();
     if (!preview) this.syncOwnerPaths();
-    this.updateViewport(!preview);
+    this.updateViewport(!preview, changedNodes, layout);
     if (changed) this.view.strokeLinks?.sync();
   }
   syncOwnerPaths() {
@@ -246,7 +246,7 @@ class FlashcardController {
     // Exposed frame contacts follow the normal ink path, just like links: only
     // a completed short tap is consumed. Drags keep their original pen samples.
     if (!hidden) return false;
-    event.preventDefault(); this.view.cancelTimer();
+    event.preventDefault(); this.view.pauseRecognition();
     this.view.drawing = true; this.view.pressMode = "flashcard"; this.view.activePointerId = event.pointerId;
     this.view.rememberInkPointer(event);
     this.view.pieMenu?.cancel(); if (this.view.isPiePointer(event)) this.view.pieMenu?.arm(event);
@@ -282,7 +282,7 @@ class FlashcardController {
       }
       else this.frameTap = { id: contact.id, at: this.win.performance.now(), x: event.clientX, y: event.clientY };
     }
-    if (this.view.dirty || this.view.engine.getWetStrokes().length) this.view.startTimer();
+    this.view.resumeRecognition();
     return true;
   }
   cancelContact() { this.contact = null; this.frameTap = null; }
@@ -340,12 +340,12 @@ class FlashcardController {
   stopControlInertia() {
     for (const control of this.controls.values()) { control.motion?.cancel(); control.motion = null; }
   }
-  updateViewport(refresh = false, changedNodes = null) {
+  updateViewport(refresh = false, changedNodes = null, camera = null) {
     const cameraChanged = this.viewportPending;
     this.viewportPending = false;
     // Read geometry once before controls/guards write styles. Re-reading after
     // each card forces synchronous layout, especially for offscreen documents.
-    const layout = this.layout(), visible = new Set(this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id));
+    const layout = camera || this.layout(), visible = new Set(this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id));
     this.view.syncNodeWindow?.(layout.box, false, [], changedNodes);
     let changed = false;
     for (const card of this.cards) if (!visible.has(card.id)) this.transitions.delete(card.id);
@@ -360,7 +360,7 @@ class FlashcardController {
     if (this.menu?.id && this.rectangle(this.menu.id)?.rectangleOnly && !this.isVisible(this.rectangle(this.menu.id), layout.box)) this.closeMenu();
     this.syncControls(layout, visible); this.renderer.sync(refresh, layout.box, visible);
     if (cameraChanged) this.view.markdownEmbeds?.sync(undefined,layout.box);
-    else this.view.markdownEmbeds?.syncVisibility();
+    else this.view.markdownEmbeds?.syncVisibility(true,layout.box);
   }
   requestViewport() {
     this.viewportPending = true; this.renderer.schedule();

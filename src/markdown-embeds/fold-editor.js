@@ -22,7 +22,7 @@ class FoldEditor {
     this.renderer.exitReading({ smooth: false }); this.renderer.returns.finish();
     this.view.toolHost?.deactivate(); this.view.abortActiveStroke(); this.view.stopSmoothNavigation(); this.view.stopPanInertia(); this.view.stopPanning();
     this.view.embedPicker?.close(); this.view.reservePanel?.close(); this.view.colorPicker?.close(false); this.view.flashcards?.closeMenu(); this.view.alternativeMenu?.close(); this.view.strokeLinks?.reset();
-    this.view.cancelTimer(); this.view.cancelPreviewWork();
+    this.view.pauseRecognition();
     const original = rectOf(polygon), collapsed = embed.fold ? original : { x: original.x, y: original.y, width: Math.max(64, Math.min(220, original.width)), height: 52 };
     const expanded = embed.fold ? absoluteRect(embed.fold.expanded, original) : fitExpandedRect({ ...original, width: Math.max(320, original.width), height: Math.max(240, original.height) }, collapsed);
     this.session = { id, document: this.view.engine.document, signature: this.signature(embed, owner), collapsed, expanded, stage: "collapsed" };
@@ -165,7 +165,7 @@ class FoldEditor {
     this.view.scrollEl.classList.remove("is-fold-editing"); this.cursor('');
     this.layer?.remove(); this.controls?.remove(); this.layer = this.controls = null;
     this.renderer.setFoldPreview(null); this.view.scrollEl.focus?.({ preventScroll: true });
-    if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer();
+    if (this.view.ready) this.view.resumeRecognition();
   }
   destroy() {
     this.close();

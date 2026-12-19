@@ -13,6 +13,44 @@ function field(engine, id, strokes, metadata = {}) {
 }
 const geometry = engine => engine.getContentStrokes().map(stroke => ({ id: stroke.id, points: stroke.points })).sort((a,b)=>a.id.localeCompare(b.id));
 
+test('verified storage keeps its own samples while history and spacing share only immutable normalized blocks',()=>{
+  const original=makeEngine();
+  const pen=(id,y)=>createStroke([{x:30,y},{x:42,y:y+4},{x:52,y,move:true}],{id,createdAt:1000,
+    ink:{version:1,penType:'handwriting',width:3},inkDynamics:{version:1,profile:'handwriting-v1',source:'pressure',factors:[.3,.7,1]}});
+  field(original,'field',[pen('compiled',20)]);
+  original.document.addWetStroke(pen('wet',140));
+  const text=original.serialize(), tree=JSON.parse(text), direct=makeEngine(), loaded=makeEngine();
+  direct.load(text); loaded.load({verifiedGraphiteTree:tree});
+  const before=loaded.serialize();
+  expect(JSON.parse(before)).toEqual(JSON.parse(direct.serialize()));
+  const history=loaded.document.captureHistoryState();
+  for(const [source,live,copy] of [[tree.nodes[0].strokes[0],loaded.document.nodes[0].strokes[0],history.nodes[0].strokes[0]],
+    [tree.wetStrokes[0],loaded.document.wetStrokes[0],history.wetStrokes[0]]]) {
+    expect(live).not.toBe(copy);expect(live.ink).not.toBe(copy.ink);expect(live.inkDynamics).not.toBe(copy.inkDynamics);
+    for(const [raw,samples,shared] of [[source.points,live.points,copy.points],
+      [source.inkDynamics.factors,live.inkDynamics.factors,copy.inkDynamics.factors]]) {
+      expect(samples).not.toBe(raw);expect(samples).toBe(shared);
+      expect(Object.isFrozen(raw)).toBe(false);expect(Object.isFrozen(samples)).toBe(true);
+    }
+    expect(live.points.every(Object.isFrozen)).toBe(true);
+    expect(source.points.every(p=>!Object.isFrozen(p))).toBe(true);
+    source.points[0].x=-1000;source.inkDynamics.factors[0]=1;
+    expect(live.points[0].x).toBe(30);expect(live.inkDynamics.factors[0]).toBe(.3);
+  }
+  const begin=()=>{const session=loaded.tools.beginSpacing({x:0,y:0});session.update({direction:'right',distance:7});return session;};
+  begin().cancel();expect(loaded.serialize()).toBe(before);
+  expect(begin().commit()).toBe(true);const after=loaded.serialize();
+  for(const s of loaded.getContentStrokes()) {
+    expect(s.points[0].x).toBe(37);expect(Object.isFrozen(s.points)).toBe(true);
+    expect(s.points.every(Object.isFrozen)).toBe(true);expect(Object.isFrozen(s.inkDynamics.factors)).toBe(true);
+    expect(loaded.document.copyHistoryStroke(s).points).toBe(s.points);
+  }
+  expect(loaded.undo()).toBe('spacing');expect(JSON.parse(loaded.serialize())).toEqual(JSON.parse(before));
+  expect(loaded.redo()).toBe('spacing');expect(JSON.parse(loaded.serialize())).toEqual(JSON.parse(after));
+  const stale=begin();loaded.document.addWetStroke(ink('added',100));const edited=loaded.serialize();
+  expect(stale.commit()).toBe(false);expect(loaded.serialize()).toBe(edited);
+});
+
 test("spacing chooses all four infinite half-planes, stages wet and compiled ink, and records exactly one undo", () => {
   for (const [direction, axis, sign] of [["right","x",1],["left","x",-1],["down","y",1],["up","y",-1]]) {
     const engine = makeEngine(), points = (side, far = 0) => axis === "x"

@@ -26,7 +26,7 @@ class StrokeLinkTool {
     if(event.button!==0||!event.isPrimary)return false;
     if(this.host.gesture)return true;
     if(this.linkId&&!this.view.engine.links.get(this.linkId)){this.host.deactivate();return true;}
-    this.view.resetSpaceTaps();event.preventDefault();this.view.cancelTimer();
+    this.view.resetSpaceTaps();event.preventDefault();this.view.pauseRecognition();
     this.host.gesture={pointerId:event.pointerId,points:[this.view.getPoint(event)]};
     try {this.view.svg.setPointerCapture(event.pointerId);}catch {this.cancelGesture();}
     this.render();return true;
@@ -53,22 +53,22 @@ class StrokeLinkTool {
     const engine=this.view.engine,sourceIds=new Set(engine.links.resolve(this.sourceIds).map(stroke=>stroke.id));
     const candidates=engine.links.visibleStrokes().filter(stroke=>stroke.id!==this.ellipseId&&!sourceIds.has(stroke.id));
     const result=selectGestureTargets(points,selectableInk(this.view,candidates),{cellSize:engine.document.cellSize});
-    if(!result.strokes.length){this.host.status("Штрихи не найдены · повторите выделение");this.host.resumeTimer();return true;}
+    if(!result.strokes.length){this.host.status("Штрихи не найдены · повторите выделение");this.host.resumeRecognition();return true;}
     this.view.cancelPreviewWork();
     const targets=result.strokes.map(stroke=>stroke.id);
     const fade=this.linkId?null:this.view.captureStrokeFade(this.ellipseId);
     const changed=this.linkId?engine.links.append(this.linkId,targets):engine.links.create(this.sourceIds,targets,{consumeStrokeId:this.ellipseId});
-    if(!changed){this.host.status("Эти штрихи уже добавлены · выберите другие");this.host.resumeTimer();return true;}
+    if(!changed){this.host.status("Эти штрихи уже добавлены · выберите другие");this.host.resumeRecognition();return true;}
     if(!this.linkId)this.host.deactivate();
     else this.host.status(`Добавлено штрихов: ${result.strokes.length} · можно выделить ещё · выход вручную`);
-    this.view.renderAll();this.view.playStrokeFade(fade);this.view.markDirty();this.view.saveNow();this.host.resumeTimer();return true;
+    this.view.renderAll();this.view.playStrokeFade(fade);this.view.markDirty();this.view.saveNow();this.host.resumeRecognition();return true;
   }
   cancelGesture({releasePointer=true}={}) {
     if(this.host.frame!==null)this.host.cancelFrame(this.host.frame);
     this.host.frame=null;
     const gesture=this.host.gesture;this.host.gesture=null;
     if(releasePointer&&gesture)this.host.release(gesture.pointerId);
-    this.render();this.host.resumeTimer();
+    this.render();this.host.resumeRecognition();
   }
   render() {
     const layer=this.view.toolGroup;if(!layer)return;

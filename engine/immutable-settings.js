@@ -30,4 +30,28 @@ function isImmutableSettings(value) { return frozen.has(value); }
 function accountSamples(points) {
   if (points?.length && !packedCosts.has(points)) packedCosts.set(points,measure(points));
 }
-module.exports = { freezeSettings, isImmutableSettings, accountSamples, packedCost:value=>packedCosts.get(value) };
+
+// Only freshly normalized samples are eligible. A point owns four numbers
+// and optionally a pen-up flag. Include the array slot and object header in
+// exactly the same units as measure(), without enumerating each point again.
+const sampleBlocks = new WeakSet();
+function sealPoints(points, moves) {
+  if (sampleBlocks.has(points)) return points;
+  if (moves === undefined) {
+    moves = 0;
+    for (const point of points) {
+      if (point.move) moves++;
+      Object.freeze(point);
+    }
+  }
+  packedCosts.set(points,48 + 88*points.length + 8*moves);
+  sampleBlocks.add(points);
+  return Object.freeze(points);
+}
+function sealFactors(factors) {
+  packedCosts.set(factors,48 + 8*factors.length);
+  sampleBlocks.add(factors);
+  return Object.freeze(factors);
+}
+module.exports = { freezeSettings, isImmutableSettings, accountSamples, packedCost:value=>packedCosts.get(value),
+  sealPoints, sealFactors, isSampleBlock:value=>sampleBlocks.has(value) };

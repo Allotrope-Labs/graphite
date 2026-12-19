@@ -1,6 +1,6 @@
 const { createId, computeBBox } = require("../geometry");
 const { summarizeCluster } = require("../clustering");
-const { copy, topologyOf, partIds, remapNodeReferences, partNode } = require("./field-topology");
+const { topologyOf, partIds, remapNodeReferences, partNode, splitByPart } = require("./field-topology");
 const { pathsCross, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode, distanceToPath } = require("./geometry");
 const { FieldResolver } = require("./field-resolver");
 const { legacyArrowTarget } = require("../arrow-fields");
@@ -110,7 +110,8 @@ class TransformSession {
         const groups = [part.strokeIds.filter(id => !ids.has(id)), part.strokeIds.filter(id => ids.has(id))];
         const children = groups.map(strokeIds => {
           if (!strokeIds.length) return null;
-          const strokes = node.strokes.filter(stroke => strokeIds.includes(stroke.id));
+          const members=new Set(strokeIds);
+          const strokes = node.strokes.filter(stroke => members.has(stroke.id));
           const descriptor = descriptorFor(partNode(node, part, strokes), strokes, true);
           delete descriptor.strokes;
           return { id: groups.every(group => group.length) ? createId("part") : part.id, strokeIds, descriptor };
@@ -137,8 +138,12 @@ class TransformSession {
       document.separations = this.nextSeparations;
       document.rebuildIndexesAndGrid();
     }
-    this.originals = copy(whole ? [...affected] : next.filter(node => node.strokes.some(stroke => ids.has(stroke.id))));
-    this.wetOriginals = copy((options.sourceWet || document.wetStrokes).filter(stroke => ids.has(stroke.id)));
+    // The draft only reads originals. transformStroke builds replacement
+    // geometry and refreshNode replaces line and topology descriptors.
+    const moving = whole ? [...affected] : next.filter(node => node.strokes.some(stroke => ids.has(stroke.id)));
+    this.originals = moving.map(node=>document.copyHistoryNode(node));
+    this.wetOriginals = (options.sourceWet || document.wetStrokes).filter(stroke => ids.has(stroke.id))
+      .map(stroke=>document.copyHistoryStroke(stroke));
     this.stationaryEllipseIds = [];
     const collect = stroke => {
       if (stroke.primitive === 'ellipse' && stroke.ellipse && !ids.has(stroke.id)) this.stationaryEllipseIds.push(stroke.id);
@@ -193,8 +198,9 @@ class TransformSession {
       if (node.topology) {
         node.topology = { ...node.topology };
         node.topology.joins = node.topology.joins.map(join => ({ ...join, a: p(join.a), b: p(join.b) }));
-        node.topology.parts = node.topology.parts.map(part => {
-          const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+        const groups=splitByPart(node.strokes,node.topology.parts);
+        node.topology.parts = node.topology.parts.map((part,i) => {
+          const strokes = groups[i];
           const descriptor = descriptorFor({ ...part.descriptor, strokes }, strokes);
           if (Number.isFinite(part.descriptor.length)) descriptor.length = part.descriptor.length * scale;
           if (Number.isFinite(part.descriptor.baseline)) descriptor.baseline = p({ x: 0, y: part.descriptor.baseline }).y;
@@ -256,7 +262,9 @@ class FieldTools {
     this.engine.recentGestureStrokes = [];
     this.engine.primitiveCache = new WeakMap();
     this.engine.pipeline = this.engine.createPipeline();
-    this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState({fields}) });
+    // Manual field edits have no deferred enclosure pass. Redo must not fit
+    // stationary ellipses elsewhere on a previously loaded page.
+    this.engine.history.record({ label, before, after: this.engine.document.captureHistoryState({fields}), exactGeometry:true });
   }
 
   beginTransform(nodeIds, options) { return new TransformSession(this, Array.isArray(nodeIds) ? nodeIds : [nodeIds], options); }
@@ -309,10 +317,17 @@ class FieldTools {
     const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 6;
     for (let i = 1; i < nodes.length; i++) {
       const nearest = this.resolver.nearest(nodes[i - 1], nodes[i]);
-      const partAt = (node, parts, p) => parts.reduce((best, part) => {
-        const distance = Math.min(...node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)).map(stroke => distanceToPath(p, stroke.points)));
-        return !best || distance < best.distance ? { part, distance } : best;
-      }, null).part.id;
+      const partAt = (node, parts, p) => {
+        if(parts.length===1)return parts[0].id;
+        const groups=splitByPart(node.strokes,parts);
+        let best=parts[0],distance=Infinity;
+        for(const [i,part] of parts.entries())for(const stroke of groups[i]){
+          const next=distanceToPath(p,stroke.points);
+          if(next<distance){best=part;distance=next;}
+          if(!distance)return best.id;
+        }
+        return best.id;
+      };
       topology.joins.push({ id: createId("join"), kind: nearest.distance <= (threshold + 1) * document.cellSize ? "bridge" : "tether",
         fromPartId: partAt(nodes[i - 1], topologies[i - 1].parts, nearest.a),
         toPartId: partAt(nodes[i], topologies[i].parts, nearest.b), a: nearest.a, b: nearest.b });
@@ -331,12 +346,13 @@ class FieldTools {
     document.nodes = document.nodes.flatMap(node => node.id === merged.id ? [merged] : ids.has(node.id) ? [] : [node]);
     remapNodeReferences([merged,...[...dependents].filter(node=>!ids.has(node.id)),
       ...document.contentReserves.flatMap(reserve=>reserve.nodes)],remapped);
-    document.updateFields(nodes,[merged]);
+    document.updateFields(nodes,[merged],{paperclip:true});
     this.record("paperclip", before, fields);
+    if(fields && options.change)Object.assign(options.change,{previous:nodes,next:new Set([merged])});
     return merged;
   }
 
-  separateFields(points) {
+  separateFields(points, options = {}) {
     const path = (Array.isArray(points) ? points : []).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
     if (path.length < 2 || path.every(p => Math.hypot(p.x - path[0].x, p.y - path[0].y) < 1)) return null;
     const document = this.engine.document, next = [], splits = [], newSeparations = [], bbox = computeBBox(path);
@@ -357,8 +373,9 @@ class FieldTools {
       })) { next.push(node); continue; }
       const topology = topologyOf(node), parts = [], remapping = new Map();
       let changed = false;
-      for (const part of topology.parts) {
-        const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+      const groupsByPart=splitByPart(node.strokes,topology.parts);
+      for (const [index,part] of topology.parts.entries()) {
+        const strokes = groupsByPart[index];
         const descriptor = partNode(node, part, strokes);
         const hitDescriptor = this.resolver.interactionNode(descriptor);
         if (!hitDescriptor) { parts.push(part); continue; }
@@ -408,6 +425,7 @@ class FieldTools {
     document.separations = separations.concat(newSeparations);
     document.updateFields(previous,changedNodes);
     this.record("scissors", before,fields);
+    if(fields && options.change)Object.assign(options.change,{previous,next:new Set(changedNodes)});
     return { nodeIds: splits, removedJoins };
   }
 }

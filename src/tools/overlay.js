@@ -1,4 +1,4 @@
-const { mergeCellRuns, pairsToCellSet } = require("../../engine/geometry");
+const { runsFromPairs } = require("../../engine/geometry");
 
 function renderJoins(node, layer, svg) {
   for (const join of node.topology?.joins || []) {
@@ -22,6 +22,16 @@ function highlightOutline(view,mark) {
   return highlightPath(mark,{isFragmentVisible});
 }
 
+function updateGesturePath(gesture) {
+  const {points,path}=gesture;
+  if (!path || gesture.drawn===points.length) return;
+  while (gesture.drawn<points.length) {
+    const point=points[gesture.drawn++];
+    gesture.pathData+=`${gesture.drawn===1?'M':' L'} ${point.x} ${point.y}`;
+  }
+  path.setAttribute('d',gesture.pathData);
+}
+
 function renderOverlay(host) {
   const { view, svg } = host, layer = view.toolGroup;
   if (!layer) return;
@@ -37,7 +47,7 @@ function renderOverlay(host) {
       for (const source of host.transformPreview?.nodes || []) {
         const node = view.engine.tools.resolver.interactionNode(source);
         if (!node?.vdb) continue;
-        for (const run of mergeCellRuns(pairsToCellSet(node.vdb.boundary))) fieldLayer.appendChild(svg("rect", {
+        for (const run of runsFromPairs(node.vdb.boundary)) fieldLayer.appendChild(svg("rect", {
           class:"graphite-tool-field", x:run.start * node.vdb.cellSize, y:run.cy * node.vdb.cellSize,
           width:(run.end - run.start + 1) * node.vdb.cellSize, height:node.vdb.cellSize
         }));
@@ -75,7 +85,7 @@ function renderOverlay(host) {
     rectangles = [];
     for (const node of nodes) {
       if (!node.vdb) continue;
-      for (const run of mergeCellRuns(pairsToCellSet(node.vdb.boundary))) rectangles.push(svg("rect", {
+      for (const run of runsFromPairs(node.vdb.boundary)) rectangles.push(svg("rect", {
         class: "graphite-tool-field", x: run.start * node.vdb.cellSize, y: run.cy * node.vdb.cellSize,
         width: (run.end - run.start + 1) * node.vdb.cellSize, height: node.vdb.cellSize
       }));
@@ -100,9 +110,15 @@ function renderOverlay(host) {
       host.renderHighlightDelete(layer,box);
     }
   }
-  const points = host.gesture?.points;
-  if (points?.length) layer.appendChild(svg("path", { class: `graphite-tool-gesture is-${host.mode}`,
-    d: points.map((point, i) => `${i ? "L" : "M"} ${point.x} ${point.y}`).join(" ") }));
+  const gesture=host.gesture;
+  if (gesture?.points?.length) {
+    if (!gesture.path) {
+      gesture.path=svg('path',{class:`graphite-tool-gesture is-${host.mode}`});
+      gesture.drawn=0;gesture.pathData='';
+    }
+    updateGesturePath(gesture);
+    layer.appendChild(gesture.path);
+  }
 }
 
-module.exports = { renderJoins, renderOverlay, corners };
+module.exports = { renderJoins, renderOverlay, updateGesturePath, corners };

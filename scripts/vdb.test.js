@@ -119,6 +119,20 @@ test("coverage accumulates across samples, and short marks and dots retain one v
   expect(rasterizeStroke([],16).size).toBe(0);
 });
 
+test('voxel revisits preserve the threshold order, first tie and independent pen lifts', () => {
+  const line = (...xs) => xs.map(x => ({x,y:4}));
+  // The second cell reaches the threshold first. Only the return leg
+  // makes the first cell long enough to count.
+  expect([...rasterizeStroke(line(13,14,15,21,20,16,14,12),16)]).toEqual(['1,0','0,0']);
+  expect([...rasterizeStroke(line(15,17,15),16)]).toEqual(['0,0']);
+  expect([...rasterizeStroke(line(15,17,15,14),16)]).toEqual(['0,0']);
+  expect([...rasterizeStroke(line(15,17,18),16)]).toEqual(['1,0']);
+  const lifts = [...line(9,16,17), {x:17,y:4,move:true}, ...line(16,15,14,13)];
+  expect([...rasterizeStroke(lifts,16)]).toEqual(['0,0']);
+  expect([...rasterizeStroke([...line(1,14),{x:14,y:4,move:true},...line(15,16,19)],16,true)])
+    .toEqual(['0,0','1,0']);
+});
+
 test("wet grid, compiled VDB and reload apply the same voxel admission threshold", () => {
   const options={cellSize:16,paddingCells:0,smoothingCells:0,blockingMaxGapCells:0};
   const engine=new GraphiteEngine(options);

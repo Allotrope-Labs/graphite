@@ -136,6 +136,47 @@ describe("filled variable-width round nib", () => {
 });
 
 describe("render spec, invariance and transformed painted bounds", () => {
+  test('buffered centerlines match incremental ink across moves, rounding ties and buffer boundaries',()=>{
+    const buffer=new (require('../src/ink-outline').OutlineBuffer)();
+    const samples=Array.from({length:4200},(_,i)=>({x:i*.8375-1050.0005,y:15*Math.sin(i*.15),move:i%47<2}));
+    samples.splice(137,0,{x:99999999.9999,y:-100000000.005},{x:1e24,y:-.0005,move:true});
+    for(const ink of [samples,points,samples.slice(0,1),[],samples.slice(46,49)]) {
+      const expected=new InkPath(ink).data();
+      expect(strokePathData(ink,true,buffer)).toBe(expected);
+      expect(prepareStrokePath({points:ink}).d).toBe(expected);
+    }
+  });
+
+  test('reused preview scratch matches pressure sweeps after rounding in transformed coordinates',()=>{
+    const {PreviewOutline,OutlineBuffer}=require('../src/ink-outline');
+    const preview=new PreviewOutline(), buffer=new OutlineBuffer();
+    for(const samples of [[{x:-1.0005,y:.0005}], [{x:1.0004,y:2},{x:21.0004,y:2}],
+      [{x:10,y:4},{x:10,y:4},{x:12,y:4},{x:10,y:4},{x:90,y:60,move:true},{x:70,y:6,move:true}],
+      points.map((p,i)=>({...p,move:i%37===0})),points.concat(points.slice().reverse())]) {
+      const ink=stroke(samples,samples.map((_,i)=>[.15,.9,.5,1][i%4]));
+      for(const width of [.5,3.375]) {
+        const original=prepareStrokePath(ink,width).d;
+        for(const [scale,dx,dy] of [[1,0,0],[1,32,-17],[1,.0003,-.0005],[1,-1.125,32],[.73,0,12.004],[1.41,5,7],[3.75,0,0]]) {
+          const origin={x:123.5,y:3.41}, transform={scale,dx,dy,origin};
+          const d=preview.path(ink,width,scale,dx+origin.x*(1-scale),dy+origin.y*(1-scale),original);
+          expect(d).toBe(prepareStrokePath(ink,width,{transform,buffer}).d);
+        }
+      }
+    }
+  });
+
+  test('fractional translation rounds after moving, including the buffered preview',()=>{
+    const {OutlineBuffer}=require('../src/ink-outline');
+    const s=stroke([{x:1.0004,y:2},{x:21.0004,y:2}],[.6,1]);
+    const original=prepareStrokePath(s,2).d;
+    for(const dx of [1,.0003]){
+      const transform={dx,dy:0,scale:1};
+      const path=prepareStrokePath(s,2,{transform,buffer:new OutlineBuffer()});
+      expect(path.d).toBe(new InkOutlinePath(s.points,[.6,1],2,{transform}).data());
+      expect(path.d===original).toBe(dx===1);
+      expect(inkPaintedBounds(s,2,{transform}).minX+dx).toBeCloseTo(dx===1?1.4:.401,10);
+    }
+  });
   test('measuring unmounted ink agrees exactly with full sweeps and leaves the rendered path intact',()=>{
     const samples=points.map((p,i)=>({...p,move:i%29===0}));
     for(const scale of [.25,1,1.49,3.6,-.98])for(const width of [.75,2,6.375]) {

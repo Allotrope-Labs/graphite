@@ -85,7 +85,7 @@ class ColorPicker {
   open(context) {
     finishMenuMotion(context.parent);
     this.close(false, { preserveExits: Boolean(context.entranceOrigin) }); this.view.tagPicker?.close(false); this.view.filePicker?.close(false); this.view.embedPicker?.close(false);
-    if (!context.target) { this.view.cancelPreviewWork(); this.view.cancelTimer(); this.view.strokeLinks?.hideHover(); }
+    if (!context.target) { this.view.pauseRecognition(); this.view.strokeLinks?.hideHover(); }
     this.session = { ...context, document: this.view.engine?.document };
     this.view.beginnerHint?.invalidate();
     this.interactive = !context.preview;
@@ -616,7 +616,7 @@ class ColorPicker {
     else parent?.querySelector?.("button")?.focus?.({ preventScroll: true });
     for (const exit of exits) this.playExit(exit);
     onClose?.();
-    if (!target && resume && !view.widthSession && !edit?.closed && view.ready && (view.dirty || view.engine.getWetStrokes().length)) view.startTimer();
+    if (!target && resume && !view.widthSession && !edit?.closed && view.ready) view.resumeRecognition();
   }
   destroy() {
     this.close(false);

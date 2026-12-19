@@ -18,7 +18,7 @@ class WaveEditSession {
     this.members = view.engine.widths.resolve(this.sourceIds).map(stroke => ({ id: stroke.id, points: stroke.points, symbol: stroke.symbol, arrow: stroke.arrow }));
     view.widthSession?.close(false);
     view.widthSession = this; view.engine.editingInkIds = this.sourceIds;
-    view.cancelPreviewWork(); view.cancelTimer();
+    view.pauseRecognition();
     view.strokeLinks?.clearPending(); view.strokeLinks?.hideHover();
   }
   get valid() {
@@ -52,7 +52,7 @@ class WaveEditSession {
     this.closed = true; this.cancel();
     if (this.view.widthSession === this) { this.view.widthSession = null; this.view.engine.editingInkIds = []; }
     if (this.view.ready && this.view.engine.document === this.document && this.view.engine.getNodes().some(node => node.renderMode === "text")) this.view.renderAll();
-    if (resume && this.view.ready && !this.view.drawing && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer();
+    if (resume && this.view.ready && !this.view.drawing) this.view.resumeRecognition();
   }
 }
 

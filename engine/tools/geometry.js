@@ -1,5 +1,6 @@
 const { computeBBox, bboxOfStrokes, closestPointOnSegment } = require("../geometry");
 const { ellipseContainsStroke } = require("../primitives");
+const { isSampleBlock, sealPoints } = require('../immutable-settings');
 
 function distanceToPath(p, points) {
   let best = Infinity;
@@ -103,6 +104,12 @@ function transformStroke(stroke, transform) {
   const ellipse = value => value && ({ ...value, cx: p({ x: value.cx, y: value.cy }).x,
     cy: p({ x: value.cx, y: value.cy }).y, rx: value.rx * scale, ry: value.ry * scale });
   const result = { ...stroke, points: stroke.points.map(p), manualTransform: true };
+  // Transformed samples are new objects with the same canonical schema. Keep
+  // them eligible for sharing on commit and on the next gesture.
+  if (isSampleBlock(stroke.points)) sealPoints(result.points);
+  delete result.recognitionPending;
+  delete result.pendingPrimitive;
+  delete result.writingPending;
   if (Number.isFinite(stroke.length)) result.length = stroke.length * scale;
   result.bbox = computeBBox(result.points);
   for (const key of ["ellipse", "ellipseBase"]) if (stroke[key]) result[key] = ellipse(stroke[key]);

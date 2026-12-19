@@ -1,5 +1,22 @@
-const {bytes,utf8,sourceOf,check,LIMITS,MAGIC,equal}=require('../../engine/storage/primitives');
+const {bytes,utf8,sourceOf,check,LIMITS,MAGIC,equal,sha}=require('../../engine/storage/primitives');
 const {openDocument}=require('../../engine/storage/reader');
+const {cooperate,yieldToHost}=require('../../engine/cooperative');
+
+// WebCrypto copies the entire input before returning a Promise. Only use
+// this sliced path for private, immutable vault and codec buffers.
+async function imageHash(data){
+  if(data.byteLength<512*1024)return sha(data);
+  data=bytes(data);
+  let hash;
+  try{hash=require('crypto').createHash('sha256');}catch{return sha(data);}
+  function* chunks(){
+    for(let offset=0;offset<data.length;offset+=262144){
+      hash.update(data.subarray(offset,offset+262144));yield;
+    }
+    return hash.digest('hex');
+  }
+  return cooperate(chunks(),{budgetMs:1,yieldTask:yieldToHost});
+}
 
 function currentFile(vault,file,path=file.path){
   check(file.path===path&&(!vault.getAbstractFileByPath||vault.getAbstractFileByPath(path)===file),
@@ -13,6 +30,27 @@ async function readBytes(vault,file,signal){
   signal?.throwIfAborted();currentFile(vault,file,path);
   check(data.length<=LIMITS.file,'Размер файла превышает лимит','LIMIT');
   return data;
+}
+
+// Desktop readBinary may copy the entire file on the renderer thread. Hash
+// the actual bytes as they arrive and only keep a full image for recovery.
+async function readRevision(vault,file,local,signal,keep=false){
+  if(local?.fs && local.adapter===vault.adapter && local.adapter?.getFullPath && file.stat?.size>=1024*1024){
+    let hash;
+    try{hash=require('crypto').createHash('sha256');}catch{ /* WebCrypto below */ }
+    if(hash)return withSource(vault,file,local,async source=>{
+      const limit=524288,data=keep?new Uint8Array(source.size):undefined;
+      const scratch=keep?null:new Uint8Array(Math.min(limit,source.size));
+      for(let offset=0;offset<source.size;offset+=limit){
+        const n=Math.min(limit,source.size-offset);
+        const block=await source.read(offset,n,signal,keep?data.subarray(offset,offset+n):scratch.subarray(0,n));
+        hash.update(block);
+      }
+      return {hash:hash.digest('hex'),data};
+    },signal);
+  }
+  const data=await readBytes(vault,file,signal);
+  return {hash:await imageHash(data),data:keep?data:undefined};
 }
 function sameRevision(a,b){return ['dev','ino','size','mtimeNs','ctimeNs'].every(k=>a[k]===b[k]);}
 
@@ -29,9 +67,9 @@ async function withSource(vault,file,local,consume,signal){
   try{
     const before=await handle.stat({bigint:true}),size=Number(before.size);
     check(before.isFile()&&Number.isSafeInteger(size)&&size<=LIMITS.file,'Недоступный источник','LIMIT');
-    const result=await consume({size,async read(offset,n,abort=signal){
+    const result=await consume({size,async read(offset,n,abort=signal,target){
       check(Number.isSafeInteger(offset)&&Number.isSafeInteger(n)&&offset>=0&&n>=0&&offset+n<=size,'Неверный диапазон');
-      const data=new Uint8Array(n);
+      const data=target??new Uint8Array(n);
       for(let done=0;done<n;){
         abort?.throwIfAborted();signal?.throwIfAborted();currentFile(vault,file,path);
         const {bytesRead}=await handle.read(data,done,Math.min(524288,n-done),offset+done);
@@ -89,4 +127,4 @@ class GeometryReader {
       ? !ids||resolvesStroke(s,required) : owners.size>0&&resolvesStroke(s,owners)});
   }
 }
-module.exports={currentFile,readBytes,withSource,isBinary,readPreview,readPreviewSnapshot,GeometryReader};
+module.exports={currentFile,readBytes,readRevision,withSource,isBinary,readPreview,readPreviewSnapshot,GeometryReader,imageHash};

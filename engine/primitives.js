@@ -1,4 +1,4 @@
-const { computeBBox, strokeLength } = require("./geometry");
+const { computeBBox, strokeLength, hasPenLift, takePathDistances } = require("./geometry");
 const { continuousArrow } = require("./arrows");
 const { magnetizeStroke, magnetizeLineEnd } = require("./paper");
 const { numericStroke } = require("./ink-guard");
@@ -143,7 +143,7 @@ function detectLine(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 2) {
     return null;
   }
-  if(stroke.points.some(p=>p.move))return null;
+  if(hasPenLift(stroke.points))return null;
   stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const minVoxels = Number.isFinite(options.lineMinVoxels)
@@ -535,7 +535,7 @@ function detectWave(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
     return null;
   }
-  if(stroke.points.some(p=>p.move))return null;
+  if(hasPenLift(stroke.points))return null;
   stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const length = strokeLength(stroke);
@@ -907,8 +907,8 @@ function snapVertices(vertices, bbox) {
 // Sampling by travelled distance makes shape checks independent of pen speed
 // and of how many pointer events happened to arrive at a corner.
 function resamplePath(points, count = 128) {
-  const distances = [0];
-  for (let index = 1; index < points.length; index += 1) {
+  const distances = takePathDistances(points) || [0];
+  for (let index = distances.length; index < points.length; index += 1) {
     distances.push(distances[index - 1] + Math.hypot(
       points[index].x - points[index - 1].x,
       points[index].y - points[index - 1].y
@@ -1098,7 +1098,7 @@ function detectShape(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 3) {
     return null;
   }
-  if(stroke.points.some(p=>p.move))return null;
+  if(hasPenLift(stroke.points))return null;
   stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const sensitivity = speedSensitivity(stroke, options);
@@ -1384,7 +1384,7 @@ function detectEllipse(stroke, options = {}) {
   if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 8) {
     return null;
   }
-  if(stroke.points.some(p=>p.move))return null;
+  if(hasPenLift(stroke.points))return null;
   stroke=analysisStroke(stroke);
   const cellSize = Number.isFinite(options.cellSize) ? options.cellSize : 32;
   const points = stroke.points;

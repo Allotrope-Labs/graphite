@@ -36,19 +36,25 @@ class BackgroundEngine {
     this.versions = { points: new WeakMap(), next: 0 };
     this.sentOptions = null;
     this.cancelSignal = null;
+    this.stats={requested:0,displaced:0,cancelledPacking:0,cancelledProcessing:0,discarded:0,delivered:0};
   }
 
   async run(operation, options, state, valid = () => true) {
+    this.stats.requested++;
     this.cancel();
     if (!this.worker) {
       const worker = createWorker(this.workerPath);
       this.worker = worker;
       this.sentOptions = null;
-      this.versions = {points:new WeakMap(),next:0,sent:new Map()};
+      // Older standalone bundles require the full order on every insertion.
+      this.versions = {points:new WeakMap(),next:0,sent:new Map(),appendOrder:false};
       worker.on("message", (result) => {
         if (this.worker !== worker || this.running !== result.id) return;
         this.running = null;
         this.cancelSignal = null;
+        if(result.diagnostics?.appendOrder)this.versions.appendOrder=true;
+        if(result.cancelled)this.stats.cancelledProcessing++;
+        else if(this.pending?.id!==result.id)this.stats.discarded++;
         if (result.error && this.pending?.id !== result.id) {
           // A failed obsolete request can leave the transport out of sync.
           this.worker = null;
@@ -70,6 +76,7 @@ class BackgroundEngine {
           }
           else {
             result.timings={...result.timings,packMs:pending.packMs,roundTripMs:performance.now()-pending.dispatchedAt,totalMs:performance.now()-pending.startedAt};
+            if(!result.cancelled)this.stats.delivered++;
             pending.resolve(result.cancelled?null:result);
           }
         }
@@ -105,14 +112,14 @@ class BackgroundEngine {
     const { id, operation, options, state, reject } = job;
     this.running = id;
     const cancelled = () => worker !== this.worker || job !== this.pending || !job.valid();
-    const schedule = {cancelled,budgetMs:3,yieldTask:yieldToHost};
+    const schedule = {cancelled,budgetMs:2,yieldTask:yieldToHost};
     try {
       // Advance transport versions only once the whole request is enqueued.
       const packAt=performance.now(), versions={...this.versions};
       // Creating the Blob and starting Chromium's worker already consumes a
       // slice on first use. Let a resumed pen cancel before packing the page.
       if (!versions.page) await yieldToHost();
-      const packed = await cooperate(packStateSteps(state,versions),schedule);
+      const packed = await cooperate(packStateSteps(state,versions,true),schedule);
       const keys = Object.keys(options);
       const unchanged = this.sentOptions && keys.length === Object.keys(this.sentOptions).length &&
         keys.every((key) => this.sentOptions[key] === options[key]);
@@ -126,11 +133,13 @@ class BackgroundEngine {
       this.cancelSignal=typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
       job.dispatchedAt=performance.now();
       worker.postMessage({...request,cancellation:this.cancelSignal?.buffer}, [packed.samples.buffer]);
+      versions.commit?.();
       this.versions=versions;
       if (!unchanged) this.sentOptions = { ...options };
     } catch (error) {
       if (this.worker !== worker) return;
       if (error instanceof Cancelled) {
+        this.stats.cancelledPacking++;
         worker.postMessage({id,discard:true});
         this.running=null;
         if (job === this.pending) { this.pending = null; job.resolve(null); }
@@ -150,6 +159,7 @@ class BackgroundEngine {
   cancel() {
     if(this.cancelSignal)Atomics.store(this.cancelSignal,0,1);
     if (!this.pending) return;
+    if(this.pending.id!==this.running)this.stats.displaced++;
     this.pending.resolve(null);
     this.pending = null;
   }

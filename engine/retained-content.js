@@ -48,6 +48,18 @@ function editNodeReferences(nodes, update) {
   };
   for (const node of nodes) edit(node);
 }
+function remapMergedFields(nodes,idMap,affectedIds) {
+  editNodeReferences(nodes,node=>{
+    if (idMap.has(node.targetNodeId) || affectedIds.has(node.targetNodeId)) {
+      node.targetNodeId=idMap.get(node.targetNodeId) || node.targetNodeId;
+      node.targetLineId=null;
+    }
+    for (const key of ['fromNodeId','toNodeId']) if (idMap.has(node[key])) node[key]=idMap.get(node[key]);
+    for (const key of ['groupedNodeIds','enclosedNodeIds']) if (Array.isArray(node[key])) {
+      node[key]=[...new Set(node[key].map(id=>idMap.get(id) || id))];
+    }
+  });
+}
 const referenceKeys = ["targetNodeId", "targetLineId", "fromNodeId", "toNodeId", "groupedNodeIds", "enclosedNodeIds"];
 function nodeReferences(node) {
   return { id: node.id, ...Object.fromEntries(referenceKeys.filter(key => key in node).map(key => [key, node[key]])),
@@ -68,4 +80,4 @@ function applyReserveReferences(document, references) {
     return { ...reserve, nodes: reserve.nodes.map(node => update(node, nodes.get(node.id))) };
   });
 }
-module.exports = { retainedStrokes, retainedIds, retainedIndex, retainedIndexSteps, retainedNodes, editNodeReferences, nodeReferences, applyReserveReferences };
+module.exports = { retainedStrokes, retainedIds, retainedIndex, retainedIndexSteps, retainedNodes, editNodeReferences, remapMergedFields, nodeReferences, applyReserveReferences };

@@ -1,5 +1,5 @@
-const {check,bytes,exact,sha}=require('../../engine/storage/primitives');
-const {readBytes}=require('./source');
+const {check,bytes,exact}=require('../../engine/storage/primitives');
+const {readBytes,imageHash}=require('./source');
 const idPattern=/^\d+-[0-9a-f-]+$/;
 const protectedKinds=new Set(['migration','rollback','unsaved','web-upgrade']);
 
@@ -22,16 +22,16 @@ class RecoveryStore {
     await a.write(path,raw);check(await a.read(path)===raw,'Не удалось проверить журнал','IO');
     return entry;
   }
-  async prepare(file,data,after,kind='save',operation){
+  async prepare(file,data,after,kind='save',operation,sourceHash){
     await this.init();
     const id=`${Date.now()}-${crypto.randomUUID()}`,path=this.path(id,'bak');
-    const info={id,kind,path:file.path,before:await sha(data),after,size:data.length,time:Date.now(),operation};
+    const info={id,kind,path:file.path,before:sourceHash??await imageHash(data),after,size:data.length,time:Date.now(),operation};
     await this.adapter.writeBinary(path,exact(data));await this.read(info);
     return this.record(info,'prepared');
   }
   async read(entry){
     const data=bytes(await this.adapter.readBinary(this.path(entry.id,'bak')));
-    check(data.length===entry.size&&await sha(data)===entry.before,'Повреждена резервная копия','HASH');return data;
+    check(data.length===entry.size&&await imageHash(data)===entry.before,'Повреждена резервная копия','HASH');return data;
   }
   async list(){
     const a=this.adapter;if(!a?.list||!await a.exists(this.root))return [];
@@ -58,7 +58,7 @@ class RecoveryStore {
       try{
         await this.read(e);
         const file=this.vault.getAbstractFileByPath(e.path);
-        if(file)hash=await sha(await readBytes(this.vault,file));
+        if(file)hash=await imageHash(await readBytes(this.vault,file));
         if(e.kind!=='unsaved'&&hash&&hash===e.after){await this.record(e,'verified');continue;}
         if(e.kind!=='unsaved'&&hash===e.before){await this.record(e,'unchanged');continue;}
       }catch{/* The copy remains available even when the source is gone. */}

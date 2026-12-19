@@ -302,7 +302,10 @@ class FlashcardRenderer {
     const ids = new Set(cards.map(card => card.id));
     for (const id of this.cache.keys()) if (!ids.has(id)) this.cache.delete(id);
     for (const [id, guard] of this.guards) if (!ids.has(id)) { guard.group.remove(); this.guards.delete(id); }
-    if (refresh || !this.base) this.base = this.background();
+    // Resolving computed style after mounting ink forces a synchronous layout.
+    // No guards need a background on a page without cards.
+    if (!cards.length) this.base = null;
+    else if (refresh || !this.base) this.base = this.background();
     for (const card of cards) {
       let guard = this.guards.get(card.id);
       if (!guard) {

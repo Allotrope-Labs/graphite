@@ -8,6 +8,52 @@ const {sha,text,utf8}=require('../engine/storage/primitives');
 const {ToolHost}=require('../src/tools');
 async function open(vault,file){const s=new DocumentSession(vault,file);await s.load();await s.checkOpen();return s;}
 function page(){const engine=new GraphiteEngine();engine.setCanvas({mode:'free-dots'});return engine.serialize();}
+test('cooperative UTF-8 and ASCII saves preserve Unicode, escaped literals, byte ranges and validated JSON tokens',async()=>{
+  const {asciiJSON,encodeUtf8,serializeSteps}=require('../engine/serialization');
+  const {drain}=require('../engine/cooperative');
+  const {codecJob}=require('../engine/storage/jobs');
+  const {imageHash}=require('../src/storage/source');
+  const tree={...JSON.parse(page()),'λ':'Текст 🖊️\\u044f\n\t\"\\Ω\ud800\u2028\ufeff',extra:['a'.repeat(524289),'𝒜']};
+  const blocks=[],plain=drain(serializeSteps(tree,blocks)),ascii=drain(asciiJSON(blocks));
+  expect(plain===JSON.stringify(tree)).toBe(true);expect(/[^\x00-\x7f]/.test(ascii)).toBe(false);
+  expect(JSON.stringify(JSON.parse(ascii))===plain).toBe(true);
+  const binary=drain(encodeUtf8(blocks));expect(text(binary)===ascii).toBe(true);
+  const padded=utf8(`bad\ufeff${ascii.slice(0,-1)},"zero":-0}bad`),input=padded.subarray(3,-3);
+  const out=await codecJob({task:'encode',format:'json',input});
+  expect(out.bytes).toBe(input);expect(Object.is((await readDocument(out.bytes)).zero,-0)).toBe(true);
+  for(const data of [binary,input,new DataView(input.buffer,input.byteOffset,input.byteLength)])expect(await imageHash(data)).toBe(await sha(data));
+  await expect(codecJob({task:'encode',format:'json',input:padded})).rejects.toThrow();
+});
+test('desktop revision checks cover short reads, optional recovery bytes, cancellation and path replacement',async()=>{
+  const {readRevision}=require('../src/storage/source');
+  const vault=fakeVault(),file=await vault.create('local.graphite',page()+' '.repeat(1048576));
+  const hash=await sha(file.data),controller=new AbortController();let inode=1n,closed=0,cancel=false;
+  vault.adapter.getFullPath=x=>x;
+  const stat=async()=>({isFile:()=>true,size:BigInt(file.data.length),ino:inode});
+  const local={adapter:vault.adapter,fs:{stat,open:async()=>({stat,close:async()=>closed++,read:async(b,start,n,pos)=>{
+    expect(n).toBeLessThanOrEqual(524288);const bytesRead=Math.min(n,90003);
+    b.set(file.data.subarray(pos,pos+bytesRead),start);if(cancel)controller.abort();return {bytesRead};
+  }})}};
+  const revision=await readRevision(vault,file,local,null,true);
+  expect(revision.hash).toBe(hash);expect(await sha(revision.data)).toBe(hash);
+  expect(await readRevision(vault,file,local)).toEqual({hash,data:undefined});
+  local.fs.stat=async()=>({...await stat(),ino:2n});
+  await expect(readRevision(vault,file,local)).rejects.toThrow('CONFLICT');
+  cancel=true;await expect(readRevision(vault,file,local,controller.signal)).rejects.toThrow();
+  vault.adapter={};expect((await readRevision(vault,file,local)).hash).toBe(hash);expect(closed).toBe(4);
+});
+test('verified JSON with BOM detects a same-length external change inside the atomic host callback',async()=>{
+  const vault=fakeVault(),raw=page(),file=await vault.create('bom.graphite','\ufeff'+raw),s=await open(vault,file);
+  expect(s.verifiedText.raw).toBe(raw);
+  const next=raw+' ',write=vault.process.bind(vault);
+  vault.process=(f,fn)=>write(f,()=>fn(text(f.data)));
+  await s.save(next,()=>true);expect(text(file.data)).toBe(next);
+  const external=next.replace('free-dots','a4-grid  ');
+  vault.process=(f,fn)=>{f.data=utf8(external);return write(f,fn);};
+  await expect(s.save(raw,()=>true)).rejects.toThrow('CONFLICT');
+  expect(text(file.data)).toBe(external);expect(vault.writes).toEqual(['text']);expect(s.verifiedText.raw).toBe(next);
+  await s.close();expect(s.verifiedText).toBeNull();
+});
 test('large JSON uses one parsed tree, validates raw tokens and checks the disk again before publication',async()=>{
   const {codecJob}=require('../engine/storage/jobs');
   const vault=fakeVault(),doc=require('./fixtures/storage/document').documentFixture(5);
@@ -59,6 +105,93 @@ test('a replica closing during conflict verification cannot claim ownership over
   expect(next.readOnly).toBe(false);expect(reader.readOnly).toBe(true);await next.close();
 });
 for(const format of ['json','grph']){
+  test(`FileView ${format} snapshots a large page while moving a field and publishes only committed positions`,async()=>{
+    const vault=fakeVault(),v=makeView({fileView:true});v.app={vault,workspace:{activeLeaf:v.leaf}};
+    const file=v.file=await vault.createBinary('moving.graphite',(await image(page(),format)).bytes);
+    await v.onLoadFile(file);
+    const e=v.engine,d=e.document;
+    for(const [id,x] of [['left',30],['right',700]])e.addStroke([{x,y:20},{x:x+14,y:38}],{id,preserveInk:true});
+    d.extraData.filler='a'.repeat(550000);d.needsCooperativeSave=()=>true;
+    const {codecJob}=require('../engine/storage/jobs');
+    const images=[];
+    v.session.queue.codec={run:async(message,opts)=>{
+      expect(opts.transfer).toBe(true);
+      const copy=structuredClone(message,{transfer:[message.input.buffer]});
+      images.push(JSON.parse(text(copy.input)).nodes.map(n=>n.strokes[0].points[0].x));
+      return codecJob(copy);
+    }};
+    v.markDirty();
+    const session=e.tools.beginTransform([d.nodes[0].id]);
+    v.toolHost.gesture={session};
+    session.update({dx:125,dy:0});
+    expect(d.content.find('left').points[0].x).toBe(155);
+    await v.saveNow();
+    expect(v.lastSaveError).toBeNull();expect(images).toEqual([[30,700]]);
+    expect((await readDocument(file.data)).nodes[0].strokes[0].points[0].x).toBe(30);
+    session.commit();v.toolHost.gesture=null;v.markDirty();await v.saveNow();
+    expect(images).toEqual([[30,700],[155,700]]);
+    await v.onUnloadFile(file);await v.onLoadFile(file);
+    expect(v.engine.document.content.find('left').points[0].x).toBe(155);
+    await v.onUnloadFile(file);
+  });
+  test(`FileView ${format} transfers each large revision once and reopens pending ink with exact pressure`,async()=>{
+    const {codecJob}=require('../engine/storage/jobs');
+    const vault=fakeVault(),v=makeView({fileView:true});v.app={vault,workspace:{activeLeaf:v.leaf}};
+    const file=v.file=await vault.createBinary('transfer.graphite',(await image(page(),format)).bytes);
+    await v.onLoadFile(file);
+    const d=v.engine.document,s=v.session,images=[],tags=[];
+    s.queue.codec={run:async(message,opts)=>{
+      const {input}=message;
+      expect(opts.transfer).toBe(true);
+      const copy=structuredClone(message,{transfer:[input.buffer]});
+      expect(input.byteLength).toBe(0);
+      if(message.task==='encode'){
+        const data=text(copy.input);expect(data===v.preparedSerialized.data).toBe(true);
+        images.push(JSON.parse(data).stage);
+        if(images.length===1){d.extraData.stage='B';v.markDirty();}
+      }
+      return codecJob(copy);
+    }};
+    v.plugin.tagIndex={prepareImage:(f,projection,binary)=>{const tag={binary,projection};tags.push(tag);return tag;},read:async()=>{}};
+    d.extraData.label='Тест 🖊️\\u042b';d.extraData.filler='a'.repeat(550000);d.extraData.stage='A';d.needsCooperativeSave=()=>true;
+    const points=[{x:10.4,y:20.5,t:13,pressure:.47293},{x:13.2,y:29.1,t:27,pressure:.9981}];
+    v.engine.addStroke(points,{id:'pending',deferRecognition:true});v.markDirty();await v.saveNow();
+    expect(v.lastSaveError).toBeNull();expect(v.dirty).toBe(false);expect(images).toEqual(['A','B']);
+    expect(tags).toHaveLength(2);expect(tags.every(t=>t.projection && t.binary===null)).toBe(true);
+    const saved=await readDocument(file.data);expect(saved.label).toBe(d.extraData.label);expect(saved.stage).toBe('B');
+    expect(saved.nodes[0].strokes[0].recognitionPending).toBe(true);expect(saved.recognitionProfile).toBeTruthy();
+    await v.onUnloadFile(file);await v.onLoadFile(file);
+    expect(v.engine.document.content.find('pending').points).toEqual(points);expect(v.engine.hasRecognitionInput()).toBe(true);
+    expect(v.engine.document.content.pending.size).toBe(1);expect(v.dirty).toBe(false);
+    await v.onUnloadFile(file);expect(vault.writes).toHaveLength(2);
+  });
+  for(const timing of ['writing','confirmed'])test(`Huion retracts a ${timing} dot from ${format} on disk and after reopen`,async()=>{
+    const vault=fakeVault(),v=makeView({fileView:true});v.app={vault,workspace:{activeLeaf:v.leaf}};
+    const file=v.file=await vault.createBinary('dot.graphite',(await image(page(),format)).bytes);
+    await v.onLoadFile(file);
+    v.plugin.debugSettings.pieMenu={huionFix:true};
+    const pen={pointerId:12,pointerType:'pen',isPrimary:true,clientX:220,clientY:220,button:0,buttons:1,pressure:.1,
+      timeStamp:1,target:v.svg,type:'pointerdown',preventDefault(){},stopPropagation(){}};
+    v.onPointerDown(pen);v.onPointerEnd({...pen,type:'pointerup',buttons:0,pressure:0,timeStamp:2});
+    const ink=v.recentPanInk;
+    expect(ink).toBeTruthy();expect(v.engine.getContentStrokes()).toHaveLength(1);
+    const retract=()=>{expect(v.retractPanInk(pen,ink,ink.at+70)).toBe(true);expect(v.dirty).toBe(true);};
+    const write=format==='json'?'process':'modifyBinary',original=vault[write].bind(vault);
+    let seen=false;
+    vault[write]=async(...args)=>{
+      await original(...args);
+      if(!seen){
+        seen=true;expect((await readDocument(file.data)).nodes[0].strokes).toHaveLength(1);
+        if(timing==='writing')retract();
+      }
+    };
+    await v.saveNow();expect(seen).toBe(true);expect(v.lastSaveError).toBeNull();
+    if(timing==='confirmed'){expect(v.dirty).toBe(false);retract();}
+    await v.onUnloadFile(file);expect(vault.writes).toHaveLength(2);
+    expect((await readDocument(file.data)).nodes).toHaveLength(0);
+    await v.onLoadFile(file);expect(v.engine.getContentStrokes()).toHaveLength(0);
+    expect(v.dirty).toBe(false);await v.onUnloadFile(file);
+  });
   test(`FileView ${format} keeps schema 7 after undo during the first web publication, with a verified v6 backup`,async()=>{
     const vault=fakeVault(),view=makeView({fileView:true});view.app={vault,workspace:{activeLeaf:view.leaf}};
     const original=(await image(page(),format)).bytes;
@@ -83,10 +216,11 @@ for(const format of ['json','grph']){
     await view.onLoadFile(file);expect(view.session.format).toBe(format);expect(view.session.readOnly).toBe(false);
     view.engine.addStroke([{x:10,y:20,pressure:.54321,t:12},{x:50,y:100,pressure:.998,t:15}],{id:'added'});
     view.markDirty();await view.saveNow();expect(view.dirty).toBe(false);
-    expect((await readDocument(file.data)).wetStrokes[0].id).toBe('added');
+    const saved=await readDocument(file.data);
+    expect(saved.wetStrokes).toHaveLength(0);expect(saved.nodes[0].strokes[0].id).toBe('added');
     const history=view.session.queue.history;
     await view.onUnloadFile(file);await view.onLoadFile(file);
-    expect(view.engine.getWetStrokes()[0].points[0].pressure).toBe(.54321);
+    expect(view.engine.getContentStrokes()[0].points[0].pressure).toBe(.54321);
     await view.onUnloadFile(file);expect(vault.writes).toEqual([format==='json'?'text':'binary']);
     const records=await history.list();expect(records.length).toBe(1);expect(records[0].status).toBe('verified');
     expect((await readDocument(await history.read(records[0]))).wetStrokes.length).toBe(0);
@@ -110,6 +244,43 @@ test('an edit during disk I/O is saved after the previous confirmed revision',as
   vault.process=async(file,fn)=>{await process(file,fn);if(vault.writes.length===1){v.engine.document.extraData.note='B';v.markDirty();}};
   v.engine.document.extraData.note='A';v.markDirty();await v.saveNow();
   expect(JSON.parse(text(f.data)).note).toBe('B');expect(v.dirty).toBe(false);expect(vault.writes.length).toBe(2);
+});
+test('continuous handwriting publishes a stable first snapshot and coalesces later edits before unload',async()=>{
+  const vault=fakeVault(),v=makeView({fileView:true});v.app={vault,workspace:{activeLeaf:v.leaf}};
+  const file=v.file=await vault.create('continuous.graphite',page());await v.onLoadFile(file);
+  const d=v.engine.document,session=v.session,images=[];
+  const write=session.save.bind(session),serialize=d.serializeSteps.bind(d);
+  let release,started;const blocked=new Promise(resolve=>{release=resolve;}),ready=new Promise(resolve=>{started=resolve;});
+  session.save=(raw,current)=>{images.push(JSON.parse(raw));return write(raw,current);};
+  const publish=session.queue.publish.bind(session.queue);
+  session.queue.publish=async(...args)=>{if(images.length===1){started();await blocked;}return publish(...args);};
+  const add=i=>{v.engine.addStroke([{x:10+i*2,y:20},{x:14+i*2,y:35}],{id:`ink-${i}`,preserveInk:true});v.markDirty();};
+  add(0);d.needsCooperativeSave=()=>true;
+  d.serializeSteps=function*(blocks,snapshot){
+    if(!images.length){add(1);d.nodes[0].strokes[0].comment=true;v.markDirty();}
+    yield* [];return yield* serialize(blocks,snapshot);
+  };
+  const task=v.saveNow();await ready;
+  expect(images[0].nodes[0].strokes.map(s=>s.id)).toEqual(['ink-0']);
+  expect(images[0].nodes[0].strokes[0].comment).toBeUndefined();
+  for(let i=2;i<42;i++)add(i);
+  expect(session.requested).toBe(1);expect(v.dirty).toBe(true);
+  const close=v.onUnloadFile(file);release();await Promise.all([task,close]);
+  expect(images).toHaveLength(2);expect(session.committed).toBe(2);expect(vault.writes).toHaveLength(2);
+  const strokes=(await readDocument(file.data)).nodes.flatMap(n=>n.strokes);
+  expect(strokes).toHaveLength(42);expect(strokes[0].comment).toBe(true);expect(v.session).toBeNull();
+});
+test('conflict during autosave preserves external bytes and recovers the latest local page on close',async()=>{
+  const vault=fakeVault(),v=makeView({fileView:true});v.app={vault,workspace:{activeLeaf:v.leaf}};
+  const file=v.file=await vault.create('conflict.graphite',page());await v.onLoadFile(file);
+  const history=v.session.queue.history,other=page().replace('free-dots','a4-grid');file.data=utf8(other);
+  v.engine.addStroke([{x:12,y:34}],{id:'local'});v.markDirty();
+  const log=console.error;console.error=()=>{};
+  try{await v.saveNow();}finally{console.error=log;}
+  expect(v.dirty).toBe(true);expect(v.session.conflict).toBe(true);
+  await v.onUnloadFile(file);expect(text(file.data)).toBe(other);expect(vault.writes).toHaveLength(0);
+  const rescue=(await history.list()).find(r=>r.kind==='unsaved');
+  expect((await readDocument(await history.read(rescue))).nodes[0].strokes[0].id).toBe('local');
 });
 test('partial history before a gesture retains unrelated fields',()=>{
   const before={fieldPatch:{offsets:[1],remove:['b']},nodes:[{id:'b',old:true}]};

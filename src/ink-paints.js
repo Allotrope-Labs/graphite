@@ -33,7 +33,9 @@ class InkPaints {
     const id = this.prefix + key;
     // A horizontal/vertical line has an empty objectBoundingBox. A solid
     // user-space gradient also paints these and zero-length round caps.
-    const gradient = this.svg('linearGradient', {id, gradientUnits:'userSpaceOnUse'});
+    // Coincident endpoints paint the last stop as a solid color. This also
+    // avoids a viewport-dependent gradient shader during continuous zoom.
+    const gradient = this.svg('linearGradient', {id, gradientUnits:'userSpaceOnUse', x2:0});
     const stop = this.svg('stop', {'stop-color': color});
     gradient.appendChild(stop);
     this.defs.appendChild(gradient);

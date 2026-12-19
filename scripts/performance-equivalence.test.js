@@ -307,20 +307,97 @@ test('scrolling a large page remounts exact ink, preserves selected fields and l
   expect(v.strokePaths.get('i1').getAttribute('d')).toBe(path);
   expect(v.engine.serialize()).toBe(start);
   v.engine.configureRecognition({symbols:{enabled:true,mode:'suggest',samples:[]}});
+  // Adding long paths changes the visible fraction. Use the same culling
+  // policy on both sides of the incremental vs. cold render comparison.
+  v.viewportMode='strokes';
   v.renderAll();
   expect(v.engine.symbolMatcher).toBeTruthy();
-  let appended=0;
-  const append=v.appendWetPath.bind(v);
-  v.appendWetPath=s=>{const result=append(s);if(result)appended++;return result;};
+  const viewport=v.nodeViewport,neighbour=v.strokePaths.get('i1');
   for(let i=0;i<12;i++) {
-    const s=v.engine.addStroke(...contact(i,{handwriting:true}));
+    const [points,meta]=contact(i,{handwriting:true});
+    // The stress contacts normally start outside the camera at x=4500.
+    const dx=240+(i%4)*115-points[0].x;
+    const s=v.engine.addStroke(points.map(p=>({...p,x:p.x+dx,y:p.y+Math.floor(i/4)*110})),meta);
     v.sketchMode=!!s.sketch;
     if(!s.sketch){v.alternativeMenu.strokeCompleted(s);v.symbolSuggestion.strokeCompleted(s);}
-    v.syncWetPaths();
+    v.syncStrokeChange();
+    const owner=d.content.owner.get(s);
+    expect(v.strokePaths.get(s.id)?.parentNode===v.renderedNodes.get(owner.id).nodeLayer).toBe(true);
+    expect(v.nodeViewport===viewport && v.strokePaths.get('i1')===neighbour).toBe(true);
   }
-  expect(appended).toBeGreaterThan(6);
+  expect(d.wetStrokes).toHaveLength(0);
   const paths=()=>[...v.strokePaths].map(([id,el])=>[id,el.getAttribute('d'),el.getAttribute('class')]).sort((a,b)=>a[0].localeCompare(b[0]));
   const incremental=paths();v.renderAll();expect(paths()).toEqual(incremental);
+});
+
+test('a live join moves paths to the first layer without invalidating viewport indexes or neighbouring ink',()=>{
+  for(const mode of ['full','nodes','strokes']){
+    const v=require('./view-fixture').makeView(),d=v.engine.document;
+    v.viewportMode=mode;
+    for(const [id,x,y] of [['right',260,80],['middle',200,300],['left',20,80],['far',30,6000]]){
+      const s=d.createStroke([{x,y},{x:x+10,y:y+1}],{id:`s-${id}`});
+      d.addNode({id,kind:'text',strokes:[s],bbox:s.bbox,createdAt:10});
+    }
+    v.renderAll();
+    const camera=v.viewportScheduler,stationary=v.strokePaths.get('s-middle');
+    const fresh=v.engine.addStroke([{x:25,y:81},{x:270,y:81}],{id:'bridge',preserveInk:true});
+    expect(v.engine.lastStrokeChange.field?.removed.map(n=>n.id)).toEqual(['left']);
+    v.syncStrokeChange();
+    expect(v.viewportScheduler===camera && v.strokePaths.get('s-middle')===stationary).toBe(true);
+    expect(v.renderedNodes.has('left')).toBe(false);
+    const owner=v.renderedNodes.get('right');
+    expect(owner.entries.map(e=>e.stroke.id)).toEqual(['s-right','s-left',fresh.id]);
+    for(const e of owner.entries)expect(v.strokePaths.get(e.stroke.id).parentNode===owner.nodeLayer).toBe(true);
+    if(camera.ink)expect(camera.ink.records.get('s-left').node===d.getNode('right')).toBe(true);
+    v.syncNodeWindow({minX:0,minY:5800,maxX:800,maxY:6600});
+    v.syncNodeWindow({minX:0,minY:0,maxX:800,maxY:800});
+    const paths=()=>[...v.nodeGroup.children].map(g=>[...g.children].map(p=>p.getAttribute('d')));
+    const local=paths();v.renderAll();expect(paths()).toEqual(local);
+  }
+});
+
+for(const mode of ['full','nodes','strokes','auto'])test(`recognition in ${mode} preserves unrelated SVG and replaces split and reused owners`,async()=>{
+  for(const split of [true,false]){
+    const v=require('./view-fixture').makeView(),e=v.engine,d=e.document;
+    v.viewportMode=mode;v.preferences={...v.preferences,showVdb:true};
+    e.configure({geometrySnap:false,gridSnap:false,automaticFormatting:true,arrowGestures:false});
+    for(const [id,x,y] of [['old',34,110],['middle',60,500],['far',200,9000]]){
+      if(id==='old'&&!split)continue;
+      // Keep enough points offscreen for the same auto policy on a fresh
+      // scheduler and on one that just returned from a long scroll.
+      const points=Array.from({length:id==='far'?64:2},(_,i)=>({x:x+i,y:y+i}));
+      const s=d.createStroke(points,{id,createdAt:10});
+      if(id==='middle')s.comment=true;
+      d.addNode({id:'n-'+id,strokes:[s],bbox:s.bbox,createdAt:10,kind:'text'});
+    }
+    d.rebuildIndexesAndGrid();
+    const raw=e.addStroke([{x:20,y:100},{x:300,y:100}],{id:'fit'});
+    const source=d.content.owner.get(raw);
+    v.renderAll();
+    const camera=v.viewportScheduler,stationary=v.strokePaths.get('middle');
+    expect(stationary).toBeDefined();
+    const result=await v.runFallback('settle');v.applyRecognitionPreview(result);
+    expect(camera===v.viewportScheduler && v.strokePaths.get('middle')===stationary).toBe(true);
+    const fitted=d.content.find('fit'),owner=d.content.owner.get(fitted);
+    expect(fitted.primitive).toBe('line');expect(owner.id===source.id).toBe(!split);
+    const verify=()=>{
+      const rendered=v.renderedNodes.get(owner.id),path=v.strokePaths.get('fit');
+      expect(rendered.entries[0].stroke===fitted && path.parentNode===rendered.nodeLayer).toBe(true);
+      expect(v.pathCache.get('fit')?.path===path).toBe(true);
+      if(split)expect(v.renderedNodes.get(source.id).entries.map(e=>e.stroke.id)).toEqual(['old']);
+      if(camera.nodes)expect(camera.nodes.order.has(source)).toBe(false);
+      if(camera.ink){
+        expect(camera.ink.records.get('fit').node===owner).toBe(true);
+        expect(camera.ink.index.query(fitted.bbox).filter(r=>r.stroke.id==='fit').map(r=>r.stroke)).toEqual([fitted]);
+        expect(camera.ink.points).toBe(d.getContentStrokes().reduce((sum,s)=>sum+s.points.length,0));
+      }
+    };
+    verify();
+    v.syncNodeWindow({minX:0,minY:8900,maxX:800,maxY:9600});
+    v.syncNodeWindow({minX:0,minY:0,maxX:800,maxY:800});verify();
+    const svg=()=>[...v.nodeGroup.children].map(g=>[...g.children].map(p=>[p.getAttribute('d'),p.getAttribute('class')]));
+    const local=svg();v.renderAll();expect(svg()).toEqual(local);
+  }
 });
 
 test('incremental wet components agree with the full directed grid test after bridges, removals and grid changes',()=>{
@@ -507,7 +584,8 @@ test('growing an ellipse after refocus stays local and restores clipped fields, 
   const cells=()=>[...d.grid.cells].map(([k,ids])=>[k,[...ids]]).sort(([a],[b])=>a.localeCompare(b));
   const s=e.addStroke([{x:180,y:140},{x:310,y:150}],{id:'tail',preserveInk:true});
   expect(s.ellipseId).toBe('loop');expect(e.lastStrokeChange.grownFields.size).toBeLessThan(30);
-  expect(e.history.entries[0].before.nodes).toHaveLength(1);
+  expect(e.history.entries[0].before.nodes.map(node=>node.id)).toEqual(['n-loop','n-ink-0']);
+  expect(d.content.owner.get(s).id).toBe('n-ink-0');
   const sync=v.syncNodeWindow.bind(v),updates=[];
   v.syncNodeWindow=(...args)=>{updates.push(args[3]);return sync(...args);};
   v.syncStrokeChange();const path=v.strokePaths.get('loop').getAttribute('d');
@@ -554,6 +632,7 @@ test('one contact grows two non-adjacent ellipses without scanning unrelated fie
 
 test('wet preview retains ordered SVG runs across insertions, removals, scale and visibility changes',()=>{
   const v=require('./view-fixture').makeView();
+  v.preferences={showVdb:true};v.syncVdbVisibility();
   const {cellPairs,pairsToCellSet,mergeCellRuns}=require('../engine/geometry');
   const render=(cells,cellSize=8)=>{
     const boundary=cellPairs(new Set(cells));
@@ -567,7 +646,10 @@ test('wet preview retains ordered SVG runs across insertions, removals, scale an
   const first=render(['-1,0','0,0','3,0','1,2']);
   const second=render(['-1,0','0,0','2,0','3,0','5,-2','1,2']);
   expect(second[1]).toBe(first[0]);expect(second[3]).toBe(first[2]);expect(second[2]).not.toBe(first[1]);
-  expect(render(['1,2'],16)[0]).not.toBe(first[2]);render([]);expect(v.wetPreviewLayer).toBeNull();
+  expect(render(['1,2'],16)[0]).not.toBe(first[2]);
+  v.preferences.showVdb=false;v.syncVdbVisibility();v.renderWetVdbPreview();expect(v.wetPreviewLayer).toBeNull();
+  v.preferences.showVdb=true;v.syncVdbVisibility();expect(v.wetPreviewLayer.children).toHaveLength(1);
+  render([]);expect(v.wetPreviewLayer).toBeNull();
 });
 
 test('renderer sections stop after the last active transition and clear all timing marks',async()=>{

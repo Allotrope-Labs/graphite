@@ -140,7 +140,7 @@ function finishMenuExits(view, owner) {
 
 // The live menu is retired synchronously. Only an inert screen-space snapshot
 // fades, so the next writing contact never waits for the visual animation.
-function playMenuExit(view, element, { owner = element, popout = false, zIndex = popout ? "10001" : "1003" } = {}) {
+function playMenuExit(view, element, { owner = element, popout = false, zIndex = popout ? "10001" : "1003", mount } = {}) {
   if (!element?.animate || view?.motionQuery?.matches) return;
   const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
   const style = win.getComputedStyle(element);
@@ -157,7 +157,7 @@ function playMenuExit(view, element, { owner = element, popout = false, zIndex =
     minWidth: "0", minHeight: "0", maxWidth: "none", maxHeight: "none", margin: "0", boxSizing: "border-box",
     transform: "none", transformOrigin: "50% 50%", translate: "0 0", scale: "1", opacity, clipPath, zIndex, pointerEvents: "none" });
   if (popout) shell.style.setProperty("--interactive-accent", style.getPropertyValue("--interactive-accent"));
-  (view?.overlayHost||doc.body).appendChild(shell);
+  (mount || view?.overlayHost || doc.body).appendChild(shell);
   snapshot.restoreScroll();
   const motion = popout ? MENU_POPOUT_EXIT_MOTION : MENU_EXIT_MOTION;
   const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity }, { opacity: 0 }];

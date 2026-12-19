@@ -1,4 +1,4 @@
-const {check,utf8,text,checkJSONTokens,sha,compress,inflate,equal,equalTree,join}=require('./primitives');
+const {check,utf8,text,checkJSONTokens,sha,compress,inflate,equal,equalTree,join,MAGIC}=require('./primitives');
 const {readDocument}=require('./reader');
 const {encodeDocument}=require('./writer');
 const {tagProjection}=require('../tag-projection');
@@ -31,7 +31,10 @@ async function codecJob({task,input,format},previous,signal){
     result=await encodeDocument(tree,{signal,previous,verify:task!=='convert'});
   }else{
     check(format==='json','Unknown output format');
-    result={bytes:utf8(task==='encode'&&typeof input==='string'?input:require('./primitives').stringify(tree))};
+    // Return a transferred UTF-8 snapshot verbatim after full validation.
+    // Conversion from a container still needs a fresh JSON representation.
+    const raw=task==='encode' && input instanceof Uint8Array && !equal(input.subarray(0,8),MAGIC);
+    result={bytes:raw?input:utf8(task==='encode'&&typeof input==='string'?input:require('./primitives').stringify(tree))};
   }
   const projection=tagProjection(tree);
   if(task==='convert'){

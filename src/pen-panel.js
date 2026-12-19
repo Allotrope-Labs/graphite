@@ -20,7 +20,7 @@ class PenPanel {
   }
   create(parent, label) {
     finishMenuMotion(parent);
-    this.close(); this.clearExits(); this.view.cancelTimer(); this.view.cancelPreviewWork(); this.view.markdownEmbeds?.exitReading();
+    this.close(); this.clearExits(); this.view.pauseRecognition(); this.view.markdownEmbeds?.exitReading();
     this.session = { parent, document: this.view.engine.document }; this.composing = false; this.positioned = false;
     this.view.beginnerHint?.invalidate();
     this.element = this.doc.createElement("div"); this.element.className = "graphite-pen-panel";

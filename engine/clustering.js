@@ -2,7 +2,8 @@ const {
   bboxOfStrokes,
   bboxGapX,
   bboxGapY,
-  computePrincipalAngle,
+  strokeGroupAngle,
+  preparedMoment,
   createId,
   median,
   parseCellKey,
@@ -50,7 +51,7 @@ function barrierBlocksPair(a, b, options) {
   return false;
 }
 
-function shouldMerge(a, b, options) {
+function shouldMerge(a, b, options, probe=false) {
   if (!!a.sketch !== !!b.sketch) return false;
   if (!samePaperRegion(a, b, options.canvas)) return false;
   const gap = strokeTimeGap(a, b);
@@ -60,6 +61,24 @@ function shouldMerge(a, b, options) {
   const minX = bboxGapX(a.bbox, b.bbox) / radiusX;
   const minY = bboxGapY(a.bbox, b.bbox) / radiusY;
   if (minX * minX + minY * minY > 1 || barrierBlocksPair(a, b, options)) return false;
+  // A pair inside the inscribed circle proves that even the closest
+  // Euclidean pair, whatever its direction, passes the anisotropic test.
+  // Keep a margin for rounding and use the full test near the threshold.
+  if(a.points.length>1024 || b.points.length>1024){
+    const limit=Math.min(radiusX,radiusY);
+    if(limit>=1 && a.points.length && b.points.length){
+      const stepsA=Math.min(a.points.length-1,32),stepsB=Math.min(b.points.length-1,32);
+      for(let i=0;i<=stepsA;i++){
+        const p=a.points[Math.floor(i*(a.points.length-1)/(stepsA||1))];
+        for(let j=0;j<=stepsB;j++){
+          const q=b.points[Math.floor(j*(b.points.length-1)/(stepsB||1))];
+          if(Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(q.x),Math.abs(q.y))<1e9 &&
+            Math.hypot(p.x-q.x,p.y-q.y)<limit*.99)return true;
+        }
+      }
+    }
+    if(probe)return null;
+  }
   const separation = strokeSeparation(a, b);
   const nx = Math.abs(separation.dx) / radiusX;
   const ny = Math.abs(separation.dy) / radiusY;
@@ -188,6 +207,32 @@ function* clusterSteps(strokes, options = {}) {
   return Array.from(groups.values());
 }
 
+// Point arrays are immutable. Combine their central moments without visiting
+// old pen samples again, even if a new baseline redistributes the strokes.
+const moments = new WeakMap();
+function accumulate(a,b) {
+  if (!b.n) return;
+  const n=a.n+b.n, dx=b.x-a.x, dy=b.y-a.y, weight=a.n*b.n/n;
+  a.xx+=b.xx+dx*dx*weight; a.yy+=b.yy+dy*dy*weight; a.xy+=b.xy+dx*dy*weight;
+  a.x+=dx*b.n/n; a.y+=dy*b.n/n; a.n=n;
+}
+function lineAngle(strokes) {
+  if (strokes.length<16) return strokeGroupAngle(strokes);
+  const total={n:0,x:0,y:0,xx:0,yy:0,xy:0};
+  for (const {points} of strokes) {
+    let m=preparedMoment(points) || moments.get(points);
+    if (!m) {
+      m={n:0,x:0,y:0,xx:0,yy:0,xy:0};
+      for (const {x,y} of points) accumulate(m,{n:1,x,y,xx:0,yy:0,xy:0});
+      moments.set(points,m);
+    }
+    accumulate(total,m);
+  }
+  const {xx,xy,yy}=total;
+  if (Math.abs(xx-yy)+Math.abs(xy)<(xx+yy)*1e-12) return strokeGroupAngle(strokes);
+  return .5*Math.atan2(2*xy,xx-yy)*180/Math.PI;
+}
+
 function buildLines(strokes, options = {}) {
   const tolerance = Number.isFinite(options.lineTolerancePx)
     ? options.lineTolerancePx
@@ -198,37 +243,26 @@ function buildLines(strokes, options = {}) {
 
   const groups = [];
   for (const stroke of sorted) {
-    let best = null;
-    let bestDifference = Infinity;
-    for (const group of groups) {
-      const difference = Math.abs(stroke.bbox.maxY - group.baselineValue);
-      if (difference <= tolerance && difference < bestDifference) {
-        best = group;
-        bestDifference = difference;
-      }
-    }
-    if (!best) {
+    // Bottoms arrive in ascending order. Once the last line is too far
+    // away, every older baseline is also out of range for all later ink.
+    let best = groups.at(-1);
+    if (!best || stroke.bbox.maxY - best.baselineValue > tolerance) {
       best = { strokes: [], bottoms: [], baselineValue: stroke.bbox.maxY };
       groups.push(best);
     }
     best.strokes.push(stroke);
     best.bottoms.push(stroke.bbox.maxY);
-    best.baselineValue = median(best.bottoms);
+    const middle=best.bottoms.length>>1;
+    best.baselineValue = best.bottoms.length%2 ? best.bottoms[middle] : (best.bottoms[middle-1]+best.bottoms[middle])/2;
   }
 
   const lines = groups.map((group) => {
-    const points = [];
-    for (const stroke of group.strokes) {
-      for (const point of stroke.points) {
-        points.push(point);
-      }
-    }
     return {
       id: createId("line"),
       strokeIds: group.strokes.map((stroke) => stroke.id),
       bbox: bboxOfStrokes(group.strokes),
-      baseline: median(group.strokes.map((stroke) => stroke.bbox.maxY)),
-      angle: computePrincipalAngle(points)
+      baseline: group.baselineValue,
+      angle: lineAngle(group.strokes)
     };
   });
 

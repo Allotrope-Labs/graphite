@@ -55,7 +55,29 @@ function isBarrierNode(node) {
   return isFieldBarrier(node);
 }
 
-const { freezeSettings, isImmutableSettings, accountSamples } = require('./immutable-settings');
+const { freezeSettings, isImmutableSettings, accountSamples, isSampleBlock } = require('./immutable-settings');
+
+// Headers are editable (recognition flags, styles and bindings). Share only
+// blocks made by the normalizer. Keep a deep copy for imported sidecars.
+function detachStroke(stroke) {
+  if (!isSampleBlock(stroke.points)) return cloneValue(stroke);
+  const copy = {...stroke};
+  for (const key of Object.keys(copy)) {
+    const value = copy[key];
+    if (!value || typeof value!=='object' || key==='points') continue;
+    if (key==='inkDynamics' && isSampleBlock(value.factors)) {
+      copy[key] = {...value};
+    } else if (key==='bbox' || key==='ink') copy[key] = {...value};
+    else copy[key] = cloneValue(value);
+  }
+  return copy;
+}
+
+function detachNode(node) {
+  const copy = cloneValue({...node,strokes:[]});
+  copy.strokes = node.strokes.map(detachStroke);
+  return copy;
+}
 function cloneRecognition(value) {
   return !value || isImmutableSettings(value) ? value : freezeSettings(cloneValue(value));
 }
@@ -320,6 +342,7 @@ class GraphiteDocument {
       return false;
     }
     node.renderMode = "text";
+    require('./field-revisions').invalidateFields(this);
     node.recognizedText = nextText;
     node.recognition = {
       provider,
@@ -339,6 +362,7 @@ class GraphiteDocument {
       return false;
     }
     node.renderMode = "ink";
+    require('./field-revisions').invalidateFields(this);
     delete node.recognizedText;
     delete node.recognition;
     return true;
@@ -434,7 +458,7 @@ class GraphiteDocument {
     if (cached && keys.length === cached.keys.length &&
       keys.every((key,i) => key===cached.keys[i] && cached.source[key] === stroke[key])) return cached.copy;
     const source = { ...stroke };
-    const copy = cloneValue(stroke);
+    const copy = detachStroke(stroke);
     accountSamples(copy.points);
     accountSamples(copy.inkDynamics?.factors);
     this.historyStrokeCache.set(stroke, { keys, source, copy });
@@ -450,7 +474,10 @@ class GraphiteDocument {
       return cached.copy;
     }
     const source = Object.fromEntries(keys.filter(key=>key!=='strokes').map((key) => [key, node[key]]));
-    const detached = cloneValue(source);
+    // Live fields replace the derived surface and line descriptors wholesale.
+    // A subsequent append must not deep-copy all of their coordinate pairs.
+    const detached = this.liveFields ? {...cloneValue({...source,vdb:undefined,lines:undefined}),
+      vdb:source.vdb,lines:source.lines} : cloneValue(source);
     const copy = Object.fromEntries(keys.map(key=>[key,key==='strokes'?strokes:detached[key]]));
     this.historyNodeCache.set(node, { keys, source, copy });
     return copy;
@@ -464,7 +491,7 @@ class GraphiteDocument {
     const nodes = fields ? [] : this.nodes, offsets=[];
     // A growing ellipse changes geometry in place. Reuse the pre-edit positions
     // only while they still identify the whole patch in document order.
-    if (contact && fieldOffsets?.length === fields.size &&
+    if (fields && fieldOffsets?.length === fields.size &&
         fieldOffsets.every((i,k) => (!k || i > fieldOffsets[k-1]) && fields.has(this.nodes[i]?.id))) {
       for (const i of fieldOffsets) { nodes.push(this.nodes[i]); offsets.push(i); }
     } else if (fields) this.nodes.forEach((node,i)=>{if (fields.has(node.id)) {nodes.push(node);offsets.push(i);}});
@@ -482,7 +509,7 @@ class GraphiteDocument {
     }
     const {equalValue} = require('./cooperative');
     const sameGrid = equalValue(state.fieldState,documentFieldState(this)) && equalValue(this.canvas,state.canvas);
-    const localWet = state.contact && !state.nodes.length && sameGrid && !this.wetStrokes.some(isFieldBarrier) && !state.wetStrokes.some(isFieldBarrier);
+    const localWet = state.contact && !state.nodes.length && !state.fieldPatch?.remove.length && sameGrid && !this.wetStrokes.some(isFieldBarrier) && !state.wetStrokes.some(isFieldBarrier);
     if (state.canvas) { this.canvas = { ...state.canvas }; this.canvasHeight = state.canvas.height; }
     // Sheet initialization is lifetime metadata, not an undoable content edit.
     if (state.canvasModeStored === true) this.canvasModeStored = true;
@@ -491,7 +518,7 @@ class GraphiteDocument {
     if (localWet) {
       const next = state.wetStrokes.map(stroke => {
         const live = this.wetIndex.get(stroke.id);
-        return live && equalValue(live,stroke) ? live : cloneValue(stroke);
+        return live && equalValue(live,stroke) ? live : detachStroke(stroke);
       });
       const live = new Set(next);
       for (const stroke of this.wetStrokes) if (!live.has(stroke)) this.grid.unregisterOwner(stroke.id);
@@ -506,13 +533,14 @@ class GraphiteDocument {
       this.invalidateContent({wetOnly:true});
       return;
     }
-    const localFields = !state.contact && state.fieldPatch && sameGrid && equalValue(this.wetStrokes,state.wetStrokes);
+    const localFields = state.fieldPatch && sameGrid && equalValue(this.wetStrokes,state.wetStrokes);
     const previous = localFields && state.fieldPatch.remove.map(id=>this.nodeIndex.get(id)).filter(Boolean);
-    if (!localFields) this.wetStrokes = cloneValue(state.wetStrokes || []);
-    const restored = cloneValue(state.nodes || []);
+    if (!localFields) this.wetStrokes = (state.wetStrokes || []).map(detachStroke);
+    const restored = (state.nodes || []).map(detachNode);
     this.nodes = state.fieldPatch ? require('./history').expandFields({...state,nodes:restored},this.nodes).nodes : restored;
     if (state.contact) {
-      this.rebuildIndexesAndGrid();
+      if (localFields) this.updateFields(previous,restored);
+      else this.rebuildIndexesAndGrid();
       return;
     }
     this.separations = normalizeSeparations(state.separations);
@@ -532,6 +560,36 @@ class GraphiteDocument {
     else this.rebuildIndexesAndGrid();
     // Restore exact partitions; Undo must never re-merge using another profile.
     reconcileHighlights(this);
+  }
+
+  retractFieldAppend({before,after,strokeId},field) {
+    if(!field || field.removed || this.lastContactSnapshot!==after || !before.contact || !after.contact ||
+       after.nodes.length!==1 || after.nodes[0].id!==field.node.id || field.stroke.id!==strokeId ||
+       field.node.strokes.at(-1)!==field.stroke || this.nodeIndex.get(field.node.id)!==field.node ||
+       this.wetStrokes.length || field.stroke.primitive || !this.canUpdateFields([field.node]))return false;
+    const node=field.node,index=this.content,offset=index.position(node);
+    if(this.nodes[offset]!==node || (field.created ? before.nodes.length || offset!==this.nodes.length-1 : before.nodes[0]?.id!==node.id))return false;
+    const original=before.nodes[0];
+    // A contact which also changed older writing or geometry needs the full
+    // transaction. A plain append can reuse every previous stroke and path.
+    if(original && (!original.vdb || original.strokes.length!==node.strokes.length-1 ||
+       original.strokes.some((s,i)=>s!==after.nodes[0].strokes[i])))return false;
+    this.lastContactSnapshot=null;
+    this.recognitionProfile=before.recognitionProfile;
+    index.retract(field);
+    this.grid.unregisterOwner(node.id);
+    if(field.created){this.nodes.pop();this.nodeIndex.delete(node.id);}
+    else {
+      const restored={...original,strokes:node.strokes.slice(0,-1)};
+      for(const key of Object.keys(node))if(!(key in restored))delete node[key];
+      Object.assign(node,restored);
+      const cells=pairsToCellSet(node.vdb.cells);
+      this.grid.registerCells(node.id,cells);
+      this.orderGridOwners(cells,index);
+    }
+    this.growingCells?.delete(node);this.nodeFieldCache.delete(node);this.nodeCellCache.delete(node);
+    this._ellipseGroups=null;
+    return true;
   }
 
   retractWetAppend(before, after) {
@@ -566,6 +624,7 @@ class GraphiteDocument {
   // Only a private background document may suspend between these steps.
   // Public edits on a live document always drain the same iterator atomically.
   *rebuildGridSteps() {
+    this.growingCells=null;
     const previousRefs = this.ellipseRefs, previousFields = this.ellipseFields;
     this.invalidateContent();
     this.wetIndex.clear();
@@ -599,8 +658,9 @@ class GraphiteDocument {
         this.normalizedTopologies.set(node, { topology:node.topology, strokeIds:node.strokes.map(stroke => stroke.id) });
       }
       if (node.topology) {
-        for (const part of node.topology.parts) {
-          const descriptor = partNode(node, part, node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)));
+        const groups=require('./tools/field-topology').splitByPart(node.strokes,node.topology.parts);
+        for (const [i,part] of node.topology.parts.entries()) {
+          const descriptor = partNode(node, part, groups[i]);
           if (isBarrierNode(descriptor)) for (const key of this.computeNodeCells(descriptor, { applyBarriers: false })) addBarrier(key);
         }
       }
@@ -737,6 +797,7 @@ class GraphiteDocument {
     this.wetFieldCache=null;
     for (const node of affected) {
       this.nodeFieldCache.delete(node);
+      this.growingCells?.delete(node);
       const cells=this.computeNodeCells(node), paddingCells=this.fieldPadding(node.strokes);
       node.vdb={cellSize:this.cellSize,paddingCells,cells:cellPairs(cells),
         boundary:cellPairs(extractBoundary(this.nodeBoundaryCells(node,cells,paddingCells)))};
@@ -754,7 +815,7 @@ class GraphiteDocument {
     return nodes.every(node=>!isBarrierNode(node) && !node.topology?.parts.some(p=>isBarrierNode(p.descriptor)));
   }
 
-  updateFields(previous, next) {
+  updateFields(previous, next, {paperclip=false}={}) {
     if (!this.canUpdateFields(previous) || !this.canUpdateFields(next)) {
       this.rebuildIndexesAndGrid();
       return;
@@ -765,10 +826,17 @@ class GraphiteDocument {
       this.nodeIndex.delete(node.id);
     }
     const touched = new Set();
+    const sources=paperclip && new Map(previous.filter(n=>!n.topology).map(n=>[n.id,n]));
     for (const node of next) {
       if (node.topology) {
         pruneTopology(node);
         this.normalizedTopologies.set(node,{topology:node.topology,strokeIds:node.strokes.map(s=>s.id)});
+        // Only offer the unclipped stages. computeNodeCells checks the point
+        // versions, order, layer, barrier policy and grid settings on reuse.
+        if(sources)for(const part of node.topology.parts){
+          const cached=this.nodeCellCache.get(sources.get(part.id));
+          if(cached)this.nodeCellCache.set(part,cached);
+        }
       }
       this.nodeIndex.set(node.id,node);
       const cells = this.computeNodeCells(node), paddingCells = this.fieldPadding(node.strokes);
@@ -780,6 +848,18 @@ class GraphiteDocument {
     }
     this.orderGridOwners(touched);
     this.nodeIndex = new Map(this.nodes.map(node=>[node.id,node]));
+  }
+
+  canExtendPastEllipses(node, stroke) {
+    // Clipping requires every member to be inside. Adding a member cannot
+    // create a new container for a field whose first sample is outside.
+    if (stroke.sketch) return true;
+    if (!this.ellipseFields || stroke.ellipseId || node.strokes.some(s=>s.ellipseId)) return false;
+    const first = node.strokes[0] && require('./stroke-selection').visualInk(node.strokes[0]).points[0];
+    if (!first) return false;
+    const possible=this.ellipseFields.query({minX:first.x,maxX:first.x,minY:first.y,maxY:first.y});
+    for (const other of possible) if (other!==node && other.ellipse && nodeInsideEllipse(node,other.ellipse)) return false;
+    return true;
   }
 
   computeNodeCells(node, options = {}, cacheKey = node) {
@@ -836,16 +916,17 @@ class GraphiteDocument {
       // alongside the blocked field instead of rasterizing it again.
       const smoothed=cells;
       const blocking=!isBarrierNode(node) && this.blockingMaxGapCells>0 && cells.size>0;
+      const stages=blocking && this.liveFields && strokes.length>=32 ? [] : undefined;
       if (options.applyBlocking!==false && blocking) {
         cells = blockCellSet(cells, {
           maxGapCells: this.blockingMaxGapCells,
-          passes: BLOCKING_PASSES
+          passes: BLOCKING_PASSES, stages
         });
       }
       // Empty imported fields may use their saved VDB as a fallback. Do not
       // memoize that fallback: callers can replace it independently of ink.
       if (paperInk.size) {
-        this.nodeCellCache.set(cacheKey,{references,cells:options.applyBlocking===false && blocking ? null : cells,smoothed,ink:paperInk});
+        this.nodeCellCache.set(cacheKey,{references,cells:options.applyBlocking===false && blocking ? null : cells,smoothed,ink:paperInk,stages});
         cells=new Set(options.applyBlocking===false ? smoothed : cells);
       }
     }
@@ -864,7 +945,8 @@ class GraphiteDocument {
       cells.size > 0
     ) {
       const point = node.strokes?.length && require('./stroke-selection').visualInk(node.strokes[0]).points[0];
-      const candidates = point && this.ellipseFields ? this.ellipseFields.query({minX:point.x,maxX:point.x,minY:point.y,maxY:point.y}) : this.nodes;
+      const candidates = point && this.ellipseFields ? this.ellipseFields.query({minX:point.x,maxX:point.x,minY:point.y,maxY:point.y}) :
+        this.liveFields && this._content?.valid(this) && !this._content.byPrimitive.has('ellipse') ? [] : this.nodes;
       for (const ellipseNode of candidates) {
         if (
           ellipseNode === node ||
@@ -1253,40 +1335,15 @@ class GraphiteDocument {
     }
     this.nodes = nextNodes;
 
-    require("./retained-content").editNodeReferences(require("./retained-content").retainedNodes(this), node => {
-      if (typeof node.targetNodeId === "string") {
-        const mapped = idMap.get(node.targetNodeId);
-        if (mapped) {
-          node.targetNodeId = mapped;
-          node.targetLineId = null;
-        } else if (affectedIds.has(node.targetNodeId)) {
-          node.targetLineId = null;
-        }
-      }
-      if (typeof node.fromNodeId === "string" && idMap.has(node.fromNodeId)) {
-        node.fromNodeId = idMap.get(node.fromNodeId);
-      }
-      if (typeof node.toNodeId === "string" && idMap.has(node.toNodeId)) {
-        node.toNodeId = idMap.get(node.toNodeId);
-      }
-      if (Array.isArray(node.groupedNodeIds)) {
-        node.groupedNodeIds = Array.from(
-          new Set(node.groupedNodeIds.map((id) => idMap.get(id) || id))
-        );
-      }
-      if (Array.isArray(node.enclosedNodeIds)) {
-        node.enclosedNodeIds = Array.from(
-          new Set(node.enclosedNodeIds.map((id) => idMap.get(id) || id))
-        );
-      }
-    });
+    const {remapMergedFields,retainedNodes}=require('./retained-content');
+    remapMergedFields(retainedNodes(this),idMap,affectedIds);
 
     yield* this.rebuildGridSteps();
     return { merged: replacements.size, idMap, affectedIds };
   }
 
   createStroke(rawPoints, options = {}) {
-    return createStroke(rawPoints, options);
+    return createStroke(rawPoints, options, false, this.liveFields);
   }
 
   addWetStroke(stroke) {
@@ -1539,6 +1596,7 @@ class GraphiteDocument {
   }
 
   invalidateContent({wetOnly = false,keepFields = false} = {}) {
+    require('./field-revisions').invalidateFields(this);
     this.wetComponents = null;
     this.lastContactSnapshot = null;
     this._content = null;
@@ -1570,6 +1628,40 @@ class GraphiteDocument {
     const groups=this.getEllipseContentGroups([],added);
     drain(cache.saved.populate(groups));
     cache.saved.wake(groups);
+  }
+
+  // Publish only after the entire worker packet passed the revision checks.
+  // Ellipse geometry changes require a new clipping index, but ordinary fits
+  // (including a new line barrier) can keep all unrelated enclosure groups.
+  replaceRecognizedFields(previous,next,counts) {
+    const index=this._content,cache=this._ellipseGroups;
+    this.wetComponents=this.wetFieldCache=this.lastContactSnapshot=null;
+    index.replaceFields(this.nodes,previous,next);
+    for(const node of previous)this.nodeIndex.delete(node.id);
+    for(const node of next)this.nodeIndex.set(node.id,node);
+    if(counts && this.barrierCounts){
+      for(const [cell,n] of counts)if(n)this.barrierCounts.set(cell,n);else this.barrierCounts.delete(cell);
+    }else this.barrierCounts=null;
+    if(!cache)return;
+    const {saved,mixed,boxes}=cache;
+    for(const node of previous){
+      const group=saved.byFirst.get(node.strokes.find(s=>!s.sketch));
+      if(group)saved.remove(group);
+      if(boxes.has(node)){mixed.remove(node);boxes.delete(node);}
+    }
+    cache.nodes=this.nodes;
+    const groups=this.getEllipseContentGroups([],next);
+    drain(saved.populate(groups));
+    for(const node of next){
+      if(!node.strokes.some(s=>s.points.length))cache.local=false;
+      if(!node.strokes.some(s=>s.sketch) || !node.topology && node.strokes.every(s=>s.sketch))continue;
+      const cells=this.computeNodeCells(node,{applyBarriers:false,applyEllipseClip:false});
+      boxes.set(node,require('./content-index').groupBounds({strokes:node.strokes,vdb:{cellSize:this.cellSize,cells:cellPairs(cells)}}));
+      mixed.add(node);
+    }
+    for(const group of saved.rank.keys())saved.rank.set(group,index.offsets.get(index.owner.get(group.strokes[0])));
+    saved.nextOrder=this.nodes.length;
+    saved.wake(groups);
   }
 
   get content() {
@@ -1617,7 +1709,7 @@ class GraphiteDocument {
       const mixed=new (require('./stroke-selection').StrokeSpatialIndex)([],128,node=>boxes.get(node));
       let count=0;
       for (const node of boxes.keys()) { mixed.add(node); if (++count%64===0) yield; }
-      this._ellipseGroups = {nodes:this.nodes,saved,mixed,local};
+      this._ellipseGroups = {nodes:this.nodes,saved,mixed,boxes,local};
     }
     const wet = yield* EllipseGroups.build(yield* this.ellipseContentSteps(strokes,[]));
     return { saved:this._ellipseGroups.saved, wet };
@@ -1632,6 +1724,14 @@ class GraphiteDocument {
   // settled state. A changed membership must always build a new spatial entry.
   enclosureCells(node, strokes) {
     const whole = strokes.length === node.strokes.length;
+    const growth=whole && !node.topology && marginX(this.canvas)===null && this.growingCells?.get(node);
+    if(growth && growth.vdb===node.vdb && growth.strokes===node.strokes && growth.cellSize===this.cellSize &&
+       growth.radius===this.smoothingCells && growth.gap===this.blockingMaxGapCells){
+      // The final blocking pass precedes barrier and ellipse cuts. The
+      // displayed set is a subset, so equal size proves identical coverage.
+      const raw=growth.passes.at(-1)?.cells || growth.smooth;
+      return raw.size===node.vdb.cells.length ? node.vdb.cells : cellPairs(raw);
+    }
     const source = whole ? node : {strokes};
     const refs = [this.cellSize, this.smoothingCells, this.blockingMaxGapCells,
       this.canvas.mode, marginX(this.canvas), this.canvas.cellSize, whole,
@@ -1700,14 +1800,14 @@ class GraphiteDocument {
     return groups;
   }
 
-  normalizeNode(raw, deferGrid = false, owned = false) {
+  normalizeNode(raw, deferGrid = false, owned = false, immutable = owned) {
     if (!raw || typeof raw !== "object") {
       return null;
     }
     const strokes = [];
     if (Array.isArray(raw.strokes)) {
       for (const rawStroke of raw.strokes) {
-        const stroke = normalizeStroke(rawStroke,owned);
+        const stroke = normalizeStroke(rawStroke,owned,immutable);
         if (stroke) {
           strokes.push(stroke);
         }
@@ -1751,7 +1851,7 @@ class GraphiteDocument {
       version: this.webLinks.length ? 7 : this.publishedVersion,
       fieldProfile: this.fieldProfile,
       canvasModeStored: this.canvasModeStored,
-      ...(this.wetStrokes.length && this.recognitionProfile ? {recognitionProfile:this.recognitionProfile} : {}),
+      ...((this.wetStrokes.length || this.liveFields && this.content.pending.size) && this.recognitionProfile ? {recognitionProfile:this.recognitionProfile} : {}),
       ...(this.captureInk ? { captureInk: true } : {}),
       canvas: { ...this.canvas, height: Math.round(this.canvasHeight) },
       wetStrokes: this.wetStrokes,
@@ -1774,8 +1874,8 @@ class GraphiteDocument {
     return JSON.stringify(this.serializationData());
   }
 
-  *serializeSteps(blocks) {
-    return yield* require('./serialization').serializeSteps(this.serializationData(),blocks);
+  *serializeSteps(blocks, data = this.serializationData()) {
+    return yield* require('./serialization').serializeSteps(data,blocks);
   }
 
   needsCooperativeSave() {
@@ -1807,11 +1907,14 @@ class GraphiteDocument {
       throw invalidJSON(error);
     }
 
+    // The storage session retains the verified tree. Normalize into our own
+    // arrays, then seal those samples just like the JSON reader. History and
+    // the four spacing directions can all share the same immutable points.
     if (Array.isArray(data)) {
       document = new GraphiteDocument(options.legacyFieldDefaults || options);
       for (const rawStroke of data) {
         yield;
-        const stroke = normalizeStroke(rawStroke,true);
+        const stroke = normalizeStroke(rawStroke,!verified,true);
         if (stroke) {
           document.addWetStroke(stroke);
         }
@@ -1882,14 +1985,14 @@ class GraphiteDocument {
     }
     for (const rawStroke of records('wetStrokes',wetList)) {
       yield;
-      const stroke = normalizeStroke(rawStroke,true);
+      const stroke = normalizeStroke(rawStroke,!verified,true);
       if (stroke) {
         document.addWetStroke(stroke);
       }
     }
     for (const rawNode of records('nodes',nodeList)) {
       yield;
-      const node = document.normalizeNode(rawNode,true,true);
+      const node = document.normalizeNode(rawNode,true,!verified,true);
       if (!node || document.nodeIndex.has(node.id)) continue;
       if (document.wetIndex.has(node.id)) node.id = createId('node');
       document.nodes.push(node);
@@ -1902,7 +2005,7 @@ class GraphiteDocument {
     if (wetList.length === 0 && nodeList.length === 0 && Array.isArray(data.strokes)) {
       for (const rawStroke of data.strokes) {
         yield;
-        const stroke = normalizeStroke(rawStroke,true);
+        const stroke = normalizeStroke(rawStroke,!verified,true);
         if (stroke) {
           document.addWetStroke(stroke);
         }

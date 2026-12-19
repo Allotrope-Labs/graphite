@@ -16,9 +16,9 @@ const SPLASH_CATALOG = {
     { id: "free-dots", title: "Свободный холст", summary: "Точечная сетка", icon: "canvas.free" }
   ],
   news: [
-    { id: "release-0.20.1", version: "0.20.1", title: "Перо и рукопись",
-      summary: "Быстрый выбор в Pie, штриховой ластик и привязка стрелок.", icon: "news.release",
-      action: { type: "release", releaseId: "0.20.1" } },
+    { id: "release-0.20.4", version: "0.20.4", title: "Живые поля",
+      summary: "Обновление полей во время письма и предпросмотр перемещений.", icon: "news.release",
+      action: { type: "release", releaseId: "0.20.4" } },
     { id: "appearance-0.18.7", version: "0.18.7", title: "Ваши цвета и почерк",
       summary: "Акцент интерфейса, чернила и параметры пера.", icon: "news.release",
       action: { type: "settings", category: "appearance" } },
@@ -27,6 +27,12 @@ const SPLASH_CATALOG = {
       action: { type: "settings", category: "pie" } }
   ],
   releases: {
+    "0.20.4": { title: "Живые поля", version: "0.20.4",
+      intro: "Поля обновляются по мере письма. Эллипс плавно расширяется вокруг рукописи.",
+      sections: [{ title: "Работа с большими конспектами", items: [
+        "При перемещении холста и входе в быстрое редактирование Graphite повторно использует уже подготовленные штрихи и поля.",
+        "При переносе и раздвижении содержимого вы видите предварительный результат. Готовое изменение можно отменить за один шаг."
+      ] }] },
     "0.20.1": { title: "Перо и рукопись", version: "0.20.1",
       intro: "Pie быстрее подтверждает выбор при отрыве пера. Защита Huion по-прежнему учитывает запоздалые нажатия кнопки.",
       sections: [

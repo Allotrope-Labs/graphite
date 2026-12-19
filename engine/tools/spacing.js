@@ -3,7 +3,7 @@ const { isComment } = require("../comment-ink");
 const { visualInk, StrokeSpatialIndex } = require("../stroke-selection");
 const { strokeIdentityIds } = require("../stroke-identity");
 const { containsStroke } = require("./geometry");
-const { partNode } = require("./field-topology");
+const { partNode, splitByPart } = require("./field-topology");
 const { equalValue } = require('../cooperative');
 
 const DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y", 1], up: ["y", -1] });
@@ -11,6 +11,16 @@ const DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y",
 // Integrate actual ink length on either side of an infinite axis-aligned line.
 // move markers never connect separate symbol paths; sampling density is irrelevant.
 function sideMeasure(strokes, axis, boundary) {
+  // Most units are individual strokes completely clear of the divider.
+  // Use the actual visual hull (including symbol/arrow paths), never a
+  // serialized bbox. A stroke on the line still needs the tie rules below.
+  if (strokes.length === 1) {
+    const ink = visualInk(strokes[0]);
+    if (ink.points.length) {
+      if ((axis === 'x' ? ink.bbox.minX : ink.bbox.minY) > boundary) return 1;
+      if ((axis === 'x' ? ink.bbox.maxX : ink.bbox.maxY) < boundary) return -1;
+    }
+  }
   let score = 0, length = 0, first = 0;
   for (const stroke of strokes) {
     const points = visualInk(stroke).points;
@@ -44,13 +54,16 @@ class SpacingSession {
     this.boundsForNode = options.boundsForNode;
     this.selection = { nodeIds: [], strokeIds: [], bbox: null };
     this.originals = []; this.wetOriginals = []; this.units = this.buildUnits();
+    this.sides = new Map();
   }
 
   buildUnits() {
+    const parts = new Map();
+    for (const node of this.sourceNodes) if (node.topology) parts.set(node,splitByPart(node.strokes,node.topology.parts));
     const groups = this.sourceWet.map(stroke => [stroke]).concat(this.sourceNodes.flatMap(node =>
       node.primitive || node.topology?.joins.length ? [node.strokes] : node.topology
-        ? node.topology.parts.flatMap(part => {
-          const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+        ? node.topology.parts.flatMap((part,i) => {
+          const strokes = parts.get(node)[i];
           return part.descriptor.primitive ? [strokes] : strokes.map(stroke => [stroke]);
         }) : node.strokes.map(stroke => [stroke])));
     // Many physical strokes may share one logical origin. Keep that identity atomic.
@@ -83,7 +96,7 @@ class SpacingSession {
     // Spacing treats an enclosure and every contained stroke as one frozen unit,
     // in both directions. This is independent of text lines, nodes and draw order.
     const shapes = this.sourceNodes.flatMap(node => node.topology
-      ? node.topology.parts.map(part => partNode(node, part, node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)))) : [node])
+      ? node.topology.parts.map((part,i) => partNode(node, part, parts.get(node)[i])) : [node])
       .concat(this.strokes.map(stroke => ({ primitive:stroke.primitive, ellipse:stroke.ellipse, strokes:[stroke] })))
       .filter(node => ["rectangle", "ellipse"].includes(node.primitive) && node.strokes.length);
     const index = shapes.length && new StrokeSpatialIndex(this.strokes), seen = new Set();
@@ -107,10 +120,16 @@ class SpacingSession {
   select(direction) {
     if (this.cache.has(direction)) return this.cache.get(direction);
     const [axis, sign] = DIRECTIONS[direction], selected = new Set();
-    for (const unit of this.units) {
-      const visible = unit.filter(stroke => this.visibleIds.has(stroke.id));
-      if (sideMeasure(visible.length ? visible : unit, axis, this.point[axis]) === sign) for (const stroke of unit) selected.add(stroke.id);
-    }
+    // Opposite directions use the same frozen ink lengths, including units
+    // lying exactly on the divider (zero belongs to neither side).
+    if (!this.sides.has(axis)) this.sides.set(axis, this.units.map(unit => {
+      const visible = unit.length === 1 ? unit : unit.filter(stroke => this.visibleIds.has(stroke.id));
+      return sideMeasure(visible.length ? visible : unit, axis, this.point[axis]);
+    }));
+    const sides = this.sides.get(axis);
+    this.units.forEach((unit, i) => {
+      if (sides[i] === sign) for (const stroke of unit) selected.add(stroke.id);
+    });
     const strokes = this.strokes.filter(stroke => selected.has(stroke.id));
     const selection = { nodeIds: this.nodes.filter(node => node.strokes.some(stroke => selected.has(stroke.id))).map(node => node.id),
       strokeIds: strokes.map(stroke => stroke.id), bbox: strokes.length ? bboxOfStrokes(strokes.map(visualInk)) : null };

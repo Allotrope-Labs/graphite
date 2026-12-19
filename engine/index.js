@@ -31,6 +31,7 @@ const { setRectangleCallout } = require("./callouts");
 const { originIds, canCombineSources } = require("./stroke-identity");
 const { sameInkKind } = require("./comment-ink");
 const { isFieldBarrier } = require("./field-policy");
+const {fieldRevision,recordFields,invalidateFields}=require('./field-revisions');
 const { normalizeFieldState, installFieldState, documentFieldState } = require("./field-profile");
 const { normalizeRecognition, RECOGNITION_DEFAULTS } = require("./recognition-options");
 
@@ -114,6 +115,7 @@ class GraphiteEngine {
     this.recognitionRevision = 0;
     this.legacyFieldDefaults = normalizeFieldState(options.legacyFieldDefaults || this.options);
     this.document = new GraphiteDocument(this.options);
+    this.document.liveFields = !!this.options.liveFields;
     this.document.mergeOptions = this.getMergeOptions();
     this.primitiveCache = new WeakMap();
     this.symbolMatcher = options.symbols?.enabled && options.symbols.mode !== "off" && this.options.automaticFormatting !== false
@@ -216,7 +218,7 @@ class GraphiteEngine {
     Object.assign(this.options,normalizeRecognition({...this.options,...options}));
     this.refreshSymbolMatcher();
     this.document.fieldProfile = require("./field-profile").fieldProfile(this.options);
-    if (this.document.wetStrokes.length) this.document.recognitionProfile = this.recognitionSnapshot();
+    if (this.hasRecognitionInput()) this.document.recognitionProfile = this.recognitionSnapshot();
     this.pendingRecognition = null;
     this.recognitionRevision++;
     this.document.mergeOptions = this.getMergeOptions();
@@ -248,9 +250,10 @@ class GraphiteEngine {
     const document = yield* GraphiteDocument.readSteps(raw, {
       ...documentFieldState(this.document), legacyFieldDefaults: this.legacyFieldDefaults, deferGrid:true, sliced
     });
+    document.liveFields=!!this.options.liveFields;
     if (document.captureInk) for (const stroke of document.getContentStrokes()) if (!stroke.primitive) stroke.preserveInk = true;
     if (!document.captureInk && desired.automaticFormatting !== false && desired.recognizeRectangles !== false) {
-      const profile = document.recognitionProfile && document.wetStrokes.length ? document.recognitionProfile : desired;
+      const profile = document.recognitionProfile && (document.wetStrokes.length || document.liveFields) ? document.recognitionProfile : desired;
       const checkboxOptions = { ...this.options, ...profile, automaticFormatting:desired.automaticFormatting, cellSize:document.cellSize };
       for (const stroke of document.getContentStrokes()) {
         yield;
@@ -264,12 +267,17 @@ class GraphiteEngine {
     }
     document.mergeOptions = require('./field-profile').mergeOptions(documentFieldState(document));
     yield* document.rebuildGridSteps();
-    yield* document.mergeFieldSteps();
+    if(document.liveFields && document.wetStrokes.length)yield* require('./live-fields').publishLegacy(document);
+    else yield* document.mergeFieldSteps();
     // Prepare broad phases before the first pointer event. No enlargement or
     // other content edits belong to loading a document.
     if (document.nodes.length) {
       const index = yield* document.contentSteps();
       yield* index.spatialSteps();
+      if(document.liveFields){
+        yield* index.referenceSteps();
+        for(const node of document.nodes)if(node.strokes.length>=32){require('./field-cells').primeField(document,node);yield;}
+      }
       if (index.byPrimitive.has('ellipse')) {
         yield* index.referenceSteps();
         yield* this.adaptEllipseSteps(null,true,document);
@@ -290,7 +298,7 @@ class GraphiteEngine {
     this.document = document;
     this.rejectedFormattingIds.clear();
     this.recognitionBusy = false; this.pendingRecognition = null;
-    if (document.recognitionProfile && document.wetStrokes.length) {
+    if (document.recognitionProfile && this.hasRecognitionInput()) {
       this.pendingRecognition = desired;
       Object.assign(this.options,document.recognitionProfile);
     } else Object.assign(this.options,desired);
@@ -351,10 +359,15 @@ class GraphiteEngine {
     this.symbolSuggestions = [];
   }
 
+  hasRecognitionInput() {
+    const d=this.document;
+    return !!(d.wetStrokes.length || d.liveFields && d.content.pending.size);
+  }
+
   beginRecognitionBatch() {
     this.applyPendingRecognition();
     this.recognitionBusy = true;
-    if (!this.document.wetStrokes.length) this.document.recognitionProfile = this.recognitionSnapshot();
+    if (!this.hasRecognitionInput()) this.document.recognitionProfile = this.recognitionSnapshot();
   }
 
   endRecognitionBatch() {
@@ -364,7 +377,7 @@ class GraphiteEngine {
 
   restoreRecognition() {
     const desired = this.pendingRecognition || this.recognitionSnapshot();
-    if (this.document.wetStrokes.length && this.document.recognitionProfile) {
+    if (this.hasRecognitionInput() && this.document.recognitionProfile) {
       this.pendingRecognition = desired;
       Object.assign(this.options,this.document.recognitionProfile);
       this.applyRecognitionModes(desired);
@@ -375,7 +388,7 @@ class GraphiteEngine {
   applyPendingRecognition() {
     if (!this.pendingRecognition || this.recognitionBusy || this.recognitionReplay) return false;
     this.applyRecognitionModes(this.pendingRecognition);
-    if (this.document.wetStrokes.length) return false;
+    if (this.hasRecognitionInput()) return false;
     const next = this.pendingRecognition; this.pendingRecognition = null;
     Object.assign(this.options,next);
     this.refreshSymbolMatcher(); this.recognitionRevision++;
@@ -390,7 +403,7 @@ class GraphiteEngine {
     if(!changed)return false;
     this.options.automaticFormatting=desired.automaticFormatting;
     if(next)this.options.symbols=freezeSettings({...symbols,mode:next.mode,enabled:next.enabled});
-    if(this.document.wetStrokes.length&&this.document.recognitionProfile)this.document.recognitionProfile=freezeSettings({
+    if(this.hasRecognitionInput()&&this.document.recognitionProfile)this.document.recognitionProfile=freezeSettings({
       ...this.document.recognitionProfile,automaticFormatting:this.options.automaticFormatting,symbols:this.options.symbols});
     this.refreshSymbolMatcher();this.recognitionRevision++;
     this.primitiveCache=new WeakMap();this.recentGestureStrokes=[];this.pipeline=this.createPipeline();
@@ -411,6 +424,9 @@ class GraphiteEngine {
   }
 
   preparePrimitiveStrokes(options = {}) {
+    if(this.document.liveFields && !this.document.wetStrokes.length){
+      return require('./cooperative').drain(require('./live-fields').recognizeFields(this,options));
+    }
     return require("./cooperative").drain(this.preparePrimitiveSteps(options));
   }
 
@@ -653,7 +669,8 @@ class GraphiteEngine {
     this.document.addWetStroke(replacement);
     this.symbolSuggestions = [];
     this.recentGestureStrokes = [];
-    this.document.rebuildIndexesAndGrid();
+    if(this.document.liveFields)require('./live-fields').publish(this.document,replacement);
+    else this.document.rebuildIndexesAndGrid();
     this.history.record({ label: "symbols", before, after: this.document.captureHistoryState() });
     return true;
   }
@@ -673,29 +690,44 @@ class GraphiteEngine {
         ...original, preserveInk: true, points: original.points.map((point) => ({ ...point })), bbox: computeBBox(original.points)
       });
     }
-    this.document.rebuildIndexesAndGrid();
+    if(this.document.liveFields)require('./cooperative').drain(require('./live-fields').publishLegacy(this.document));
+    else this.document.rebuildIndexesAndGrid();
     pruneStrokeLinks(this.document);
     this.highlights.reconcile();
     this.history.record({ label, before, after: this.document.captureHistoryState() });
     return strokes.length;
   }
 
-  applyBackgroundResult(result, operation) {
+  fieldRevision() { return fieldRevision(this); }
+
+  applyBackgroundResult(result, operation, change = null) {
     if (!result) return false;
     const document = this.document;
     const savedNodes=document.nodes, previousWet=document.wetStrokes;
-    const delta = operation === 'compile' && result.state.nodeOrder;
-    let fields = delta ? new Set([...result.state.removedNodes,...result.state.nodes.map(node=>node.id)]) : null;
-    if (fields) {
+    const publishFields=operation==='compile'||result.live;
+    const delta = publishFields && result.state.nodeOrder;
+    const slot=result.state.replaceAt, single=slot!==undefined;
+    const {equalValue}=require('./cooperative');
+    if(single){
+      const old=savedNodes[slot], node=result.state.nodes[0], s=result.changedStrokes[0];
+      if(delta || !result.live || operation==='compile' || !result.grid.delta || !Number.isInteger(slot) ||
+         slot!==savedNodes.length-1 || !old || old.id!==node?.id || result.state.nodes.length!==1 ||
+         result.state.removedNodes.length || previousWet.length || result.state.wetStrokes.length ||
+         old.strokes.length!==1 || !old.strokes[0].recognitionPending || node.strokes.length!==1 ||
+         result.changedStrokes.length!==1 || node.strokes[0]!==s?.id || old.strokes[0].id!==s.id ||
+         s.primitive!=='line' || !equalValue(s.originalStrokes?.[0]?.points,old.strokes[0].points))return false;
+    }
+    let fields = delta || single ? new Set([...result.state.removedNodes,...result.state.nodes.map(node=>node.id)]) : null;
+    if (delta) {
       // A worker may reorder unchanged nodes. A sparse patch is valid only
       // when the unmentioned subsequences on the two sides still agree.
       const common=document.nodes.filter(node=>!fields.has(node.id));
       let i=0;
       if (delta.some(id=>!fields.has(id) && common[i++]?.id!==id) || i!==common.length) fields=null;
     }
-    const before = operation === "compile" || result.symbolChanged ? document.captureHistoryState({fields}) : null;
+    const fieldOffsets=single?[slot]:null;
+    const before = operation === "compile" || result.symbolChanged || result.formatted ? document.captureHistoryState({fields,fieldOffsets}) : null;
     if (result.state.canvasModeStored === true) document.canvasModeStored = true;
-    const {equalValue}=require("./cooperative");
     for(const key of ["strokeLinks","fileLinks","webLinks","strokeTags","strokeWidthModifiers","flashcards","strokeColorGroups","markdownEmbeds"])
       if(result.state[key]&&!equalValue(document[key],result.state[key]))document[key]=result.state[key];
     if (result.state.reserveReferences) require("./retained-content").applyReserveReferences(document, result.state.reserveReferences);
@@ -707,8 +739,11 @@ class GraphiteEngine {
       existing.set(stroke.id, stroke);
     }
     const wet = result.state.wetStrokes.map(lookup);
+    const local=fields && result.live && result.grid.delta && !wet.length && !previousWet.length &&
+      document._content?.valid(document) && !result.state.removedNodes.some(id=>!document.nodeIndex.has(id));
+    let patch;
     let changedSavedInk=false;
-    if (operation === "compile") {
+    if (publishFields) {
       const previousNodes = document.nodeIndex;
       const nodes = result.state.nodes.map((node) => {
         const previous = previousNodes.get(node.id);
@@ -717,9 +752,18 @@ class GraphiteEngine {
         if (previous && equalValue(previous, next)) return previous;
         return next;
       });
-      if (delta) {
+      if(single){
+        const previous=[document.nodes[slot]];
+        document.nodes[slot]=nodes[0];
+        if(local)patch={previous,next:new Set(nodes)};
+      } else if (delta) {
         const changes = new Map(nodes.map(node=>[node.id,node]));
         document.nodes = delta.map(id=>changes.get(id) || previousNodes.get(id));
+        if(local){
+          const previous=[...fields].map(id=>previousNodes.get(id)).filter(Boolean);
+          const hasEllipse=node=>node.primitive==='ellipse' || node.strokes.some(s=>s.ellipse);
+          if(!previous.some(hasEllipse) && !nodes.some(hasEllipse))patch={previous,next:new Set(nodes)};
+        }
       } else document.nodes = nodes;
       document.separations = result.state.separations || document.separations;
     } else {
@@ -736,16 +780,21 @@ class GraphiteEngine {
         if (node&&!equalValue(node.vdb,vdb)) node.vdb = vdb;
       }
     }
-    document.wetStrokes = wet;
-    document.wetIndex = new Map(wet.map((stroke) => [stroke.id, stroke]));
     const stableBarriers=result.grid.delta && !result.grid.barriers && !previousWet.some(isFieldBarrier) && !wet.some(isFieldBarrier);
-    if (stableBarriers && delta && document.nodes.length>=savedNodes.length &&
+    if(patch){
+      document.replaceRecognizedFields(patch.previous,patch.next,result.grid.barrierCounts);
+      if(change)Object.assign(change,patch);
+    }else{
+      document.wetStrokes = wet;
+      document.wetIndex = new Map(wet.map((stroke) => [stroke.id, stroke]));
+      if (stableBarriers && delta && document.nodes.length>=savedNodes.length &&
         savedNodes.every((node,i)=>node===document.nodes[i])) {
-      document.invalidateAppendedFields(savedNodes,savedNodes.length);
-    } else if (stableBarriers && operation!=='compile' && !changedSavedInk && !result.nodeGeometry?.length && !result.nodeVdb?.length) {
-      document.invalidateContent({wetOnly:true});
-    } else document.invalidateContent();
-    document.nodeIndex = new Map(document.nodes.map((node) => [node.id, node]));
+        document.invalidateAppendedFields(savedNodes,savedNodes.length);
+      } else if (stableBarriers && !publishFields && !changedSavedInk && !result.nodeGeometry?.length && !result.nodeVdb?.length) {
+        document.invalidateContent({wetOnly:true});
+      } else document.invalidateContent();
+      document.nodeIndex = new Map(document.nodes.map((node) => [node.id, node]));
+    }
     if(result.grid.delta){
       const touched = new Set();
       for (const [id,cells] of result.grid.owners) {
@@ -755,7 +804,7 @@ class GraphiteEngine {
           for (const key of cells) touched.add(key);
         }
       }
-      if (result.grid.owners.size || operation === 'compile') document.orderGridOwners(touched);
+      if (result.grid.owners.size || publishFields) document.orderGridOwners(touched,patch ? document.content : null);
     }else{
       document.grid.cells = result.grid.cells;
       document.grid.owners = result.grid.owners;
@@ -767,10 +816,16 @@ class GraphiteEngine {
     this.highlights.reconcile();
     if (operation === "compile") {
       this.history.record({ label: "compile", before, after: document.captureHistoryState({fields}) });
-    } else if (result.symbolChanged) {
-      this.history.record({ label: "symbols", before, after: document.captureHistoryState() });
+    } else if (result.symbolChanged || result.formatted) {
+      this.history.record({ label: result.symbolChanged ? "symbols" : "format", before, after: document.captureHistoryState({fields,fieldOffsets}) });
     }
-    if (operation === "compile") this.applyPendingRecognition();
+    if (publishFields) this.applyPendingRecognition();
+    // Include the initial full worker reply in an otherwise local series.
+    // A split, reordering or unrecorded preview invalidates the journal.
+    const replaced=patch && result.formatted && patch.previous.length===1 && patch.next.size===1 &&
+      savedNodes.length===document.nodes.length && patch.previous[0].id===result.state.nodes[0].id &&
+      (single || savedNodes.every((n,i)=>n.id===document.nodes[i].id));
+    recordFields(this,savedNodes,replaced?[single?slot:document.content.position(document.nodeIndex.get(patch.previous[0].id))]:null);
     return true;
   }
 
@@ -813,7 +868,7 @@ class GraphiteEngine {
     if (!stroke) {
       return null;
     }
-    if (!this.document.wetStrokes.length && !this.recognitionReplay) this.document.recognitionProfile = this.recognitionSnapshot();
+    if (!this.hasRecognitionInput() && !this.recognitionReplay) this.document.recognitionProfile = this.recognitionSnapshot();
     // Pending recognition replays wet ink through this entry point. Preserve
     // manual ownership so an old stationary ellipse cannot recapture it.
     if (meta.manualTransform === true) {
@@ -835,6 +890,7 @@ class GraphiteEngine {
     }
     this.document.canvasModeStored = true;
     const d = this.document;
+    const live=d.liveFields && !this.recognitionReplay;
     const fresh = !d.content.aliases.has(stroke.id) && !d.nodeIndex.has(stroke.id) &&
       !d.retainedStrokeIds?.includes(stroke.id) && !d.contentReserves.some(r=>r.ownerStrokeIds?.includes(stroke.id));
     let simple = fresh && !eraseTargets.active && !checkboxEdit && !meta.originIds && !meta.originalStrokes && !meta.primitiveSources;
@@ -844,30 +900,52 @@ class GraphiteEngine {
     const promote = () => {
       if (!simple) return;
       simple = false;
-      if (before) before = {...d.captureHistoryState(),wetStrokes:before.wetStrokes};
+      if (before) {
+        const full=d.captureHistoryState();
+        for(const [i,offset] of before.fieldPatch.offsets.entries())full.nodes[offset]=before.nodes[i];
+        before = {...full,wetStrokes:before.wetStrokes};
+      }
     };
     const ellipseEdits = new Set();
-    const retainEllipse = item => {
-      const index=d.content, owner=index.owner.get(item);
+    const retainField = (owner,created=false) => {
       if (!owner || !simple || ellipseEdits.has(owner.id)) return;
-      if (d.highlights.length) { promote(); return; }
       ellipseEdits.add(owner.id);
       if (!before) return;
+      before.fieldPatch.remove.push(owner.id);
+      if(created)return;
       // The remaining fields only change their derived VDB. Restore recomputes
       // those from the exact ellipse, its neighbours and the original wet list.
       // The wet packet is already in before. Only this field is about to change.
-      const indexed=index.ellipseOffsets.get(owner);
-      const offset=d.nodes[indexed] === owner ? indexed : d.nodes.indexOf(owner);
+      const offset=d.content.position(owner);
       const at=before.fieldPatch.offsets.filter(i=>i<offset).length;
       before.fieldPatch.offsets.splice(at,0,offset);
-      before.fieldPatch.remove.push(owner.id);
       before.nodes.splice(at,0,d.copyHistoryNode(owner));
     };
+    const retainEllipse = item => {
+      if (d.highlights.length) { promote(); return; }
+      retainField(d.content.owner.get(item));
+    };
     const saveContact = label => {
-      if (!before) return;
-      const after = d.captureHistoryState({contact:simple,fields:ellipseEdits.size ? ellipseEdits : null,
-        fieldOffsets:before.fieldPatch?.offsets});
+      if(live && d.wetIndex.get(stroke.id)===stroke){
+        const edit=require('./live-fields').publish(d,stroke,retainField,promote);
+        this.lastStrokeChange.nodesChanged=true;
+        if(edit && simple)this.lastStrokeChange.field=edit;
+      }else if(live && label==='arrow'){
+        d.mergeContentNodesByFieldOverlap({...d.mergeOptions,newNodeIds:new Set([d.content.owner.get(stroke)?.id])});
+      }
+      if (!before) { invalidateFields(d);return; }
+      const field=this.lastStrokeChange.field;
+      let fieldOffsets=before.fieldPatch?.offsets;
+      if(simple && field?.created)fieldOffsets=fieldOffsets.concat(d.nodes.length-1);
+      let fields=simple && ellipseEdits.size ? ellipseEdits : null;
+      if(simple && field?.removed){
+        fields=new Set([...ellipseEdits].filter(id=>d.nodeIndex.has(id)));
+        fieldOffsets=[...fields].map(id=>d.content.position(d.nodeIndex.get(id))).sort((a,b)=>a-b);
+      }
+      const after = d.captureHistoryState({contact:simple,fields,fieldOffsets});
+      if(simple && field?.removed)after.fieldPatch.remove=[...ellipseEdits];
       this.history.record({label,strokeId:stroke.id,before,after});
+      recordFields(this,d.nodes,simple && field && !field.removed && !this.lastStrokeChange.grownFields ? after.fieldPatch.offsets : null);
       d.lastContactSnapshot = simple ? after : null;
       if (simple && (!ellipseEdits.size || this.lastStrokeChange.grownFields) && (!stroke.primitive || stroke.primitive==='wave') && !stroke.barrier && after.wetStrokes.length===before.wetStrokes.length+1 &&
           before.wetStrokes.every((item,i)=>item===after.wetStrokes[i] || item.id===after.wetStrokes[i].id)) this.lastStrokeChange.appended = stroke;
@@ -913,9 +991,9 @@ class GraphiteEngine {
       // ordinary geometry/symbol recognition or changing capture mode.
       const startedAt=stroke.startedAt;
       const recent=this.recentGestureStrokes.filter(item=>{
-        const live=d.wetIndex.get(item.id);
-        return live && !live.primitive && !live.manualTransform && !live.writingText && item.createdAt<=startedAt &&
-          sameInkKind(stroke,live) && require('./cooperative').equalValue(live.points,item.points);
+        const current=d.wetIndex.get(item.id) || live && d.content.find(item.id);
+        return current && !current.primitive && !current.manualTransform && !current.writingText && item.createdAt<=startedAt &&
+          sameInkKind(stroke,current) && require('./cooperative').equalValue(current.points,item.points);
       });
       const windowStart=recent.reduce((earliest,item)=>startedAt-item.createdAt<=ARROW_GAP_MS?Math.min(earliest,item.startedAt??item.createdAt):earliest,startedAt);
       this.recentGestureStrokes=recent.filter(item=>windowStart-item.createdAt<=ARROW_GAP_MS);
@@ -950,8 +1028,11 @@ class GraphiteEngine {
     const flow=writingContext(stroke,this.document.content.query(stroke.bbox,8*this.options.cellSize),{...this.options,canvas:this.document.canvas,
       symbolPair:(a,b)=>this.symbolMatcher?.isSymbolPair(a,b)});
     const keepWriting=()=>{
-      if (flow.peers.some(item=>!item.writingText && d.content.owner.has(item))) promote();
+      for(const peer of flow.peers)if(!peer.writingText && d.content.owner.has(peer)){
+        if(live)retainField(d.content.owner.get(peer));else promote();
+      }
       markWriting([stroke,...flow.peers]);
+      if(live)for(const peer of flow.peers){delete peer.recognitionPending;d.content.pending.delete(peer);}
       this.recentGestureStrokes=this.recentGestureStrokes.filter(item=>
         !flow.peers.some(peer=>peer.id===item.id));
       this.document.addWetStroke(stroke);
@@ -1006,7 +1087,8 @@ class GraphiteEngine {
     let arrow = this.options.arrowGestures ? this.matchArrow(stroke, startedAt) : null;
     if(arrow?.stroke&&deferLines&&!meta.resolveWriting&&uncertainPrimitive(arrow.stroke,this.options)){
       for(const id of arrow.consumed){
-        const source=this.document.getWetStroke(id);
+        const source=this.document.getWetStroke(id) || live && d.content.find(id);
+        if(source && live)retainField(d.content.owner.get(source));
         if(source&&!source.primitive){source.writingPending=true;source.pendingPrimitive=true;}
       }
       writingPending=true;
@@ -1031,6 +1113,8 @@ class GraphiteEngine {
       const latestContact = index.latestInkAt(startedAt);
       return candidates.flatMap(item => {
         const node = index.owner.get(item);
+        if(live && node && item.recognitionPending && !item.manualTransform && !item.writingText && !node.topology &&
+            !node.autoMergeLocked && startedAt-item.createdAt<=4000)return [{stroke:item,owner:node}];
         if (!node) return item.writingText ? [] : [{stroke:item,
           expired:item.primitive === 'line' && item !== latestContact && startedAt-item.createdAt > 4000}];
         if ((node.kind !== 'line' && node.kind !== 'shape') || node.strokes.length !== 1) return [];
@@ -1050,6 +1134,7 @@ class GraphiteEngine {
       writingPending=true;
       // Retain every original side; no speculative merge consumes pen paths.
       for(const target of snapped.targets)if(!target.stroke.primitive){
+        if(live && target.owner)retainField(target.owner);
         target.stroke.writingPending=true;target.stroke.pendingPrimitive=true;
       }
       snapped=null;
@@ -1059,7 +1144,8 @@ class GraphiteEngine {
       stroke = require("./checkboxes").fitCheckbox(snapped.stroke,this.options) ||
         (this.options.gridSnap === false ? snapped.stroke : magnetizeStroke(snapped.stroke, this.document.canvas));
       for (const target of snapped.targets) {
-        if (!target.node) this.document.removeWetStroke(target.stroke.id,{preserveHighlights:true});
+        if(target.owner)this.document.removeStrokes([target.stroke.id],null,{preserveLinks:true});
+        else if (!target.node) this.document.removeWetStroke(target.stroke.id,{preserveHighlights:true});
       }
     }
     if (deferLines && !snapped && !arrow?.pending) {
@@ -1360,7 +1446,15 @@ class GraphiteEngine {
     const before = expandFields(input.before,pending.nodes);
     const original = before.contact ? {...pending,...before} : {...before};
     delete original.contact;
-    const state = { ...original, wetStrokes:original.wetStrokes.concat(raw) };
+    let state = { ...original, wetStrokes:original.wetStrokes.concat(raw) };
+    if(this.document.liveFields){
+      const d=new GraphiteDocument(this.options);
+      d.liveFields=true;d.mergeOptions=this.document.mergeOptions;
+      d.restoreState(original);
+      d.addWetStroke(raw);
+      require('./live-fields').publish(d,raw);
+      state=d.captureHistoryState();
+    }
     this.history.splitFormatting(compiled ? 2 : 1, {...input,before:original}, state, formatted);
   }
 
@@ -1405,7 +1499,7 @@ class GraphiteEngine {
     this.syncFieldOptions();
     // A stroke's history entry precedes the delayed geometry pass. Redo must
     // restore its enclosing ellipse immediately even when no timer follows.
-    if (entry.label !== "field-profile") this.adaptEllipses();
+    if (!entry.exactGeometry && entry.label !== "field-profile") this.adaptEllipses();
     return entry.label;
   }
 
@@ -1414,7 +1508,8 @@ class GraphiteEngine {
     for(const stroke of require("./retained-content").retainedStrokes(this.document)){
       if(stroke.primitive||!this.rejectedFormattingIds.has(stroke.id))continue;
       stroke.preserveInk=true;
-      delete stroke.pendingPrimitive;delete stroke.writingPending;
+      delete stroke.pendingPrimitive;delete stroke.writingPending;delete stroke.recognitionPending;
+      this.document._content?.pending.delete(stroke);
     }
   }
 

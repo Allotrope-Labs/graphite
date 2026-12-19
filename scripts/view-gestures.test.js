@@ -150,13 +150,13 @@ describe("sketch mode", () => {
     expect(view.activePath.classList.contains("graphite-sketch-ink")).toBe(true);
     expect(view.erasePreviewIds.size).toBe(0); expect(view.canToggleSketch()).toBe(false);
     view.onPointerEnd(event(96,32,"pointerup"));
-    const sketch = view.engine.getWetStrokes().find(s=>s.sketch);
+    const sketch = view.engine.getContentStrokes().find(s=>s.sketch);
     expect(sketch.points.length).toBeGreaterThan(5);
-    expect(view.engine.getWetStrokes()).toHaveLength(2);
+    expect(view.engine.getContentStrokes()).toHaveLength(2);
     view.setSketchMode(false);
-    expect(view.engine.undo()).toBe("stroke"); expect(view.engine.getWetStrokes().map(s=>s.id)).toEqual(["existing"]);
+    expect(view.engine.undo()).toBe("stroke"); expect(view.engine.getContentStrokes().map(s=>s.id)).toEqual(["existing"]);
     view.engine.redo(); view.engine.load(view.engine.serialize());
-    expect(view.engine.getWetStrokes().find(s=>s.sketch).points).toEqual(sketch.points);
+    expect(view.engine.getContentStrokes().find(s=>s.sketch).points).toEqual(sketch.points);
   });
 });
 
@@ -215,7 +215,7 @@ function harness(mode = "free-dots", { initialZoom = false, fileView = false } =
   view.documentLoaded = true;
   for (const key of ["svg","scrollEl","surfaceEl","canvasLayer","zoomGroup","debugGroup","nodeGroup","wetGroup","activeGroup","hintEl","toolGroup","toolStatusEl"]) view[key] = new Element();
   view.surfaceEl.appendChild(view.canvasLayer);view.canvasLayer.appendChild(view.svg);view.svg.appendChild(view.zoomGroup);
-  view.startTimer = () => {}; view.cancelTimer = () => { view.cancelPreviewWork(); };
+  view.resumeRecognition = () => {}; view.pauseRecognition = () => { view.cancelPreviewWork(); };
   const tick = (elapsed=0) => { now+=elapsed; const pending = Array.from(frames.values()); frames.clear(); pending.forEach((fn) => fn()); };
   const event = (x,y,type="pointermove") => ({ clientX:x,clientY:y,timeStamp:Date.now(),pressure:0.5,pointerId:1,isPrimary:true,button:0,type,preventDefault(){} });
   const gesture = [[0,32],[12,68],[24,32],[36,68],[48,32],[60,68],[72,32],[84,68],[96,32]];
@@ -395,6 +395,32 @@ describe("saved pen appearance and marker input", () => {
       timeStamp: time += 16, ...extra });
     return { ...h, pointer };
   }
+  test('live ink carries the last painted path through pen-up, including an unpainted packet and cancellation',()=>{
+    for(const penType of ['handwriting','standard'])for(const painted of [true,false]){
+      const {view,pointer,tick}=setup({penType});
+      view.engine=new (require('../engine').GraphiteEngine)({liveFields:true,deferPrimitives:true,
+        automaticFormatting:false,scratchErase:false,arrowGestures:false,cellSize:16});
+      view.renderAll();
+      view.onPointerDown(pointer(10,10,'pointerdown'));view.abortActiveStroke();
+      expect(view.preparedInk).toBeNull();expect(view.engine.history.undoCount).toBe(0);
+      view.onPointerDown(pointer(20,60,'pointerdown'));
+      const path=view.activePath;
+      for(let i=1;i<258;i++){
+        view.onPointerMove(pointer(20+i,60+Math.sin(i*.13)*30,'pointermove',{pressure:.5+.45*Math.cos(i*.23)}));
+        if(i%16===0)tick();
+      }
+      if(painted)tick();
+      view.onPointerEnd(pointer(277,60+Math.sin(257*.13)*30,'pointerup'));
+      const stroke=view.engine.document.nodes[0].strokes[0];
+      expect(view.strokePaths.get(stroke.id)===path).toBe(true);
+      expect(path.classList.contains('graphite-stroke-active')).toBe(false);
+      const fresh=require('../src/ink-outline').prepareStrokePath(structuredClone(stroke));
+      expect(path.attributes.d===fresh.d).toBe(true);
+      expect(view.engine.history.undoCount).toBe(1);
+      view.engine.undo();expect(view.engine.document.nodes).toHaveLength(0);
+      view.inkPressure.destroy();
+    }
+  });
   test("one contact freezes appearance and factors while settings change in another view", () => {
     const { view, pointer, tick } = setup();
     view.onPointerDown(pointer(20, 20, "pointerdown", { pressure: 0 }));
@@ -407,14 +433,14 @@ describe("saved pen appearance and marker input", () => {
     view.onPointerMove(pointer(90, 45, "pointermove", { pressure: 1 })); tick();
     const live = view.activePath.attributes.d;
     view.onPointerEnd(pointer(90, 45, "pointerup"));
-    const stroke = view.engine.getWetStrokes()[0];
+    const stroke = view.engine.getContentStrokes()[0];
     expect(stroke.ink).toEqual({ version: 1, penType: "handwriting", width: 3.25, color: "#4477aa" });
     expect(stroke.inkDynamics.factors).toEqual([.30, .43, .92, 1]);
     expect(stroke.color).toBeUndefined(); expect(view.engine.colors.group(stroke)).toBeNull();
     expect(view.strokePaths.get(stroke.id).attributes.d).toBe(live);
     view.refreshStrokeWidths(); expect(view.strokePaths.get(stroke.id).attributes.d).toBe(live);
     const loaded = new (require("../engine").GraphiteEngine)(); loaded.load(view.getViewData());
-    expect(loaded.getWetStrokes()[0].inkDynamics).toEqual(stroke.inkDynamics);
+    expect(loaded.getContentStrokes()[0].inkDynamics).toEqual(stroke.inkDynamics);
     view.inkPressure.destroy();
   });
   test("appearance preferences update existing fallback ink and preview colors without touching document state or explicit colors",()=>{
@@ -437,7 +463,7 @@ describe("saved pen appearance and marker input", () => {
       const snapshot=view.activeInk,smoothing=view.activeSmoothing;expect(snapshot.color??null).toEqual(capture?null:{kind:"theme",role:"blue"});expect(snapshot.ink.width).toBe(capture?2:3.25);
       view.preferences.appearance.accentInk.role="green";view.plugin.penSettings={...settings.penSettings,smoothing:100,width:6};view.applyPreferences({...settings,appearance:{accentInk:"#cc2211"}});
       expect(view.activeInk).toBe(snapshot);expect(view.activeSmoothing).toBe(smoothing);expect(snapshot.color??null).toEqual(capture?null:{kind:"theme",role:"blue"});
-      view.onPointerMove(event(90,50));view.onPointerEnd(event(180,40,"pointerup"));const stroke=view.engine.getWetStrokes()[0];expect(stroke.color??null).toEqual(capture?null:{kind:"theme",role:"blue"});expect(stroke.ink.width).toBe(capture?2:3.25);
+      view.onPointerMove(event(90,50));view.onPointerEnd(event(180,40,"pointerup"));const stroke=view.engine.getContentStrokes()[0];expect(stroke.color??null).toEqual(capture?null:{kind:"theme",role:"blue"});expect(stroke.ink.width).toBe(capture?2:3.25);
       view.onPointerDown(event(20,120,"pointerdown"));expect(view.activeInk.color??null).toBe(capture?null:"#cc2211");expect(view.activeInk.ink.width).toBe(capture?2:6);view.onPointerEnd(event(100,150,"pointerup"));
       const loaded=new (require("../engine").GraphiteEngine)();loaded.load(view.getViewData());expect(loaded.getContentStrokes().find(item=>item.id===stroke.id).color??null).toEqual(capture?null:{kind:"theme",role:"blue"});
     }
@@ -450,7 +476,7 @@ describe("saved pen appearance and marker input", () => {
         h.pointer(40, 40, "pointermove", { timeStamp: 20, pressure: .32 }),
         h.pointer(60, 22, "pointermove", { timeStamp: 24, pressure: .65 })], timeStamp: 30 }));
       h.view.onPointerEnd(h.pointer(100, 50, "pointerup", { timeStamp: 50 }));
-      h.view.inkPressure.destroy(); return h.view.engine.getWetStrokes()[0];
+      h.view.inkPressure.destroy(); return h.view.engine.getContentStrokes()[0];
     };
     const standard = draw("standard"), handwriting = draw("handwriting");
     expect(handwriting.points).toEqual(standard.points);
@@ -530,39 +556,34 @@ describe("saved pen appearance and marker input", () => {
     view.renderAll(); expect(view.highlightRenderer.d).toBe(coverage); view.inkPressure.destroy();
   });
   test("marker-only unsaved documents resume autosave after navigation, tools and a cancelled contact", async () => {
-    const { view, pointer } = setup(); view.selectPen("highlighter-pen");
+    const { view, pointer, advance } = setup(); view.selectPen("highlighter-pen");
+    delete view.saveNow;const writes=[];view.file={path:'marker.gph'};view.save=async()=>writes.push(view.getViewData());
     view.onPointerDown(pointer(30, 40, "pointerdown"));
     await view.onPointerEnd(pointer(100, 40, "pointerup"));
-    expect(view.engine.getWetStrokes()).toHaveLength(0); expect(view.needsSaveTimer).toBe(true);
-    let resumed = 0; view.startTimer = () => { resumed++; };
-    view.timerFrame = 42;
+    expect(view.engine.hasRecognitionInput()).toBe(false);expect(writes).toHaveLength(0);
     view.startPanning({ ...pointer(200, 200, "pointerdown", { buttons: 2, button: 2 }), stopPropagation() {} });
-    expect(view.panState.resumeTimer).toBe(true); view.stopPanning(); expect(resumed).toBe(1);
-    view.navigationResumeTimer = true; view.resumeNavigationWork(); expect(resumed).toBe(2);
-    view.panInertiaResumeTimer = true; view.stopPanInertia(); expect(resumed).toBe(3);
-    view.alternativeResumeTimer = true; view.resumeAfterAlternativePress(); expect(resumed).toBe(4);
-    view.activateTool("transform"); expect(resumed).toBe(5);
-    view.toolHost.deactivate(); expect(resumed).toBe(6);
+    view.stopPanning();view.activateTool("transform");view.toolHost.deactivate();
     view.onPointerDown(pointer(40, 60, "pointerdown"));
-    view.onPointerEnd(pointer(60, 80, "pointercancel")); expect(resumed).toBe(7);
+    view.onPointerEnd(pointer(60, 80, "pointercancel"));advance(1);await view.saveTask;
+    expect(writes).toHaveLength(1);expect(JSON.parse(writes[0]).highlights).toHaveLength(1);expect(view.dirty).toBe(false);
     expect(view.engine.history.undoCount).toBe(1); view.inkPressure.destroy();
   });
-  test("a marker-only save timer interrupted by pan reaches save without recognition", async () => {
-    const { view, pointer, advance, document: doc } = setup();
-    for (const key of ["timerEl", "timerRing", "timerText"]) view[key] = doc.createElement("div");
+  test("a marker-only page saves during Pan without recognition or any ten-second event", async () => {
+    const { view, pointer, advance } = setup();delete view.saveNow;view.file={path:'marker.gph'};
     const prototype = Object.getPrototypeOf(view);
-    view.startTimer = prototype.startTimer.bind(view); view.cancelTimer = prototype.cancelTimer.bind(view);
-    let saved = null; view.saveNow = () => { saved = view.getViewData(); view.dirty = false; };
+    view.resumeRecognition = prototype.resumeRecognition.bind(view); view.pauseRecognition = prototype.pauseRecognition.bind(view);
+    let saved = null,writes=0; view.save = async () => { saved = view.getViewData(); writes++; };
+    view.prepareVdbPreview=()=>{throw Error('Unexpected recognition');};
     view.selectPen("highlighter-pen");
     view.onPointerDown(pointer(30, 40, "pointerdown"));
     await view.onPointerEnd(pointer(100, 40, "pointerup"));
-    expect(view.saveTimeout).not.toBeNull();
+    expect(writes).toBe(0);
     view.startPanning({ ...pointer(200, 200, "pointerdown", { buttons: 2, button: 2 }), stopPropagation() {} });
-    expect(view.saveTimeout).toBeNull(); view.stopPanning(); expect(view.saveTimeout).not.toBeNull();
-    advance(10051);
+    advance(1);await view.saveTask;expect(writes).toBe(1);view.stopPanning();
+    advance(10051);expect(writes).toBe(1);
     expect(JSON.parse(saved).highlights).toHaveLength(1); expect(view.dirty).toBe(false);
     expect(view.engine.getContentStrokes()).toHaveLength(0); expect(view.engine.history.undoCount).toBe(1);
-    view.cancelTimer(); view.inkPressure.destroy();
+    view.pauseRecognition(); view.inkPressure.destroy();
   });
 });
 
@@ -922,7 +943,9 @@ describe("comment pen and view visibility", () => {
   });
   test("mixed OCR falls back to visible handwriting and neither wet nor compiled VDB reveals hidden regions", () => {
     const { view, add } = setup(), { createStroke, bboxOfStrokes } = require("../engine/geometry");
-    add("wet-comment", 600); view.renderAll(); expect(view.wetPreviewLayer).toBeNull();
+    view.applyPreferences({showVdb:true});
+    view.engine.document.addWetStroke(createStroke([{x:600,y:60},{x:620,y:80}],{id:'wet-comment',comment:true}));
+    view.renderAll(); expect(view.wetPreviewLayer).toBeNull();
     const ordinary = createStroke([{ x: 20, y: 20 }, { x: 40, y: 40 }], { id: "ordinary" });
     const comment = createStroke([{ x: 300, y: 20 }, { x: 320, y: 40 }], { id: "compiled-comment", comment: true });
     view.engine.document.addNode({ id: "mixed", kind: "text", renderMode: "text", recognizedText: "public secret", strokes: [ordinary, comment], bbox: bboxOfStrokes([ordinary, comment]) });
@@ -993,7 +1016,7 @@ describe("comment pen and view visibility", () => {
       expect(mixed.commentBatches[0].group.classList.contains("is-comment-hidden")).toBe(!view.commentsVisible);
     }
     expect(rasterizations).toBe(0); expect(mixed.commentDebug.size).toBe(2); expect(text.commentDebug.size).toBe(2);
-    expect(view.nodeGroup.children).toHaveLength(2); expect(view.debugGroup.children).toHaveLength(2);
+    expect(view.nodeGroup.children).toHaveLength(3); expect(view.debugGroup.children).toHaveLength(3);
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(history);
     expect(control.slash.getAttribute("pathLength")).toBe("1"); expect(control.slash.getAttribute("stroke-dasharray")).toBe("1 1");
     expect(control.slash.style.display).toBeUndefined();
@@ -1006,9 +1029,9 @@ describe("comment pen and view visibility", () => {
     const separator = view.engine.addStroke([{ x: 210, y: 60 }, { x: 230, y: 80 }], { id: "separator", preserveInk: true });
     const offscreen = add("offscreen", 20000);
     view.renderAll(); view.refreshCommentVisibility();
-    expect(view.wetCommentBatches).toHaveLength(3);
+    expect([...view.renderedNodes.values()].flatMap(r=>r.commentBatches)).toHaveLength(3);
     expect(view.strokePaths.get(first.id).parentNode).toBe(view.strokePaths.get(second.id).parentNode);
-    expect(view.strokePaths.get(ordinary.id).parentNode).toBe(view.wetGroup);
+    expect(view.strokePaths.get(ordinary.id).parentNode).toBe(view.renderedNodes.get(view.engine.document.content.owner.get(ordinary).id).nodeLayer);
     expect(view.strokePaths.get(last.id).parentNode).not.toBe(view.strokePaths.get(first.id).parentNode);
     view.toggleComments();
     expect(view.strokePaths.get(offscreen.id).commentBatch.group.classList.contains("graphite-comment-motion")).toBe(false);
@@ -1020,12 +1043,12 @@ describe("comment pen and view visibility", () => {
     const order = () => {
       const ids = new Map([...view.strokePaths].map(([id, path]) => [path, id]));
       const walk = parent => parent.children.flatMap(path => ids.has(path) ? [ids.get(path)] : walk(path));
-      return walk(view.wetGroup);
+      return walk(view.nodeGroup);
     };
     expect(order()).toEqual([first.id, second.id, ordinary.id, last.id, separator.id, offscreen.id]);
     view.engine.undo(); view.renderAll(); view.engine.redo(); view.renderAll();
     expect(order()).toEqual([first.id, second.id, ordinary.id, last.id, separator.id, offscreen.id]);
-    view.clear(); expect(view.wetGroup.children).toHaveLength(0); expect(view.wetCommentBatches).toBeNull();
+    view.clear(); expect(view.nodeGroup.children).toHaveLength(0); expect(view.renderedNodes.size).toBe(0);
   });
   test("callouts reuse their geometry and hidden tagged ink cannot leave a stale backdrop after a visibility change", () => {
     const { view } = setup();
@@ -1199,12 +1222,22 @@ describe("comment pen and view visibility", () => {
     control.destroy(); expect(timers.size).toBe(0); expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
   });
-  test("popout adoption rebinds canvas motion, keyboard, cursor and Pie without changing the selected pen", () => {
+  for (const palette of ['none', 'spacing', 'closing']) test(`popout adoption rebinds canvas motion, keyboard, cursor and Pie without changing the selected pen (${palette})`, () => {
     const { view, control, add, emit, event, tick, document: oldDoc } = setup(); add();
     view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } }; view.selectPen("comment-pen");
     view.canvasInputEvents = []; view.canvasInputDocument = oldDoc;
     view.registerCanvasEvent("document", "pointermove", e => view.onPointerMove(e), { capture: true });
     view.registerCanvasEvent("window", "keydown", e => view.onKeyDown(e), { capture: true });
+    const root = view.spacingMenuHost = oldDoc.body.appendChild(oldDoc.createElement('div'));
+    let oldMenu;
+    if (palette !== 'none') {
+      recordAnimations(oldDoc, 'createElement');
+      view.activateTool('spacing'); oldMenu = view.toolHost.adapter.menu;
+      expect(oldDoc.defaultView.events.resize.has(oldMenu.resize)).toBe(true);
+      if (palette === 'closing') {
+        view.toolHost.deactivate(); expect(root.firstChild.inert).toBe(true);
+      }
+    }
     const doc = { ...oldDoc, body: new Element(), events: {}, defaultView: { ...oldDoc.defaultView, events: {} } };
     for (const target of [doc, doc.defaultView]) {
       target.addEventListener = (name, fn) => { (target.events[name] ||= new Set()).add(fn); };
@@ -1218,6 +1251,18 @@ describe("comment pen and view visibility", () => {
     expect(view.canvasInputDocument).toBe(doc); expect(view.pieMenu.doc).toBe(doc); expect(view.canvasCursor.doc).toBe(doc);
     expect(Object.values(oldDoc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(oldDoc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
+    expect(root.parentNode).toBe(doc.body);
+    if (oldMenu) expect(oldMenu.destroyed).toBe(true);
+    if (palette === 'spacing') {
+      const adapter = view.toolHost.adapter;
+      expect(adapter.menu.doc).toBe(doc); expect(adapter.menu.win).toBe(doc.defaultView);
+      expect(doc.defaultView.events.resize.has(adapter.menu.resize)).toBe(true);
+      for (const [type, fn] of adapter.events) expect(doc.events[type].has(fn)).toBe(true);
+      expect(root.children).toEqual([adapter.menu.element]);
+      view.toolHost.deactivate();
+      require('../src/menu-motion').finishMenuExits(view);
+    }
+    expect(root.children).toHaveLength(0);
     view.onPointerDown({ ...event(100, 200, "pointerdown"), target: view.svg, pointerType: "pen", buttons: 1 });
     emit(doc, "pointermove", { target: view.svg, pointerId: 1, clientX: 140, clientY: 220, pointerType: "pen", buttons: 1, pressure: .5 }); tick();
     expect(view.activePoints.length).toBeGreaterThan(1); expect(view.activePath.style.opacity).toBe("0.5");
@@ -3448,7 +3493,7 @@ describe("Markdown embeds on the canvas", () => {
     const { view, frame, pen, idle } = setup(); view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
     const before = view.engine.getContentStrokes().length;
     view.onPointerDown(pen("pointerdown", view.svg, 210, 190)); view.onPointerMove(pen("pointermove", view.svg, 260, 210)); view.onPointerEnd(pen("pointerup", view.svg, 280, 215));
-    expect(view.engine.getContentStrokes()).toHaveLength(before + 1); expect(view.engine.getWetStrokes().at(-1).points[0].x).toBe(210);
+    expect(view.engine.getContentStrokes()).toHaveLength(before + 1); expect(view.engine.getContentStrokes().at(-1).points[0].x).toBe(210);
   });
   test("outside reading taps use the actual polygon and reject invalid pairs without drawing", async () => {
     for (const reason of ["raw", "cancel", "lost", "second", "long", "late", "distant", "inside", "changed"]) {
@@ -4194,7 +4239,7 @@ describe("flashcards on the canvas",()=>{
     const {view,cards,answer,tap}=setup(),refs=view.wetRefs;
     view.onWindowBlur();view.onWindowBlur();cards.resume();
     tap(520,190);
-    expect(view.wetRendered.size).toBe(3);
+    expect(view.strokePaths.size).toBe(3);
     expect(view.wetRefs===refs).toBe(true);
     expect(cards.protects(answer)).toBe(true);
   });
@@ -5206,7 +5251,7 @@ describe("file picker and combined navigation",()=>{
     expect(picker.list.getBoundingClientRect()).toEqual(list);advance(250);
     view.motionQuery={matches:true};picker.removeTag("Second");picker.removeTag("Other.gph");
     expect(picker.assignedViewport.style.height).toBe("0px");expect(picker.assigned.hidden).toBe(true);
-    expect(picker.animations.size).toBe(0);expect(picker.resizeTimer).toBeNull();expect(timers.size).toBe(0);
+    advance(0);expect(picker.animations.size).toBe(0);expect(picker.resizeTimer).toBeNull();expect(timers.size).toBe(0);
     expect(picker.list.getBoundingClientRect()).toEqual(list);
   });
   function motionSetup() {
@@ -5296,7 +5341,7 @@ describe("file picker and combined navigation",()=>{
     const count=animations.length;reduced.toggleFolder("folder:Notes",true);reduced.toggle("Other.gph");reduced.close(false);
     expect(animations).toHaveLength(count);expect(document.body.children).toHaveLength(0);
     view.motionQuery.matches=false;reduced.open([a.id]);reduced.close(false);view.motionQuery.matches=true;for(const listener of [...listeners])listener();
-    expect(document.body.children).toHaveLength(0);expect(timers.size).toBe(0);reduced.destroy();expect(listeners.size).toBe(0);
+    h.advance(0);expect(document.body.children).toHaveLength(0);expect(timers.size).toBe(0);reduced.destroy();expect(listeners.size).toBe(0);
   });
   test("Markdown previews render from the destination path and release pending renderers exactly once",async()=>{
     const {view,a}=setup(),preview=view.strokeLinks.preview,rendered=[];
@@ -6999,7 +7044,7 @@ describe("alternative action menu", () => {
       menu.strokeCompleted(s);view.syncStrokeChange();
       const source=wave?s.originalStrokes[0]:s;
       expect({points:source.points,ink:source.ink,inkDynamics:source.inkDynamics}).toEqual(original);
-      expect(e.lastStrokeChange.appended).toBe(s);
+      expect(e.lastStrokeChange.field.stroke).toBe(s);
       if(wave){
         expect(s.primitive).toBe('wave');expect(s.points).toEqual(detectWave(source,e.options).points);
         expect(menu.target.stroke).toBe(s);expect(menu.open()).toBe(true);
@@ -7302,6 +7347,50 @@ describe("field tool view integration", () => {
     expect(view.toolHost.quickEditing).toBe(false);
   });
 
+  test('F8 prepares only hidden geometry, follows the camera, and restores the whole field for transform',()=>{
+    const {view,advance,down,up,tick}=quickHarness();
+    view.debugSvg=new Element();view.debugSvg.appendChild(view.debugGroup);
+    addField(view,'near',50);addField(view,'far',50,6000);view.renderAll();
+    const before=view.engine.serialize(), near=view.renderedNodes.get('near'),far=view.renderedNodes.get('far');
+    let box={minX:0,minY:0,maxX:800,maxY:600};
+    view.flashcards={viewport:()=>box};
+    near.debugLayer.deferred=far.debugLayer.deferred=true;
+    down();advance(140);tick();
+    expect(view.debugSvg.classList.contains('is-preparing')).toBe(true);
+    expect(view.debugSvg.classList.contains('is-vdb-visible')).toBe(false);
+    expect(view.toolHost.quickEditing).toBe(false);
+    expect(near.debugLayer.querySelector('.graphite-vdb-cell')).toBeTruthy();
+    expect(far.debugLayer.querySelector('.graphite-vdb-cell')).toBeNull();
+    box={...box,minY:5800,maxY:6400};advance(110);
+    expect(view.debugSvg.classList.contains('is-vdb-visible')).toBe(true);
+    expect(view.debugSvg.classList.contains('is-preparing')).toBe(false);
+    expect(far.debugLayer.querySelector('.graphite-vdb-cell')).toBeTruthy();
+    expect(near.debugLayer.querySelector('.graphite-vdb-cell')).toBeNull();
+    box={...box,minY:0,maxY:600};view.syncNodeWindow(box);
+    const cell=near.debugLayer.querySelector('.graphite-vdb-cell');
+    expect(cell).toBeTruthy();up();down();advance(250);
+    expect(near.debugLayer.querySelector('.graphite-vdb-cell')).toBe(cell);
+    up();view.flashcards=null;view.toolHost.activate('transform');
+    expect(far.debugLayer.querySelector('.graphite-vdb-cell')).toBeTruthy();
+    expect(view.engine.serialize()).toBe(before);
+  });
+
+  test('F8 keeps one gesture path for a burst of input and discards pending paint on release',()=>{
+    const {view,advance,down,up,tick,pen,event}=quickHarness();
+    addField(view,'a',40);addField(view,'b',350);view.renderAll();
+    down();advance(250);pen(65,60,'pointerdown',1);
+    const line=view.toolGroup.querySelector('.graphite-tool-gesture'), field=view.toolGroup.firstChild;
+    view.toolHost.pointerMove({...event(85,60),getCoalescedEvents:()=>[event(75,60),event(75.1,60)]});
+    pen(110,60,'pointermove',1);pen(180,60,'pointermove',1);
+    expect(line.getAttribute('d')).toBe('M 65 60');tick();
+    expect(view.toolGroup.firstChild).toBe(field);
+    expect(view.toolGroup.querySelector('.graphite-tool-gesture')).toBe(line);
+    expect(line.getAttribute('d')).toBe('M 65 60 L 75 60 L 85 60 L 110 60 L 180 60');
+    pen(280,60,'pointermove',1);pen(380,60,'pointerup',0);tick();
+    expect(view.toolGroup.querySelector('.graphite-tool-gesture')).toBeNull();
+    expect(view.engine.getNodes().length).toBe(1);up();
+  });
+
   test("disabling quick edit leaves the pen and F8 to toggle sketch at any duration between strokes", () => {
     const {view,advance,down,up,pen} = quickHarness();
     view.applyPreferences({quickEditEnabled:false});
@@ -7313,7 +7402,7 @@ describe("field tool view integration", () => {
     expect(view.toolHost.quickEditing).toBe(false);
     pen(65,60,"pointerup",0,1); expect(view.sketchMode).toBe(false);
     down(); advance(300); pen(20,40,"pointerdown",1); pen(60,45,"pointerup",0); up();
-    expect(view.sketchMode).toBe(false); expect(view.engine.getWetStrokes()).toHaveLength(1);
+    expect(view.sketchMode).toBe(false); expect(view.engine.getContentStrokes()).toHaveLength(1);
     view.applyPreferences({quickEditEnabled:true});
     down(); advance(250); expect(view.toolHost.quickEditing).toBe(true);
     up(); expect(view.sketchMode).toBe(false);
@@ -7414,7 +7503,7 @@ describe("field tool view integration", () => {
     const {view,pen,advance,down,up} = quickHarness();
     pen(20,40,"pointerdown",1); down(); advance(310); up();
     expect(view.drawing).toBe(true); expect(view.toolHost.mode).toBeNull();
-    pen(90,40,"pointerup",0); expect(view.engine.getWetStrokes()).toHaveLength(1);
+    pen(90,40,"pointerup",0); expect(view.engine.getContentStrokes()).toHaveLength(1);
   });
 
   test("quick edit ignores premature contact, taps and coincident fields, retains wet ink and permanent VDB", () => {
@@ -7462,13 +7551,15 @@ describe("field tool view integration", () => {
     view.engine.document.addWetStroke(require("../engine/geometry").createStroke([{x:500,y:100},{x:560,y:120}]));
     view.renderAll();
     expect(visible()).toBe(false);
-    expect(view.debugGroup.querySelector(".graphite-vdb-cell")).toBeTruthy();
-    expect(view.debugGroup.querySelector(".graphite-vdb-preview-cell")).toBeTruthy();
+    expect(view.debugGroup.querySelector(".graphite-vdb-cell")).toBeNull();
+    expect(view.debugGroup.querySelector(".graphite-vdb-preview-cell")).toBeNull();
     expect(view.debugGroup.querySelector(".graphite-field-join")).toBeNull();
     expect(view.nodeGroup.querySelector(".graphite-field-join")).toBeNull();
     const before=view.getViewData(), undo=view.engine.history.undoCount, ink=view.nodeGroup.firstChild;
     for(const id of ["transform","scissors","paperclip","spacing"]) {
       view.activateTool(id); expect(visible()).toBe(true);
+      expect(view.debugGroup.querySelector(".graphite-vdb-cell")).toBeTruthy();
+      expect(view.debugGroup.querySelector(".graphite-vdb-preview-cell")).toBeTruthy();
     }
     view.toolHost.deactivate(); expect(visible()).toBe(false);
     view.toolHost.activate("stroke-link",{sourceIds:["a-ink"]}); expect(visible()).toBe(false);
@@ -7793,7 +7884,7 @@ describe("field tool view integration", () => {
     const pending=view.runBackground("compile"); expect(state.separations).toEqual(view.engine.document.separations);
     view.activateTool("transform");view.onPointerDown(event(40,60,"pointerdown"));view.onPointerMove(event(70,80));tick();
     resolve({changed:1});expect(await pending).toBeNull();
-    await view.compileAndSave();expect(view.engine.getWetStrokes()).toHaveLength(128);
+    await view.prepareVdbPreview({final:true});expect(view.engine.getWetStrokes()).toHaveLength(128);
     keyboard(view,"Escape");keyboard(view,"Escape");expect(view.toolHost.mode).toBeNull();
   });
 
@@ -7873,7 +7964,7 @@ describe("field tool view integration", () => {
       view.onPointerDown(mouse(200,200,"pointerdown"));expect(pie.pressure).toBe(pressure);advance(0);tick(16);tick(200);
       expect(pie.isOpen).toBe(pressure>.4);view.abortActiveStroke();pie.cancel();
       view.onPointerDown(mouse(200,200,"pointerdown"));view.onPointerMove(mouse(240,220));view.onPointerEnd(mouse(270,240,"pointerup"));
-      expect(pie.isOpen).toBe(false);expect(view.engine.getWetStrokes()).toHaveLength(1);
+      expect(pie.isOpen).toBe(false);expect(view.engine.getContentStrokes()).toHaveLength(1);
       view.onPointerDown(mouse(300,300,"pointerdown",{button:2,buttons:2}));expect(view.panState).toBeTruthy();expect(pie.isActive).toBe(false);view.onWindowBlur();
       view.engine.document.captureInk=true;expect(view.isPiePointer(mouse(300,300))).toBe(false);view.engine.document.captureInk=false;
       view.toolHost.mode="spacing";expect(view.isPiePointer(mouse(300,300))).toBe(false);pie.destroy();
@@ -7924,7 +8015,7 @@ describe("field tool view integration", () => {
       const { view, pie, pen, space, advance } = sectionHarness(null, { huionFix }), suspended = [];
       view.canvasCursor = { hasRecentRawMotion: () => false, getPanAnchor: event => event, setSuspended: value => suspended.push(value) };
       const before = view.getViewData(); let timerStarts = 0, releases = 0;
-      view.dirty = true; view.startTimer = () => timerStarts++;
+      view.dirty = true; view.resumeRecognition = () => timerStarts++;
       for (const name of ["renderAll", "syncWetPaths", "renderWetVdbPreview"]) view[name] = () => { throw new Error(`Empty Pie release must not ${name}`); };
       view.engine.document.getWetVdbPreview = () => { throw new Error("Empty Pie release must not build a document preview"); };
       const onRelease = pie.onRelease; pie.onRelease = result => { releases++; onRelease(result); };
@@ -7960,7 +8051,7 @@ describe("field tool view integration", () => {
       expect(view.toolHost.mode).toBeNull(); expect(view.engine.history.undoCount).toBe(0);
       view.onPointerMove(pen(540, 420, "pointermove", { pointerId, pressure: 0 }));
       view.onPointerEnd(pen(560, 430, "pointerup", { pointerId }));
-      expect(view.engine.getWetStrokes()).toHaveLength(1); expect(view.engine.history.undoCount).toBe(1); pie.destroy();
+      expect(view.engine.getContentStrokes()).toHaveLength(1); expect(view.engine.history.undoCount).toBe(1); pie.destroy();
     }
   });
 
@@ -7968,23 +8059,23 @@ describe("field tool view integration", () => {
     for (const huionFix of [false, true]) for (const recontact of [false, true]) {
       const { view, pie, pen, space, advance } = sectionHarness(null, { huionFix });
       const prototype = Object.getPrototypeOf(view), previews = [];
-      for (const key of ["timerEl", "timerRing", "timerText"]) view[key] = new Element();
-      view.startTimer = prototype.startTimer.bind(view); view.cancelTimer = prototype.cancelTimer.bind(view);
+      view.engine.addStroke([{x:10,y:10},{x:300,y:10}]);
+      view.resumeRecognition = prototype.resumeRecognition.bind(view); view.pauseRecognition = prototype.pauseRecognition.bind(view);
       view.prepareVdbPreview = options => previews.push(options); view.dirty = true;
       view.onKeyDown(space()); view.onPointerEnd(pen(200, 200, "pointerup"));
-      expect(view.drawing).toBe(false); expect(view.saveTimeout).not.toBeNull();
+      expect(view.drawing).toBe(false); expect(view.primitivePreviewTimeout).not.toBeNull();
       const bound = huionFix ? 800 : 125;
       advance(bound - 1); expect(previews).toEqual([]); expect(pie.pendingRelease).not.toBeNull();
       if (recontact) {
         view.onPointerRawUpdate(pen(201, 200, "pointerrawupdate", { pressure: 0 }));
-        expect(pie.pendingRelease).toBeNull(); expect(view.drawing).toBe(true); expect(view.saveTimeout).toBeNull();
+        expect(pie.pendingRelease).toBeNull(); expect(view.drawing).toBe(true); expect(view.primitivePreviewTimeout).toBeNull();
         advance(2000); expect(previews).toEqual([]);
       } else {
         advance(1); expect(pie.pendingRelease).toBeNull(); expect(previews).toEqual([]);
         advance(649); expect(previews).toEqual([]); advance(1); expect(previews).toEqual([{ symbols: false }]);
-        expect(view.saveTimeout).not.toBeNull(); expect(view.drawing).toBe(false);
+        expect(view.dirty).toBe(true); expect(view.drawing).toBe(false);
       }
-      view.onKeyUp(space()); view.cancelTimer(); view.abortActiveStroke(); pie.destroy();
+      view.onKeyUp(space()); view.pauseRecognition(); view.abortActiveStroke(); pie.destroy();
     }
   });
 
@@ -8793,7 +8884,7 @@ describe("field tool view integration", () => {
       advance(800); expect(view.drawing).toBe(true); expect(view.svg.hasPointerCapture(1)).toBe(true);
       view.onPointerMove(pen(trace.down[1] + 30, trace.down[2] + 10, "pointermove", { pressure: .15, timeStamp: time + 10 }));
       view.onPointerEnd(pen(trace.down[1] + 60, trace.down[2] + 20, "pointerup", { timeStamp: time + 20 }));
-      expect(view.engine.getWetStrokes()).toHaveLength(1); expect(view.engine.history.undoCount).toBe(1); pie.destroy();
+      expect(view.engine.getContentStrokes()).toHaveLength(1); expect(view.engine.history.undoCount).toBe(1); pie.destroy();
     }
   });
 
@@ -8961,7 +9052,7 @@ describe("field tool view integration", () => {
     expect(pie.isOpen).toBe(false); expect(view.pressMode).toBe("ink");
     send(2100, "pointerup", 3, 300, 240); advance(pieReleaseGraceMs);
     expect(view.drawing).toBe(false); expect(view.activePoints).toBeNull();
-    expect(view.engine.getWetStrokes()).toHaveLength(2); expect(view.engine.history.undoCount).toBe(2); pie.destroy();
+    expect(view.engine.getContentStrokes()).toHaveLength(2); expect(view.engine.history.undoCount).toBe(2); pie.destroy();
   });
 
   test("Pie contextmenu copies merge with mapped Space and native taps without duplicate section changes", () => {
@@ -9669,7 +9760,7 @@ describe("field tool view integration", () => {
       view.onPointerMove(pen(240, y));
       view.onPointerEnd(pen(270, y, "pointerup"));
     }
-    expect(view.engine.getWetStrokes()).toHaveLength(2);
+    expect(view.engine.getContentStrokes()).toHaveLength(2);
     expect([...writes]).toEqual([]);
     open();
     expect(pie.section).toBe("tools");
@@ -10154,8 +10245,8 @@ describe("field tool view integration", () => {
     expect(view.activePath.classList.contains("graphite-own-color")).toBe(true);
     expect(view.activePath.style["--graphite-stroke-color"]).toContain("--color-red");
     view.onPointerMove(event(200,90));tick();view.onPointerEnd(event(400,90,"pointerup"));
-    expect(view.engine.getWetStrokes()).toHaveLength(1);
-    expect(view.engine.getWetStrokes()[0].color).toEqual({kind:"theme",role:"red"});
+    expect(view.engine.getContentStrokes()).toHaveLength(1);
+    expect(view.engine.getContentStrokes()[0].color).toEqual({kind:"theme",role:"red"});
     view.engine.undo();expect(view.engine.getContentStrokes()).toHaveLength(0);
     view.engine.redo();expect(view.engine.getContentStrokes()[0].color).toEqual({kind:"theme",role:"red"});
     view.engine.preparePrimitiveStrokes();view.engine.compileWetStrokes();
@@ -10168,7 +10259,7 @@ describe("field tool view integration", () => {
     view.onPointerDown(event(40,190,"pointerdown"));
     expect(view.activePath.classList.contains("graphite-own-color")).toBe(false);
     view.onPointerEnd(event(80,210,"pointerup"));
-    expect(view.engine.getWetStrokes()[0].color).toBeUndefined();
+    expect(view.engine.getContentStrokes().at(-1).color).toBeUndefined();
   });
 
   test("accent pen keeps shape alternative actions and eraser gestures without a tool banner or Escape exit", () => {
@@ -10969,6 +11060,208 @@ describe("spacing tool", () => {
     }
   });
 
+  function spacingQuadrants(view, gap=90) {
+    const strokes=Array.from({length:40},(_,i)=>{
+      const x=70+(i%2 ? gap/2 : -gap/2-4), y=(i%4<2?20:120)+Math.floor(i/4)*2;
+      return createStroke([{x,y},{x:x+4,y:y+1}],{id:`sample-${i}`});
+    });
+    view.engine.document.addNode({id:'quadrants',kind:'text',strokes,bbox:bboxOfStrokes(strokes)});
+    return strokes;
+  }
+
+  test('separated spacing fragments preserve paint order in all directions and unwind on cancel, zero and final packet',()=>{
+    for(const finish of ['cancel','zero','release']) {
+      const {view,event,tick,attachSpacingUI,frames}=harness();attachSpacingUI();
+      const strokes=spacingQuadrants(view);add(view,'whole',170,130);view.renderAll();
+      const before=view.getViewData(), paths=new Map(view.strokePaths), host=view.toolHost;
+      const source=view.renderedNodes.get('quadrants'), whole=view.renderedNodes.get('whole');
+      view.activateTool('spacing');view.onPointerDown(event(70,70,'pointerdown'));
+      let previous;
+      for(const [dx,dy] of [[40,0],[0,55],[-60,0],[0,-60],[60,0]]) {
+        view.onPointerMove(event(70+dx,70+dy));tick();
+        const preview=host.transformPreview;
+        expect(preview.temporary).toHaveLength(2);expect(preview.temporary.every(g=>g.parentNode===view.debugGroup)).toBe(true);
+        if(previous)expect(previous.temporary.every(g=>!g.parentNode)).toBe(true);
+        previous=preview;
+        expect(source.nodeLayer.style.visibility).not.toBe('hidden');expect(source.debugLayer.style.visibility).toBe('hidden');
+        for(const [i,s] of strokes.entries()) {
+          const moving=(s.points[0].x-70)*dx+(s.points[0].y-70)*dy>0, path=paths.get(s.id);
+          expect(source.nodeLayer.children[i]).toBe(path);
+          expect(path.getAttribute('transform')).toBe(moving?`matrix(1 0 0 1 ${dx} ${dy})`:null);
+        }
+      }
+      expect(view.getViewData()).toBe(before);
+      view.onPointerMove(event(10,70));
+      // Cross the axis hysteresis on the final packet after horizontal motion.
+      view.onPointerEnd(event(70,finish==='release'?161.125:70,finish==='cancel'?'pointercancel':'pointerup'));
+      expect(host.transformPreview).toBeNull();expect(host.busy).toBe(false);expect(frames.size).toBe(0);
+      expect(previous.temporary.every(g=>!g.parentNode)).toBe(true);
+      expect(source.debugLayer.style.visibility).toBe('');
+      expect([...paths.values()].every(path=>!path.hasAttribute('transform'))).toBe(true);
+      if(finish!=='release') {
+        expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
+        expect(view.nodeGroup.children).toEqual([source.nodeLayer,whole.nodeLayer]);
+      } else {
+        expect(view.engine.history.undoCount).toBe(1);expect(view.renderedNodes.get('whole').nodeLayer).toBe(whole.nodeLayer);
+        for(const s of view.engine.getContentStrokes()) {
+          const path=view.strokePaths.get(s.id), old=strokes.find(item=>item.id===s.id);
+          if(old)expect(s.points[0].y).toBe(old.points[0].y+(old.points[0].y>70?91.125:0));
+          else expect(path).toBe(paths.get(s.id));
+          expect(path.getAttribute('d')).toBe(require('../src/ink-outline').prepareStrokePath(s,view.strokeWidth(s)).d);
+        }
+      }
+    }
+  });
+
+  test('contiguous spacing groups reuse their exact paint slot through reversals, redraw and cancellation',()=>{
+    const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
+    const strokes=Array.from({length:60},(_,i)=>{
+      const x=i>=20&&i<40?120:24, y=20+i;
+      return createStroke([{x,y},{x:x+6,y:y+1}],{id:`run-${i}`});
+    });
+    view.engine.document.addNode({id:'runs',kind:'text',strokes,bbox:bboxOfStrokes(strokes)});
+    view.renderAll();const parent=view.renderedNodes.get('runs').nodeLayer,order=[...parent.children];
+    const before=view.getViewData();view.activateTool('spacing');view.onPointerDown(event(70,70,'pointerdown'));
+    let first;
+    for(const dx of [40,-40,47.35]) {
+      view.onPointerMove(event(70+dx,70));tick();
+      const group=parent.children[20];
+      if(dx>0) {
+        first ||= group;
+        expect(group).toBe(first);
+        expect([...group.children]).toEqual(order.slice(20,40));
+        expect(order.every(p=>!p.hasAttribute('transform'))).toBe(true);
+        expect(group.getAttribute('transform')).toBe(`matrix(1 0 0 1 ${70+dx-70} 0)`);
+        expect([...parent.children].flatMap(el=>el===group?[...el.children]:[el])).toEqual(order);
+      }else expect([...parent.children]).toEqual(order);
+    }
+    view.renderAll();expect([...parent.children[20].children]).toEqual(order.slice(20,40));
+    view.onPointerEnd(event(110,70,'pointercancel'));
+    expect([...parent.children]).toEqual(order);expect(order.every(p=>!p.hasAttribute('transform'))).toBe(true);
+    expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
+  });
+
+  test('a moving pressure field keeps a separate ordinary spacing run at its original depth',()=>{
+    const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
+    const strokes=Array.from({length:40},(_,i)=>{
+      const x=i<20?20:120, y=20+i;
+      return createStroke([{x,y},{x:x+6,y:y+1}],{id:`plain-${i}`});
+    });
+    view.engine.document.addNode({id:'plain',kind:'text',strokes,bbox:bboxOfStrokes(strokes)});
+    const pressure=createStroke([{x:150,y:80},{x:160,y:90}],{id:'pressure',ink:{version:1,penType:'handwriting',width:3},
+      inkDynamics:{version:1,profile:'handwriting-v1',source:'pressure',factors:[.45,1]}});
+    view.engine.document.addNode({id:'handwriting',kind:'text',strokes:[pressure],bbox:pressure.bbox});
+    view.renderAll();const parent=view.renderedNodes.get('plain').nodeLayer,order=[...parent.children];
+    view.activateTool('spacing');view.onPointerDown(event(70,70,'pointerdown'));
+    view.onPointerMove(event(20,70));tick();
+    expect(parent.children[0].children).toHaveLength(20);
+    view.onPointerMove(event(110.125,70));tick();
+    expect(view.toolHost.transformPreview.outlines).toHaveLength(1);
+    expect([...parent.children]).toEqual(order);
+    for(const [i,p] of order.entries())expect(p.getAttribute('transform')).toBe(i<20?null:'matrix(1 0 0 1 40.125 0)');
+    view.onPointerEnd(event(110.125,70,'pointerup'));
+    expect(view.engine.history.undoCount).toBe(1);
+    expect(order.every(p=>!p.hasAttribute('transform'))).toBe(true);
+    for(const s of view.engine.getContentStrokes()){
+      const d=require('../src/ink-outline').prepareStrokePath(s,view.strokeWidth(s)).d;
+      expect(view.strokePaths.get(s.id).getAttribute('d')).toBe(d);
+    }
+  });
+
+  test('spacing keeps its live menu and inert exit in the same host and retires both on repeat',()=>{
+    const {view,document,attachSpacingUI,advance}=harness();attachSpacingUI();
+    const root=view.spacingMenuHost=document.body.appendChild(document.createElement('div'));
+    const siblings=[...document.body.children];recordAnimations(document,'createElement');
+    for(let i=0;i<2;i++){
+      view.activateTool('spacing');
+      const menu=view.toolHost.adapter.menu.element;
+      expect([...root.children]).toEqual([menu]);
+      view.toolHost.deactivate();
+      expect(menu.parentNode).toBeNull();expect(root.children).toHaveLength(1);
+      expect(root.firstChild.inert).toBe(true);expect([...document.body.children]).toEqual(siblings);
+    }
+    advance(100);expect(root.children).toHaveLength(0);
+  });
+
+  test('closing a view removes the spacing snapshot and its animation immediately',async()=>{
+    const {view,document,attachSpacingUI}=harness();attachSpacingUI();
+    const root=view.spacingMenuHost=document.body.appendChild(document.createElement('div'));
+    const animations=recordAnimations(document,'createElement');
+    view.activateTool('spacing');view.toolHost.deactivate();
+    expect(root.firstChild.inert).toBe(true);
+    const exit=animations.at(-1);
+    await view.onClose();
+    expect(root.parentNode).toBeNull();expect(root.children).toHaveLength(0);
+    expect(exit.cancelled).toBe(true);
+  });
+
+  test('scrolling a split preview mounts stationary neighbours in order without disturbing the moving fragment',()=>{
+    for(const mode of ['strokes','nodes','auto','strokes-shadow','full']) {
+      const {view,event,tick,attachSpacingUI,attachFlashcards}=harness('a4-grid');
+      const cards=attachFlashcards();attachSpacingUI();view.viewportMode=mode;
+      let box={minX:0,minY:0,maxX:320,maxY:200};
+      cards.layout=()=>({box,left:0,top:-box.minY,scroll:{}});
+      add(view,'above',10,5010);
+      const strokes=spacingQuadrants(view);
+      add(view,'below',10,5080);add(view,'moving',95,5050);
+      view.engine.document.rebuildIndexesAndGrid();view.renderAll();
+      const before=view.getViewData();
+      if(['strokes','nodes'].includes(mode))expect(view.strokePaths.has('above-ink')).toBe(false);
+      view.activateTool('spacing');view.onPointerDown(event(70,70,'pointerdown'));
+      view.onPointerMove(event(92,70));tick();
+      const preview=view.toolHost.transformPreview, moving=view.renderedNodes.get('moving');
+      const layer=view.renderedNodes.get('quadrants');
+      expect(moving.nodeLayer.getAttribute('transform')).toBe('matrix(1 0 0 1 22 0)');
+      expect(preview.temporary).toHaveLength(2);
+      box={...box,minY:4980,maxY:5180};cards.updateViewport();
+      expect(view.strokePaths.has('above-ink'),mode).toBe(true);
+      expect(view.strokePaths.has('below-ink'),mode).toBe(true);
+      const above=view.renderedNodes.get('above'),below=view.renderedNodes.get('below');
+      expect([...view.nodeGroup.children]).toEqual([above.nodeLayer,layer.nodeLayer,below.nodeLayer,moving.nodeLayer]);
+      expect([...view.debugGroup.children]).toEqual([above.debugLayer,...preview.temporary,layer.debugLayer,below.debugLayer,moving.debugLayer]);
+      expect(view.strokePaths.get(strokes[1].id).getAttribute('transform')).toBe('matrix(1 0 0 1 22 0)');
+      view.onPointerMove(event(40,70));tick();view.onPointerMove(event(96,70));tick();
+      expect(view.toolHost.transformPreview).toBe(preview);
+      expect(moving.nodeLayer.getAttribute('transform')).toBe('matrix(1 0 0 1 26 0)');
+      view.onPointerEnd(event(96,70,'pointercancel'));
+      expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
+      expect(preview.temporary.every(el=>!el.parentNode)).toBe(true);
+      expect(moving.nodeLayer.hasAttribute('transform')).toBe(false);
+    }
+  });
+
+  test('spacing falls back to split layers for overlapping, incomplete and decorated fields',()=>{
+    for(const reason of ['overlap','small-zoom','mask','clip-path','transform','pressure','card','embed','OCR','partial']) {
+      const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
+      const strokes=spacingQuadrants(view,reason==='overlap'?1:reason==='small-zoom'?9:90);
+      if(reason==='small-zoom')view.zoom=.25;
+      if(reason==='pressure')Object.assign(strokes[0],{ink:{version:1,penType:'handwriting',width:3},
+        inkDynamics:{version:1,profile:'handwriting-v1',source:'pressure',factors:[.45,1]}});
+      if(reason==='OCR')Object.assign(view.engine.document.nodes[0],{recognizedText:'text',renderMode:'text'});
+      view.renderAll();const source=view.renderedNodes.get('quadrants');
+      if(['mask','clip-path','transform'].includes(reason))source.entries[0].path.setAttribute(reason,'test');
+      if(reason==='partial')source.entries.shift();
+      view.activateTool('spacing');const z=view.zoom;
+      view.onPointerDown(event(70*z,70*z,'pointerdown'));
+      if(reason==='card'||reason==='embed')view.engine[reason==='card'?'flashcards':'embeds'].forStroke=s=>s.id===strokes[0].id;
+      view.onPointerMove(event(120*z,70*z));tick();
+      expect(view.toolHost.transformPreview.temporary.length,reason).toBe(4);
+      expect(source.nodeLayer.style.visibility).toBe('hidden');
+      view.onPointerEnd(event(120*z,70*z,'pointercancel'));expect(source.nodeLayer.style.visibility).toBe('');
+    }
+  });
+
+  test('spacing a separated A4 field clamps the mounted paths at the sheet edge',()=>{
+    const {view,event,tick,attachSpacingUI}=harness('a4-grid');attachSpacingUI();
+    const strokes=spacingQuadrants(view);view.renderAll();view.activateTool('spacing');
+    view.onPointerDown(event(70,70,'pointerdown'));view.onPointerMove(event(0,70));tick();
+    const preview=view.toolHost.transformPreview,dx=view.toolHost.gesture.session.transform.dx;
+    expect(preview.temporary).toHaveLength(2);expect(dx).toBe(-strokes[0].points[0].x+view.strokeWidth(strokes[0])/2);
+    expect(view.strokePaths.get(strokes[0].id).getAttribute('transform')).toBe(`matrix(1 0 0 1 ${dx} 0)`);
+    view.onPointerEnd(event(0,70,'pointerup'));expect(view.engine.history.undoCount).toBe(1);
+    expect(Math.min(...view.engine.getContentStrokes().map(s=>s.bbox.minX-view.strokeWidth(s)/2))).toBe(0);
+  });
+
   test("partial recognized fields get detached fragments only during preview and restore them on direction switch or cancel", () => {
     const {view,event,tick,attachSpacingUI}=harness();attachSpacingUI();
     const left=createStroke([{x:10,y:60},{x:30,y:70}],{id:"left"}),right=createStroke([{x:120,y:60},{x:140,y:70}],{id:"right"});
@@ -11111,7 +11404,7 @@ describe("spacing tool", () => {
     view.activateTool("spacing");const target=view.toolHost.adapter.menu.closeButton;target.focus();keyboard(view,"Space",target);view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
     keyboard(view,"Space",view.scrollEl);view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.toolHost.mode).toBeNull();
     view.engine.document.addWetStroke(createStroke([{x:100,y:10},{x:110,y:20}],{id:"wet"}));
-    view.activateTool("spacing");expect(view.runBackground("compile")).toBeNull();await view.compileAndSave();expect(view.engine.getWetStrokes()).toHaveLength(1);
+    view.activateTool("spacing");expect(view.runBackground("settle")).toBeNull();await view.prepareVdbPreview({final:true});expect(view.engine.getWetStrokes()).toHaveLength(1);
     view.onPointerDown(event(70,40,"pointerdown"));view.onPointerEnd(event(100,40,"pointerup"));expect(view.engine.getWetStrokes()).toHaveLength(1);
   });
 });
@@ -11122,7 +11415,7 @@ describe("gesture view feedback", () => {
     view.plugin.needsSymbolCalibration=()=>true;view.plugin.openSymbolRecorder=()=>{opened+=1;};
     view.onPointerDown(event(20,30,"pointerdown"));
     expect(opened).toBe(0);expect(view.drawing).toBe(true);expect(view.engine.getWetStrokes()).toHaveLength(0);
-    view.onPointerEnd(event(40,35,"pointerup"));expect(view.engine.getWetStrokes()).toHaveLength(1);
+    view.onPointerEnd(event(40,35,"pointerup"));expect(view.engine.getContentStrokes()).toHaveLength(1);
   });
 
   test("symbol rendering keeps paths separate and fills the calibrated solid bullet", () => {
@@ -11186,7 +11479,7 @@ describe("gesture view feedback", () => {
       view.onPointerDown(event(...points[0],"pointerdown"));
       for(const point of points.slice(1,-1))view.onPointerMove(event(...point));
       view.onPointerEnd(event(...points.at(-1),"pointerup"));
-      const ellipse=view.engine.getWetStrokes().find(stroke=>stroke.primitive==="ellipse");
+      const ellipse=view.engine.getContentStrokes().find(stroke=>stroke.primitive==="ellipse");
       expect(ellipseContainsStroke(ellipse.ellipse,ink)).toBe(true);
       expect(view.strokePaths.get(ellipse.id).attributes.d).toBe(view.pathData(ellipse.points));
       expect(animations).toHaveLength(1);
@@ -11320,7 +11613,7 @@ describe("gesture view feedback", () => {
   test("an empty scratch has live eraser feedback, never dirties the page and preserves Redo", () => {
     for(const preview of [false,true]) {
       const {view,event,draw,tick,frames}=harness();
-      let timerStarts=0;view.startTimer=()=>timerStarts++;
+      let timerStarts=0;delete view.resumeRecognition;view.scheduleVdbPreview=()=>timerStarts++;
       const previous=view.engine.addStroke([{x:200,y:100},{x:300,y:100}]);view.engine.undo();view.renderAll();
       const before=view.getViewData(), count=view.engine.history.undoCount, version=view.changeVersion;
       if(preview) {
@@ -11571,7 +11864,7 @@ describe("gesture view feedback", () => {
     const points = [[0,0],[200,0],[175,-20],[200,0],[175,20]].map(([x,y]) => ({x,y}));
     view.engine.addStroke(points);
     view.engine.preparePrimitiveStrokes({symbols:false});
-    const arrow = view.engine.getWetStrokes()[0];
+    const arrow = view.engine.getContentStrokes()[0];
     expect(arrow.primitive).toBe("arrow");
     const rendered = view.createStrokePath(arrow);
     expect(rendered.attributes.d.match(/M /g)).toHaveLength(2);
@@ -11595,7 +11888,7 @@ describe("gesture view feedback", () => {
     expect(paints).toBe(1);
     view.onPointerEnd(event(35,35,"pointerup"));
     expect(view.strokePaths.get(existing.id)).toBe(previous);
-    expect(view.engine.getWetStrokes()[1].points.at(-1).x).toBe(35);
+    expect(view.engine.getContentStrokes()[1].points.at(-1).x).toBe(35);
     view.engine.compileWetStrokes();
     view.renderAll();
     expect(view.strokePaths.get(existing.id)).toBe(previous);
@@ -11613,7 +11906,7 @@ describe("gesture view feedback", () => {
     view.abortActiveStroke();
     await view.prepareVdbPreview(); tick();
     expect(view.previewJob).toBeNull();
-    expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
+    expect(view.engine.getContentStrokes()[0].primitive).toBe("line");
   });
 
   test("even small preview and compile jobs use the desktop worker instead of the UI frame", async () => {
@@ -11640,11 +11933,33 @@ describe("gesture view feedback", () => {
     expect(frames.size).toBe(1);
     const expected = view.activePoints.slice();
     view.onPointerEnd(sample(400, "pointerup"));
-    const stroke = view.engine.getWetStrokes()[0];
+    const stroke = view.engine.getContentStrokes()[0];
     expect(stroke.points).toEqual(expected); expect(stroke.pendingPrimitive).toBe(true);
     expect(stroke.primitive).toBeUndefined(); expect(view.engine.history.undoCount).toBe(1);
     expect(view.dirty).toBe(true); tick(); expect(frames.size).toBe(0);
-    expect(JSON.parse(view.getViewData()).wetStrokes[0].points).toHaveLength(expected.length);
+    expect(JSON.parse(view.getViewData()).nodes[0].strokes[0].points).toHaveLength(expected.length);
+  });
+
+  test("ordinary ink settles and saves without any field, UI or history change at ten seconds",async()=>{
+    const {view,event,tick,advance,settle,frames}=harness();
+    delete view.pauseRecognition;delete view.resumeRecognition;
+    view.file={path:'quiet.graphite'};
+    const writes=[];view.save=async()=>writes.push(view.getViewData());
+    view.onPointerDown(event(200,200,'pointerdown'));view.onPointerEnd(event(420,201,'pointerup'));
+    const id=view.engine.document.nodes[0].id;
+    for(const delay of [1,349,300,850,2500,5999]){
+      advance(delay);tick();await settle();advance(0);await view.saveTask;
+    }
+    expect(writes.length).toBeGreaterThan(0);expect(view.dirty).toBe(false);
+    const field=view.engine.document.getNode(id),layer=view.renderedNodes.get(id).nodeLayer;
+    const revision=view.engine.history.revision,saved=writes.length;
+    expect(field.primitive).toBe('line');
+    const updates=[];
+    for(const name of ['renderAll','syncNodeWindow','updateHint','prepareVdbPreview'])view[name]=()=>updates.push(name);
+    advance(1);tick();await settle();advance(1000);tick();await view.saveTask;
+    expect(writes.length).toBe(saved);expect(view.engine.history.revision).toBe(revision);
+    expect(view.engine.document.getNode(id)===field && view.renderedNodes.get(id).nodeLayer===layer).toBe(true);
+    expect(updates).toEqual([]);expect(frames.size).toBe(0);
   });
 
   test("primitive preview waits 650ms after pen-up, bypasses symbols and cancels on resumed input", async () => {
@@ -11654,13 +11969,13 @@ describe("gesture view feedback", () => {
     let calls=0;const recognize=view.runFallback.bind(view);
     view.runFallback=(operation)=>{if(operation==="preview")calls++;return recognize(operation);};
     view.scheduleVdbPreview();
-    advance(649);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
-    advance(1);tick();await settle();expect(view.engine.getWetStrokes()[0].primitive).toBe("line");
+    advance(649);tick();expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
+    advance(1);tick();await settle();expect(view.engine.getContentStrokes()[0].primitive).toBe("line");
     expect(calls).toBe(0);
     advance(850);tick();await settle();expect(calls).toBeGreaterThan(0);
     view.scheduleVdbPreview();
     // Use the real cancellation method rather than the harness's lightweight stub.
-    Object.getPrototypeOf(view).cancelTimer.call(view);
+    Object.getPrototypeOf(view).pauseRecognition.call(view);
     expect(timers.size).toBe(0);
     view.onPointerDown(event(500,500,"pointerdown"));
     advance(2000);tick();expect(view.previewJob).toBeNull();
@@ -11670,50 +11985,49 @@ describe("gesture view feedback", () => {
   test("uncertain letter-scale geometry settles at 350ms and pen-down cancels it before a long next letter", async () => {
     for(const resume of [false,true]){
       const {view,event,tick,advance,settle,timers}=harness();
-      view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
-      view.startTimer=()=>view.scheduleVdbPreview();
+      view.pauseRecognition=()=>Object.getPrototypeOf(view).pauseRecognition.call(view);
+      view.resumeRecognition=()=>view.scheduleVdbPreview();
       view.engine.configure({scratchErase:false,arrowGestures:false});
       view.onPointerDown(event(200,100,"pointerdown"));
       view.onPointerMove(event(230,100));view.onPointerEnd(event(230,140,"pointerup"));
-      expect(view.engine.getWetStrokes()[0].writingPending).toBe(true);
-      advance(349);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+      expect(view.engine.getContentStrokes()[0].writingPending).toBe(true);
+      advance(349);tick();expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
       if(!resume){
-        advance(1);tick();await settle();expect(view.engine.getWetStrokes()[0].primitive).toBe("angle");
+        advance(1);tick();await settle();expect(view.engine.getContentStrokes()[0].primitive).toBe("angle");
       }else{
         view.onPointerDown(event(242,100,"pointerdown"));
         expect(timers.size).toBe(0);
-        advance(900);tick();expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+        advance(900);tick();expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
         view.onPointerMove(event(247,140));view.onPointerMove(event(255,100));
         view.onPointerEnd(event(265,140,"pointerup"));
         advance(1500);tick();await settle();
-        expect(view.engine.getWetStrokes().every(s=>s.writingText&&!s.primitive)).toBe(true);
-        view.engine.compileWetStrokes();
+        await view.prepareVdbPreview({final:true});
         expect(view.engine.getContentStrokes().every(s=>s.writingText&&!s.primitive)).toBe(true);
       }
-      view.cancelTimer();
+      view.pauseRecognition();
     }
   });
 
   test("a line waits but a completed two-stroke corner renders on pen-up before the timer", () => {
     const {view,event,tick,advance}=harness();
-    view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
-    view.startTimer=()=>view.scheduleVdbPreview();
+    view.pauseRecognition=()=>Object.getPrototypeOf(view).pauseRecognition.call(view);
+    view.resumeRecognition=()=>view.scheduleVdbPreview();
     view.engine.configure({scratchErase:false,arrowGestures:false,lineMinVoxels:4});
     view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
-    expect(view.engine.getWetStrokes()[0].pendingPrimitive).toBe(true);
-    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    expect(view.engine.getContentStrokes()[0].pendingPrimitive).toBe(true);
+    expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
     advance(500);tick();
     view.onPointerDown(event(240,100,"pointerdown"));
     advance(200);tick();
-    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
     view.onPointerEnd(event(240,260,"pointerup"));
-    expect(view.engine.getWetStrokes().map(stroke=>stroke.primitive)).toEqual(["angle"]);
-    expect(view.wetGroup.children).toHaveLength(1);
-    const corner=view.engine.getWetStrokes()[0], rendered=view.strokePaths.get(corner.id);
+    expect(view.engine.getContentStrokes().map(stroke=>stroke.primitive)).toEqual(["angle"]);
+    expect(view.nodeGroup.children).toHaveLength(1);
+    const corner=view.engine.getContentStrokes()[0], rendered=view.strokePaths.get(corner.id);
     expect(rendered.attributes.d).toBe(view.pathData(corner.points));
-    advance(649);tick();expect(view.engine.getWetStrokes()).toHaveLength(1);
+    advance(649);tick();expect(view.engine.getContentStrokes()).toHaveLength(1);
     advance(1);tick();
-    expect(view.engine.getWetStrokes().map(stroke=>stroke.primitive)).toEqual(["angle"]);
+    expect(view.engine.getContentStrokes().map(stroke=>stroke.primitive)).toEqual(["angle"]);
     expect(view.engine.options.deferPrimitives).toBe(true);
     view.applyDebugSettings({lineSensitivity:1.2});expect(view.engine.options.deferPrimitives).toBe(true);
   });
@@ -11722,17 +12036,20 @@ describe("gesture view feedback", () => {
     for(const mode of ["free-dots","a4-grid"]){
       const {view,event,tick,advance,settle}=harness(mode);
       view.engine.configure({symbols:{enabled:true},scratchErase:false,arrowGestures:false});
-      view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
-      view.startTimer=()=>view.scheduleVdbPreview();view.saveNow=async()=>{};
+      view.pauseRecognition=()=>Object.getPrototypeOf(view).pauseRecognition.call(view);
+      view.resumeRecognition=()=>view.scheduleVdbPreview();view.saveNow=async()=>{};
       const circle=Array.from({length:49},(_,i)=>[20+4*Math.cos(i*Math.PI/24),100+4*Math.sin(i*Math.PI/24)]);
       view.onPointerDown(event(...circle[0],"pointerdown"));
       for(const p of circle.slice(1,-1))view.onPointerMove(event(...p));
       view.onPointerEnd(event(...circle.at(-1),"pointerup"));
-      const marker=view.engine.getWetStrokes()[0],original=marker.points;
+      const marker=view.engine.getContentStrokes()[0],original=marker.points;
       advance(650);tick();await settle();advance(850);tick();await settle();
       expect(view.engine.getContentStrokes()[0].symbol).toBeUndefined();
-      advance(10000);await view.compileAndSave();
-      expect(view.engine.getNodes()).toHaveLength(0);expect(view.engine.getWetStrokes()[0].points).toEqual(original);
+      advance(2500);await settle();
+      const field=view.engine.getNodes()[0], path=view.strokePaths.get(marker.id), version=view.changeVersion;
+      advance(6000);tick();await settle();
+      expect(view.engine.getNodes()[0]).toBe(field);expect(view.strokePaths.get(marker.id)).toBe(path);
+      expect(view.changeVersion).toBe(version);expect(view.engine.getContentStrokes()[0].points).toEqual(original);
       view.onPointerDown(event(30,92,"pointerdown"));
       for(const p of [[40,108],[50,92],[60,108],[70,92]])view.onPointerMove(event(...p));
       view.onPointerEnd(event(80,108,"pointerup"));
@@ -11741,22 +12058,22 @@ describe("gesture view feedback", () => {
       const clean=view.engine.getContentStrokes().find(s=>s.id===marker.id);
       expect(clean.symbol?.value).toBe("◦");
       expect(view.strokePaths.get(clean.id).attributes.d).toBe(view.pathData(clean.points));
-      expect(view.engine.undo()).toBe("symbols");expect(view.engine.getWetStrokes().find(s=>s.id===marker.id).points).toEqual(original);
+      expect(view.engine.undo()).toBe("symbols");expect(view.engine.getContentStrokes().find(s=>s.id===marker.id).points).toEqual(original);
     }
   });
 
   test("another standalone line restarts the full pause while finished figures render immediately", async () => {
     const {view,event,tick,advance,settle}=harness();
-    view.cancelTimer=()=>Object.getPrototypeOf(view).cancelTimer.call(view);
-    view.startTimer=()=>view.scheduleVdbPreview();
+    view.pauseRecognition=()=>Object.getPrototypeOf(view).pauseRecognition.call(view);
+    view.resumeRecognition=()=>view.scheduleVdbPreview();
     view.engine.configure({scratchErase:false,lineMinVoxels:4});
     view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
     advance(500);tick();
     view.onPointerDown(event(20,220,"pointerdown"));advance(200);tick();
-    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
     view.onPointerEnd(event(240,220,"pointerup"));
-    advance(649);tick();expect(view.engine.getWetStrokes().every(s=>!s.primitive)).toBe(true);
-    advance(1);tick();await settle();expect(view.engine.getWetStrokes().map(s=>s.primitive)).toEqual(["line","line"]);
+    advance(649);tick();expect(view.engine.getContentStrokes().every(s=>!s.primitive)).toBe(true);
+    advance(1);tick();await settle();expect(view.engine.getContentStrokes().map(s=>s.primitive)).toEqual(["line","line"]);
 
     for(const [kind,vertices] of [
       ["angle",[[20,100],[84,100],[84,148]]],
@@ -11767,8 +12084,8 @@ describe("gesture view feedback", () => {
       h.view.onPointerDown(h.event(...vertices[0],"pointerdown"));
       for(const p of vertices.slice(1,-1))h.view.onPointerMove(h.event(...p));
       h.view.onPointerEnd(h.event(...vertices.at(-1),"pointerup"));
-      expect(h.view.engine.getWetStrokes().map(s=>s.primitive),kind).toEqual([kind]);
-      expect(h.view.wetGroup.children).toHaveLength(1);
+      expect(h.view.engine.getContentStrokes().map(s=>s.primitive),kind).toEqual([kind]);
+      expect(h.view.nodeGroup.children).toHaveLength(1);
     }
   });
 
@@ -11780,14 +12097,14 @@ describe("gesture view feedback", () => {
       view.onPointerEnd(event(...vertices.at(-1),"pointerup"));
     };
     draw([[20,100],[220,100]]);
-    expect(view.engine.getWetStrokes()[0].primitive).toBeUndefined();
+    expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
     draw([[220,100],[195,80]]);
-    expect(view.engine.getWetStrokes().every(s=>!s.primitive)).toBe(true);
+    expect(view.engine.getContentStrokes().every(s=>!s.primitive)).toBe(true);
     draw([[220,100],[195,120]]);
-    expect(view.engine.getWetStrokes().map(s=>s.primitive)).toEqual(["arrow"]);
-    expect(view.wetGroup.children).toHaveLength(1);
+    expect(view.engine.getContentStrokes().map(s=>s.primitive)).toEqual(["arrow"]);
+    expect(view.nodeGroup.children).toHaveLength(1);
     expect(view.engine.undo()).toBe("arrow");
-    expect(view.engine.getWetStrokes().every(s=>!s.primitive)).toBe(true);
+    expect(view.engine.getContentStrokes().every(s=>!s.primitive)).toBe(true);
   });
 
   test("sample sheets bypass calibration and retain the raw capture flag on save", () => {
@@ -11795,7 +12112,7 @@ describe("gesture view feedback", () => {
     view.plugin.needsSymbolCalibration=()=>true;
     view.setViewData(JSON.stringify({format:"graphite",version:3,captureInk:true,wetStrokes:[],nodes:[]}),false);
     view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
-    expect(view.engine.getWetStrokes()[0].preserveInk).toBe(true);
+    expect(view.engine.getContentStrokes()[0].preserveInk).toBe(true);
     expect(JSON.parse(view.getViewData()).captureInk).toBe(true);
   });
 
@@ -11806,11 +12123,11 @@ describe("gesture view feedback", () => {
     view.setViewData(JSON.stringify({format:"graphite",version:3,canvas:{mode:"free-dots",cellSize:16},
       wetStrokes:[{id:"old-raw",points,createdAt:1000}],nodes:[]}),false);
     expect(view.engine.document.captureInk).toBe(true);
-    expect(view.engine.getWetStrokes()[0].preserveInk).toBe(true);
+    expect(view.engine.getContentStrokes()[0].preserveInk).toBe(true);
     view.engine.preparePrimitiveStrokes();view.engine.compileWetStrokes();
     expect(view.engine.getContentStrokes()[0].points).toEqual(points);
     view.onPointerDown(event(20,100,"pointerdown"));view.onPointerEnd(event(240,100,"pointerup"));
-    expect(view.engine.getWetStrokes()[0].preserveInk).toBe(true);
+    expect(view.engine.getContentStrokes()[0].preserveInk).toBe(true);
     expect(JSON.parse(view.getViewData()).captureInk).toBe(true);
   });
 
@@ -11824,11 +12141,11 @@ describe("gesture view feedback", () => {
     await view.save(true);
     expect(calls).toBe(0);expect(writes).toHaveLength(0);
     view.engine.addStroke([{x:100,y:40},{x:120,y:60}],{preserveInk:true});view.markDirty();
-    const preview=view.getViewData();expect(JSON.parse(preview).wetStrokes).toHaveLength(2);
+    const preview=view.getViewData();expect(JSON.parse(preview).nodes.flatMap(n=>n.strokes)).toHaveLength(2);
     await view.saveNow();expect(writes).toEqual([preview]);expect(calls).toBe(2);
     await view.save(true);expect(calls).toBe(2);
     view.engine.addStroke([{x:150,y:80},{x:170,y:60}],{preserveInk:true});
-    await view.save(true);expect(writes).toHaveLength(2);expect(JSON.parse(writes[1]).wetStrokes).toHaveLength(3);
+    await view.save(true);expect(writes).toHaveLength(2);expect(JSON.parse(writes[1]).nodes.flatMap(n=>n.strokes)).toHaveLength(3);
   });
 
   test("saving is serialized and cannot clear edits made while a save is pending", async () => {
@@ -11836,12 +12153,12 @@ describe("gesture view feedback", () => {
     view.file={};
     const pending=[];
     let calls=0;
-    view.save=() => {calls+=1;view.dirty=false;return new Promise((resolve)=>pending.push(resolve));};
+    view.save=() => {calls+=1;return new Promise((resolve)=>pending.push(resolve));};
     view.markDirty();
     const first=view.saveNow();
     view.markDirty();
     expect(calls).toBe(1);
-    pending.shift()(); await first;
+    pending.shift()(); await Promise.resolve(); await Promise.resolve();
     expect(view.dirty).toBe(true);
     const second=view.saveNow();
     view.markDirty();
@@ -11851,7 +12168,7 @@ describe("gesture view feedback", () => {
     await Promise.resolve(); await Promise.resolve();
     expect(calls).toBe(3);
     pending.shift()();
-    await Promise.all([second,queued]);
+    await Promise.all([first,second,queued]);
     expect(view.dirty).toBe(false);
   });
 
@@ -11959,56 +12276,46 @@ describe("gesture view feedback", () => {
     }
   });
 
-  test("a contact resumed between compile application and rendering flushes the compiled layer on release, empty erasing or cancel",async()=>{
+  test("recognized fields are mounted before the next contact, empty erase or cancel",async()=>{
     for(const finish of ["stroke","empty-erase","cancel"]){
-      const {view,event,draw}=harness();view.engine.addStroke([{x:10,y:20},{x:110,y:20}],{preserveInk:true});view.renderAll();
-      view.runBackground=()=>Promise.resolve({compiled:true});
-      view.engine.applyBackgroundResult=()=>{view.engine.compileWetStrokes();return true;};
-      const pending=view.compileAndSave();await Promise.resolve();
-      expect(view.pendingCompileRender).toBe(view.engine.document);
-      if(finish==="empty-erase")draw();else view.onPointerDown(event(300,300,"pointerdown"));await pending;
-      expect(view.dirty).toBe(true);expect(view.pendingCompileRender).toBe(view.engine.document);
-      const count=view.engine.history.undoCount;let timerStarts=0;view.startTimer=()=>timerStarts++;
+      const {view,event,draw}=harness();const ink=view.engine.addStroke([{x:10,y:200},{x:310,y:200}]);view.renderAll();
+      await view.prepareVdbPreview({final:true});
+      const path=view.strokePaths.get(ink.id);expect(path).toBeTruthy();expect(view.engine.getContentStrokes()[0].primitive).toBe('line');
+      if(finish==="empty-erase")draw();else view.onPointerDown(event(300,300,"pointerdown"));
+      expect(view.dirty).toBe(true);expect(view.strokePaths.get(ink.id)).toBe(path);
+      const count=view.engine.history.undoCount;
       if(finish==="cancel")view.abortActiveStroke();else view.onPointerEnd(event(...(finish==="empty-erase"?[96,32]:[320,310]),"pointerup"));
       if(finish==="empty-erase") {
-        expect(view.engine.history.undoCount).toBe(count);expect(view.engine.getContentStrokes()).toHaveLength(1);expect(timerStarts).toBe(1);
+        expect(view.engine.history.undoCount).toBe(count);expect(view.engine.getContentStrokes()).toHaveLength(1);
       }
-      expect(view.pendingCompileRender).toBeNull();expect(view.renderedNodes.size).toBe(view.engine.getNodes().length);
+      expect(view.strokePaths.get(ink.id)).toBe(path);expect(view.renderedNodes.size).toBe(view.engine.getNodes().length);
       expect(view.nodeGroup.children.length).toBeGreaterThan(0);
     }
   });
 
-  test('navigation between a dense compile render and serialization reschedules the pending save',async()=>{
+  test('navigation after recognition keeps the latest field available to serialization',async()=>{
     const {view}=harness(),doc=view.engine.document;
     view.file={path:'dense.graphite'};
-    view.engine.addStroke([{x:20,y:30},{x:60,y:30}],{preserveInk:true});
-    view.runBackground=async()=>({compiled:true});
-    view.engine.applyBackgroundResult=()=>{view.engine.compileWetStrokes();return true;};
+    view.engine.addStroke([{x:20,y:30},{x:360,y:30}]);
     doc.needsCooperativeSave=()=>true;
-    let serialized=0,writes=0,resumed=0;
-    const serialize=doc.serializeSteps.bind(doc),render=view.renderAll.bind(view);
-    doc.serializeSteps=function*(blocks){serialized++;return yield* serialize(blocks);};
-    view.save=async()=>{writes++;view.getViewData();};
-    view.renderAll=()=>{
-      render();
-      queueMicrotask(()=>{view.pauseNavigationWork();view.spaceHeld=true;});
-    };
-    await view.compileAndSave();
-    expect(serialized).toBe(0);expect(writes).toBe(0);expect(view.dirty).toBe(true);
-    view.startTimer=()=>resumed++;view.spaceHeld=false;view.resumeNavigationWork();
-    expect(resumed).toBe(1);
+    const writes=[];
+    view.save=async()=>writes.push(JSON.parse(view.getViewData()));
+    await view.prepareVdbPreview({final:true});
+    view.pauseNavigationWork();view.spaceHeld=true;
+    expect(writes).toHaveLength(0);expect(view.dirty).toBe(true);
+    view.spaceHeld=false;view.resumeNavigationWork();
     await view.saveNow();
-    expect(serialized).toBe(1);expect(writes).toBe(1);expect(view.dirty).toBe(false);
+    expect(writes).toHaveLength(1);expect(writes[0].nodes[0].primitive).toBe('line');expect(view.dirty).toBe(false);
   });
 
-  test('compile rechecks the input and editing session before publication, including a cancelled fallback',async()=>{
+  test('recognition rechecks the input and editing session before publication, including a cancelled fallback',async()=>{
     for(const change of ['file','version','config','reserve','reading','width','fallback','closing']){
       const {view}=harness();view.engine.addStroke([{x:10,y:20},{x:110,y:20}],{preserveInk:true});
       let saves=0,applied=0;
       view.saveNow=async()=>saves++;view.engine.applyBackgroundResult=()=>applied++;
-      view.runBackground=()=>change==='fallback'?null:Promise.resolve({compiled:true});
+      view.runBackground=()=>change==='fallback'?null:Promise.resolve({changed:1});
       view.runFallback=async()=>null;
-      const pending=view.compileAndSave();
+      const pending=view.prepareVdbPreview({final:true});
       if(change==='file')view.setViewData(new (require('../engine').GraphiteEngine)().serialize(),false);
       if(change==='version')view.markDirty();
       if(change==='config')view.engine.configureRecognition({automaticFormatting:false});
@@ -12018,30 +12325,28 @@ describe("gesture view feedback", () => {
       if(change==='closing')view.closing=true;
       await pending;
       expect({change,saves,applied}).toEqual({change,saves:0,applied:0});
-      expect(view.engine.getWetStrokes().length).toBe(change==='file'?0:1);
+      expect(view.engine.getContentStrokes().length).toBe(change==='file'?0:1);
     }
   });
 
-  test('a deferred compile frame respects a tool lock, another render and document replacement',async()=>{
+  test('settle cannot overwrite a tool edit, another render, a replaced or closed document',async()=>{
     for(const action of ['resume','render','replace','clear']){
       const {view,tick}=harness(),doc=view.engine.document;
-      view.engine.addStroke([{x:20,y:40},{x:70,y:40}],{preserveInk:true});view.renderAll();
-      view.runBackground=async()=>({compiled:true});
-      view.engine.applyBackgroundResult=()=>{view.engine.compileWetStrokes();return true;};
-      let renders=0,saves=0;const render=view.renderAll.bind(view);
-      view.renderAll=()=>{renders++;render();};view.saveNow=async()=>saves++;
-      const pending=view.compileAndSave();await Promise.resolve();expect(view.pendingCompileRender).toBe(doc);
+      view.engine.addStroke([{x:20,y:40},{x:370,y:40}]);view.renderAll();
+      const response=await view.runFallback('settle');expect(response.changed).toBeGreaterThan(0);
+      view.runBackground=async()=>response;
+      const pending=view.prepareVdbPreview({final:true});
       if(action==='resume'){
-        view.scheduleWetPreviewRender();view.widthSession={};tick();await pending;
-        expect(renders).toBe(0);expect(view.pendingCompileRender).toBe(doc);
-        view.widthSession=null;view.scheduleWetPreviewRender();tick();
+        view.widthSession={};tick();await pending;
+        expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
+        view.widthSession=null;await view.prepareVdbPreview({final:true});
       }else if(action==='render')view.renderAll();
       else if(action==='clear')view.clear();
       else view.setViewData(new (require('../engine').GraphiteEngine)().serialize(),false);
-      await pending;tick();expect(view.pendingCompileRender).toBeNull();
-      expect(renders).toBe(action==='clear'?0:1);
+      await pending;tick();
       if(action==='replace')expect(view.engine.document).not.toBe(doc);
-      if(action!=='clear')expect(saves).toBe(action==='render'?1:0);
+      if(action==='render'||action==='resume')expect(view.engine.getContentStrokes()[0].primitive).toBe('line');
+      else expect(view.strokePaths.size).toBe(0);
     }
   });
 
@@ -12109,7 +12414,7 @@ describe("gesture view feedback", () => {
     view.fallbackVersions={points:new WeakMap(),next:0,sent:new Map()};
     await expect(view.runFallback("preview")).rejects.toThrow("injected fallback processor failure");
     expect(view.fallbackProcessor).toBeNull();expect(view.fallbackVersions).toBeNull();
-    const result=await view.runFallback("compile");
+    const result=await view.runFallback("settle");
     expect(result.diagnostics.transferredPoints).toBeGreaterThan(0);expect(result.state.nodes[0].primitive).toBe("line");
   });
 });
@@ -12321,7 +12626,7 @@ describe("paper view layout", () => {
     expect(view.canvasButtons.size).toBe(2);
     expect(view.canvasButtons.get("a4-grid").attributes["aria-pressed"]).toBe("true");
     expect(view.surfaceWidth).toBe(640);
-    expect(view.surfaceEl.style.backgroundSize).toBe("16px 16px, 16px 16px, 8px 8px, 8px 8px");
+    expect(view.surfaceEl.style.backgroundSize).toBe("16px 16px");
     await view.chooseCanvasMode("free-dots");
     expect(view.scrollEl.ownerDocument.activeElement).not.toBe(view.scrollEl);
     advance(221);
@@ -12959,7 +13264,7 @@ describe("canvas navigation", () => {
       send(252, 250, "pointerdown", { button: 0 });
       expect(view.drawing).toBe(true); expect(view.pressMode).toBe("ink"); expect(view.panContact).toBeNull();
       send(280, 265); send(300, 280, "pointerup", { button: 0, buttons: 0, pressure: 0 });
-      expect(view.engine.getWetStrokes()).toHaveLength(1); expect(view.engine.history.undoCount).toBe(1);
+      expect(view.engine.getContentStrokes()).toHaveLength(1); expect(view.engine.history.undoCount).toBe(1);
       pie.destroy(); view.onWindowBlur();
     }
   });
@@ -13062,6 +13367,29 @@ describe("canvas navigation", () => {
     }
   });
 
+  test("Huion retracts a dot appended to a field without losing the existing ink, neighbours, viewport or Redo", () => {
+    const {view,send,space,advance,pie,pen,attachFlashcards}=panContactHarness({huionFix:true});
+    attachFlashcards();
+    const {x,y}=view.getPoint(pen(220,220)),d=view.engine.document;
+    const base=view.engine.addStroke([{x:x-40,y},{x:x-2,y}],{preserveInk:true});
+    const other=view.engine.addStroke([{x:x+400,y}],{preserveInk:true});
+    view.engine.addStroke([{x:x+500,y:y+500}],{preserveInk:true});view.engine.undo();view.renderAll();
+    const before=view.getViewData(),index=d.content,owner=d.nodeIndex.get(d.nodes[0].id),viewport=view.viewportScheduler;
+    const paths=[base,other].map(s=>view.strokePaths.get(s.id)),redo=view.engine.history.entries.at(-1);
+    const cells=d.grid.getOwnerCellPairs(owner.id),otherLayer=view.renderedNodes.get(d.nodes[1].id);
+    view.renderAll=()=>{throw Error('unexpected full render');};
+    send(220,220,'pointerdown',{button:0});send(220,220,'pointerup',{button:0,buttons:0,pressure:0});
+    expect(owner.strokes).toHaveLength(2);const id=owner.strokes[1].id;
+    advance(50);view.onKeyDown(space);send(220,220,'pointerrawupdate',{buttons:1});
+    expect(view.getViewData()).toBe(before);expect(d.content).toBe(index);expect(index.find(id)).toBeUndefined();
+    expect(d.grid.getOwnerCellPairs(owner.id)).toEqual(cells);expect(view.viewportScheduler).toBe(viewport);
+    expect(viewport.ink.records.has(id)).toBe(false);expect(view.strokePaths.has(id)).toBe(false);
+    expect(view.renderedNodes.get(d.nodes[1].id)).toBe(otherLayer);
+    for(const [i,s] of [base,other].entries())expect(view.strokePaths.get(s.id)).toBe(paths[i]);
+    expect(view.engine.history.entries.at(-1)).toBe(redo);expect(view.engine.redo()).toBe('stroke');
+    pie.destroy();view.onWindowBlur();
+  });
+
   test("ordinary ink to Pan never walks saved highlight coverage; cancelling a live marker still clears it", () => {
     for (const huionFix of [false, true]) for (const marker of [false, true]) {
       const { view, pie, send, space } = panContactHarness({ huionFix });
@@ -13120,39 +13448,35 @@ describe("canvas navigation", () => {
       let resolve, runs = 0, cancelled = 0, resumed = 0;
       view.plugin.getPluginDirectory = () => "plugin";
       view.backgroundEngine = { run:() => { runs++; return new Promise(done => { resolve = done; }); }, cancel:() => { cancelled++; } };
-      const pending = view.runBackground("preview"); view.startTimer = () => { resumed++; };
+      const pending = view.runBackground("preview"); view.resumeRecognition = () => { resumed++; };
       view.onKeyDown(space);
       resolve({ changed:1, stale:true }); expect(await pending).toBeNull(); expect(cancelled).toBeGreaterThan(0);
-      await view.prepareVdbPreview(); await view.compileAndSave(); expect(view.runBackground("preview")).toBeNull();
+      await view.prepareVdbPreview(); await view.prepareVdbPreview({final:true}); expect(view.runBackground("preview")).toBeNull();
       expect(await view.runFallback("compile")).toBeNull(); expect(runs).toBe(1); expect(resumed).toBe(0);
       if (finish === "release") view.onKeyUp(space); else view.onWindowBlur();
       expect(resumed).toBe(1); pie.destroy();
     }
   });
 
-  test("a Pan edge defers an already-applied compile render until navigation ends", async () => {
+  test("a Pan edge rejects stale recognition while keeping the live field mounted", async () => {
     for (const direct of [false, true]) {
       const { view, send, space, pie, tick } = panContactHarness();
-      view.engine.addStroke([{ x:20, y:30 }, { x:60, y:30 }], { preserveInk:true }); view.renderAll();
-      view.runBackground = () => Promise.resolve({ compiled:true });
-      view.engine.applyBackgroundResult = () => { view.engine.compileWetStrokes(); return true; };
-      const pending = view.compileAndSave(); await Promise.resolve();
-      expect(view.pendingCompileRender).toBe(view.engine.document);
+      const ink=view.engine.addStroke([{ x:20, y:30 }, { x:360, y:30 }]); view.renderAll();
+      const path=view.strokePaths.get(ink.id),result=await view.runFallback('settle');
+      view.runBackground = () => Promise.resolve(result);
+      const pending = view.prepareVdbPreview({final:true});
       send(400, 400, "pointerdown", { button:0 });
-      let renders = 0; const render = view.renderAll.bind(view); view.renderAll = () => { renders++; return render(); };
       if (direct) view.startPanning({ ...view.activePointerSample, buttons:3, preventDefault() {}, stopPropagation() {} }, "button");
       else view.onKeyDown(space);
-      await pending; expect(renders).toBe(0); expect(view.pendingCompileRender).toBe(view.engine.document);
+      await pending;expect(view.strokePaths.get(ink.id)).toBe(path);expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
       view.stopPanning(false); view.spaceHeld = false;
-      const prototype = Object.getPrototypeOf(view);
-      for (const key of ["timerEl", "timerRing", "timerText"]) view[key] = new Element();
-      view.startTimer = prototype.startTimer.bind(view); view.startTimer(); tick();
-      expect(renders).toBe(1); expect(view.pendingCompileRender).toBeNull();
-      prototype.cancelTimer.call(view); pie.destroy(); view.onWindowBlur();
+      await view.prepareVdbPreview({final:true});tick();
+      expect(view.engine.getContentStrokes()[0].primitive).toBe('line');
+      pie.destroy(); view.onWindowBlur();
     }
   });
 
-  test("a cancelled cooperative save stays dirty during Pan and is rescheduled after native release", async () => {
+  test("a cooperative save completes during Pan and native release does not duplicate it", async () => {
     for (const alternative of [false, true]) {
       const { view, send, pie, advance } = panContactHarness({ alternative });
       view.file = {}; view.engine.document.addWetStroke(view.engine.document.createStroke(
@@ -13160,16 +13484,16 @@ describe("canvas navigation", () => {
       let writes = 0, steps = 0, serializing = false;
       view.save = async () => { writes++; view.getViewData(); };
       const document = view.engine.document, serialize = document.serializeSteps.bind(document);
-      document.serializeSteps = function* () {
+      document.serializeSteps = function* (...args) {
         serializing = true;
         while (steps++ < 3) { const deadline = performance.now() + 5; while (performance.now() < deadline) {} yield; }
-        return yield* serialize();
+        return yield* serialize(...args);
       };
       view.markDirty(); const pending = view.saveNow(); expect(serializing).toBe(true);
       send(400, 400, "pointerdown", { button:2, buttons:2 });
       await pending;
-      expect(writes).toBe(0); expect(view.dirty).toBe(true); expect(view.saveTask).toBeNull();
-      let resumed = 0; view.startTimer = () => { resumed++; };
+      expect(writes).toBe(1); expect(view.dirty).toBe(false); expect(view.saveTask).toBeNull();
+      let resumed = 0; view.resumeRecognition = () => { resumed++; };
       advance(200); send(400, 400, "pointermove", { button:2, buttons:0, pressure:0 });
       expect(resumed).toBe(1); expect(view.panState).toBeNull();
       document.serializeSteps = serialize; await view.saveNow();
@@ -13618,7 +13942,7 @@ describe("canvas navigation", () => {
       const points=original.points,history=view.engine.history.entries.length,data=view.getViewData();
       let calibration=0,cancelled=0;
       view.plugin.needsSymbolCalibration=()=>true;view.plugin.openSymbolRecorder=()=>{calibration++;};
-      view.cancelTimer=()=>{cancelled++;};
+      view.pauseRecognition=()=>{cancelled++;};
       const space={code:"Space",key:" ",preventDefault(){},stopPropagation(){}};
       view.onKeyDown(space);
       const pen=(x,y,type,extra={})=>({...event(x,y,type),target:view.svg,pointerType,pointerId:11,
@@ -13648,7 +13972,7 @@ describe("canvas navigation", () => {
     const {view,event,tick,advance}=zoomHarness();view.engine.configure({scratchErase:false});view.scrollEl.scrollTop=800;
     const original=view.engine.addStroke([{x:20,y:20},{x:30,y:35}],{preserveInk:true});
     const history=view.engine.history.entries.length;
-    let cancelled=0,resumed=0;view.pieMenu={cancel(){cancelled++;},arm(){},handleButtonPointer(){return false;},keyDown(){return false;},keyUp(){return false;}};view.startTimer=()=>{resumed++;};
+    let cancelled=0,resumed=0;view.pieMenu={cancel(){cancelled++;},arm(){},handleButtonPointer(){return false;},keyDown(){return false;},keyUp(){return false;}};view.resumeRecognition=()=>{resumed++;};
     const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
     view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerMove(pen(405,305,"pointermove"));tick();
     view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
@@ -14052,8 +14376,8 @@ describe("canvas navigation", () => {
   test("pan suspends pending recognition until deceleration finishes", () => {
     const {view,event,advance,tick}=webAnimationHarness();
     view.engine.document.addWetStroke(view.engine.document.createStroke([{x:0,y:0},{x:10,y:10}]));
-    let resumed=0,cancelled=0;view.timerFrame=12;view.startTimer=()=>{resumed++;};
-    view.cancelTimer=()=>{cancelled++;view.timerFrame=null;};
+    let resumed=0,cancelled=0;view.resumeRecognition=()=>{resumed++;};
+    view.pauseRecognition=()=>{cancelled++;};
     view.scrollEl.scrollTop=800;
     const mouse=(y,type="pointermove")=>({...event(400,y,type),pointerType:"mouse",button:2,buttons:2,stopPropagation(){}});
     view.onPointerDown(mouse(300,"pointerdown"));advance(16);view.onPointerMove(mouse(310));
@@ -14206,7 +14530,7 @@ describe("canvas navigation", () => {
       let calibration = 0, cancelled = 0, prevented = 0, stopped = 0;
       view.plugin.needsSymbolCalibration = () => true;
       view.plugin.openSymbolRecorder = () => { calibration++; };
-      view.cancelTimer = () => { cancelled++; };
+      view.pauseRecognition = () => { cancelled++; };
       const mouse = (x,y,type) => ({...event(x,y,type),pointerType,button:buttons===3?0:2,buttons:type==="pointerup"?0:buttons,
         preventDefault(){prevented++;},stopPropagation(){stopped++;}});
       const anchor = view.getPoint(mouse(400,300,"pointerdown"));
@@ -14242,7 +14566,7 @@ describe("canvas navigation", () => {
       view.scrollEl.scrollTop=800;
       let cancelled=0, armed=0, resumed=0;
       view.pieMenu={cancel(){cancelled++;},arm(){armed++;},handleButtonPointer(){return false;},keyDown(){return false;},keyUp(){return false;}};
-      view.startTimer=()=>{resumed++;};
+      view.resumeRecognition=()=>{resumed++;};
       const pen=(x,y,type,extra={})=>({...event(x,y,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
       view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerMove(pen(405,305));tick();
       expect(view.activePoints).toHaveLength(2);expect(armed).toBe(1);
@@ -14472,11 +14796,18 @@ describe("canvas zoom", () => {
   });
 
   test("preview of a narrow notebook resets paper clipping and viewBox even when zoom returns to its initial value",()=>{
-    const {view}=zoomHarness();view.setSurfaceHeight(3600);view.setZoom(.5);
+    const {view}=zoomHarness();view.debugSvg=new Element();view.debugSvg.appendChild(view.debugGroup);
+    view.canvasLayer.insertBefore(view.debugSvg,view.svg);view.setSurfaceHeight(3600);view.setZoom(.5);
     const box=view.svg.getAttribute('viewBox');
     view.beginZoomPreview();expect(view.canvasLayer.style.left).toBe('-240px');
     view.previewZoom(2);view.previewZoom(.5);expect(view.svg.style.clipPath).toContain('inset(');
+    expect(view.canvasLayer.children).toEqual([view.zoomPaperEl,view.debugSvg,view.svg]);
+    expect(view.debugSvg.style.clipPath).toBe(view.svg.style.clipPath);
+    expect(view.debugGroup.getAttribute('transform')).toBe(view.zoomGroup.getAttribute('transform'));
+    expect(view.debugSvg.getAttribute('viewBox')).toBe(view.svg.getAttribute('viewBox'));
     view.stopSmoothZoom();expect(view.svg.style.clipPath).toBe('');expect(view.svg.getAttribute('viewBox')).toBe(box);
+    expect(view.debugSvg.style.clipPath).toBe('');expect(view.debugSvg.getAttribute('viewBox')).toBe(box);
+    expect(view.debugGroup.hasAttribute('transform')).toBe(false);
   });
 
   test("zooming out at the bottom of paper reserves the displayed extent before committing", () => {
@@ -14532,12 +14863,12 @@ describe("canvas zoom", () => {
       const {view,event,tick}=zoomHarness();view.scrollEl.scrollTop=800;
       view.engine.document.addWetStroke(view.engine.document.createStroke([{x:0,y:0},{x:10,y:10}]));
       let cancelled=0,resumed=0;
-      view.timerFrame=12;view.startTimer=()=>{resumed++;};
-      view.cancelTimer=()=>{cancelled++;view.timerFrame=null;};
+      view.resumeRecognition=()=>{resumed++;};
+      view.pauseRecognition=()=>{cancelled++;};
       view.onWheel({...event(440,300),ctrlKey,deltaY:-120,stopPropagation(){}});
       tick(32);view.onWheel({...event(440,300),ctrlKey,deltaY:-120,stopPropagation(){}});
       expect(cancelled).toBe(1);expect(resumed).toBe(0);
-      tick(1000);expect(resumed).toBe(1);expect(view.navigationResumeTimer).toBe(false);
+      tick(1000);expect(resumed).toBe(1);expect(view.navigationBusy).toBe(false);
     }
   });
 
@@ -14555,7 +14886,7 @@ describe("canvas zoom", () => {
           view.onPointerMove(screen(x,y,"pointermove",1000+i*5));
         }
         tick();view.onPointerEnd(screen(...end,"pointerup",1100));
-        const raw=view.engine.getWetStrokes()[0];
+        const raw=view.engine.getContentStrokes()[0];
         if(Math.hypot(end[0]-start[0],end[1]-start[1])>24*16){
           expect(raw.primitive).toBe("line");
           expect(raw.points[0].x).toBeCloseTo(start[0],8);
@@ -14566,7 +14897,7 @@ describe("canvas zoom", () => {
           expect(raw.points.at(-1).y).toBeCloseTo(end[1],8);
         }
         view.engine.preparePrimitiveStrokes();
-        const line=view.engine.getWetStrokes()[0];
+        const line=view.engine.getContentStrokes()[0];
         expect(line.primitive).toBe("line");expect(line.points).toHaveLength(2);
         expect(line.points[0].x).toBeCloseTo(start[0],8);
         expect(line.points[0].y).toBeCloseTo(start[1],8);

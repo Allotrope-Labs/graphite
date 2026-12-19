@@ -1,6 +1,6 @@
 const { pointToBBoxDistanceSq, bboxOfStrokes, computeBBox, rasterizeStroke, parseCellKey, cellPairs, extractBoundary } = require("../geometry");
 const { containsStroke, distanceToPath } = require("./geometry");
-const { partNode } = require("./field-topology");
+const { partNode, splitByPart } = require("./field-topology");
 const { visualInk } = require("../stroke-selection");
 
 class FieldResolver {
@@ -49,24 +49,55 @@ class FieldResolver {
   at(point, radius = 12) {
     const candidates = [];
     const box = {minX:point.x,maxX:point.x,minY:point.y,maxY:point.y};
-    const nearby = this.candidates(box,radius+this.engine.document.cellSize);
-    // Barrier clipping may remove a cell through which a real path passes.
-    if (nearby) for (const stroke of this.engine.document.content.query(box,radius)) {
-      const owner = this.engine.document.content.owner.get(stroke);
-      if (owner) nearby.add(owner.id);
+    const document=this.engine.document,index=document.content,size=document.cellSize;
+    const nearby = radius>=0 ? this.candidates(box,radius+size) : null;
+    const local=nearby && (!this.engine.strokeInteractionFilter || this.engine.commentVisibilityFilter===this.engine.strokeInteractionFilter);
+    const paths=new Map(), distances=new Map();
+    if(local){
+      // Include the cell on both sides of a grid line, also at radius zero.
+      const minX=Math.floor((point.x-radius)/size)-1,minY=Math.floor((point.y-radius)/size)-1;
+      const maxX=Math.floor((point.x+radius)/size),maxY=Math.floor((point.y+radius)/size);
+      for(let x=minX;x<=maxX;x++)for(let y=minY;y<=maxY;y++){
+        const bucket=document.grid.cells.get(`${x},${y}`);
+        if(!bucket)continue;
+        const dist=Math.sqrt(pointToBBoxDistanceSq(point.x,point.y,
+          {minX:x*size,minY:y*size,maxX:(x+1)*size,maxY:(y+1)*size}));
+        for(const id of bucket)if(dist<(distances.get(id)??Infinity))distances.set(id,dist);
+      }
     }
-    for (const source of this.engine.document.nodes) {
+    // Barrier clipping may remove a cell through which a real path passes.
+    if (nearby) for (const stroke of index.query(box,radius)) {
+      const owner = index.owner.get(stroke);
+      if (!owner)continue;
+      nearby.add(owner.id);
+      if(local && distances.get(owner.id)!==0){
+        if(!paths.has(owner))paths.set(owner,[]);
+        paths.get(owner).push(stroke);
+      }
+    }
+    let sources=document.nodes;
+    if (local) {
+      for (const id of index.tethered) nearby.add(id);
+      if (this.engine.strokeInteractionFilter) for (const id of index.mixedComments) nearby.add(id);
+      sources=[...nearby].map(id=>document.nodeIndex.get(id)).filter(Boolean).sort((a,b)=>index.offsets.get(a)-index.offsets.get(b));
+    }
+    for (const source of sources) {
       if (nearby && !nearby.has(source.id) && !this.needsDirectTest(source)) continue;
       const node = this.interactionNode(source); if (!node) continue;
       if (pointToBBoxDistanceSq(point.x, point.y, node.bbox) > (radius + this.engine.document.cellSize * 2) ** 2 &&
           !node.topology?.joins.length) continue;
-      let distance = Math.min(...node.strokes.map(stroke => distanceToPath(point, stroke.points)));
-      for (const [cx, cy] of node.vdb?.cells || []) {
+      const indexed=local && node===source && node.vdb?.cellSize===size && document.grid.hasOwner(node.id);
+      let distance=indexed ? distances.get(node.id)??Infinity : Infinity;
+      for(const stroke of indexed ? paths.get(node)||[] : node.strokes){
+        if(distance===0)break;
+        distance=Math.min(distance,distanceToPath(point,stroke.points));
+      }
+      if (!indexed && distance) for (const [cx, cy] of node.vdb?.cells || []) {
         const size = node.vdb.cellSize;
         distance = Math.min(distance, Math.sqrt(pointToBBoxDistanceSq(point.x, point.y,
           { minX: cx * size, minY: cy * size, maxX: (cx + 1) * size, maxY: (cy + 1) * size })));
       }
-      for (const join of node.topology?.joins || []) distance = Math.min(distance, distanceToPath(point, [join.a, join.b]));
+      if(distance)for (const join of node.topology?.joins || []) distance = Math.min(distance, distanceToPath(point, [join.a, join.b]));
       if (distance <= radius) candidates.push({ node: source, distance });
     }
     return candidates.sort((a, b) => a.distance - b.distance ||
@@ -95,7 +126,7 @@ class FieldResolver {
         if (!node.topology) {
           if (container(node) && node.strokes.every(s=>selected.has(s.id))) shapes.push(node);
         } else for (const part of node.topology.parts) if (container(part.descriptor)) {
-          const strokes=node.strokes.filter(s=>part.strokeIds.includes(s.id));
+          const strokes=splitByPart(node.strokes,[part])[0];
           if (strokes.length && strokes.every(s=>selected.has(s.id))) shapes.push(partNode(node,part,strokes));
         }
       }
@@ -125,8 +156,9 @@ class FieldResolver {
           if (enclosed) node.strokes.forEach(include);
         } else {
           const parts = node.topology?.parts || [{ strokeIds: node.strokes.map(stroke => stroke.id), descriptor: {} }];
-          for (const part of parts) {
-            const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+          const groups=splitByPart(node.strokes,parts);
+          for (const [i,part] of parts.entries()) {
+            const strokes = groups[i];
             if (part.descriptor.primitive) {
               if (shapes.some(shape => strokes.every(stroke => encloses(shape, stroke)))) strokes.forEach(include);
             } else for (const stroke of strokes) if (shapes.some(shape => encloses(shape, stroke))) include(stroke);
@@ -141,8 +173,16 @@ class FieldResolver {
 
   nearest(a, b) {
     const size = this.engine.document.cellSize;
-    const cells = node => [...new Set(node.strokes.flatMap(stroke => [...rasterizeStroke(stroke.points, size, stroke.sketch)]))]
-      .map(key => { const [x, y] = parseCellKey(key); return { x: (x + 0.5) * size, y: (y + 0.5) * size }; });
+    const cells = node => {
+      const keys=new Set(),centers=[];
+      for(const stroke of node.strokes)for(const key of rasterizeStroke(stroke.points,size,stroke.sketch)){
+        if(keys.has(key))continue;
+        keys.add(key);
+        const [x,y]=parseCellKey(key);
+        centers.push({x:(x+.5)*size,y:(y+.5)*size});
+      }
+      return centers;
+    };
     let best = { distance: Infinity };
     const aCells = cells(a), bCells = cells(b);
     const consider = (p,q) => {
@@ -152,6 +192,25 @@ class FieldResolver {
     if (aCells.length * bCells.length < 4096) {
       for (const p of aCells) for (const q of bCells) consider(p,q);
       return best;
+    }
+    const box=computeBBox(bCells);
+    // For separated blocks a pair on the two facing edges often attains
+    // the lower bound. Search those edges in original order before building
+    // a tree. Retain the general search for gaps and staggered baselines.
+    const left=computeBBox(aCells);
+    const dx=Math.max(0,box.minX-left.maxX,left.minX-box.maxX);
+    const dy=Math.max(0,box.minY-left.maxY,left.minY-box.maxY);
+    const lower=Math.hypot(dx,dy);
+    if(lower>0 && Number.isSafeInteger(size) && lower<1e7 &&
+        [...Object.values(box),...Object.values(left)].every(n=>Math.abs(n)<1e9)){
+      const stepX=box.minX>left.maxX?dx:-dx,stepY=box.minY>left.maxY?dy:-dy;
+      const edge=new Map();
+      for(const q of bCells)if((!dx || q.x===(stepX>0?box.minX:box.maxX)) && (!dy || q.y===(stepY>0?box.minY:box.maxY)))
+        edge.set(dx?q.y:q.x,q);
+      for(const p of aCells){
+        const q=edge.get(dx?p.y+stepY:p.x+stepX);
+        if(q && q.x-p.x===stepX && q.y-p.y===stepY)return {distance:lower,a:p,b:q};
+      }
     }
     // Exact nearest-cell search. Original B order breaks equal-distance ties,
     // so bridge endpoints remain identical to the exhaustive nested loop.
@@ -164,6 +223,7 @@ class FieldResolver {
     };
     const tree = build(bCells.map((point,index) => ({ point,index })));
     for (const p of aCells) {
+      if(Math.max(box.minX-p.x,p.x-box.maxX,box.minY-p.y,p.y-box.maxY)>best.distance)continue;
       let nearest = null, distance = best.distance;
       const visit = branch => {
         if (!branch) return;

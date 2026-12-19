@@ -6,7 +6,7 @@ const CURSOR_HEADER_GAP = 4;
 // Shared presentation for saved-object editors. The owner keeps document edits
 // and gesture hit-testing; this shell owns rows, page navigation and UI contacts.
 class ContextMenu {
-  constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack } = {}) {
+  constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack, mount } = {}) {
     finishMenuExits(view);
     this.view = view; this.doc = view.svg.ownerDocument; this.win = this.doc.defaultView;
     this.onAction = onAction; this.onClose = onClose; this.onBack = onBack; this.unfold = unfold;
@@ -27,7 +27,8 @@ class ContextMenu {
     this.closeButton.type = "button"; this.closeButton.setAttribute("aria-label", "Закрыть меню");
     this.accessory = this.node("div", "graphite-context-accessory", null, this.surface);
     this.body = this.node("div", "graphite-context-body", null, this.surface);
-    this.doc.body.appendChild(this.element);
+    this.mount = mount;
+    (mount || this.doc.body).appendChild(this.element);
     this.element.addEventListener("click", event => {
       event.preventDefault(); event.stopPropagation?.();
       if (event.detail || event.pointerType || this.win.performance.now() - (this.lastPointerAt ?? -Infinity) < 750) return;
@@ -285,7 +286,7 @@ class ContextMenu {
   }
   destroy({ preserveContact = false, animate = true, exitOwner = this } = {}) {
     if (this.destroyed) return;
-    if (animate && this.opened) playMenuExit(this.view, this.element, { owner: exitOwner });
+    if (animate && this.opened) playMenuExit(this.view, this.element, { owner: exitOwner, mount: this.mount });
     finishMenuMotion(this.element);
     this.destroyed = true; this.stopInertia(); if (!preserveContact) this.releasePointer();
     this.observer?.disconnect(); this.win.removeEventListener?.("resize", this.resize);

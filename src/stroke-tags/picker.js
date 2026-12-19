@@ -58,7 +58,7 @@ class StrokeTagPicker {
     if (this.view.filePicker !== this) this.view.filePicker?.close(false);
     this.opening = true;
     try { this.close(false); } finally { this.opening = false; }
-    finishMenuMotion(parent); this.view.cancelPreviewWork(); this.view.cancelTimer();
+    finishMenuMotion(parent); this.view.pauseRecognition();
     this.view.strokeLinks.clearPending(); this.view.strokeLinks.hideHover();
     this.session = { sourceIds: [...sourceIds], ellipseId, parent, document: this.view.engine.document, scope, actionId };
     this.view.beginnerHint?.invalidate();
@@ -481,7 +481,7 @@ class StrokeTagPicker {
       this.animate(element, [{ opacity, translate }, { opacity: 0, translate: "0 5px" }], () => element.remove(), { ...MENU_MOTION, duration: 120 });
     }
     if (!closeParent) this.view.strokeLinks?.positionMenu();
-    if (session) { this.view.refreshLinkStyles(); if (this.view.ready && (this.view.dirty || this.view.engine.getWetStrokes().length)) this.view.startTimer(); }
+    if (session) { this.view.refreshLinkStyles(); if (this.view.ready) this.view.resumeRecognition(); }
   }
   destroy() {
     this.destroying = true; this.motionPreference?.removeEventListener?.("change", this.motionChanged);

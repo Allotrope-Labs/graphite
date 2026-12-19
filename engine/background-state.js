@@ -1,6 +1,7 @@
 const { sameColor } = require("./color-values");
 const { equalValue } = require("./cooperative");
 const { isImmutableSettings } = require('./immutable-settings');
+const { changedSlots } = require('./field-revisions');
 const metadataKeys = ['separations','strokeLinks','fileLinks','webLinks','strokeTags','strokeWidthModifiers',
   'strokeColorGroups','flashcards','markdownEmbeds','contentReserves','retainedStrokeIds'];
 const received = new WeakMap();
@@ -19,7 +20,7 @@ function sameRecord(record, snapshot, node = false) {
   return true;
 }
 
-function* packDelta(packet, nodes, versions) {
+function* packDelta(packet, nodes, versions, slots, sent) {
   const last = versions.page;
   const revision = (last?.revision || 0) + 1;
   const descriptors = new Map(), metadata = {};
@@ -34,8 +35,10 @@ function* packDelta(packet, nodes, versions) {
     descriptors.set(node.id,descriptor);
     if (descriptors.size % 64 === 0) yield;
   }
-  const order = nodes.map(node=>node.id);
-  if (!last || !equalValue(last.order,order)) packet.nodeOrder = order;
+  const order = slots ? last.order.concat(nodes.filter((n,i)=>slots[i]>=last.order.length).map(n=>n.id)) : nodes.map(node=>node.id);
+  if (last && versions.appendOrder!==false && order.length>last.order.length && (slots || last.order.every((id,i)=>order[i]===id))) {
+    packet.appendOrder = {revision:last.revision,offset:last.order.length,ids:order.slice(last.order.length)};
+  } else if (!last || (slots ? order.length!==last.order.length : !equalValue(last.order,order))) packet.nodeOrder = order;
   for (const key of [...metadataKeys,'recognitionProfile']) {
     const value = packet[key];
     if (last && equalValue(last.metadata[key],value)) {
@@ -46,14 +49,26 @@ function* packDelta(packet, nodes, versions) {
       metadata[key] = isImmutableSettings(value) ? value : structuredClone(value);
     }
   }
-  versions.page = {revision,descriptors,order,metadata};
+  if(slots){
+    // The dispatcher's shallow copy still shares these two maps. Only advance
+    // the acknowledged base after the last postMessage or fallback clone.
+    versions.commit=()=>{
+      for(const [id,s] of sent)versions.sent.set(id,s);
+      for(const [id,n] of descriptors)last.descriptors.set(id,n);
+      delete versions.commit;
+    };
+  } else versions.sent=sent;
+  versions.page = {revision,descriptors:slots?last.descriptors:descriptors,order,metadata};
   return packet;
 }
 
 function expandDelta(packet, previous) {
   const last = packet.revision === 1 ? null : received.get(previous);
   if (!previous || packet.revision !== (last?.revision || 0) + 1) throw new Error('Missing worker input revision');
-  const order = packet.nodeOrder || last.order;
+  const tail=packet.appendOrder;
+  if(tail && (!last || packet.nodeOrder || tail.revision!==last.revision || tail.offset!==last.order.length))
+    throw new Error('Missing worker order revision');
+  const order = tail ? last.order.concat(tail.ids) : packet.nodeOrder || last.order;
   const changes = new Map(packet.nodes.map(node=>[node.id,node]));
   const descriptors = new Map();
   for (const id of order) {
@@ -70,19 +85,60 @@ function expandDelta(packet, previous) {
   return {...packet,...metadata,nodes:[...descriptors.values()]};
 }
 
+// Validate a single new field against the accepted input AND the last fit.
+// Stage the two records separately. Only commit after all dependencies have
+// been checked, so even a cancelled speculative fit can use the normal decoder.
+function* stageAppend(packet,previous,fit) {
+  const tail=packet.appendOrder,last=received.get(previous);
+  if(!last || !tail || packet.nodeOrder || tail.revision!==last.revision || packet.revision!==last.revision+1 ||
+      tail.offset!==last.order.length || tail.ids.length!==1 || packet.removed.length || packet.wetStrokes.length ||
+      packet.strokes.length!==2 || packet.nodes.length!==2 || packet.symbolSuggestions?.length ||
+      metadataKeys.some(k=>Object.hasOwn(packet,k)) || Object.hasOwn(packet,'recognitionProfile'))return;
+  const [confirmed,node]=packet.nodes, [prior,added]=packet.strokes;
+  if(node.id!==tail.ids[0] || last.descriptors.has(node.id) || node.strokes.length!==1 || node.strokes[0]!==added.id ||
+      previous.has(added.id) || !added.points || !equalValue(confirmed,fit.node) || prior.id!==fit.stroke.id)return;
+  const changes=[];
+  for(const record of [prior,added]){
+    const {moves,...header}=record;
+    const points=record.points ? yield* unpackPoints(packet.samples,record) : previous.get(record.id)?.input.points;
+    if(!points)return;
+    const input={...header,points};
+    changes.push({input,points,stroke:{...input},version:packet.geometryVersions.find(([id])=>id===input.id)?.[1]});
+  }
+  if(!equalValue(changes[0].input,fit.stroke))return;
+  return {node,stroke:changes[1].input,profile:last.metadata.recognitionProfile,commit(){
+    last.revision=packet.revision;
+    last.order.push(node.id);
+    for(const n of packet.nodes)last.descriptors.set(n.id,n);
+    for(const item of changes)previous.set(item.input.id,item);
+  }};
+}
+
 // Transfer pen samples as one numeric buffer. Structured-cloning hundreds of
 // thousands of tiny point objects would itself block the UI before work starts.
 function packState(state, versions = null) {
   return require('./cooperative').drain(packStateSteps(state,versions));
 }
 
-function* packStateSteps(state, versions = null) {
+function* packStateSteps(state, versions = null, staged = false) {
+  const last=versions?.page;
+  let slots=last && !state.wetStrokes.length && changedSlots(state.nodes,last.fields,state.fieldsRevision);
+  // Only a growing list with the same source IDs in the same order can
+  // skip removal detection. All other edits use the complete descriptor diff.
+  if(slots)for(const pos of slots){
+    if(pos>=last.order.length)continue;
+    const node=state.nodes[pos],old=last.descriptors.get(node.id);
+    if(last.order[pos]!==node.id || !old || old.strokes.some((id,i)=>node.strokes[i]?.id!==id)){slots=null;break;}
+  }
+  const nodes=slots ? slots.map(i=>state.nodes[i]) : state.nodes;
   const byId = new Map();
   for (const stroke of state.wetStrokes) {
     byId.set(stroke.id, stroke);
     if (byId.size % 512 === 0) yield;
   }
-  for (const node of state.nodes) for (const stroke of node.strokes) {
+  let unique=true;
+  for (const node of nodes) for (const stroke of node.strokes) {
+    if(byId.has(stroke.id))unique=false;
     byId.set(stroke.id, stroke);
     if (byId.size % 512 === 0) yield;
   }
@@ -101,7 +157,7 @@ function* packStateSteps(state, versions = null) {
     changed.push(stroke);
     if(!cached||cached.points!==stroke.points)length+=stroke.points.length*4;
   }
-  if(incremental)for(const id of versions.sent.keys())if(!byId.has(id))removed.push(id);
+  if(incremental && !slots)for(const id of versions.sent.keys())if(!byId.has(id))removed.push(id);
   const samples = new Float64Array(length);
   const strokes = [];
   const geometryVersions = [];
@@ -135,8 +191,10 @@ function* packStateSteps(state, versions = null) {
      recognitionProfile: state.recognitionProfile,
     wetStrokes: state.wetStrokes.map((stroke) => stroke.id) };
   if (incremental) {
-    yield* packDelta(packet,state.nodes,versions);
-    versions.sent = sent;
+    yield* packDelta(packet,nodes,versions,slots,sent);
+    if(unique && !state.wetStrokes.length && versions.page.descriptors.size+(packet.appendOrder && slots?packet.appendOrder.ids.length:0)===state.nodes.length)
+      versions.page.fields=state.fieldsRevision;
+    if(!staged)versions.commit?.();
     return packet;
   }
   packet.nodes = state.nodes.map(node=>({...node,strokes:node.strokes.map(s=>s.id)}));
@@ -188,6 +246,7 @@ function* unpackStateSteps(packed, previous = null) {
       cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier &&
       cached.stroke.primitiveDraft === stroke.primitiveDraft &&
       cached.stroke.pendingPrimitive === stroke.pendingPrimitive &&
+      cached.stroke.recognitionPending === stroke.recognitionPending &&
       cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending &&
        cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) &&
         cached.stroke.comment === stroke.comment && cached.stroke.sketch === stroke.sketch &&
@@ -273,4 +332,4 @@ function restoreLists(request, lists) {
   }
 }
 
-module.exports = { packState, packStateSteps, transferSteps, restoreLists, unpackState, unpackStateSteps, metadataKeys };
+module.exports = { packState, packStateSteps, transferSteps, restoreLists, unpackState, unpackStateSteps, metadataKeys, stageAppend };

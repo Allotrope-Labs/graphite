@@ -26,7 +26,8 @@ function spacingAxis(gesture, x, y) {
 class SpacingTool {
   constructor(host) {
     this.host = host; this.view = host.view; this.defersDocumentWork = true;
-    const menu = this.menu = new ContextMenu(this.view, { label: SPACING_TOOL.title, className: "graphite-spacing-menu", onClose: () => host.deactivate() });
+    const menu = this.menu = new ContextMenu(this.view, { label: SPACING_TOOL.title, className: "graphite-spacing-menu",
+      mount: this.view.spacingMenuHost, onClose: () => host.deactivate() });
     menu.setPage("root", { title: SPACING_TOOL.title, subtitle: "Весь документ · целые штрихи и блоки" });
     menu.node("p", "graphite-spacing-help", "Коснитесь холста и потяните влево, вправо, вверх или вниз. Направление можно менять на ходу.", menu.body);
     this.readout = menu.node("output", "graphite-spacing-readout", "Отпустите перо, чтобы применить и вернуться к письму.", menu.body);
@@ -50,8 +51,10 @@ class SpacingTool {
   pointerDown(event) {
     if (event.button !== 0 || !event.isPrimary) return false;
     if (this.host.gesture) return true;
-    event.preventDefault(); this.view.resetSpaceTaps(); this.view.cancelTimer(); this.view.cancelPreviewWork();
-    if (this.view.engine.getNodes().some(node => !this.view.renderedNodes.has(node.id))) this.view.renderAll();
+    event.preventDefault(); this.view.resetSpaceTaps(); this.view.pauseRecognition();
+    // Recognized text is pinned by NodeViewport. The transform preview mounts
+    // the chosen owners, even when the spacing side extends beyond the pane.
+    if (!this.view.nodeViewport && this.view.engine.getNodes().some(node => !this.view.renderedNodes.has(node.id))) this.view.renderAll();
     const start = this.view.getPoint(event);
     const session = this.view.engine.tools.beginSpacing(start, { boundsForNode: node => this.textBounds(node) });
     this.host.gesture = { pointerId:event.pointerId, start, session, axis:null, axisMotion:{ x:0, y:0, bias:0 } };
@@ -90,11 +93,12 @@ class SpacingTool {
     return true;
   }
 
-  flush() {
+  flush(render = true) {
     const gesture = this.host.gesture;
     if (!gesture?.pending) return;
     gesture.session.update(gesture.pending);
-    gesture.pending = null; this.render();
+    gesture.pending = null;
+    if (render) this.render();
   }
 
   pointerUp(event) {
@@ -103,17 +107,24 @@ class SpacingTool {
     if (event.type === "pointerout") return true;
     if (event.type !== "pointerup") { this.cancelGesture(); return true; }
     event.preventDefault(); this.pointerMove(event);
+    const camera = this.view.flashcards?.layout?.(), height = this.view.surfaceHeight;
     if (this.host.frame !== null) this.host.cancelFrame(this.host.frame);
-    this.host.frame = null; this.flush();
+    // Apply the final packet even if it switches sides. A transient preview
+    // here would be torn down before the browser could paint it.
+    this.host.frame = null; this.flush(false);
     let changed = false;
     try { changed = gesture.session.commit(); }
     catch (error) { gesture.session.cancel(); console.error("Graphite: spacing failed", error); }
     finally {
-      this.host.clearTransformPreview(); this.host.gesture = null; this.host.release(gesture.pointerId);
+      this.host.clearTransformPreview({ rerender: changed, camera }); this.host.gesture = null; this.host.release(gesture.pointerId);
     }
     this.host.deactivate();
-    if (changed) { this.view.adjustHeightToContent(); this.view.renderAll(); this.view.markDirty(); this.view.saveNow(); }
-    this.host.resumeTimer(); return true;
+    if (changed) {
+      this.view.adjustHeightToContent();
+      this.view.renderAll(null, height === this.view.surfaceHeight ? camera : null);
+      this.view.markDirty(); this.view.saveNow();
+    }
+    this.host.resumeRecognition(); return true;
   }
 
   cancelGesture({ releasePointer = true } = {}) {
@@ -122,7 +133,7 @@ class SpacingTool {
     const gesture = this.host.gesture; this.host.gesture = null;
     gesture?.session.cancel(); this.host.clearTransformPreview();
     if (gesture && releasePointer) this.host.release(gesture.pointerId);
-    this.render(); this.host.resumeTimer();
+    this.render(); this.host.resumeRecognition();
   }
 
   keyDown(event) {
@@ -158,7 +169,7 @@ class SpacingTool {
   destroy() {
     this.destroyed = true; this.cancelGesture();
     for (const [type, handler] of this.events) this.menu.doc.removeEventListener(type, handler, true);
-    this.menu.destroy();
+    this.menu.destroy({ animate: !this.view.closing && this.menu.doc === this.view.svg.ownerDocument });
   }
 }
 

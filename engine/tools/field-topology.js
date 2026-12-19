@@ -1,8 +1,26 @@
-const { createId, bboxOfStrokes, rasterizeStroke, pointToBBoxDistanceSq } = require("../geometry");
+const { createId, bboxOfStrokes, unionBBox, rasterizeStroke, pointToBBoxDistanceSq } = require("../geometry");
 const { summarizeCluster } = require("../clustering");
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const point = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+
+// Keep document order, including repeated physical IDs. Unnormalized input
+// may list a stroke in several parts, just as the old filters allowed.
+function splitByPart(strokes,parts) {
+  const buckets=parts.map(()=>[]), owners=new Map();
+  for(let i=0;i<parts.length;i++)for(const id of parts[i].strokeIds){
+    const prior=owners.get(id);
+    if(prior===undefined)owners.set(id,i);
+    else if(prior!==i) return parts.map(part=>{
+      const ids=new Set(part.strokeIds);return strokes.filter(stroke=>ids.has(stroke.id));
+    });
+  }
+  for(const stroke of strokes){
+    const i=owners.get(stroke.id);
+    if(i!==undefined)buckets[i].push(stroke);
+  }
+  return buckets;
+}
 
 function normalizeTopology(raw, strokes) {
   if (!raw || !Array.isArray(raw.parts)) return null;
@@ -68,9 +86,19 @@ function inheritTopology(group) {
   const protectedNodes = group.filter(node => node.topology || node.autoMergeLocked || node.primitive ||
     node.strokes.some(stroke => stroke.primitive));
   if (!protectedNodes.length) return null;
-  const parts = protectedNodes.flatMap(node => topologyOf(node).parts), joins = protectedNodes.flatMap(node => topologyOf(node).joins);
+  const topologies=protectedNodes.map(topologyOf);
+  const parts = topologies.flatMap(t=>t.parts), joins = topologies.flatMap(t=>t.joins);
   const allStrokes = group.flatMap(node => node.strokes);
   const byId = new Map(allStrokes.map(stroke => [stroke.id, stroke]));
+  const boxes=new Map(),changed=new Set();
+  const unique=allStrokes.length===byId.size;
+  const bounds=part=>{
+    if(!boxes.has(part)){
+      const ids=new Set(part.strokeIds);
+      boxes.set(part,bboxOfStrokes(unique?part.strokeIds.map(id=>byId.get(id)):allStrokes.filter(s=>ids.has(s.id))));
+    }
+    return boxes.get(part);
+  };
   for (const node of group.filter(node => !protectedNodes.includes(node))) {
     // Fitted elements stay atomic parts. Nearby handwriting must not become
     // part of a glyph/arrow/container descriptor when the fields merge.
@@ -81,16 +109,21 @@ function inheritTopology(group) {
       const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
       let best = contentParts[0], distance = Infinity;
       for (const part of contentParts) {
-        const bbox = bboxOfStrokes(allStrokes.filter(item => part.strokeIds.includes(item.id)));
+        const bbox = bounds(part);
         const next = pointToBBoxDistanceSq(center.x, center.y, bbox);
         if (next < distance) { best = part; distance = next; }
       }
-      best.strokeIds = best.strokeIds.concat(stroke.id);
-      best.descriptor = { ...best.descriptor };
-      for (const key of ["recognizedText", "recognition", "renderMode"]) delete best.descriptor[key];
-      if (best.descriptor.kind === "text") Object.assign(best.descriptor,
-        summarizeCluster(allStrokes.filter(item => best.strokeIds.includes(item.id))));
+      if(unique)boxes.set(best,unionBBox(bounds(best),stroke.bbox));else boxes.delete(best);
+      best.strokeIds.push(stroke.id);
+      changed.add(best);
     }
+  }
+  if(changed.size){
+    const updates=[...changed],groups=splitByPart(allStrokes,updates);
+    updates.forEach((part,i)=>{
+      for(const key of ['recognizedText','recognition','renderMode'])delete part.descriptor[key];
+      if(part.descriptor.kind==='text')Object.assign(part.descriptor,summarizeCluster(groups[i]));
+    });
   }
   return { parts, joins };
 }
@@ -116,8 +149,9 @@ function remapNodeReferences(nodes, idMap) {
 
 function topologyCells(document, node, options) {
   const cells = new Set();
-  for (const part of node.topology.parts) {
-    const strokes = node.strokes.filter(stroke => part.strokeIds.includes(stroke.id));
+  const groups=splitByPart(node.strokes,node.topology.parts);
+  for (const [i,part] of node.topology.parts.entries()) {
+    const strokes = groups[i];
     const descriptor = { ...part.descriptor, strokes, bbox: bboxOfStrokes(strokes) };
     // The descriptor is ephemeral. The part is stable and the cell cache
     // verifies geometry, layer, barrier policy and grid options independently.
@@ -167,5 +201,5 @@ function partNode(node, part, strokes) {
     bbox: bboxOfStrokes(strokes), createdAt: node.createdAt };
 }
 
-module.exports = { copy, normalizeTopology, topologyOf, partIds, normalizeSeparations, canAutoMerge,
+module.exports = { copy, normalizeTopology, topologyOf, partIds, splitByPart, normalizeSeparations, canAutoMerge,
   inheritTopology, remapNodeReferences, remapSplitReferences, topologyCells, pruneTopology, partNode };

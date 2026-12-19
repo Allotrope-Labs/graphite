@@ -14,8 +14,10 @@ function isFieldContent(stroke) {
 }
 
 function fieldContentStrokes(node) {
-  if (node.topology) return node.topology.parts.flatMap(part => fieldContentStrokes({ ...part.descriptor,
-    strokes: node.strokes.filter(stroke => part.strokeIds.includes(stroke.id)) }));
+  if (node.topology) {
+    const groups=require('./tools/field-topology').splitByPart(node.strokes,node.topology.parts);
+    return node.topology.parts.flatMap((part,i)=>fieldContentStrokes({...part.descriptor,strokes:groups[i]}));
+  }
   if (node.primitive) return CONTENT_PRIMITIVES.has(node.primitive) ? node.strokes : [];
   if (isFieldBarrier(node) || ![undefined, "text", "drawing", "symbol", "shape"].includes(node.kind)) return [];
   return node.strokes.filter(isFieldContent);

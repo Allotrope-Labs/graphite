@@ -2,6 +2,7 @@ const { normalizeSymbol } = require("./symbol-data");
 const { normalizeColor } = require("./color-values");
 const { normalizeCallout } = require("./callouts");
 const { normalizeInk, normalizeInkDynamics } = require("./ink-style");
+const { sealPoints, sealFactors, isSampleBlock } = require('./immutable-settings');
 let idCounter = 0;
 
 function createId(prefix = "id") {
@@ -41,6 +42,8 @@ function normalizePoint(raw) {
 }
 
 function computeBBox(points) {
+  const prepared=preparedBounds.get(points);
+  if(prepared)return {...prepared};
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -83,9 +86,10 @@ function canonicalPoint(point) {
     (keys.length===4 || keys.length===5 && keys[4]==='move' && point.move===true);
 }
 
-function createStroke(rawPoints, options = {}, owned = false) {
+function createStroke(rawPoints, options = {}, owned = false, immutable = owned) {
   const source = Array.isArray(rawPoints) ? rawPoints : [];
-  const points = owned === true && source.every(canonicalPoint) ? source : [];
+  const prepared = immutable && preparedBounds.get(source);
+  const points = prepared || owned === true && source.every(canonicalPoint) ? source : [];
   const ink = normalizeInk(options.ink), dynamics = ink?.penType === "handwriting" ? normalizeInkDynamics(options.inkDynamics, source.length) : null;
   const accepted = dynamics && points !== source ? [] : null;
   if (points !== source) for (let index=0;index<source.length;index++) {
@@ -98,7 +102,12 @@ function createStroke(rawPoints, options = {}, owned = false) {
   if (points.length === 0) {
     return null;
   }
-  const bbox = isValidBBox(options.bbox) ? normalizeBBox(options.bbox) : computeBBox(points);
+  const bbox = isValidBBox(options.bbox) ? normalizeBBox(options.bbox) : prepared ? {...prepared} : computeBBox(points);
+  if (dynamics && points.length !== source.length) dynamics.factors = accepted.map(index => dynamics.factors[index]);
+  if (immutable) {
+    sealPoints(points);
+    if (dynamics) sealFactors(dynamics.factors);
+  }
   return {
     id: typeof options.id === "string" && options.id ? options.id : createId("stroke"),
     points,
@@ -110,13 +119,13 @@ function createStroke(rawPoints, options = {}, owned = false) {
     ...(Array.isArray(options.originIds) ? { originIds: [...new Set(options.originIds.filter(id => typeof id === "string" && id))] } : {}),
     ...(normalizeColor(options.color) ? { color: normalizeColor(options.color) } : {}),
     ...(ink ? { ink } : {}),
-    ...(dynamics ? { inkDynamics: points.length === source.length ? dynamics : { ...dynamics, factors: accepted.map(index => dynamics.factors[index]) } } : {})
+    ...(dynamics ? { inkDynamics: dynamics } : {})
   };
 }
 
-function normalizeStroke(raw, owned = false) {
+function normalizeStroke(raw, owned = false, immutable = owned) {
   if (Array.isArray(raw)) {
-    return createStroke(raw,{},owned);
+    return createStroke(raw,{},owned,immutable);
   }
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.points)) {
     return null;
@@ -132,7 +141,7 @@ function normalizeStroke(raw, owned = false) {
     sketch: raw.sketch,
     checkboxId: raw.checkboxId,
     originIds: raw.originIds
-  },owned);
+  },owned,immutable);
   if (!stroke) return null;
   if (typeof raw.primitive === "string") {
     stroke.primitive = raw.primitive;
@@ -161,6 +170,7 @@ function normalizeStroke(raw, owned = false) {
   const symbol = normalizeSymbol(raw.symbol);
   if (symbol) stroke.symbol = symbol;
   if (raw.preserveInk === true) stroke.preserveInk = true;
+  if (!stroke.primitive && !stroke.preserveInk && !raw.manualTransform && raw.recognitionPending === true) stroke.recognitionPending = true;
   if (!stroke.primitive && raw.writingText === true) stroke.writingText = true;
   if (!stroke.primitive && !stroke.writingText && raw.writingPending === true) stroke.writingPending = true;
   if (raw.manualTransform === true) stroke.manualTransform = true;
@@ -417,26 +427,46 @@ function median(values) {
 }
 
 function computePrincipalAngle(points) {
-  if (!Array.isArray(points) || points.length < 2) {
-    return 0;
+  return Array.isArray(points) ? strokeGroupAngle([{points}]) : 0;
+}
+
+// Keep both sums in exactly the original document/sample order. Only a
+// leading block can contribute a precomputed sum without reassociation.
+function strokeGroupAngle(strokes) {
+  const first=strokes[0]?.points, seeded=preparedStats.get(first);
+  if(strokes.length===1 && seeded?.angle!==undefined)return seeded.angle;
+  let count=0, meanX=seeded?.sumX ?? 0, meanY=seeded?.sumY ?? 0;
+  for(const {points} of strokes){
+    if(!count && seeded){count=points.length;continue;}
+    count+=points.length;
+    const chunks=preparedStats.get(points)?.chunks;
+    if(chunks)for(const xy of chunks){
+      for(let i=0;i<xy.length;i+=2){meanX+=xy[i];meanY+=xy[i+1];}
+    }else for(let i=0;i<points.length;i++){
+      meanX+=points[i].x;meanY+=points[i].y;
+    }
   }
-  let meanX = 0;
-  let meanY = 0;
-  for (const point of points) {
-    meanX += point.x;
-    meanY += point.y;
-  }
-  meanX /= points.length;
-  meanY /= points.length;
+  if(count<2)return 0;
+  meanX /= count;
+  meanY /= count;
   let sxx = 0;
   let syy = 0;
   let sxy = 0;
-  for (const point of points) {
-    const dx = point.x - meanX;
-    const dy = point.y - meanY;
-    sxx += dx * dx;
-    syy += dy * dy;
-    sxy += dx * dy;
+  for (const {points} of strokes) {
+    const chunks=preparedStats.get(points)?.chunks;
+    if(chunks)for(const xy of chunks){
+      for(let i=0;i<xy.length;i+=2){
+        const dx=xy[i]-meanX,dy=xy[i+1]-meanY;
+        sxx+=dx*dx;syy+=dy*dy;sxy+=dx*dy;
+      }
+    }else for(let i=0;i<points.length;i++) {
+      const point=points[i];
+      const dx = point.x - meanX;
+      const dy = point.y - meanY;
+      sxx += dx * dx;
+      syy += dy * dy;
+      sxy += dx * dy;
+    }
   }
   if (sxx + syy === 0) {
     return 0;
@@ -448,6 +478,7 @@ function computePrincipalAngle(points) {
   while (degrees < -90) {
     degrees += 180;
   }
+  if(strokes.length===1 && seeded)seeded.angle=degrees;
   return degrees;
 }
 
@@ -658,32 +689,86 @@ function pointToCell(x, y, cellSize) {
   return [Math.floor(x / cellSize), Math.floor(y / cellSize)];
 }
 
+const preparedBounds = new WeakMap();
+const preparedStats = new WeakMap();
+// Small lines use the original two-pass angle, even for very long strokes.
+// Keep a bounded window of contiguous coordinates for those exact sums. The
+// eviction queue holds no document, stroke, point or history references.
+const ANGLE_CHUNK=1024, MAX_CHUNKS=1024, angleBlocks=[];
+let chunkCount=0, pendingDistances;
+function keepCoordinates(stats,chunks,count){
+  if(!chunks || chunks.length>MAX_CHUNKS)return;
+  while(chunkCount+chunks.length>MAX_CHUNKS){
+    const oldest=angleBlocks.shift();
+    chunkCount-=oldest.chunks.length;
+    oldest.chunks=null;
+  }
+  const tail=count%ANGLE_CHUNK;
+  if(tail)chunks[chunks.length-1]=chunks.at(-1).subarray(0,tail*2);
+  stats.chunks=chunks;
+  chunkCount+=chunks.length;
+  angleBlocks.push(stats);
+}
+function hasPenLift(points) {
+  const stats=preparedStats.get(points);
+  return stats ? stats.moves>0 : points.some(p=>p.move);
+}
+function takePathDistances(points) {
+  const stats=preparedStats.get(points);
+  if(!stats || pendingDistances?.stats!==stats)return;
+  const {distances}=pendingDistances;
+  pendingDistances=undefined;
+  return distances;
+}
+const rasters = new WeakMap();
+// Return a detached Set to callers. The cached raster precedes smoothing,
+// padding, blocking and clipping and has the original insertion order.
 function rasterizeStroke(points, cellSize, sketch = false) {
-  const cells = new Set();
+  if (!isSampleBlock(points)) return rasterizeRaw(points,cellSize,sketch);
+  let entry=rasters.get(points);
+  if (!entry || entry.cellSize!==cellSize || entry.sketch!==!!sketch) {
+    entry={cellSize,sketch:!!sketch,cells:rasterizeRaw(points,cellSize,sketch)};
+    rasters.set(points,entry);
+  }
+  return new Set(entry.cells);
+}
+
+function rasterizeRaw(points, cellSize, sketch) {
   if (!Array.isArray(points) || points.length === 0 || !Number.isFinite(cellSize) || cellSize <= 0) {
-    return cells;
+    return new Set();
   }
-  if (points.some((point, index) => index > 0 && point.move)) {
-    let start = 0;
-    for (let end = 1; end <= points.length; end += 1) {
-      if (end < points.length && !points[end].move) continue;
-      for (const key of rasterizeStroke(points.slice(start, end), cellSize, sketch)) cells.add(key);
-      start = end;
+  const state = new StrokeRaster(cellSize,sketch);
+  for (const point of points) state.add(point);
+  return state.finish();
+}
+
+// A subpath has its own length threshold and fallback seed even when
+// another subpath already covered the very same cells.
+class StrokeRaster {
+  constructor(cellSize,sketch) {
+    this.cellSize=cellSize;
+    this.threshold=cellSize*(sketch ? .75 : .4);
+    this.cells=new Set();
+    this.lengths=new Map();
+  }
+  add(b) {
+    const a=this.last;
+    if (!a || b.move) {
+      if (a) this.finish();
+      this.first=this.last=b;
+      this.hit=false;
+      this.cx=this.cy=NaN;
+      this.key=null;
+      this.lengths.clear();
+      return;
     }
-    return cells;
-  }
-  // Measure ink length inside each cell, retaining one seed for dots and short marks.
-  const lengths = new Map();
-  const threshold = cellSize * (sketch ? 0.75 : 0.4);
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const a = points[i];
-    const b = points[i + 1];
-    if (b.move) continue;
+    this.last=b;
+    const {cellSize,lengths,threshold,cells}=this;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const length = Math.hypot(dx, dy);
-    if (!length) continue;
-    let [cx, cy] = pointToCell(a.x, a.y, cellSize);
+    if (!length) return;
+    let cx = Math.floor(a.x / cellSize), cy = Math.floor(a.y / cellSize);
     const sx = Math.sign(dx), sy = Math.sign(dy);
     const stepX = dx ? cellSize / Math.abs(dx) : Infinity;
     const stepY = dy ? cellSize / Math.abs(dy) : Infinity;
@@ -693,10 +778,18 @@ function rasterizeStroke(points, cellSize, sketch = false) {
     while (t < 1) {
       const next = Math.min(1, nextX, nextY);
       if (next > t) {
-        const key = cellKey(cx, cy);
-        const covered = (lengths.get(key) || 0) + (next - t) * length;
-        lengths.set(key, covered);
-        if (covered + 1e-8 >= threshold) cells.add(key);
+        // Consecutive samples usually stay in the same cell. Flush on exit
+        // so a return visit resumes the exact sum in first-visit order.
+        if (cx !== this.cx || cy !== this.cy) {
+          if (this.key !== null) lengths.set(this.key, this.covered);
+          this.cx=cx; this.cy=cy; this.key=cellKey(cx, cy);
+          this.covered=lengths.get(this.key) || 0;
+          this.admitted=false;
+        }
+        this.covered += (next - t) * length;
+        if (!this.admitted && this.covered + 1e-8 >= threshold) {
+          this.admitted=this.hit=true; cells.add(this.key);
+        }
       }
       if (next === 1) break;
       // Cross both axes at a corner, avoiding zero-length side voxels.
@@ -707,15 +800,95 @@ function rasterizeStroke(points, cellSize, sketch = false) {
       t = next;
     }
   }
-  if (!cells.size) {
-    let seed = cellKey(...pointToCell(points[0].x, points[0].y, cellSize)), longest = 0;
-    for (const [key, length] of lengths) if (length > longest) { seed = key; longest = length; }
-    cells.add(seed);
+  finish() {
+    if (!this.hit && this.first) {
+      if (this.key !== null) this.lengths.set(this.key, this.covered);
+      let seed = cellKey(...pointToCell(this.first.x,this.first.y,this.cellSize)), longest = 0;
+      for (const [key,length] of this.lengths) if (length>longest) { seed=key; longest=length; }
+      this.cells.add(seed);
+    }
+    return this.cells;
   }
-  return cells;
+}
+
+// The view appends only samples already accepted by smoothing. Keep its
+// mutable preview separate from the canonical version passed to addStroke.
+function prepareInk(cellSize,sketch=false) {
+  const raster=new StrokeRaster(cellSize,sketch), points=[];
+  const bbox={minX:Infinity,minY:Infinity,maxX:-Infinity,maxY:-Infinity};
+  let moves=0, valid=true, finished=false, sumX=0, sumY=0, chunks=null;
+  let distances=sketch?null:[0];
+  const moment={n:0,x:0,y:0,xx:0,yy:0,xy:0};
+  return {
+    add(raw) {
+      if(finished)throw new Error('Cannot append to finished ink');
+      const point=normalizePoint(raw);
+      if (!point) {valid=false;return;}
+      const previous=points[points.length-1];
+      if(point.move || points.length>=MAX_CHUNKS*ANGLE_CHUNK)distances=null;
+      if(distances && previous)distances.push(distances[points.length-1]+Math.hypot(point.x-previous.x,point.y-previous.y));
+      sumX+=point.x;sumY+=point.y;
+      // Same update and operation order as accumulate(m,{n:1,...}) for
+      // a long line crossing the 16-stroke threshold in clustering.js.
+      const dx=point.x-moment.x,dy=point.y-moment.y,n=moment.n+1,w=moment.n/n;
+      moment.xx+=dx*dx*w;moment.yy+=dy*dy*w;moment.xy+=dx*dy*w;
+      moment.x+=dx/n;moment.y+=dy/n;moment.n=n;
+      if(points.length===ANGLE_CHUNK){
+        const xy=new Float64Array(2*ANGLE_CHUNK);
+        for(let i=0;i<ANGLE_CHUNK;i++){xy[i*2]=points[i].x;xy[i*2+1]=points[i].y;}
+        chunks=[xy];
+      }
+      if(points.length===MAX_CHUNKS*ANGLE_CHUNK)chunks=null;
+      if(chunks){
+        const j=2*(points.length%ANGLE_CHUNK);
+        if(!j)chunks.push(new Float64Array(2*ANGLE_CHUNK));
+        const xy=chunks[chunks.length-1];xy[j]=point.x;xy[j+1]=point.y;
+      }
+      points.push(Object.freeze(point));
+      if (point.move) moves++;
+      if(point.x<bbox.minX)bbox.minX=point.x;
+      if(point.y<bbox.minY)bbox.minY=point.y;
+      if(point.x>bbox.maxX)bbox.maxX=point.x;
+      if(point.y>bbox.maxY)bbox.maxY=point.y;
+      raster.add(point);
+    },
+    finish(raw) {
+      if (!valid || !points.length || points.length!==raw?.length) return raw;
+      // An edit can replace coordinates without changing the packet length.
+      // Compare only this contact. Normalize tuples and optional values on
+      // mismatch so they use the same defaults as createStroke.
+      for(let i=0;i<points.length;i++){
+        const p=raw[i],q=points[i];
+        if(p && p.x===q.x && p.y===q.y && p.t===q.t && p.pressure===q.pressure &&
+           (p.move===true)===!!q.move)continue;
+        const normalized=normalizePoint(p);
+        if(!normalized || normalized.x!==q.x || normalized.y!==q.y || normalized.t!==q.t ||
+           normalized.pressure!==q.pressure || normalized.move!==q.move)return raw;
+      }
+      if(finished)return points;
+      finished=true;
+      sealPoints(points,moves);
+      preparedBounds.set(points,bbox);
+      const stats={moves,sumX,sumY,moment:Object.freeze(moment)};
+      preparedStats.set(points,stats);
+      keepCoordinates(stats,chunks,points.length);
+      // Only the most recent contact can benefit from immediate resampling.
+      // The angle FIFO must not retain unused distance arrays for old lines.
+      pendingDistances=distances && chunks ? {stats,distances} : undefined;
+      distances=chunks=null;
+      rasters.set(points,{cellSize,sketch:!!sketch,cells:raster.finish()});
+      return points;
+    }
+  };
 }
 
 function dilateCellSet(cells, radiusCells) {
+  if(!Number.isFinite(radiusCells))return new Set(cells);
+  const radius=Math.round(radiusCells);
+  if(cells instanceof Set && cells.size>=64 && cells.size<=32768 && radius>0 && radius<=16){
+    const result=closeLocalCells(cells,radius,true);
+    if(result)return result;
+  }
   return require('./cooperative').drain(dilateCellSteps(cells,radiusCells));
 }
 
@@ -777,7 +950,7 @@ function closeCellSet(cells, radiusCells) {
 // Small fields account for most grid rebuilding. Keep the expanded footprint in
 // a bounded byte array instead of allocating string keys for every neighbour.
 // The insertion order of the original dilation is significant to grid owners.
-function closeLocalCells(cells, radius) {
+function closeLocalCells(cells, radius, dilationOnly=false) {
   let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
   const points = [];
   for (const key of cells) {
@@ -806,6 +979,7 @@ function closeLocalCells(cells, radius) {
   const closed = new Set();
   next: for (let i=0;i<count;i++) {
     const p = order[i], x = Math.floor(p/height), y = p%height;
+    if(dilationOnly){closed.add(cellKey(left+(x-radius),top+(y-radius)));continue;}
     if (x<radius || x>=width-radius || y<radius || y>=height-radius) continue;
     for (let dx=-radius;dx<=radius;dx++) {
       const centre = p+dx*height;
@@ -914,7 +1088,9 @@ function blockCellSet(cells, options = {}) {
   for (let pass = 0; pass < passes; pass += 1) {
     const before = result.size;
     result = fillLCorners(result);
-    result = bridgeCellRuns(result, maxGapCells);
+    const corners=result;
+    result = bridgeCellRuns(corners, maxGapCells);
+    options.stages?.push({corners,cells:result});
     if (result.size === before) {
       break;
     }
@@ -1000,6 +1176,19 @@ function mergeCellRuns(cells) {
   return runs;
 }
 
+function runsFromPairs(pairs) {
+  const runs=[];
+  let run;
+  for(const pair of pairs || []) {
+    if(!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1]) ||
+       run && (pair[1]<run.cy || pair[1]===run.cy && pair[0]<=run.end))return mergeCellRuns(pairsToCellSet(pairs));
+    const [x,cy]=pair;
+    if(run && cy===run.cy && x===run.end+1)run.end=x;
+    else runs.push(run={cy,start:x,end:x});
+  }
+  return runs;
+}
+
 module.exports = {
   normalizeArrow,
   bboxCenter,
@@ -1020,6 +1209,10 @@ module.exports = {
   closestPointsBetweenSegments,
   computeBBox,
   computePrincipalAngle,
+  strokeGroupAngle,
+  preparedMoment:points=>preparedStats.get(points)?.moment,
+  hasPenLift,
+  takePathDistances,
   createId,
   createStroke,
   dilateCellSet,
@@ -1032,6 +1225,7 @@ module.exports = {
   isValidBBox,
   median,
   mergeCellRuns,
+  runsFromPairs,
   normalizePoint,
   normalizeStroke,
   pairsToCellSet,
@@ -1039,6 +1233,7 @@ module.exports = {
   pointInBBox,
   pointToBBoxDistanceSq,
   pointToCell,
+  prepareInk,
   rasterizeStroke,
   strokeDistance,
   strokeDistanceSq,

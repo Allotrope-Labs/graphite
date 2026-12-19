@@ -257,4 +257,4 @@ function* recognizeSymbolSteps(document, matcher, options = {}) {
   return changed;
 }
 
-module.exports = { SymbolMatcher, recognizeSymbolStrokes, recognizeSymbolSteps, cleanSymbolPaths, symbolReplacement };
+module.exports = { SymbolMatcher, recognizeSymbolStrokes, recognizeSymbolSteps, cleanSymbolPaths, symbolReplacement, MAX_GAP_MS };

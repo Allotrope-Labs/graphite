@@ -1,4 +1,5 @@
 const { StrokeSpatialIndex, visualInk } = require('../engine/stroke-selection');
+const { parseCellKey } = require('../engine/geometry');
 
 function include(box, other) {
   if (!other) return;
@@ -18,12 +19,39 @@ class NodeViewport {
 
   *populate() {
     for (const [i,node] of this.document.nodes.entries()) {
-      this.order.set(node,i);
-      if (node.renderMode === 'text' || !node.bbox) this.pinned.push(node);
-      else { this.boxes.set(node,this.bounds(node)); this.index.add(node); }
+      this.add(node,i);
       if (i%64===63) yield;
     }
     return this;
+  }
+
+  add(node,position) {
+    this.order.set(node,position);
+    if (node.renderMode === 'text' || !node.bbox) this.pinned.push(node);
+    else { this.boxes.set(node,this.bounds(node)); this.index.add(node); }
+  }
+
+  remove(node) {
+    if (this.boxes.has(node)) this.index.remove(node);
+    else this.pinned=this.pinned.filter(item=>item!==node);
+    this.boxes.delete(node);this.order.delete(node);
+  }
+
+  append({node,stroke,created,cells,surface,oldMode}) {
+    if (created || !this.order.has(node)) return this.add(node,this.document.content.offsets.get(node));
+    if (surface==='replace' || oldMode==='text') {
+      const order=this.order.get(node);
+      this.remove(node);return this.add(node,order);
+    }
+    const previous=this.boxes.get(node);
+    if (!previous) return;
+    const box={...previous},size=node.vdb.cellSize,padding=node.vdb.paddingCells;
+    include(box,visualInk(stroke).bbox);
+    for(const key of cells){
+      const [x,y]=parseCellKey(key);
+      include(box,{minX:(x-padding)*size,minY:(y-padding)*size,maxX:(x+1+padding)*size,maxY:(y+1+padding)*size});
+    }
+    this.boxes.set(node,box);this.index.relocate(node,previous);
   }
 
   bounds(node) {

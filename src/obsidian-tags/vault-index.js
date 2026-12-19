@@ -79,6 +79,12 @@ class VaultTagIndex {
     // Neither a failed save nor an external edit may publish speculative tags.
     const index = document._content;
     const projection = tagProjection(document.serializationData(),index?.valid(document) ? index.aliases : null);
+    return this.prepareImage(file,projection,binary,raw);
+  }
+  // FileView's codec computed this projection from the serialized revision.
+  // The live document may already be newer. read() verifies the bytes before
+  // publishing any tags or backlinks, including on a competing modify event.
+  prepareImage(file,projection,binary,raw=null) {
     const snapshot = {path:file.path,raw,projection,binary};
     this.writes.set(file,new WeakRef(snapshot));
     return snapshot;

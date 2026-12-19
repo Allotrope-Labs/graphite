@@ -47,7 +47,7 @@ class StrokeSpatialIndex {
         this.buckets.get(key).push(stroke);
       }
   }
-  relocate(stroke, previous) {
+  remove(stroke, previous=this.bounds(stroke)) {
     const range=this.range(previous);
     if (!range.every(Number.isSafeInteger) || (range[2]-range[0]+1)*(range[3]-range[1]+1)>2048) {
       this.large=this.large.filter(value=>value!==stroke);
@@ -58,6 +58,9 @@ class StrokeSpatialIndex {
       if (i!==-1) bucket.splice(i,1);
       if (!bucket.length) this.buckets.delete(key);
     }
+  }
+  relocate(stroke, previous) {
+    this.remove(stroke,previous);
     this.add(stroke);
   }
   range(box) { return [Math.floor(box.minX / this.size), Math.floor(box.minY / this.size),

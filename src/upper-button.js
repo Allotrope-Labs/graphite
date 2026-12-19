@@ -17,9 +17,17 @@ class UpperButton {
 
   cancel() {
     if (!this.press) return;
+    this.stopWarmup(this.press);
     if (this.press.timer != null) this.clock.clearTimeout(this.press.timer);
     this.press = null;
     this.view.toolHost?.endQuickEdit();
+  }
+
+  stopWarmup(press) {
+    if (press.warmTimer != null) this.clock.clearTimeout(press.warmTimer);
+    if (press.warmFrame != null) this.clock.cancelAnimationFrame(press.warmFrame);
+    press.warmTimer = press.warmFrame = null;
+    this.view.debugSvg?.classList.remove('is-preparing');
   }
 
   available() {
@@ -41,9 +49,19 @@ class UpperButton {
         press.timer = this.clock.setTimeout(hold, Math.ceil(remaining));
         return;
       }
+      this.stopWarmup(press);
       if (!this.available() || !this.view.toolHost?.beginQuickEdit()) this.cancel();
     };
     press.timer = this.clock.setTimeout(hold, HOLD_MS);
+    if (this.view.vdbVisible || !this.view.warmVdb) return;
+    const document=this.view.engine.document;
+    const warm=()=>{
+      press.warmTimer=press.warmFrame=null;
+      if (this.press!==press || press.timer==null || this.view.engine.document!==document ||
+          this.clock.performance.now()-press.started>=HOLD_MS || !this.available() || press.contact!==null) return;
+      if (this.view.warmVdb()) press.warmFrame=this.clock.requestAnimationFrame(warm);
+    };
+    press.warmTimer=this.clock.setTimeout(warm,110);
   }
 
   release(event) {
@@ -52,6 +70,7 @@ class UpperButton {
     // A lagging duplicate release must not extend a tap past the deadline.
     // Use the actual input interval if the UI thread delivered the up late.
     if (press.timer != null) {
+      this.stopWarmup(press);
       this.clock.clearTimeout(press.timer);
       press.timer = null;
       const now = this.clock.performance.now();

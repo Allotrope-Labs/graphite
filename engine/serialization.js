@@ -4,6 +4,42 @@ const {isImmutableSettings} = require('./immutable-settings');
 // geometry and sidecars, but may change record keys and stroke order in place.
 const records = new WeakMap();
 const profiles = new WeakMap();
+const savedNodes = new WeakMap();
+const savedPages = new WeakMap();
+const {changedSlots}=require('./field-revisions');
+
+// Detach record keys and ordering before the first yield. Geometry and
+// sidecars are replaced wholesale. Keep cache hits for unchanged fields.
+function stableNode(node) {
+  const prior=savedNodes.get(node);
+  if(prior && matches(node,prior.node) && node.strokes.length===prior.strokes.length &&
+     node.strokes.every((s,i)=>matches(s,prior.strokes[i])))return prior.copy;
+  const copy={...node,strokes:node.strokes.map(s=>({...s}))};
+  savedNodes.set(node,{node:snapshot(node),strokes:node.strokes.map(snapshot),copy});
+  return copy;
+}
+function snapshotNodes(nodes,revision) {
+  if(!revision || revision.page.nodes!==nodes)return nodes.map(stableNode);
+  const previous=savedPages.get(revision.page);
+  const slots=changedSlots(nodes,previous?.revision,revision);
+  if(slots && !slots.length)return previous.copy;
+  // The old array may still be encoding on a different turn of the event loop.
+  const copy=slots ? previous.copy.slice() : nodes.map(stableNode);
+  if(slots)for(const i of slots)copy[i]=stableNode(nodes[i]);
+  savedPages.set(revision.page,{revision,copy});
+  return copy;
+}
+function stableSnapshot(data,revision) {
+  const copy={...data};
+  for(const [key,value] of Object.entries(copy)) {
+    if(!value || typeof value!=='object' || isImmutableSettings(value))continue;
+    if(key==='nodes')copy.nodes=snapshotNodes(value,revision);
+    else if(key==='wetStrokes'||key==='highlights')copy[key]=value.map(s=>({...s}));
+    else if(key==='contentReserves')copy[key]=value.map(r=>stableSnapshot(r));
+    else copy[key]=structuredClone(value);
+  }
+  return copy;
+}
 
 // A large page normally consists almost entirely of two arrays of independent
 // records. Split only between records. Leave number parsing, escape handling
@@ -171,6 +207,24 @@ function* serializeSteps(data,blocks) {
   return out.finish();
 }
 
+// One Unicode label can force the Windows text adapter to transcode an
+// entire large page synchronously inside Vault.process. Escape UTF-16 units
+// in complete JSON tokens, preserving even supplementary characters.
+function* asciiJSON(blocks) {
+  const {Buffer}=require('buffer');
+  let result='';
+  for(let i=0;i<blocks.length;i++){
+    const part=blocks[i];
+    if(/[^\x00-\x7f]/.test(part)){
+      const ascii=part.replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+      // Slices of the old two-byte string can keep the full rope two-byte.
+      blocks[i]=Buffer.from(ascii,'ascii').toString('latin1');
+    }
+    result+=blocks[i];yield;
+  }
+  return result;
+}
+
 // Encode complete JSON tokens before the host needs a contiguous byte buffer.
 // Slicing the final string here would flatten the entire rope on V8.
 function* encodeUtf8(blocks) {
@@ -193,4 +247,4 @@ function* encodeUtf8(blocks) {
   return result.buffer;
 }
 
-module.exports={serializeSteps,encodeUtf8,parseSteps};
+module.exports={serializeSteps,encodeUtf8,asciiJSON,parseSteps,stableSnapshot};

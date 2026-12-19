@@ -1,4 +1,4 @@
-const { InkPathSegments, strokePathData } = require("./stroke-path");
+const { InkPathSegments, strokePathData, smoothDisplayTurn, svgNumber } = require("./stroke-path");
 const { baseStrokeWidth, isHandwriting } = require("../engine/ink-style");
 
 const OUTLINE_TOLERANCE = .015;
@@ -26,6 +26,18 @@ function diskPath(point, radius) {
     + ` A ${r} ${r} 0 1 1 ${number(point.x + radius)} ${number(point.y)} Z`;
 }
 
+// Pack four digits per lookup. Skip leading zeroes in the integer part and
+// trim trailing zeroes in the fraction by advancing only the used bytes.
+let digitTable;
+function decimalTable() {
+  const digits=new Uint32Array(10000),lengths=new Uint8Array(10000);
+  for(let i=0;i<10000;i++){
+    digits[i]=0x30303030+(i/1000|0)+((i/100|0)%10<<8)+((i/10|0)%10<<16)+(i%10<<24);
+    lengths[i]=i%10?4:i%100?3:i%1000?2:1;
+  }
+  return {digits,lengths};
+}
+
 // During a scale gesture every radius changes. Writing the same SVG tokens
 // into one reusable ASCII block avoids a string and a rope per coordinate.
 // Only use fixed-point formatting where four decimal places are exact in
@@ -33,6 +45,8 @@ function diskPath(point, radius) {
 class OutlineBuffer {
   constructor() {
     this.bytes = new Uint8Array(32768);
+    this.words = new DataView(this.bytes.buffer);
+    this.table = digitTable ||= decimalTable();
     this.decoder = new TextDecoder();
     this.reset();
   }
@@ -45,42 +59,63 @@ class OutlineBuffer {
     for (let i = 0; i < s.length; i++) this.bytes[this.length++] = s.charCodeAt(i);
   }
   coordinate(value) {
-    let fixed = Math.round(value * 10000);
+    this.fixed(Math.round(value * 10000));
+  }
+  fixed(fixed) {
     if (!(Math.abs(fixed) < 1e12)) return this.text(String(fixed / 10000));
     const out = this.bytes;
     let n = this.length;
     if (fixed < 0) { out[n++] = 45; fixed = -fixed; }
-    const whole = Math.floor(fixed / 10000);
-    // Constant integer divisors on the hot path, including leading zeroes
-    // after the decimal point. Large page offsets are less common.
+    const whole = (fixed / 10000)|0;
+    const {digits,lengths}=this.table;
     if (whole >= 10000) {
-      let place = 10000;
-      while (place * 10 <= whole) place *= 10;
-      for (; place >= 10000; place /= 10) out[n++] = 48 + Math.floor(whole / place) % 10;
+      const high=whole/10000|0,skip=high<10?3:high<100?2:high<1000?1:0;
+      this.words.setUint32(n,digits[high]>>>(skip*8),true);n+=4-skip;
+      this.words.setUint32(n,digits[whole%10000],true);n+=4;
+    } else {
+      const skip=whole<10?3:whole<100?2:whole<1000?1:0;
+      this.words.setUint32(n,digits[whole]>>>(skip*8),true);n+=4-skip;
     }
-    if (whole >= 1000) out[n++] = 48 + Math.floor(whole / 1000) % 10;
-    if (whole >= 100) out[n++] = 48 + Math.floor(whole / 100) % 10;
-    if (whole >= 10) out[n++] = 48 + Math.floor(whole / 10) % 10;
-    out[n++] = 48 + whole % 10;
     const fraction = fixed - whole * 10000;
     if (fraction) {
       out[n++] = 46;
-      out[n++] = 48 + Math.floor(fraction / 1000);
-      if (fraction % 1000) out[n++] = 48 + Math.floor(fraction / 100) % 10;
-      if (fraction % 100) out[n++] = 48 + Math.floor(fraction / 10) % 10;
-      if (fraction % 10) out[n++] = 48 + fraction % 10;
+      this.words.setUint32(n,digits[fraction],true);n+=lengths[fraction];
     }
     this.length = n;
   }
   point(x, y) { this.coordinate(x); this.bytes[this.length++] = 32; this.coordinate(y); }
+  centerlinePoint(x, y) {
+    // InkPath rounds to thousandths, sweeps to ten-thousandths. Convert
+    // the integer only after rounding, including at negative half ties.
+    if (Math.abs(x)<1e8) this.fixed(Math.round(x*1000)*10); else this.text(String(svgNumber(x)));
+    this.bytes[this.length++] = 32;
+    if (Math.abs(y)<1e8) this.fixed(Math.round(y*1000)*10); else this.text(String(svgNumber(y)));
+  }
+  repeat(start,end) {
+    const bytes=this.bytes;
+    let n=this.length;
+    for(let i=start;i<end;i++)bytes[n++]=bytes[i];
+    this.length=n;
+  }
   begin() {
     // A sweep contains 14 numbers (at most 25 ASCII bytes each) and flags.
     if (this.length + 512 > this.bytes.length) this.flush();
     if (this.length || this.prefix) this.bytes[this.length++] = 32;
   }
-  arc(radius, large, x, y) {
-    this.text(' A '); this.point(radius, radius);
-    this.text(large ? ' 0 1 1 ' : ' 0 0 1 '); this.point(x, y);
+  command(code) {
+    const out=this.bytes,n=this.length;
+    out[n]=32;out[n+1]=code;out[n+2]=32;this.length=n+3;
+  }
+  arc(radius, large) {
+    this.command(65); // A
+    const start=this.length;
+    this.coordinate(radius);
+    const end=this.length;
+    this.bytes[this.length++]=32;
+    this.repeat(start,end);
+    const out=this.bytes,n=this.length;
+    out[n]=32;out[n+1]=48;out[n+2]=32;out[n+3]=large?49:48;
+    out[n+4]=32;out[n+5]=49;out[n+6]=32;this.length=n+7;
   }
   data() { this.flush(); return this.prefix; }
 }
@@ -104,11 +139,14 @@ function diskSweep(a, b, width, buffer) {
   const mx = ux * q + uy * side, my = uy * q - ux * side;
   if (buffer) {
     const x = a.x + ra * mx, y = a.y + ra * my;
-    buffer.begin(); buffer.text('M '); buffer.point(x,y);
-    buffer.text(' L '); buffer.point(b.x + rb * mx, b.y + rb * my);
-    buffer.arc(rb, q < 0, b.x + rb * nx, b.y + rb * ny);
-    buffer.text(' L '); buffer.point(a.x + ra * nx, a.y + ra * ny);
-    buffer.arc(ra, q > 0, x, y); buffer.text(' Z');
+    buffer.begin(); buffer.text('M ');
+    const start=buffer.length;
+    buffer.point(x,y);
+    const end=buffer.length;
+    buffer.command(76); buffer.point(b.x + rb * mx, b.y + rb * my);
+    buffer.arc(rb, q < 0); buffer.point(b.x + rb * nx, b.y + rb * ny);
+    buffer.command(76); buffer.point(a.x + ra * nx, a.y + ra * ny);
+    buffer.arc(ra, q > 0); buffer.repeat(start,end); buffer.text(' Z');
     return;
   }
   const aTop = { x: a.x + ra * nx, y: a.y + ra * ny }, bTop = { x: b.x + rb * nx, y: b.y + rb * ny };
@@ -118,12 +156,16 @@ function diskSweep(a, b, width, buffer) {
     + ` L ${xy(aTop)} A ${number(ra)} ${number(ra)} 0 ${q > 0 ? 1 : 0} 1 ${xy(aBottom)} Z`;
 }
 
-function flattenQuadratic(from, control, to, width, emit, tolerance, depth = 0) {
+function flatEnough(from, control, to, width, tolerance) {
   // Difference between a quadratic and its chord is bounded by this midpoint
   // error. Include radius variation in subdivision so thin extrema are kept.
   const error = Math.hypot(from.x + to.x - 2 * control.x, from.y + to.y - 2 * control.y) / 4;
   const radiusError = Math.abs(from.factor + to.factor - 2 * control.factor) * width / 8;
-  if (depth >= MAX_CURVE_DEPTH || error + radiusError <= tolerance) { emit(from, to); return; }
+  return error + radiusError <= tolerance;
+}
+
+function flattenQuadratic(from, control, to, width, emit, tolerance, depth = 0) {
+  if (depth && (depth >= MAX_CURVE_DEPTH || flatEnough(from,control,to,width,tolerance))) { emit(from, to); return; }
   const a = midpoint(from, control), b = midpoint(control, to), mid = midpoint(a, b);
   flattenQuadratic(from, a, mid, width, emit, tolerance, depth + 1);
   flattenQuadratic(mid, b, to, width, emit, tolerance, depth + 1);
@@ -138,15 +180,107 @@ function segmentOutline(segment, width, bounds, tolerance = OUTLINE_TOLERANCE, b
     buffer.begin(); buffer.text(disk); return '';
   }
   let result = "";
+  if(segment.type!=='Q'||flatEnough(segment.from,segment.control,segment.to,width,tolerance)){
+    const a=segment.from,b=segment.to;
+    include(bounds,a,width*clampFactor(a.factor)/2);include(bounds,b,width*clampFactor(b.factor)/2);
+    return boundsOnly?'':diskSweep(a,b,width,buffer);
+  }
   const emit = (a, b) => {
     include(bounds, a, width * clampFactor(a.factor) / 2); include(bounds, b, width * clampFactor(b.factor) / 2);
     if (boundsOnly) return;
     if (buffer) diskSweep(a, b, width, buffer);
     else result += (result ? " " : "") + diskSweep(a, b, width);
   };
-  if (segment.type === "Q") flattenQuadratic(segment.from, segment.control, segment.to, width, emit, tolerance);
-  else emit(segment.from, segment.to);
+  flattenQuadratic(segment.from, segment.control, segment.to, width, emit, tolerance);
   return result;
+}
+
+// The model and stroke width are frozen during a gesture. A translation can
+// reuse the original SVG only when *all* rounded local commands agree. Even
+// integral translations can change a midpoint or a corner at a rounding tie.
+function sameTranslatedPath(points, dx, dy) {
+  let a={x:0,y:0},b={x:0,y:0},c={x:0,y:0}, count=0;
+  for (let i=0;i<points.length;i++) {
+    const p=points[i];
+    if (!Number.isFinite(p?.x) || !Number.isFinite(p.y)) return false;
+    if (p.move) count=0;
+    c.x=p.x+dx;c.y=p.y+dy;
+    if (svgNumber(c.x)-dx!==svgNumber(p.x) || svgNumber(c.y)-dy!==svgNumber(p.y)) return false;
+    if (!count && (!points[i+1] || points[i+1].move) && svgNumber(c.x+.01)-dx!==svgNumber(p.x+.01)) return false;
+    if (count) {
+      const prev=points[i-1];
+      if (svgNumber((b.x+c.x)/2)-dx!==svgNumber((prev.x+p.x)/2) ||
+          svgNumber((b.y+c.y)/2)-dy!==svgNumber((prev.y+p.y)/2)) return false;
+      if (count>1 && smoothDisplayTurn(a,b,c)!==smoothDisplayTurn(points[i-2],prev,p)) return false;
+    }
+    const tmp=a;a=b;b=c;c=tmp;count++;
+  }
+  return true;
+}
+
+function scratchPoint() { return {x:0,y:0,factor:1}; }
+function splitPoint(out,a,b) {
+  out.x=(a.x+b.x)/2;out.y=(a.y+b.y)/2;out.factor=(a.factor+b.factor)/2;
+}
+
+// One scratch pad per active tool, independent of the number of strokes.
+// Stream the same centerline, subdivision and tangent sweeps into the SVG
+// buffer without building segment objects or updating the document cache.
+class PreviewOutline {
+  constructor() {
+    this.buffer=new OutlineBuffer();
+    this.work=Array.from({length:MAX_CURVE_DEPTH},()=>[scratchPoint(),scratchPoint(),scratchPoint()]);
+    this.samples=Array.from({length:3},scratchPoint);
+    this.local=Array.from({length:3},scratchPoint);
+  }
+  curve(a,b,c,depth) {
+    if (depth>=MAX_CURVE_DEPTH || flatEnough(a,b,c,this.width,this.tolerance)) {
+      diskSweep(a,c,this.width,this.buffer);return;
+    }
+    const row=this.work[depth],left=row[0],mid=row[1],right=row[2];
+    splitPoint(left,a,b);splitPoint(right,b,c);splitPoint(mid,left,right);
+    this.curve(a,left,mid,depth+1);this.curve(mid,right,c,depth+1);
+  }
+  point(out,x,y,factor) {
+    out.x=(svgNumber(x)-this.tx)/this.scale;
+    out.y=(svgNumber(y)-this.ty)/this.scale;
+    out.factor=factor;
+  }
+  path(stroke,width,scale,tx,ty,original) {
+    const {points}=stroke;
+    if (scale===1 && original!=null && Number.isInteger(tx*1000) && Number.isInteger(ty*1000) &&
+        sameTranslatedPath(points,tx,ty)) return original;
+    const buffer=this.buffer, factors=strokeFactors(stroke);
+    this.scale=scale;this.tx=tx;this.ty=ty;
+    this.width=widthValue(width)/Math.abs(scale);this.tolerance=OUTLINE_TOLERANCE/Math.abs(scale);
+    let [a,b,c]=this.samples, [from,to,control]=this.local, count=0;
+    buffer.reset();
+    for (let i=0;i<=points.length;i++) {
+      const p=points[i];
+      if (i<points.length && (!Number.isFinite(p?.x) || !Number.isFinite(p.y))) continue;
+      if (count && (!p || p.move)) {
+        this.point(to,count===1?b.x+.01:b.x,b.y,b.factor);
+        diskSweep(from,to,this.width,buffer);count=0;
+      }
+      if (!p) break;
+      c.x=p.x*scale+tx;c.y=p.y*scale+ty;c.factor=clampFactor(factors[i] ?? 1);
+      if (!count) {
+        this.point(to,c.x,c.y,c.factor);
+        buffer.begin();buffer.text(diskPath(to,this.width*c.factor/2));
+      } else {
+        this.point(to,(b.x+c.x)/2,(b.y+c.y)/2,(b.factor+c.factor)/2);
+        if (count===1) diskSweep(from,to,this.width,buffer);
+        else {
+          this.point(control,b.x,b.y,b.factor);
+          if (smoothDisplayTurn(a,b,c)) this.curve(from,control,to,0);
+          else { diskSweep(from,control,this.width,buffer);diskSweep(control,to,this.width,buffer); }
+        }
+      }
+      const prev=a;a=b;b=c;c=prev;
+      const tmp=from;from=to;to=tmp;count++;
+    }
+    return buffer.data();
+  }
 }
 
 class InkOutlinePath {
@@ -173,6 +307,11 @@ class InkOutlinePath {
     this.buffer?.reset();
     this.segmentIndex = 0;
     for (let i = 0; i < points.length; i++) this.add(points[i], factors[i] ?? 1, true);
+    if(this.buffer && options.complete){
+      for(const segment of this.centerline.tail())this.outline(segment,this.tailBounds);
+      this.prefix=this.buffer.data();this.buffer=null;
+      return;
+    }
     // The tail is replaced by the next sample when callers keep appending.
     // Keep it separate from the immutable prefix even in buffered builds.
     if (this.buffer) {
@@ -187,8 +326,10 @@ class InkOutlinePath {
     if (!this.transformed) return segment;
     const local = point => ({ x: (point.x - this.translateX) / this.scale,
       y: (point.y - this.translateY) / this.scale, factor: point.factor });
-    return { type: segment.type, to: local(segment.to), ...(segment.from ? { from: local(segment.from) } : {}),
-      ...(segment.control ? { control: local(segment.control) } : {}) };
+    const from=segment.from===this.previousTo?this.previousLocal:segment.from && local(segment.from);
+    this.previousTo=segment.to;
+    this.previousLocal=local(segment.to);
+    return {type:segment.type,from,to:this.previousLocal,control:segment.control && local(segment.control)};
   }
 
   outline(segment, bounds) {
@@ -243,6 +384,17 @@ const outlineCache = new WeakMap();
 let renderBuffer;
 const samePoint = (a,b) => a === b || !!(a && b && a.x===b.x && a.y===b.y && a.factor===b.factor);
 
+// Called only for the original, accepted live path. The pressure session and
+// its outline consume the same factors on every accepted sample.
+function retainLiveOutline(stroke,outline) {
+  const points=stroke.points,factors=strokeFactors(stroke);
+  if(!handwritingStroke(stroke) || outline.version!==points.length || factors.length!==points.length ||
+     outline.width!==baseStrokeWidth(stroke) || outline.transformed)return false;
+  outlineCache.set(stroke,{points,pointCount:points.length,dynamics:stroke.inkDynamics,factors,factorCount:factors.length,
+    key:`${outline.width}:1:0:0:0:0`,d:outline.data(),bounds:outline.bounds()});
+  return true;
+}
+
 function preparedOutline(stroke, width, options = {}, boundsOnly = false) {
   const transform = options.transform || options;
   const scale = Number.isFinite(transform.scale) && transform.scale !== 0 ? transform.scale : 1;
@@ -259,13 +411,13 @@ function preparedOutline(stroke, width, options = {}, boundsOnly = false) {
   if (boundsOnly) return {bounds:new InkOutlinePath(points,factors,actualWidth,{transform,boundsOnly:true}).bounds()};
   // A changing scale invalidates every segment. Retain the per-segment cache
   // for translations and the regular streaming path for live pen input.
-  const buffer = options.transform && scale !== 1 && options.buffer;
+  const buffer = options.transform && options.buffer;
   const segmentCache = options.transform && !buffer && (cached?.segmentCache || []);
   // Committed SVG is consumed as one string. Avoid keeping a rope of small
   // tangent and coordinate strings alive for every visited handwriting path.
   const pathOptions = segmentCache ? {...options,buffer:null,segmentCache} : !options.transform && !options.buffer
     ? {...options,buffer:renderBuffer ||= new OutlineBuffer()} : options;
-  const path = new InkOutlinePath(points, factors, actualWidth, pathOptions);
+  const path = new InkOutlinePath(points, factors, actualWidth, {...pathOptions,complete:true});
   const entry = { points, pointCount: points.length, dynamics: stroke.inkDynamics, factors, factorCount: factors.length,
     key, d: path.data(), bounds: path.bounds(), segmentCache };
   outlineCache.set(stroke, entry);
@@ -294,6 +446,8 @@ function canonicalPath(stroke) {
       ? `M ${p(headCurve[0])} Q ${p(headCurve[1])} ${p(headCurve[2])} Q ${p(headCurve[3])} ${p(headCurve[4])}` : strokePathData(head);
     return body + " " + wings;
   }
+  if (!stroke.primitive && stroke.points?.length >= 8 && typeof TextDecoder !== 'undefined')
+    return strokePathData(stroke.points, true, renderBuffer ||= new OutlineBuffer());
   return strokePathData(stroke.points, !stroke.primitive);
 }
 
@@ -319,5 +473,5 @@ function inkPaintedBounds(stroke, width = baseStrokeWidth(stroke), options = {})
   return finiteBounds(bounds);
 }
 
-module.exports = { OUTLINE_TOLERANCE, InkOutlinePath, OutlineBuffer, buildInkOutline, inkOutline, prepareStrokePath,
-  inkPaintedBounds, handwritingStroke, diskSweep };
+module.exports = { OUTLINE_TOLERANCE, InkOutlinePath, OutlineBuffer, PreviewOutline, buildInkOutline, inkOutline, prepareStrokePath,
+  inkPaintedBounds, handwritingStroke, retainLiveOutline, diskSweep };

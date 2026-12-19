@@ -53,7 +53,7 @@ describe("alternative tool group", () => {
     const first=ink("visible",[[20,20],[30,30]]),hidden=ink("hidden",[[40,40],[50,50]]);
     first.originIds=hidden.originIds=["original"];
     for(const stroke of [shape,first,hidden])engine.document.addWetStroke(stroke);
-    const owner={},view={engine,alternativeMenu:owner,cancelPreviewWork(){},cancelTimer(){},isStrokeVisible:stroke=>stroke.id!=="hidden"};
+    const owner={},view={engine,alternativeMenu:owner,cancelPreviewWork(){},pauseRecognition(){},isStrokeVisible:stroke=>stroke.id!=="hidden"};
     const scope=owner.scope=AlternativeMenuScope.create(owner,view,shape);
     expect(scope.targets).toEqual([]);expect(scope.allows("text-color")).toBe(false);expect(scope.allows("callout")).toBe(true);
     scope.close(false);
@@ -68,7 +68,7 @@ describe("alternative tool group", () => {
   test("a menu-owned scope survives consumption and compile replacement but rejects geometry, visibility and foreign owners", () => {
     const engine=new GraphiteEngine({cellSize:16}),shape=wave(),text=ink("text",[[40,70],[40,80]]);text.preserveInk=true;
     engine.document.addWetStroke(shape);engine.document.addWetStroke(text);
-    const owner={},view={engine,alternativeMenu:owner,cancelPreviewWork(){},cancelTimer(){},isStrokeVisible:()=>true};
+    const owner={},view={engine,alternativeMenu:owner,cancelPreviewWork(){},pauseRecognition(){},isStrokeVisible:()=>true};
     const scope=owner.scope=AlternativeMenuScope.create(owner,view,shape);expect(scope.valid).toBe(true);
     const registry=createAlternativeActionRegistry();expect(runAlternativeTool(registry.tools.get("text-color"),{engine,stroke:shape,scope})).toBe(false);
     engine.setStrokeColor(scope.sourceIds,TEST_TEXT_COLOR,{consumeStrokeId:scope.waveId});scope.didCommit();expect(scope.valid).toBe(true);

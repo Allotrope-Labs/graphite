@@ -24,6 +24,11 @@ class ContentIndex {
     // Saved fields keep their order across wet appends and local growth. Keep
     // the IDs detached so a deferred grid snapshot survives edits to nodes.
     this.nodeIds = [];
+    this.offsets = new Map();
+    this.nextOrder = nodes.length;
+    this.tethered = new Set();
+    this.mixedComments = new Set();
+    this.pending = new Set();
     this.ellipseOffsets = new Map();
     this.wetCount = 0;
     this.direct = new Map();
@@ -48,9 +53,20 @@ class ContentIndex {
     for (const node of this.nodes) {
       const offset = this.nodeIds.length;
       this.nodeIds.push(node.id);
-      for (const stroke of node.strokes) {
-        this.add(stroke, node);
+      this.offsets.set(node,offset);
+      if(node.topology?.joins.length)this.tethered.add(node.id);
+      for (const [i,stroke] of node.strokes.entries()) {
+        this.add(stroke, node, i);
+        this.recordContact(stroke,node,offset);
+        if (this.rank.size%128===0) yield;
+      }
+    }
+    return this;
+  }
+  recordContact(stroke,node,offset) {
+        if(!!stroke.comment!==!!node.strokes[0].comment)this.mixedComments.add(node.id);
         if (stroke.primitive === 'ellipse') this.ellipseOffsets.set(node, offset);
+        if (stroke.recognitionPending && !stroke.manualTransform && !stroke.preserveInk) this.pending.add(stroke);
         this.lastSavedTime = Math.max(this.lastSavedTime,stroke.createdAt);
         if (!stroke.sketch && (!this.latestSavedInk || stroke.createdAt>this.latestSavedInk.createdAt)) this.latestSavedInk=stroke;
         // The two newest source contacts suffice when every saved item predates
@@ -68,18 +84,124 @@ class ContentIndex {
             if (list.length>2) list.shift();
           }
         }
-        if (this.rank.size%128===0) yield;
+  }
+  // The just-appended wet stroke already has a spatial entry and aliases.
+  // Move its rank into the owner's range without renumbering following nodes.
+  publish(stroke,node) {
+    const previous = {lastSavedTime:this.lastSavedTime, latestSavedInk:this.latestSavedInk,
+      savedContacts:this.savedContacts?.slice() ?? null, mixed:this.mixedComments.has(node.id)};
+    let offset=this.offsets.get(node);
+    if (offset===undefined) {
+      offset=this.nextOrder++;this.nodeCount++;this.offsets.set(node,offset);this.nodeIds.push(node.id);
+    }
+    this.wetCount--;
+    this.owner.set(stroke,node);
+    this.rank.set(stroke,offset*2**32+node.strokes.length-1);
+    this.recordContact(stroke,node,offset);
+    return previous;
+  }
+  // Slots preserve ordering, even after a join leaves holes. Look up a dense
+  // history position only for affected fields, without renumbering the page.
+  position(node) {
+    const slot=this.offsets.get(node);
+    if(slot===undefined)return -1;
+    if(this.nodes[slot]===node)return slot;
+    let low=0,high=Math.min(slot,this.nodes.length);
+    while(low<high){
+      const mid=(low+high)>>>1;
+      if(this.offsets.get(this.nodes[mid])<slot)low=mid+1;else high=mid;
+    }
+    return this.nodes[low]===node?low:-1;
+  }
+  absorb(primary,removed) {
+    for(let i=removed.length-1;i>=0;i--){
+      const node=removed[i],at=this.position(node);
+      this.nodes.splice(at,1);this.nodeIds.splice(at,1);this.nodeCount--;
+      this.offsets.delete(node);this.mixedComments.delete(node.id);this.tethered.delete(node.id);
+    }
+    if(primary.topology?.joins.length)this.tethered.add(primary.id);
+    const base=this.offsets.get(primary)*2**32;
+    for(const [i,s] of primary.strokes.entries()){
+      this.owner.set(s,primary);this.rank.set(s,base+i);
+      if(!!s.comment!==!!primary.strokes[0].comment)this.mixedComments.add(primary.id);
+    }
+  }
+  replaceFields(nodes,previous,next) {
+    // A fit can split one owner, consume several source strokes or move a
+    // path to another field. Detach all old memberships before adding any.
+    const drop=(map,key,s)=>{
+      const rest=map.get(key)?.filter(item=>item!==s);
+      if(rest?.length)map.set(key,rest);else map.delete(key);
+    };
+    const prior=previous.length===1 && previous[0], fitted=next.size===1 && next.values().next().value;
+    const offset=this.offsets.get(prior),raw=prior?.strokes?.[0],line=fitted?.strokes?.[0];
+    // One source becoming one line leaves all timestamps and tie breaks intact.
+    // Keep sparse ranks (a previous join may have left holes).
+    const single=nodes===this.nodes && fitted && prior && this.nodeCount===nodes.length &&
+      nodes.at(-1)===fitted && prior.id===fitted.id && offset!==undefined &&
+      prior.strokes.length===1 && fitted.strokes.length===1 && raw.id===line.id &&
+      !raw.primitive && !raw.originalStrokes && line.primitive==='line' && !raw.sketch && !line.sketch &&
+      raw.createdAt===line.createdAt && line.originalStrokes?.length===1 && line.originalStrokes[0].createdAt===raw.createdAt;
+    for(const node of previous){
+      this.indexReferences(node,this.references,true);
+      this.offsets.delete(node);this.ellipseOffsets.delete(node);
+      this.mixedComments.delete(node.id);this.tethered.delete(node.id);
+      for(const s of node.strokes){
+        this.spatial?.remove(s);this.pending.delete(s);this.owner.delete(s);this.rank.delete(s);
+        drop(this.direct,s.id,s);
+        for(const id of strokeIdentityIds(s))drop(this.aliases,id,s);
+        if(s.primitive)drop(this.byPrimitive,s.primitive,s);
       }
     }
-    return this;
+    if(single){
+      this.offsets.set(fitted,offset);
+      this.indexReferences(fitted);
+      this.add(line,fitted);
+      if(this.latestSavedInk===raw)this.latestSavedInk=line;
+      if(this.savedContacts)this.savedContacts=this.savedContacts.map(c=>c.item===raw?{...c,item:line,offset:0}:c);
+      return;
+    }
+    this.nodes=nodes;this.nodeCount=this.nextOrder=nodes.length;
+    this.nodeIds=nodes.map(n=>n.id);
+    this.lastSavedTime=-Infinity;this.latestSavedInk=null;this.savedContacts=[];
+    // Reestablish ordering and the two most recent contacts. Both can change
+    // even when the worker only removed a stroke. Keep all spatial buckets.
+    for(let offset=0;offset<nodes.length;offset++){
+      const node=nodes[offset],moved=this.offsets.get(node)!==offset,changed=next.has(node);
+      if(moved)this.offsets.set(node,offset);
+      if(changed){
+        this.indexReferences(node);
+        if(node.topology?.joins.length)this.tethered.add(node.id);
+      }
+      for(let i=0;i<node.strokes.length;i++){
+        const stroke=node.strokes[i];
+        if(changed)this.add(stroke,node,i);
+        else if(moved)this.rank.set(stroke,offset*2**32+i);
+        this.recordContact(stroke,node,offset);
+      }
+    }
+  }
+  retract({node,stroke,created,previous}) {
+    this.spatial?.remove(stroke);
+    this.owner.delete(stroke); this.rank.delete(stroke); this.pending.delete(stroke);
+    this.direct.delete(stroke.id);
+    for (const id of strokeIdentityIds(stroke)) {
+      const remaining=this.aliases.get(id).filter(s=>s!==stroke);
+      if(remaining.length)this.aliases.set(id,remaining);else this.aliases.delete(id);
+    }
+    if(created){this.nodeCount--;this.nodeIds.pop();this.offsets.delete(node);}
+    if(!previous.mixed)this.mixedComments.delete(node.id);
+    this.lastSavedTime=previous.lastSavedTime;
+    this.latestSavedInk=previous.latestSavedInk;
+    this.savedContacts=previous.savedContacts;
   }
   valid(document) {
     return this.wet === document.wetStrokes && this.wetCount === this.wet.length &&
       this.nodes === document.nodes && this.nodeCount === this.nodes.length;
   }
-  add(stroke, node) {
+  add(stroke, node, position=0) {
     if (node) this.owner.set(stroke, node);
-    this.rank.set(stroke, node ? this.rank.size : this.wetCount++ - 2 ** 32);
+    this.rank.set(stroke, node ? this.offsets.get(node)*2**32+position : this.wetCount++ - 2 ** 32);
     append(this.direct, stroke.id, stroke);
     for (const id of strokeIdentityIds(stroke)) append(this.aliases, id, stroke);
     if (stroke.primitive) append(this.byPrimitive, stroke.primitive, stroke);
@@ -142,16 +264,26 @@ class ContentIndex {
     for (const node of nodes) if (matches(node)) result.add(node);
     return result;
   }
+  indexReferences(node,refs=this.references,remove=false) {
+    if(!refs)return;
+    const visit = item => {
+      for (const id of [item.targetNodeId,item.fromNodeId,item.toNodeId,
+        ...item.groupedNodeIds || [],...item.enclosedNodeIds || []]) if (id) {
+        if(!remove)append(refs,id,node);
+        else if(refs.has(id)){
+          const rest=refs.get(id).filter(n=>n!==node);
+          if(rest.length)refs.set(id,rest);else refs.delete(id);
+        }
+      }
+      for (const part of item.topology?.parts || []) visit(part.descriptor);
+    };
+    visit(node);
+  }
   *referenceSteps() {
     if (this.references) return this.references;
     const refs = new Map();
-    const visit = (item,node) => {
-      for (const id of [item.targetNodeId,item.fromNodeId,item.toNodeId,
-        ...item.groupedNodeIds || [],...item.enclosedNodeIds || []]) if (id) append(refs,id,node);
-      for (const part of item.topology?.parts || []) visit(part.descriptor,node);
-    };
     for (let i=0;i<this.nodes.length;i++) {
-      visit(this.nodes[i],this.nodes[i]);
+      this.indexReferences(this.nodes[i],refs);
       if (i%128===127) yield;
     }
     return this.references=refs;
@@ -196,9 +328,11 @@ function overlaps(a,b) {
 // explicitly bound ink, including ink which has left its original enclosure.
 class EllipseGroups {
   constructor(groups) {
+    this.byFirst = new WeakMap();
     this.owned = new Map();
     this.memberships = new Map();
     this.rank = new Map();
+    this.nextOrder=0;
     const boxes = this.boxes = new Map();
     this.spatial = new StrokeSpatialIndex([],128,group => boxes.get(group));
     if (groups) drain(this.populate(groups));
@@ -208,7 +342,8 @@ class EllipseGroups {
   }
   *populate(groups) {
     for (const group of groups) {
-      this.rank.set(group,this.rank.size);
+      this.byFirst.set(group.strokes[0],group);
+      this.rank.set(group,this.nextOrder++);
       for (const stroke of group.strokes) {
         if (stroke.ellipse) append(this.memberships,stroke,group);
         if (stroke.ellipseId) append(this.owned,stroke.ellipseId,group);
@@ -224,6 +359,16 @@ class EllipseGroups {
     group.vdb=vdb;
     this.boxes.set(group,groupBounds(group));
     this.spatial.relocate(group,previous);
+  }
+  remove(group) {
+    this.spatial.remove(group);this.boxes.delete(group);this.rank.delete(group);
+    this.byFirst.delete(group.strokes[0]);
+    for(const s of group.strokes){
+      for(const [map,key] of [[this.memberships,s],[this.owned,s.ellipseId]])if(map.has(key)){
+        const rest=map.get(key).filter(g=>g!==group);
+        if(rest.length)map.set(key,rest);else map.delete(key);
+      }
+    }
   }
   wake(groups) {
     if (!this.settled) return;
