@@ -882,18 +882,13 @@ class GraphiteEngine {
     const checkboxEdit=!stroke.sketch&&!this.document.captureInk&&!meta.preserveInk&&this.options.automaticFormatting!==false&&
       require("./checkboxes").checkboxTarget(this.document,stroke,this.strokeInteractionFilter);
     const eraseTargets = meta.skipErase || checkboxEdit ? {active:false,strokeIds:[],highlightIds:[]} : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState, stroke.sketch);
-    if (eraseTargets.active && !eraseTargets.strokeIds.length && !eraseTargets.highlightIds.length) {
-      // An empty/protected-only scratch is consumed without saving its path,
-      // taking a history snapshot or invalidating an existing Redo branch.
-      this.recentGestureStrokes = [];
-      return { gesture: "erase", erasedStrokeIds: [], erasedHighlightIds: [], changed: false };
-    }
+    if (eraseTargets.active) return this.applyEraseTargets(eraseTargets,meta,stroke.id);
     this.document.canvasModeStored = true;
     const d = this.document;
     const live=d.liveFields && !this.recognitionReplay;
     const fresh = !d.content.aliases.has(stroke.id) && !d.nodeIndex.has(stroke.id) &&
       !d.retainedStrokeIds?.includes(stroke.id) && !d.contentReserves.some(r=>r.ownerStrokeIds?.includes(stroke.id));
-    let simple = fresh && !eraseTargets.active && !checkboxEdit && !meta.originIds && !meta.originalStrokes && !meta.primitiveSources;
+    let simple = fresh && !checkboxEdit && !meta.originIds && !meta.originalStrokes && !meta.primitiveSources;
     let before = meta.recordHistory === false ? null : d.captureHistoryState({contact:simple});
     // Promote before the first mutation outside the wet packet. Pending flags
     // and wet removals may already have changed, so keep the original wet list.
@@ -953,22 +948,13 @@ class GraphiteEngine {
     const record = label => {
       // Include enclosure growth in the stroke's own history entry and redraw
       // saved ellipses at pen-up, without waiting for a cancellable preview.
-      if (label !== "erase") this.adaptEllipses(retainEllipse);
+      this.adaptEllipses(retainEllipse);
       if (stroke.primitive === 'wave') inheritWaveColor(stroke, { index:this.document.content, cellSize: this.document.cellSize });
       // A pending-ink replay temporarily removes every source in the batch.
       // Resolve lineage only when all replacements exist, just like links.
       if(!simple && !meta.deferLinkPruning){pruneStrokeLinks(this.document);this.highlights.reconcile();}
       saveContact(label);
     };
-    if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
-      promote();
-      this.lastStrokeChange.nodesChanged = true;
-      if (eraseTargets.strokeIds.length) this.document.removeStrokes(eraseTargets.strokeIds);
-      this.highlights.delete(eraseTargets.highlightIds,{recordHistory:false});
-      this.recentGestureStrokes = [];
-      record("erase");
-      return { gesture: "erase", erasedStrokeIds: eraseTargets.strokeIds, erasedHighlightIds:eraseTargets.highlightIds };
-    }
     stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
     // Erasing is the only gesture interpreted on the sketch layer.
     if (stroke.sketch) {
@@ -1204,19 +1190,41 @@ class GraphiteEngine {
     this.options.scratchSensitivity = normalizeScratchSensitivity(value);
   }
 
+  // Both recognizers commit the same transaction. In particular a hardware
+  // contact never needs a synthetic stroke, id, checkbox test or lasso.
+  applyEraseTargets({strokeIds,highlightIds},meta={},strokeId) {
+    const d=this.document;
+    this.recentGestureStrokes=[];
+    if (d.captureInk || (!strokeIds.length && !highlightIds.length))
+      return {gesture:'erase',erasedStrokeIds:[],erasedHighlightIds:[],changed:false};
+    d.canvasModeStored=true;
+    const before=meta.recordHistory===false?null:d.captureHistoryState();
+    this.lastStrokeChange={nodesChanged:true};
+    if (strokeIds.length) d.removeStrokes(strokeIds);
+    this.highlights.delete(highlightIds,{recordHistory:false});
+    if (!meta.deferLinkPruning) { pruneStrokeLinks(d);this.highlights.reconcile(); }
+    if (before) {
+      this.history.record({label:'erase',strokeId,before,after:d.captureHistoryState()});
+      recordFields(this,d.nodes,null);
+    } else invalidateFields(d);
+    d.lastContactSnapshot=null;
+    return {gesture:'erase',erasedStrokeIds:strokeIds,erasedHighlightIds:highlightIds};
+  }
+
   previewErase(points, state = null, sketchOnly = false) {
     // Visibility/protection filters the victims, never the gesture itself.
-    if (!this.options.scratchErase || this.document.captureInk) return [];
+    if ((!this.options.scratchErase && state?.eraseMode!=='hardware') || this.document.captureInk) return [];
     state ||= { active: false };
     state.sensitivity ??= this.options.scratchSensitivity;
     const maxWidth = require('./ink-style').PEN_WIDTH_MAX * (1 + require('./stroke-width-modifiers').STROKE_WIDTH_MAX/100);
     return findEraseTargets(points, box => this.document.content.query(box, eraseTolerance(maxWidth)).filter(stroke =>
-      (!sketchOnly || stroke.sketch) && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, stroke => this.widths.width(stroke));
+      (!sketchOnly || stroke.sketch) && this.strokeInteractionFilter?.(stroke)!==false &&
+      (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, stroke => this.widths.width(stroke));
   }
 
   previewEraseTargets(points,state = null, sketchOnly = false) {
     const result = {active:false,strokeIds:[],highlightIds:[],regions:[],revision:this.highlights.revision};
-    if (!this.options.scratchErase || this.document.captureInk) return result;
+    if ((!this.options.scratchErase && state?.eraseMode!=='hardware') || this.document.captureInk) return result;
     state ||= {active:false};
     result.strokeIds = this.previewErase(points,state,sketchOnly).map(stroke => stroke.id);
     result.active = state.active === true;

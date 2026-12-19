@@ -108,7 +108,7 @@ class PenPanel {
   stopInertia() { if (this.frame != null) this.win.cancelAnimationFrame(this.frame); this.frame = null; }
   keyDown(event) {
     if (!this.session) return false;
-    if (event.code === "Space" && !event.isComposing && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) { this.close(false); return false; }
+    if (require('./input/key-bindings').lowerKey(event,this.view.input)) { this.close(false); return false; }
     if (event.code === "Escape" && !event.isComposing && !this.composing) { event.preventDefault(); event.stopPropagation?.(); this.close(false); return true; }
     if (event.isComposing || this.composing || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return true;
     if (event.code === "Enter" || event.code === "Space") { const button = event.target?.closest?.("button");

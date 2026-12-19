@@ -197,6 +197,7 @@ class PressurePieMenu {
     this.onResume = typeof options.onResume === "function" ? options.onResume : () => {};
     this.onPresentationEnd = typeof options.onPresentationEnd === "function" ? options.onPresentationEnd : () => {};
     this.onHintChange = options.onHintChange;
+    this.input = options.input || require('./input/input-profile').INPUT_DEFAULTS;
     this.getPenSettings = options.getPenSettings || (() => null);
     this.getPenDefaults = options.getPenDefaults || (() => PEN_DEFAULTS);
     this.setIcon = options.setIcon;
@@ -369,7 +370,9 @@ class PressurePieMenu {
     this.menuCenter = null;
     this.holdAnchor = null;
     this.pointerType = sample.pointerType;
-    this.pressure = this.pointerType === "mouse" ? this.settings.mousePressure : pressureValue(sample.pressure);
+    this.timeHold = this.pointerType==='pen' && require('./input/input-profile').singleButton(this.input) &&
+      (sample.buttons & 1) && !(sample.pressure>0);
+    this.pressure = this.holdPressure(sample);
     this.lastPressureSource="pointer";
     this.progress = 0;
     this.belowSince = 0;
@@ -383,10 +386,16 @@ class PressurePieMenu {
     return this.moveSample(sample);
   }
 
+  holdPressure(sample) {
+    if (this.pointerType==='mouse') return this.settings.mousePressure;
+    if (sample.pressure>0) this.timeHold=false;
+    return this.timeHold ? this.settings.minPressure : pressureValue(sample.pressure);
+  }
+
   moveSample(sample) {
     if (this.state === "idle" || this.state === "closing") return null;
     const point = this.point(sample);
-    const pressure = this.pointerType === "mouse" ? this.settings.mousePressure : pressureValue(sample.pressure);
+    const pressure = this.holdPressure(sample);
     if (this.state === "armed") {
       if (this.distance(point, this.anchor) > this.settings.loadDeadZonePx) {
         this.resetPress();
@@ -1087,12 +1096,12 @@ class PressurePieMenu {
   }
 
   keyDown(event) {
-    if (this.pendingRelease?.passive && (event.code !== "Space" && event.key !== " " || event.ctrlKey || event.metaKey ||
+    if (this.pendingRelease?.passive && (!require('./input/key-bindings').mapped(event,this.input.lower) || event.ctrlKey || event.metaKey ||
         event.altKey || event.shiftKey || event.isComposing || event.target?.isContentEditable ||
         /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || ""))) this.cancel();
-    const down = this.sectionButton.spaceDown;
-    const consumed = this.sectionButton.keyDown(event, this.isOpen && this.canAcceptReleaseButton());
-    if (down !== this.sectionButton.spaceDown) this.onHintChange?.();
+    const down = this.sectionButton.keyHeld;
+    const consumed = this.sectionButton.keyDown(event, this.isOpen && this.canAcceptReleaseButton(),this.input.lower);
+    if (down !== this.sectionButton.keyHeld) this.onHintChange?.();
     if (consumed && this.pendingRelease) {
       this.pendingRelease.cancelSelection = true;
       if (!this.settings.huionFix) {
@@ -1100,7 +1109,7 @@ class PressurePieMenu {
         return true;
       }
       this.pendingRelease.button = true;
-      if (!down && this.sectionButton.spaceDown) this.scheduleRelease();
+      if (!down && this.sectionButton.keyHeld) this.scheduleRelease();
     }
     return consumed;
   }
@@ -1114,6 +1123,9 @@ class PressurePieMenu {
 
   handleContextMenu(event) {
     if (!this.isOpen || event.pointerType !== "pen") return false;
+    if (require('./input/input-profile').singleButton(this.input) || this.input.profile!=='huion' && !this.settings.huionFix) {
+      this.sectionButton.consume(event);return true;
+    }
     if (this.pendingRelease) {
       if (!this.settings.huionFix) { this.sectionButton.consume(event); return true; }
       // Windows also emits contextmenu for a pressure hold's real tip-up. It
@@ -1147,7 +1159,7 @@ class PressurePieMenu {
     const held = this.settings.huionFix && waitForButton && this.sectionButton.isHeld;
     const deadline = Math.min((pending.rangeLost && !pending.button ? pending.startedAt : this.now()) + this.releaseGraceMs,
       pending.startedAt + RELEASE_HOLD_MS);
-    // A delayed Space/barrel down promotes this short wait to full recovery.
+    // A delayed key/barrel down promotes this short wait to full recovery.
     // Hover can only shorten it, never restart it from the latest packet.
     const at = this.isUnpairedSelection(pending) ? pending.startedAt + HUION_EDGE_SETTLE_MS
       : held ? pending.startedAt + RELEASE_HOLD_MS : deadline;
@@ -1203,7 +1215,7 @@ class PressurePieMenu {
     if (!pending) return;
     this.cancelSelection ||= pending.cancelSelection;
     if (this.sectionButton.isHeld) this.sectionButton.reset({ preserveRelease: true });
-    // A queued Space tap without a renewed physical contact is a real lift,
+    // A queued key tap without a renewed physical contact is a real lift,
     // not a page change. Its trailing key-up still belongs to this button.
     this.sectionButton.cancel();
     this.onRelease(this.release(pending.sample));
@@ -1331,7 +1343,7 @@ class PressurePieMenu {
       }
     }
     const recent = button.lastCommit && !button.lastCommit.recoveryUsed &&
-      (button.lastCommit.sources.has("space") || button.lastCommit.sources.has("button")) &&
+      (button.lastCommit.sources.has("key") || button.lastCommit.sources.has("button")) &&
       this.now() - button.lastCommit.at <= RELEASE_GRACE_MS;
     const lostAfterButton = event.type === "lostpointercapture" && !button.captureTail && (button.isHeld || recent);
     if ((event.type === "pointerup" && event.button === 0 || lostAfterButton) &&
@@ -1349,7 +1361,7 @@ class PressurePieMenu {
       button.rememberPointerTime(event);
       // Native all-buttons-up without a mapping still confirms a simultaneous
       // physical lift. A later mapped/native press may extend this short grace.
-      this.scheduleRelease(button.spaceDown);
+      this.scheduleRelease(button.keyHeld);
       if (passive) {
         // Relinquish contact/capture immediately. Huion presentation alone spans
         // the bounded driver gap (100ms without a current edge), not canvas input.

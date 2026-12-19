@@ -1,0 +1,5 @@
+{
+  "profile":"surface",
+  "events":[[0,"pointerdown",7,100,280,5,32,0.3],[20,"pointerrawupdate",7,170,280,-1,32,0.5],
+    [20,"pointermove",7,170,280,-1,32,0.5],[40,"pointerup",7,170,280,5,0,0]]
+}

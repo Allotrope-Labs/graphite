@@ -192,7 +192,7 @@ class PenSettingsPopover {
   }
   keyDown(event) {
     if (!this.pinned || event.isComposing) return false;
-    if (event.code === "Space" && !isTextInput(event) && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) { this.close(); this.view.scrollEl.focus?.({ preventScroll: true }); return false; }
+    if (require('./input/key-bindings').lowerKey(event,this.view.input) && !isTextInput(event)) { this.close(); this.view.scrollEl.focus?.({ preventScroll: true }); return false; }
     if (this.settingId === "color") return this.colorPicker.keyDown(event);
     if (event.code === "Escape") { if (this.settingId === "penType" && this.control.opened) return this.control.keyDown(event); this.consume(event); this.close(); return true; }
     if (event.code === "Tab") { if (this.settingId !== "penType" || !this.control.opened) { this.close(); return false; } }

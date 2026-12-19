@@ -1,4 +1,4 @@
-const { Modal, Scope, Plugin, PluginSettingTab, Setting, FileView, TextFileView, Notice, TFolder, FileSystemAdapter, normalizePath, setIcon, MarkdownRenderer, Component, Platform } = require("obsidian");
+const { Modal, Scope, Plugin, PluginSettingTab, Setting, FileView, TextFileView, Notice, TFolder, FileSystemAdapter, normalizePath, setIcon, MarkdownRenderer, Component, Platform, apiVersion } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
 const { yieldToHost } = require('../engine/cooperative');
@@ -32,6 +32,9 @@ const { AlternativeActionMenu } = require("./alternative-menu");
 const { AlternativeButtonGesture } = require("./alternative-button");
 const { SymbolSuggestionIndicator } = require("./symbol-suggestion");
 const { captureInputDiagnostics } = require("./input-diagnostics");
+const { normalizeInput, singleButton } = require('./input/input-profile');
+const { lowerKey, mapped, reserved } = require('./input/key-bindings');
+const { ButtonSources, KEY, BARREL } = require('./input/button-sources');
 const { ToolHost, TOOL_DEFINITIONS } = require("./tools");
 const { UpperButton } = require("./upper-button");
 const { renderJoins } = require("./tools/overlay");
@@ -98,14 +101,12 @@ function nextZoomStep(document, target, last) {
 }
 const ZOOM_STEP = 1.2;
 const ZOOM_DECAY_MS = 90;
-const PAN_VELOCITY_WINDOW_MS = 80;
-const PAN_VELOCITY_WEIGHT_MS = 24;
-const PAN_INERTIA_DECAY_MS = 100;
+const {velocity, WINDOW_MS:PAN_VELOCITY_WINDOW_MS, DECAY_MS:PAN_INERTIA_DECAY_MS} = require('./input/navigation-velocity');
 const PAN_INERTIA_REMAINDER_PX = 0.01;
 const ALTERNATIVE_PAN_EASE_PX = 12;
-const SPACE_TAP_MAX_MS = 250;
-const SPACE_DOUBLE_TAP_MS = 350;
-// Space-mapped tablet buttons may report a tip lift before the key edge and
+const LOWER_TAP_MAX_MS = 250;
+const LOWER_DOUBLE_TAP_MS = 350;
+// Key-mapped tablet buttons may report a tip lift before the key edge and
 // another contact at release. Keep only this brief, spatially linked input.
 const PAN_INK_RETRACT_MS = 350;
 const PAN_INK_RETRACT_PX = 96;
@@ -152,11 +153,12 @@ class InputDiagnosticsModal extends Modal {
   constructor(app, report) {
     super(app);
     this.report = JSON.stringify(report, null, 2);
+    this.summary = `${report.summary} · Windows Native: ${report.nativeStatus}${report.overflow?' · Достигнут предел записи':''}`;
   }
 
   onOpen() {
-    this.contentEl.createEl("h2", { text: "Диагностика кнопки пера" });
-    this.contentEl.createEl("p", { text: "Скопируйте отчёт и отправьте его для проверки событий пера." });
+    this.contentEl.createEl("h2", { text: "Диагностика ввода" });
+    this.contentEl.createEl("p", { text: this.summary });
     const field = this.contentEl.createEl("textarea");
     field.value = this.report;
     field.readOnly = true;
@@ -210,6 +212,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.smoothZoom = settings.smoothZoom !== false;
     this.smoothScroll = settings.smoothScroll !== false;
     this.pressureMode = settings.pressureSource || FACTORY_DEFAULTS.pressureSource;
+    this.input = normalizeInput(settings.input);
     this.lastCursorPosition = null;
     this.penZoomPoint = null;
     this.zoomMotion = null;
@@ -224,6 +227,11 @@ class GraphiteView extends (FileView || TextFileView) {
     this.penId = "primary-pen";
     this.sketchMode = false;
     this.upperButton = new UpperButton(this, globalThis);
+    this.lowerSources = new ButtonSources(globalThis);
+    this.inputRouter = new (require('./input/input-router').InputRouter)(this,globalThis);
+    this.touch = new (require('./input/touch-gestures').TouchGestures)(this,globalThis);
+    this.hardwareEraser = new (require('./input/hardware-eraser').HardwareEraser)(this,globalThis);
+    this.singleButton=this.inputRouter.single;
     this.commentVisibility = false;
     this.commentRevision = 0;
     this.engine.commentVisibilityFilter = this.engine.strokeInteractionFilter = stroke => this.isStrokeVisible(stroke);
@@ -261,7 +269,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.erasePreviewFrame = null;
     this.erasePreviewIds = new Set();
     this.cancelledErasePointer = null;
-    this.eraseSpaceHeld = false;
+    this.eraseLowerKeyHeld = false;
     this.eraseRegionPath = null;
     this.pressMode = null;
     this.pieMenu = null;
@@ -282,8 +290,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.panInertiaFrame = null;
     this.panInertia = null;
     this.cameraOffset = { x:0, y:0 };
-    this.spaceHeld = false;
-    this.resetSpaceTaps();
+    this.lowerKeyHeld = false;
+    this.resetLowerTaps();
     this.activePointerSample = null;
   }
 
@@ -310,13 +318,13 @@ class GraphiteView extends (FileView || TextFileView) {
   set storageBusy(value) { this._storageBusy = value; this.beginnerHint?.invalidate(); }
   get panReleaseGraceMs() { return this.huionFix ? PAN_HUION_RELEASE_GRACE_MS : PIE_RELEASE_GRACE_MS; }
   get navigationBusy() {
-    return Boolean(this.spaceHeld || this.panState || this.alternativeButton.press || this.panInertia ||
-      this.zoomPreview || this.zoomMotion || this.wheelScroll || this.strokeLinks?.navigation.motion);
+    return Boolean(this.lowerKeyHeld || this.panState || this.alternativeButton.press || this.panInertia ||
+      this.touch.navigating || this.zoomPreview || this.zoomMotion || this.wheelScroll || this.strokeLinks?.navigation.motion);
   }
   get recognitionPaused() {
     return !this.ready || !this.documentLoaded || this.closing || this.session?.readOnly || this.storageBusy || this.drawing || this.navigationBusy || this.widthSession || this.colorPicker?.session ||
       this.foldEditor?.session || this.embedPicker?.session || this.reservePanel?.session || this.markdownEmbeds?.reading ||
-      this.toolHost?.busy || this.toolHost?.defersDocumentWork;
+      this.hardwareEraser.active || this.toolHost?.busy || this.toolHost?.defersDocumentWork;
   }
   isStrokeVisible(stroke) { return !isComment(stroke) || this.commentsVisible; }
   isHighlightFragmentVisible(fragment) {
@@ -501,6 +509,16 @@ class GraphiteView extends (FileView || TextFileView) {
     this.zoomGroup = createSvgElement("g", { class: "graphite-zoom-group" });
     this.svg.appendChild(this.zoomGroup);
     this.canvasInputDocument = this.svg.ownerDocument;
+    this.bindInputClock(this.canvasInputDocument.defaultView);
+    // Route before document-level panels and the cursor. A rejected palm or
+    // compatibility mouse packet must not displace the pen's zoom anchor.
+    for (const type of ['pointerdown','pointermove','pointerrawupdate','pointerup','pointercancel','lostpointercapture']) {
+      const tracksCursor = type === 'pointerdown' || type === 'pointermove' || type === 'pointerrawupdate';
+      this.registerCanvasEvent('window', type, event => {
+        this.inputDiagnostics?.begin(event);
+        if (!this.inputRouter.pointer(event) && tracksCursor) this.rememberCursorPosition(event);
+      }, { capture:true, passive:false });
+    }
     // Swapping a fixed menu for its fading copy directly under body can
     // relayout the whole SVG. Keep both in one box-free container instead.
     this.spacingMenuHost = this.canvasInputDocument.createElement('div');
@@ -585,7 +603,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
     this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover();this.flashcards?.requestViewport();this.colorPicker?.close(false);if (!this.flashcards) this.markdownEmbeds?.sync(); });
     // Track hover across overlay controls, including mouse-only packets from tablet drivers.
-    for (const type of ["pointerover", "pointermove", "pointerdown", "pointerrawupdate", "mousemove"]) {
+    for (const type of ["pointerover", "mousemove"]) {
       this.registerCanvasEvent("window", type, event => this.rememberCursorPosition(event), { capture:true, passive:true });
     }
     this.registerDomEvent(this.scrollEl, "wheel", (event) => this.onWheel(event), { passive: false, capture: true });
@@ -597,10 +615,20 @@ class GraphiteView extends (FileView || TextFileView) {
         const pinned = this.smoothingPanel?.pinned;
         if (this.smoothingPanel?.handlePointer(event)) return;
         if (pinned && !this.smoothingPanel.pinned && this.isPanPointer(event)) {
-          if (type === "pointerdown") this.onPointerDown(event);
-          else if (type === "pointerrawupdate") this.onPointerRawUpdate(event);
-          else this.onPointerMove(event);
+          if (type === "pointerdown") this.onPointerDown(event, true);
+          else if (type === "pointerrawupdate") this.onPointerRawUpdate(event, true);
+          else this.onPointerMove(event, true);
           event.preventDefault(); event.stopImmediatePropagation?.();
+          return;
+        }
+        // Hover cannot take capture. Continue a drag outside the canvas, but
+        // share the panel's capture listener and input gate for each packet.
+        if (type !== 'pointermove' && type !== 'pointerrawupdate') return;
+        if (event.target === this.svg || this.widthSession || this.panState || this.panContact || this.pieMenu?.isOpen ||
+            this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer ||
+            this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) {
+          if (type === 'pointermove') this.onPointerMove(event, true);
+          else this.onPointerRawUpdate(event, true);
         }
       }, { capture: true });
     }
@@ -622,35 +650,42 @@ class GraphiteView extends (FileView || TextFileView) {
       const zooming = Boolean(this.zoomPreview);
       const panning = this.isPanPointer(event);
       this.stopSmoothNavigation({panning});
-      if (zooming || panning) this.onPointerDown(event);
+      if (zooming || panning || event.target===this.canvasLayer) {
+        this.onPointerDown(event, true);
+        this.inputDiagnostics?.complete(event);
+      }
     }, { capture: true });
-    // Hovering pens cannot take pointer capture. Keep following an active drag
-    // across the document even if its pointer leaves the canvas element.
-    this.registerCanvasEvent("document", "pointermove", (event) => {
-      if (this.widthSession || this.panState || this.panContact || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerMove(event);
-    }, { capture:true });
     this.registerDomEvent(this.scrollEl, "pointerover", event => {
       if (this.inputBlocked()) return;
       if (!this.drawing && !this.canvasCursor?.hasRecentRawMotion(event)) this.strokeLinks?.hoverMove(event);
     }, { capture:true });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture", "pointerout"]) {
       this.registerCanvasEvent("document", type, (event) => {
+        if (type==='pointerout') {
+          this.inputDiagnostics?.begin(event);
+          this.inputRouter.leave(event);
+        }
         if (this.cancelledErasePointer === event.pointerId || this.widthSession || this.panState || this.panContact || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy) this.onPointerEnd(event);
       }, { capture:true });
     }
-    this.registerDomEvent(this.svg, "pointerdown", (event) => this.onPointerDown(event));
-    this.registerCanvasEvent("document", "pointerrawupdate", (event) => {
-      if (this.widthSession || this.panState || this.panContact || this.pieMenu?.isOpen || this.pieMenu?.sectionButton.isHeld || this.alternativeButton.press || this.alternativeMenu?.pointer || this.strokeLinks?.pointer || this.flashcards?.busy || this.scrollEl.contains(event.target) || this.strokeLinks?.hover || this.strokeLinks?.preview.element) this.onPointerRawUpdate(event);
-    }, { capture:true });
-    this.registerDomEvent(this.svg, "pointerup", (event) => this.onPointerEnd(event));
-    this.registerDomEvent(this.svg, "pointercancel", (event) => this.onPointerEnd(event));
-    this.registerDomEvent(this.svg, "lostpointercapture", (event) => this.onPointerEnd(event));
+    this.registerDomEvent(this.svg, "pointerdown", event => {
+      this.onPointerDown(event, true);
+      this.inputDiagnostics?.complete(event);
+    });
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) this.registerDomEvent(this.svg,type,event=>{
+      this.onPointerEnd(event);
+      this.inputDiagnostics?.complete(event);
+    });
     this.registerDomEvent(this.svg, "dragstart", (event) => event.preventDefault());
     this.registerCanvasEvent("document","pointerout",event=>{
       if(event.relatedTarget===null)this.strokeLinks?.hideHover();
     });
-    this.registerDomEvent(this.scrollEl, "contextmenu", event => this.onContextMenu(event));
+    this.registerDomEvent(this.scrollEl, "contextmenu", event => {
+      this.onContextMenu(event);
+      this.inputDiagnostics?.complete(event);
+    });
     this.registerCanvasEvent("window", "blur", () => this.onWindowBlur());
+    this.registerCanvasEvent('document','visibilitychange',()=>{if (this.canvasInputDocument.hidden) this.onWindowBlur();});
     this.registerCanvasEvent("window", "focus", () => this.flashcards?.resume());
     this.registerCanvasEvent("window", "resize", () => { this.smoothingPanel?.reset(); this.onViewportResize(); });
     const ResizeObserver = this.scrollEl.ownerDocument.defaultView.ResizeObserver;
@@ -663,20 +698,38 @@ class GraphiteView extends (FileView || TextFileView) {
     this.registerEvent(this.app.workspace.on("layout-change", () => this.bindCanvasDocument()));
     this.colorThemeKey = themeKey(this.contentEl);
     this.registerEvent(this.app.workspace.on("css-change", () => this.requestThemeRefresh()));
-    this.registerCanvasEvent("window", "keydown", (event) => this.onKeyDown(event), { capture: true });
+    this.registerCanvasEvent("window", "keydown", event => {
+      this.inputDiagnostics?.begin(event);
+      this.onKeyDown(event);
+    }, { capture: true });
     this.registerCanvasEvent("window", "keypress", (event) => this.onKeyPress(event), { capture: true });
-    this.registerCanvasEvent("window", "keyup", (event) => this.onKeyUp(event), { capture: true });
+    this.registerCanvasEvent("window", "keyup", event => {
+      this.inputDiagnostics?.begin(event);
+      this.onKeyUp(event);
+    }, { capture: true });
 
     this.ready = true;
     this.applyPreferences(this.plugin.settings || this.plugin.debugSettings || {});
     this.applyLoadedDocument();
   }
 
+  bindInputClock(clock) {
+    this.touch.clock=this.singleButton.clock=this.hardwareEraser.clock=clock;
+    this.lowerSources.clock=this.upperButton.sources.clock=this.upperButton.clock=clock;
+  }
+
   registerCanvasEvent(scope, type, handler, options) {
     const doc = this.svg.ownerDocument, target = scope === "window" ? doc.defaultView : doc;
+    const gated = /^(pointer|key|wheel|lostpointercapture)/.test(type);
     const guarded = event => {
-      if (!/^(pointer|key|wheel)/.test(type) || !this.inputBlocked()) handler(event);
-      else if (this.upperButton.press) this.upperButton.reset();
+      if (this.closing) return;
+      if (!gated || !this.inputBlocked()) {
+        handler(event);
+        // Some panels and Pie stop propagation before the trace listener.
+        if (this.inputDiagnostics && event.cancelBubble && type!=='wheel' && type!=='keypress') this.inputDiagnostics.record(event);
+      }
+      else if (this.upperButton.press || this.upperButton.keyHeld || this.lowerKeyHeld || this.alternativeButton.press ||
+        this.panState || this.drawing || this.singleButton.busy || this.touch.busy || this.hardwareEraser.active) this.onWindowBlur();
     };
     target.addEventListener(type, guarded, options);
     this.canvasInputEvents.push({ scope, type, handler:guarded, options, target });
@@ -696,7 +749,7 @@ class GraphiteView extends (FileView || TextFileView) {
   settingsContactBusy() {
     const contact=this.panContact,now=performance.now();
     const pan=contact&&(contact.tip||now<=(contact.releaseDeadline??(contact.releasedAt??contact.hoverAt??-Infinity)+this.panReleaseGraceMs));
-    return !!(this.drawing||this.panState||pan||this.alternativeButton?.press||this.pieMenu?.pendingRelease||this.toolHost?.gesture);
+    return !!(this.drawing||this.panState||pan||this.touch.active||this.hardwareEraser?.active||this.singleButton.busy||this.alternativeButton?.press||this.pieMenu?.pendingRelease||this.toolHost?.gesture);
   }
 
   createCanvasCursor() {
@@ -719,7 +772,10 @@ class GraphiteView extends (FileView || TextFileView) {
     const previous=this.preferences;
     const previousAppearance = JSON.stringify(this.preferences?.appearance?.baseInk ?? null);
     settings = this.preferences = {...this.preferences,...settings};
-    if (settings.quickEditEnabled === false && previous?.quickEditEnabled !== false) this.upperButton.cancel();
+    if (settings.quickEditEnabled === false && previous?.quickEditEnabled !== false) {
+      this.upperButton.cancel();
+      if (this.singleButton.busy && this.singleButton.state!=='wait') this.inputRouter.cancelSingle();
+    }
     this.preferences.appearance = normalizeAppearance(settings.appearance);
     this.applyCanvasPreferences(settings);
     applyAppearanceCSS(this.contentEl,this.preferences.appearance);
@@ -738,7 +794,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if(previous&&previous.viewportMode!==settings.viewportMode&&this.documentLoaded&&this.ready)this.renderAll();
     if(!previous||previous.pieLayout!==settings.pieLayout)this.pieMenu?.setLayout(settings.pieLayout);
     // Applied only at idle; neither pressure consumer is replaced mid-contact.
-    if(!previous||previous.pressureSource!==settings.pressureSource||previous.pieMenu!==settings.pieMenu){this.pendingHardware = settings; this.applyIdleHardware();}
+    if(!previous||previous.input!==settings.input||previous.pressureSource!==settings.pressureSource||previous.pieMenu!==settings.pieMenu){this.pendingHardware = settings; this.applyIdleHardware();}
   }
 
   syncVdbVisibility() {
@@ -800,7 +856,8 @@ class GraphiteView extends (FileView || TextFileView) {
     if (!this.pendingHardware || this.closing) return;
     const contact = this.panContact, now = performance.now();
     const contactBusy = contact && (contact.tip || now <= (contact.releaseDeadline ?? (contact.releasedAt ?? contact.hoverAt ?? -Infinity) + this.panReleaseGraceMs));
-    if (this.drawing || this.panState || contactBusy || this.alternativeButton.press || this.widthSession || this.smoothingPanel?.pinned ||
+    if (this.lowerKeyHeld || this.eraseLowerKeyHeld || this.upperButton.press || this.upperButton.keyHeld || this.singleButton?.busy || this.touch?.busy || this.hardwareEraser?.active ||
+        this.toolHost?.gesture || this.drawing || this.panState || contactBusy || this.alternativeButton.press || this.widthSession || this.smoothingPanel?.pinned ||
         this.colorPicker?.session || this.tagPicker?.session || this.filePicker?.session || this.pieMenu?.isActive || this.pieMenu?.pendingRelease) {
       if (!this.hardwareTimer) {
         const win = this.svg?.ownerDocument?.defaultView || globalThis;
@@ -812,6 +869,15 @@ class GraphiteView extends (FileView || TextFileView) {
     const settings = this.pendingHardware; this.pendingHardware = null;
     if (this.hardwareTimer) this.hardwareWindow.clearTimeout(this.hardwareTimer);
     this.hardwareTimer = null;
+    if (settings.input) {
+      if (this.input.nativeDiagnostics && !settings.input.nativeDiagnostics) this.inputDiagnostics?.stop(false);
+      this.input=normalizeInput(settings.input);
+      this.inputRouter.reset();this.upperButton.reset();
+      if (this.pieMenu) this.pieMenu.input=this.input;
+      this.symbolSuggestion?.updateLabel?.(this.input);
+      if (this.toolHost?.mode) this.toolHost.status();
+      this.beginnerHint?.invalidate();
+    }
     const huionChanged = settings.pieMenu && this.huionFix !== (settings.pieMenu.huionFix === true);
     this.pieMenu?.setSettings(settings.pieMenu);
     if (huionChanged) { this.panContact = null; this.clearRecentPanInk(); }
@@ -826,7 +892,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   canUseUpperButton() {
     return this.ready && !this.inputBlocked() && !this.engine.document.captureInk && !this.toolHost?.quickEditing &&
-      !this.settingsContactBusy() && !this.toolHost?.busy && !this.pieMenu?.isOpen && !this.spaceHeld &&
+      !this.settingsContactBusy() && !this.toolHost?.busy && !this.pieMenu?.isOpen && !this.lowerKeyHeld &&
       !this.alternativeMenu?.isOpen && !this.widthSession && !this.colorPicker?.session &&
       !this.flashcards?.busy && !this.markdownEmbeds?.reading;
   }
@@ -842,7 +908,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.contentEl?.classList.toggle("is-sketch-mode", enabled);
     this.svg?.classList.toggle("is-sketch-mode", enabled);
     if (this.sketchEl) this.sketchEl.hidden = !enabled;
-    this.resetSpaceTaps();
+    this.resetLowerTaps();
     this.clearRecentPanInk();
     this.alternativeMenu?.reset();
     this.symbolSuggestion?.reset();
@@ -852,8 +918,14 @@ class GraphiteView extends (FileView || TextFileView) {
 
   handleSketchPointer(event) {
     const handled = this.upperButton.pointer(event);
-    if (handled) this.inputDiagnostics?.record(event);
+    if (handled) this.inputDiagnostics?.record(event,'handled');
     return handled;
+  }
+
+  routeInput(event) {
+    if (this.closing || this.inputBlocked()) return false;
+    if (event.type==='pointerout') { this.inputRouter.leave(event);return false; }
+    return this.inputRouter.pointer(event);
   }
 
   bindZoomControl() {
@@ -937,6 +1009,7 @@ class GraphiteView extends (FileView || TextFileView) {
   createPieMenu() {
     this.pieMenu?.destroy();
     this.pieMenu = new PressurePieMenu(this.contentEl, {
+      input:this.input,
       motionQuery:this.motionQuery, setIcon,
       onOpen: () => this.enterPieMode(), getPenId: () => this.penId,
       onRelease: result => this.finishPieRelease(result),
@@ -959,6 +1032,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (!this.ready || !doc) return;
     this.commentControl?.sync();
     if (doc === this.canvasInputDocument) return;
+    this.inputDiagnostics?.stop(false);
     this.onWindowBlur();
     // Spacing has its own document-level pointer handlers and resize observer.
     const spacing = this.toolHost?.mode === 'spacing';
@@ -970,6 +1044,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.colorThemeFrame != null) this.canvasInputDocument.defaultView.cancelAnimationFrame(this.colorThemeFrame);
     this.colorThemeFrame = null;
     this.canvasInputDocument = doc;
+    this.bindInputClock(doc.defaultView);
     for (const entry of this.canvasInputEvents) {
       entry.target.removeEventListener(entry.type, entry.handler, entry.options);
       entry.target = entry.scope === "window" ? doc.defaultView : doc;
@@ -991,6 +1066,9 @@ class GraphiteView extends (FileView || TextFileView) {
 
   async onClose() {
     this.closing = true;
+    // A detached Electron window need not receive blur or another keyup.
+    // Release input before the first asynchronous session flush.
+    this.resetDocumentInput();
     this.ellipseMotion.clear();
     this.beginnerHint?.destroy(); this.beginnerHint = null;
     this.closeProtectedView();
@@ -998,7 +1076,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.opening = null;
     if(this.session)await this.flushSession();
     this.releaseCameraLayer();
-    this.upperButton.reset();
     if (this.plugin?.splashReleaseModal?.ownerView === this) this.plugin.splashReleaseModal.forceClose({ restoreFocus: false });
     this.splashScreen?.destroy(); this.splashScreen = null;
     this.splashInputGate?.destroy(); this.splashInputGate = null;
@@ -1028,11 +1105,9 @@ class GraphiteView extends (FileView || TextFileView) {
     this.toolHost?.destroy();
     finishMenuExits(this);
     this.spacingMenuHost?.remove(); this.spacingMenuHost = null;
-    this.inputDiagnostics?.stop(false);
     this.canvasCursor?.destroy();
     this.canvasCursor = null;
     this.motionQuery?.destroy?.();
-    this.spaceHeld = false;
     this.abortActiveStroke();
     this.inkPressure?.destroy(); this.inkPressure = null;
     this.highlightRenderer?.destroy(); this.highlightRenderer = null;
@@ -1170,6 +1245,8 @@ class GraphiteView extends (FileView || TextFileView) {
     const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     if (this.viewportSize?.width === width && this.viewportSize?.height === height) return;
+    this.touch.reset();
+    this.hardwareEraser?.cancel();
     this.flushPanScroll();
     this.smoothingPanel?.reset();
     if (this.pieMenu?.isOpen) {
@@ -1246,7 +1323,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.zoomEl.setAttribute('aria-label', label);
   }
 
-  beginZoomPreview(anchor) {
+  beginZoomPreview(anchor, paint = true) {
     this.colorPicker?.close(false);
     const scroll = this.scrollEl, rect = scroll.getBoundingClientRect(), bounds = this.svg.getBoundingClientRect();
     const screen = anchor || { x:rect.left + scroll.clientWidth / 2, y:rect.top + scroll.clientHeight / 2 };
@@ -1268,7 +1345,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     this.debugSvg?.setAttribute("viewBox", `0 0 ${width} ${height}`);
     this.scrollEl.classList.add("is-zooming");
-    this.previewZoom(this.zoom);
+    if (paint) this.previewZoom(this.zoom);
   }
 
   previewZoom(value) {
@@ -1361,6 +1438,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked(true)) return;
+    if (this.hardwareEraser.active) { event.preventDefault();return; }
+    this.touch.interrupt();
     if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
     if (this.foldEditor?.gesture) { event.preventDefault(); event.stopPropagation?.(); return; }
     if (this.markdownEmbeds?.wheel(event)) return;
@@ -1430,6 +1509,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   requestZoom(value, anchor = null, buttonStep = null) {
+    this.touch.interrupt();
     this.strokeLinks?.reset();
     if (!this.ready || !this.surfaceWidth || !Number.isFinite(value)) return;
     value = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -1506,6 +1586,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   stopSmoothNavigation(options) {
+    if (this.touch.navigating) this.touch.interrupt();
     this.strokeLinks?.navigation.cancel();
     this.stopSmoothZoom(options);
     this.stopWheelScroll();
@@ -1857,8 +1938,26 @@ class GraphiteView extends (FileView || TextFileView) {
     this.erasePreviewFrame = null;
     for (const id of this.erasePreviewIds) this.strokePaths.get(id)?.classList.remove("graphite-erase-target");
     this.erasePreviewIds.clear();
+    this.eraseHighlightPath?.remove();this.eraseHighlightPath=null;
     this.activePath?.classList.remove("graphite-erase-active");
     this.eraseRegionPath?.remove();this.eraseRegionPath = null;
+  }
+
+  paintEraseTargets(targets) {
+    const ids=new Set(targets.strokeIds);
+    for (const id of this.erasePreviewIds) if (!ids.has(id)) this.strokePaths.get(id)?.classList.remove('graphite-erase-target');
+    for (const id of ids) this.strokePaths.get(id)?.classList.add('graphite-erase-target');
+    this.erasePreviewIds=ids;
+    if (targets.highlightIds.length && this.highlightRenderer) {
+      if (!this.eraseHighlightPath) {
+        this.eraseHighlightPath=createSvgElement('path',{class:'graphite-erase-target',fill:'var(--color-red, #ea6962)',opacity:'.5','pointer-events':'none'});
+        this.activeGroup.appendChild(this.eraseHighlightPath);
+      }
+      const selected=new Set(targets.highlightIds),none=new Set();
+      const paths=this.engine.getHighlights().filter(mark=>selected.has(mark.id)).flatMap(mark=>
+        this.highlightRenderer.markPaths(mark,none,null,this.engine.highlightInteractionFilter));
+      this.eraseHighlightPath.setAttribute('d',paths.join(' '));
+    } else { this.eraseHighlightPath?.remove();this.eraseHighlightPath=null; }
   }
 
   scheduleErasePreview() {
@@ -1868,12 +1967,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.erasePreviewFrame = null;
       if (!this.drawing) return;
       const targets = this.engine.previewEraseTargets(this.activeErasePoints || this.activePoints, this.activeEraseState, this.activeInk?.sketch);
-      const ids = new Set(targets.strokeIds);
-      for (const id of this.erasePreviewIds) {
-        if (!ids.has(id)) this.strokePaths.get(id)?.classList.remove("graphite-erase-target");
-      }
-      for (const id of ids) this.strokePaths.get(id)?.classList.add("graphite-erase-target");
-      this.erasePreviewIds = ids;
+      this.paintEraseTargets(targets);
       this.activePath?.classList.toggle("graphite-erase-active", targets.active);
       if (targets.regions.length) {
         if (!this.eraseRegionPath) {
@@ -2644,8 +2738,9 @@ class GraphiteView extends (FileView || TextFileView) {
     }
   }
 
-  onPointerDown(event) {
-    this.rememberCursorPosition(event);
+  onPointerDown(event, cursorTracked = false) {
+    if (event.pointerType==='touch') return this.routeInput(event);
+    if (!cursorTracked) this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (event.target?.closest?.(".graphite-hud-button")) {
@@ -2659,7 +2754,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.stopPanInertia();
     if (!this.ready || this.panState || !event.isPrimary) return;
     // Drawing prevents the browser's normal focus change. Move keyboard focus
-    // off a previously clicked chooser/zoom button so Space reaches the canvas.
+    // off a previously clicked chooser/zoom button so mapped keys reach the canvas.
     this.scrollEl.focus?.({ preventScroll:true });
     if (this.isPanPointer(event)) {
       if (this.drawing && event.pointerId !== this.activePointerId) return;
@@ -2667,7 +2762,7 @@ class GraphiteView extends (FileView || TextFileView) {
       return;
     }
     this.clearRecentPanInk();
-    this.resetSpaceTaps();
+    this.resetLowerTaps();
     if (this.drawing) return;
     if (event.button !== 0) return;
     this.flushPendingHighlight();
@@ -2740,10 +2835,11 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   isPanPointer(event) {
+    if (event.pointerType==='pen' && singleButton(this.input) && !this.lowerKeyHeld) return false;
     return (event.pointerType === "mouse" || event.pointerType === "pen") &&
       (secondaryButtonDown(event) ||
-        (this.spaceHeld && event.button !== 5 && (event.buttons & 32) === 0 &&
-          (event.pointerType === "pen" || (event.buttons & 1) !== 0 ||
+        (this.lowerKeyHeld && event.button !== 5 && (event.buttons & 32) === 0 &&
+          (event.pointerType === "pen" || event.buttons === 0 || (event.buttons & 1) !== 0 ||
             (event.type === "pointerdown" && event.button === 0))));
   }
 
@@ -2845,7 +2941,7 @@ class GraphiteView extends (FileView || TextFileView) {
   handlePanContact(event) {
     const contact = this.panContact;
     if (!contact || event.pointerType !== "pen" || event.isPrimary === false) return false;
-    const now = performance.now(), held = Boolean(this.panState || this.alternativeButton.press || this.spaceHeld);
+    const now = performance.now(), held = Boolean(this.panState || this.alternativeButton.press || this.lowerKeyHeld);
     const huionFix = this.huionFix, grace = this.panReleaseGraceMs;
     const tip = event.type !== "pointerup" && ((event.buttons & 1) !== 0 || event.pressure > 0 ||
       event.type === "pointerdown" && event.button === 0);
@@ -2940,25 +3036,25 @@ class GraphiteView extends (FileView || TextFileView) {
   beginAlternativePress(source, sample, { panOnly = false, menuInvocation } = {}) {
     const mode = this.toolHost?.mode;
     const opensShapeMenu = !panOnly && this.alternativeMenu?.isAvailable;
-    // Stationary pens may send no new packets between Space clicks. Reuse
+    // Stationary pens may send no new packets between key presses. Reuse
     // their identity for Undo, but never use stale coordinates to start Pan.
-    const pen = sample ?? (source === "space" ? this.lastPenSample?.sample : null);
+    const pen = sample ?? (source === "key" ? this.lastPenSample?.sample : null);
     const writingTap = (!panOnly || menuInvocation != null) && this.isWritingHover(pen);
     if (!(panOnly || mode || writingTap || this.alternativeMenu?.isAvailable || this.symbolSuggestion?.isAvailable) || this.engine.document.captureInk ||
         this.panState || this.pieMenu?.isOpen || this.alternativeButton.press ||
          sample?.button === 5 || (sample?.buttons & 32) !== 0) return false;
     this.strokeLinks?.clearPending();this.strokeLinks?.hideHover();
     const now = performance.now();
-    const secondTap = mode && this.lastSpaceTap?.mode === mode && now - this.lastSpaceTap.at <= SPACE_DOUBLE_TAP_MS;
+    const secondTap = mode && this.lastLowerTap?.mode === mode && now - this.lastLowerTap.at <= LOWER_DOUBLE_TAP_MS;
     const previous = this.lastWritingTap;
     const secondWritingTap = writingTap && !opensShapeMenu && previous && previous.menuInvocation === menuInvocation &&
-      now - previous.at <= SPACE_DOUBLE_TAP_MS && previous.document === this.engine.document &&
+      now - previous.at <= LOWER_DOUBLE_TAP_MS && previous.document === this.engine.document &&
       previous.penId === this.penId && previous.pointerId === pen.pointerId &&
       previous.history === this.engine.history.revision && previous.version === this.changeVersion;
     // Dismissing a shape menu normally hands off to Pan. Only a second
     // click on the exact menu opened by the first tap gets the tap/drag test.
     if (secondWritingTap) panOnly = false;
-    this.lastSpaceTap = null;
+    this.lastLowerTap = null;
     this.lastWritingTap = null;
     this.stopSmoothNavigation({panning:true});
     if (this.drawing) this.abortActiveStroke();
@@ -2985,7 +3081,7 @@ class GraphiteView extends (FileView || TextFileView) {
   startImmediateButtonPan(sample) {
     const press = this.alternativeButton.press;
     if (!(press?.toolMode || press?.writingTap) || press.secondTap || press.secondWritingTap || !sample || this.panState) return;
-    this.startPanning(sample, press.source === "space" ? "space" : "button", sample);
+    this.startPanning(sample, press.source === "key" ? "key" : "button", sample);
   }
 
   releaseAlternativePress(source, sample = null) {
@@ -3001,7 +3097,7 @@ class GraphiteView extends (FileView || TextFileView) {
         (!press.opensShapeMenu || menuInvocation != null) &&
         !this.markdownEmbeds?.reading && !this.engine.document.captureInk && press.writingDocument === this.engine.document &&
         press.writingPen === this.penId && press.writingHistory === this.engine.history.revision && press.writingVersion === this.changeVersion &&
-        now - press.startedAt <= SPACE_TAP_MAX_MS;
+        now - press.startedAt <= LOWER_TAP_MAX_MS;
       this.lastWritingTap = valid && !press.secondWritingTap ? { at:now,document:this.engine.document,menuInvocation,
         penId:this.penId,pointerId:press.writingPointerId,history:this.engine.history.revision,version:this.changeVersion } : null;
       if (valid && press.secondWritingTap) {
@@ -3011,8 +3107,8 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     if (!result || !press.toolMode) return result;
     const valid = !press.toolTapInvalid && this.toolHost?.mode === press.toolMode;
-    const short = now - press.startedAt <= SPACE_TAP_MAX_MS;
-    this.lastSpaceTap = valid && short && !press.secondTap ? { mode: press.toolMode, at: now } : null;
+    const short = now - press.startedAt <= LOWER_TAP_MAX_MS;
+    this.lastLowerTap = valid && short && !press.secondTap ? { mode: press.toolMode, at: now } : null;
     if (valid && short && press.secondTap && result.kind === "tap") {
       this.stopPanInertia();
       this.stopPanning();
@@ -3025,7 +3121,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   startAlternativePan(sample) {
     if (!sample || this.panState) return;
-    const mode = this.alternativeButton.press?.source === "space" ? "space" : "button";
+    const mode = this.alternativeButton.press?.source === "key" ? "key" : "button";
     this.startPanning(sample, mode, sample);
     if (this.panState) {
       this.panState.alternative = true;
@@ -3043,7 +3139,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (!this.drawing || this.pressMode !== "ink" || !this.activeErasePoints ||
         !activateEraseGesture(this.activeErasePoints, this.activeEraseState)) return false;
     this.cancelledErasePointer = this.activePointerId;
-    this.resetSpaceTaps();
+    this.resetLowerTaps();
     this.abortActiveStroke();
     this.updateHint();
     this.resumeRecognition();
@@ -3051,6 +3147,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   handleAlternativePointer(event) {
+    if (event.pointerType==='touch') return false;
     const barrel = event.pointerType === "pen" && ((event.buttons & 2) !== 0 || event.button === 2);
     // A driver can report an intervening contact on raw motion alone, before
     // the menu or the drawing path ever receives a pointerdown.
@@ -3058,7 +3155,7 @@ class GraphiteView extends (FileView || TextFileView) {
         ((event.buttons & 1) !== 0 || event.pressure > 0 || event.type === "pointercancel" ||
           (event.type === "pointerout" && event.relatedTarget === null))) this.lastWritingTap = null;
     // Consume the rest of this contact, including raw/move duplicates and the
-    // native copy of a Space mapping. Releasing capture is not a tip lift.
+    // native copy of a key mapping. Releasing capture is not a tip lift.
     if (this.cancelledErasePointer !== null && event.type === "pointerdown" && !barrel && event.button === 0 && event.isPrimary) {
       this.cancelledErasePointer = null;
     }
@@ -3070,14 +3167,20 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     // A fresh HUD contact is UI input, even when the pen reuses the previous
     // canvas pan's pointerId. Let the button receive its complete tip sequence.
-    if (event.target?.closest?.(".graphite-hud-button") && !this.drawing && !this.panState && !this.alternativeButton.press) return false;
+    if (!this.drawing && !this.panState && !this.alternativeButton.press && event.target?.closest?.(".graphite-hud-button")) return false;
     if (event.type === "pointerdown" && event.pointerType !== "pen" && this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
     if (this.handlePanContact(event)) return true;
     if (this.handlePiePointer(event)) return true;
     if (this.smoothingPanel?.handlePointer(event)) return true;
+    // Plain motion of an owned tip needs neither a menu hit-test nor a new
+    // alternative sample. Always process edges, including move-only releases.
+    if (this.drawing && this.activePointerId === event.pointerId && event.pointerType === 'pen' &&
+        event.buttons === 1 && event.button === -1 && !this.alternativeButton.press && !this.nativeBarrel?.down &&
+        !this.lowerKeyHeld && (event.type === 'pointermove' || event.type === 'pointerrawupdate')) return false;
     // Contact-end packets still belong to Pie; don't seed a second barrel
     // owner while letting the ordinary pointer-end path close the contact.
     if (this.pieMenu?.isOpen && !this.pieMenu.pendingRelease?.passive && event.pointerType === "pen") return false;
+    if (event.pointerType==='pen' && singleButton(this.input) && !this.lowerKeyHeld && !this.alternativeButton.press) return false;
     if (this.colorPicker?.press || this.colorPicker?.element?.contains(event.target)) return false;
     if (!this.alternativeButton.press && this.nativeBarrel?.id === event.pointerId && this.nativeBarrel.suppressed && secondaryButtonDown(event)) {
       event.preventDefault();event.stopPropagation?.();return true;
@@ -3087,23 +3190,42 @@ class GraphiteView extends (FileView || TextFileView) {
       this.embedPicker?.close();
       this.alternativeMenu?.close();
       this.strokeLinks?.dismissForPan();
-      if(event.pointerType==="pen")this.beginAlternativePress(this.spaceHeld ? "space" : "button", this.alternativePointerSample(event), { panOnly: true, menuInvocation });
+      if(event.pointerType==="pen")this.beginAlternativePress(this.lowerKeyHeld ? "key" : "button", this.alternativePointerSample(event), { panOnly: true, menuInvocation });
       else { this.startPanning(event); return true; }
     }
     if(this.strokeLinks?.menuPointer(event))return true;
     if (this.alternativeMenu?.handlePointer(event)) return true;
     const toolPress = this.alternativeButton.press;
-    if (toolPress?.toolMode && toolPress.source === "space" && event.pointerType === "mouse" && (event.buttons & 1) !== 0) {
-      this.resetSpaceTaps();
+    if (event.pointerType==='mouse' && event.type==='pointercancel' && toolPress?.anchor?.pointerId===event.pointerId) {
+      this.cancelButtonNavigation();
+      return false;
+    }
+    if (event.pointerType==='mouse' && this.lowerKeyHeld && !event.buttons &&
+        (event.type==='pointermove'||event.type==='pointerrawupdate')) {
+      if (this.panState) return false;
+      const sample=this.alternativePointerSample(event);
+      if (!toolPress) {
+        this.alternativeButton.begin('key',sample);
+        this.alternativeButton.press.panOnly=true;
+      } else if (toolPress.anchor && toolPress.anchor.pointerType!=='mouse') {
+        this.alternativeButton.rebase(sample);
+      } else this.alternativeButton.move(sample);
+      event.preventDefault();event.stopPropagation?.();return true;
+    }
+    if (toolPress?.toolMode && toolPress.source === "key" && event.pointerType === "mouse" && (event.buttons & 1) !== 0) {
+      this.resetLowerTaps();
       if (toolPress.secondTap) this.alternativeButton.startPan(this.alternativePointerSample(event));
       else this.startImmediateButtonPan(this.alternativePointerSample(event));
     }
-    if (event.pointerType === "mouse" && !this.alternativeButton.press?.toolMode && this.alternativeButton.press?.source === "space" &&
+    if (event.pointerType==='mouse' && toolPress?.panOnly && !toolPress.panning && (event.buttons & 1)) {
+      this.alternativeButton.cancel();this.startPanning(event,'key');return true;
+    }
+    if (event.pointerType === "mouse" && !this.alternativeButton.press?.toolMode && this.alternativeButton.press?.source === "key" &&
         (event.buttons & 1) !== 0) this.alternativeButton.startPan(this.alternativePointerSample(event));
     if (!this.ready || event.isPrimary === false || event.pointerType !== "pen") return false;
     if (event.button === 5 || (event.buttons & 32) !== 0) {
       const toolPress = this.alternativeButton.press?.toolMode;
-      this.resetSpaceTaps();
+      this.resetLowerTaps();
       this.alternativeButton.cancel();
       if (this.panState?.alternative || toolPress) this.stopPanning();
       this.resumeAfterAlternativePress();
@@ -3121,11 +3243,16 @@ class GraphiteView extends (FileView || TextFileView) {
       return true;
     }
     const wasBarrelDown = this.nativeBarrel?.id === event.pointerId && this.nativeBarrel.down;
+    if (barrelDown && !wasBarrelDown && !this.lowerSources.press(BARREL) && !this.lowerKeyHeld && !press) {
+      this.nativeBarrel={id:event.pointerId,down:true,suppressed:true};
+      event.preventDefault();event.stopPropagation?.();return true;
+    }
+    if (wasBarrelDown && !barrelDown && !this.lowerKeyHeld && event.type!=='lostpointercapture') this.lowerSources.finish();
     if (event.type !== "lostpointercapture") this.nativeBarrel = { id: event.pointerId, down: barrelDown };
     if (!press && !this.panState && barrelDown && !wasBarrelDown) {
-      // A tablet mapped to Space may also emit native barrel packets. Use one
+      // A tablet mapped to a key may also emit native barrel packets. Use one
       // press owner so release cannot open the menu twice.
-      this.beginAlternativePress(this.spaceHeld ? "space" : "button", sample);
+      this.beginAlternativePress(this.lowerKeyHeld ? "key" : "button", sample);
       press = this.alternativeButton.press;
     }
     if (!press) return false;
@@ -3133,9 +3260,9 @@ class GraphiteView extends (FileView || TextFileView) {
     if (!press.panInkSample && ((event.buttons & 1) !== 0 || event.pressure > 0)) press.panInkSample = sample;
     if (press.panOnly && !press.anchor) this.alternativeButton.startPan(sample);
     if (press.anchor && press.anchor.pointerId !== event.pointerId) {
-      if (press.source !== "space") return false;
+      if (press.source !== "key") return false;
       if (!this.huionFix) {
-        this.resetSpaceTaps();
+        this.resetLowerTaps();
         this.alternativeButton.cancel();
         this.panContact = null;
         this.stopPanning();
@@ -3149,21 +3276,20 @@ class GraphiteView extends (FileView || TextFileView) {
       }
       this.alternativeButton.rebase(sample);
     }
-    if (event.type === "pointerout" && event.relatedTarget === null && press.source === "space" && !press.panning) {
+    if (event.type === "pointerout" && event.relatedTarget === null && press.source === "key" && !press.panning) {
       if (press.writingTap) press.writingTapInvalid = true;
       // Losing hover range while clicking the physical button does not release
-      // its Space mapping. Keep waiting for key-up without ink or camera input.
+      // its key mapping. Keep waiting for key-up without ink or camera input.
       if (this.panState) {
         this.stopPanning(false);
       }
       this.alternativeButton.rebase();
       return true;
     }
-    if (event.type === "pointercancel" || (event.type === "pointerout" && event.relatedTarget === null)) {
-      this.resetSpaceTaps();
-      this.alternativeButton.cancel();
-      if (event.type === "pointercancel" && press.source === "space") this.spaceHeld = false;
-      this.resumeAfterAlternativePress();
+    const lostPan = event.type==='lostpointercapture' && this.panState?.pointerId===event.pointerId && press.source==='button' &&
+      (event.target===this.panState.captureTarget || !this.panState.captureTarget?.hasPointerCapture(event.pointerId));
+    if (lostPan || event.type === "pointercancel" || (event.type === "pointerout" && event.relatedTarget === null)) {
+      this.cancelButtonNavigation(event.type==='pointerout');
       return false;
     }
     if (press.source === "button" && !barrelDown && event.type !== "lostpointercapture") {
@@ -3177,7 +3303,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.resumeAfterAlternativePress();
       return true;
     }
-    // Tip lift/capture loss is not a release of a Space-mapped barrel button.
+    // Tip lift/capture loss is not a release of a key-mapped barrel button.
     if (event.type === "lostpointercapture" || event.type === "pointerup") return !press.panning;
     if (event.type === "pointermove" && this.canvasCursor?.hasRecentRawMotion(event)) {
       event.preventDefault(); event.stopPropagation?.();
@@ -3220,12 +3346,19 @@ class GraphiteView extends (FileView || TextFileView) {
     return false;
   }
 
-  startPanning(event, mode = (event.buttons & 2) !== 0 || event.button === 2 ? "button" : "space", inputAnchor = null, readingCapture = null) {
+  cancelButtonNavigation(keepKey=false) {
+    this.resetLowerTaps();this.alternativeButton.cancel();
+    this.lowerSources.reset();this.nativeBarrel=null;this.panContact=null;
+    if (!keepKey) this.lowerKeyHeld=false;
+    this.resumeAfterAlternativePress();
+  }
+
+  startPanning(event, mode = (event.buttons & 2) !== 0 || event.button === 2 ? "button" : "key", inputAnchor = null, readingCapture = null) {
     this.markdownEmbeds?.cancelTap();
     this.flashcards?.cancelContact();
     if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
     this.stopSmoothNavigation({panning:true});
-    if (!this.alternativeButton.press?.toolMode && !this.alternativeButton.press?.writingTap) this.resetSpaceTaps();
+    if (!this.alternativeButton.press?.toolMode && !this.alternativeButton.press?.writingTap) this.resetLowerTaps();
     this.toolHost?.cancelGesture();
     this.stopPanInertia();
     event.preventDefault();
@@ -3234,7 +3367,7 @@ class GraphiteView extends (FileView || TextFileView) {
     // Pen contact can already have implicit capture on the SVG or an ink path.
     // Keep that capture, including when the barrel button was held at tip-down:
     // transferring it would emit lostpointercapture before the first drag move.
-    const captureTarget = readingCapture || (mode === "space" && event.pointerType === "pen" && !event.buttons ? null
+    const captureTarget = readingCapture || (mode === "key" && !event.buttons ? null
       : this.drawing ? this.svg
       : event.target?.hasPointerCapture?.(event.pointerId) ? event.target
       : this.svg.hasPointerCapture(event.pointerId) ? this.svg : this.scrollEl);
@@ -3264,7 +3397,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (!pan || event.pointerId !== pan.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
-    if (pan.mode === "space" ? !this.spaceHeld || (pan.pointerType !== "pen" && (event.buttons & 1) === 0)
+    if (pan.mode === "key" ? !this.lowerKeyHeld
       : (event.buttons & 2) === 0) {
       this.stopPanning(true, true);
       return;
@@ -3530,21 +3663,9 @@ class GraphiteView extends (FileView || TextFileView) {
     const samples = pan.samples, now = performance.now();
     if (!this.ready || this.drawing || samples.length < 2 || now - samples.at(-1).t >= PAN_VELOCITY_WINDOW_MS ||
         (this.motionQuery ||= this.svg.ownerDocument?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)"))?.matches) return;
-    // Time-weight recent motion, not the start of the gesture. Include a pause
-    // before release as zero velocity, and let a late reversal dominate.
-    const recent = samples.concat({ ...samples.at(-1), t:now });
-    let vx = 0, vy = 0, weightSum = 0;
-    for (let i = 1; i < recent.length; i++) {
-      const before = recent[i - 1], after = recent[i], duration = after.t - before.t;
-      if (duration <= 0 || after.t <= now - PAN_VELOCITY_WINDOW_MS) continue;
-      const start = Math.max(before.t, now - PAN_VELOCITY_WINDOW_MS);
-      const weight = Math.exp((after.t - now) / PAN_VELOCITY_WEIGHT_MS) - Math.exp((start - now) / PAN_VELOCITY_WEIGHT_MS);
-      vx += (after.x - before.x) / duration * weight;
-      vy += (after.y - before.y) / duration * weight;
-      weightSum += weight;
-    }
-    if (!weightSum) return;
-    vx /= weightSum; vy /= weightSum;
+    const motion=velocity(samples,now);
+    if (!motion) return;
+    let {vx,vy}=motion;
     if (this.engine.document.canvas.mode === "a4-grid") {
       const left = this.scrollEl.scrollLeft - this.cameraOffset.x, maxLeft = this.maxCameraLeft();
       // A blocked horizontal gesture must not consume the vertical speed budget
@@ -3736,11 +3857,12 @@ class GraphiteView extends (FileView || TextFileView) {
   selectPen(id) {
     if (!this.ready || this.inputBlocked() || this.engine.document.captureInk || this.markdownEmbeds?.reading ||
       !["primary-pen", "accent-pen", "comment-pen", "highlighter-pen"].includes(id)) return false;
+    this.hardwareEraser.cancel();
     this.abortActiveStroke();
     this.toolHost?.deactivate();
     this.penId = id;
     this.refreshCommentVisibility();
-    this.resetSpaceTaps();
+    this.resetLowerTaps();
     this.alternativeMenu?.hide();
     this.strokeLinks?.closeMenu();
     this.symbolSuggestion?.hide();
@@ -3756,10 +3878,11 @@ class GraphiteView extends (FileView || TextFileView) {
     return this.toolHost?.activate(id,context) || false;
   }
 
-  onPointerRawUpdate(event) {
-    this.rememberCursorPosition(event);
+  onPointerRawUpdate(event, fromCapture = false) {
+    if (event.pointerType==='touch') return this.routeInput(event);
+    if (!fromCapture) this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
-    if (this.inputBlocked()) return;
+    if (!fromCapture && this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
     this.markdownEmbeds?.moveTap(event);
     if (this.handleAlternativePointer(event)) return;
@@ -3783,26 +3906,28 @@ class GraphiteView extends (FileView || TextFileView) {
     this.pieMenu.updatePointerPressure(event);
   }
 
-  onPointerMove(event) {
-    this.rememberCursorPosition(event);
+  onPointerMove(event, fromCapture = false) {
+    if (event.pointerType==='touch') return this.routeInput(event);
+    if (!fromCapture) this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
-    if (this.inputBlocked()) return;
+    if (!fromCapture && this.inputBlocked()) return;
     if (this.markdownEmbeds?.canvasInput(event)) return;
     this.markdownEmbeds?.moveTap(event);
     if (this.handleAlternativePointer(event)) return;
     if (this.flashcards?.move(event)) return;
     this.strokeLinks?.moveContact(event);
-    if(!this.canvasCursor?.hasRecentRawMotion(event))this.strokeLinks?.hoverMove(event);
-    if (!this.panState && !this.isPanPointer(event) && this.pressMode === "tool" && event.pointerId === this.activePointerId) {
+    if ((!this.drawing || this.strokeLinks?.hover || this.strokeLinks?.preview.element) && !this.canvasCursor?.hasRecentRawMotion(event)) this.strokeLinks?.hoverMove(event);
+    const panPointer = !this.panState && this.isPanPointer(event);
+    if (!this.panState && !panPointer && this.pressMode === "tool" && event.pointerId === this.activePointerId) {
       this.rememberInkPointer(event);
       this.pieMenu?.move(event);
     }
-    if (this.pressMode !== "pie" && !this.panState && !this.isPanPointer(event) && this.toolHost?.pointerMove(event)) return;
+    if (this.pressMode !== "pie" && !this.panState && !panPointer && this.toolHost?.pointerMove(event)) return;
     if (this.panState) {
       this.movePanning(event);
       return;
     }
-    if (this.ready && event.isPrimary && event.pointerType === "pen" && this.isPanPointer(event)) {
+    if (this.ready && event.isPrimary && event.pointerType === "pen" && panPointer) {
       if (this.drawing && event.pointerId !== this.activePointerId) return;
       this.startPanning(event);
       return;
@@ -3861,6 +3986,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   onPointerEnd(event) {
+    if (event.pointerType==='touch') return this.routeInput(event);
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     try { return this.handlePointerEnd(event); }
@@ -3904,14 +4030,14 @@ class GraphiteView extends (FileView || TextFileView) {
       const pan = this.panState;
       if (event.pointerId !== pan.pointerId) return;
       if (event.type === "pointerout" && (pan.pointerType !== "pen" || event.relatedTarget !== null)) return;
-      // Space is the pen's drag switch. Contact/lift and implicit capture release
+      // The key is the pen's drag switch. Contact/lift and implicit capture release
       // must not interrupt it: pen drivers can report all of them at zero force.
-      if (pan.mode === "space" && pan.pointerType === "pen" && this.spaceHeld &&
+      if (pan.mode === "key" && (pan.pointerType === "pen" || !pan.captureTarget) && this.lowerKeyHeld &&
           (event.type === "pointerup" || event.type === "lostpointercapture")) return;
       // A delayed loss from an old target is not a loss of the current capture.
       if (event.type === "lostpointercapture" && event.target && event.target !== pan.captureTarget &&
           pan.captureTarget?.hasPointerCapture(pan.pointerId)) return;
-      if (event.type === "pointercancel" && pan.mode === "space") this.spaceHeld = false;
+      if (event.type === "pointercancel" && pan.mode === "key") this.lowerKeyHeld = false;
       this.stopPanning(true, event.type === "pointerup" || event.type === "pointerout");
       return;
     }
@@ -4063,34 +4189,60 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.inputBlocked()) return;
     if (this.app.workspace.activeLeaf !== this.leaf) {
       if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
-      this.resetSpaceTaps();
+      this.resetLowerTaps();
       return;
     }
-    if (event.isComposing) return;
-    if ((event.code === "Space" || event.key === " ") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
-        (this.eraseSpaceHeld || this.cancelledErasePointer !== null || (!event.repeat && this.cancelActiveErase()))) {
-      this.eraseSpaceHeld = true;
+    if (event.isComposing || event.keyCode===229) return;
+    const lower=lowerKey(event,this.input);
+    // Escape can relinquish capture with no subsequent tip-up in this window.
+    if (event.code==='Escape') this.inputRouter.endTip(this.inputRouter.tipId);
+    if (this.hardwareEraser.active && event.code!=='Escape') {
+      if (lower || mapped(event,this.input.upper) || event.ctrlKey || event.metaKey) {event.preventDefault();event.stopPropagation?.();}
+      return;
+    }
+    if (event.code==='Escape' && (this.singleButton.busy || this.touch.busy || this.hardwareEraser.active || this.inputRouter.chord!=null)) {
+      if (this.singleButton.busy) this.inputRouter.cancelSingle();
+      else this.inputRouter.reset();
+      if (!this.drawing && !this.panState && !this.upperButton.press && !this.lowerKeyHeld) {event.preventDefault();event.stopPropagation?.();return;}
+    }
+    if (lower && singleButton(this.input) && this.singleButton.busy) {
+      if (this.singleButton.state!=='wait' || !this.lowerSources.press(KEY)) {
+        event.preventDefault();event.stopPropagation?.();return;
+      }
+      this.lowerSources.reset();this.singleButton.cancel();
+    }
+    if (lower &&
+        (this.eraseLowerKeyHeld || this.cancelledErasePointer !== null || (!event.repeat && this.cancelActiveErase()))) {
+      this.eraseLowerKeyHeld = true;
       event.preventDefault(); event.stopPropagation?.(); return;
     }
-    if (event.code === "F8" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
-        !event.target?.closest?.("input, textarea, select, [contenteditable='true'], .modal-container, .menu")) {
+    if (mapped(event,this.input.upper) && !reserved(event)) {
+      if (this.singleButton.busy) this.inputRouter.cancelSingle();
+      if (!event.repeat && this.touch.active) this.touch.interrupt();
       this.upperButton.keyDown(event);
       event.preventDefault(); event.stopImmediatePropagation?.();
       this.inputDiagnostics?.record(event);
       return;
     }
-    if (this.upperButton.press && (event.code === "Escape" || event.code === "Space")) {
+    if (event.code === 'Escape' && (this.upperButton.press || this.upperButton.keyHeld)) {
+      // There may be no keyup after Escape. Keep a held native button latched
+      // until its release so the next motion cannot start another hold.
       this.upperButton.cancel();
-      if (event.code === "Escape") { event.preventDefault(); event.stopPropagation?.(); return; }
+      this.upperButton.keyHeld = false;
+      if (this.upperButton.penId === null) this.upperButton.sources.reset();
+      event.preventDefault(); event.stopPropagation?.(); return;
+    }
+    if (this.upperButton.press && lower) {
+      this.upperButton.cancel();
     }
     if (this.pieMenu?.pendingRelease?.passive && event.target?.closest?.(".graphite-hud-button")) this.pieMenu.cancel();
     if (event.code === "Escape") { this.panContact = null; this.clearRecentPanInk(); }
-    const smoothingPan = this.smoothingPanel?.pinned && event.code === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    const smoothingPan = this.smoothingPanel?.pinned && lower;
     if (this.smoothingPanel?.keyDown(event)) return;
-    if (this.pieMenu?.keyDown(event)) { this.resetSpaceTaps(); return; }
+    if (this.pieMenu?.keyDown(event)) { this.resetLowerTaps(); return; }
     if (event.code === "Escape" && this.pieMenu?.isOpen) {
       event.preventDefault(); event.stopPropagation?.();
-      this.resetSpaceTaps();
+      this.resetLowerTaps();
       this.abortActiveStroke();
       this.updateHint();
       this.resumeRecognition();
@@ -4100,10 +4252,10 @@ class GraphiteView extends (FileView || TextFileView) {
     const textInput=event.target?.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName||"");
     if (this.embedPicker?.keyDown(event) || this.reservePanel?.keyDown(event) || this.markdownEmbeds?.keyDown(event)) return;
     if (this.colorPicker?.keyDown(event)) return;
-    const semanticPan=(event.code==="Space" || event.key===" ")&&!textInput&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&
+    const semanticPan=lower&&!textInput&&
        Boolean(smoothingPan||this.widthSession||this.strokeLinks?.menu||this.tagPicker?.session||this.filePicker?.session||this.embedPicker?.session||this.flashcards?.menu||this.flashcards?.controlsLayer.contains(event.target));
     const menuInvocation = semanticPan ? this.alternativeMenu?.scope?.invocation : undefined;
-    const spacingPan=event.code==="Space"&&this.toolHost?.mode==="spacing"&&this.toolHost.adapter.menu.element.contains(event.target);
+    const spacingPan=lower&&this.toolHost?.mode==="spacing"&&this.toolHost.adapter.menu.element.contains(event.target);
     if(spacingPan)this.scrollEl.focus?.({preventScroll:true});
     if(semanticPan){this.embedPicker?.close();this.alternativeMenu?.close();this.strokeLinks?.dismissForPan();this.flashcards?.closeMenu();this.scrollEl.focus?.({preventScroll:true});}
     if(this.filePicker?.keyDown(event))return;
@@ -4115,14 +4267,16 @@ class GraphiteView extends (FileView || TextFileView) {
       event.preventDefault();this.strokeLinks.clearPending();this.strokeLinks.navigation.clear();return;
     }
     if(event.code==='Escape'&&this.strokeLinks?.preview.element){event.preventDefault();this.strokeLinks.hideHover();return;}
-    if(event.code==='Space'){this.strokeLinks?.hideHover();this.strokeLinks?.clearPending();}
-    if (event.code !== "Space" && event.key !== " ") this.resetSpaceTaps();
-    if (event.code === "Escape" && (this.alternativeMenu?.isOpen || this.symbolSuggestion?.isAvailable || this.alternativeButton.press)) {
+    if(lower){this.strokeLinks?.hideHover();this.strokeLinks?.clearPending();}
+    if (!lower) this.resetLowerTaps();
+    if (event.code === "Escape" && (this.lowerKeyHeld || this.alternativeMenu?.isOpen || this.symbolSuggestion?.isAvailable || this.alternativeButton.press)) {
       event.preventDefault(); event.stopPropagation?.();
       this.alternativeButton.cancel();
       this.alternativeMenu?.close();
       this.symbolSuggestion?.hide();
-      this.spaceHeld = false;
+      this.lowerKeyHeld = false;
+      this.lowerSources.reset();
+      if (this.nativeBarrel?.down) this.nativeBarrel.suppressed=true;
       this.stopPanning();
       this.resumeAfterAlternativePress();
       return;
@@ -4137,29 +4291,30 @@ class GraphiteView extends (FileView || TextFileView) {
       if (this.pendingCommentVisibility) this.refreshCommentVisibility();
       return;
     }
-    if (event.code === "Space" || event.key === " ") {
+    if (lower) {
       const target = semanticPan || spacingPan ? this.scrollEl : event.target;
       if (!this.ready || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || target?.isContentEditable ||
           /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target?.tagName || "") ||
           target?.closest?.(".modal-container, .menu, [role='button'], [contenteditable='true']")) {
-        this.resetSpaceTaps();
+        this.resetLowerTaps();
         return;
       }
       event.preventDefault();
       event.stopPropagation();
-      if (event.repeat && !this.spaceHeld) return;
-      if (event.repeat || this.spaceHeld) this.resetSpaceTaps();
-      if (!this.huionFix && !event.repeat && !this.spaceHeld && this.panContact && !this.panContact.tip) this.panContact = null;
+      if (event.repeat || this.lowerKeyHeld) { this.resetLowerTaps(); return; }
+      if (!this.lowerSources.press(KEY) && !this.alternativeButton.press && !this.nativeBarrel?.down) return;
+      if (this.touch.active) this.touch.interrupt();
+      if (!this.huionFix && !event.repeat && !this.lowerKeyHeld && this.panContact && !this.panContact.tip) this.panContact = null;
       this.stopSmoothNavigation({panning:true});
       this.stopPanInertia();
-      this.spaceHeld = true;
+      this.lowerKeyHeld = true;
       this.pauseNavigationWork();
       this.toolHost?.cancelGesture();
       if (this.alternativeButton.press) {
-        // Some tablet drivers deliver the native barrel edge before its Space
+        // Some tablet drivers deliver the native barrel edge before its key
         // mapping. Let key-up own both streams regardless of their arrival order.
-        this.alternativeButton.press.source = "space";
-        if (this.panState) this.panState.mode = "space";
+        this.alternativeButton.press.source = "key";
+        if (this.panState) this.panState.mode = "key";
         return;
       }
       const pen = this.lastPenSample;
@@ -4172,17 +4327,17 @@ class GraphiteView extends (FileView || TextFileView) {
         this.recentPanInk.edgeSample = alternativeSample;
         clearTimeout(this.recentPanInk.timer); this.recentPanInk.timer = null;
       }
-      if (!event.repeat && this.beginAlternativePress("space", alternativeSample, { panOnly: semanticPan, menuInvocation })) return;
+      if (!event.repeat && this.beginAlternativePress("key", alternativeSample, { panOnly: semanticPan, menuInvocation })) return;
       const sample = this.activePointerSample;
       if (!this.panState && this.drawing && sample && (sample.pointerType === "pen" || sample.pointerType === "mouse")) {
-        this.startPanning({ ...sample, preventDefault() {}, stopPropagation() {} }, "space");
+        this.startPanning({ ...sample, preventDefault() {}, stopPropagation() {} }, "key");
       }
       return;
     }
     if (event.code === "Escape" && (this.panState || this.panInertia || this.panInertiaFrame !== null ||
         this.zoomFrame !== null || this.wheelScrollFrame !== null)) {
       event.preventDefault();
-      this.spaceHeld = false;
+      this.lowerKeyHeld = false;
       this.stopSmoothNavigation();
       this.stopPanInertia();
       this.stopPanning();
@@ -4226,22 +4381,22 @@ class GraphiteView extends (FileView || TextFileView) {
   onKeyPress(event) {
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
-    if ((this.eraseSpaceHeld || this.pieMenu?.sectionButton.spaceDown) && (event.code === "Space" || event.key === " ")) {
+    if ((this.eraseLowerKeyHeld || this.pieMenu?.sectionButton.keyHeld) && mapped(event,this.input.lower)) {
       event.preventDefault(); event.stopPropagation(); return;
     }
     // Tablet drivers can send a separate Space char after its cancelled keydown.
     // It belongs to the pan gesture, not the newly focused canvas's page scroll.
-    if (!this.spaceHeld || this.app.workspace.activeLeaf !== this.leaf || event.code !== "Space" && event.key !== " " ||
+    if (!this.lowerKeyHeld || this.app.workspace.activeLeaf !== this.leaf || !mapped(event,this.input.lower) ||
       event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return;
     event.preventDefault(); event.stopPropagation();
   }
 
   onKeyUp(event) {
-    if (this.eraseSpaceHeld && (event.code === "Space" || event.key === " ")) {
-      this.eraseSpaceHeld = false;
+    if (this.eraseLowerKeyHeld && mapped(event,this.input.lower)) {
+      this.eraseLowerKeyHeld = false;
       event.preventDefault(); event.stopPropagation?.(); return;
     }
-    if (event.code === "F8" && this.upperButton.keyHeld) {
+    if (mapped(event,this.input.upper) && this.upperButton.keyHeld) {
       this.upperButton.keyUp(event);
       event.preventDefault(); event.stopImmediatePropagation?.();
       this.inputDiagnostics?.record(event);
@@ -4250,43 +4405,48 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
     if (this.smoothingPanel?.keyUp(event)) return;
-    if (this.pieMenu?.keyUp(event)) { this.resetSpaceTaps(); return; }
+    if (this.pieMenu?.keyUp(event)) { this.resetLowerTaps(); return; }
     if (this.alternativeMenu?.keyUp(event) || this.strokeLinks?.menu?.control?.keyUp(event)) return;
-    if (event.code !== "Space" && event.key !== " ") return;
-    if (!this.spaceHeld) { this.resetSpaceTaps(); return; }
-    this.spaceHeld = false;
+    if (!mapped(event,this.input.lower)) return;
+    if (!this.lowerKeyHeld) { this.resetLowerTaps(); return; }
+    // A committed drag has finished its action. The very next press may be
+    // an independent click to stop inertia, even when it uses another source.
+    if (this.panState?.alternative || !this.alternativeButton.press && !this.nativeBarrel?.down) this.lowerSources.reset();
+    else this.lowerSources.finish();
+    this.lowerKeyHeld = false;
     this.clearRecentPanInk();
     event.preventDefault();
     event.stopPropagation();
-    if (this.alternativeButton.press?.source === "space") {
+    if (this.alternativeButton.press?.source === "key") {
       const active = this.app.workspace.activeLeaf === this.leaf;
       if (this.nativeBarrel?.down) this.nativeBarrel.suppressed = true;
-      const result = active ? this.releaseAlternativePress("space") : null;
+      const result = active ? this.releaseAlternativePress("key") : null;
       if (!active) this.alternativeButton.cancel();
-      if (!active) this.resetSpaceTaps();
-      if (this.panState?.mode === "space") this.stopPanning(true, result?.kind === "pan");
+      if (!active) this.resetLowerTaps();
+      if (this.panState?.mode === "key") this.stopPanning(true, result?.kind === "pan");
       this.resumeAfterAlternativePress();
       return;
     }
-    this.resetSpaceTaps();
-    if (this.panState?.mode === "space") this.stopPanning(true, true);
+    this.resetLowerTaps();
+    if (this.panState?.mode === "key") this.stopPanning(true, true);
     this.resumeNavigationWork();
   }
 
-  resetSpaceTaps() {
-    this.lastSpaceTap = null;
+  resetLowerTaps() {
+    this.lastLowerTap = null;
     this.lastWritingTap = null;
     if (this.alternativeButton.press?.toolMode) this.alternativeButton.press.toolTapInvalid = true;
     if (this.alternativeButton.press?.writingTap) this.alternativeButton.press.writingTapInvalid = true;
   }
 
   onWindowBlur() {
+    this.inputRouter.reset();
     this.ellipseMotion.clear();
     this.beginnerHint?.invalidate();
     this.canvasCursor?.hide?.();
     this.viewportScheduler?.ink?.pins.clear();
     this.cancelledErasePointer = null;
-    this.eraseSpaceHeld = false;
+    this.eraseLowerKeyHeld = false;
     this.upperButton.reset();
     this.panContact = null; this.clearRecentPanInk();
     this.smoothingPanel?.reset();
@@ -4301,7 +4461,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.drawing) this.abortActiveStroke();
     else if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
     this.pieMenu?.sectionButton.reset({ preserveRelease: true });
-    this.resetSpaceTaps();
+    this.resetLowerTaps();
     this.alternativeButton.cancel();
     this.alternativeMenu?.close();
     this.alternativeMenu?.releasePointer();
@@ -4309,7 +4469,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.penZoomPoint = this.lastCursorPosition = null;
     this.nativeBarrel = null;
     this.toolHost?.cancelGesture();
-    this.spaceHeld = false;
+    this.lowerKeyHeld = false;
     this.stopPanInertia();
     this.stopPanning();
     this.resumeNavigationWork();
@@ -4318,7 +4478,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   async undo() {
     this.ellipseMotion.clear();
-    this.resetSpaceTaps();
+    this.resetLowerTaps();
     this.flushPendingHighlight();
     this.foldEditor?.close();
     this.markdownEmbeds?.exitReading(); this.embedPicker?.close(); this.reservePanel?.close();
@@ -4346,7 +4506,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   async redo() {
     this.ellipseMotion.clear();
-    this.resetSpaceTaps();
+    this.resetLowerTaps();
     this.flushPendingHighlight();
     this.foldEditor?.close();
     this.markdownEmbeds?.exitReading(); this.embedPicker?.close(); this.reservePanel?.close();
@@ -4891,6 +5051,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if(this.flushing)return this.flushing;
     const session=this.session;if(!session)return;
     this.flushing=(async()=>{
+      if(!this.closing)this.resetDocumentInput();
       this.cancelQueuedSave();
       this.stopSmoothNavigation();this.stopPanInertia();this.flushPendingHighlight();this.pauseRecognition();
       this.abortActiveStroke();this.toolHost?.deactivate();this.pauseRecognition();
@@ -5041,9 +5202,9 @@ class GraphiteView extends (FileView || TextFileView) {
   installViewData(data, prepared) {
     this.opening=null;
     if (this.loadedFile !== this.file) {
-      this.upperButton.reset();
+      this.resetDocumentInput();
       this.cancelledErasePointer = null;
-      this.eraseSpaceHeld = false;
+      this.eraseLowerKeyHeld = false;
     }
     this.smoothingPanel?.reset();
     if (this.drawing || this.toolHost?.busy) {
@@ -5055,6 +5216,7 @@ class GraphiteView extends (FileView || TextFileView) {
       return;
     }
     const resetZoom = !prepared?.keepCamera && (!this.documentLoaded || this.loadedFile !== this.file);
+    if (this.loadedFile===this.file) this.resetDocumentInput();
     this.cancelQueuedSave();this.pauseRecognition();this.navigationSuspended=false;
     this.ellipseMotion.clear();
     this.diskRevision = null;
@@ -5119,7 +5281,20 @@ class GraphiteView extends (FileView || TextFileView) {
     return data;
   }
 
+  resetDocumentInput() {
+    this.inputDiagnostics?.stop(false);
+    this.upperButton.reset();
+    this.inputRouter.reset();
+    this.lowerKeyHeld=this.eraseLowerKeyHeld=false;
+    this.nativeBarrel=this.lastPenSample=this.panContact=null;
+    this.resetLowerTaps();this.alternativeButton.cancel();
+    this.stopPanning(false);this.navigationSuspended=false;
+    if (this.drawing) this.abortActiveStroke();
+    this.toolHost?.cancelGesture();
+  }
+
   clear() {
+    this.resetDocumentInput();
     this.cancelQueuedSave();
     this.ellipseMotion.clear();
     this.opening?.session?.close();
@@ -5128,7 +5303,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.releaseCameraLayer();
     this.lastTagWrite = null;
     this.cancelledErasePointer = null;
-    this.eraseSpaceHeld = false;
+    this.eraseLowerKeyHeld = false;
     this.setSketchMode(false);
     this.upperButton.reset();
     this.cancelPendingHighlight();
@@ -5209,6 +5384,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   abortActiveStroke() {
+    this.inputRouter.endTip(this.activePointerId);
     this.panContact = null; this.clearRecentPanInk();
     this.flashcards?.cancelContact();
     if(this.strokeLinks){this.strokeLinks.contact=null;this.strokeLinks.clearPending();this.strokeLinks.hideHover();}
@@ -5226,6 +5402,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
 module.exports = class GraphiteFilesPlugin extends Plugin {
   async onload() {
+    this.apiVersion=apiVersion;
     this.colorEditorMode = "theme";
     this.alternativeActions = createAlternativeActionRegistry();
     this.settingsInputGates = new Set();
@@ -5347,20 +5524,21 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         return true;
       }
     });
-    this.inputDiagnosticCommand = () => {
+    this.inputDiagnosticCommand = (detailed=false) => {
         const view = this.getActiveGraphiteView();
         if (!view) { new Notice("Откройте файл .gph или .graphite."); return; }
         if (view.inputDiagnostics) { view.inputDiagnostics.stop(); return; }
         view.inputDiagnostics = captureInputDiagnostics(view, (report) => {
           view.inputDiagnostics = null;
           if (report) new InputDiagnosticsModal(this.app, report).open();
-        });
-        new Notice("Диагностика пера: зажмите боковую кнопку, коснитесь холста и перетащите. Отчёт откроется через 15 секунд.");
+        },{detailed});
+        new Notice(detailed ? 'Запись ввода: повторите жест на холсте. Отчёт откроется через 15 секунд.' : 'Диагностика пера: нажмите кнопки в воздухе, затем коснитесь холста и проведите линию. Отчёт откроется через 15 секунд.');
       };
     this.addCommand({
       id: "diagnose-pen-input", name: "Отладка: диагностика кнопки пера (15 секунд)",
-      callback: this.inputDiagnosticCommand
+      callback: () => this.inputDiagnosticCommand()
     });
+    this.addCommand({ id:'trace-input',name:'Отладка: подробная трассировка ввода (15 секунд)',callback:()=>this.inputDiagnosticCommand(true) });
     this.addCommand({
       id: "restore-symbol-ink", name: "Вернуть исходную рукопись символов",
       callback: async () => {
@@ -5496,10 +5674,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     }
   }
 
-  getPenPressureSource() {
+  getPenPressureSource(diagnostics=false) {
     // Merely opening a view, settings or the Pie test surface must never start
     // the PowerShell/C# helper. It is both platform-gated and opt-in.
-    if (this.settings?.pressureSource !== "native" || !this.isWindowsNativeAvailable()) return null;
+    if (!(this.settings?.pressureSource === "native" || (diagnostics === true && this.settings?.input?.nativeDiagnostics)) || !this.isWindowsNativeAvailable()) return null;
     if (this.penPressureSource === undefined) {
       this.penPressureSource = createPenPressureSource(Platform);
       if (this.penPressureSource) this.register?.(() => this.penPressureSource.close());

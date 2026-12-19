@@ -83,6 +83,31 @@ test("settings capture an explicit owner drawing, including no drawing, instead 
   const empty=await harness({},"controls",active,false,{targetView:null});expect(empty.modal.targetView).toBeNull();expect(empty.modal.targetDocument).toBeUndefined();empty.modal.forceClose();
 });
 
+test('tablet controls update hints, reject duplicate keys and check hardware without a drawing or a helper',async()=>{
+  const h=await harness(),{modal,plugin}=h,panel=modal.panels.get('controls');
+  let requests=0,trace;
+  plugin.getPenPressureSource=()=>requests++;
+  plugin.inputDiagnosticCommand=detailed=>{trace={detailed,closed:modal.closed,blocked:plugin.settingsInputGates.has(h.doc)};};
+  expect(modal.controlsHelp.textContent).toContain('F9');
+  expect(await modal.commit({'input.profile':'surface','input.lower':'F13'})).toBe(true);
+  expect(modal.controlsHelp.textContent).toContain('двойной клик');expect(modal.controlsHelp.textContent).toContain('F13');
+  const upper=modal.controls.get('input.upper').component;
+  upper.choose(upper.options.findIndex(o=>o.value==='F13'));
+  expect(upper.value).toBe('F8');expect(modal.status.textContent).toContain('разные клавиши');
+  await h.click(panel,'Проверить перо');
+  const pad=panel.querySelector('.graphite-input-check-pad');
+  pad.emit('pointermove',{pointerType:'pen',pointerId:4,buttons:2,pressure:0});
+  pad.emit('pointerdown',{pointerType:'pen',pointerId:4,buttons:1,pressure:.35});
+  pad.emit('keydown',{code:'F13'});
+  expect(panel.textContent).toContain('В воздухе: ✓');expect(panel.textContent).toContain('Давление: ✓');
+  expect(panel.textContent).toContain('Нижняя клавиша: ✓');
+  await h.click(panel,'Проверить сенсорный экран');
+  for(let id=0;id<3;id++)pad.emit('pointerdown',{pointerType:'touch',pointerId:id,buttons:1});
+  expect(panel.textContent).toContain('Касаний: 3');expect(requests).toBe(0);expect(trace).toBeUndefined();
+  h.win.emit('blur');expect(pad.hidden).toBe(true);expect(pad.hasPointerCapture(2)).toBe(false);
+  await h.click(panel,'Записать события');expect(trace).toEqual({detailed:true,closed:true,blocked:false});
+});
+
 test("settings opened by splash news return focus only to a connected visible source",async()=>{
   for(const visible of [true,false]){
     const h=await harness(),source=h.doc.createElement("button");source.isConnected=true;

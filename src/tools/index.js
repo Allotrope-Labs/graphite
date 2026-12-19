@@ -62,9 +62,9 @@ function mountSpacingRun({parent,group,paths}) {
 }
 
 const TOOL_DEFINITIONS = Object.freeze([
-  Object.freeze({ id: "transform", title: "Режим трансформации", icon: "move", hint: "Перенос · ручки: масштаб · тап на пересечении: выбор слоя · два нажатия нижней кнопки пера / Space: выход" }),
-  Object.freeze({ id: "scissors", title: "Ножницы", icon: "scissors", hint: "Проведите поперёк VDB-поля, моста или пунктирной связи · два нажатия нижней кнопки пера / Space: выход" }),
-  Object.freeze({ id: "paperclip", title: "Скрепка", icon: "paperclip", hint: "Проведите от одного VDB-поля к другому · два нажатия нижней кнопки пера / Space: выход" }),
+  Object.freeze({ id: "transform", title: "Режим трансформации", icon: "move", hint: "Перенос · ручки: масштаб · тап на пересечении: выбор слоя" }),
+  Object.freeze({ id: "scissors", title: "Ножницы", icon: "scissors", hint: "Проведите поперёк VDB-поля, моста или пунктирной связи" }),
+  Object.freeze({ id: "paperclip", title: "Скрепка", icon: "paperclip", hint: "Проведите от одного VDB-поля к другому" }),
   SPACING_TOOL
 ]);
 
@@ -91,7 +91,7 @@ class ToolHost {
     this.previousTool = { mode:this.mode, selectedIds:this.selectedIds, selectedHighlightIds:this.selectedHighlightIds };
     this.mode = QUICK_EDIT.id;
     this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
-    this.view.resetSpaceTaps(); this.view.clearRecentPanInk();
+    this.view.resetLowerTaps(); this.view.clearRecentPanInk();
     this.view.stopSmoothNavigation(); this.view.stopPanInertia();
     this.view.strokeLinks?.hideHover(); this.view.symbolSuggestion?.hide();
     this.view.scrollEl.classList.add("has-field-tool");
@@ -114,10 +114,12 @@ class ToolHost {
     if (this.view.markdownEmbeds?.reading) return false;
     if (id === "stroke-link" ? !context?.sourceIds?.length : !TOOL_DEFINITIONS.some(tool => tool.id === id)) return false;
     this.view.upperButton?.cancel();
+    if (this.view.singleButton?.busy) this.view.inputRouter.cancelSingle();
+    this.view.hardwareEraser?.cancel();
     this.view.foldEditor?.close();
     this.view.tagPicker?.close();
     this.view.markdownEmbeds?.exitReading(); this.view.embedPicker?.close(); this.view.reservePanel?.close();
-    this.view.resetSpaceTaps();
+    this.view.resetLowerTaps();
     this.cancelGesture(); this.view.abortActiveStroke(); this.view.pauseRecognition();
     this.adapter?.destroy();this.adapter=null;
     this.mode = id; this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
@@ -133,7 +135,9 @@ class ToolHost {
 
   deactivate() {
     this.view.upperButton?.cancel();
-    this.view.resetSpaceTaps();
+    if (this.view.singleButton?.busy) this.view.inputRouter.cancelSingle();
+    this.view.hardwareEraser?.cancel();
+    this.view.resetLowerTaps();
     if (this.view.pressMode === "tool" || (this.mode && this.view.pressMode === "pie")) this.view.abortActiveStroke();
     this.cancelGesture(); this.mode = null; this.selectedIds = []; this.selectedHighlightIds = []; this.bbox = null;
     this.adapter?.destroy();this.adapter=null;
@@ -149,7 +153,13 @@ class ToolHost {
     const tool = this.quickEditing ? QUICK_EDIT : this.mode==="stroke-link"?STROKE_LINK_TOOL:TOOL_DEFINITIONS.find(tool => tool.id === this.mode), element = this.view.toolStatusEl;
     if (!element) return;
     element.hidden = !tool;
-    element.textContent = tool ? `${tool.title} · ${message || tool.hint}` : "";
+    let exit='';
+    if (tool && !message && tool!==QUICK_EDIT && tool!==SPACING_TOOL) {
+      const {singleButton,INPUT_DEFAULTS}=require('../input/input-profile');
+      const input=this.view.input || INPUT_DEFAULTS;
+      exit=` · два нажатия ${singleButton(input)?'':'нижней кнопки пера / '}${input.lower}: выход`;
+    }
+    element.textContent = tool ? `${tool.title} · ${message || tool.hint}${exit}` : "";
     element.setAttribute("title", tool ? `${tool.title}. Нажмите, чтобы вернуться к письму.` : "");
   }
 
@@ -191,7 +201,7 @@ class ToolHost {
     if(this.adapter)return this.adapter.pointerDown(event);
     if (!this.mode || !event.isPrimary || (event.button !== 0 && !(this.quickEditing && (event.buttons & 1)))) return false;
     if (this.busy) return true;
-    this.view.resetSpaceTaps();
+    this.view.resetLowerTaps();
     event.preventDefault(); this.view.pauseRecognition();
     const p = this.view.getPoint(event), radius = 14 / this.view.zoom, tools = this.view.engine.tools;
     let handle = -1;
@@ -616,7 +626,7 @@ class ToolHost {
     for (const type of ["pointercancel","lostpointercapture"]) button.addEventListener?.(type,event => { consume(event); pointer = null; });
     button.addEventListener?.("click",event => { consume(event); if (event.detail === 0) this.deleteSelectedHighlights(); });
     button.addEventListener?.("keydown",event => {
-      if (event.code === "Space") { this.view.scrollEl.focus?.({preventScroll:true}); return; }
+      if (require('../input/key-bindings').lowerKey(event,this.view.input)) { this.view.scrollEl.focus?.({preventScroll:true}); return; }
       if (["Enter","Delete","Backspace"].includes(event.code)) { consume(event); this.deleteSelectedHighlights(); }
     });
     layer.appendChild(button);

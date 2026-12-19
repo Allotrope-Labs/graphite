@@ -1,0 +1,4 @@
+{"synthetic":true,"profile":"surface","events":[
+  [0,"pointerdown",4,150,180,2,2,0], [75,"pointerup",4,150,180,2,0,0],
+  [180,"pointerdown",4,150,180,2,2,0], [245,"pointerup",4,150,180,2,0,0]
+]}

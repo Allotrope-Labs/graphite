@@ -212,7 +212,14 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       const stages=panel.createEl("p",{cls:"graphite-pie-stages",text:"Нажим → выдержка → заполнение → выбор"});stages.setAttribute("aria-hidden","true");
 
       const help=panel.createEl("details",{cls:"graphite-pie-test-hint"});help.createEl("summary",{text:"Как проверить жест"});
-      help.createEl("p",{text:"Перо использует реальное давление; для мыши задайте его ползунком. Нижняя кнопка / Space переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Настройки пера и выбор инструмента в тестовом поле изолированы: рисунок и реальные предпочтения не изменяются."});
+      const input={...(this.plugin?.settings?.input || require('./input/input-profile').INPUT_DEFAULTS)};
+      const instructions=help.createEl('p');
+      this.syncInput=()=>{
+        if (this.testPointerId!=null || this.testPie?.isActive || this.testPie?.pendingRelease || this.smoothingPanel?.pinned) return;
+        Object.assign(input,this.plugin?.settings?.input);
+        instructions.textContent=`Перо использует реальное давление; для мыши задайте его ползунком. Кнопка пера или ${input.lower} переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Выбор инструмента изолирован от холста.`;
+      };
+      this.syncInput();
 
       const nativePressure = this.plugin?.getPenPressureSource?.();
       this.unsubscribeNativeStatus = nativePressure?.subscribeStatus?.(diagnostics => this.setNativeStatus(diagnostics));
@@ -220,7 +227,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       const doc = pad.ownerDocument, win = doc.defaultView;
       this.testPenId = "primary-pen";
       this.smoothingPanel = new PenSettingsPopover({ svg: pad, scrollEl: panel, contentEl: panel, overlayHost:this.overlayHost, plugin: this.plugin, motionQuery: this.motionQuery||win.matchMedia?.("(prefers-reduced-motion: reduce)"),
-        isPanPointer: event => (event.buttons & 2) !== 0 || event.button === 2 }, {
+        input, isPanPointer: event => (event.buttons & 2) !== 0 || event.button === 2 }, {
         getSettings: () => this.plugin?.penSettings,
         getDefaults: () => this.plugin?.settings?.penDefaults,
         commit: async partial => {
@@ -231,6 +238,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         onError: () => this.setStatus("Не удалось сохранить настройку пера. Восстановлено сохранённое значение.")
       });
       this.testPie = new PressurePieMenu(this.contentEl, {
+        input,
         motionQuery:this.motionQuery,
         setIcon,
         settings: this.settings,
@@ -248,7 +256,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
-        onOpen: () => {pad.classList.add("is-pie");this.setStatus("Меню открыто — выберите сектор. Кнопка / Space — другой режим.");},
+        onOpen: () => {pad.classList.add("is-pie");this.setStatus(`Меню открыто — выберите сектор. Кнопка / ${input.lower} — другой режим.`);},
         onPresentationEnd: () => pad.classList.remove("is-pie"),
         onSectionChange: section => this.setStatus(section === "settings" ? "Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку." : "Основной режим — выберите сектор.")
       });
@@ -275,7 +283,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
             void this.smoothingPanel.resetSetting(result.resetId).catch(() => {}); return;
           }
           if (["smoothing", "width", "color", "penType"].includes(result.settingId)) {
-            this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(`${result.item.label}: новое касание редактирует. Esc отменяет; Space возвращает к полю.`); return;
+            this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(`${result.item.label}: новое касание редактирует. Esc отменяет; ${input.lower} возвращает к полю.`); return;
           }
           if (result.action?.kind === "pen") {
             this.testPenId = result.action.penId;
@@ -306,6 +314,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       };
 
       pad.addEventListener("pointerdown", (event) => {
+        this.syncInput();
         this.syncPressureSource?.();
         if (this.smoothingPanel.handlePointer(event)) return;
         const consumed = buttonPointer(event);
@@ -322,7 +331,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         try { pad.setPointerCapture(event.pointerId); } catch (error) { console.error(error); }
         const pressure = pressureFor(event);
         this.pressureSource = event.pointerType === "pen" ? "pointer" : "mouse";
-        this.testPie.arm({ clientX: event.clientX, clientY: event.clientY, pressure,
+        this.testPie.arm({ clientX: event.clientX, clientY: event.clientY, pressure, button:event.button, buttons:event.buttons,
           pointerType: event.pointerType, pointerId: event.pointerId, timeStamp: event.timeStamp });
         this.setPressureStatus(pressure);
       });
@@ -470,7 +479,17 @@ function mountPiePanel(container,plugin,{Setting,setIcon,overlayHost,isActive} =
   panel.settings=normalizePieSettings(plugin.settings.pieMenu);
   panel.motionQuery=new (require("./motion-preference").MotionPreference)(container.ownerDocument.defaultView,plugin.settings.animations!==false);
   panel.buildTestPanel(container);
-  panel.syncPressureSource=()=>{if(panel.testPointerId==null&&!panel.testPie.isActive&&!panel.testPie.pendingRelease)panel.testPie.pressureInput.setNativeSource(sandbox.getPenPressureSource());};
+  let source=sandbox.getPenPressureSource();
+  panel.syncPressureSource=()=>{
+    if(panel.testPointerId!=null || panel.testPie.isActive || panel.testPie.pendingRelease)return;
+    const next=sandbox.getPenPressureSource();
+    if(next===source)return;
+    panel.unsubscribeNativeStatus?.();
+    panel.testPie.pressureInput.setNativeSource(next);
+    panel.unsubscribeNativeStatus=next?.subscribeStatus?.(status=>panel.setNativeStatus(status));
+    if(!next)panel.setNativeStatus(null);
+    source=next;
+  };
   return panel;
 }
 module.exports = { createPieSettingsModal, mountPiePanel };

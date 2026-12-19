@@ -506,7 +506,7 @@ test("ToolHost tap-cycles typed candidates and supports mark drag, scoped keyboa
   const scroll={contains:target=>target===svg,focus(){},classList:{add(){},remove(){}}};
   const rendered={nodeLayer:make("g"),debugLayer:make("g")},view={engine:e,svg,toolGroup,zoom:1,scrollEl:scroll,
     renderedNodes:new Map([["field",rendered]]),strokePaths:new Map(),nodeGroup:make("g"),debugGroup:make("g"),
-    getPoint:event=>({x:event.clientX,y:event.clientY}),resetSpaceTaps(){},pauseRecognition(){},isStrokeVisible:()=>true,
+    getPoint:event=>({x:event.clientX,y:event.clientY}),resetLowerTaps(){},pauseRecognition(){},isStrokeVisible:()=>true,
     renderAll(){},markDirty(){},adjustHeightToContent(){},saveNow(){},strokeWidth:()=>2};
   svg.setPointerCapture=()=>{};svg.hasPointerCapture=()=>false;
   const host=new ToolHost(view,{svg:make,requestFrame:fn=>{host.scheduled=fn;return 1;},cancelFrame(){}});host.mode="transform";

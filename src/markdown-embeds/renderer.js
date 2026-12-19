@@ -557,9 +557,9 @@ class MarkdownEmbedRenderer {
     this.moveTap(event); const press = this.tapContact; if (!press) return false;
     this.tapContact = null;
     const item = this.items.get(press?.id), now = this.win.performance.now();
-    if (event.type !== "pointerup" || now - press.started > TAP_MAX_MS || this.view.pressMode !== "ink" ||
+    if (event.type !== "pointerup" || now - press.started > TAP_MAX_MS || (event.pointerType !== 'touch' && this.view.pressMode !== "ink") ||
       press.document !== this.view.engine.document || this.tapItem(event) !== item || this.tapSignature(item) !== press.signature) { this.lastTap = null; return false; }
-    this.view.pieMenu?.cancel(); this.view.resetPressState();
+    if (event.pointerType !== 'touch') { this.view.pieMenu?.cancel(); this.view.resetPressState(); }
     if (press.second) this.enterReading(press.id);
     else this.lastTap = { ...press, at: now };
     this.flush(); return true;

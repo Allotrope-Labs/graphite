@@ -13781,14 +13781,20 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     return cache;
   }
   function activateEraseGesture(points, state = null) {
-    if (!Array.isArray(points) || points.length < 2)
+    if (!Array.isArray(points) || !points.length)
+      return false;
+    if (state?.eraseMode === "hardware") {
+      state.active = true;
+      return true;
+    }
+    if (points.length < 2)
       return false;
     state ||= { active: false };
     contactCache(points, state);
     return !!state.active;
   }
   function eraseRegions(points, state) {
-    if (!Array.isArray(points) || points.length < 2)
+    if (state?.eraseMode === "hardware" || !Array.isArray(points) || points.length < 2)
       return [];
     const cache = contactCache(points, state);
     if (!cache)
@@ -13805,13 +13811,11 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
     return 3 + Math.max(0, width - 2) / 2;
   }
   function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
-    if (!Array.isArray(points) || points.length < 2)
-      return [];
     state ||= { active: false };
     if (!activateEraseGesture(points, state))
       return [];
     const cache = contactCache(points, state);
-    const regions = eraseRegions(points, state), regionVersion = cache.lasso.version;
+    const regions = eraseRegions(points, state), regionVersion = cache.lasso?.version;
     const bboxOfGesture = cache?.bbox || computeBBox(points);
     if (typeof strokes === "function")
       strokes = strokes(bboxOfGesture);
@@ -18645,15 +18649,13 @@ var require_engine = __commonJS((exports2, module2) => {
       }
       const checkboxEdit = !stroke.sketch && !this.document.captureInk && !meta.preserveInk && this.options.automaticFormatting !== false && require_checkboxes().checkboxTarget(this.document, stroke, this.strokeInteractionFilter);
       const eraseTargets = meta.skipErase || checkboxEdit ? { active: false, strokeIds: [], highlightIds: [] } : this.previewEraseTargets(meta.erasePoints || stroke.points, meta.eraseState, stroke.sketch);
-      if (eraseTargets.active && !eraseTargets.strokeIds.length && !eraseTargets.highlightIds.length) {
-        this.recentGestureStrokes = [];
-        return { gesture: "erase", erasedStrokeIds: [], erasedHighlightIds: [], changed: false };
-      }
+      if (eraseTargets.active)
+        return this.applyEraseTargets(eraseTargets, meta, stroke.id);
       this.document.canvasModeStored = true;
       const d = this.document;
       const live = d.liveFields && !this.recognitionReplay;
       const fresh = !d.content.aliases.has(stroke.id) && !d.nodeIndex.has(stroke.id) && !d.retainedStrokeIds?.includes(stroke.id) && !d.contentReserves.some((r) => r.ownerStrokeIds?.includes(stroke.id));
-      let simple = fresh && !eraseTargets.active && !checkboxEdit && !meta.originIds && !meta.originalStrokes && !meta.primitiveSources;
+      let simple = fresh && !checkboxEdit && !meta.originIds && !meta.originalStrokes && !meta.primitiveSources;
       let before = meta.recordHistory === false ? null : d.captureHistoryState({ contact: simple });
       const promote = () => {
         if (!simple)
@@ -18720,8 +18722,7 @@ var require_engine = __commonJS((exports2, module2) => {
           this.lastStrokeChange.appended = stroke;
       };
       const record = (label) => {
-        if (label !== "erase")
-          this.adaptEllipses(retainEllipse);
+        this.adaptEllipses(retainEllipse);
         if (stroke.primitive === "wave")
           inheritWaveColor(stroke, { index: this.document.content, cellSize: this.document.cellSize });
         if (!simple && !meta.deferLinkPruning) {
@@ -18730,16 +18731,6 @@ var require_engine = __commonJS((exports2, module2) => {
         }
         saveContact(label);
       };
-      if (eraseTargets.strokeIds.length || eraseTargets.highlightIds.length) {
-        promote();
-        this.lastStrokeChange.nodesChanged = true;
-        if (eraseTargets.strokeIds.length)
-          this.document.removeStrokes(eraseTargets.strokeIds);
-        this.highlights.delete(eraseTargets.highlightIds, { recordHistory: false });
-        this.recentGestureStrokes = [];
-        record("erase");
-        return { gesture: "erase", erasedStrokeIds: eraseTargets.strokeIds, erasedHighlightIds: eraseTargets.highlightIds };
-      }
       stroke.startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
       if (stroke.sketch) {
         this.recentGestureStrokes = [];
@@ -19016,17 +19007,40 @@ var require_engine = __commonJS((exports2, module2) => {
     setScratchSensitivity(value) {
       this.options.scratchSensitivity = normalizeScratchSensitivity(value);
     }
+    applyEraseTargets({ strokeIds, highlightIds }, meta = {}, strokeId) {
+      const d = this.document;
+      this.recentGestureStrokes = [];
+      if (d.captureInk || !strokeIds.length && !highlightIds.length)
+        return { gesture: "erase", erasedStrokeIds: [], erasedHighlightIds: [], changed: false };
+      d.canvasModeStored = true;
+      const before = meta.recordHistory === false ? null : d.captureHistoryState();
+      this.lastStrokeChange = { nodesChanged: true };
+      if (strokeIds.length)
+        d.removeStrokes(strokeIds);
+      this.highlights.delete(highlightIds, { recordHistory: false });
+      if (!meta.deferLinkPruning) {
+        pruneStrokeLinks(d);
+        this.highlights.reconcile();
+      }
+      if (before) {
+        this.history.record({ label: "erase", strokeId, before, after: d.captureHistoryState() });
+        recordFields(this, d.nodes, null);
+      } else
+        invalidateFields(d);
+      d.lastContactSnapshot = null;
+      return { gesture: "erase", erasedStrokeIds: strokeIds, erasedHighlightIds: highlightIds };
+    }
     previewErase(points, state = null, sketchOnly = false) {
-      if (!this.options.scratchErase || this.document.captureInk)
+      if (!this.options.scratchErase && state?.eraseMode !== "hardware" || this.document.captureInk)
         return [];
       state ||= { active: false };
       state.sensitivity ??= this.options.scratchSensitivity;
       const maxWidth = require_ink_style().PEN_WIDTH_MAX * (1 + require_stroke_width_modifiers().STROKE_WIDTH_MAX / 100);
-      return findEraseTargets(points, (box) => this.document.content.query(box, eraseTolerance(maxWidth)).filter((stroke) => (!sketchOnly || stroke.sketch) && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, (stroke) => this.widths.width(stroke));
+      return findEraseTargets(points, (box) => this.document.content.query(box, eraseTolerance(maxWidth)).filter((stroke) => (!sketchOnly || stroke.sketch) && this.strokeInteractionFilter?.(stroke) !== false && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, (stroke) => this.widths.width(stroke));
     }
     previewEraseTargets(points, state = null, sketchOnly = false) {
       const result = { active: false, strokeIds: [], highlightIds: [], regions: [], revision: this.highlights.revision };
-      if (!this.options.scratchErase || this.document.captureInk)
+      if (!this.options.scratchErase && state?.eraseMode !== "hardware" || this.document.captureInk)
         return result;
       state ||= { active: false };
       result.strokeIds = this.previewErase(points, state, sketchOnly).map((stroke) => stroke.id);

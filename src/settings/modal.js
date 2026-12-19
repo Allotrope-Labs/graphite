@@ -9,6 +9,7 @@ const { GROUPS, presentation } = require("./presentation");
 const { decorateLabel } = require("./beta-icon");
 const { SettingsOverlays } = require("./overlays");
 const { SettingsScrollRegion } = require("./scroll-region");
+const { mountInputCheck, controlsHelp } = require('./input-check');
 const { OptionPicker, segmented } = require("./option-picker");
 const { LayoutEditor, SHAPE_LABELS } = require("./layout-editor");
 const { HudButtonInput } = require("../hud-button-input");
@@ -51,7 +52,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.overlays=new SettingsOverlays(this.overlayHost);
       for (const leaf of this.app.workspace.getLeavesOfType("graphite-canvas")) {
         const view = leaf.view;
-        if (view?.svg?.ownerDocument === this.ownerDoc) { view.onWindowBlur?.();view.filePicker?.close(false);view.spaceHeld=false; }
+        if (view?.svg?.ownerDocument === this.ownerDoc) { view.onWindowBlur?.();view.filePicker?.close(false);view.lowerKeyHeld=false; }
       }
       this.plugin.settingsInputGates.add(this.ownerDoc);
       const head = this.el("header",this.contentEl,"graphite-settings-header");
@@ -100,7 +101,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.writeButton(footer,"Сбросить все настройки",() => this.confirmReset(),"is-destructive");
       this.live=this.el("span",footer,"graphite-settings-live");this.live.setAttribute("role","status");this.live.setAttribute("aria-live","polite");
       this.keyHandler = event => this.keyDown(event); this.ownerWin.addEventListener("keydown",this.keyHandler,true);
-      this.blurHandler=()=>{for(const entry of this.controls.values())if(entry.pointer!=null)entry.cancel();for(const draft of this.drafts.values())draft.cancelDrag();this.recorder?.suspend?.();};
+      this.blurHandler=()=>{for(const entry of this.controls.values())if(entry.pointer!=null)entry.cancel();for(const draft of this.drafts.values())draft.cancelDrag();this.recorder?.suspend?.();this.inputCheck?.suspend();};
       this.ownerWin.addEventListener("blur",this.blurHandler);
       this.unsubscribe = this.store.subscribe((store,paths) => this.refresh(paths && require('./pen-file').penOnly(paths)));
       this.selectCategory(this.category);
@@ -166,6 +167,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         for(const entry of this.controls.values())if(entry.pointer!=null)entry.cancel();
         for(const draft of this.drafts.values()){draft.cancelDrag();draft.finishMotion();}
         this.piePanel?.suspend?.();
+        this.inputCheck?.suspend();
       }
       if(previous)previous.graphiteScrollTop=this.work.scrollTop;
       this.category = id;
@@ -176,7 +178,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         const category=CATEGORIES.find(item => item.id === id);
         const heading=this.el("h3",panel,"",category.label);
         panel.setAttribute("aria-label",decorateLabel(heading,category));
-        if (id === "controls") this.el("p",panel,"graphite-settings-help","Нижняя кнопка пера / Space: перемещение на холсте, альтернативные действия у фигуры; в открытом Pie — смена страницы.");
+        if (id === 'controls') this.controlsHelp=this.el('p',panel,'graphite-settings-help');
         if (id === "pie") {
           this.layoutEditor(panel,"pieLayout");
           const grid=this.el("div",panel,"graphite-settings-pie-grid"),controls=this.el("div",grid,"graphite-settings-pie-controls");
@@ -186,6 +188,10 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if (id === "alternative") this.mountAlternative(panel);
         if (id === "calibration") this.mountCalibration(panel);
         if (id === "system") this.mountHardware(panel);
+        if (id === 'controls') {
+          this.inputCheck=mountInputCheck(this,panel);
+          this.disposables.push(this.inputCheck);
+        }
         if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
         if (id === "vdb") this.mountVdb(panel);
         if (id === "appearance") this.mountPaper(panel);
@@ -219,6 +225,12 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     async commit(patch) {
       if(this.closed||this.store.readOnly)return false;
+      if (('input.lower' in patch || 'input.upper' in patch) &&
+          (patch['input.lower'] ?? this.store.value.input.lower) === (patch['input.upper'] ?? this.store.value.input.upper)) {
+        for (const key of ['input.lower','input.upper']) this.controls.get(key)?.show(get(this.store.value,key),true);
+        this.status.textContent='Выберите разные клавиши для нижней и верхней кнопок пера.';
+        return false;
+      }
       this.commitSequence=(this.commitSequence||0)+1;const sequence=this.commitSequence;
       this.latestCommits ||= new Map();for(const path of Object.keys(patch))this.latestCommits.set(path,sequence);
       try { await this.plugin.updateSettings(patch); for (const path of Object.keys(patch)) if(this.latestCommits.get(path)===sequence)this.failed.delete(path);this.refresh();return true; }
@@ -276,6 +288,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         ? `Не удалось сохранить: ${this.store.error?.message || "ошибка записи"}` : this.store.status === "saving" ? "Сохранение…" : "Сохранено";
       this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
       if (statusOnly === true && !this.store.readOnly) return;
+      if (this.controlsHelp) this.controlsHelp.textContent=controlsHelp(this.store.confirmed.input);
       // Use the selected mode. Runtime recognition waits for samples, so it
       // cannot determine whether the user may open calibration to record them.
       const hideCalibration = !this.store.value.symbols.enabled;
@@ -610,6 +623,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     forceClose() { if (this.closed) return; this.closed = true; super.close(); }
     refreshRuntime() {
+      this.piePanel?.syncInput?.();
       this.piePanel?.testPie?.setAppearance(this.plugin.settings.appearance);
       for(const draft of this.drafts.values())require("../appearance").applyAppearanceCSS(draft.host,this.store.confirmed.appearance);
       if (this.piePanel) { this.piePanel.settings = this.plugin.settings.pieMenu; this.piePanel.testPie?.setSettings(this.piePanel.settings);this.syncPieSandbox();this.piePanel.syncPressureSource?.(); }

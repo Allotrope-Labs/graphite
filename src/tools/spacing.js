@@ -51,7 +51,7 @@ class SpacingTool {
   pointerDown(event) {
     if (event.button !== 0 || !event.isPrimary) return false;
     if (this.host.gesture) return true;
-    event.preventDefault(); this.view.resetSpaceTaps(); this.view.pauseRecognition();
+    event.preventDefault(); this.view.resetLowerTaps(); this.view.pauseRecognition();
     // Recognized text is pinned by NodeViewport. The transform preview mounts
     // the chosen owners, even when the spacing side extends beyond the pane.
     if (!this.view.nodeViewport && this.view.engine.getNodes().some(node => !this.view.renderedNodes.has(node.id))) this.view.renderAll();
@@ -137,8 +137,8 @@ class SpacingTool {
   }
 
   keyDown(event) {
-    if (event.code === "Space") {
-      // A focused close button must not swallow the shared Space/pan gesture.
+    if (require('../input/key-bindings').lowerKey(event,this.view.input)) {
+      // A focused close button must not swallow the shared pan gesture.
       this.view.scrollEl.focus?.({ preventScroll:true }); return false;
     }
     if (event.code === "Escape") return false;

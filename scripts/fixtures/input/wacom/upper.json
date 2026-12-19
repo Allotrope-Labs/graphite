@@ -1,0 +1,5 @@
+{"synthetic":true,"profile":"wacom","events":[
+  {"t":0,"type":"keydown","upperKey":"keydown"},[5,"pointerrawupdate",8,180,160,1,4,0],
+  [6,"pointermove",8,180,160,1,4,0],[65,"pointerrawupdate",8,180,160,1,0,0],
+  {"t":70,"type":"keyup","upperKey":"keyup"}
+]}

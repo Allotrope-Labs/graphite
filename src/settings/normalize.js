@@ -1,4 +1,5 @@
 const { SETTINGS } = require("./schema");
+const { normalizeInput } = require('../input/input-profile');
 const { normalizePenSettings } = require("../pen-settings");
 const { normalizeSymbolSettings } = require("../../engine/symbol-templates");
 const { normalizePieSettings } = require("../pie-menu");
@@ -31,6 +32,7 @@ function normalizeSettings(raw = {}, previous) {
   }
   // Existing documents use document-compatible bounds; defaults use UI bounds.
   const reuse = (key, normalize) => previous && raw[key] === previous[key] ? previous[key] : normalize(raw[key]);
+  result.input = reuse('input',normalizeInput);
   result.pieMenu = reuse("pieMenu",value=>{const next=normalizePieSettings(value);next.fastMs=Math.min(next.fastMs,next.slowMs);return next;});
   result.pieLayout = reuse("pieLayout",normalizePieLayout);
   result.alternativeMenus = reuse("alternativeMenus",normalizeAlternativeMenus);

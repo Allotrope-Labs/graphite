@@ -1,4 +1,5 @@
 const HOLD_MS = 250;
+const {ButtonSources,KEY,BARREL}=require('./input/button-sources');
 
 // A driver can report both F8 and the pen's middle button for the same press.
 // Track the sources separately but give them a single timer and contact owner.
@@ -6,11 +7,13 @@ class UpperButton {
   constructor(view, clock) {
     this.view = view;
     this.clock = clock;
+    this.sources = new ButtonSources(clock);
     this.reset();
   }
 
   reset() {
     this.cancel();
+    this.sources.reset();
     this.keyHeld = false;
     this.penId = null;
   }
@@ -79,6 +82,7 @@ class UpperButton {
       if (elapsed >= HOLD_MS) press.tap = false;
     }
     if (this.keyHeld || this.penId !== null) return;
+    this.sources.finish();
     this.cancel();
     if (press.tap && this.available()) {
       this.view.setSketchMode(!this.view.sketchMode);
@@ -88,12 +92,13 @@ class UpperButton {
   keyDown(event) {
     if (event.repeat || this.keyHeld) return;
     this.keyHeld = true;
-    if (this.penId === null) this.begin(event);
+    if (this.sources.press(KEY) && this.penId === null) this.begin(event);
   }
 
   keyUp(event) {
     this.keyHeld = false;
     this.release(event);
+    if (this.penId===null) this.sources.finish();
   }
 
   handleContact(event, tip) {
@@ -130,8 +135,7 @@ class UpperButton {
         if (contact) event.stopImmediatePropagation?.();
         return contact;
       }
-      if (held || contact) this.cancel();
-      if (held && type === "pointercancel") this.penId = null;
+      if (held || contact) this.reset();
       return false;
     }
     const native = pointerType === "pen" && Boolean((buttons & 4) || (type === "pointerdown" && button === 1));
@@ -142,12 +146,13 @@ class UpperButton {
     if (native && !held) {
       if (this.penId !== null || !canvas || view.app.workspace.activeLeaf !== view.leaf || view.inputBlocked()) return false;
       this.penId = pointerId;
-      if (!this.keyHeld && !tip && !otherButton) this.begin(event);
+      if (this.sources.press(BARREL) && !this.keyHeld && !tip && !otherButton) this.begin(event);
     }
     if (otherButton && (canvas || held || contact)) this.cancel();
     if (held && !native) {
       this.penId = null;
       this.release(event);
+      if (!this.keyHeld) this.sources.finish();
     }
     if (otherButton || view.drawing || view.panState || view.alternativeButton.press ||
         (host?.busy && !host.quickEditing)) return false;

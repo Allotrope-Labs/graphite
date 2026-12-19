@@ -40,6 +40,9 @@ public sealed class PenPressureWindow : NativeWindow, IDisposable
     {
         public IntPtr Data;
         public Capability[] Values, Buttons;
+        public readonly Dictionary<byte, Dictionary<ushort, int>> Reports = new Dictionary<byte, Dictionary<ushort, int>>();
+        public readonly ushort[] Usages = new ushort[64];
+        public long Sequence;
         public void Dispose() { if (Data != IntPtr.Zero) Marshal.FreeHGlobal(Data); Data = IntPtr.Zero; }
     }
 
@@ -104,14 +107,20 @@ public sealed class PenPressureWindow : NativeWindow, IDisposable
             if (topUsage != 1 && topUsage != 2 && topUsage != 0x20) return;
             ushort valueCount = (ushort)Marshal.ReadInt16(caps, 48), buttonCount = (ushort)Marshal.ReadInt16(caps, 46);
             device.Values = new Capability[valueCount];
-            if (HidP_GetValueCaps(0, device.Values, ref valueCount, device.Data) != Success) return;
-            bool pressure = false;
-            foreach (var value in device.Values)
-                if (IsPressure(value)) pressure = true;
-            if (!pressure) return;
+            if (valueCount > 0 && HidP_GetValueCaps(0, device.Values, ref valueCount, device.Data) != Success)
+                device.Values = new Capability[0];
             device.Buttons = new Capability[buttonCount];
             if (buttonCount > 0 && HidP_GetButtonCaps(0, device.Buttons, ref buttonCount, device.Data) != Success)
                 device.Buttons = new Capability[0];
+            foreach (var value in device.Values) if (IsPressure(value)) AddReport(device, value, 64);
+            foreach (var button in device.Buttons)
+            {
+                if (button.Page != 13 || (button.LinkPage == 13 && button.LinkUsage != 0x20 && button.LinkUsage != 1 && button.LinkUsage != 2)) continue;
+                int mask = 0;
+                for (int j = 0; j < Switches.Length; j++) if (button.Includes(Switches[j])) mask |= 1 << j;
+                if (mask != 0) AddReport(device, button, mask);
+            }
+            if (device.Reports.Count == 0) return;
             devices.Add(handle, device);
             keep = true;
         }
@@ -122,6 +131,24 @@ public sealed class PenPressureWindow : NativeWindow, IDisposable
     {
         return value.Page == 13 && value.Includes(0x30) && value.Max > value.Min &&
             (value.LinkPage != 13 || value.LinkUsage == 0x20 || value.LinkUsage == 1 || value.LinkUsage == 2);
+    }
+
+    // In Range, Tip Switch, Barrel Switch, Secondary Barrel Switch, Invert,
+    // Eraser. A usage absent from THIS report is unknown, never an up edge.
+    private static readonly ushort[] Switches = { 0x32, 0x42, 0x44, 0x5a, 0x3c, 0x45 };
+    private static void AddReport(Digitizer device, Capability cap, int mask)
+    {
+        Dictionary<ushort, int> links;
+        if (!device.Reports.TryGetValue(cap.ReportId, out links))
+            device.Reports[cap.ReportId] = links = new Dictionary<ushort, int>();
+        int previous;
+        links.TryGetValue(cap.Link, out previous);
+        links[cap.Link] = mask | previous;
+    }
+
+    private static string State(int known, int down, int bit)
+    {
+        return (known & bit) == 0 ? "null" : (down & bit) == 0 ? "false" : "true";
     }
 
     private void ReadInput(IntPtr inputHandle)
@@ -147,30 +174,35 @@ public sealed class PenPressureWindow : NativeWindow, IDisposable
             for (uint i = 0; i < count; i++)
             {
                 Marshal.Copy(IntPtr.Add(input, (int)(header + 8 + i * reportSize)), report, 0, (int)reportSize);
-                foreach (var value in device.Values)
+                Dictionary<ushort, int> links;
+                if (!device.Reports.TryGetValue(report[0], out links)) continue;
+                foreach (var link in links)
                 {
-                    if (!IsPressure(value) || value.ReportId != report[0]) continue;
-                    uint pressure;
-                    if (HidP_GetUsageValue(0, 13, value.Link, 0x30, out pressure, device.Data, report, reportSize) != Success) continue;
-                    bool hasTip = false, tip = false, barrel = false, eraser = false;
-                    foreach (var button in device.Buttons)
+                    int known = link.Value & 63, down = 0;
+                    uint lengthUsed = (uint)device.Usages.Length;
+                    if (known != 0 && HidP_GetUsages(0, 13, link.Key, device.Usages, ref lengthUsed, device.Data, report, reportSize) == Success)
                     {
-                        if (button.Page != 13 || button.ReportId != value.ReportId || button.Link != value.Link) continue;
-                        var usages = new ushort[64]; uint usageCount = (uint)usages.Length;
-                        if (HidP_GetUsages(0, 13, button.Link, usages, ref usageCount, device.Data, report, reportSize) != Success) continue;
-                        hasTip |= button.Includes(0x42);
-                        for (int j = 0; j < usageCount; j++)
-                        {
-                            tip |= usages[j] == 0x42;
-                            barrel |= usages[j] == 0x44 || usages[j] == 0x5a;
-                            eraser |= usages[j] == 0x45 || usages[j] == 0x3c;
-                        }
+                        for (int j = 0; j < lengthUsed; j++)
+                            for (int k = 0; k < Switches.Length; k++) if (device.Usages[j] == Switches[k]) down |= 1 << k;
                     }
-                    string id = handle.ToInt64().ToString("x", CultureInfo.InvariantCulture) + ":" + value.ReportId + ":" + value.Link;
-                    Console.WriteLine("{\"type\":\"pressure\",\"device\":\"" + id + "\",\"pressure\":" + pressure +
-                        ",\"min\":" + value.Min + ",\"max\":" + value.Max + ",\"time\":" + time +
-                        ",\"tip\":" + (hasTip ? (tip ? "true" : "false") : "null") +
-                        ",\"barrel\":" + (barrel ? "true" : "false") + ",\"eraser\":" + (eraser ? "true" : "false") + "}");
+                    else known = 0;
+                    string force = null;
+                    if ((link.Value & 64) != 0) foreach (var value in device.Values)
+                    {
+                        uint pressure;
+                        if (value.ReportId != report[0] || value.Link != link.Key || !IsPressure(value) ||
+                            HidP_GetUsageValue(0, 13, value.Link, 0x30, out pressure, device.Data, report, reportSize) != Success) continue;
+                        force = pressure + ",\"min\":" + value.Min + ",\"max\":" + value.Max;
+                        break;
+                    }
+                    if (force == null && known == 0) continue;
+                    string id = handle.ToInt64().ToString("x", CultureInfo.InvariantCulture);
+                    Console.WriteLine("{\"type\":\"" + (force == null ? "buttons" : "pressure") + "\",\"device\":\"" + id +
+                        "\",\"sequence\":" + (++device.Sequence) + ",\"time\":" + time + ",\"report\":" + report[0] +
+                        ",\"link\":" + link.Key + ",\"capabilities\":" + link.Value + ",\"pressure\":" + (force ?? "null") +
+                        ",\"inRange\":" + State(known,down,1) + ",\"tip\":" + State(known,down,2) +
+                        ",\"barrel1\":" + State(known,down,4) + ",\"barrel2\":" + State(known,down,8) +
+                        ",\"inverted\":" + State(known,down,16) + ",\"eraser\":" + State(known,down,32) + "}");
                 }
             }
         }
@@ -184,13 +216,14 @@ public sealed class PenPressureWindow : NativeWindow, IDisposable
             if (message.Msg == 0xff) ReadInput(message.LParam);
             else if (message.Msg == 0xfe)
             {
+                int previous = devices.Count;
                 if (message.WParam.ToInt64() == 1) AddDevice(message.LParam);
                 else
                 {
                     Digitizer device;
                     if (devices.TryGetValue(message.LParam, out device)) { device.Dispose(); devices.Remove(message.LParam); }
-                    Console.WriteLine("{\"type\":\"reset\"}");
                 }
+                if (previous != devices.Count) Console.WriteLine("{\"type\":\"reset\",\"devices\":" + devices.Count + "}");
             }
             else if (message.Msg == 0x10) { Application.ExitThread(); return; }
         }

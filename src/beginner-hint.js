@@ -1,6 +1,7 @@
 const { primitiveEnabled } = require('../engine/recognition-options');
 const { DEFAULT_ALTERNATIVE_MENUS } = require('./alternative-layout');
 const { normalizePenSettings } = require('./pen-settings');
+const {singleButton,INPUT_DEFAULTS}=require('./input/input-profile');
 
 const shapes = { ellipse:'Эллипс', wave:'Волна', rectangle:'Прямоугольник' };
 const families = { ellipse:['сослаться','ссылки'], wave:['форматировать','стиль'], rectangle:['структурировать','структура'] };
@@ -24,18 +25,18 @@ function writingHint(registry, options, compact, pie) {
   return join(parts) || (pie ? 'Удерживайте перо с нажимом для Pie-Menu' : '');
 }
 
-function pieHint(pie, compact) {
+function pieHint(pie, compact, key, button) {
   const page = pie.section === 'tools' ? 'Основной режим' : 'Альтернативный режим';
   if (pie.pendingRelease || pie.cancelSelection) return `Pie-Menu · ${page}`;
-  if (pie.sectionButton?.isHeld) return pie.sectionButton.spaceDown ? 'Отпустите Space' : 'Сначала отпустите нижнюю кнопку пера';
+  if (pie.sectionButton?.isHeld) return pie.sectionButton.keyHeld ? `Отпустите ${key}` : 'Сначала отпустите кнопку пера';
   if (pie.activeReset) {
     const defaults = normalizePenSettings(pie.getPenDefaults?.());
     const reset = { width:`ширину ${Number(defaults.width.toFixed(2))} px`, smoothing:`сглаживание ${defaults.smoothing}%`, color:'цвет по умолчанию' };
     return `Отпустите перо — вернуть ${reset[pie.activeReset.resetId]}`;
   }
   const sector = pie.activeSector;
-  if (!sector || sector.reserved) return compact ? 'Space — сменить раздел · Центр — отмена' :
-    `${page} · Нижняя кнопка пера или Space — сменить раздел · Отрыв в центре отменяет выбор`;
+  if (!sector || sector.reserved) return compact ? `${key} — сменить раздел · Центр — отмена` :
+    `${page} · ${button} или ${key} — сменить раздел · Отрыв в центре отменяет выбор`;
   if (!sector.settingId) return `${sector.label} · Отпустите перо для выбора`;
   const next = sector.settingId === 'color' ? 'выберите цвет' : sector.settingId === 'penType' ? 'выберите вид пера' : 'настройте ползунок';
   return `${sector.label} · Отпустите перо, затем ${next}`;
@@ -49,7 +50,9 @@ function blocked(view) {
 function hintText(view, base, compact) {
   if (blocked(view)) return '';
   const pie = view.pieMenu, panel = view.smoothingPanel, menu = view.alternativeMenu;
-  if (pie?.isPresenting) return pieHint(pie, compact);
+  const input=view.input || INPUT_DEFAULTS, key=input.lower, single=singleButton(input);
+  const button=single?'Боковая кнопка пера':'Нижняя кнопка пера';
+  if (pie?.isPresenting) return pieHint(pie,compact,key,button);
   if (pie?.isCharging) return 'Удерживайте перо для открытия Pie-Menu';
   if (panel?.pinned) {
     if (panel.settingId === 'color') return 'Выберите цвет · Esc — отменить';
@@ -62,14 +65,14 @@ function hintText(view, base, compact) {
   if (view.panInertia || view.zoomMotion || view.zoomPreview || view.wheelScroll || view.strokeLinks?.navigation?.motion) return '';
   if (view.foldEditor?.session) return 'Рамка · Перетащите ручку · Esc — отменить';
   if (view.toolHost?.mode || view.toolHost?.adapter) return '';
-  if (view.sketchMode) return 'Эскиз · Верхняя кнопка пера или F8 — вернуться к письму';
+  if (view.sketchMode) return `Эскиз · ${single?'Двойной клик':'Верхняя кнопка пера'} или ${input.upper} — вернуться к письму`;
   const shape = shapes[menu?.target?.stroke.primitive] || 'Фигура';
   if (menu?.isOpen) {
     if (menu.hintCovered) return '';
     const labels = [...new Set(menu.buttons.map(item => item.hintLabel).filter(Boolean))];
     return labels.length ? join([shape, ...labels.slice(0, compact ? 1 : 3)]) : '';
   }
-  const gesture = compact ? 'Space' : 'Нижняя кнопка пера или Space';
+  const gesture = compact ? key : `${button} или ${key}`;
   if (view.symbolSuggestion?.target) return `${gesture} — принять символ`;
   if (menu?.target) return `${shape} · ${gesture} — открыть меню`;
   return base;

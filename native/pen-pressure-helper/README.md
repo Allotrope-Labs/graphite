@@ -1,4 +1,4 @@
-# Live pen pressure (Windows)
+# Live pen pressure and optional HID diagnostics (Windows)
 
 The helper observes standard digitizer pressure reports through Windows Raw Input
 and sends JSON Lines on stdout. It reads the HID descriptor's logical pressure
@@ -22,12 +22,17 @@ or Linux pen tests.
 
 ## Source distribution and runtime compilation
 
-In 0.18.0, **Settings → Graphite Files → Open plugin settings → System and
-hardware** selects Pointer Events (the factory default), Automatic or Windows
-native. Existing explicit selections survive migration. Only Automatic/native
-consumers on Windows retain the helper; source changes wait for input to become
-idle. The same window shows the selected and last actual source, helper status,
+In Graphite settings, **Оборудование → Давление пера** selects Pointer Events
+(the default), Automatic or Windows native. Automatic also uses Pointer Events.
+Only an explicit **Windows native** selection enables Raw Input pressure. Source
+changes wait for idle input. The window shows the selected and last actual source, helper status,
 and a reconnect action. If native input is unavailable, Pointer Events remain active.
+
+Separately, **Управление → Планшет и перо → Диагностика Windows Native** allows
+an active input trace to retain the helper and observe independent HID switches.
+Selecting a tablet profile, enabling this permission or opening the capability
+pad does not start the helper. Stopping the trace releases its subscription.
+Switch reports do not trigger canvas actions. See the [hardware protocol](../../docs/TABLET-ACCEPTANCE.md).
 
 `bun run build` includes both complete C# files at the top of `main.js` in multiline
 `String.raw` literals. Both JavaScript bundles are emitted without minification.
@@ -36,7 +41,7 @@ pressure helper's runtime payload. The usual three plugin installation files
 (`main.js`, `manifest.json`, `styles.css`) contain everything this pressure adapter
 needs.
 
-When the first Automatic/native canvas or Pie-menu settings surface is opened on Windows:
+When the first native canvas, native Pie test pad or opted-in trace needs the helper on Windows:
 
 1. Graphite queues startup with `requestIdleCallback`, with a 1-second scheduling
    timeout. A deferred timer is used if idle callbacks are unavailable. Loading
@@ -71,7 +76,7 @@ installed or cached, and no source or output file is written into the plugin
 directory. There is no download, dependency installation, elevation or execution
 policy bypass.
 
-All native-enabled canvases and the settings pad share one helper process and one pair of
+All native-enabled canvases, the Pie test pad and HID traces share one helper process and one pair of
 compilations. Closing the last consumer or selecting Pointer Events stops that process. Opening a surface later
 starts a new process and recompiles; there is no persistent binary cache. The
 settings pad displays queued startup, compilation, discovered devices, received reports
@@ -126,13 +131,21 @@ That developer-only executable is ignored by Git and is not used by the plugin.
 - `{"type":"compiling"}`: the lifetime monitor is active; Raw Input compilation follows.
 - `{"type":"ready","devices":3}`: discovery completed and the helper is listening.
   Devices can also be discovered after hot-plugging.
-- `{"type":"pressure","device":"handle:report:collection","pressure":7400,"min":0,"max":8191,"time":1795860000000,"tip":true,"barrel":false,"eraser":false}`:
-  logical force, Unix milliseconds and stylus switches. `tip` is `null` when the
-  HID descriptor has no tip-switch field.
-- `{"type":"reset"}`: device removal cancels an active native contact.
+- `pressure` and `buttons` carry `device`, a per-device increasing `sequence`,
+  `time` (Unix ms), `report` (report ID), `link` (link collection) and a
+  `capabilities` bitmask. Bits 1, 2, 4, 8, 16 and 32 describe `inRange`, `tip`,
+  `barrel1`, `barrel2`, `inverted` and `eraser`, respectively; bit 64 denotes
+  pressure. Each switch is `true`, `false` or `null`. An absent or unreadable
+  switch is unknown, never a release. Pressure packets include `pressure`, `min`
+  and `max`; button-only reports have `pressure: null` and do not update force.
+- `{"type":"reset","devices":2}`: a device count change clears the current
+  contact and sequence tracking. A replacement device may start at sequence 1.
 
-The JS source normalizes `(pressure - min) / (max - min)`, rejects malformed/stale
-reports and keeps one device identity per contact. Fresh native force outranks
+The JS source normalizes `(pressure - min) / (max - min)`, rejects malformed
+reports, repeated or out-of-order sequences and ages outside −50…250 ms. The
+pressure consumer tracks `device:report:link` and combines barrel and eraser
+flags for compatibility. The trace keeps the switches separate and replaces
+device handles with session-local numbers. Fresh native force outranks
 delayed DOM pressure; movement still enforces drift limits. No pen reports are
 written to disk.
 
@@ -169,7 +182,7 @@ tests use their own processes; they do not terminate Obsidian or a tablet driver
 Physical checks for the current build:
 
 1. Re-enable Graphite in Obsidian.
-2. Select **Windows native** or **Автоматически** under **Система и оборудование**,
+2. Select **Windows native** under **Оборудование**,
    open **Pie-Menu**, and wait for **Windows Raw Input** readiness.
 3. Keep the pen tip stationary while varying force. The value should update with
    the native-input label; exceeding the threshold should open the menu after

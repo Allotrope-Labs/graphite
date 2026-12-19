@@ -539,7 +539,7 @@ class FlashcardController {
   }
   keyDown(event) {
     if (!this.menu) return false;
-    if (event.code === "Space") { this.closeMenu(); this.view.scrollEl.focus?.({ preventScroll: true }); return false; }
+    if (require('../input/key-bindings').lowerKey(event,this.view.input)) { this.closeMenu(); this.view.scrollEl.focus?.({ preventScroll: true }); return false; }
     return this.menu.shell.keyDown(event);
   }
   reset({ preserveReveal = false } = {}) {

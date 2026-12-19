@@ -30,6 +30,7 @@ const FACTORY_DEFAULTS = Object.freeze({
   beginnerMode: true,
   smoothScroll: true,
   pressureSource: "pointer",
+  input: require('./input/input-profile').INPUT_DEFAULTS,
   penDefaults: Object.freeze({ smoothing: 50, width: 2, color: null, penType: "standard" }),
   penSettings: Object.freeze({ smoothing: 50, width: 2, color: null, penType: "standard" }),
   pieMenu: Object.freeze({

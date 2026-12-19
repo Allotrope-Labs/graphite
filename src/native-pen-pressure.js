@@ -29,6 +29,8 @@ class NativePenPressureSource {
     this.shutdownHandlers = [];
     this.startupTimer = null;
     this.listeners = new Set();
+    this.reportListeners = new Set();
+    this.sequences = new Map();
     this.statusListeners = new Set();
     this.users = 0;
     this.child = null;
@@ -55,6 +57,12 @@ class NativePenPressureSource {
     if (this.closed) return () => {};
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  subscribeReports(listener) {
+    if (this.closed) return () => {};
+    this.reportListeners.add(listener);
+    return () => this.reportListeners.delete(listener);
   }
 
   subscribeStatus(listener) {
@@ -165,21 +173,41 @@ class NativePenPressureSource {
       this.notifyStatus();
       return;
     }
-    if (packet?.type === "reset") { this.emit(null, "reset"); return; }
-    if (packet?.type !== "pressure" || typeof packet.device !== "string" || !packet.device ||
-        !Number.isFinite(packet.pressure) || !Number.isFinite(packet.min) || !Number.isFinite(packet.max) ||
-        packet.min < 0 || packet.max <= packet.min || !Number.isFinite(packet.time)) return;
+    if (packet?.type === "reset") {
+      this.sequences.clear();this.receivedPressure=false;
+      if (Number.isInteger(packet.devices)) this.deviceCount=packet.devices;
+      this.notifyStatus();this.emit(null, "reset"); return;
+    }
+    if ((packet?.type !== "pressure" && packet?.type !== 'buttons') || typeof packet.device !== "string" || !packet.device ||
+        !Number.isFinite(packet.time)) return;
     const age = this.now() - packet.time;
     if (age < -50 || age > MAX_PACKET_AGE_MS) return;
+    if (packet.type==='pressure' && (!Number.isFinite(packet.pressure) || !Number.isFinite(packet.min) ||
+        !Number.isFinite(packet.max) || packet.min<0 || packet.max<=packet.min)) return;
+    if (packet.sequence!=null) {
+      if (!Number.isSafeInteger(packet.sequence) || packet.sequence <= (this.sequences.get(packet.device)??0)) return;
+      this.sequences.set(packet.device,packet.sequence);
+    }
+    if (this.reportListeners.size) {
+      const raw={device:packet.device,time:packet.time};
+      for (const key of ['report','link','capabilities','sequence','pressure','min','max']) raw[key]=Number.isFinite(packet[key])?packet[key]:null;
+      for (const key of ['inRange','tip','barrel1','barrel2','inverted','eraser']) raw[key]=typeof packet[key]==='boolean'?packet[key]:null;
+      for (const listener of this.reportListeners) { try {listener(raw);} catch {} }
+    }
+    if (packet.type==='buttons') return;
     if (!this.receivedPressure) {
       this.receivedPressure = true;
       this.notifyStatus();
     }
     this.emit({ pressure: Math.min(1, Math.max(0, (packet.pressure - packet.min) / (packet.max - packet.min))),
-      device: packet.device, time: packet.time, tip: packet.tip, barrel: packet.barrel === true, eraser: packet.eraser === true });
+      device: packet.report==null?packet.device:`${packet.device}:${packet.report}:${packet.link}`, time: packet.time, tip: packet.tip,
+      barrel: packet.barrel === true || packet.barrel1===true || packet.barrel2===true, eraser: packet.eraser === true || packet.inverted===true });
   }
 
   emit(sample, reason) {
+    if (!sample) for (const listener of this.reportListeners) {
+      try { listener(null,reason); } catch {}
+    }
     for (const listener of [...this.listeners]) {
       try { listener(sample, reason); } catch {}
     }
@@ -212,6 +240,7 @@ class NativePenPressureSource {
   }
 
   stop(status = "idle", error = null) {
+    this.sequences.clear();
     const task = this.pendingStart;
     this.pendingStart = null;
     try { task?.cancel?.(); } catch {}
@@ -241,6 +270,7 @@ class NativePenPressureSource {
     try { this.stop(); }
     finally {
       this.listeners.clear();
+      this.reportListeners.clear();
       this.statusListeners.clear();
     }
   }

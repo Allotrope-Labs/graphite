@@ -18,7 +18,7 @@ function applySettings(plugin, settings, paths) {
     return;
   }
   const recognitionChanged = !previous || Object.keys(RECOGNITION_DEFAULTS).some(key=>previous[key]!==settings[key]) || !same(previous.symbols,settings.symbols);
-  const presentationChanged = !previous || ["appearance","pieLayout","pieMenu"].some(key=>!same(previous[key],settings[key])) ||
+  const presentationChanged = !previous || ["appearance","pieLayout","pieMenu","input"].some(key=>!same(previous[key],settings[key])) ||
     ["viewportMode","smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia","quickEditEnabled"].some(key=>previous[key]!==settings[key]);
   let previewsChanged = JSON.stringify(previous?.appearance?.baseInk ?? null) !== JSON.stringify(settings.appearance?.baseInk ?? null);
   plugin.settings = settings; plugin.debugSettings = settings;

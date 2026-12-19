@@ -17,7 +17,10 @@ function addControl(modal, panel, descriptor, Setting) {
   const row=setting.settingEl;row.dataset.setting=d.id;
   const controls=setting.controlEl,details=modal.el("details",setting.infoEl,"graphite-setting-details");
   modal.el("summary",details,"","Подробнее");modal.el("p",details,"graphite-setting-help",d.help);
-  const meta=modal.el("p",details,"graphite-setting-meta",`По умолчанию: ${defaultLabel(d)} · ${APPLY_LABELS[d.apply]}. ${d.scope==="device"?modal.store.deviceStorage.label:"Общее для хранилища"}.`);
+  const storage=modal.store.deviceStorage;
+  const scope=d.scope!=="device"?"Общее для хранилища":d.id.startsWith('input.') && storage.scope==='vault'
+    ? 'Только на время работы плагина: локальное хранилище недоступно' : storage.label;
+  const meta=modal.el("p",details,"graphite-setting-meta",`По умолчанию: ${defaultLabel(d)} · ${APPLY_LABELS[d.apply]}. ${scope}.`);
   meta.id=`graphite-setting-help-${d.id.replace(/\./g,"-")}`;
   const reason=modal.el("p",setting.infoEl,"graphite-setting-dependency");reason.hidden=true;
   let input,component,number,reset,selectOptions;

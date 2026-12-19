@@ -32,14 +32,16 @@ function contactCache(points, state) {
 }
 
 function activateEraseGesture(points, state = null) {
-  if (!Array.isArray(points) || points.length < 2) return false;
+  if (!Array.isArray(points) || !points.length) return false;
+  if (state?.eraseMode==='hardware') { state.active=true;return true; }
+  if (points.length < 2) return false;
   state ||= { active: false };
   contactCache(points, state);
   return !!state.active;
 }
 
 function eraseRegions(points,state) {
-  if (!Array.isArray(points) || points.length < 2) return [];
+  if (state?.eraseMode==='hardware' || !Array.isArray(points) || points.length < 2) return [];
   const cache = contactCache(points,state);
   if (!cache) return [];
   if (!cache.lasso) cache.lasso = createEraseLasso(points,Math.min(points.length-1,state.activationIndex ?? 0));
@@ -57,13 +59,12 @@ function eraseTolerance(width) {
 }
 
 function findEraseTargets(points, strokes, state = null, widthFor = () => 2) {
-  if (!Array.isArray(points) || points.length < 2) return [];
   state ||= {active:false};
   // Activation is motion-only, including on empty paper. Ordinary writing must
   // reject before obtaining the document or performing any segment searches.
   if (!activateEraseGesture(points, state)) return [];
   const cache = contactCache(points, state);
-  const regions = eraseRegions(points,state), regionVersion = cache.lasso.version;
+  const regions = eraseRegions(points,state), regionVersion = cache.lasso?.version;
   const bboxOfGesture = cache?.bbox || computeBBox(points);
   if(typeof strokes==="function")strokes=strokes(bboxOfGesture);
   if(!strokes.length)return [];

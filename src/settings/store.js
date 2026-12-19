@@ -7,7 +7,9 @@ class SettingsStore {
   constructor({ initial, read, write, deviceStorage, penFile, onChange = () => {} }) {
     this.penFile = penFile;
     this.diskImage = penFile?.image?.raw === initial ? initial : null;
-    try { this.confirmed = migrateSettings(initial); }
+    // Profile and HID opt-in belong to this device. A shared vault image
+    // cannot opt another machine in, even when local storage is unavailable.
+    try { this.confirmed = migrateSettings(deviceStorage && initial?.input ? {...initial,input:undefined} : initial); }
     catch (error) { this.confirmed = migrateSettings({}); this.readOnly = true; this.loadError = error; }
     this.read = read; this.write = write;
     this.deviceStorage = deviceStorage; this.onChange = onChange; this.pending = [];
@@ -59,8 +61,16 @@ class SettingsStore {
     if (pen && typeof pen === 'object' && !Array.isArray(pen)) data.penSettings = {...clone(pen), ...data.penSettings};
     // Retain a last migrated shared fallback, but never copy local device edits
     // into Sync-visible data. Hardware writes only use their local adapter.
-    if (this.deviceStorage?.scope === "device") for (const path of DEVICE_PATHS)
-      put(data,path,get(this.lastDisk,path) ?? get(settings,path));
+    if (this.deviceStorage?.scope === "device") {
+      for (const path of DEVICE_PATHS) {
+        if (path.startsWith('input.')) continue;
+        const shared = get(this.lastDisk,path);
+        if (shared !== undefined) put(data,path,shared);
+        else if (path.includes('.')) delete data[path.split('.')[0]][path.split('.')[1]];
+        else delete data[path];
+      }
+    }
+    if (this.deviceStorage) delete data.input;
     return data;
   }
   async writeFull(settings) {
@@ -84,6 +94,13 @@ class SettingsStore {
   update(patch, { expected } = {}) {
     if (this.readOnly) return Promise.reject(this.error || new Error("Настройки доступны только для чтения"));
     patch = {...patch};
+    if (patch.input) {
+      for (const [key,value] of Object.entries(patch.input)) patch[`input.${key}`] = value;
+      delete patch.input;
+    }
+    if (('input.lower' in patch || 'input.upper' in patch) &&
+        (patch['input.lower'] ?? this.value.input.lower) === (patch['input.upper'] ?? this.value.input.upper))
+      return Promise.reject(new Error('Выберите разные клавиши для нижней и верхней кнопок пера.'));
     if(patch.penDefaults)for(const key of ["width","smoothing"])if(Object.hasOwn(patch.penDefaults,key)&&!Object.hasOwn(patch,`penDefaults.${key}`))patch[`penDefaults.${key}`]=patch.penDefaults[key];
     for(const key of ["width","smoothing"])if(Object.hasOwn(patch,`penDefaults.${key}`)&&!Object.hasOwn(patch,`penSettings.${key}`)&&!Object.hasOwn(patch.penSettings||{},key))patch[`penSettings.${key}`]=patch[`penDefaults.${key}`];
     // Device leaves must remain distinguishable from shared fields even for
@@ -110,6 +127,7 @@ class SettingsStore {
       // Build the local overlay before normalization: trusted normalized branches
       // are immutable and cannot be patched in place after an external reread.
       const input = {...raw,legacyFieldDefaults:this.confirmed.legacyFieldDefaults};
+      if (this.deviceStorage) input.input=this.confirmed.input;
       if (this.deviceStorage?.scope === "device") for (const path of DEVICE_PATHS) put(input,path,get(this.confirmed,path));
       external = migrateSettings(input);
     }
@@ -118,6 +136,9 @@ class SettingsStore {
   }
   checkExpected(item) {
     if (this.readOnly) throw this.error;
+    if (('input.lower' in item.patch || 'input.upper' in item.patch) &&
+        (item.patch['input.lower'] ?? this.confirmed.input.lower) === (item.patch['input.upper'] ?? this.confirmed.input.upper))
+      throw new Error('Выберите разные клавиши для нижней и верхней кнопок пера.');
     if (Object.entries(item.expected || {}).some(([path,value]) => JSON.stringify(get(this.confirmed,path)) !== JSON.stringify(value))) {
       const error = new Error('Значение изменилось извне. Повторите применение черновика.');
       error.code = 'SETTINGS_CONFLICT'; throw error;
@@ -158,7 +179,8 @@ class SettingsStore {
             }
             if (hardware) { await this.deviceStorage.write({version:1,initialized:true,values:deviceValues(next)}); this.deviceInitializationPending = false; }
             try {
-              if (this.migrationPending || paths.some(path => !local || !DEVICE_PATHS.includes(path))) {
+              const shared = paths.some(path => local ? !DEVICE_PATHS.includes(path) : !this.deviceStorage || !path.startsWith('input.'));
+              if (this.migrationPending || shared) {
                 await this.writeFull(next); this.migrationPending = false;
               }
             } catch (error) {

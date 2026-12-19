@@ -1,0 +1,5 @@
+{"synthetic":true,"profile":"dual","events":[
+  [0,"keydown"],{"t":5,"type":"pointermove","pointerType":"mouse","x":240,"y":180},
+  {"t":15,"type":"pointermove","pointerType":"mouse","x":240,"y":220},
+  {"t":23,"type":"pointermove","pointerType":"mouse","x":240,"y":270},[40,"keyup"]
+]}

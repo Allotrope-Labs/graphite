@@ -406,12 +406,24 @@ describe("settings contact ownership", () => {
     h.host.handlePointer(h.pointer(control.options[1].element, "pointerdown")); h.host.handlePointer(h.pointer(control.options[1].element, "pointercancel")); expect(h.writes).toEqual([]);
     h.open("penType"); h.host.keyDown(h.key("ArrowDown")); expect(h.writes).toEqual([]); h.host.keyDown(h.key("Enter")); expect(h.writes).toEqual([{ penType: "handwriting" }]);
   });
-  test("Space preserves pan, Escape closes list before panel, popout positions stay in view", () => {
+  test("F9 yields to pan, Space leaves the panel open, Escape closes the list first and popouts stay in view", () => {
     const h = harness(); h.view.scrollEl.rect = { left: 200, top: 100, right: 500, bottom: 500, width: 300, height: 400 };
     h.host.preview({ settingId: "penType" }, { x: 490, y: 480 }); h.host.pin({ x: 490, y: 480 }, "penType");
     expect(parseFloat(h.host.element.style.left)).toBeGreaterThanOrEqual(208); expect(parseFloat(h.host.element.style.left) + parseFloat(h.host.element.style.width)).toBeLessThanOrEqual(492);
     h.host.keyDown(h.key("Enter")); h.host.keyDown(h.key("Escape")); expect(h.host.pinned).toBe(true); expect(h.host.control.opened).toBe(false);
-    expect(h.host.keyDown(h.key("Space"))).toBe(false); expect(h.host.state).toBe("hidden");
+    expect(h.host.keyDown(h.key("Space"))).toBe(false); expect(h.host.pinned).toBe(true);
+    expect(h.host.keyDown(h.key("F9"))).toBe(false); expect(h.host.state).toBe("hidden");
+  });
+  test("remapping the lower key releases F9 and preserves typing in the palette", () => {
+    for (const lower of ["Space", "F13"]) {
+      const h = harness(); h.view.input = { lower }; h.open("color");
+      const picker = h.host.colorPicker; picker.setMode("hex");
+      h.host.keyDown(h.key("F9", { target: picker.wheel.canvas })); expect(h.host.pinned).toBe(true);
+      h.host.keyDown(h.key(lower, { target: picker.inputs.hex })); expect(h.host.pinned).toBe(true);
+      expect(h.host.keyDown(h.key(lower, { target: picker.wheel.canvas }))).toBe(false);
+      expect(picker.session).toBeNull(); expect(h.host.state).toBe("hidden"); expect(h.writes).toEqual([]);
+      h.host.destroy();
+    }
   });
 });
 
@@ -472,7 +484,7 @@ describe("preference color target", () => {
     h.host.destroy(); expect(h.frames.size).toBe(0);
   });
   test("Pie palette dismissal fades and shrinks about its center while outside contacts stay owned", () => {
-    for (const dismissal of ["outside", "Escape", "Space", "close"]) {
+    for (const dismissal of ["outside", "Escape", "F9", "close"]) {
       const h = harness(), animations = h.recordMotion(); h.open("color");
       const picker = h.host.colorPicker, element = picker.element, position = { left: element.style.left, top: element.style.top };
       if (dismissal === "outside") h.host.handlePointer(h.pointer(h.view.svg, "pointerdown"));

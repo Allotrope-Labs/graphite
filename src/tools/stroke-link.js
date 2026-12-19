@@ -3,7 +3,7 @@ const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const { selectableInk } = require("../comments/visibility");
 
 const STROKE_LINK_TOOL = Object.freeze({id:"stroke-link",title:"Ссылка на штрихи",
-  hint:"Подчеркните, обведите или зачеркните цель · два нажатия нижней кнопки пера / Space: выход"});
+  hint:"Подчеркните, обведите или зачеркните цель"});
 
 class StrokeLinkTool {
   constructor(host,{sourceIds,ellipseId,linkId,alternativeGuard}) {
@@ -26,7 +26,7 @@ class StrokeLinkTool {
     if(event.button!==0||!event.isPrimary)return false;
     if(this.host.gesture)return true;
     if(this.linkId&&!this.view.engine.links.get(this.linkId)){this.host.deactivate();return true;}
-    this.view.resetSpaceTaps();event.preventDefault();this.view.pauseRecognition();
+    this.view.resetLowerTaps();event.preventDefault();this.view.pauseRecognition();
     this.host.gesture={pointerId:event.pointerId,points:[this.view.getPoint(event)]};
     try {this.view.svg.setPointerCapture(event.pointerId);}catch {this.cancelGesture();}
     this.render();return true;

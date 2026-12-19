@@ -1,4 +1,4 @@
-// A barrel button can report both native edges and a Space mapping, in either
+// A barrel button can report both native edges and a key mapping, in either
 // order. One pending tap owns both streams, including their trailing releases
 // after the menu/contact has already ended. It never owns camera movement.
 const SOURCE_MERGE_MS = 80;
@@ -9,26 +9,27 @@ const CONTEXT_MERGE_MS = 300;
 class PieSectionButton {
   constructor(onTap, now = () => performance.now()) { this.onTap = onTap; this.now = now; this.reset(); }
 
-  get isHeld() { return this.spaceDown || this.barrelDown; }
+  get isHeld() { return this.keyHeld || this.barrelDown; }
 
   consume(event) { event.preventDefault(); event.stopPropagation?.(); }
 
-  keyDown(event, enabled) {
-    if (event.code !== "Space" && event.key !== " ") return false;
+  keyDown(event, enabled, code='F9') {
+    if (!require('./input/key-bindings').mapped(event,code)) return false;
     if (!enabled && !this.isHeld) return false;
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing ||
       event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return false;
     this.consume(event);
-    if (event.repeat || this.spaceDown) return true;
-    this.begin("space", enabled);
-    this.spaceDown = true;
+    if (event.repeat || this.keyHeld) return true;
+    this.begin("key", enabled);
+    this.keyCode=code;
+    this.keyHeld = true;
     return true;
   }
 
   keyUp(event) {
-    if ((event.code !== "Space" && event.key !== " ") || !this.spaceDown) return false;
+    if (!this.keyHeld || !require('./input/key-bindings').mapped(event,this.keyCode)) return false;
     this.consume(event);
-    this.spaceDown = false;
+    this.keyHeld = false;
     this.commit();
     return true;
   }
@@ -37,7 +38,7 @@ class PieSectionButton {
     if (!enabled || event.pointerType !== "pen") return false;
     this.consume(event);
     // Windows can emit only contextmenu for a barrel click, with a synthetic
-    // pointerId. It is a complete tap, or a copy of the native/Space owner.
+    // pointerId. It is a complete tap, or a copy of the native/key owner.
     this.begin("context", true);
     if (!this.isHeld) this.commit();
     return true;
@@ -55,12 +56,13 @@ class PieSectionButton {
 
   isStalePointer(event) {
     return Number.isFinite(event.timeStamp) && (event.timeStamp < this.inputTime ||
-      (event.type === "pointermove" && event.timeStamp <= this.rawTime));
+      (event.type === "pointermove" && event.timeStamp === this.rawTime && event.buttons === this.lastButtons));
   }
 
   rememberPointerTime(event) {
     if (!Number.isFinite(event.timeStamp)) return;
     this.inputTime = event.timeStamp;
+    this.lastButtons = event.buttons;
     if (event.type === "pointerrawupdate") this.rawTime = event.timeStamp;
   }
 
@@ -101,12 +103,12 @@ class PieSectionButton {
     if (!down) this.chordedTip = false;
     else if ((event.buttons & 1) !== 0) this.chordedTip = true;
     this.barrelDown = down;
-    if (wasDown && !down && !this.spaceDown) this.commit();
+    if (wasDown && !down && !this.keyHeld) this.commit();
     // button identifies the changed button; pointerup alone does not identify
     // the physical tip. In particular, button=2/buttons=0 is a barrel release.
     if (tipUp) return false;
     if (event.type === "pointerup") { this.consume(event); return true; }
-    if (down || wasDown || this.spaceDown || event.button === 2) {
+    if (down || wasDown || this.keyHeld || event.button === 2) {
       this.consume(event);
       return event.type === "pointerdown" || !enabled;
     }
@@ -139,10 +141,11 @@ class PieSectionButton {
   cancel() { this.pending = this.captureTail = false; }
   reset({ preserveRelease = false } = {}) {
     const nativeTail = preserveRelease && (this.nativeSeen || this.barrelDown);
-    this.spaceDown = this.barrelDown = this.pending = false;
+    this.keyHeld = this.barrelDown = this.pending = false;
     this.chordedTip = this.captureTail = false;
     this.nativeSeen = nativeTail;
     this.sources = new Set(); this.lastCommit = null;
+    this.lastButtons = null;
     this.inputTime = this.rawTime = -Infinity;
   }
 }

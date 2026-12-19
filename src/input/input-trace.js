@@ -1,0 +1,47 @@
+const {buttonsOf} = require('./pointer-state');
+const {mapped} = require('./key-bindings');
+class InputCapabilities {
+  constructor() {
+    this.contacts=new Set(); this.active=new Map();
+    this.result={pen:false,pressure:false,tip:false,barrel:false,hoverBarrel:false,middle:false,eraser:false,touches:0,
+      lowerKey:false,upperKey:false};
+  }
+  observe(e,input) {
+    const id=e.pointerId, result=this.result;
+    if (e.type==='keydown' && input) {
+      result.lowerKey ||= mapped(e,input.lower);
+      result.upperKey ||= mapped(e,input.upper);
+    }
+    if (e.type==='blur') {this.active.clear();this.contacts.clear();}
+    if (id==null || (!e.type.startsWith('pointer') && e.type!=='lostpointercapture')) return {pressed:0,released:0};
+    const previous=this.active.get(id)||0;
+    const end=e.type==='pointerup'||e.type==='pointercancel'||e.type==='lostpointercapture';
+    const mask=end?0:buttonsOf(e);
+    if (end || !mask && e.type!=='pointerdown' && !this.contacts.has(id)) {
+      this.active.delete(id); this.contacts.delete(id);
+    } else this.active.set(id,mask);
+    if (e.pointerType==='touch' && e.type==='pointerdown') {
+      this.contacts.add(id);result.touches=Math.max(result.touches,this.contacts.size);
+    }
+    if (e.pointerType==='pen') {
+      result.pen=true; result.tip ||= !!(mask & 1); result.eraser ||= !!(mask & 32);
+      result.barrel ||= !!(mask & 2); result.middle ||= !!(mask & 4);
+      result.hoverBarrel ||= !!(mask & 2) && !(mask & 33) && e.pressure===0;
+      result.pressure ||= !!(mask & 1) && e.pressure>0 && e.pressure!==.5;
+    }
+    return {pressed:mask & ~previous, released:previous & ~mask};
+  }
+  summary() {
+    const r=this.result;
+    return [['Перо',r.pen],['Давление',r.pressure],['Наконечник',r.tip],['Боковая кнопка',r.barrel],
+      ['В воздухе',r.hoverBarrel],['Вторая кнопка',r.middle],['Ластик',r.eraser],
+      ['Нижняя клавиша',r.lowerKey],['Верхняя клавиша',r.upperKey]]
+      .map(([label,seen])=>`${label}: ${seen?'✓':'—'}`).join(' · ')+` · Касаний: ${r.touches}`;
+  }
+}
+function owner(view) {
+  return view.hardwareEraser?.active?'eraser':view.pieMenu?.isOpen?'pie':view.toolHost?.quickEditing?'quick-edit':
+    view.panState?'pan':view.drawing?view.pressMode:view.touch?.group||view.touch?.navigating?'touch':view.singleButton?.busy?'single':
+    view.alternativeButton?.press||view.lowerKeyHeld?'lower':view.upperButton?.press?'upper':'none';
+}
+module.exports={InputCapabilities,owner};

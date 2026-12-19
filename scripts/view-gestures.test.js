@@ -206,6 +206,8 @@ function harness(mode = "free-dots", { initialZoom = false, fileView = false } =
   // Legacy geometry/recognition fixtures intentionally exercise the 0% bypass.
   // The pen smoothing integration group below tests the real factory default.
   const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
+  // Huion gesture cases use the legacy driver map.
+  view.input = require('../src/input/input-profile').normalizeInput({lower:'Space', profile:'huion'});
   // Existing coordinate fixtures explicitly use 100%; startup cases exercise
   // the constructor's real notebook default below.
   if (!initialZoom) view.zoom = 1;
@@ -240,7 +242,7 @@ function harness(mode = "free-dots", { initialZoom = false, fileView = false } =
     const doc = { createElement:()=>new Element(), createElementNS:()=>new Element(), defaultView:win, body:new Element() };
     const container = new Element(); container.ownerDocument = doc;
     view.pieMenu = new (require("../src/pie-menu").PressurePieMenu)(container, {
-      settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), getPenId:()=>view.penId,
+      input:view.input, settings:{holdDelayMs:0,fastMs:20}, onOpen:()=>view.enterPieMode(), getPenId:()=>view.penId,
       onRelease: result => view.finishPieRelease(result), getPenSettings: () => view.plugin.penSettings,
       onReleasePending: () => view.finishPieRelease(), onResume: () => view.resumePieContact(),
       onPresentationEnd: () => view.finishPiePresentation(),
@@ -591,7 +593,7 @@ test("settings gate blocks early capture and canvas handlers only in its owning 
   const {view,event}=harness(),callbacks=new Map(),doc={defaultView:{addEventListener:(type,fn)=>callbacks.set(type,fn)},addEventListener:(type,fn)=>callbacks.set(type,fn)};
   view.svg.ownerDocument=doc;view.canvasInputEvents=[];view.plugin.settingsInputGates=new Set([doc]);let calls=0;
   view.registerCanvasEvent("window","keydown",()=>calls++,{capture:true});callbacks.get("keydown")({code:"Space"});expect(calls).toBe(0);
-  view.onPointerDown(event(40,50,"pointerdown"));view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.drawing).toBe(false);expect(view.spaceHeld).not.toBe(true);
+  view.onPointerDown(event(40,50,"pointerdown"));view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.drawing).toBe(false);expect(view.lowerKeyHeld).not.toBe(true);
   view.plugin.settingsInputGates=new Set([{}]);callbacks.get("keydown")({code:"Space"});expect(calls).toBe(1);
   view.plugin.symbolRecorder={contentEl:{ownerDocument:doc}};
   callbacks.get("keydown")({code:"Space"});expect(calls).toBe(1);
@@ -1134,7 +1136,7 @@ describe("comment pen and view visibility", () => {
     view.selectPen("comment-pen"); expect(button.getAttribute("aria-disabled")).toBe("true"); emit(button, "focus");
     expect(control.tooltip.textContent).toContain("на время работы пером"); emit(button, "click", { detail: 0 }); expect(view.commentVisibility).toBe(false);
     view.selectPen("primary-pen"); view.drawing = true; emit(button, "click", { detail: 0 }); expect(view.commentsVisible).toBe(false); view.drawing = false;
-    const key = { target: button, code: "Space", preventDefault() {}, stopPropagation() {} }; expect(control.keyDown(key)).toBe(true); expect(view.spaceHeld).toBe(false);
+    const key = { target: button, code: "Space", preventDefault() {}, stopPropagation() {} }; expect(control.keyDown(key)).toBe(true); expect(view.lowerKeyHeld).toBe(false);
     emit(button, "pointerenter"); control.destroy(); advance(1000); expect(control.tooltip).toBeNull(); expect(button.parentNode).toBeNull(); expect(timers.size).toBe(0);
     expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
@@ -1267,7 +1269,7 @@ describe("comment pen and view visibility", () => {
     emit(doc, "pointermove", { target: view.svg, pointerId: 1, clientX: 140, clientY: 220, pointerType: "pen", buttons: 1, pressure: .5 }); tick();
     expect(view.activePoints.length).toBeGreaterThan(1); expect(view.activePath.style.opacity).toBe("0.5");
     view.abortActiveStroke(); expect(view.getViewData()).toBe(before);
-    emit(doc.defaultView, "keydown", { code: "Space", target: view.scrollEl }); expect(view.spaceHeld).toBe(true);
+    emit(doc.defaultView, "keydown", { code: "Space", target: view.scrollEl }); expect(view.lowerKeyHeld).toBe(true);
     view.onKeyUp({ code: "Space", preventDefault() {}, stopPropagation() {} }); expect(view.penId).toBe("comment-pen");
     for (const entry of view.canvasInputEvents) entry.target.removeEventListener(entry.type, entry.handler, entry.options);
     view.canvasCursor.destroy(); view.pieMenu.destroy(); view.inkPressure.destroy(); view.smoothingPanel.destroy(); control.destroy();
@@ -2591,7 +2593,7 @@ describe("Markdown embeds on the canvas", () => {
     expect(menu.buttons[0].element.disabled).toBe(true); expect(shell.subtitle.textContent).toBe("Source · Section");
     view.app.workspace.activeLeaf = view.leaf;
     view.onKeyDown({ code: "Space", target: menu.buttons[1].element, isComposing: true, preventDefault() { throw Error("IME was prevented"); } });
-    expect(cards.menu === menu).toBe(true); expect(view.spaceHeld).toBe(false);
+    expect(cards.menu === menu).toBe(true); expect(view.lowerKeyHeld).toBe(false);
     cards.action("card-menu", card.id); cards.action("toggle", card.id);
     expect(cards.menu === menu).toBe(true); expect(shell.page).toBe("card"); expect(menu.buttons[0].label).toBe("Скрыть ответ");
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(0);
@@ -3323,7 +3325,7 @@ describe("Markdown embeds on the canvas", () => {
     const { view, frame, idle, saves } = setup(), picker = view.embedPicker, before = view.getViewData();
     picker.open(frame.id); await picker.choose("Source"); picker.confirm.focus();
     const event = { code: "Space", key: " ", target: picker.confirm, preventDefault() {}, stopPropagation() {} };
-    view.onKeyDown(event); expect(picker.session).toBeNull(); expect(view.spaceHeld).toBe(true); expect(view.markdownEmbeds.draft).toBeNull();
+    view.onKeyDown(event); expect(picker.session).toBeNull(); expect(view.lowerKeyHeld).toBe(true); expect(view.markdownEmbeds.draft).toBeNull();
     let prevented = 0; view.onKeyPress({ ...event, target: view.scrollEl, preventDefault() { prevented++; } }); expect(prevented).toBe(1);
     view.onKeyPress({ ...event, target: { tagName: "INPUT" }, preventDefault() { prevented++; } }); expect(prevented).toBe(1);
     view.onKeyUp(event); await idle(); expect(saves()).toBe(0); expect(view.getViewData()).toBe(before);
@@ -4737,7 +4739,7 @@ describe("flashcards on the canvas",()=>{
   test("pan, tool and Pie contacts take precedence; raw pen pressure can open Pie without revealing",()=>{
     for(const [x,y] of [[200,200],[250,100]]) for(const mode of ["space","button","tool","pressure","hold"]) {
       const {view,cards,card,pen,advance,attachPie,tick}=setup(),before=view.getViewData();
-      if(mode==="space")view.spaceHeld=true;
+      if(mode==="space")view.lowerKeyHeld=true;
       if(mode==="tool")view.toolHost.activate("scissors");
       if(mode==="pressure"||mode==="hold")attachPie();
       view.onPointerDown(pen(x,y,"pointerdown",mode==="button"?{button:2,buttons:2}:mode==="hold"?{pressure:1}:{}));
@@ -4760,8 +4762,8 @@ describe("flashcards on the canvas",()=>{
     cards.openMenu(card.id);view.app={workspace:{activeLeaf:view.leaf}};
     const target=cards.menu.buttons[0].button;target.tagName="BUTTON";
     view.onKeyDown({code:"Space",key:" ",target,preventDefault(){},stopPropagation(){}});
-    expect(cards.menu).toBeNull();expect(view.spaceHeld).toBe(true);expect(document.activeElement).toBe(view.scrollEl);
-    view.spaceHeld=false;
+    expect(cards.menu).toBeNull();expect(view.lowerKeyHeld).toBe(true);expect(document.activeElement).toBe(view.scrollEl);
+    view.lowerKeyHeld=false;
     cards.reveal(card.id);const close=cards.controls.get(card.id).close,e=type=>pen(400,100,type,{target:close,stopImmediatePropagation(){}});
     cards.handleUI(e("pointerdown"));cards.handleUI(e("pointercancel"));expect(cards.isOpen(card.id)).toBe(true);
     cards.handleUI(e("pointerdown"));cards.handleUI(e("pointerup"));expect(cards.isOpen(card.id)).toBe(false);
@@ -6578,7 +6580,7 @@ describe("alternative action menu", () => {
         view.onPointerMove(pen(400,300));
       }
       view.onKeyDown(space);
-      if (action==="drag") {view.onPointerMove(pen(450,340));expect(view.panState?.mode).toBe("space");}
+      if (action==="drag") {view.onPointerMove(pen(450,340));expect(view.panState?.mode).toBe("key");}
       if (action==="repeat") view.onKeyDown({...space,repeat:true});
       if (action==="tip") view.onPointerMove(pen(400,300,"pointermove",{buttons:1,pressure:.5}));
       if (action==="out") view.onPointerEnd(pen(400,300,"pointerout",{relatedTarget:null}));
@@ -6663,7 +6665,7 @@ describe("alternative action menu", () => {
       if(sustained){
         expect(view.panState).toBeNull();
         view.onPointerRawUpdate(pen(425,325,"pointerrawupdate"));
-        expect(view.panState.mode).toBe("space");
+        expect(view.panState.mode).toBe("key");
         expect(view.scrollEl.scrollTop).toBe(800);
       }else {
         expect(view.alternativeButton.press.panning).toBe(false);
@@ -6965,7 +6967,7 @@ describe("alternative action menu", () => {
       const before=view.getViewData();view.onKeyDown(space);
       if(action!=="move") {advance(250);if(action==="repeat")view.onKeyDown({...space,repeat:true});}
       view.onPointerMove(pen(430,350));
-      expect(view.panState.mode).toBe("space");expect(view.scrollEl.scrollTop).toBe(800);
+      expect(view.panState.mode).toBe("key");expect(view.scrollEl.scrollTop).toBe(800);
       advance(8);view.onPointerMove(pen(430,354));tick();expect(view.scrollEl.scrollTop).toBeLessThan(800);
       expect(view.scrollEl.scrollTop).toBeGreaterThan(796);
       view.onKeyUp(space);expect(menu.isOpen).toBe(false);expect(view.panState).toBeNull();
@@ -7398,6 +7400,7 @@ describe("field tool view integration", () => {
     expect(view.toolHost.quickEditing).toBe(false);
     expect(view.debugGroup.classList.contains("is-vdb-visible")).toBe(false);
     up(); expect(view.sketchMode).toBe(true);
+    advance(100); // Outside the duplicate driver packet window.
     pen(65,60,"pointerdown",4,1); advance(1000);
     expect(view.toolHost.quickEditing).toBe(false);
     pen(65,60,"pointerup",0,1); expect(view.sketchMode).toBe(false);
@@ -8139,7 +8142,7 @@ describe("field tool view integration", () => {
       view.onPointerDown(pen(200, 200, "pointerdown", { pointerId: changedId ? 7 : 1, pressure: 0 }));
       advance(41);
       expect(pie.isOpen).toBe(false); expect(pie.pendingRelease).toBeNull(); expect(pie.section).toBe("tools");
-      expect(view.pressMode).not.toBe("pie"); expect(view.spaceHeld).toBe(false); expect(view.panState).toBeNull();
+      expect(view.pressMode).not.toBe("pie"); expect(view.lowerKeyHeld).toBe(false); expect(view.panState).toBeNull();
       view.onKeyUp(space()); view.abortActiveStroke(); pie.destroy(); expect(view.engine.history.undoCount).toBe(0);
     }
   });
@@ -9100,7 +9103,7 @@ describe("field tool view integration", () => {
       advance(grace + 1);
       expect(pie.section).toBe("settings"); expect(pie.pendingRelease).toBeNull();
       expect(pie.menuCenter).toEqual(origin); expect(pie.pointerEl).toBe(pointer); expect(suspended).toEqual([]);
-      expect(view.drawing).toBe(true); expect(view.spaceHeld).toBe(false); expect(view.panState).toBeNull();
+      expect(view.drawing).toBe(true); expect(view.lowerKeyHeld).toBe(false); expect(view.panState).toBeNull();
       expect(view.alternativeButton.press).toBeNull(); expect(view.getViewData()).toBe(data);
       expect(view.engine.history.undoCount).toBe(0); expect(view.engine.getContentStrokes()).toHaveLength(0);
       view.onPointerMove(pen(200, 135, "pointerrawupdate", { timeStamp: 1450 }));
@@ -9532,7 +9535,7 @@ describe("field tool view integration", () => {
       if (downOrder === "native-first") { down(); view.onKeyDown(space()); } else { view.onKeyDown(space()); down(); }
       down(); view.onKeyDown(space({ repeat: true })); expect(pie.section).toBe("tools");
       view.onPointerMove(pen(240, 205, "pointerrawupdate", { buttons: 3, button: -1 }));
-      expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull(); expect(view.spaceHeld).toBe(false);
+      expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull(); expect(view.lowerKeyHeld).toBe(false);
       if (upOrder === "native-first") { up(); view.onKeyUp(space()); } else { view.onKeyUp(space()); up(); }
       expect(pie.section).toBe("settings"); expect(pie.sectionButton.isHeld).toBe(false);
       view.onKeyUp(space()); up(); expect(pie.section).toBe("settings");
@@ -9593,7 +9596,7 @@ describe("field tool view integration", () => {
       if (mapping === "mixed") view.onKeyUp(space());
       expect(pie.isOpen).toBe(true); expect(pie.section).toBe("settings");
       expect(suspended).toEqual([]); expect(view.scrollEl.classList.contains("is-pie")).toBe(true);
-      expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull(); expect(view.spaceHeld).toBe(false);
+      expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull(); expect(view.lowerKeyHeld).toBe(false);
       view.onPointerMove(pen(200, 135)); expect(pie.activeSector.settingId).toBe("width");
       view.onPointerEnd(pen(200, 135, "pointerup"));
       advance(pieReleaseGraceMs);
@@ -9730,7 +9733,7 @@ describe("field tool view integration", () => {
       if (finish === "Escape") view.onKeyDown({ code: "Escape", preventDefault() {}, stopPropagation() {} });
       else view.onPointerEnd(pen(200, 135, finish === "tip-up" ? "pointerup" : finish));
       view.onKeyDown(space({ repeat: true })); view.onKeyUp(space());
-      expect(pie.section).toBe("tools"); expect(pie.sectionButton.isHeld).toBe(false); expect(view.spaceHeld).toBe(false);
+      expect(pie.section).toBe("tools"); expect(pie.sectionButton.isHeld).toBe(false); expect(view.lowerKeyHeld).toBe(false);
       expect(view.toolHost.mode).toBeNull(); expect(view.panState).toBeNull(); expect(view.alternativeButton.press).toBeNull();
       expect(view.engine.history.undoCount).toBe(0); expect(view.engine.getContentStrokes()).toHaveLength(0);
     }
@@ -10051,7 +10054,7 @@ describe("field tool view integration", () => {
     view.onPointerEnd(pen(200, 135, "lostpointercapture", { buttons: 2, button: -1 }));
     expect(view.alternativeButton.press).toBeNull(); expect(view.panState).toBeNull(); expect(view.toolHost.mode).toBe("scissors");
     view.onPointerMove(pen(200, 135, "pointermove", { buttons: 0, button: 2 }));
-    expect(pie.sectionButton.isHeld).toBe(false); expect(view.panState).toBeNull(); expect(view.lastSpaceTap).toBeNull();
+    expect(pie.sectionButton.isHeld).toBe(false); expect(view.panState).toBeNull(); expect(view.lastLowerTap).toBeNull();
   });
 
   test("Pie fits all six targets at viewport corners and never selects merely because its opening center was inset", () => {
@@ -10085,7 +10088,7 @@ describe("field tool view integration", () => {
     win.queueMicrotask = fn => fn();
     const Modal = require("../src/pie-settings").createPieSettingsModal(class {}, require("./settings-control-fixture").createSettingFixture(doc));
     let writes = 0;
-    const plugin = { debugSettings: { pieMenu: { huionFix: true } }, penSettings: { smoothing: 50 }, updatePieSettings() {},
+    const plugin = { settings:{input:{lower:'Space',profile:'huion'}},debugSettings: { pieMenu: { huionFix: true } }, penSettings: { smoothing: 50 }, updatePieSettings() {},
       async updatePenSettings(partial) { writes++; this.penSettings = partial; } };
     const modal = new Modal({}, plugin), panel = new Element();
     panel.ownerDocument = doc; modal.contentEl = initial.container; modal.settings = { holdDelayMs: 0, fastMs: 20, maxPressure: .7, huionFix: true };
@@ -10099,12 +10102,20 @@ describe("field tool view integration", () => {
     const space = { code: "Space", key: " ", target: pad, preventDefault() {}, stopPropagation() {} };
     const open = (extra = {}) => { pad.events.pointerdown(pointer("pointerdown", 200, extra)); advance(0); tick(16); tick(32); expect(modal.testPie.isOpen).toBe(true); };
     doc.activeElement = { tagName: "INPUT" };
-    open(); expect(doc.activeElement).toBe(pad); emit("keydown", space); emit("keyup", space); expect(modal.testPie.section).toBe("settings");
+    open(); expect(doc.activeElement).toBe(pad);
+    plugin.settings.input={profile:'surface',lower:'F13'};modal.syncInput();
+    expect(modal.testPie.input.lower).toBe('Space');
+    emit("keydown", space); emit("keyup", space); expect(modal.testPie.section).toBe("settings");
     pad.events.pointerup(pointer("pointerup", 233, { clientX: 144 })); expect(modal.statusEl.textContent).toBe("Noti");
     const bubble = modal.testPie.layer.querySelector(".graphite-noti-bubble");
     expect(bubble).toBeTruthy(); expect(writes).toBe(0);
     advance(1999); expect(bubble.parentNode).toBe(modal.testPie.layer);
     advance(1); expect(bubble.parentNode).toBeNull();
+    open();expect(modal.testPie.input).toMatchObject({profile:'surface',lower:'F13'});
+    emit('keydown',space);emit('keyup',space);expect(modal.testPie.section).toBe('tools');
+    const remapped={...space,code:'F13',key:'F13'};
+    emit('keydown',remapped);emit('keyup',remapped);expect(modal.testPie.section).toBe('settings');
+    pad.events.pointercancel(pointer('pointercancel'));plugin.settings.input={profile:'huion',lower:'Space'};
     const layout = require("../src/pie-layout").normalizePieLayout();
     layout.profiles[6].settings[4] = null;
     modal.testPie.setLayout(layout);
@@ -10267,7 +10278,7 @@ describe("field tool view integration", () => {
     view.selectPen("accent-pen");
     const rect=view.engine.addStroke([[20,20],[220,20],[220,120],[20,120],[20,20]].map(([x,y])=>({x,y})),{color:view.inkColor});
     menu.strokeCompleted(rect);view.syncAlternativeMenu();expect(menu.isAvailable).toBe(true);
-    expect(view.beginAlternativePress("space",null)).toBe(true);advance(40);view.releaseAlternativePress("space");
+    expect(view.beginAlternativePress("key",null)).toBe(true);advance(40);view.releaseAlternativePress("key");
     expect(menu.isOpen).toBe(true);expect(view.toolHost.mode).toBeNull();expect(view.penId).toBe("accent-pen");menu.close();
     const target=view.engine.addStroke([{x:40,y:250},{x:130,y:250}],{preserveInk:true});
     const scratch=[[40,232],[52,268],[64,232],[76,268],[88,232],[100,268],[112,232],[124,268],[136,232]];
@@ -10670,7 +10681,7 @@ describe("field tool view integration", () => {
       expect(view.toolHost.mode).toBe(mode);expect(view.toolHost.busy).toBe(false);
       expect(view.engine.document.getNode("field").bbox.minX).toBe(40);
       advance(100);view.onKeyDown(space);advance(40);view.onKeyUp(space);
-      expect(view.toolHost.mode).toBeNull();expect(view.spaceHeld).toBe(false);expect(view.panState).toBeNull();
+      expect(view.toolHost.mode).toBeNull();expect(view.lowerKeyHeld).toBe(false);expect(view.panState).toBeNull();
       expect(view.engine.history.undoCount).toBe(0);expect(view.toolStatusEl.hidden).toBe(true);
     }
   });
@@ -10685,7 +10696,7 @@ describe("field tool view integration", () => {
       const up=(x,y)=>source==="space"?view.onKeyUp(space):view.onPointerMove(pen(x,y,0));
       down();view.onPointerMove(pen(400,308,source==="space"?0:2));tick();
       expect(view.scrollEl.scrollTop).toBe(792);advance(40);up(400,308);
-      expect(view.toolHost.mode).toBe(mode);expect(view.lastSpaceTap?.mode).toBe(mode);
+      expect(view.toolHost.mode).toBe(mode);expect(view.lastLowerTap?.mode).toBe(mode);
       advance(100);view.onPointerMove(pen(400,300,0));down();
       const top=view.scrollEl.scrollTop;
       view.onPointerMove(pen(410,308,source==="space"?0:2));
@@ -10709,7 +10720,7 @@ describe("field tool view integration", () => {
       for(const y of [306,312,318])view.onPointerMove(pen(y,source==="space"?0:2));
       expect(view.panState?.alternative).toBe(true);expect(view.scrollEl.scrollTop).toBe(top);
       view.onPointerMove(pen(350,source==="space"?0:2));tick();expect(view.scrollEl.scrollTop).toBeLessThan(top);
-      advance(40);up(350);expect(view.toolHost.mode).toBe("scissors");expect(view.lastSpaceTap).toBeNull();
+      advance(40);up(350);expect(view.toolHost.mode).toBe("scissors");expect(view.lastLowerTap).toBeNull();
       advance(40);view.onPointerMove(pen(350,0));down(350);
       const nextTop=view.scrollEl.scrollTop;
       view.onPointerMove(pen(352,source==="space"?0:2));tick();expect(view.scrollEl.scrollTop).toBe(nextTop-2);
@@ -10745,9 +10756,9 @@ describe("field tool view integration", () => {
       const up=()=>source==="space"?view.onKeyUp(space):view.onPointerMove(pen(0));
       view.activateTool("transform");view.onPointerMove(pen(0));down();advance(40);up();
       advance(40);view.onPointerMove(pen(0));down();advance(300);up();
-      expect(view.toolHost.mode).toBe("transform");expect(view.lastSpaceTap).toBeNull();
+      expect(view.toolHost.mode).toBe("transform");expect(view.lastLowerTap).toBeNull();
       advance(40);view.onPointerMove(pen(0));down();advance(40);up();
-      expect(view.toolHost.mode).toBe("transform");expect(view.lastSpaceTap?.mode).toBe("transform");
+      expect(view.toolHost.mode).toBe("transform");expect(view.lastLowerTap?.mode).toBe("transform");
     }
   });
 
@@ -10760,8 +10771,8 @@ describe("field tool view integration", () => {
     view.onPointerEnd(pen(310,{type:"pointerout",relatedTarget:null}));expect(view.panState).toBeNull();
     view.onPointerMove(pen(500,{pointerId:2}));expect(view.scrollEl.scrollTop).toBe(790);
     view.onPointerMove(pen(505,{pointerId:2}));tick();expect(view.scrollEl.scrollTop).toBe(785);
-    advance(40);view.onKeyUp(space);expect(view.lastSpaceTap?.mode).toBe("transform");
-    view.onPointerMove(pen(505,{pointerId:2,button:5,buttons:32}));expect(view.lastSpaceTap).toBeNull();
+    advance(40);view.onKeyUp(space);expect(view.lastLowerTap?.mode).toBe("transform");
+    view.onPointerMove(pen(505,{pointerId:2,button:5,buttons:32}));expect(view.lastLowerTap).toBeNull();
     advance(40);view.onPointerMove(pen(505,{pointerId:2}));view.onKeyDown(space);advance(40);view.onKeyUp(space);
     expect(view.toolHost.mode).toBe("transform");
   });
@@ -10841,7 +10852,7 @@ describe("field tool view integration", () => {
           view.onPointerDown(event(200,200,"pointerdown"));view.onPointerEnd(event(200,200,"pointerup"));
         }
       }
-      advance(40);tap();expect(view.toolHost.mode,interruption).not.toBeNull();expect(view.spaceHeld).toBe(false);
+      advance(40);tap();expect(view.toolHost.mode,interruption).not.toBeNull();expect(view.lowerKeyHeld).toBe(false);
     }
   });
 });
@@ -12301,9 +12312,9 @@ describe("gesture view feedback", () => {
     const writes=[];
     view.save=async()=>writes.push(JSON.parse(view.getViewData()));
     await view.prepareVdbPreview({final:true});
-    view.pauseNavigationWork();view.spaceHeld=true;
+    view.pauseNavigationWork();view.lowerKeyHeld=true;
     expect(writes).toHaveLength(0);expect(view.dirty).toBe(true);
-    view.spaceHeld=false;view.resumeNavigationWork();
+    view.lowerKeyHeld=false;view.resumeNavigationWork();
     await view.saveNow();
     expect(writes).toHaveLength(1);expect(writes[0].nodes[0].primitive).toBe('line');expect(view.dirty).toBe(false);
   });
@@ -12582,7 +12593,7 @@ describe("paper view layout", () => {
       expect(view.inputBlocked()).toBe(false); expect(view.engine.serialize()).toBe(before);
       expect(view.engine.document.canvasModeStored).toBe(false); expect(view.engine.history.undoCount).toBe(undo);
       expect(view.zoom).toBe(zoom); expect(view.dirty).toBe(false); expect(view.drawing).toBe(false);
-      expect(view.panState).toBeNull(); expect(view.spaceHeld).toBe(false); expect(view.activePointerId).toBeNull();
+      expect(view.panState).toBeNull(); expect(view.lowerKeyHeld).toBe(false); expect(view.activePointerId).toBeNull();
       const ink = type => ({ ...sample(type), button: 0, buttons: type === "pointerup" ? 0 : 1 });
       view.onPointerDown(ink("pointerdown")); view.onPointerEnd({ ...ink("pointerup"), clientX: 130, clientY: 130 });
       expect(view.engine.hasContent()).toBe(true); await view.undo(); expect(view.hintEl.hidden).toBe(true);
@@ -12781,6 +12792,468 @@ function zoomHarness(mode = "a4-grid") {
   view.app={workspace:{activeLeaf:view.leaf}};
   return result;
 }
+
+describe('offline input replay',()=>{
+  const {replay}=require('./input-replay');
+  const start=()=>{
+    const h=zoomHarness('free-dots');h.view.scrollEl.scrollTop=800;h.view.preferences={panInertia:false};return h;
+  };
+  if(process.env.GRAPHITE_REPLAY) test('external report',()=>{
+    const report=JSON.parse(fs.readFileSync(process.env.GRAPHITE_REPLAY,'utf8')),h=start();
+    h.attachPie({settings:{huionFix:report.huionFix===true}});
+    console.log(replay(h,report,{lower:process.env.GRAPHITE_LOWER}));
+  });
+  test('detailed diagnostics replays one stroke through capture transfer, rapid moves and a rejected palm',()=>{
+    const h=start(),v=h.view,docListeners=new Map();let now=0,report;
+    const win={performance:{now:()=>now},navigator:{userAgent:'Test Obsidian/1.8.0'},
+      addEventListener(){},removeEventListener(){},setTimeout:()=>1,clearTimeout(){}};
+    v.svg.ownerDocument={defaultView:win,addEventListener:(type,fn)=>docListeners.set(type,fn),removeEventListener:type=>docListeners.delete(type)};
+    v.input=require('../src/input/input-profile').normalizeInput({profile:'surface',lower:'F13'});
+    const trace=v.inputDiagnostics=require('../src/input-diagnostics').captureInputDiagnostics(v,r=>report=r,{detailed:true});
+    function send(type,x,extra={}) {
+      const e={...h.event(x,300,type),pointerType:'pen',target:v.svg,buttons:1,button:-1,timeStamp:++now,
+        preventDefault(){this.defaultPrevented=true;},cancelable:true,...extra};
+      trace.begin(e);
+      if(!v.routeInput(e)) {
+        if(type==='pointermove')v.onPointerMove(e);
+        docListeners.get(type)(e);
+        if(type==='pointerdown')v.onPointerDown(e);
+        if(type==='pointerup')v.onPointerEnd(e);
+        trace.complete(e);
+      }
+      docListeners.get(type)(e); // Simulate a second observer at the same phase.
+    }
+    send('pointerdown',300,{button:0,pressure:.2});
+    send('lostpointercapture',300,{buttons:0});
+    send('pointermove',314);send('pointermove',328);
+    const palm={pointerType:'touch',pointerId:8,width:90,height:45};
+    send('pointerdown',330,{...palm,button:0});send('pointerup',330,{...palm,button:0,buttons:0});
+    send('pointerup',350,{buttons:0,button:0,pressure:0});
+    trace.stop();expect(docListeners.size).toBe(0);
+    expect(report).toMatchObject({version:4,obsidian:'1.8.0',lower:'F13',detailed:true,overflow:false,capabilities:{tip:true,pressure:true,touches:1}});
+    expect(report.events).toHaveLength(7);
+    expect(report.events[0]).toMatchObject({ownerBefore:'none',owner:'ink',decision:'handled',svgCapture:true,pressed:1});
+    expect(report.events[1]).toMatchObject({reason:'capture-transfer',released:0,svgCapture:true});
+    expect(report.events[2]).toMatchObject({pressed:0,released:0});
+    expect(report.events[4]).toMatchObject({owner:'ink',decision:'ignored',reason:'other-owner'});
+    expect(report.events.at(-1)).toMatchObject({ownerBefore:'ink',owner:'none',decision:'handled',svgCapture:false,released:1});
+    expect(replay(start(),JSON.parse(JSON.stringify(report)))).toMatchObject({active:false,history:1,strokes:1});
+  });
+  test('diagnostics bounds HID and DOM together, redacts identities, filters focus and releases the helper on reset',()=>{
+    const {view:v}=start(),listeners=new Map(),reports=[];
+    const win={addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener:type=>listeners.delete(type),
+      performance:{now:()=>100},navigator:{userAgent:'test'},setTimeout:()=>1,clearTimeout(){}};
+    let focused=true,receive,users=0,subscriptions=0;
+    v.svg.ownerDocument={...win,defaultView:win,hasFocus:()=>focused};
+    v.input=require('../src/input/input-profile').normalizeInput({nativeDiagnostics:true});
+    v.plugin.getPenPressureSource=()=>({status:'ready',retain(){users++;return ()=>users--;},
+      subscribeReports(fn){receive=fn;subscriptions++;return ()=>subscriptions--;}});
+    const startTrace=()=>v.inputDiagnostics=require('../src/input-diagnostics').captureInputDiagnostics(v,r=>{
+      reports.push(r);v.inputDiagnostics=null;
+    },{detailed:true,limit:4});
+    const trace=startTrace(),packet={device:'private-id',barrel1:true,sequence:1};
+    focused=false;receive(packet);focused=true;v.app.workspace.activeLeaf={};receive(packet);v.app.workspace.activeLeaf=v.leaf;
+    listeners.get('blur')({type:'blur',target:v.svg});
+    const key={type:'keydown',code:'F9',target:v.svg,key:'private-key',repeat:true};
+    for (const extra of [{isComposing:true},{code:'KeyZ'},{target:{tagName:'INPUT'}}])trace.record({...key,...extra});
+    receive(packet);receive(null,'reset');trace.record(key);listeners.get('blur')({type:'blur',target:win});
+    receive(packet);trace.stop();trace.stop();receive(packet);
+    const report=reports[0];expect(report.events.map(e=>e.type)).toEqual(['hid','hid-reset','keydown','blur']);
+    expect(report.events[0].device).toBe(1);expect(report.events[2].repeat).toBe(true);
+    expect(JSON.stringify(report)).not.toContain('private-');expect(report.overflow).toBe(true);
+    expect(()=>replay(start(),report)).toThrow('complete event trace');
+    expect([subscriptions,users,listeners.size]).toEqual([0,0,0]);
+    startTrace();v.resetDocumentInput();expect(reports.at(-1)).toBeNull();expect([subscriptions,users,listeners.size]).toEqual([0,0,0]);
+  });
+  test('synthetic Surface double and Wacom mixed upper edges have exactly one outcome',()=>{
+    for(const report of [require('./fixtures/input/surface/double.json'),require('./fixtures/input/wacom/upper.json')]) {
+      const h=start();let actions=0;h.view.confirmAlternativeAction=()=>actions++;
+      expect(replay(h,report)).toMatchObject({active:false,top:800,sketch:true,strokes:0,history:0,tool:null});
+      expect(actions).toBe(0);
+    }
+  });
+  test('F9 and remapped lower keys pan a mouse with no buttons, no capture and no ink',()=>{
+    for(const lower of ['F9','F14','Space']) {
+      const h=start();let captures=0;h.view.scrollEl.setPointerCapture=()=>captures++;
+      const result=replay(h,require('./fixtures/input/mouse/hover.json'),{lower});
+      expect(result.top).toBeLessThan(800);expect(captures).toBe(0);expect(result).toMatchObject({strokes:0,history:0,active:false});
+    }
+  });
+  test('Huion button interruptions survive both legacy and current key bindings',()=>{
+    for(const lower of ['Space','F9']) {
+      const h=start(),pie=h.attachPie({settings:{holdDelayMs:0,fastMs:20,huionFix:true}}),sections=[];
+      pie.onSectionChange=section=>sections.push(section);
+      const rows=require("./fixtures/pie-input").switches;
+      const events=[[1200,'pointerdown',36,320,240,0,1,1],...rows];
+      const result=replay(h,{events,profile:'huion'},{lower});
+      expect(sections.slice(0,4)).toEqual(['settings','tools','settings','tools']);
+      expect(result.strokes).toBe(0);pie.destroy();
+    }
+  });
+  test('an unbound Space and modified, composing or text-field F9 stay with the host',()=>{
+    const {view}=start();view.input=require('../src/input/input-profile').INPUT_DEFAULTS;
+    for (const props of [{code:'Space',key:' '},{ctrlKey:true},{isComposing:true},{target:{tagName:'INPUT'}},{target:{isContentEditable:true}}]) {
+      view.onKeyDown({code:'F9',target:view.svg,...props,preventDefault(){throw Error('host key captured');}});
+      expect(view.lowerKeyHeld).toBe(false);
+    }
+  });
+  test('single button hold only draws a Quick Edit path for confirmed chorded contact',()=>{
+    for(const delay of [249,250,251]) {
+      const h=start(),{view}=h;let edits=0,paths=0;
+      const down=view.toolHost.pointerDown.bind(view.toolHost);
+      view.toolHost.pointerDown=e=>{if(view.toolHost.quickEditing)paths++;return down(e);};
+      const events=[[0,'pointerdown',5,200,210,2,2,.5],[delay,'pointerrawupdate',5,202,210,-1,2,.5],
+        [delay+.5,'pointermove',5,202,210,0,3,.5],[delay+20,'pointermove',5,220,210,0,2,0],[delay+25,'pointerup',5,220,210,2,0,0]];
+      const result=replay(h,{profile:'surface',events},{onStep:(v,row)=>{if(row.type==='pointerrawupdate' && v.toolHost.quickEditing)edits++;}});
+      expect(edits).toBe(Number(delay>=250));expect(paths).toBe(edits);
+      expect(result.active).toBe(false);expect(result.strokes).toBe(delay===249?1:0);
+      expect(view.toolHost.quickEditing).toBe(false);
+    }
+  });
+  test('a queued Surface action validates its original target and never delays a new stroke',()=>{
+    for (const action of ['same','replace','stroke','blur','cancel','late-hold']) {
+      const h=start(),v=h.view;let calls=0;
+      h.attachSuggestion().target={suggestion:{}};v.confirmAlternativeAction=()=>calls++;
+      const events=[[0,'pointerdown',2,100,180,2,2,0],[45,'pointerup',2,100,180,2,0,0]];
+      if(action==='stroke')events.push([80,'pointerdown',3,100,190,0,1,.3],[85,'pointerup',3,130,190,0,0,0]);
+      if(action==='blur')events.push([125,'blur']);
+      if(action==='cancel')events.push([90,'pointercancel',2,100,180,2,0,0]);
+      if(action==='late-hold')events[1]={type:'pointerup',pointerId:2,t:300,button:2,buttons:0,delayTimers:true};
+      const result=replay(h,{profile:'surface',events},{onStep:(_,row)=>{
+        if(action==='replace' && row.t===45)v.symbolSuggestion.target={suggestion:{}};
+        if(row.t===80)expect(v.drawing).toBe(true);
+      }});
+      expect(calls,action).toBe(Number(action==='same'));expect(result.strokes).toBe(Number(action==='stroke'));
+    }
+  });
+  test('Surface tip hold opens Pie with missing pressure; contextmenu does not change pages',()=>{
+    const h=start(),pie=h.attachPie({settings:{holdDelayMs:100,slowMs:100}});let changes=0;
+    pie.onSectionChange=()=>changes++;
+    replay(h,{profile:'surface',events:[[0,'pointerdown',3,240,225,0,1,0],[400,'contextmenu',7,240,225,2,0,0],
+      [410,'pointerrawupdate',3,240,225,2,3,0],[435,'pointermove',3,240,225,2,1,0]]},{settle:0,
+        onStep:(v,row)=>{if(row.t===400){expect(pie.isOpen).toBe(true);expect(changes).toBe(0);}}});
+    expect(changes).toBe(1);expect(h.view.singleButton.busy).toBe(false);pie.destroy();
+  });
+  test('a same-timestamp Pie release is an edge, and Escape without tip-up permits the next touch pair',()=>{
+    const h=start(),v=h.view,pie=h.attachPie({settings:{holdDelayMs:100,slowMs:100}});
+    const finger=(id,x,buttons,t)=>({t,type:buttons?'pointerdown':'pointerup',pointerType:'touch',pointerId:id,x,y:280,button:0,buttons});
+    const result=replay(h,{profile:'surface',events:[[0,'pointerdown',3,240,225,0,1,0],
+      [410,'pointerrawupdate',3,240,225,2,3,0],[410,'pointermove',3,240,225,2,1,0],
+      {t:420,type:'keydown',code:'Escape'},finger(4,200,1,600),finger(5,300,1,604),
+      {t:620,type:'pointermove',pointerId:5,pointerType:'touch',x:350,y:280,buttons:1},
+      finger(4,200,0,720),finger(5,350,0,730)]},{onStep:(_,row)=>{
+        if(row.t===410 && row.type==='pointermove') {expect(pie.section).toBe('settings');expect(pie.sectionButton.isHeld).toBe(false);}
+        if(row.t===420)expect(v.inputRouter.tipId).toBeNull();
+        if(row.t===620)expect(v.touch.navigating).toBe(true);
+      }});
+    expect(result).toMatchObject({history:0,strokes:0,active:false,open:false});pie.destroy();
+  });
+  test('second Surface press just inside/outside the window, or held, never commits a stray click',()=>{
+    for(const gap of [249,250,251,'held']) {
+      const h=start(),v=h.view;h.attachSuggestion().target={suggestion:{}};let actions=0,edit=false;
+      v.confirmAlternativeAction=()=>actions++;
+      const down=30+(gap==='held'?100:gap),up=down+(gap==='held'?300:30);
+      const result=replay(h,{profile:'surface',events:[[0,'pointermove',4,300,300,2,2,.5],[30,'pointermove',4,300,300,2,0,0],
+        [down,'pointerrawupdate',4,300,300,2,2,.5],[down+1,'pointermove',4,300,300,2,2,.5],
+        [up-1,'pointermove',4,300,300,-1,2,.5],[up,'pointermove',4,300,300,2,0,0]]},{onStep:v=>{edit||=v.toolHost.quickEditing;}});
+      expect(edit).toBe(gap==='held');expect(result.sketch).toBe(gap===249);expect(actions).toBe(gap>=250?2:0);
+      expect(result).toMatchObject({history:0,strokes:0,active:false});
+    }
+  });
+  test('a single mapped/native press in either order has one owner',()=>{
+    for(const profile of ['dual','surface','wacom','huion']) for(const order of ['mapped','barrel','late','overlap']) {
+      const h=start(),v=h.view;h.attachSuggestion().target={suggestion:{}};let actions=0;v.confirmAlternativeAction=()=>actions++;
+      const keys=[{type:'keydown',code:'F9'},{type:'keyup',code:'F9'}];
+      const barrel=[{type:'pointerdown',button:2,buttons:2},{type:'pointerup',button:2,buttons:0}];
+      const rows=order==='mapped'?[keys[0],...barrel,keys[1]]:order==='barrel'?[barrel[0],...keys,barrel[1]]:
+        order==='late'?[...barrel,...keys]:[...keys,...barrel];
+      const result=replay(h,{profile,events:rows.map((row,i)=>({...row,t:10*i}))});
+      expect(actions,`${profile}/${order}`).toBe(1);expect(result).toMatchObject({active:false,strokes:0,sketch:false});
+    }
+  });
+  test('queued copies cannot steal the next click or release it early; distinct mouse input still pans',()=>{
+    for(const code of ['F8','F9']) {
+      const h=start(),v=h.view;let actions=0,changes=0;
+      h.attachSuggestion().target={suggestion:{}};v.confirmAlternativeAction=()=>actions++;
+      const sketch=v.setSketchMode.bind(v);v.setSketchMode=enabled=>{changes++;sketch(enabled);};
+      const btn=code==='F8'?1:2,mask=btn===1?4:2;
+      const key=(t,type)=>({t,type:'key'+type,code});
+      const events=[key(0,'down'),key(18,'up'),key(36,'down'),{...key(38,'down'),repeat:true},
+        [40,'pointerrawupdate',1,300,300,btn,mask,0],[44,'pointerrawupdate',1,300,300,btn,0,0],key(52,'up'),
+        {t:60,type:'pointermove',pointerId:1,timeStamp:41,buttons:mask,button:btn},[64,'pointermove',1,300,300,btn,0,0]];
+      if(code==='F9') events.push({t:70,type:'pointerdown',pointerType:'mouse',button:2,buttons:2},
+        {t:72,type:'pointerup',pointerType:'mouse',button:2,buttons:0});
+      const result=replay(h,{events},{onStep:(_,row)=>{if(row.t===70)expect(v.panState).toBeNull();}});
+      expect(result).toMatchObject({active:false,sketch:false,history:0});expect(actions+changes).toBe(2);
+      replay(h,{events:[{t:180,type:'pointerdown',pointerType:'mouse',buttons:2,button:2},
+        {t:200,type:'pointerup',pointerType:'mouse',button:2,buttons:0}]},{onStep:(_,row)=>{if(row.t===180)expect(v.panState).toBeTruthy();}});
+    }
+  });
+  test('Escape, blur and a replacement document clear a lost key-up and permit an immediate fresh press',()=>{
+    for(const end of ['Escape','blur','document']) for(const code of ['F8','F9']) {
+      const h=start(),v=h.view;
+      const events=[{t:0,type:'keydown',code},{t:40,type:end==='Escape'?'keydown':end,code:'Escape'}];
+      const result=replay(h,{events},{onStep:(_,row)=>{if(row.type==='document')v.setViewData('',false);}});
+      expect(result,`${end}/${code}`).toMatchObject({active:false,sketch:false,history:0});
+      expect(v.navigationSuspended).toBeFalsy();
+      replay(h,{events:[{t:0,type:'keydown',code},{t:20,type:'keyup',code}]},{onStep:(_,row)=>{
+        if(row.t===0)expect(code==='F9'?v.lowerKeyHeld:v.upperButton.press).toBeTruthy();
+      }});
+    }
+  });
+  test('closing a window with a mapped key down cancels navigation and timers before waiting for storage',async()=>{
+    for(const code of ['F9','F8']) {
+      const h=start(),v=h.view;
+      replay(h,[{type:'keydown',code,t:0}],{settle:0});
+      expect(code==='F9'?v.navigationSuspended:!!v.upperButton.press).toBe(true);
+      let finish;
+      v.session={};v.flushSession=()=>new Promise(resolve=>{finish=resolve;});
+      const closing=v.onClose();
+      expect(v.navigationSuspended).toBe(false);expect(v.navigationBusy).toBe(false);
+      expect(v.upperButton.keyHeld).toBe(false);expect(v.upperButton.press).toBeFalsy();
+      h.advance(350);expect(v.toolHost.quickEditing).toBe(false);expect(v.sketchMode).toBe(false);
+      v.session=null;finish();await closing;
+      expect(v.engine.history.undoCount).toBe(0);
+    }
+  });
+  test('Surface tip-first chord lifts on a move and ignores the remaining barrel until release',()=>{
+    const h=start(),v=h.view;
+    const result=replay(h,{profile:'surface',events:[[0,'pointerdown',3,240,225,0,1,.3],[10,'pointermove',3,260,225,2,3,.3],
+      [22,'pointerrawupdate',3,270,225,0,2,0],[28,'pointermove',3,300,225,-1,2,.5],[330,'pointerup',3,300,225,2,0,0],
+      [335,'pointerdown',3,300,236,0,1,.2],[350,'pointerup',3,320,236,0,0,0]]},{onStep:(_,row)=>{
+        if(row.t===22)expect(v.drawing).toBe(false);
+      }});
+    expect(result).toMatchObject({active:false,strokes:2,history:2,sketch:false});expect(v.inputRouter.tipId).toBeNull();
+  });
+  test('disabling Quick Edit cancels a Surface hold and discards an unfinished field edit',()=>{
+    for(const elapsed of [120,300]) {
+      const h=start(),v=h.view;
+      const events=[[0,'pointerdown',9,200,200,2,2,0],[elapsed,'pointermove',9,240,200,-1,elapsed>250?3:2,.5],
+        [420,'pointermove',9,260,200,0,2,0],[460,'pointerup',9,260,200,2,0,0]];
+      const result=replay(h,{profile:'surface',events},{onStep:(_,row)=>{
+        if(row.t!==elapsed)return;
+        expect(!!v.toolHost.gesture).toBe(elapsed>250);
+        v.applyPreferences({quickEditEnabled:false});
+        expect(v.singleButton.busy).toBe(false);expect(v.singleButton.timer).toBeNull();
+        expect(v.toolHost.quickEditing).toBe(false);expect(v.svg.hasPointerCapture(9)).toBe(false);
+        expect(v.inputRouter.tipId).toBeNull();
+      }});
+      expect(result).toMatchObject({active:false,history:0,strokes:0,sketch:false,tool:null});
+    }
+  });
+  test('leaving pen range cancels an unpaired native hold, but internal pointerout does not end it',()=>{
+    for(const profile of ['surface','wacom'])for(const elapsed of [80,310]) {
+      const h=start(),v=h.view,mask=profile==='surface'?2:4,button=mask===2?2:1;
+      const out=(t,leftWindow)=>({t,type:'pointerout',pointerId:6,buttons:0,leftWindow});
+      const result=replay(h,{profile,events:[[0,'pointermove',6,100,180,button,mask,0],out(40,false),out(elapsed,true)]},{onStep:(_,row)=>{
+        if(row.t===40)expect(!!v.upperButton.press||v.singleButton.busy).toBe(true);
+      }});
+      expect(result,`${profile}/${elapsed}`).toMatchObject({active:false,history:0,strokes:0,sketch:false,tool:null});
+      expect(v.upperButton.penId).toBeNull();expect(v.singleButton.timer==null).toBe(true);
+      expect(v.lowerSources.sources).toBe(0);
+    }
+  });
+  test('the regular copy of a raw Surface move supplies the intermediate Quick Edit path',()=>{
+    const h=start(),v=h.view;
+    const result=replay(h,{profile:'surface',events:[[0,'pointerdown',6,200,220,2,2,0],
+      [260,'pointerrawupdate',6,200,220,0,3,.4],[280,'pointerrawupdate',6,220,180,-1,3,.4],
+      [280,'pointermove',6,220,180,-1,3,.4],[300,'pointermove',6,240,220,0,2,0],[320,'pointerup',6,240,220,2,0,0]]},
+      {onStep:(_,row)=>{if(row.t===280&&row.type==='pointermove')expect(v.toolHost.gesture.points).toHaveLength(2);}});
+    expect(result).toMatchObject({history:0,active:false,tool:null});
+  });
+  test('single button edit accepts multiple tip contacts but cancels an unfinished one on release or capture loss',()=>{
+    for(const end of ['lostpointercapture','pointercancel','release','blur']) {
+      const h=start(),v=h.view,host=v.toolHost;let paths=0;
+      const up=host.pointerUp.bind(host);host.pointerUp=e=>{if(host.quickEditing && host.gesture && e.type==='pointermove')paths++;return up(e);};
+      const events=[[0,'pointerdown',9,200,200,2,2,0],[260,'pointermove',9,200,200,0,3,0],
+        [280,'pointermove',9,220,200,0,2,0],[281,'lostpointercapture',9,220,200,-1,2,0],
+        [300,'pointermove',9,280,200,0,3,.3],[320,end==='release'?'pointermove':end,9,320,200,2,1,.5],[360,'pointerup',9,320,200,0,0,0]];
+      const result=replay(h,{events,profile:'single'});
+      expect(paths,end).toBe(1);expect(result).toMatchObject({active:false,history:0,strokes:0,tool:null});
+      expect(v.svg.hasPointerCapture(9)).toBe(false);expect(v.navigationSuspended).toBeFalsy();
+    }
+  });
+  const finger=(t,type,id,x=100*id,y=280)=>({t,type:'pointer'+type,pointerType:'touch',pointerId:id,x,y,
+    isPrimary:id===1,button:type==='down'||type==='up'?0:-1,buttons:type==='up'?0:1});
+  test('rejected palms cannot veto an upper tap, an upper hold or a Surface double click',()=>{
+    for(const kind of ['tap','hold','double']) {
+      const h=start(),v=h.view;
+      const events=kind==='double'?[[0,'pointerdown',6,200,200,2,2,0],[20,'pointerup',6,200,200,2,0,0],
+        [80,'pointerdown',6,200,200,2,2,0],[110,'pointerup',6,200,200,2,0,0]]:
+        [{t:0,type:'keydown',code:'F8'},{t:kind==='hold'?320:80,type:'keyup',code:'F8'}];
+      events.splice(1,0,{...finger(10,'down',1),width:80,height:60});
+      events.push(finger(400,'up',1));
+      let edit=false;
+      const original=v.toolHost.beginQuickEdit.bind(v.toolHost);
+      v.toolHost.beginQuickEdit=()=>edit=original();
+      const result=replay(h,{profile:'surface',events});
+      expect(edit,kind).toBe(kind==='hold');
+      expect(result,kind).toMatchObject({active:false,history:0,strokes:0,sketch:kind!=='hold',tool:null});
+    }
+  });
+  test('pen buttons and keyboard navigation invalidate a pending touch undo before the pair lifts',()=>{
+    for(const code of ['F9','F8','barrel','middle']) {
+      const h=start(),v=h.view;let undos=0;v.undo=()=>undos++;
+      const mask=code==='barrel'?2:4;
+      const button=(t,down)=>code.startsWith('F')?{t,type:down?'keydown':'keyup',code}:
+        [t,'pointerrawupdate',6,270,290,mask===2?2:1,down?mask:0,0];
+      const events=[finger(0,'down',1),finger(8,'down',2),button(18,true),button(42,false),finger(65,'up',1),finger(70,'up',2)];
+      const result=replay(h,{profile:code==='barrel'?'surface':'dual',events});
+      expect(undos,code).toBe(0);expect(result).toMatchObject({active:false,sketch:code==='F8'||code==='middle'});
+      expect(v.navigationSuspended).toBeFalsy();
+    }
+  });
+  test('pointercancel ends a hover-only mouse pan even if the mapped key-up is lost',()=>{
+    const h=start(),v=h.view;
+    const events=require('./fixtures/input/mouse/hover.json').events.slice(0,-1);
+    const result=replay(h,[...events,{t:30,type:'pointercancel',pointerType:'mouse'}],{onStep:(_,row)=>{
+      if(row.t===23)expect(v.panState).toBeTruthy();
+    }});
+    expect(result).toMatchObject({active:false,strokes:0,history:0});expect(!!v.alternativeButton.press).toBe(false);
+    expect(v.navigationSuspended).toBe(false);expect(v.lowerSources.sources).toBe(0);
+  });
+  test('unexpected capture loss ends a native lower press and its pending click',()=>{
+    const h=start(),v=h.view;
+    const result=replay(h,[[0,'pointerdown',6,200,220,2,2,0],{t:30,type:'lostpointercapture',pointerId:6,target:'scroll'}],{onStep:(_,row)=>{
+      if(row.t===0)expect(v.panState?.captureTarget===v.scrollEl).toBe(true);
+    }});
+    expect(result).toMatchObject({active:false,strokes:0,history:0});expect(!!v.alternativeButton.press).toBe(false);
+    expect(v.navigationSuspended).toBe(false);expect(v.lowerSources.sources).toBe(0);
+  });
+  const eraserSetup=()=>{
+    const h=start(),v=h.view,engine=v.engine;
+    engine.configure({scratchErase:false});
+    for (const [id,x,meta] of [['a',100,{}],['b',130,{}],['c',140,{comment:true}],['s',150,{sketch:true}]]) {
+      const line=[260,300].map(y=>v.getPoint({clientX:x,clientY:y}));
+      engine.addStroke(line,{id,preserveInk:true,...meta});
+      if (id==='b') engine.addHighlight(line);
+    }
+    v.renderAll();v.saveNow=async()=>{};return h;
+  };
+  test('hardware eraser shares a single undoable edit for ink and highlights without scratch or a synthetic stroke',()=>{
+    const h=eraserSetup(),v=h.view,e=v.engine,n=e.history.undoCount;
+    const report=require('./fixtures/input/eraser/cross.json');
+    const result=replay(h,report,{onStep:(_,row)=>{
+      if (row.type==='pointerrawupdate') {
+        expect(v.strokePaths.get('a').classList.contains('graphite-erase-target')).toBe(true);
+        expect(v.activePath).toBeFalsy();expect(e.history.undoCount).toBe(n);
+      }
+    }});
+    expect(result).toMatchObject({strokes:1,history:n+1,active:false});expect(e.getContentStrokes()[0].id).toBe('c');
+    expect(e.getHighlights()).toHaveLength(0);expect(v.erasePreviewIds.size).toBe(0);
+    expect(e.history.entries.at(-1).label).toBe('erase');expect(v.dirty).toBe(true);
+    replay(h,require('./fixtures/input/touch/undo.json').events.map(row=>({...row,t:row.t+160})));
+    expect(e.getContentStrokes()).toHaveLength(4);expect(e.getHighlights()).toHaveLength(1);expect(e.canRedo()).toBe(true);
+  });
+  test('eraser tap, sketch-only, protected objects and loops use exact contact geometry',()=>{
+    for (const kind of ['tap','sketch','protected','loop','disabled','capture']) {
+      const h=eraserSetup(),v=h.view,e=v.engine,n=e.history.undoCount;
+      if (kind==='sketch') v.setSketchMode(true);
+      if (kind==='protected') e.eraseTargetFilter=()=>false;
+      if (kind==='capture') e.document.captureInk=true;
+      const x=kind==='sketch'?150:100;
+      const events=kind==='loop'?[[0,'pointerdown',7,70,230,5,32],[10,'pointermove',7,190,230,-1,32],
+        [20,'pointermove',7,190,330,-1,32],[30,'pointermove',7,70,330,-1,32],[40,'pointerup',7,70,230,5,0]]:
+        [[0,'pointerdown',7,x,280,5,0],[35,'pointerup',7,x,280,5,0]];
+      const result=replay(h,{events,input:{eraser:kind!=='disabled'}}),deleted=kind==='tap'||kind==='sketch';
+      expect(result,kind).toMatchObject({active:false,strokes:4-Number(deleted),history:n+Number(deleted)});
+      if (deleted)expect(e.getContentStrokes().some(s=>s.id===(kind==='tap'?'a':'s'))).toBe(false);
+    }
+  });
+  test('empty and interrupted eraser contacts preserve Redo and dirty state and release capture',()=>{
+    for (const kind of ['empty','pointercancel','lostpointercapture','blur','Escape','resize','tool','pen']) {
+      const h=eraserSetup(),v=h.view,e=v.engine;e.undo();v.renderAll();
+      const n=e.history.undoCount,before=v.getViewData(),dirty=v.dirty,x=kind==='empty'?500:100;
+      const end=kind==='Escape'?{t:35,type:'keydown',code:'Escape'}:[35,kind==='empty'?'pointerup':kind,7,x,280,5,0];
+      replay(h,{events:[[0,'pointerdown',7,x,280,5,32],end,[36,'pointerup',7,x,280,5,0]]},{onStep:(_,row)=>{
+        if(row.type==='resize')v.onViewportResize();
+        if(row.type==='pen')v.selectPen('accent-pen');
+        if(row.type==='tool')v.activateTool('scissors');
+      }});
+      expect(v.getViewData()).toBe(before);expect(v.dirty).toBe(dirty);expect(e.canRedo()).toBe(true);expect(e.history.undoCount).toBe(n);
+      expect(v.hardwareEraser.active).toBe(false);expect(v.svg.hasPointerCapture(7)).toBe(false);expect(v.erasePreviewIds.size).toBe(0);
+    }
+  });
+  test('touch history waits for the complete group, rejects motion and honours gesture switches',()=>{
+    for (const [count,spread,duration,release,expected] of [[2,100,220,100,'undo'],[3,100,220,100,'redo'],[4,40,100,30,''],
+      [2,101,220,100,''],[3,100,221,100,''],[2,60,200,101,''],[1,0,90,0,'']]) {
+      const h=start(),calls=[];
+      h.view.undo=()=>calls.push('undo');h.view.redo=()=>calls.push('redo');
+      const ids=Array.from({length:count},(_,i)=>i+1),events=[...ids.map(id=>finger(id===1?0:spread,'down',id)),
+        ...ids.map(id=>finger(id===count?duration:duration-release,'up',id))];
+      const result=replay(h,{events},{onStep:(_,row)=>{if(row!==events.at(-1))expect(calls.length).toBe(0);}});
+      expect(calls.join('')).toBe(expected);expect(result).toMatchObject({active:false,strokes:0,history:0});
+    }
+    for(const motion of ['move','cancel','lostpointercapture','disabled','drift']) {
+      const h=start(),v=h.view;let calls=0;v.undo=v.redo=()=>calls++;
+      const events=[finger(0,'down',1),finger(20,'down',2)];
+      if(motion==='move')events.push(finger(25,'rawupdate',1,94),finger(26,'move',1));
+      if(motion==='drift')events.push(finger(22,'down',3),finger(23,'move',3,309),finger(24,'up',3));
+      if(motion==='cancel')events.push(finger(30,'cancel',2));
+      if(motion==='lostpointercapture')events.push({...finger(30,'cancel',2),type:motion});
+      events.push(finger(60,'up',1),finger(70,'up',2));
+      const result=replay(h,{events,input:{undo:motion!=='disabled',pan:false,pinch:false}});
+      expect(calls).toBe(0);expect(result.active).toBe(false);expect(v.navigationSuspended).toBeFalsy();
+    }
+  });
+  test('paired touch preserves the world point under the moving centre, including at commit',()=>{
+    for(const mode of ['a4-grid','free-dots']) {
+      const h=zoomHarness(mode),v=h.view;v.scrollEl.scrollTop=800;
+      const world=v.getPoint({clientX:350,clientY:280});
+      const events=[finger(0,'down',1,250),finger(15,'down',2,450),finger(24,'move',1,200,300),finger(24,'move',2,600,300),
+        finger(50,'up',1,200,300),finger(55,'up',2,600,300)];
+      const result=replay(h,{input:{inertia:false},events});
+      expect(result).toMatchObject({zoom:2,active:false,strokes:0,history:0});
+      const after=v.getPoint({clientX:400,clientY:300});
+      expect(after.x).toBeCloseTo(world.x,5);expect(after.y).toBeCloseTo(world.y,5);
+      expect(v.zoomPreview).toBeNull();expect(v.navigationSuspended).toBe(false);
+    }
+  });
+  test('pan and pinch can be disabled separately, and adding a third finger cancels navigation without history',()=>{
+    for(const axis of ['pan','pinch','both']) {
+      const h=start(),v=h.view;let calls=0;v.undo=v.redo=()=>calls++;
+      const events=[finger(0,'down',1),finger(2,'down',2),finger(12,'move',1,80,310),finger(12,'move',2,220,310),
+        finger(35,'down',3),finger(50,'move',2,400,340),finger(60,'up',1),finger(62,'up',2),finger(64,'up',3)];
+      const result=replay(h,{input:{pan:axis!=='pinch',pinch:axis!=='pan'},events});
+      expect(result.zoom).toBeCloseTo(axis==='pan'?1:1.4);expect(calls).toBe(0);expect(result.active).toBe(false);
+      if(axis==='pan')expect(result.top).toBe(770);
+      expect(v.navigationSuspended).toBeFalsy();expect(v.touch.frame).toBeNull();
+    }
+  });
+  test('inertia separates symmetric pinch and pure pan and stops at reduced motion or interruption',()=>{
+    for (const kind of ['pan','pinch','reduced','blur','resize','escape']) {
+      const h=start(),v=h.view, pinch=kind==='pinch',x1=pinch?80:100,x2=pinch?220:200,y=pinch?280:312;
+      v.motionQuery={matches:kind==='reduced'};
+      const world=v.getPoint({clientX:150,clientY:280});
+      const events=[finger(0,'down',1),finger(0,'down',2),finger(20,'move',1,x1,y),finger(20,'move',2,x2,y),
+        finger(40,'up',1,x1,y),finger(45,'up',2,x2,y)];
+      if(kind==='blur')events.push({t:55,type:'blur'});
+      if(kind==='escape')events.push({t:55,type:'keydown',code:'Escape'});
+      const result=replay(h,{events},{settle:1300,onStep:(_,row)=>{if(kind==='resize' && row.t===45)v.onViewportResize();}});
+      expect(result.active).toBe(false);expect(v.navigationBusy).toBe(false);expect(v.navigationSuspended).toBe(false);
+      if (pinch) {
+        expect(result.zoom).toBeGreaterThan(1.4);expect(result.zoom).toBeLessThanOrEqual(4);
+        const after=v.getPoint({clientX:150,clientY:280});expect(after.x).toBeCloseTo(world.x,4);expect(after.y).toBeCloseTo(world.y,4);
+      } else {expect(result.zoom).toBe(1);if(kind==='pan')expect(result.top).toBeLessThan(768);if(kind==='reduced')expect(result.top).toBe(768);}
+    }
+  });
+  test('pen commits only the displayed preview; ignored fingers never wake up after the pen lifts',()=>{
+    const h=start(),v=h.view;let commands=0,shown;
+    v.undo=v.redo=()=>commands++;
+    const events=[finger(0,'down',1),finger(5,'down',2),finger(10,'move',1,80),finger(10,'move',2,220),
+      finger(30,'rawupdate',2,280),[30,'pointerdown',9,300,320,0,1,.4],finger(35,'down',3),[50,'pointerup',9,330,320,0,0,0],
+      finger(70,'down',4),finger(260,'move',3,410),finger(265,'move',4,500),...[1,2,3,4].map(id=>finger(270,'up',id)),
+      {...finger(320,'down',5),width:80,height:45},finger(325,'down',6),finger(340,'up',5),finger(360,'up',6),
+      finger(400,'down',1),finger(410,'down',2),finger(440,'up',2),finger(450,'up',1)];
+    const result=replay(h,{events},{onStep:(_,row)=>{
+      if(row.type==='pointerrawupdate')shown=v.getPoint({clientX:300,clientY:320});
+      if(row.type==='pointerdown'&&row.pointerType!=='touch') {
+        expect(v.zoomPreview).toBeNull();expect(v.activePoints[0].x).toBeCloseTo(shown.x);expect(v.activePoints[0].y).toBeCloseTo(shown.y);
+      }
+    }});
+    expect(commands).toBe(1);expect(result).toMatchObject({strokes:1,history:1,active:false});expect(result.zoom).toBeCloseTo(1.4);
+  });
+});
 
 function cursorHarness(options = {}) {
   const {CanvasCursor} = require("../src/canvas-cursor");
@@ -13413,13 +13886,13 @@ describe("canvas navigation", () => {
           Object.defineProperty(view.scrollEl, key, { ...descriptor, set:value => descriptor.set(Math.round(value)) });
         }
         view.setCameraScroll(scenario === "edge" ? 0 : 700, scenario === "growth" ? view.surfaceHeight * view.zoom - 1000 : 800);
-        view.spaceHeld = true;
+        view.lowerKeyHeld = true;
         const pen = (i, type = "pointerrawupdate") => {
           const distance = reversal && i > count / 2 ? count - i : i;
           return { ...event(400 + distance * .5, 300 + (scenario === "growth" ? -1 : 1) * distance, type),
             pointerType:"pen", buttons:1, target:view.svg, timeStamp:i, stopPropagation() {} };
         };
-        view.beginAlternativePress("space", pen(0), { panOnly:true });
+        view.beginAlternativePress("key", pen(0), { panOnly:true });
         let writes = 0;
         const set = view.setCameraScroll.bind(view); view.setCameraScroll = (...args) => { writes++; return set(...args); };
         advance(16);
@@ -13469,7 +13942,7 @@ describe("canvas navigation", () => {
       if (direct) view.startPanning({ ...view.activePointerSample, buttons:3, preventDefault() {}, stopPropagation() {} }, "button");
       else view.onKeyDown(space);
       await pending;expect(view.strokePaths.get(ink.id)).toBe(path);expect(view.engine.getContentStrokes()[0].primitive).toBeUndefined();
-      view.stopPanning(false); view.spaceHeld = false;
+      view.stopPanning(false); view.lowerKeyHeld = false;
       await view.prepareVdbPreview({final:true});tick();
       expect(view.engine.getContentStrokes()[0].primitive).toBe('line');
       pie.destroy(); view.onWindowBlur();
@@ -13909,11 +14382,11 @@ describe("canvas navigation", () => {
     expect(listeners.has("keydown")).toBe(false);expect(windowListeners.has("keydown")).toBe(true);
     const send=(type,code,key)=>windowListeners.get(type)({type,target:new Element(),code,key,defaultPrevented:true});
     view.pressMode="pie";view.pieMenu={stateName:"open",section:"tools",pointerId:7,settings:{huionFix:true},
-      pendingRelease:{startedAt:0,deadline:400,passive:true,presentationHeld:true,button:true,taps:1,hoverMoved:false},sectionButton:{spaceDown:true}};
+      pendingRelease:{startedAt:0,deadline:400,passive:true,presentationHeld:true,button:true,taps:1,hoverMoved:false},sectionButton:{keyHeld:true}};
     view.canvasCursor={suspended:true};
     send("keydown","KeyA","a");send("keyup","KeyA","a");
-    send("keydown","Space"," ");view.spaceHeld=true;send("keyup","Space"," ");
-    view.spaceHeld=false;view.pieMenu=null;
+    send("keydown","Space"," ");view.lowerKeyHeld=true;send("keyup","Space"," ");
+    view.lowerKeyHeld=false;view.pieMenu=null;
     const key={code:"F8",target:new Element(),preventDefault(){},stopImmediatePropagation(){}};
     view.onKeyDown({...key,type:"keydown"});view.onKeyUp({...key,type:"keyup"});
     const upper={pointerId:7,pointerType:"pen",button:1,target:view.svg,isPrimary:true,stopImmediatePropagation(){}};
@@ -13921,7 +14394,7 @@ describe("canvas navigation", () => {
     view.handleSketchPointer({...upper,type:"pointerup",buttons:0});
     view.app.workspace.activeLeaf={};send("keydown","Space"," ");send("keydown","F8","F8");
     trace.stop();expect(report.events).toHaveLength(6);
-    expect(report.version).toBe(3);expect(listeners.size).toBe(0);expect(windowListeners.size).toBe(0);
+    expect(report.version).toBe(4);expect(listeners.size).toBe(0);expect(windowListeners.size).toBe(0);
     expect(report.events[0]).toMatchObject({type:"keydown",spaceKey:"keydown",spaceHeld:false,defaultPrevented:true,
       pressMode:"pie",pieState:"open",pieSection:"tools",pieReleasePending:true,pieSpaceDown:true,pieBarrelDown:false,
       huionFix:true,piePointerId:7,pieReleasePassive:true,piePresentationHeld:true,pieReleaseAge:0,pieReleaseRemaining:400,
@@ -13930,7 +14403,7 @@ describe("canvas navigation", () => {
     expect(report.events[2]).toMatchObject({upperKey:"keydown",sketchMode:false});
     expect(report.events[3]).toMatchObject({upperKey:"keyup",sketchMode:true});
     expect(report.events[4]).toMatchObject({type:"pointerdown",buttons:4,quickEditing:false});
-    expect(report.events[5]).toMatchObject({type:"pointerup",buttons:0,sketchMode:false});
+    expect(report.events[5]).toMatchObject({type:"pointerup",buttons:0,sketchMode:true}); // Native duplicate of F8 at the same instant.
     expect(report.events.every(event=>!("key" in event))).toBe(true);
   });
 
@@ -13952,14 +14425,14 @@ describe("canvas navigation", () => {
       }
       view.svg.setPointerCapture(11); // Implicit capture at actual Ink tip-down.
       view.onPointerDown(pen(400,300,"pointerdown",{button:0,buttons:1,pressure: 0.0}));
-      expect(view.panState.mode).toBe("space");expect(view.panState.captureTarget).toBe(view.svg);
+      expect(view.panState.mode).toBe("key");expect(view.panState.captureTarget).toBe(view.svg);
       const left=view.scrollEl.scrollLeft,top=view.scrollEl.scrollTop;
       view.onPointerMove(pen(430,350,"pointermove",{buttons:1,pressure: 0.07}));
       tick();
       expect(view.scrollEl.scrollTop).toBe(top-50);
       expect(view.scrollEl.scrollLeft).toBe(mode==="free-dots"||zoom===2?left-30:0);
       view.onKeyUp(space);
-      expect(view.panState).toBeNull();expect(view.spaceHeld).toBe(false);expect(view.svg.hasPointerCapture(11)).toBe(false);
+      expect(view.panState).toBeNull();expect(view.lowerKeyHeld).toBe(false);expect(view.svg.hasPointerCapture(11)).toBe(false);
       view.onPointerMove(pen(460,380,"pointermove",{buttons:1,pressure:.1}));
       view.onPointerEnd(pen(460,380,"pointerup",{button:0}));
       expect(view.engine.getContentStrokes()).toEqual([original]);expect(original.points).toBe(points);
@@ -13977,14 +14450,14 @@ describe("canvas navigation", () => {
     view.onPointerDown(pen(400,300,"pointerdown"));view.onPointerMove(pen(405,305,"pointermove"));tick();
     view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
     expect(view.drawing).toBe(false);expect(view.activePoints).toBeNull();expect(view.activeGroup.children).toHaveLength(0);
-    expect(view.panState.mode).toBe("space");expect(view.panState.captureTarget).toBe(view.svg);
+    expect(view.panState.mode).toBe("key");expect(view.panState.captureTarget).toBe(view.svg);
     expect(cancelled).toBe(2);
     view.onPointerMove(pen(430,330,"pointermove"));tick();expect(view.scrollEl.scrollTop).toBe(775);
     view.onKeyDown({code:"Space",repeat:true,preventDefault(){},stopPropagation(){}});
     expect(view.panState.x).toBe(430); // Auto-repeat cannot reset the drag anchor.
     view.app.workspace.activeLeaf={};
     view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
-    expect(view.panState).toBeNull();expect(resumed).toBe(1);expect(view.spaceHeld).toBe(false);
+    expect(view.panState).toBeNull();expect(resumed).toBe(1);expect(view.lowerKeyHeld).toBe(false);
     view.onPointerMove(pen(440,340,"pointermove"));view.onPointerEnd(pen(440,340,"pointerup",{buttons:0}));
     advance(141); // Confirm the real lift rather than replaying a button-edge recontact.
     expect(view.engine.getContentStrokes()).toEqual([original]);expect(view.engine.history.entries).toHaveLength(history);
@@ -13997,7 +14470,7 @@ describe("canvas navigation", () => {
       const {view,event,advance}=zoomHarness();view.scrollEl.scrollTop=800;
       const space={code:"Space",preventDefault(){},stopPropagation(){}};
       const pen=(type,extra={})=>({...event(400,300,type),pointerType:"pen",button:0,buttons:1,stopPropagation(){},...extra});
-      view.onKeyDown(space);view.onPointerDown(pen("pointerdown"));expect(view.panState.mode).toBe("space");
+      view.onKeyDown(space);view.onPointerDown(pen("pointerdown"));expect(view.panState.mode).toBe("key");
       if(reason==="key")view.onKeyUp(space);
       else if(reason==="blur")view.onWindowBlur();
       else if(reason==="escape")view.onKeyDown({code:"Escape",preventDefault(){}});
@@ -14006,7 +14479,7 @@ describe("canvas navigation", () => {
       expect(view.panState).toBeNull();expect(view.scrollEl.hasPointerCapture(1)).toBe(false);
       if(reason==="escape"||reason==="blur"){
         view.onKeyDown({...space,repeat:true});view.onPointerMove(pen("pointermove"));
-        expect(view.panState).toBeNull();expect(view.spaceHeld).toBe(false);
+        expect(view.panState).toBeNull();expect(view.lowerKeyHeld).toBe(false);
       }
       view.onKeyUp(space);
       if (reason === "key") view.onPointerEnd(pen("pointerup",{buttons:0,pressure:0}));
@@ -14025,9 +14498,9 @@ describe("canvas navigation", () => {
       view.onPointerMove(pen(430+30*i,350+50*i,"pointermove"));
       view.onPointerEnd(pen(430+30*i,350+50*i,"pointerup",{buttons:0}));
       view.onPointerEnd(pen(430+30*i,350+50*i,"lostpointercapture",{buttons:0}));
-      expect(view.panState.mode).toBe("space");
+      expect(view.panState.mode).toBe("key");
     }
-    tick();expect(view.spaceHeld).toBe(true);expect(view.scrollEl.scrollTop).toBe(700);
+    tick();expect(view.lowerKeyHeld).toBe(true);expect(view.scrollEl.scrollTop).toBe(700);
     view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
     view.onKeyDown({code:"Space",preventDefault(){},stopPropagation(){}});
     view.onPointerDown(pen(400,300,"pointerdown",{button:5,buttons:32}));
@@ -14044,7 +14517,7 @@ describe("canvas navigation", () => {
       const {view}=zoomHarness();let intercepted=0;
       if(extra.inactive)view.app.workspace.activeLeaf={};
       view.onKeyDown({code:"Space",key:" ",preventDefault(){intercepted++;},stopPropagation(){intercepted++;},...extra});
-      expect(view.spaceHeld).toBe(false);expect(intercepted).toBe(0);
+      expect(view.lowerKeyHeld).toBe(false);expect(intercepted).toBe(0);
     }
   });
 
@@ -14057,7 +14530,7 @@ describe("canvas navigation", () => {
     view.onKeyDown({code:"Space",target:focused,preventDefault(){},stopPropagation(){}});
     view.onPointerMove(pen(430,350,"pointermove"));
     tick();
-    expect(focusCount).toBe(1);expect(view.panState.mode).toBe("space");expect(view.scrollEl.scrollTop).toBe(750);
+    expect(focusCount).toBe(1);expect(view.panState.mode).toBe("key");expect(view.scrollEl.scrollTop).toBe(750);
     expect(view.engine.getContentStrokes()).toHaveLength(0);
   });
 

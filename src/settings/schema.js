@@ -29,7 +29,9 @@ setting("smoothScroll","controls","Плавная прокрутка","Инер�
 for (const [id,label] of [["zoomSpeed","Скорость зума"],["scrollSpeed","Скорость прокрутки"],["panSpeed","Скорость pan"]])
   setting(id,"controls",label,"Множитель скорости. Pan применяется после распознавания перемещения, без скачка камеры.",1,{min:.25,max:3,step:.05,unit:"×"});
 setting("panInertia","controls","Инерция pan","Продолжать движение камеры после отпускания.",true);
-setting("quickEditEnabled","controls","Быстрое редактирование","Редактировать поля при удержании верхней кнопки пера или F8.",true);
+for (const [key,label,description,options] of require('../input/input-profile').INPUT_FIELDS)
+  setting(`input.${key}`,"controls",label,description,FACTORY_DEFAULTS.input[key],{scope:"device",apply:"idle-input",options});
+setting("quickEditEnabled","controls","Быстрое редактирование","Редактировать поля при удержании кнопки пера или назначенной клавиши.",true);
 setting("showVdb","vdb","Показывать VDB","Показывать поля постоянно, в том числе во время письма.",false);
 setting("animations","appearance","Анимации","Системное уменьшение движения всегда имеет приоритет.",true);
 setting("appearance.accent","appearance","Цвет акцента интерфейса","Выделение, селекторы и меню Graphite.",null,{type:"color"});
@@ -67,7 +69,7 @@ const pieNumbers = [
 for (const [key,label,value,min,max,step,unit] of pieNumbers)
   setting(`pieMenu.${key}`,"pie",label,"Локальная настройка ввода. Проверяется в тестовом поле; применяется со следующего жеста.",value,{min,max,step,unit,scope:"device",apply:"next-gesture"});
 setting("pressureSource","system","Источник давления","По умолчанию Pointer Events; Windows native включается явно. При недоступности native используется Pointer Events.","pointer",{scope:"device",apply:"idle-input",options:{auto:"Автоматически",pointer:"Pointer Events",native:"Windows native"}});
-setting("pieMenu.huionFix","system","Huion Fix","Восстановление после ложных отрывов и запоздавших событий кнопки/Space.",false,{scope:"device",apply:"idle-input"});
+setting("pieMenu.huionFix","system","Huion Fix","Восстановление после ложных отрывов и запоздавших событий кнопки или клавиши.",false,{scope:"device",apply:"idle-input"});
 setting("pieMenu.mousePressure","pie","Давление для мыши","Имитация нажима мышью в тестовом поле и на холсте.",.85,{min:.1,max:1,step:.01,scope:"device",apply:"next-gesture"});
 setting("symbols.mode","ergonomics","Режим форматирования","Преобразовывать символы автоматически или предлагать варианты.",DEFAULT_SYMBOL_MODE,{beta:true,apply:"next-batch",options:{auto:"Автоматически",suggest:"Предлагать",off:"Выключено"}});
 setting("symbols.sensitivity","calibration","Чувствительность символов","Порог сходства личных образцов.",.75,{min:.5,max:1,step:.01,apply:"next-batch"});

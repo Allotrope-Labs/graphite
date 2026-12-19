@@ -55,6 +55,22 @@ test("native pressure reads fragmented JSON Lines and normalizes the HID logical
   unsubscribeStatus(); unsubscribe(); release(); expect(child.ended).toBe(true); expect(child.killed).toBe(true);
 });
 
+test('HID reports keep independent switches, partial capabilities, ordering and pressure identity across reconnect',()=>{
+  const {source,send,packet}=harness(),reports=[],force=[];
+  const off=source.subscribeReports((sample,reason)=>reports.push(sample||reason));
+  expect(source.child).toBeNull();
+  const release=source.retain();source.subscribe(p=>force.push(p));
+  const button={type:'buttons',device:'demo',report:5,link:1,sequence:2,time:10000,barrel2:true,inverted:true,capabilities:24};
+  send(button);send(button);send({...button,sequence:1});send({...button,sequence:3,time:9600});
+  expect(reports).toHaveLength(1);expect(force).toHaveLength(0);
+  expect(reports[0]).toMatchObject({barrel1:null,barrel2:true,tip:null,inverted:true,eraser:null,inRange:null,pressure:null,sequence:2});
+  send(packet({device:'demo',sequence:3,report:0,link:2,tip:true,barrel1:false,barrel2:false,inRange:true}));
+  expect(force[0]).toMatchObject({device:'demo:0:2',tip:true,eraser:false,barrel:false});
+  send({type:'reset',devices:0});expect(reports.at(-1)).toBe('reset');expect(source.getDiagnostics()).toMatchObject({devices:0,receivedPressure:false});
+  send({...button,sequence:1,barrel2:false});expect(reports.at(-1).barrel2).toBe(false);
+  off();release();expect(reports).toHaveLength(4);source.close();expect(source.reportListeners.size).toBe(0);
+});
+
 test("malformed and delayed native packets cannot be interpreted as fresh contact pressure", () => {
   const { source, send, packet } = harness(), samples = [];
   const release = source.retain(), unsubscribe = source.subscribe(sample => samples.push(sample));

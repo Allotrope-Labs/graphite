@@ -553,6 +553,19 @@ test("Windows plugin load never launches the helper and unload cancels queued st
     platform: { isDesktopApp: true, isWin: true }, console: { ...console, error: (...args) => errors.push(args) } });
   await plugin.onload();
   expect(plugin.getPenPressureSource()).toBeNull();
+  for (const profile of ['wacom','surface','huion','single','dual']) {
+    await plugin.updateSettings({'input.profile':profile});
+    expect(plugin.settings.input.profile).toBe(profile);
+    expect(plugin.getPenPressureSource()).toBeNull();expect(plugin.getPenPressureSource(true)).toBeNull();
+    expect(plugin.penPressureSource).toBeUndefined();
+  }
+  await plugin.updateSettings({'input.nativeDiagnostics':true});
+  expect(plugin.getPenPressureSource()).toBeNull();
+  expect(plugin.getPenPressureSource(true).pendingStart).toBeNull();
+  const diagnostic=plugin.getPenPressureSource(true),done=diagnostic.retain();
+  expect(diagnostic.status).toBe('queued');done();expect(diagnostic.status).toBe('idle');
+  await plugin.updateSettings({'input.nativeDiagnostics':false});
+  expect(plugin.getPenPressureSource(true)).toBeNull();
   await plugin.updateSettings({ pressureSource: "native" });
   const source = plugin.getPenPressureSource();
   expect(source.status).toBe("idle"); expect(source.child).toBeNull(); expect(source.pendingStart).toBeNull();

@@ -146,12 +146,15 @@ and offline converter.
 
 ## Getting started
 
+These controls describe the **development build after 0.20.4**. In the published
+0.20.4 release, the lower-button shortcut is still `Space`.
+
 - Choose notebook grid paper or a free dotted canvas when setting up a drawing.
 - Write with a pen, or use the mouse for basic drawing. Pause to let the engine
   process ink into geometry and fields.
 - Use the pressure pie menu or Obsidian commands **Режим трансформации**,
   **Ножницы** and **Скрепка** to move/scale, separate or merge fields.
-- With Pie open, tap and release the **lower pen button / `Space`** to switch to
+- With Pie open, tap and release the **lower pen button / `F9`** to switch to
   the **alternative** page; tap again to return to the main page. Its colors inherit
   from the main page until customized in Appearance. Either
   page accepts tools, pens and pen settings. In the default layout, the alternative
@@ -165,8 +168,8 @@ and offline converter.
   runs in a persistent desktop worker to keep it out of UI frames.
 - Choose **Раздвинуть** (“Make room”) in the bottom pie sector or commands to shift
   content in four directions. Releasing applies the result and returns to writing.
-- Hold `Space` or the pen's mapped side button while dragging to pan. A stationary
-  press can open available contextual actions; see the detailed interaction guide.
+- Hold `F9` and move the mouse **without clicking**, or hover the pen and move it
+  to pan. A short press accepts a symbol suggestion or opens a shape's menu.
 - Use `Ctrl` + mouse wheel to zoom. `Esc` cancels a gesture/menu; another `Esc`
   returns from a tool to writing.
 - Draw a rectangle and choose **Создать флеш-карточку** (“Create flashcard”) in its
@@ -181,6 +184,33 @@ and offline converter.
   the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
   Choose **Добавить заливку** (“Add fill”) on a rectangle for a 12% backdrop. Double-tap an ink
   group's bounding box or a rectangle's frame to edit it again.
+
+### Tablet and touch controls
+
+Open **Управление → Планшет и перо** in Graphite settings. Select the profile
+manually. The default is a two-button pen. For Huion or Wacom on Windows, enable
+Windows Ink and map **lower → F9**, **upper → F8** in the driver's Obsidian profile.
+For a single-button pen, use its native side button. Both keyboard shortcuts can be
+changed to distinct F1–F24 keys or Space. If the driver still sends Space, change
+it to F9 or explicitly select Space in Graphite. By default Space is free for the UI.
+
+| Action | Two buttons (including Huion/Wacom) | Surface / single button |
+| --- | --- | --- |
+| Context action | Lower click | Single side click; waits 250 ms for a second click. Writing cancels the wait. |
+| Toggle sketch | Upper click | Double side click |
+| Quick Edit | Hold upper for 250 ms | Hold side for 250 ms; lift the tip between edits |
+| Pan | Lower + movement | Two fingers or F9 + movement |
+| Change an open Pie page | Lower click | Immediate side click |
+
+The two shortcuts retain their separate roles in every profile. Hold the tip still to
+open Pie. The reverse tip erases entire strokes from first contact; lift to commit
+one Undo step. Two fingers pan and pinch together; **tap with two to undo, three
+to redo**. Pen contact stops inertia and takes priority over touch. See **Сенсорный
+экран** for individual switches, including palm rejection.
+
+Use **Управление → Диагностика** to check which signals actually arrive. Some
+drivers report buttons only on contact. See the [hardware checks and 15-second
+trace guide](docs/TABLET-ACCEPTANCE.md).
 
 ### Settings and drawing profiles
 
@@ -343,9 +373,11 @@ bun run test
 The test command covers engine behavior, recognition, field tools, links, input
 routing and plugin registration. It does not replace testing inside Obsidian.
 
-Pressure input defaults to **Pointer Events**. **System and hardware** offers
-Pointer Events, Automatic and Windows native; the latter two may use a Raw Input
-helper on Windows for stationary pen pressure. macOS and Linux keep Pointer Events.
+Pressure defaults to **Pointer Events**. Under **Оборудование** (Hardware),
+Automatic also uses Pointer Events. Select **Windows native** explicitly for
+stationary Raw Input pressure on Windows. Separately, **Диагностика Windows Native**
+allows the helper to collect extra HID signals during a requested input trace.
+HID button reports are diagnostic only. macOS and Linux keep Pointer Events.
 Source changes wait for idle input. `bun run build` includes the complete, readable `Program.cs` and
 `Lifetime.cs` sources from `native/pen-pressure-helper/` at the top of `main.js`
 and leaves both JavaScript bundles unminified. Loading the plugin creates no
@@ -356,7 +388,7 @@ host then compiles the sources with `Add-Type` and the installed .NET Framework.
 The UI never awaits compilation; Pointer Events stay active while startup is
 queued, during compilation and after a compiler/host error.
 
-Surfaces share one process until the last one closes. Closing it or unloading the
+Canvases, the Pie test pad and opt-in traces share one process. Releasing the last consumer or unloading the
 plugin cancels queued work and terminates a running helper; stale callbacks cannot
 restart it. Before either compilation, the host installs an owner-process watcher
 and a kill-on-close Windows Job Object to cover compiler descendants as well.

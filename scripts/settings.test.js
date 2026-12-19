@@ -165,7 +165,7 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(68);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
+    expect(SETTINGS).toHaveLength(79);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test('canvas preferences survive upgrades and stay independent of splash hints',async()=>{
@@ -367,8 +367,40 @@ describe("confirmed settings coordinator",()=>{
 });
 
 describe("compatible device storage",()=>{
+  test('tablet mappings stay local on initial migration, mixed shared edits, reload and duplicate conflicts',async()=>{
+    const old={version:1,initialized:true,values:{pieMenu:{huionFix:true},pressureSource:'pointer'}};
+    let disk={},local=old;
+    const open=async()=>{
+      const store=new SettingsStore({initial:clone(disk),read:async()=>clone(disk),write:async value=>{disk=clone(value);},
+        deviceStorage:{scope:'device',read:async()=>clone(local),write:async value=>{local=clone(value);}}});
+      await store.initialize();return store;
+    };
+    const store=await open();expect(store.confirmed.input).toMatchObject({lower:'F9',upper:'F8',profile:'dual',nativeDiagnostics:false});
+    expect(disk.input).toBeUndefined();expect(store.confirmed.pieMenu.huionFix).toBe(true);
+    const input={profile:'surface',lower:'Space',upper:'F12',pinch:false,nativeDiagnostics:true};
+    await store.update({input,smoothScroll:false});expect(local.values.input).toMatchObject(input);expect(disk.input).toBeUndefined();
+    expect(disk.smoothScroll).toBe(false);const next=await open();expect(next.confirmed.input).toMatchObject(input);
+    await expect(next.update({'input.lower':'F12'})).rejects.toThrow('разные клавиши');
+    expect(next.confirmed.input).toMatchObject(input);expect(disk.input).toBeUndefined();
+  });
   const app=base=>({vault:{adapter:{getBasePath:()=>base}}});
   function host() { const values=new Map();return {values,localStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value)}}; }
+  test('without local storage tablet mappings stay in the session across shared edits and external reloads',async()=>{
+    const deviceStorage=createDeviceStorage(app('relative/vault'),host());
+    let disk={},writes=0;
+    const open=async()=>{
+      const store=new SettingsStore({initial:clone(disk),deviceStorage,read:async()=>clone(disk),write:async data=>{writes++;disk=clone(data);}});
+      await store.initialize();return store;
+    };
+    const store=await open(),initial=writes;
+    expect(disk.input).toBeUndefined();
+    await store.update({'input.profile':'surface','input.nativeDiagnostics':true});expect(writes).toBe(initial);
+    await store.update({'input.upper':'F13',scrollSpeed:2});expect(disk.scrollSpeed).toBe(2);expect(disk.input).toBeUndefined();
+    disk.scrollSpeed=1.5;await store.reload();
+    expect(store.confirmed.input).toMatchObject({profile:'surface',upper:'F13',nativeDiagnostics:true});
+    disk.input={lower:'F19',nativeDiagnostics:true};
+    expect((await open()).confirmed.input).toMatchObject({profile:'dual',upper:'F8',nativeDiagnostics:false});
+  });
   test("keys hash absolute public roots and relative roots never become a local scope",()=>{
     const first=app(require("path").resolve("vault-a")),second=app(require("path").resolve("vault-b"));
     expect(rootKey(first)).toMatch(/^graphite-files:device-prefs:v1:[a-f0-9]{64}$/);expect(rootKey(first)).not.toBe(rootKey(second));

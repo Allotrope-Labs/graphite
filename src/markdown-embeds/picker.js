@@ -183,7 +183,7 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
   handlePointer(event) { if (this.session && event.type === "pointerdown") this.lastPointerAt = this.win.performance.now(); return super.handlePointer(event); }
   keyDown(event) {
     if (this.session && (event.isComposing || this.composing)) return true;
-    if (this.session && event.code === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey &&
+    if (this.session && require('../input/key-bindings').lowerKey(event,this.view.input) &&
       !event.target?.isContentEditable && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return false;
     if (this.session && event.code === "Enter" && event.target === this.input && this.mode === "review" && !event.isComposing && !this.composing) {
       event.preventDefault(); event.stopPropagation(); this.chooseSubtarget(); return true;

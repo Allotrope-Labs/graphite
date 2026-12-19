@@ -517,7 +517,7 @@ class ColorPicker {
     if (event.isComposing) return true;
     if ((event.ctrlKey || event.metaKey) && ["KeyZ", "KeyY"].includes(event.code) && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName || "")) { this.close(false); return false; }
     if (event.code === "Escape") { event.preventDefault(); event.stopPropagation(); if (this.press || this.draft !== undefined || this.fieldDirty) { this.release(); this.cancel(); } else this.close(); return true; }
-    if (event.code === "Space" && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName || "")) { this.close(Boolean(this.session.entranceOrigin)); return false; }
+    if (require('../input/key-bindings').lowerKey(event,this.view.input)) { this.close(Boolean(this.session.entranceOrigin)); return false; }
     if (this.element.contains(event.target)) {
       if (event.target === this.wheel.canvas && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.code)) {
         event.preventDefault(); const step = ["ArrowLeft", "ArrowDown"].includes(event.code) ? -1 : 1;

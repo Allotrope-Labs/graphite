@@ -1,0 +1,8 @@
+{
+  "events":[
+    {"t":0,"type":"pointerdown","pointerId":1,"pointerType":"touch","button":0,"buttons":1,"x":140,"y":205},
+    {"t":20,"type":"pointerdown","pointerId":2,"pointerType":"touch","isPrimary":false,"button":0,"buttons":1,"x":220,"y":202},
+    {"t":60,"type":"pointerup","pointerId":1,"pointerType":"touch","button":0,"buttons":0,"x":142,"y":206},
+    {"t":70,"type":"pointerup","pointerId":2,"pointerType":"touch","isPrimary":false,"button":0,"buttons":0,"x":222,"y":203}
+  ]
+}
