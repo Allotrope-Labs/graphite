@@ -51,8 +51,7 @@ class PenPanel {
     this.element.style.width = `${width}px`; this.element.style.height = `${height}px`;
     const compact = rect && width + (rect.width || rect.right - rect.left) + 22 > (viewport.width || viewport.right - viewport.left);
     if (compact && !this.hiddenParent) { this.hiddenParent = parent; this.parentVisibility = parent.style.visibility; parent.style.visibility = "hidden"; }
-    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, rect ? compact ? rect.left : rect.right + 6 : viewport.left + 8));
-    if (rect && !compact) parent.style.translate = `${left - rect.right - 6}px 0`;
+    const left = require('./menu-placement').alignChild(this,rect,width,viewport,compact);
     this.element.style.left = `${left}px`; this.element.style.top = `${Math.max(viewport.top + 8, Math.min(viewport.bottom - height - 8, rect?.top ?? viewport.top + 8))}px`;
     if (!this.positioned) playMenuEntrance(this.view, this.element);
     this.positioned = true;
@@ -131,7 +130,7 @@ class PenPanel {
     if (session && element?.animate && !this.destroying && !this.view.motionQuery?.matches) {
       element.inert = true; element.setAttribute("aria-hidden", "true"); element.removeAttribute("role"); element.classList.add("graphite-menu-exit");
       Object.assign(element.style, { left: `${rect.left}px`, top: `${rect.top}px`, transform: "none", translate: "0 0" });
-      const animation = element.animate([{ opacity, translate: "0 0" }, { opacity: 0, translate: "0 5px" }], { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
+      const animation = element.animate([{ opacity, translate: "0 0" }, { opacity: 0, translate: require('./menu-placement').childMotion(element) }], { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
       let timer;
       const finish = () => {
         if (this.exits.get(element) !== finish) return;

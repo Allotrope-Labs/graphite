@@ -206,7 +206,7 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(80);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
+    expect(SETTINGS).toHaveLength(82);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test('canvas preferences survive upgrades and stay independent of splash hints',async()=>{

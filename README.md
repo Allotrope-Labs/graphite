@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.20.4 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.21.0 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -68,7 +68,7 @@ links or converting to JSON preserves v7. Older readers need the verified
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.20.4**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.21.0**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
@@ -153,8 +153,20 @@ and offline converter.
 
 ## Getting started
 
-These controls describe the **development build after 0.20.4**. In the published
-0.20.4 release, the lower-button shortcut is still `Space`.
+The first drawing in a new vault opens a five-step setup wizard: pen and tablet,
+writing aids and paper, appearance, menu placement, and optional online content.
+Finish with **Погнали!** or choose **Продолжить с рекомендациями** on any step.
+Recommendations keep your choices and select Windows Native on Windows if you
+haven't picked a pressure source. Online options start off and make no downloads.
+If you close the tab, Graphite saves your progress locally and resumes on the same
+step. Settings take effect when you finish. Existing vaults skip the wizard.
+
+Try **Быстрая настройка** above the zoom indicator while you write. The next
+time you open a drawing, a hint points to this button. Use **Я готов → Уверен?**
+to hide it. Under **Гайды и начало работы** in Graphite settings you can bring
+the button back or run setup again. See the [settings guide](docs/SETTINGS.md).
+
+### On the canvas
 
 - Choose notebook grid paper or a free dotted canvas when setting up a drawing.
 - Write with a pen, or use the mouse for basic drawing. Pause to let the engine
@@ -303,10 +315,12 @@ animation as the Alt-menu, revealing its label, value and endpoints during adjus
 the parent while a child editor is open; scrolling a menu never draws or pans the canvas.
 Root menus unfold downward with the divider below their title and description 4 px above
 the drawing cursor's top edge at the second tap, clamped to the pane.
-Entering a section slides the new page over the previous one from right to left;
-Back reverses the direction. The shell smoothly adjusts its height and vertical
+Choose **Управление → Расположение меню → Сторона новых меню** to place indicators
+and menus to the left or right of the ink. Near an edge Graphite uses the available
+space. Sections slide in from the side the menu opened on; Back reverses the
+direction. The shell smoothly adjusts its height and vertical
 position over the same 220 ms without stretching content. Reduced motion skips these transitions.
-Separate editors fade in and rise by 7 px over 160 ms. Tags share the file catalog's
+Child editors slide out from their parent. Tags share the file catalog's
 dimensions, rows and placement; live updates and resizing do not replay the entrance.
 Double-tap and Alt-menus close with a quick 100 ms fade. Input is released immediately,
 so the next stroke can begin while the noninteractive visual copy disappears.
@@ -383,14 +397,18 @@ bun run build
 
 # Run the existing automated suite
 bun run test
+
+# Run setup, quick settings and menu placement tests only
+bun run test:setup
 ```
 
 The test command covers engine behavior, recognition, field tools, links, input
 routing and plugin registration. It does not replace testing inside Obsidian.
 
 Pressure defaults to **Pointer Events**. Under **Оборудование** (Hardware),
-Automatic also uses Pointer Events. Select **Windows native** explicitly for
-stationary Raw Input pressure on Windows. Separately, **Диагностика Windows Native**
+Automatic also uses Pointer Events. Choose **Windows native** here or use the
+first-run recommendations for stationary Raw Input pressure on Windows.
+Separately, **Диагностика Windows Native**
 allows the helper to collect extra HID signals during a requested input trace.
 HID button reports are diagnostic only. macOS and Linux keep Pointer Events.
 Source changes wait for idle input. `bun run build` includes the complete, readable `Program.cs` and

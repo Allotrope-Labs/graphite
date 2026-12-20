@@ -20658,6 +20658,51 @@ var require_stroke_path = __commonJS((exports2, module2) => {
   module2.exports = { InkPath, strokePathData, InkPathSegments, displayPathSegments, smoothDisplayTurn, svgNumber };
 });
 
+// src/menu-placement.js
+var require_menu_placement = __commonJS((exports2, module2) => {
+  var direction = (view) => view?.preferences?.menuSide === "left" ? -1 : 1;
+  var clamp = (x, width, v) => Math.max(v.left + 8, Math.min(x, v.right - width - 8));
+  function indicatorX(box, origin, zoom, size, side) {
+    return side === -1 ? (box.minX - origin.x) * zoom : (box.maxX - origin.x) * zoom - size;
+  }
+  function rootPlacement(anchor, width, v, side) {
+    const right = anchor.right + 6, left = anchor.left - width - 6;
+    if (!Number.isFinite(left))
+      side = 1;
+    else if (side === 1 && right + width > v.right - 8 && left >= v.left + 8)
+      side = -1;
+    else if (side === -1 && left < v.left + 8 && right + width <= v.right - 8)
+      side = 1;
+    return { left: clamp(side === 1 ? right : left, width, v), side };
+  }
+  function childPlacement(rect, width, v, side, compact) {
+    if (!rect)
+      return { left: v.left + 8, offset: 0 };
+    const desired = compact ? side === 1 ? rect.left : rect.right - width : side === 1 ? rect.right + 6 : rect.left - width - 6;
+    const left = clamp(desired, width, v);
+    return { left, offset: compact ? 0 : left - desired };
+  }
+  function alignChild(owner, rect, width, viewport, compact) {
+    const parent = owner.session.parent, side = parent?.graphiteSide || direction(owner.view);
+    const { left, offset } = childPlacement(rect, width, viewport, side, compact);
+    if (parent && !compact)
+      parent.style.translate = `${offset}px 0px`;
+    const back = owner.backButton || owner.back;
+    if (back)
+      back.textContent = side === -1 ? "→" : "←";
+    owner.element.graphiteSide = parent ? side : undefined;
+    owner.element.graphiteChild = !!parent;
+    owner.element.graphiteOverlap = !!compact;
+    return left;
+  }
+  function childMotion(element) {
+    if (!element?.graphiteChild)
+      return "0 5px";
+    return `${element.graphiteSide * (element.graphiteOverlap ? 22 : -9)}px 0`;
+  }
+  module2.exports = { direction, indicatorX, rootPlacement, childPlacement, alignChild, childMotion };
+});
+
 // src/menu-motion.js
 var require_menu_motion = __commonJS((exports2, module2) => {
   var MENU_MOTION = { duration: 160, easing: "cubic-bezier(.2,.7,.2,1)" };
@@ -20787,6 +20832,10 @@ var require_menu_motion = __commonJS((exports2, module2) => {
     finishMenuEntrance(element);
     if (!element?.animate || view?.motionQuery?.matches)
       return;
+    if (element.graphiteChild)
+      from = require_menu_placement().childMotion(element);
+    else if (element.graphiteSide === -1 && !origin && !unfold)
+      from = "9px 0";
     const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
     let growthX = 0.5, growthY = 0.5;
     if (origin) {
@@ -20812,6 +20861,8 @@ var require_menu_motion = __commonJS((exports2, module2) => {
       { opacity: 1, offset: 0.4 },
       { opacity: 1, translate: "0 0", transform: baseTransform, transformOrigin: growthOrigin, clipPath: "inset(-48px -48px -48px -48px round 8px)" }
     ] : [{ opacity: 0, translate: from }, { opacity: 1, translate: "0 0" }];
+    if (unfold && element.graphiteSide === -1)
+      frames[0].clipPath = "inset(-48px -48px 100% 28%)";
     const motion = popout && !unfold ? MENU_POPOUT_MOTION : MENU_MOTION;
     const animation = element.animate(frames, motion);
     let timer;
@@ -21593,6 +21644,10 @@ var require_default_preferences = __commonJS((exports2, module2) => {
     smoothZoom: true,
     canvasCursorStyle: "crosshair",
     beginnerMode: true,
+    menuSide: "right",
+    quickSetupEnabled: false,
+    onlineContentEnabled: false,
+    tutorialSheetsAutoUpdate: false,
     smoothScroll: true,
     pressureSource: "pointer",
     input: require_input_profile().INPUT_DEFAULTS,
@@ -24327,14 +24382,17 @@ var require_picker = __commonJS((exports2, module2) => {
         right: Math.min(bounds.right, this.win.innerWidth || bounds.right),
         bottom: Math.min(bounds.bottom, this.win.innerHeight || bounds.bottom)
       };
-      const parent = this.session.parent, rect = this.session.anchor || parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
+      const parent = this.session.parent;
+      if (parent && !this.session.anchor)
+        parent.style.translate = "";
+      const rect = this.session.anchor || parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
       const compact = viewport.right - viewport.left < (rect.width || 216) + 302;
       if (parent)
         parent.style.visibility = compact ? "hidden" : "";
       this.back.hidden = !parent;
       const width = Math.max(0, Math.min(280, viewport.right - viewport.left - 16)), height = 364;
       const preferred = this.session.anchor ? rect.right + 8 + width <= viewport.right - 8 ? rect.right + 8 : rect.left - width - 8 : compact ? rect.left || viewport.left + 8 : rect.right + 6;
-      const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, preferred));
+      const left = parent && !this.session.anchor ? require_menu_placement().alignChild(this, rect, width, viewport, compact) : Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, preferred));
       const top = Math.max(viewport.top + Math.min(234, Math.max(0, viewport.bottom - viewport.top - height - 16)) + 8, Math.min(viewport.bottom - height - 8, rect.top));
       this.element.style.width = `${width}px`;
       this.element.style.left = `${left}px`;
@@ -24938,7 +24996,7 @@ var require_picker = __commonJS((exports2, module2) => {
       });
       this.doc.body.appendChild(element);
       const motion = popout ? MENU_POPOUT_EXIT_MOTION : { ...EXIT_MOTION, fill: "forwards" };
-      const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity, translate: "0 0" }, { opacity: 0, translate: "0 5px" }];
+      const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity, translate: "0 0" }, { opacity: 0, translate: require_menu_placement().childMotion(element) }];
       const animation = element.animate(frames, motion);
       let timer;
       const finish = () => {
@@ -24987,8 +25045,10 @@ var require_picker = __commonJS((exports2, module2) => {
       this.view.beginnerHint?.invalidate();
       this.stopInertia();
       this.release();
-      if (parent)
+      if (parent) {
         parent.style.visibility = "";
+        parent.style.translate = "";
+      }
       if (this.drawFrame)
         this.win.cancelAnimationFrame(this.drawFrame);
       this.drawFrame = null;
@@ -25025,8 +25085,11 @@ var require_picker = __commonJS((exports2, module2) => {
         parent.graphiteMenu.restoreLauncher();
       else
         parent?.querySelector?.("button")?.focus?.({ preventScroll: true });
-      for (const exit of exits)
+      for (const exit of exits) {
+        if (parents)
+          exit.element.graphiteChild = false;
         this.playExit(exit);
+      }
       onClose?.();
       if (!target && resume && !view.widthSession && !edit?.closed && view.ready)
         view.resumeRecognition();
@@ -31018,6 +31081,7 @@ var require_alternative_menu = __commonJS((exports2, module2) => {
   var { AlternativeMenuScope, actionApplicable } = require_menu_scope();
   var INDICATOR_SIZE = 24;
   var INDICATOR_PADDING = 8;
+  var { direction, indicatorX, rootPlacement } = require_menu_placement();
   function createAlternativeSlot(doc, { tool, label, setIcon } = {}) {
     const element = doc.createElement("button");
     element.className = "graphite-alternative-slot";
@@ -31035,6 +31099,14 @@ var require_alternative_menu = __commonJS((exports2, module2) => {
     }
     return { element, icon };
   }
+  function createAlternativeIndicator(doc) {
+    const indicator = doc.createElement("div");
+    indicator.className = "graphite-alternative-indicator";
+    indicator.setAttribute("aria-hidden", "true");
+    for (let i = 0;i < 3; i++)
+      indicator.appendChild(doc.createElement("span"));
+    return indicator;
+  }
 
   class AlternativeActionMenu {
     constructor(surface, { registry, view, onSelect = () => {}, labelFor = (tool) => tool?.label, onClose = () => {} }) {
@@ -31048,11 +31120,7 @@ var require_alternative_menu = __commonJS((exports2, module2) => {
       this.element = this.doc.createElement("div");
       this.element.className = "graphite-alternative-anchor";
       surface.appendChild(this.element);
-      this.indicator = this.doc.createElement("div");
-      this.indicator.className = "graphite-alternative-indicator";
-      this.indicator.setAttribute("aria-hidden", "true");
-      for (let i = 0;i < 3; i++)
-        this.indicator.appendChild(this.doc.createElement("span"));
+      this.indicator = createAlternativeIndicator(this.doc);
       this.element.appendChild(this.indicator);
       this.menuEl = this.doc.createElement("div");
       this.menuEl.className = "graphite-alternative-menu";
@@ -31126,7 +31194,7 @@ var require_alternative_menu = __commonJS((exports2, module2) => {
       if (!this.target)
         return;
       const box = this.target.stroke.bbox;
-      this.element.style.left = `${(box.maxX - origin.x) * zoom - INDICATOR_SIZE}px`;
+      this.element.style.left = `${indicatorX(box, origin, zoom, INDICATOR_SIZE, direction(this.view))}px`;
       this.element.style.top = `${(box.maxY - origin.y) * zoom + INDICATOR_PADDING}px`;
       if (this.isOpen)
         this.positionMenu();
@@ -31223,7 +31291,8 @@ var require_alternative_menu = __commonJS((exports2, module2) => {
       const rect = this.menuEl.getBoundingClientRect(), width = rect.width || (this.controls.length ? 272 : 240);
       const height = (rect.height || 144) - this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0);
       const reserve = this.controls.length ? 26 : 0;
-      const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, anchor.right + 6));
+      const { left, side } = rootPlacement(anchor, width, viewport, direction(this.view));
+      this.menuEl.graphiteSide = side;
       const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
       const hintBand = viewport.right - viewport.left < 1000 ? 144 : 76;
       const covered = top + height + reserve > viewport.bottom - hintBand && left + width > viewport.right - 736;
@@ -31378,7 +31447,7 @@ var require_alternative_menu = __commonJS((exports2, module2) => {
       this.element.remove();
     }
   }
-  module2.exports = { AlternativeActionMenu, INDICATOR_PADDING, createAlternativeSlot };
+  module2.exports = { AlternativeActionMenu, INDICATOR_PADDING, createAlternativeSlot, createAlternativeIndicator };
 });
 
 // src/alternative-button.js
@@ -31601,7 +31670,7 @@ var require_symbol_suggestion = __commonJS((exports2, module2) => {
       if (!this.target)
         return;
       const box = this.target.suggestion.bbox;
-      this.element.style.left = `${(box.maxX - origin.x) * zoom - SIZE}px`;
+      this.element.style.left = `${require_menu_placement().indicatorX(box, origin, zoom, SIZE, this.side)}px`;
       this.element.style.top = `${(box.maxY - origin.y) * zoom + PADDING}px`;
     }
     hide() {
@@ -32308,9 +32377,10 @@ var require_context_menu = __commonJS((exports2, module2) => {
   } = require_menu_motion();
   var { CURSOR_HOTSPOT_PX } = require_canvas_cursor();
   var CURSOR_HEADER_GAP = 4;
+  var { direction, rootPlacement } = require_menu_placement();
 
   class ContextMenu {
-    constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack, mount } = {}) {
+    constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack, mount, preview = false } = {}) {
       finishMenuExits(view);
       this.view = view;
       this.doc = view.svg.ownerDocument;
@@ -32345,6 +32415,13 @@ var require_context_menu = __commonJS((exports2, module2) => {
       this.body = this.node("div", "graphite-context-body", null, this.surface);
       this.mount = mount;
       (mount || this.doc.body).appendChild(this.element);
+      this.controls = [];
+      this.entries = [];
+      this.backButton.hidden = true;
+      if (preview) {
+        this.element.inert = true;
+        return;
+      }
       this.element.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation?.();
@@ -32372,9 +32449,6 @@ var require_context_menu = __commonJS((exports2, module2) => {
       this.observer = this.win.ResizeObserver ? new this.win.ResizeObserver(this.resize) : null;
       this.observer?.observe(view.scrollEl);
       this.win.addEventListener?.("resize", this.resize);
-      this.controls = [];
-      this.entries = [];
-      this.backButton.hidden = true;
     }
     node(tag, className, text, parent) {
       const element = this.doc.createElement(tag);
@@ -32519,11 +32593,11 @@ var require_context_menu = __commonJS((exports2, module2) => {
         this.opened = true;
         playMenuEntrance(this.view, this.element, { unfold: this.unfold });
       } else if (before)
-        this.transitionPage(before, key === "root" ? -1 : 1, depth);
+        this.transitionPage(before, (key === "root" ? -1 : 1) * (this.element.graphiteSide || 1), depth);
       if (focus)
         (this.entries.find((item) => !item.element.disabled)?.element || this.backButton).focus?.({ preventScroll: true });
     }
-    transitionPage({ rect: before, snapshot }, direction, depth) {
+    transitionPage({ rect: before, snapshot }, direction2, depth) {
       const rect = this.element.getBoundingClientRect(), style = this.win.getComputedStyle(this.element), old = snapshot.element;
       const width = before.width ?? before.right - before.left, height = rect.height ?? rect.bottom - rect.top, oldHeight = before.height ?? before.bottom - before.top, top = parseFloat(this.element.style.top) || 0;
       if (!(width > 0 && height > 0 && oldHeight > 0))
@@ -32561,8 +32635,8 @@ var require_context_menu = __commonJS((exports2, module2) => {
       const maxHeight = `${Math.max(oldHeight, height)}px`;
       this.pageTransition = playMenuPageTransition(this.view, this.element, [
         { element: this.element, keyframes: [{ height: `${oldHeight}px`, maxHeight, top: `${top + (before.top ?? top) - (rect.top ?? top)}px` }, { height: `${height}px`, maxHeight, top: `${top}px` }] },
-        { element: this.surface, keyframes: [{ translate: `${direction * 100}% 0` }, { translate: "0% 0" }] },
-        { element: old, keyframes: [{ translate: "0% 0", opacity: 1 }, { translate: `${-direction * 24}% 0`, opacity: 0.65 }] }
+        { element: this.surface, keyframes: [{ translate: `${direction2 * 100}% 0` }, { translate: "0% 0" }] },
+        { element: old, keyframes: [{ translate: "0% 0", opacity: 1 }, { translate: `${-direction2 * 24}% 0`, opacity: 0.65 }] }
       ], () => {
         old.remove();
         this.surface.style.height = "";
@@ -32599,7 +32673,13 @@ var require_context_menu = __commonJS((exports2, module2) => {
       const rect = this.element.getBoundingClientRect(), anchor = this.anchor || { right: viewport.left + 8, bottom: viewport.top + 8 };
       const measuredWidth = Math.min(width, rect.width || width), measuredHeight = Math.min(this.collapsedMaxHeight, (rect.height || rect.bottom - rect.top || 240) - expansion);
       const headerBottom = this.unfold ? this.header.getBoundingClientRect().bottom - rect.top : 0;
-      this.element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - measuredWidth - 8, anchor.right + 6))}px`;
+      const { left, side } = rootPlacement(anchor, measuredWidth, viewport, direction(this.view));
+      this.element.style.left = `${left}px`;
+      if (Number.isFinite(anchor.left)) {
+        this.element.graphiteSide = side;
+        this.element.classList.toggle("graphite-menu-left", side === -1);
+        this.backButton.textContent = side === -1 ? "→" : "←";
+      }
       const scale = this.win.devicePixelRatio || 1;
       const cursorTop = Math.round((anchor.bottom - CURSOR_HOTSPOT_PX) * scale) / scale + 1;
       const top = this.unfold ? cursorTop - CURSOR_HEADER_GAP - (Number.isFinite(headerBottom) ? Math.max(0, headerBottom) : 0) : anchor.bottom;
@@ -36585,7 +36665,7 @@ var require_controller = __commonJS((exports2, module2) => {
       if (!sourceIds?.length)
         return;
       const inkBox = scope?.box || this.view.engine.widths.bounds(this.view.engine.links.resolve(sourceIds)), v = this.view, r = v.svg.getBoundingClientRect();
-      const box = { right: r.left + (inkBox.maxX - v.canvasOrigin.x) * v.zoom, bottom: r.top + (inkBox.maxY - v.canvasOrigin.y) * v.zoom };
+      const box = { left: r.left + (inkBox.minX - v.canvasOrigin.x) * v.zoom, right: r.left + (inkBox.maxX - v.canvasOrigin.x) * v.zoom, bottom: r.top + (inkBox.maxY - v.canvasOrigin.y) * v.zoom };
       const cursorY = Number.isFinite(point?.clientY) ? point.clientY : null;
       const shell = new ContextMenu(this.view, {
         label: "Редактирование штрихов",
@@ -36657,7 +36737,7 @@ var require_controller = __commonJS((exports2, module2) => {
       menu.session = new WaveEditSession(this.view, menu.sourceIds);
       menu.control = new StrokeWidthControl(this.view, menu.session);
       const box = this.view.engine.widths.bounds(menu.session.targets), r = this.view.svg.getBoundingClientRect();
-      menu.box = { right: r.left + (box.maxX - this.view.canvasOrigin.x) * this.view.zoom, bottom: r.top + (box.maxY - this.view.canvasOrigin.y) * this.view.zoom };
+      menu.box = { left: r.left + (box.minX - this.view.canvasOrigin.x) * this.view.zoom, right: r.left + (box.maxX - this.view.canvasOrigin.x) * this.view.zoom, bottom: r.top + (box.maxY - this.view.canvasOrigin.y) * this.view.zoom };
       menu.shell.anchor = { ...menu.box, bottom: menu.cursorY ?? menu.box.bottom };
       this.refreshMenu();
       menu.shell.showPage("root", { focus: false });
@@ -39555,11 +39635,9 @@ var require_picker2 = __commonJS((exports2, module2) => {
       if (parent)
         parent.style.translate = "";
       const rect = parent?.getBoundingClientRect(), width = parseFloat(this.element.style.width);
-      const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, rect ? this.hiddenParent ? rect.left : rect.right + 6 : viewport.left + 8));
+      const left = require_menu_placement().alignChild(this, rect, width, viewport, !!this.hiddenParent);
       const top = Math.max(viewport.top + 8, Math.min(viewport.bottom - this.placementHeight - 8, this.placementTop ?? Math.max(viewport.top + 8 + this.placementGrowth, Math.min(viewport.bottom - this.placementHeight - 8, rect?.top ?? viewport.top + 8 + this.placementGrowth))));
       this.placementTop = top;
-      if (rect && !this.hiddenParent)
-        parent.style.translate = `${left - rect.right - 6}px 0px`;
       this.element.style.left = `${left}px`;
       this.element.style.top = `${top + this.placementHeight}px`;
     }
@@ -39860,7 +39938,7 @@ var require_picker2 = __commonJS((exports2, module2) => {
         element.style.width = `${rect.width}px`;
         element.style.height = `${rect.height}px`;
         this.doc.body.appendChild(element);
-        this.animate(element, [{ opacity, translate }, { opacity: 0, translate: "0 5px" }], () => element.remove(), { ...MENU_MOTION, duration: 120 });
+        this.animate(element, [{ opacity, translate }, { opacity: 0, translate: require_menu_placement().childMotion(element) }], () => element.remove(), { ...MENU_MOTION, duration: 120 });
       }
       if (!closeParent)
         this.view.strokeLinks?.positionMenu();
@@ -42315,7 +42393,8 @@ var require_controller2 = __commonJS((exports2, module2) => {
         left: frameRight,
         bottom: canvas.top + (card.box.minY - this.view.canvasOrigin.y) * this.view.zoom
       };
-      shell.anchor = { right: cursorY === null ? rect.left - 6 : frameRight + FRAME_MENU_GAP_PX - 6, bottom: cursorY ?? rect.bottom + 6 };
+      const frameLeft = canvas.left + (card.box.minX - this.view.canvasOrigin.x) * this.view.zoom;
+      shell.anchor = { left: frameLeft - FRAME_MENU_GAP_PX + 6, right: cursorY === null ? rect.left - 6 : frameRight + FRAME_MENU_GAP_PX - 6, bottom: cursorY ?? rect.bottom + 6 };
       this.refreshMenuActions();
       shell.showPage("root");
       this.syncControls();
@@ -46137,9 +46216,7 @@ var require_pen_panel = __commonJS((exports2, module2) => {
         this.parentVisibility = parent.style.visibility;
         parent.style.visibility = "hidden";
       }
-      const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, rect ? compact ? rect.left : rect.right + 6 : viewport.left + 8));
-      if (rect && !compact)
-        parent.style.translate = `${left - rect.right - 6}px 0`;
+      const left = require_menu_placement().alignChild(this, rect, width, viewport, compact);
       this.element.style.left = `${left}px`;
       this.element.style.top = `${Math.max(viewport.top + 8, Math.min(viewport.bottom - height - 8, rect?.top ?? viewport.top + 8))}px`;
       if (!this.positioned)
@@ -46307,7 +46384,7 @@ var require_pen_panel = __commonJS((exports2, module2) => {
         element.removeAttribute("role");
         element.classList.add("graphite-menu-exit");
         Object.assign(element.style, { left: `${rect.left}px`, top: `${rect.top}px`, transform: "none", translate: "0 0" });
-        const animation = element.animate([{ opacity, translate: "0 0" }, { opacity: 0, translate: "0 5px" }], { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
+        const animation = element.animate([{ opacity, translate: "0 0" }, { opacity: 0, translate: require_menu_placement().childMotion(element) }], { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
         let timer;
         const finish = () => {
           if (this.exits.get(element) !== finish)
@@ -46641,15 +46718,21 @@ var require_backdrops = __commonJS((exports2, module2) => {
 // src/hud-button-input.js
 var require_hud_button_input = __commonJS((exports2, module2) => {
   class HudButtonInput {
-    constructor(button, { enabled = () => true, activate, onPress = () => {} }) {
+    constructor(button, { enabled = () => true, activate, onPress = () => {}, guardPenClick = false }) {
       this.button = button;
       this.enabled = enabled;
       this.activate = activate;
       this.onPress = onPress;
+      this.guardPenClick = guardPenClick;
       this.listeners = [];
       this.documentListeners = [];
       this.press = null;
       this.penClick = false;
+      if (guardPenClick)
+        this.on(button, "keydown", (event) => {
+          if (!event.repeat && (event.key === "Enter" || event.key === " "))
+            this.penReleasedAt = undefined;
+        });
       this.on(button, "pointerenter", () => this.bindDocument());
       this.on(button, "focus", () => this.bindDocument());
       this.on(button, "pointerdown", (event) => this.down(event));
@@ -46730,6 +46813,8 @@ var require_hud_button_input = __commonJS((exports2, module2) => {
         return;
       this.consume(event);
       this.press = null;
+      if (this.guardPenClick)
+        this.penReleasedAt = this.doc.defaultView.performance.now();
       if (this.button.hasPointerCapture?.(press.id)) {
         try {
           this.button.releasePointerCapture(press.id);
@@ -46741,6 +46826,10 @@ var require_hud_button_input = __commonJS((exports2, module2) => {
     }
     click(event) {
       const keyboard = !event.pointerType && !(event.detail > 0);
+      if (keyboard && this.penReleasedAt != null && this.doc.defaultView.performance.now() - this.penReleasedAt < 750) {
+        this.consume(event);
+        return;
+      }
       if (!keyboard && (this.penClick || event.pointerType === "pen")) {
         this.consume(event);
         return;
@@ -47033,7 +47122,8 @@ var require_schema = __commonJS((exports2, module2) => {
     ["calibration", "Калибровка", "scan-line", true],
     ["system", "Оборудование", "cpu"],
     ["vdb", "Поля и VDB", "grid"],
-    ["storage", "Хранение и перенос", "hard-drive"]
+    ["storage", "Хранение и перенос", "hard-drive"],
+    ["guides", "Гайды и начало работы", "book-open"]
   ].map(([id, label, icon, beta = false]) => Object.freeze({ id, label, icon, beta })));
   var descriptors = [];
   function setting(id, category, label, description, value, extra = {}) {
@@ -47057,6 +47147,8 @@ var require_schema = __commonJS((exports2, module2) => {
   setting("scratchErase", "controls", "Штриховое удаление", "Зигзаг по чернилам удаляет затронутые штрихи; доступно Undo.", RECOGNITION_DEFAULTS.scratchErase, { apply: "next-batch" });
   setting("scratchSensitivity", "controls", "Чувствительность распознавания", "Насколько легко штриховка включает ластик.", FACTORY_DEFAULTS.scratchSensitivity, { min: 0, max: 100, step: 1, unit: "%", apply: "next-gesture" });
   setting("beginnerMode", "controls", "Режим новичка", "Контекстные подсказки на холсте.", true);
+  setting("menuSide", "controls", "Сторона новых меню", "Расположение индикаторов и меню штрихов.", "right", { options: { left: "Слева", right: "Справа" } });
+  setting("quickSetupEnabled", "guides", "Включить быстрые настройки", "Кнопка над индикатором масштаба.", false);
   setting("canvasCursorStyle", "appearance", "Курсор холста", "Вид указателя при письме и перемещении.", "crosshair", { options: { crosshair: "Перекрестие", "hollow-dot": "Полая точка", "filled-dot": "Заполненная точка", none: "Без курсора" } });
   setting("smoothScroll", "controls", "Плавная прокрутка", "Инерционная прокрутка колёсиком.", true);
   for (const [id, label] of [["zoomSpeed", "Скорость зума"], ["scrollSpeed", "Скорость прокрутки"], ["panSpeed", "Скорость pan"]])
@@ -47148,12 +47240,12 @@ var require_catalog2 = __commonJS((exports2, module2) => {
     ],
     news: [
       {
-        id: "release-0.20.4",
-        version: "0.20.4",
-        title: "Живые поля",
-        summary: "Обновление полей во время письма и предпросмотр перемещений.",
+        id: "release-0.21.0",
+        version: "0.21.0",
+        title: "Начало работы",
+        summary: "Настройка пера, внешнего вида и стороны меню.",
         icon: "news.release",
-        action: { type: "release", releaseId: "0.20.4" }
+        action: { type: "release", releaseId: "0.21.0" }
       },
       {
         id: "appearance-0.18.7",
@@ -47173,6 +47265,15 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       }
     ],
     releases: {
+      "0.21.0": {
+        title: "Начало работы",
+        version: "0.21.0",
+        intro: "При первом открытии рисунка в новом хранилище Graphite поможет настроить перо и холст.",
+        sections: [{ title: "Попробуйте на своём рисунке", items: [
+          "В разделе «Управление» выберите, с какой стороны штриха открывать меню.",
+          "В разделе «Гайды и начало работы» можно заново пройти настройку или вернуть кнопку над масштабом."
+        ] }]
+      },
       "0.20.4": {
         title: "Живые поля",
         version: "0.20.4",
@@ -47868,6 +47969,8 @@ var require_input_gate = __commonJS((exports2, module2) => {
       return true;
     }
     handle(event) {
+      if (this.parent.classList.contains("has-graphite-setup"))
+        return false;
       const target = event.target, inPane = this.parent.contains(target), inScreen = this.screen.element.contains(target);
       if (event.type?.startsWith("key")) {
         if (!this.blocked || event.key === "Tab" || inScreen && this.screen.visible || target?.closest?.(".modal-container, .menu"))
@@ -48082,7 +48185,7 @@ var require_normalize = __commonJS((exports2, module2) => {
   var { normalizeColor } = require_color_values();
   var { normalizeAppearance } = require_appearance();
   var { freezeSettings } = require_immutable_settings();
-  var SCHEMA_VERSION = 4;
+  var SCHEMA_VERSION = 5;
   var normalizedSettings = new WeakSet;
   var clone = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
   var get = (object, path) => path.split(".").reduce((value, key) => value?.[key], object);
@@ -48120,6 +48223,9 @@ var require_normalize = __commonJS((exports2, module2) => {
       result[key] = typeof raw[key] === "boolean" ? raw[key] : true;
     result.commentVisibility = reuse("commentVisibility", (value) => Object.fromEntries(Object.entries(value || {}).filter(([path, value2]) => path && typeof value2 === "boolean")));
     result.settingsVersion = SCHEMA_VERSION;
+    result.onboardingState = raw.onboardingState === "required" ? "required" : "completed";
+    for (const key of ["onlineContentEnabled", "tutorialSheetsAutoUpdate"])
+      result[key] = raw[key] === true;
     result.legacyFieldDefaults = previous?.legacyFieldDefaults || normalizeFieldState(raw.legacyFieldDefaults || raw);
     for (const key of ["pieMenu", "pieLayout", "alternativeMenus", "penSettings", "penDefaults", "appearance", "symbols", "commentVisibility", "legacyFieldDefaults"])
       freezeSettings(result[key]);
@@ -48153,6 +48259,8 @@ var require_migrations = __commonJS((exports2, module2) => {
     if (raw.settingsVersion > SCHEMA_VERSION)
       throw new Error("Настройки созданы более новой версией Graphite");
     const input = { ...raw };
+    if (raw.onboardingState == null)
+      input.onboardingState = Object.keys(raw).length ? "completed" : "required";
     if (input.canvasCursorStyle === "outlined-dot")
       input.canvasCursorStyle = "filled-dot";
     if ((raw.settingsVersion ?? 0) < 3)
@@ -48207,6 +48315,29 @@ var require_storage = __commonJS((exports2, module2) => {
     }
     return null;
   }
+  function vaultLocalStorage(app, name) {
+    if (app?.loadLocalStorage && app?.saveLocalStorage)
+      return {
+        read: () => app.loadLocalStorage(name),
+        async write(value) {
+          await app.saveLocalStorage(name, value);
+          if (value && JSON.stringify(await app.loadLocalStorage(name)) !== JSON.stringify(value))
+            throw new Error(name);
+        }
+      };
+    const root = rootKey(app), key = `${name}:${root}`;
+    return {
+      read: () => root && JSON.parse(globalThis.localStorage.getItem(key)),
+      write(value) {
+        if (!root)
+          throw new Error(name);
+        if (value == null)
+          globalThis.localStorage.removeItem(key);
+        else
+          globalThis.localStorage.setItem(key, JSON.stringify(value));
+      }
+    };
+  }
   function createDeviceStorage(app, host = globalThis) {
     const key = rootKey(app);
     let local;
@@ -48251,7 +48382,7 @@ var require_storage = __commonJS((exports2, module2) => {
     }
     return fallback ? { ...fallback, scope: "device", label: "На этом устройстве (по пути хранилища)" } : { scope: "vault", label: "Общее для этого хранилища", read: () => null, write: () => {} };
   }
-  module2.exports = { DEVICE_PATHS, LOCAL_KEY, rootKey, deviceValues, createDeviceStorage };
+  module2.exports = { DEVICE_PATHS, LOCAL_KEY, rootKey, deviceValues, createDeviceStorage, vaultLocalStorage };
 });
 
 // src/settings/pen-file.js
@@ -48436,7 +48567,7 @@ var require_store = __commonJS((exports2, module2) => {
       try {
         this.confirmed = migrateSettings(deviceStorage && initial?.input ? { ...initial, input: undefined } : initial);
       } catch (error) {
-        this.confirmed = migrateSettings({});
+        this.confirmed = migrateSettings({ onboardingState: "completed" });
         this.readOnly = true;
         this.loadError = error;
       }
@@ -48616,6 +48747,8 @@ var require_store = __commonJS((exports2, module2) => {
       let external;
       try {
         const input = { ...raw, legacyFieldDefaults: this.confirmed.legacyFieldDefaults };
+        if (this.confirmed.onboardingState === "completed" || raw.onboardingState == null)
+          input.onboardingState = this.confirmed.onboardingState;
         if (this.deviceStorage)
           input.input = this.confirmed.input;
         if (this.deviceStorage?.scope === "device")
@@ -48753,7 +48886,7 @@ var require_apply = __commonJS((exports2, module2) => {
       return;
     }
     const recognitionChanged = !previous || Object.keys(RECOGNITION_DEFAULTS).some((key) => previous[key] !== settings[key]) || !same(previous.symbols, settings.symbols);
-    const presentationChanged = !previous || ["appearance", "pieLayout", "pieMenu", "input"].some((key) => !same(previous[key], settings[key])) || ["viewportMode", "smoothZoom", "smoothScroll", "animations", "showHints", "showVdb", "pressureSource", "zoomSpeed", "scrollSpeed", "panSpeed", "panInertia", "quickEditEnabled"].some((key) => previous[key] !== settings[key]);
+    const presentationChanged = !previous || previous.menuSide !== settings.menuSide || ["appearance", "pieLayout", "pieMenu", "input"].some((key) => !same(previous[key], settings[key])) || ["viewportMode", "smoothZoom", "smoothScroll", "animations", "showHints", "showVdb", "pressureSource", "zoomSpeed", "scrollSpeed", "panSpeed", "panInertia", "quickEditEnabled"].some((key) => previous[key] !== settings[key]);
     let previewsChanged = JSON.stringify(previous?.appearance?.baseInk ?? null) !== JSON.stringify(settings.appearance?.baseInk ?? null);
     plugin.settings = settings;
     plugin.debugSettings = settings;
@@ -48774,11 +48907,15 @@ var require_apply = __commonJS((exports2, module2) => {
     if (previewsChanged)
       plugin.backlinksAdapter?.refresh();
     const menusChanged = !previous || !same(previous.alternativeMenus, settings.alternativeMenus);
+    if (previous?.quickSetupEnabled && !settings.quickSetupEnabled)
+      plugin.onboardingCoordinator?.quickTip?.setPending(false);
     if (menusChanged)
       plugin.alternativeActions?.configure?.(settings.alternativeMenus);
     const recognition = recognitionChanged ? { ...normalizeRecognition(settings), symbols: plugin.runtimeSymbolSettings() } : null;
     for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) {
       const view = leaf.view;
+      if (previous?.quickSetupEnabled !== settings.quickSetupEnabled)
+        view?.syncQuickSetup?.(true);
       if (previous?.scratchSensitivity !== settings.scratchSensitivity)
         view?.engine?.setScratchSensitivity?.(settings.scratchSensitivity);
       if (previewsChanged && view?.strokeLinks?.preview?.readController)
@@ -50403,960 +50540,193 @@ var require_stroke_viewport = __commonJS((exports2, module2) => {
   module2.exports = { StrokeViewport, ViewportScheduler, same, paintBox };
 });
 
-// engine/background-processor.js
-var require_background_processor = __commonJS((exports2, module2) => {
-  var { GraphiteEngine } = require_engine();
-  var { unpackStateSteps, metadataKeys, stageAppend } = require_background_state();
-  var { cooperate, Cancelled, equalValue } = require_cooperative();
-  var { isImmutableSettings, freezeSettings } = require_immutable_settings();
-  var { StrokeSpatialIndex } = require_stroke_selection();
-  var { groupBounds } = require_content_index();
-  var { computeBBox, unionBBox } = require_geometry2();
-  var descriptor = (node) => ({ ...node, strokes: node.strokes.map((s) => s.id) });
-  function lineFit(result) {
-    const { nodes, removedNodes } = result.state;
-    const stroke = result.changedStrokes[0], node = nodes?.[0];
-    return result.live && result.formatted && nodes.length === 1 && !removedNodes.length && result.changedStrokes.length === 1 && node.primitive === "line" && stroke.primitive === "line" && node.strokes.length === 1 && node.strokes[0] === stroke.id && result.grid.barriers && !result.state.wetStrokes.length && { node, stroke };
-  }
-  function fieldExtent(node) {
-    let box = unionBBox(node.bbox, groupBounds(node));
-    for (const stroke of node.strokes)
-      box = unionBBox(box, stroke.bbox);
-    return box;
-  }
-  function* indexSettledPage(document2, fit, packed, options) {
-    if (!fit || !packed.revision || packed.wetStrokes.length || packed.symbolSuggestions?.length || options.arrowGestures || options.geometrySnap !== false || options.symbols?.enabled || metadataKeys.some((k) => document2[k]?.length) || document2.nodes.at(-1)?.id !== fit.node.id)
-      return;
-    const spatial = new StrokeSpatialIndex([], 128, (box) => box), ids = new Set;
-    for (const node of document2.nodes) {
-      if (node.topology || !node.strokes.length || node.primitive && node.primitive !== "line")
-        return;
-      for (const s of node.strokes) {
-        if (s.recognitionPending || s.primitive && s.primitive !== "line" || s.symbol || s.arrow || s.ellipse || s.checkbox || s.originIds || !s.points.length || ids.has(s.id))
-          return;
-        ids.add(s.id);
-      }
-      spatial.add(fieldExtent(node));
-      yield;
+// src/settings/overlays.js
+var require_overlays = __commonJS((exports2, module2) => {
+  class SettingsOverlays {
+    constructor(host, beforeOpen) {
+      this.host = host;
+      this.beforeOpen = beforeOpen;
+      this.entries = [];
     }
-    return { fit, spatial, ids, barriers: new Set(document2.barrierCells), canvas: packed.canvas, fields: packed.fieldState };
+    open(entry) {
+      this.close(false);
+      this.beforeOpen?.();
+      this.entries.push(entry);
+    }
+    close(restore = true) {
+      const entry = this.entries.pop();
+      if (!entry)
+        return false;
+      entry.close(restore);
+      return true;
+    }
+    get active() {
+      return this.entries.length > 0;
+    }
+    destroy() {
+      while (this.close(false)) {}
+    }
   }
-  function createBackgroundProcessor({ yieldTask, symbolMatcher } = {}) {
-    const previousStrokes = new Map;
-    let engine, optionsKey, settled, requestedOptions = {}, matcherGeneration = 0;
-    return async ({ id, operation, options, packed, cancellation, isCancelled }) => {
-      const receivedAt = performance.now();
-      const signal = cancellation && new Int32Array(cancellation);
-      const cancelled = () => isCancelled?.() || signal && Atomics.load(signal, 0) !== 0;
-      if (options && !equalValue(requestedOptions, options))
-        settled = null;
-      if (options)
-        requestedOptions = { ...options };
-      const schedule = { budgetMs: yieldTask ? 2 : 4, yieldTask: yieldTask || (globalThis.scheduler?.yield ? () => globalThis.scheduler.yield() : undefined) };
-      try {
-        const base = settled;
-        settled = null;
-        if (base && operation === "primitive-preview" && !cancelled() && equalValue(base.fields, packed.fieldState) && equalValue(base.canvas, packed.canvas)) {
-          const staged = await cooperate(stageAppend(packed, previousStrokes, base.fit), schedule);
-          if (staged && !cancelled()) {
-            const local = await cooperate(isolatedSteps(base, staged), schedule);
-            if (local) {
-              staged.commit();
-              if (cancelled())
-                throw new Cancelled;
-              return local;
-            }
-          }
-        }
-        const state = await cooperate(unpackStateSteps(packed, previousStrokes), schedule);
-        return await cooperate(processSteps(state), { ...schedule, cancelled });
-      } catch (error) {
-        engine = settled = null;
-        if (error instanceof Cancelled)
-          return { id, cancelled: true };
-        return { id, error: error.stack || String(error) };
-      }
-      function* isolatedSteps(base, staged) {
-        const { node, stroke, profile } = staged, size = engine.document.cellSize;
-        if (!stroke.recognitionPending || !stroke.pendingPrimitive || stroke.originalStrokes || stroke.originIds || stroke.primitive || stroke.sketch || stroke.manualTransform || stroke.preserveInk || stroke.ellipseId || node.topology || node.primitive || !node.vdb || !stroke.points.length || stroke.points.length > 4096 || base.ids.has(stroke.id) || !equalValue(stroke.bbox, computeBBox(stroke.points)))
-          return;
-        const field = { ...node, strokes: [{ ...stroke }] };
-        const gap = Math.max(8, engine.document.paddingCells + 2) * size;
-        if (base.spatial.query(fieldExtent(field), gap).length)
-          return;
-        const state = {
-          nodes: [field],
-          wetStrokes: [],
-          canvas: packed.canvas,
-          fieldState: packed.fieldState,
-          canvasModeStored: packed.canvasModeStored,
-          recognitionProfile: profile
-        };
-        for (const key of metadataKeys)
-          state[key] = [];
-        const result = yield* processSteps(state, true);
-        const fit = lineFit(result);
-        if (!fit || fit.node.id !== node.id || !equalValue(fit.stroke.originalStrokes?.[0]?.points, stroke.points))
-          return;
-        const box = fieldExtent(engine.document.nodes[0]);
-        if (base.spatial.query(box, gap).length)
-          return;
-        for (const key of result.grid.barriers)
-          base.barriers.add(key);
-        result.grid.barriers = new Set(base.barriers);
-        delete result.state.nodeOrder;
-        result.state.replaceAt = packed.appendOrder.offset;
-        result.diagnostics.local = true;
-        base.ids.add(stroke.id);
-        base.spatial.add(box);
-        base.fit = fit;
-        settled = base;
-        return result;
-      }
-      function* processSteps(state, isolated = false) {
-        const currentOptions = { ...requestedOptions, ...state.recognitionProfile };
-        if (typeof requestedOptions.automaticFormatting === "boolean")
-          currentOptions.automaticFormatting = requestedOptions.automaticFormatting;
-        if (requestedOptions.symbols) {
-          const symbols = currentOptions.symbols, { mode, enabled } = requestedOptions.symbols;
-          if (!symbols || mode !== symbols.mode || enabled !== symbols.enabled) {
-            const effective = { ...symbols, mode, enabled };
-            currentOptions.symbols = isImmutableSettings(symbols) ? freezeSettings(effective) : effective;
-          }
-        }
-        if (!engine || !equalValue(optionsKey, currentOptions)) {
-          engine = new GraphiteEngine(currentOptions, { symbolMatcher });
-          optionsKey = currentOptions;
-          matcherGeneration++;
-        }
-        const document2 = engine.document;
-        const live = document2.liveFields && operation !== "compile";
-        const fields = operation === "compile" || live;
-        const inputNodes = fields && (packed.revision || live) ? new Map : null;
-        const beforeVdb = new Map, beforeNodes = new Map;
-        for (let i = 0;i < state.nodes.length; i++) {
-          const node = state.nodes[i], old = document2.nodeIndex.get(node.id);
-          if (inputNodes)
-            inputNodes.set(node.id, descriptor(node));
-          if (!fields) {
-            beforeVdb.set(node.id, node.vdb);
-            beforeNodes.set(node.id, { ellipse: node.ellipse, bbox: node.bbox, strokes: node.strokes.map((s) => s.id) });
-          }
-          if (old && equalValue(old, node))
-            state.nodes[i] = old;
-          if (i % 64 === 0)
-            yield;
-        }
-        const sameInk = state.wetStrokes.length === document2.wetStrokes.length && state.nodes.length === document2.nodes.length && state.wetStrokes.every((s, i) => s === document2.wetStrokes[i]) && state.nodes.every((n, i) => n === document2.nodes[i]);
-        const oldCanvas = document2.canvas;
-        if (state.canvas)
-          document2.canvas = { ...state.canvas };
-        document2.canvasModeStored = state.canvasModeStored === true;
-        const fieldChanged = state.fieldState && !equalValue(require_field_profile().documentFieldState(document2), state.fieldState);
-        if (fieldChanged) {
-          require_field_profile().installFieldState(document2, state.fieldState);
-          engine.syncFieldOptions();
-        }
-        document2.recognitionProfile = state.recognitionProfile;
-        const paperChanged = ["mode", "cellSize", "widthPx", "marginPx"].some((k) => oldCanvas[k] !== document2.canvas[k]);
-        if (!sameInk) {
-          document2.wetStrokes = state.wetStrokes;
-          document2.nodes = state.nodes;
-        }
-        for (const key of metadataKeys)
-          if (!equalValue(document2[key], state[key]))
-            document2[key] = structuredClone(state[key]);
-        if (!sameInk || paperChanged || fieldChanged)
-          yield* document2.rebuildGridSteps();
-        engine.pipeline = engine.createPipeline();
-        engine.setSymbolSuggestions(packed.symbolSuggestions || []);
-        const before = new Map;
-        for (const stroke of document2.getContentStrokes()) {
-          before.set(stroke.id, { ...stroke });
-          if (before.size % 128 === 0)
-            yield;
-        }
-        const beforeGrid = new Map(document2.grid.owners), beforeBarriers = document2.barrierCells;
-        const beforeCounts = live && document2.barrierCounts;
-        const prepareAt = performance.now();
-        const primitiveOnly = operation === "primitive-preview" || operation === "writing-preview";
-        const params = { symbols: !primitiveOnly, writingOnly: operation === "writing-preview", final: operation === "compile" || operation === "settle" };
-        if (live && document2.wetStrokes.length)
-          yield* require_live_fields().publishLegacy(document2);
-        const changed = live ? yield* require_live_fields().recognizeFields(engine, params) : yield* engine.preparePrimitiveSteps(params);
-        const compileAt = performance.now();
-        if (operation === "compile")
-          yield* engine.pipeline.steps({ prepare: false });
-        if (!isolated && cancelled())
-          throw new Cancelled;
-        const changedStrokes = [];
-        let count = 0;
-        for (const stroke of document2.getContentStrokes()) {
-          if (!equalValue(before.get(stroke.id), stroke))
-            changedStrokes.push(stroke);
-          if (++count % 128 === 0)
-            yield;
-        }
-        const updates = { wetStrokes: document2.wetStrokes.map((s) => s.id), canvasModeStored: document2.canvasModeStored };
-        for (const key of metadataKeys.filter((k) => !["contentReserves", "retainedStrokeIds"].includes(k)))
-          if (!equalValue(document2[key], state[key]))
-            updates[key] = document2[key];
-        const reserveRefs = (reserves) => reserves.map((reserve) => ({ id: reserve.id, nodes: reserve.nodes.map(require_retained_content().nodeReferences) }));
-        if (!equalValue(reserveRefs(document2.contentReserves), reserveRefs(state.contentReserves)))
-          updates.reserveReferences = reserveRefs(document2.contentReserves);
-        if (fields) {
-          updates.nodes = [];
-          const edited = new Set(changedStrokes.map((s) => s.id));
-          if (inputNodes)
-            updates.nodeOrder = [];
-          for (const field of document2.nodes) {
-            const node = descriptor(field);
-            if (inputNodes)
-              updates.nodeOrder.push(node.id);
-            if (!inputNodes || node.strokes.some((id2) => edited.has(id2)) || !equalValue(node, inputNodes.get(node.id)))
-              updates.nodes.push(node);
-            inputNodes?.delete(node.id);
-            if (++count % 64 === 0)
-              yield;
-          }
-          if (inputNodes)
-            updates.removedNodes = [...inputNodes.keys()];
-        }
-        const nodeVdb = !fields ? [] : undefined, nodeGeometry = nodeVdb ? [] : undefined;
-        if (nodeVdb)
-          for (const node of document2.nodes) {
-            if (!equalValue(beforeVdb.get(node.id), node.vdb))
-              nodeVdb.push([node.id, node.vdb]);
-            const geometry = { ellipse: node.ellipse, bbox: node.bbox, strokes: node.strokes.map((s) => s.id) };
-            if (!equalValue(beforeNodes.get(node.id), geometry))
-              nodeGeometry.push({
-                id: node.id,
-                ...geometry,
-                kind: node.kind,
-                primitive: node.primitive,
-                closed: node.closed,
-                barrier: node.barrier
-              });
-            if (++count % 64 === 0)
-              yield;
-          }
-        const ownerUpdates = new Map;
-        for (const id2 of new Set([...beforeGrid.keys(), ...document2.grid.owners.keys()])) {
-          const cells = document2.grid.owners.get(id2);
-          if (!equalValue(beforeGrid.get(id2), cells))
-            ownerUpdates.set(id2, cells || new Set);
-          if (++count % 128 === 0)
-            yield;
-        }
-        for (const [id2] of nodeVdb || [])
-          ownerUpdates.set(id2, document2.grid.owners.get(id2) || new Set);
-        const barriers = equalValue(beforeBarriers, document2.barrierCells) ? undefined : document2.barrierCells;
-        let barrierCounts;
-        if (beforeCounts && document2.barrierCounts) {
-          barrierCounts = new Map;
-          if (beforeCounts !== document2.barrierCounts) {
-            for (const [key, n] of document2.barrierCounts)
-              if (beforeCounts.get(key) !== n)
-                barrierCounts.set(key, n);
-            for (const key of beforeCounts.keys())
-              if (!document2.barrierCounts.has(key))
-                barrierCounts.set(key, 0);
-          }
-        }
-        const previewDelta = nodeVdb && (changedStrokes.length || nodeGeometry.length || ownerUpdates.size || barriers || Object.keys(updates).some((key) => key !== "wetStrokes" && key !== "canvasModeStored") || !equalValue(updates.wetStrokes, packed.wetStrokes));
-        const liveDelta = live && (updates.nodes.length || updates.removedNodes.length || ownerUpdates.size || barriers);
-        const result = {
-          id,
-          live,
-          formatted: live && !!changed,
-          changed: changed + (nodeVdb?.length || 0) || (liveDelta || previewDelta ? 1 : 0),
-          symbolChanged: engine.lastSymbolChange || 0,
-          changedIds: changedStrokes.map((s) => s.id),
-          changedStrokes,
-          symbolSuggestions: !primitiveOnly ? engine.getSymbolSuggestions().map(({ points, ...item }) => item) : undefined,
-          state: updates,
-          durationMs: performance.now() - prepareAt,
-          timings: { unpackMs: prepareAt - receivedAt, prepareMs: compileAt - prepareAt, compileMs: performance.now() - compileAt, totalMs: performance.now() - receivedAt },
-          diagnostics: {
-            appendOrder: true,
-            matcherGeneration,
-            rankings: engine.symbolMatcher?.stats.rankings || 0,
-            features: engine.symbolMatcher?.stats.features || 0,
-            transferredPoints: packed.samples.length / 4,
-            transferredStrokes: packed.strokes.length,
-            transferredNodes: packed.nodes.length,
-            transferredProfile: !!packed.recognitionProfile,
-            inputRevision: packed.revision
-          },
-          nodeVdb,
-          nodeGeometry,
-          grid: { delta: true, owners: ownerUpdates, barriers, barrierCounts }
-        };
-        if (!isolated && operation === "primitive-preview" && !symbolMatcher) {
-          const fit = lineFit(result);
-          if (fit && updates.nodeOrder?.length === state.nodes.length && updates.nodeOrder.every((id2, i) => state.nodes[i].id === id2))
-            settled = yield* indexSettledPage(document2, fit, packed, currentOptions);
-        }
-        return result;
-      }
+  function isSettingsControl(target) {
+    return !!target?.closest?.("button,input,textarea,select,summary,[role=combobox],[role=listbox],[role=option],[role=switch],[data-settings-keys],[contenteditable=true]");
+  }
+  module2.exports = { SettingsOverlays, isSettingsControl };
+});
+
+// src/settings/presentation.js
+var require_presentation = __commonJS((exports2, module2) => {
+  var { bindingLabel } = require_binding_codes();
+  var { INPUT_FIELDS, singleButton } = require_input_profile();
+  var { formats, hints: formatHints } = require_formats();
+  var GROUPS = {
+    storage: [["defaults", "Конспекты"], ["document", "Открытый конспект"], ["transfer", "Перенос и восстановление"]],
+    controls: [["tablet", "Планшет и перо"], ["placement", "Расположение меню"], ["touch", "Сенсорный экран"], ["zoom", "Масштабирование"], ["eraser", "Ластик"], ["scroll", "Прокрутка"], ["pan", "Перемещение холста"], ["hints", "Подсказки"], ["diagnostics", "Диагностика"]],
+    guides: [["start", "Знакомство с Graphite"]],
+    appearance: [["motion", "Движение интерфейса"], ["canvas", "Холст"], ["accent", "Акцент интерфейса"], ["pie-main", "Pie-menu"], ["pie-alternative", "Pie-menu · альтернативный режим"], ["base-ink", "Базовые штрихи"], ["quick-highlight", "Быстрое выделение"], ["accent-ink", "Акцентная ручка"], ["paper", "Бумага"]],
+    pie: [["pressure", "Давление"], ["timing", "Выдержка и заполнение"], ["zones", "Мёртвые зоны"]],
+    ergonomics: [["automatic", "Автоформатирование"], ["lines", "Линии"], ["shapes", "Фигуры"], ["snapping", "Привязки"], ["gestures", "Жесты"]],
+    calibration: [["symbols", "Распознавание символов"], ["verification", "Проверка написания"]],
+    system: [["profile", "Планшет"], ["input", "Давление пера"], ["compatibility", "Совместимость"]],
+    vdb: [["diagnostics", "Отображение"], ["field", "Построение полей"], ["clustering", "Объединение штрихов"], ["rows", "Строки"]]
+  };
+  var COPY = {};
+  copy("menuSide", "placement", "Сторона новых меню", "С какой стороны штриха показывать индикаторы и открывать меню.", `Слева — вложенные меню раскрываются влево.
+Справа — вправо. У края холста меню подстраивается под свободное место.`, "swap hands левша правша положение индикатор");
+  copy("quickSetupEnabled", "start", "Включить быстрые настройки", "Показывать кнопку «Быстрая настройка» над индикатором масштаба.", "Откройте основные параметры прямо на холсте. После подтверждения «Я готов» кнопку можно вернуть здесь.", "гайды начало работы быстрый доступ welcome onboarding quick setup quick settings");
+  var inputGroups = { profile: "profile", lower: "tablet", upper: "tablet", eraser: "tablet", nativeDiagnostics: "diagnostics" };
+  var inputKeywords = {
+    profile: "планшет перо универсальный Huion Microsoft Surface Wacom однокнопочное",
+    tablet: "планшет перо",
+    touch: "сенсорный экран касания жесты",
+    diagnostics: "диагностика ввода HID Windows Native"
+  };
+  for (const [key, label, description, options] of INPUT_FIELDS) {
+    const group = inputGroups[key] || "touch";
+    copy(`input.${key}`, group, label, description, [
+      `${description} Настройка применяется после завершения жеста на этом устройстве.`,
+      ...Object.entries(key === "profile" ? options : {}).map(([profile, name]) => `${name} — ${singleButton({ profile }) ? "одна боковая кнопка." : "две боковые кнопки."}`)
+    ].join(`
+`), inputKeywords[group]);
+  }
+  function bindingSearch(input) {
+    return {
+      id: "input.bindings",
+      category: "controls",
+      label: singleButton(input) ? "Клавиши управления с клавиатуры" : "Клавиши пера",
+      description: "Клавиши пера настроить клавиши обучить раскладку обучение назначение клавиш привязка кнопок планшет драйвер клавиатура нижняя кнопка пера верхняя кнопка пера",
+      keywords: `input.lower input.upper F9 F8 пробел Space Num Lock ${input.lower} ${input.upper} ${bindingLabel(input.lower)} ${bindingLabel(input.upper)}`
     };
   }
-  module2.exports = { createBackgroundProcessor };
-});
-
-// src/storage/protected-view.js
-var require_protected_view = __commonJS((exports2, module2) => {
-  var { staticPreview } = require_static_preview();
-  var { withSource, GeometryReader } = require_source();
-  var { openDocument } = require_reader();
-  var { check } = require_primitives2();
-  async function protectedView(view, file, signal, reason) {
-    const vault = view.app.vault, local = view.plugin.tagIndex?.local, doc = view.contentEl.ownerDocument;
-    const container = doc.createElement("section");
-    container.className = "graphite-protected-view";
-    const status = doc.createElement("p"), content = doc.createElement("div");
-    const prev = doc.createElement("button"), next = doc.createElement("button");
-    prev.textContent = "Назад";
-    next.textContent = "Далее";
-    container.append(status, prev, next, content);
-    const disputed = reason === "WEB_LINKS";
-    if (disputed) {
-      const copy = doc.createElement("button");
-      copy.textContent = "Сохранить копию исходного файла";
-      copy.onclick = async () => {
-        copy.disabled = true;
-        try {
-          const bytes = await require_source().readBytes(vault, file, signal);
-          const { fingerprint } = await require_container().openContainer(bytes, { signal, fingerprint: true });
-          check(identity && fingerprint === identity, "Файл изменился. Откройте его заново.");
-          signal.throwIfAborted();
-          const record = await require_session().coordinatorFor(vault).history.prepare(file, bytes, null, "unsaved");
-          if (signal.aborted)
-            return;
-          copy.textContent = `Копия проверена · ${record.id}`;
-        } catch (error) {
-          copy.disabled = false;
-          status.textContent = error.message;
-        }
-      };
-      container.appendChild(copy);
-    }
-    let page = 0, revision = 0, identity;
-    const show = async (target) => {
-      if (signal.aborted)
-        return;
-      const request = ++revision;
-      prev.disabled = next.disabled = true;
-      content.replaceChildren();
-      status.textContent = "Подготовка защищённого просмотра…";
-      try {
-        const { tree, ids, count } = await withSource(vault, file, local, async (source) => {
-          const opened = await openDocument(source, { signal, protectedInkOnly: disputed, fingerprint: disputed });
-          check(disputed || opened.format === "grph", "Для этого документа доступен автономный экспорт JSON");
-          identity ??= opened.fingerprint;
-          check(identity === opened.fingerprint, "Файл изменился. Откройте его заново.");
-          const strokes = [...opened.tree.wetStrokes, ...opened.tree.nodes.flatMap((n) => n.strokes)];
-          const ids2 = strokes.slice(128 * target, 128 * (target + 1)).map((s) => s.id);
-          const tree2 = await new GeometryReader(opened).ensureGeometry({ sourceStrokeIds: ids2 }, signal);
-          return { tree: tree2, ids: ids2, count: strokes.length };
-        }, signal);
-        if (request !== revision || signal.aborted)
-          return;
-        const commentsVisible = view.plugin.commentPreferences?.get(file.path) ?? false;
-        const svg = staticPreview(doc, tree, ids, { protectedView: true, commentsVisible, baseInk: view.preferences?.appearance?.baseInk });
-        content.replaceChildren(svg);
-        page = target;
-        prev.disabled = !page;
-        next.disabled = (page + 1) * 128 >= count;
-        status.textContent = `Только чтение · часть ${page + 1} из ${Math.max(1, Math.ceil(count / 128))} · ` + (disputed ? "Не удалось проверить привязки сайтов. Переходы отключены." : "Превышен лимит редактора. Полный экспорт доступен через graphite.py.");
-      } catch (error) {
-        if (request === revision && !signal.aborted)
-          status.textContent = error.message;
-      }
-    };
-    prev.onclick = () => show(page - 1);
-    next.onclick = () => show(page + 1);
-    view.refreshProtectedView = () => show(page);
-    view.contentEl.appendChild(container);
-    view.protectedPanel = container;
-    await show(0);
+  COPY["input.profile"].note = "Выбранный профиль может изменить список настроек на вкладке «Управление».";
+  copy("beginnerMode", "hints", "Режим новичка", "Показывать подсказки в правом нижнем углу холста.", "Подсказки следуют вашей раскладке меню. Например, «Эллипс — сослаться». Через текст можно рисовать.", "подсказки обучение фигуры жесты Pie");
+  copy("canvasCursorStyle", "canvas", "Курсор холста", "Указатель для письма, инструментов и перемещения холста.", `Перекрестие — крест 24 × 24 px.
+Полая точка — кольцо диаметром 6 px.
+Заполненная точка — сплошной круг диаметром 6 px.
+Без курсора — скрывает указатель на бумаге. В меню и на ручках рамки действуют собственные указатели.`, "курсор перекрестие точка кольцо заполненная закрашенная скрыть");
+  copy("newDocumentFormat", "defaults", "Формат новых конспектов", "Уже созданные конспекты сохранят свой формат.", formats.map(({ value, label }) => `${label} — ${formatHints[value]}`).join(`
+`), "хранение файлы сжатие json grph конвертер оптимизация");
+  copy("viewportMode", "defaults", "Отрисовка холста", "Для больших страниц рекомендуем автоматический режим.", `Автоматически — Graphite подбирает режим по размеру страницы и масштабу.
+Весь документ — рисовать все штрихи, в том числе за пределами экрана.
+По полям — рисовать целиком поля рядом с видимой областью.
+По штрихам — рисовать только штрихи в окне и у его краёв.
+Проверка границ — искать пропуски при отрисовке по штрихам.`, "скорость память виртуализация svg");
+  copy("showRecoveryNotice", "transfer", "Уведомления о резервных копиях", "При запуске показывать количество копий, которые нужно проверить.", "Graphite проверяет копии в фоне независимо от этой настройки. Посмотреть их можно в разделе «Восстановление».", "копий для проверки резервные копии напоминание сообщение при входе");
+  function copy(id, group, label, description, help, keywords = "", requires) {
+    COPY[id] = { group, label, description, help, keywords, requires };
   }
-  module2.exports = { protectedView };
-});
-
-// engine/storage/jobs.js
-var require_jobs = __commonJS((exports2, module2) => {
-  var { check, bytes, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join, MAGIC } = require_primitives2();
-  var { readDocument, openDocument } = require_reader();
-  var { encodeDocument } = require_writer();
-  var { tagProjection } = require_tag_projection();
-  async function compare(input, format, signal) {
-    input = typeof input === "string" ? utf8(input) : bytes(input);
-    const opened = await openDocument(input, { signal }), tree = await opened.materialize();
-    const from = opened.profile === "compact" ? "compact" : opened.format;
-    const json = from === "json" ? input : utf8(require_primitives2().stringify(tree));
-    const sizes = { json: json.length };
-    let chosen = format === "json" ? json : null, compacted = 0;
-    if ([6, 7].includes(tree.version) && typeof CompressionStream === "function" && typeof DecompressionStream === "function") {
-      for (const mode of ["grph", "compact"]) {
-        const result = await encodeDocument(tree, { profile: mode === "compact" ? "compact" : "exact", signal, verify: true });
-        sizes[mode] = result.bytes.length;
-        if (mode === format) {
-          chosen = result.bytes;
-          compacted = result.stats.compacted;
-        }
-      }
-    }
-    check(chosen, "Невозможно записать выбранный формат", "UNSUPPORTED");
-    const skip = from === format && (from === "json" || opened.major === 2 && chosen.length >= input.length);
-    return { from, sizes, compacted, skip, targetBytes: skip ? input.length : chosen.length, after: await sha(skip ? input : chosen) };
+  copy("smoothZoom", "zoom", "Плавный зум", "Мягко приближать и отдалять холст.", "Сглаживает переход к выбранному масштабу. При уменьшении движения масштаб меняется сразу.", "масштаб колесо zoom");
+  copy("zoomSpeed", "zoom", "Скорость зума", "Насколько быстро меняется масштаб при прокрутке.", "Больше — крупнее шаг приближения или отдаления; 1× — обычная скорость.", "масштаб увеличение");
+  copy("smoothScroll", "scroll", "Плавная прокрутка", "Мягко прокручивать холст колёсиком.", "Сглаживает начало и остановку прокрутки. Системное уменьшение движения имеет приоритет.", "колесо scroll");
+  copy("scrollSpeed", "scroll", "Скорость прокрутки", "Расстояние прокрутки за один шаг колёсика.", "Больше — дальше перемещение за тот же поворот колеса.", "колесо scroll");
+  copy("panSpeed", "pan", "Скорость перемещения", "Чувствительность перемещения холста пером или мышью.", "Больше — холст проходит большее расстояние. Множитель включается после распознавания pan, без скачка камеры.", "pan панорамирование перетаскивание");
+  copy("panInertia", "pan", "Инерция перемещения", "Продолжать движение после отпускания холста.", "Плавное затухание после pan. Новый контакт останавливает движение; уменьшение движения отключает инерцию.", "pan инерция");
+  copy("quickEditEnabled", "tablet", "Быстрое редактирование", "Удерживайте верхнюю кнопку пера или назначенную ей клавишу 250 мс. Если у пера одна боковая кнопка, удерживайте её.", "Пока кнопка нажата, можно соединять и разрезать поля несколькими касаниями. Эскиз переключается коротким нажатием верхней кнопки или двойным нажатием единственной кнопки.", "эскиз перо F8 скрепка ножницы VDB");
+  copy("animations", "motion", "Анимации интерфейса", "Плавные переходы меню и настроек.", "Системное уменьшение движения всегда имеет приоритет. Его изменение учитывается сразу, в том числе в открытом окне.", "движение reduced motion эффекты");
+  copy("appearance.accent", "accent", "Цвет акцента и выделения", "Общий цвет выбора в интерфейсе Graphite.", "Используется в меню, селекторах, меню фигур и других элементах выбора. Выделение основного Pie-menu по умолчанию связано с ним; цвет акцентной ручки настраивается отдельно.", "акцент выделение селектор меню цвет");
+  for (const [page, title] of [["main", "Основной режим"], ["alternative", "Альтернативный режим"]])
+    for (const [key, label] of [["selection", "Выделенный элемент"], ["separator", "Разделяющие линии"], ["cursor", "Курсор"]])
+      copy(`appearance.pie.${page}.${key}`, `pie-${page}`, label, `${title}: цвет темы или точный HEX.`, page === "alternative" ? "Каждый цвет по умолчанию привязан к основному режиму. Изменение цвета отключает только его привязку; включение привязки забывает собственный цвет." : "Цвет применяется сразу к Pie-menu и его предпросмотру. Связанные цвета альтернативного режима следуют за этим значением.", `цвет палитра pie menu ${title} ${label} привязка`);
+  copy("appearance.baseInk", "base-ink", "Цвет базовых штрихов", "Обычная рукопись, включая уже существующие штрихи.", "Меняет отображение штрихов без собственного цвета. Акцентная ручка, комментарии, явно окрашенные штрихи, ссылки, теги и пометки текстовыделителя сохраняют свой цвет. Рисунок и Undo не изменяются.", "цвет чернила рукопись основной базовый");
+  copy("penDefaults.smoothing", "base-ink", "Сглаживание по умолчанию", "Базовое сглаживание новых штрихов.", "0% сохраняет исходную траекторию, 100% даёт максимальное сглаживание; заводское значение — 50%. Обновляет текущую настройку и точку сброса в Pie-menu. Изменение через Pie временно отклоняет перо от этой базы.", "обычный базовый штрих ручка перо smoothing плавность");
+  copy("penDefaults.width", "base-ink", "Толщина по умолчанию", "Базовая толщина в пикселях холста.", "Обновляет текущую толщину новых штрихов и отметку значения по умолчанию в Pie-menu. Сброс в Pie возвращает к выбранной здесь базе. Уже написанная рукопись сохраняет собственную толщину.", "обычный базовый штрих ширина ручка перо width");
+  copy("appearance.quickHighlight.color", "quick-highlight", "Цвет быстрого выделения", "Цвет выбранной рукописи при следующем действии.", "Быстрое выделение перекрашивает выбранные штрихи и применяет заданное утолщение. Существующие выделения сохраняют свой цвет; действие отменяется одним Undo.", "цвет быстро выделить акцент волна", undefined);
+  copy("appearance.quickHighlight.increase", "quick-highlight", "Утолщение быстрого выделения", "На сколько процентов утолщать выбранные штрихи.", "Применяется при следующем быстром выделении относительно собственной ширины штриха. 0% меняет только цвет. Существующие выделения не пересчитываются.", "ширина толщина быстро выделить");
+  copy("appearance.accentInk", "accent-ink", "Цвет акцентной ручки", "Цвет новых акцентных штрихов и значка ручки.", "По умолчанию используется красный цвет текущей темы. Новые штрихи сохраняют выбранный цвет при начале контакта; уже написанные акцентные штрихи не перекрашиваются.", "цвет акцент красный ручка перо");
+  copy("newCanvasMode", "paper", "Бумага новых рисунков", "С какой бумагой создавать следующий рисунок.", `Лист с сеткой — страница с клетками.
+Свободное полотно — неограниченный холст с точками.
+У существующего документа собственная бумага; выбор здесь её не меняет.`, "лист сетка точки полотно формат");
+  copy("automaticFormatting", "automatic", "Автоформатирование", "Преобразовывать новые штрихи в геометрию и символы.", "При выключении сохраняется исходная рукопись. Навигация, инструменты и готовые объекты остаются доступны. Жест стрелки и штриховое удаление управляются собственными переключателями.", "распознавание сырые чернила raw ink");
+  var automatic = ["automaticFormatting", "Автоформатирование выключено. Значение сохранено для следующего включения."];
+  copy("recognizeLines", "lines", "Распознавать линии", "Выпрямлять подходящие свободные штрихи.", "Выключите, если короткие элементы письма слишком часто превращаются в прямые.", "прямая", automatic);
+  copy("lineSensitivity", "lines", "Чувствительность линий", "Насколько неровный штрих может стать прямой.", "Больше — мягче допуски, больше штрихов распознаётся. Меньше — требуется более ровное движение.", "точность допуск", ["recognizeLines", "Распознавание линий выключено."]);
+  copy("lineMinVoxels", "lines", "Минимальная длина линии", "Не выпрямлять штрихи короче заданного числа клеток.", "Длина равна значению × размер клетки текущего документа. Больше — меньше коротких случайных линий. Это не экранные пиксели.", "длина ячейки воксели", ["recognizeLines", "Распознавание линий выключено."]);
+  for (const [id, label, desc, help] of [
+    ["recognizeRectangles", "Распознавать прямоугольники", "Замыкать подходящие штрихи в прямоугольную рамку.", "Включает рамки, собранные из нескольких сторон."],
+    ["recognizeAngles", "Распознавать углы", "Выпрямлять углы и незамкнутые прямоугольные контуры.", "Полезно для схем. Выключите, если угловатые буквы слишком часто становятся геометрией."],
+    ["recognizeEllipses", "Распознавать эллипсы", "Преобразовывать замкнутые овальные контуры.", "Подходит для выделения и контейнеров вокруг рукописи."],
+    ["recognizeWaves", "Распознавать волны", "Распознавать волнообразное подчёркивание.", "Распознанная волна может открывать настроенное меню действий над содержимым."]
+  ])
+    copy(id, "shapes", label, desc, help, "фигура геометрия", automatic);
+  copy("ellipseSensitivity", "shapes", "Чувствительность эллипсов", "Допуск к неровности овального контура.", "Больше — мягче требования к эллипсу. Меньше — меньше случайных овалов в рукописи.", "овал точность", ["recognizeEllipses", "Распознавание эллипсов выключено."]);
+  for (const [id, label, parent] of [["rectanglePreset", "Точность прямоугольников", "recognizeRectangles"], ["cornerPreset", "Точность углов", "recognizeAngles"], ["wavePreset", "Точность волн", "recognizeWaves"]])
+    copy(id, "shapes", label, "Выберите, насколько точно нужно рисовать фигуру.", `Строго — меньше случайных преобразований.
+Стандартно — привычные допуски.
+Мягко — больше допустимых отклонений.`, "пресет строго стандартно мягко", [parent, "Распознавание этой фигуры выключено."]);
+  copy("geometrySnap", "snapping", "Привязка геометрии", "Соединять близкие концы линий и стороны фигур.", "Помогает строить цельные схемы. Действует на новую геометрию.", "магнит соединение", automatic);
+  copy("gridSnap", "snapping", "Привязка к сетке", "Выравнивать новую геометрию по клеткам бумаги.", "Действует на бумаге с сеткой и использует клетку текущего документа.", "магнит клетка", automatic);
+  copy("arrowGestures", "gestures", "Жест стрелки", "Соединять линию и наконечник в одну стрелку.", "Распознаёт подходящие последовательные штрихи независимо от общего автоформатирования. Уже готовые стрелки сохраняются.", "наконечник");
+  copy("scratchErase", "eraser", "Штриховое удаление", "Удалять чернила зигзагом поверх них.", "Отмена доступна через Undo. Жест имеет собственный переключатель и работает независимо от общего автоформатирования.", "штриховой ластик зачёркивание зигзаг undo");
+  copy("scratchSensitivity", "eraser", "Чувствительность распознавания", "Сдвиньте влево, если ластик срабатывает при письме, или вправо, если он редко распознаёт штриховку.", "При 75% и выше может хватить пяти ровных разворотов пера. 0% — самый строгий режим. Чтобы отключить жест, выключите «Штриховое удаление».", "чувствительность ластика штриховка жест зигзаг удаление порог ритм", ["scratchErase", "Штриховое удаление выключено. Значение сохранено для следующего включения."]);
+  copy("pieMenu.minPressure", "pressure", "Порог давления", "Нажим, с которого начинается активация Pie.", "Больше — нужно сильнее нажать. Меньше — легче открыть меню, но выше риск случайного вызова.", "нажим порог");
+  copy("pieMenu.maxPressure", "pressure", "Давление максимальной скорости", "Нажим, при котором индикатор заполняется быстрее всего.", "Между нижним и верхним порогами время заполнения плавно сокращается. Верхний порог всегда выше нижнего.", "нажим максимум");
+  copy("pieMenu.mousePressure", "pressure", "Давление для мыши", "Нажим мыши в тестовом поле и на настоящем холсте.", "Удерживайте левую кнопку без движения для вызова Pie-menu. Перо продолжает использовать своё реальное давление. Значение ниже порога не открывает меню ни в тестовом поле, ни на холсте.", "мышь давление mouse нажим тест");
+  copy("pieMenu.holdDelayMs", "timing", "Выдержка перед заполнением", "Как долго спокойно удерживать перо до индикатора.", "Больше — меньше случайных вызовов во время письма. Меньше — меню начинает открываться раньше.", "тихая выдержка задержка удержание");
+  copy("pieMenu.slowMs", "timing", "Заполнение при пороге", "Время заполнения при минимальном рабочем нажиме.", "Больше — медленнее открытие при слабом нажиме. Время при максимальном нажиме не может быть больше этого значения.", "загрузка медленно длительность");
+  copy("pieMenu.fastMs", "timing", "Заполнение при максимуме", "Время заполнения при сильном рабочем нажиме.", "Больше — медленнее открытие при сильном нажиме. Значение ограничено временем заполнения при пороге.", "загрузка быстро длительность");
+  copy("pieMenu.holdDeadZonePx", "zones", "Смещение во время выдержки", "Насколько можно сдвинуть перо до появления индикатора.", "Больше — легче удержать жест при дрожании руки. Меньше — движение быстрее отменяет выдержку. Единица — CSS px независимо от масштаба холста.", "зона тихой выдержки дрожание");
+  copy("pieMenu.loadDeadZonePx", "zones", "Смещение при заполнении", "Допустимое движение, пока заполняется индикатор.", "Больше — терпимее к движению пера. Меньше — проще продолжить письмо вместо открытия меню.", "зона загрузки мёртвая зона");
+  copy("pieMenu.menuDeadZonePx", "zones", "Нейтральный центр меню", "Радиус, внутри которого сектор не выбирается.", "Больше — проще отменить выбор возвращением в центр, но нужно дальше отвести перо к сектору.", "зона центра меню радиус отмена");
+  copy("symbols.mode", "automatic", "Режим форматирования", "Выберите «Автоматически» или «Предлагать», чтобы открыть калибровку символов.", `Автоматически — заменять уверенно распознанные символы.
+Предлагать — подтверждать предложение вручную.
+Выключено — сохранять рукопись символов. Геометрия остаётся доступной.`, "auto suggest off значки символы калибровка бета β", automatic);
+  copy("symbols.sensitivity", "symbols", "Чувствительность символов", "Насколько написание может отличаться от образцов.", "Больше — шире допуски и больше совпадений; возможны ложные срабатывания. Меньше — строже сходство.", "порог точность сходство");
+  copy("symbols.gestureMode", "verification", "Проверка движений", "Учитывать порядок и направление штрихов.", `Выключено — не использовать порядок движений при сравнении.
+Проверять — отклонять противоречащий жест.
+Мягко — учитывать жест в оценке.`, "veto soft порядок написание");
+  copy("symbols.standaloneBullets", "verification", "Отдельные буллеты", "Распознавать маленькие буллеты вне списка.", "Включите для одиночных точек и кружков. Для буллетов в списке и вне его ширина и высота ограничены 20 px холста.", "точка кружок список");
+  copy("pressureSource", "input", "Источник давления", "Откуда получать нажим пера.", `Автоматически — Pointer Events без запуска Windows helper.
+Pointer Events — обычный ввод.
+Windows native — дополнительный Raw Input helper, включаемый явно на Windows. При его недоступности продолжают работать Pointer Events.`, "native raw input pointer windows драйвер");
+  copy("pieMenu.huionFix", "compatibility", "Huion Fix", "Восстанавливаться после ложных отрывов пера.", "Помогает при запоздавших событиях нижней кнопки или назначенной клавиши и разрывах контакта у некоторых драйверов Huion. Включайте при таких симптомах.", "драйвер false lift space pan");
+  copy("showVdb", "diagnostics", "Показывать VDB", "Показывать поля и связи постоянно, в том числе во время письма.", "Если выключено, поля видны только при трансформации и работе с инструментами «Ножницы», «Скрепка» и «Раздвинуть». Скрытые поля продолжают рассчитываться и объединяться.", "показывать границы полей диагностика контур область");
+  copy("cellSize", "field", "Размер клетки VDB", "Размер ячейки, по которой строится поле чернил.", "Меньше — точнее поле, больше — грубее объединение и границы. Клетка меняет шаг сетки и привязки. Ширина нового листа A4 всегда 640 px.", "воксель сетка");
+  copy("paddingCells", "field", "Отступ границы поля", "На сколько клеток расширять поле вокруг чернил.", "Больше — свободнее граница вокруг содержимого. Это не поля страницы и не масштабирование чернил.", "padding граница");
+  copy("smoothingCells", "field", "Сглаживание поля VDB", "Закрывать небольшие провалы в занятости поля.", "Больше — более цельная область. Это обработка клеток поля, а не сглаживание траектории пера.", "smoothing морфология");
+  copy("blockingMaxGapCells", "field", "Заполнение промежутков", "Максимальный промежуток между клетками для заполнения.", "Больше — поле может перекрывать более широкие внутренние щели. 0 отключает этот этап.", "максимальная щель blocking gap");
+  copy("clusterXRadiusFast", "clustering", "Горизонталь: быстрое письмо", "Допустимое расстояние между быстро написанными штрихами.", "Больше — объединять более далёкие штрихи. Используется при паузе не больше «Границы быстрого письма».", "радиус x быстро fast");
+  copy("clusterXRadiusSlow", "clustering", "Горизонталь: после паузы", "Допустимое расстояние после более длинной паузы.", "Больше — легче продолжить прежнее поле после остановки. Действует совместно с вертикальным радиусом.", "радиус x медленно slow");
+  copy("clusterYRadius", "clustering", "Вертикальное расстояние", "Допустимый разрыв по вертикали при объединении.", "Больше — объединять более разнесённые по высоте штрихи. Слишком большое значение может сближать соседние строки.", "вертикальный радиус y");
+  copy("fastTimeGapMs", "clustering", "Граница быстрого письма", "Пауза, до которой используется радиус быстрого письма.", "Больше — дольше использовать fast-радиус. Результат зависит от обоих горизонтальных радиусов; увеличение не всегда усиливает объединение.", "быстрая пауза интервал время");
+  copy("lineTolerancePx", "rows", "Допуск строки", "Допустимое различие нижних уровней штрихов одной строки.", "Больше — свободнее объединение неровного письма в строки. Меньше — строже разделение соседних уровней.", "baseline базовая линия");
+  var APPLY_LABELS = { presentation: "Сразу", startup: "При следующем запуске Graphite", "new-document": "Для новых рисунков", "next-batch": "Со следующего пакета распознавания", "next-gesture": "Со следующего жеста", "next-action": "Со следующего действия", "idle-input": "После завершения ввода" };
+  function presentation(descriptor) {
+    return { ...descriptor, ...COPY[descriptor.id] };
   }
-  async function probe() {
-    const input = new Uint8Array(1024), data = await compress(input);
-    check(data !== input && equal(input, await inflate(data, input.length)), "gzip unavailable", "UNSUPPORTED");
-    const corrupt = data.slice();
-    corrupt[corrupt.length - 8] ^= 1;
-    for (const bad of [corrupt, join([data, data]), data.slice(0, -1)]) {
-      let rejected = false;
-      try {
-        await inflate(bad, input.length);
-      } catch {
-        rejected = true;
-      }
-      check(rejected, "Invalid gzip accepted", "UNSUPPORTED");
-    }
-    return { bytes: input, hash: await sha(input) };
+  function dependency(descriptor, settings) {
+    const item = COPY[descriptor.id];
+    if (descriptor.category === "calibration" && settings.automaticFormatting === false)
+      return "Автоформатирование выключено. Образцы и параметры сохраняются; символы начнут распознаваться после включения.";
+    if (descriptor.category === "ergonomics" && !["automaticFormatting", "arrowGestures"].includes(descriptor.id) && settings.automaticFormatting === false)
+      return automatic[1];
+    if (descriptor.id.startsWith("symbols.") && descriptor.id !== "symbols.mode" && settings.symbols?.mode === "off")
+      return "Распознавание символов выключено. Значение сохранено.";
+    return item?.requires && settings[item.requires[0]] === false ? item.requires[1] : "";
   }
-  async function codecJob({ task, input, format, profile, preserveGeometry }, previous, signal) {
-    if (task === "probe")
-      return probe();
-    if (task === "compare")
-      return compare(input, format, signal);
-    if (task === "scanJSON") {
-      checkJSONTokens(text(input, true));
-      return { hash: await sha(input) };
-    }
-    check(task === "encode" || task === "convert", "Unknown codec operation");
-    const tree = await readDocument(input, { signal });
-    let result;
-    if (format === "grph" || format === "compact") {
-      check(typeof CompressionStream === "function" && typeof DecompressionStream === "function", "Требуется поддержка gzip", "UNSUPPORTED");
-      result = await encodeDocument(tree, { signal, previous, verify: true, profile: format === "compact" ? "compact" : profile, preserveGeometry });
-    } else {
-      check(format === "json", "Unknown output format");
-      const raw = task === "encode" && input instanceof Uint8Array && !equal(input.subarray(0, 8), MAGIC);
-      result = { bytes: raw ? input : utf8(task === "encode" && typeof input === "string" ? input : require_primitives2().stringify(tree)) };
-    }
-    const projection = tagProjection(tree);
-    if (task === "convert" && format === "json") {
-      const restored = await readDocument(result.bytes, { signal });
-      check(equalTree(restored, tree) && equalTree(projection, tagProjection(restored)), "Расхождение после преобразования");
-    }
-    return { ...result, projection, schema: tree.version };
+  function defaultLabel(d) {
+    const value = d.type === "color" ? d.inherit ? d.inherit === "appearance.accent" ? "Из акцента интерфейса" : "Из основного режима" : d.default ? require_color_values().colorLabel(d.default) : "По теме" : d.type === "boolean" ? d.default ? "Включено" : "Выключено" : d.options?.[d.default] ?? String(d.default);
+    return `${value}${d.unit ? ` ${d.unit}` : ""}`;
   }
-  function codecHandler() {
-    const blocks = new Map;
-    let held = 0;
-    return async (message, reply) => {
-      const { id, version, revision, session } = message, stamp = { id, version, revision, session };
-      try {
-        check(version === 1, "Storage protocol mismatch", "UNSUPPORTED");
-        const last = blocks.get(message.previous);
-        const result = await codecJob(message, last?.session === session ? last?.cache : undefined);
-        const { cache, ...value } = result;
-        if (cache) {
-          const size = value.bytes.length + cache.assignments.size * 192;
-          if (size <= 32 * 1024 * 1024) {
-            blocks.set(id, { session, cache, size });
-            held += size;
-            value.token = id;
-            while (held > 64 * 1024 * 1024 || blocks.size > 4) {
-              const key = blocks.keys().next().value;
-              held -= blocks.get(key).size;
-              blocks.delete(key);
-            }
-          }
-        }
-        reply({ ...stamp, value }, value.bytes ? [value.bytes.buffer] : []);
-      } catch (error) {
-        reply({ ...stamp, error: { code: error.code || "INVALID", message: error.message } });
-      }
-    };
-  }
-  module2.exports = { codecJob, codecHandler, probe };
-});
-
-// src/storage/migration.js
-var require_migration = __commonJS((exports2, module2) => {
-  var { check, sha, exact, utf8, stringify, equalTree, bytes, LIMITS } = require_primitives2();
-  var { readDocument, openDocument } = require_reader();
-  var { codecJob } = require_jobs();
-  var { coordinatorFor } = require_session();
-  var { readBytes, isBinary, currentFile } = require_source();
-  var { modeOf } = require_formats();
-  function safePath(value) {
-    const path = String(value || "").trim().replace(/\\/g, "/");
-    check(path && path.split("/").every((s) => s && !s.startsWith(".") && !/[\x00-\x1f:*?"<>|]|[. ]$/.test(s)), "Укажите путь внутри хранилища");
-    return path;
-  }
-  function drawing(path) {
-    return /\.(graphite|gph)$/i.test(path);
-  }
-  var identity = (path) => path.normalize("NFC").toLowerCase();
-  var actions = ["json", "grph", "compact", "export"];
-  function adopt(session, mode, hash, cache = null) {
-    if (!session)
-      return;
-    session.format = mode === "compact" ? "grph" : mode;
-    session.profile = mode === "json" ? undefined : mode === "compact" ? "compact" : "exact";
-    session.hash = hash;
-    session.cache = cache;
-    session.verifiedText = null;
-    session.stats = null;
-  }
-  function freeName(vault, path) {
-    const names = new Set(vault.getFiles().map((f) => identity(f.path)));
-    const ext = path.match(/\.[^./]+$/)?.[0] || "", base = path.slice(0, path.length - ext.length);
-    for (let i = 1;; i++) {
-      const candidate = i === 1 ? path : `${base} ${i}${ext}`;
-      if (!names.has(identity(candidate)) && !vault.getAbstractFileByPath(candidate))
-        return candidate;
-    }
-  }
-  async function createCopy(vault, path, data) {
-    path = safePath(path);
-    check(data.byteLength <= LIMITS.file, "Слишком большой файл. Используйте автономный экспорт.", "LIMIT");
-    const available = freeName(vault, path);
-    check(available === path, `Имя занято. Свободное имя — ${available}`, "CONFLICT");
-    const parent = path.split("/").slice(0, -1).join("/");
-    if (parent && !vault.getAbstractFileByPath(parent))
-      await vault.createFolder(parent);
-    const file = await vault.createBinary(path, exact(data));
-    check(await sha(await readBytes(vault, file)) === await sha(data), "Не удалось подтвердить копию", "IO");
-    return file;
-  }
-
-  class Migration {
-    constructor(plugin) {
-      this.plugin = plugin;
-      this.vault = plugin.app.vault;
-      this.queue = coordinatorFor(this.vault);
-      this.history = this.queue.history;
-    }
-    views() {
-      return this.plugin.app.workspace.getLeavesOfType("graphite-canvas").map((l) => l.view);
-    }
-    owner(file) {
-      return this.views().find((v) => v.file === file && v.session && !v.session.readOnly);
-    }
-    convert(input, format, signal, session, task = "convert") {
-      const message = { task, input, format };
-      return this.queue.codec ? this.queue.codec.run(message, { signal, transfer: true, session: session?.id }) : codecJob(message, null, signal);
-    }
-    files(folder = "", destination) {
-      const prefix = folder ? safePath(folder) + "/" : "";
-      const excluded = [this.vault.configDir, this.history.root, destination].filter(Boolean).map((p) => identity(safePrefix(p)));
-      function safePrefix(p) {
-        return p.replace(/\\/g, "/").replace(/\/$/, "") + "/";
-      }
-      return this.vault.getFiles().filter((f) => drawing(f.path) && f.path.startsWith(prefix) && !f.path.split("/").some((p) => p.startsWith(".")) && !excluded.some((p) => identity(f.path).startsWith(p))).sort((a, b) => a.path.localeCompare(b.path));
-    }
-    async inspect(file, to, signal) {
-      const path = file.path, view = this.owner(file);
-      check(drawing(path) && safePath(path) === path, "Выберите файл Graphite");
-      if (view?.saveTask)
-        await view.saveTask;
-      const data = await readBytes(this.vault, file, signal);
-      const before = await sha(data), from = view?.session.hash === before ? modeOf(view.session) : isBinary(data) ? "grph" : "json";
-      const entry = { path, from, to, before, bytes: data.length, open: !!view, status: "planned" };
-      if (to !== "export" && view && (!view.session || view.session.conflict || view.session.hash !== before || view.dirty || view.drawing || view.saveTask || view.toolHost?.busy))
-        return { ...entry, status: "conflict", error: "Вкладка занята или есть несохранённые изменения" };
-      if (to === "export") {
-        const opened = await openDocument(data, { signal }), result2 = utf8(stringify(await opened.materialize(), true));
-        return { ...entry, from: modeOf(opened), targetBytes: result2.length, after: await sha(result2) };
-      }
-      const { skip, ...result } = await this.convert(data, to, signal, null, "compare");
-      currentFile(this.vault, file, path);
-      return { ...entry, ...result, reload: !!view?.session.stats?.compacted, status: skip ? "skipped" : "planned" };
-    }
-    async plan(files, to, { signal, progress = () => {}, destination } = {}) {
-      check(actions.includes(to), "Неверное направление");
-      if (to === "export")
-        destination = safePath(destination || "");
-      const batch = { id: `${Date.now()}-${crypto.randomUUID()}`, to, destination, entries: [], sequence: 0 };
-      const seen = new Set;
-      for (const file of files) {
-        signal?.throwIfAborted();
-        try {
-          const entry = await this.inspect(file, to, signal);
-          if (to === "export") {
-            entry.target = safePath(`${destination}/${entry.path}.json`);
-            check(!seen.has(identity(entry.target)), "Выходное имя занято", "CONFLICT");
-            seen.add(identity(entry.target));
-            const existing = this.vault.getAbstractFileByPath(entry.target);
-            if (existing) {
-              check(await sha(await readBytes(this.vault, existing, signal)) === entry.after, "Выходное имя занято", "CONFLICT");
-              entry.status = "skipped";
-            } else
-              check(freeName(this.vault, entry.target) === entry.target, "Выходное имя занято", "CONFLICT");
-          }
-          batch.entries.push(entry);
-        } catch (error) {
-          signal?.throwIfAborted();
-          batch.entries.push({ path: file.path, status: error.code === "CONFLICT" ? "conflict" : "failed", error: error.message });
-        }
-        progress(batch.entries.length, files.length, batch);
-      }
-      return batch;
-    }
-    async checkpoint(batch) {
-      await this.history.init();
-      batch.sequence++;
-      const path = this.history.path(batch.id, `batch${batch.sequence % 2}`), a = this.vault.adapter;
-      const value = JSON.stringify(batch);
-      await a.write(path, value);
-      check(await a.read(path) === value, "Не удалось проверить журнал переноса", "IO");
-    }
-    async batches() {
-      const a = this.vault.adapter;
-      if (!a?.list || !await a.exists(this.history.root))
-        return [];
-      const seen = new Map;
-      for (const path of (await a.list(this.history.root)).files) {
-        if (!/\.batch[01]$/.test(path))
-          continue;
-        try {
-          const batch = JSON.parse(await a.read(path));
-          if (this.history.path(batch.id, `batch${batch.sequence % 2}`) !== path || !Array.isArray(batch.entries) || !actions.includes(batch.to))
-            continue;
-          if (!seen.has(batch.id) || seen.get(batch.id).sequence < batch.sequence)
-            seen.set(batch.id, batch);
-        } catch {}
-      }
-      return [...seen.values()].sort((a2, b) => b.id.localeCompare(a2.id));
-    }
-    async apply(entry, batch, signal) {
-      check(drawing(safePath(entry.path)) && entry.to === batch.to, "Некорректная запись плана");
-      const file = this.vault.getAbstractFileByPath(entry.path);
-      check(file, "Исходник перемещён", "CONFLICT");
-      const view = entry.to === "export" ? null : this.owner(file), session = view?.session;
-      const reload = !!session?.stats?.compacted;
-      if (view)
-        check(!view.drawing && !view.toolHost?.busy && !view.saveTask && !view.dirty && !session.conflict && !view.storageBusy, "Вкладка занята", "CONFLICT");
-      if (view)
-        view.storageBusy = true;
-      try {
-        await this.queue.run(file, async () => {
-          const data = await readBytes(this.vault, file, signal), hash = await sha(data);
-          if (entry.to === "export") {
-            check(entry.target === `${safePath(batch.destination)}/${entry.path}.json`, "Некорректный путь экспорта");
-            const existing = this.vault.getAbstractFileByPath(entry.target);
-            if (existing) {
-              check(await sha(await readBytes(this.vault, existing)) === entry.after, "Выходное имя занято", "CONFLICT");
-              return;
-            }
-            check(hash === entry.before, "Источник изменился", "CONFLICT");
-            const bytes2 = utf8(stringify(await readDocument(data, { signal }), true));
-            check(await sha(bytes2) === entry.after, "Изменён план экспорта", "CONFLICT");
-            signal?.throwIfAborted();
-            await createCopy(this.vault, entry.target, bytes2);
-            return;
-          }
-          if (hash === entry.after) {
-            await readDocument(data, { signal });
-            check(entry.backup, "Обнаружена другая копия целевой версии", "CONFLICT");
-            const record = (await this.history.list()).find((r) => r.id === entry.backup && r.operation === batch.id && r.path === entry.path && r.before === entry.before && r.after === hash);
-            check(record, "Не найдена запись переноса", "CONFLICT");
-            await this.history.read(record);
-            if (record.status === "prepared")
-              await this.history.record(record, "verified");
-            if (session && session.hash === entry.before)
-              adopt(session, entry.to, hash);
-            return;
-          }
-          check(hash === entry.before && (!session || session.hash === hash), "Источник изменился", "CONFLICT");
-          const out = await this.convert(data, entry.to, signal, session);
-          const target = await sha(out.bytes);
-          check(!entry.sizes || target === entry.after, "Расчёт изменился. Рассчитайте план заново.", "CONFLICT");
-          entry.after = target;
-          entry.compacted = out.stats?.compacted || 0;
-          const current = () => file.path === entry.path && (!view || view.session === session && view.file === file && !view.dirty && !view.drawing && !view.closing);
-          const result = await this.queue.publish(file, hash, out.bytes, {
-            session,
-            kind: "migration",
-            signal,
-            current,
-            operation: batch.id,
-            onPrepared: async (record) => {
-              entry.backup = record.id;
-              entry.status = "prepared";
-              await this.checkpoint(batch);
-              entry.status = "writing";
-              await this.checkpoint(batch);
-            }
-          });
-          entry.backup = result.record?.id;
-          adopt(session, entry.to, result.hash, out.cache);
-        });
-        if (view && (entry.compacted || reload) && view.session === session)
-          await view.onLoadFile?.(file, { replace: true });
-        await this.plugin.tagIndex?.read(file);
-      } finally {
-        if (view)
-          view.storageBusy = false;
-      }
-    }
-    async run(batch, { signal, progress = () => {} } = {}) {
-      check(!this.running, "Перенос уже выполняется");
-      this.running = true;
-      try {
-        await this.checkpoint(batch);
-        for (const [i, entry] of batch.entries.entries()) {
-          if (signal?.aborted)
-            break;
-          if (!entry.before || !["planned", "prepared", "writing", "failed"].includes(entry.status))
-            continue;
-          while (this.views().some((v) => v.drawing)) {
-            if (signal?.aborted)
-              return batch;
-            await new Promise((resolve) => setTimeout(resolve, 120));
-          }
-          try {
-            await this.apply(entry, batch, signal);
-            entry.status = "verified";
-            delete entry.error;
-          } catch (error) {
-            if (signal?.aborted)
-              break;
-            entry.status = error.code === "CONFLICT" ? "conflict" : "failed";
-            entry.error = error.message;
-          }
-          await this.checkpoint(batch);
-          progress(i + 1, batch.entries.length, batch);
-        }
-        return batch;
-      } finally {
-        this.running = false;
-      }
-    }
-    async rollback(batch, { signal, progress = () => {} } = {}) {
-      check(!this.running && batch.to !== "export", "Откат сейчас недоступен");
-      this.running = true;
-      try {
-        const records = new Map((await this.history.list()).map((e) => [e.id, e]));
-        for (const [i, e] of batch.entries.entries()) {
-          if (signal?.aborted)
-            break;
-          if (!e.backup || e.status === "restored")
-            continue;
-          try {
-            const record = records.get(e.backup);
-            check(record && record.operation === batch.id && record.path === e.path && record.after === e.after && record.before === e.before, "Копия не найдена");
-            const file = this.vault.getAbstractFileByPath(e.path);
-            check(file, "Файл перемещён", "CONFLICT");
-            if (await sha(await readBytes(this.vault, file, signal)) !== record.before)
-              await this.restore(record);
-            e.status = "restored";
-            delete e.error;
-          } catch (error) {
-            if (signal?.aborted)
-              break;
-            e.status = "conflict";
-            e.error = error.message;
-          }
-          await this.checkpoint(batch);
-          progress(i + 1, batch.entries.length, batch);
-        }
-        return batch;
-      } finally {
-        this.running = false;
-      }
-    }
-    async restore(record, destination) {
-      const copy = arguments.length > 1;
-      if (copy)
-        check(drawing(safePath(destination)), "Укажите имя .graphite или .gph");
-      const data = await this.history.read(record), original = await openDocument(data), tree = await original.materialize();
-      if (copy)
-        return createCopy(this.vault, destination, data);
-      check(record.kind === "migration" && record.status === "verified" && drawing(safePath(record.path)), "Выберите проверенную копию переноса");
-      const file = this.vault.getAbstractFileByPath(record.path);
-      check(file, "Файл перемещён", "CONFLICT");
-      const view = this.owner(file), session = view?.session;
-      if (view) {
-        check(!view.dirty && !view.saveTask && !view.drawing && !view.toolHost?.busy && !view.storageBusy && session.hash === record.after, "Сохраните копию рядом", "CONFLICT");
-        view.storageBusy = true;
-      }
-      let reload = false;
-      try {
-        await this.queue.run(file, async () => {
-          const current = await readBytes(this.vault, file);
-          check(await sha(current) === record.after, "После переноса файл изменился. Восстановите копию рядом.", "CONFLICT");
-          const opened = await openDocument(current), saved = await opened.materialize();
-          reload = !equalTree(saved, tree);
-          if (reload) {
-            check(opened.profile === "compact", "Копия не соответствует файлу", "CONFLICT");
-            const approved = await this.convert(data.slice(), "compact");
-            check(equalTree(saved, await readDocument(approved.bytes)), "Копия не соответствует файлу", "CONFLICT");
-          }
-          const result = await this.queue.publish(file, record.after, data, { kind: "rollback", session, current: () => file.path === record.path && (!view || view.session === session && !view.dirty && !view.closing) });
-          adopt(session, modeOf(original), result.hash);
-          await this.history.record(record, "restored");
-        });
-        if (view && reload && view.session === session)
-          await view.onLoadFile?.(file, { replace: true });
-        await this.plugin.tagIndex?.read(file);
-        return file;
-      } finally {
-        if (view)
-          view.storageBusy = false;
-      }
-    }
-    async importJSON(input, path, format) {
-      check(drawing(safePath(path)), "Укажите имя .graphite или .gph");
-      input = typeof input === "string" ? utf8(input) : bytes(input);
-      check(!isBinary(input), "Выберите JSON");
-      return createCopy(this.vault, path, (await this.convert(input.slice(), format)).bytes);
-    }
-    async exportRaw(file, path) {
-      check(/\.bak$/i.test(safePath(path)), "Укажите имя .bak");
-      return createCopy(this.vault, path, await readBytes(this.vault, file));
-    }
-    async exportJSON(file, path, view) {
-      check(/\.json$/i.test(safePath(path)), "Укажите имя .json");
-      check(!view || view.file === file && view.documentLoaded && !view.drawing, "Дождитесь окончания ввода");
-      const raw = view ? view.getViewData() : await readBytes(this.vault, file);
-      return createCopy(this.vault, path, utf8(stringify(await readDocument(raw), true)));
-    }
-  }
-  module2.exports = { Migration, createCopy, safePath, freeName };
-});
-
-// src/storage/codec.js
-var require_codec = __commonJS((exports2, module2) => {
-  var { check, sha, StorageError } = require_primitives2();
-  var { codecJob } = require_jobs();
-
-  class StorageCodec {
-    constructor(createWorker) {
-      this.createWorker = createWorker;
-      this.pending = [];
-      this.counter = 0;
-    }
-    async probe() {
-      if (!this.ready)
-        this.ready = (async () => {
-          try {
-            const result = await this.enqueue({ task: "probe" }, {});
-            check(result.bytes?.length === 1024 && await sha(result.bytes) === result.hash, "Worker integrity check failed");
-            return true;
-          } catch {
-            this.stop();
-            return false;
-          }
-        })();
-      return this.ready;
-    }
-    async run(message, options = {}) {
-      const { signal, previous } = options;
-      signal?.throwIfAborted();
-      if (!this.closed && await this.probe() && !this.closed) {
-        signal?.throwIfAborted();
-        const result = await this.enqueue({ ...message, previous: previous?.token }, options);
-        if (result.token)
-          result.cache = { token: result.token };
-        return result;
-      }
-      return codecJob(message, previous?.blocks ? previous : null, signal);
-    }
-    enqueue(message, { signal, session, revision, priority = 0, transfer = false }) {
-      return new Promise((resolve, reject) => {
-        check(!this.closed, "Worker closed", "IO");
-        signal?.throwIfAborted();
-        const job = { message: { operation: "storage", id: ++this.counter, version: 1, session, revision, ...message }, priority, transfer, signal, resolve, reject };
-        job.cancel = () => {
-          if (this.active === job)
-            this.finish(signal.reason, true);
-          else {
-            const i = this.pending.indexOf(job);
-            if (i >= 0)
-              this.pending.splice(i, 1);
-            reject(signal.reason);
-          }
-        };
-        signal?.addEventListener("abort", job.cancel, { once: true });
-        this.pending.push(job);
-        this.pending.sort((a, b) => b.priority - a.priority);
-        this.next();
-      });
-    }
-    next() {
-      if (this.active || this.closed)
-        return;
-      clearTimeout(this.timer);
-      const job = this.active = this.pending.shift();
-      if (!job) {
-        this.timer = setTimeout(() => this.stop(), 60000);
-        this.timer.unref?.();
-        return;
-      }
-      try {
-        if (!this.worker) {
-          const w = this.worker = this.createWorker();
-          w.on("message", (reply) => {
-            const msg = this.active?.message;
-            if (w !== this.worker || !msg || reply.id !== msg.id)
-              return;
-            if (reply.version !== msg.version || reply.session !== msg.session || reply.revision !== msg.revision)
-              return this.finish(new StorageError("STALE", "Worker reply mismatch"), true);
-            this.finish(reply.error ? Object.assign(Error(reply.error.message), { code: reply.error.code }) : null, false, reply.value);
-          });
-          const lost = () => {
-            if (w === this.worker)
-              this.finish(new StorageError("IO", "Worker недоступен"), true);
-          };
-          w.on("exit", lost);
-          w.on("error", lost);
-        }
-        const { input } = job.message;
-        const transferable = job.transfer && input?.byteOffset === 0 && input.byteLength === input.buffer.byteLength;
-        this.timer = setTimeout(() => this.finish(new StorageError("IO", "Worker timed out"), true), job.message.task === "probe" ? 6000 : 120000);
-        this.worker.postMessage(job.message, transferable ? [input.buffer] : []);
-      } catch (error) {
-        this.finish(error, true);
-      }
-    }
-    finish(error, terminate, value) {
-      const job = this.active;
-      this.active = null;
-      clearTimeout(this.timer);
-      if (terminate)
-        this.stop();
-      if (job) {
-        job.signal?.removeEventListener("abort", job.cancel);
-        if (error)
-          job.reject(error);
-        else
-          job.resolve(value);
-      }
-      this.next();
-    }
-    stop() {
-      const w = this.worker;
-      this.worker = null;
-      w?.terminate();
-    }
-    close() {
-      this.closed = true;
-      const error = new StorageError("IO", "Worker closed");
-      for (const job of this.pending.splice(0)) {
-        job.signal?.removeEventListener("abort", job.cancel);
-        job.reject(error);
-      }
-      this.finish(error, true);
-    }
-  }
-  module2.exports = { StorageCodec };
+  module2.exports = { GROUPS, COPY, APPLY_LABELS, presentation, dependency, defaultLabel, bindingSearch };
 });
 
 // src/settings/option-picker.js
@@ -51662,629 +51032,6 @@ var require_option_picker = __commonJS((exports2, module2) => {
   module2.exports = { OptionPicker, segmented };
 });
 
-// src/settings/overlays.js
-var require_overlays = __commonJS((exports2, module2) => {
-  class SettingsOverlays {
-    constructor(host) {
-      this.host = host;
-      this.entries = [];
-    }
-    open(entry) {
-      this.close(false);
-      this.entries.push(entry);
-    }
-    close(restore = true) {
-      const entry = this.entries.pop();
-      if (!entry)
-        return false;
-      entry.close(restore);
-      return true;
-    }
-    get active() {
-      return this.entries.length > 0;
-    }
-    destroy() {
-      while (this.close(false)) {}
-    }
-  }
-  function isSettingsControl(target) {
-    return !!target?.closest?.("button,input,textarea,select,summary,[role=combobox],[role=listbox],[role=option],[role=switch],[data-settings-keys],[contenteditable=true]");
-  }
-  module2.exports = { SettingsOverlays, isSettingsControl };
-});
-
-// src/symbol-recorder.js
-var require_symbol_recorder = __commonJS((exports2, module2) => {
-  var { Modal, Notice } = require("obsidian");
-  var { ALL_SYMBOLS, enabledSymbols } = require_symbol_catalog();
-  var { MIN_EXAMPLES, sampleCounts, missingCalibration, cleanSample, exportSamples, importSamples } = require_symbol_templates();
-  var { strokePathData } = require_stroke_path();
-  var { OptionPicker } = require_option_picker();
-  var { SettingsOverlays } = require_overlays();
-  var { HudButtonInput } = require_hud_button_input();
-  var NS = "http://www.w3.org/2000/svg";
-
-  class PenRecorder {
-    constructor(container, onChange = () => {}) {
-      this.strokes = [];
-      this.onChange = onChange;
-      this.doc = container.ownerDocument || document;
-      this.svg = this.doc.createElementNS(NS, "svg");
-      this.svg.setAttribute("viewBox", "0 0 384 240");
-      this.svg.setAttribute("class", "graphite-recorder-pad");
-      this.svg.setAttribute("aria-label", "Поле записи символа пером. Завершите все штрихи и нажмите Сохранить пример.");
-      this.svg.setAttribute("role", "img");
-      container.appendChild(this.svg);
-      this.render();
-      this.handlers = {
-        pointerdown: (event) => this.down(event),
-        pointermove: (event) => this.move(event),
-        pointerup: (event) => this.end(event),
-        pointercancel: (event) => this.cancel(event),
-        lostpointercapture: (event) => this.cancel(event)
-      };
-      for (const [name, handler] of Object.entries(this.handlers))
-        this.svg.addEventListener(name, handler);
-    }
-    point(event) {
-      const rect = this.svg.getBoundingClientRect();
-      const scale = Math.max(0.001, Math.min(rect.width / 384, rect.height / 240));
-      return {
-        x: (event.clientX - rect.left - (rect.width - 384 * scale) / 2) / scale,
-        y: (event.clientY - rect.top - (rect.height - 240 * scale) / 2) / scale,
-        pressure: event.pressure > 0 ? event.pressure : 0.5,
-        t: event.timeStamp
-      };
-    }
-    down(event) {
-      if (this.disabled || this.active || event.isPrimary === false || event.button > 0 || event.buttons & 34)
-        return;
-      const point = this.point(event);
-      if (!this.inside(point))
-        return;
-      event.preventDefault();
-      this.pointer = event.pointerId;
-      this.active = [point];
-      this.svg.setPointerCapture(event.pointerId);
-      this.render();
-      this.onChange();
-    }
-    move(event) {
-      if (!this.active || event.pointerId !== this.pointer)
-        return;
-      if (event.buttons & 34) {
-        this.cancel(event);
-        return;
-      }
-      event.preventDefault();
-      const samples = event.getCoalescedEvents?.() || [];
-      for (const sample of samples.length ? samples : [event]) {
-        const point = this.point(sample), last = this.active.at(-1);
-        if (this.inside(point) && Math.hypot(point.x - last.x, point.y - last.y) >= 0.35 && this.active.length < 4096)
-          this.active.push(point);
-      }
-      this.render();
-    }
-    end(event) {
-      if (!this.active || event.pointerId !== this.pointer)
-        return;
-      const point = this.point(event), last = this.active.at(-1);
-      if (this.inside(point) && Math.hypot(point.x - last.x, point.y - last.y) >= 0.35)
-        this.active.push(point);
-      if (this.strokes.length < 12)
-        this.strokes.push(this.active);
-      this.active = null;
-      this.release();
-      this.render();
-      this.onChange();
-    }
-    cancel(event) {
-      if (event.pointerId !== this.pointer)
-        return;
-      this.active = null;
-      this.release();
-      this.render();
-      this.onChange();
-    }
-    inside(point) {
-      return point.x >= 0 && point.x <= 384 && point.y >= 0 && point.y <= 240;
-    }
-    release() {
-      const pointer = this.pointer;
-      this.pointer = null;
-      if (pointer !== null && pointer !== undefined && this.svg.hasPointerCapture(pointer))
-        this.svg.releasePointerCapture(pointer);
-    }
-    clear() {
-      this.active = null;
-      this.release();
-      this.strokes = [];
-      this.render();
-      this.onChange();
-    }
-    undo() {
-      if (!this.active) {
-        this.strokes.pop();
-        this.render();
-        this.onChange();
-      }
-    }
-    render() {
-      this.svg.replaceChildren();
-      const grid = this.doc.createElementNS(NS, "path");
-      grid.setAttribute("class", "graphite-recorder-grid");
-      let data = "";
-      for (let x = 16;x < 384; x += 16)
-        data += `M${x} 0V240 `;
-      for (let y = 16;y < 240; y += 16)
-        data += `M0 ${y}H384 `;
-      grid.setAttribute("d", data);
-      this.svg.appendChild(grid);
-      for (const points of this.strokes.concat(this.active ? [this.active] : [])) {
-        const path = this.doc.createElementNS(NS, "path");
-        path.setAttribute("class", "graphite-stroke");
-        path.setAttribute("d", strokePathData(points, true));
-        this.svg.appendChild(path);
-      }
-    }
-    destroy() {
-      this.active = null;
-      this.release();
-      for (const [name, handler] of Object.entries(this.handlers))
-        this.svg.removeEventListener(name, handler);
-    }
-  }
-  function createSymbolRecorder(Parent) {
-    return class SymbolRecorder extends Parent {
-      constructor(app, plugin, options = {}) {
-        super(app);
-        this.plugin = plugin;
-        this.options = options;
-        this.debug = options.debug === true;
-        this.symbols = options.symbols || (this.debug ? ALL_SYMBOLS : [...enabledSymbols(this.settings)]);
-        this.buffers = new Map;
-        this.bindings = [];
-        this.downloads = new Map;
-        this.minimum = this.debug ? 10 : MIN_EXAMPLES;
-        this.index = 0;
-        if (!this.debug && !options.symbols) {
-          const missing = missingCalibration(this.settings);
-          this.index = Math.max(0, this.symbols.indexOf(missing[0]));
-        }
-      }
-      get sampleKey() {
-        return this.debug ? "debugSamples" : "samples";
-      }
-      get settings() {
-        return this.plugin.settingsStore?.value.symbols || this.plugin.symbolSettings || this.plugin.settings?.symbols || {};
-      }
-      get samples() {
-        return (this.plugin.settingsStore?.value.symbols || this.plugin.symbolSettings)[this.sampleKey] || [];
-      }
-      setReadOnly(value) {
-        this.readOnly = value;
-        if (value)
-          this.suspend();
-        this.refreshAvailability();
-      }
-      suspend() {
-        if (this.recorder?.active)
-          this.recorder.cancel({ pointerId: this.recorder.pointer });
-      }
-      stash() {
-        this.suspend();
-        if (this.recorder && this.recordingSymbol)
-          this.buffers.set(this.recordingSymbol, this.recorder.strokes.map((stroke) => stroke.map((point) => ({ ...point }))));
-      }
-      refreshSymbols() {
-        if (this.options.symbols || this.debug || this.closed || this.saving)
-          return;
-        const next = [...enabledSymbols(this.settings)];
-        if (JSON.stringify(next) === JSON.stringify(this.symbols))
-          return;
-        const current = this.symbols[this.index];
-        this.stash();
-        this.symbols = next;
-        this.index = Math.max(0, next.indexOf(current));
-        this.draw();
-      }
-      refreshAvailability() {
-        const disabled = !!(this.readOnly || this.saving);
-        if (this.recorder)
-          this.recorder.disabled = disabled;
-        for (const element of this.contentEl.querySelectorAll?.("button,input,select") || [])
-          element.disabled = disabled;
-        if (this.saveButton)
-          this.saveButton.disabled = disabled || !this.recorder.strokes.length || !!this.recorder.active;
-        this.symbolPicker?.setDisabled(disabled);
-      }
-      onOpen() {
-        this.plugin.refreshBeginnerHints?.(this.contentEl.ownerDocument);
-        this.modalEl?.classList.add("graphite-recorder-modal");
-        this.draw();
-      }
-      draw() {
-        if (this.closed)
-          return;
-        const active = this.contentEl.ownerDocument?.activeElement;
-        const focusSymbol = active === this.symbolPicker?.button, focusAction = active?.dataset?.recorderAction;
-        this.stash();
-        this.symbolPicker?.destroy();
-        this.symbolPicker = null;
-        for (const binding of this.bindings)
-          binding.destroy();
-        this.bindings = [];
-        this.recorder?.destroy();
-        this.recorder = null;
-        this.saveButton = null;
-        const el = this.contentEl;
-        el.empty();
-        el.createEl("h2", { text: this.debug ? "Запись встроенной базы Graphite" : "Персональная калибровка символов" });
-        if (this.debug)
-          el.createEl("p", { text: "Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера." });
-        if (!this.symbols.length) {
-          this.recordingSymbol = null;
-          el.createEl("p", { cls: "graphite-settings-help", text: "Нет выбранных символов. Включите нужные категории и знаки в параметрах калибровки." });
-          return;
-        }
-        const counts = sampleCounts(this.samples);
-        if (this.options.initialCalibration && !this.debug) {
-          const progress = el.createEl("progress");
-          progress.max = this.symbols.length * MIN_EXAMPLES;
-          progress.value = this.symbols.reduce((sum, symbol) => sum + Math.min(MIN_EXAMPLES, counts.get(symbol) || 0), 0);
-          progress.setAttribute("aria-label", "Начальная калибровка символов");
-        }
-        const current = this.symbols[this.index];
-        const controls = el.createDiv({ cls: "graphite-recorder-symbol-row" });
-        this.overlays ||= this.options.overlays || new SettingsOverlays(el);
-        this.symbolPicker = new OptionPicker(controls, { label: "Записываемый символ", options: this.symbols.map((symbol) => {
-          const count = counts.get(symbol) || 0;
-          return { value: symbol, label: `${symbol} · ${count < this.minimum ? `${count}/${this.minimum}` : `${count} ✓`}` };
-        }), value: current, overlays: this.overlays, motionQuery: this.options.motionQuery, setIcon: this.options.setIcon, onChange: (value) => {
-          if (this.saving || this.readOnly)
-            return;
-          this.index = this.symbols.indexOf(value);
-          this.draw();
-        } });
-        controls.createDiv({ cls: "graphite-recorder-glyph", text: current });
-        el.createEl("p", { text: current === "•" ? "Поставьте закрашенную точку в своём обычном размере. Её размер будет проверяться до нормализации." : current === "◦" ? "Нарисуйте маленький пустой буллет в обычном размере; большой O или 0 — другой знак." : current === "⇒" ? "Подходит и слитная стрелка, и ваше обычное написание =>. Чередуйте варианты." : current === "↵" ? "Нарисуйте стрелку сверху вниз с поворотом направо. Наконечник смотрит вправо. Прежние записи с поворотом налево также узнаются." : current === "√" ? "Нарисуйте корень одним непрерывным движением: вниз, длиннее вверх, затем вправо. Допустим короткий вводный штрих." : current === "∞" ? "Нарисуйте горизонтальную восьмёрку одним движением, с пересечением в середине. Два отдельных кружка не подходят." : current === "{" || current === "}" ? "Запишите эту сторону отдельно. Образцы другой скобки не отражаются автоматически." : "Пишите в привычном размере: мелкая сетка — половина клетки, крупная — клетка 32 px. Не требуется обводить знак сверху." });
-        this.recorder = new PenRecorder(el, () => this.refreshAvailability());
-        this.recordingSymbol = current;
-        this.recorder.strokes = this.buffers.get(current) || [];
-        this.recorder.render();
-        const buttons = el.createDiv({ cls: "graphite-recorder-controls" });
-        const button = (text, action, host = buttons) => {
-          const item = host.createEl("button", { text });
-          item.type = "button";
-          item.dataset.recorderAction = text;
-          this.bindings.push(new HudButtonInput(item, { enabled: () => !this.closed && !this.saving && !this.readOnly, activate: action }));
-          return item;
-        };
-        button("Убрать штрих", () => this.recorder.undo());
-        button("Очистить пример", () => this.recorder.clear());
-        this.saveButton = button("Сохранить пример", () => this.saveExample());
-        this.saveButton.classList.add("mod-cta");
-        this.saveButton.disabled = true;
-        button("Предыдущий", () => {
-          this.index = (this.index + this.symbols.length - 1) % this.symbols.length;
-          this.draw();
-        });
-        button("Следующий", () => {
-          this.index = (this.index + 1) % this.symbols.length;
-          this.draw();
-        });
-        button("Следующий недостающий", () => {
-          const counts2 = sampleCounts(this.samples);
-          for (let offset = 1;offset <= this.symbols.length; offset++) {
-            const next = (this.index + offset) % this.symbols.length;
-            if ((counts2.get(this.symbols[next]) || 0) < this.minimum) {
-              this.index = next;
-              this.draw();
-              break;
-            }
-          }
-        });
-        button("Удалить последний пример", async () => {
-          const key = this.sampleKey;
-          const index = this.samples.findLastIndex((sample) => sample.symbol === current);
-          if (index < 0)
-            return;
-          const samples = this.samples.slice();
-          samples.splice(index, 1);
-          try {
-            this.saving = true;
-            this.refreshAvailability();
-            await this.plugin.updateSymbolSettings({ [key]: samples });
-            this.draw();
-          } catch (error) {
-            new Notice(`Не удалось удалить пример: ${error.message}`);
-          } finally {
-            this.saving = false;
-            if (!this.closed) {
-              this.refreshSymbols();
-              this.refreshAvailability();
-            }
-          }
-        });
-        const files = el.createEl("details", { cls: "graphite-recorder-files" });
-        files.createEl("summary", { text: "Импорт и экспорт образцов" });
-        button("Экспорт JSON", () => this.export(), files);
-        const input = files.createEl("input", { type: "file", attr: { accept: ".json,application/json", "aria-label": "Импорт JSON-базы" } });
-        input.addEventListener("change", async () => {
-          if (this.closed || this.readOnly || this.saving)
-            return;
-          if (!input.files?.[0])
-            return;
-          this.saving = true;
-          this.refreshAvailability();
-          try {
-            const text = await input.files[0].text();
-            if (this.closed || this.readOnly)
-              return;
-            const samples = importSamples(text, this.debug ? "recorded" : "personal");
-            const key = this.sampleKey;
-            const ids = new Set(this.samples.map((sample) => sample.id));
-            await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(samples.filter((sample) => !ids.has(sample.id))) });
-            this.draw();
-          } catch (error) {
-            new Notice(`Не удалось импортировать базу: ${error.message}`);
-          } finally {
-            this.saving = false;
-            if (!this.closed) {
-              this.refreshSymbols();
-              this.refreshAvailability();
-            }
-          }
-        });
-        if (!this.debug && !missingCalibration(this.settings).length) {
-          const finish = button("Завершить калибровку", () => this.close());
-          finish.classList.add("mod-cta");
-        }
-        this.refreshAvailability();
-        const focus = focusSymbol ? this.symbolPicker.button : focusAction ? [...el.querySelectorAll("button")].find((item) => item.dataset.recorderAction === focusAction) : null;
-        if (focus && !focus.disabled)
-          focus.focus?.({ preventScroll: true });
-      }
-      async saveExample() {
-        if (this.closed || this.readOnly || this.saving || !this.recorder || this.recorder.active || !this.recorder.strokes.length)
-          return;
-        const symbol = this.symbols[this.index];
-        const raw = { symbol, strokes: this.recorder.strokes, cellSize: 32 };
-        const sample = cleanSample(raw, this.debug ? "recorded" : "personal");
-        if (!sample) {
-          new Notice("Слишком большой или некорректный образец.");
-          return;
-        }
-        this.saving = true;
-        this.refreshAvailability();
-        try {
-          const key = this.sampleKey;
-          await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(sample) });
-          this.buffers.delete(symbol);
-          this.recorder.strokes = [];
-          const counts = sampleCounts(this.samples);
-          if ((counts.get(symbol) || 0) >= this.minimum) {
-            const next = this.symbols.findIndex((item, index) => index > this.index && (counts.get(item) || 0) < this.minimum);
-            if (next >= 0)
-              this.index = next;
-          }
-          if (!this.closed)
-            this.draw();
-        } catch (error) {
-          new Notice(`Не удалось сохранить пример: ${error.message}`);
-        } finally {
-          this.saving = false;
-          if (!this.closed) {
-            this.refreshSymbols();
-            this.refreshAvailability();
-          }
-        }
-      }
-      export() {
-        const doc = this.contentEl.ownerDocument || document, win = doc.defaultView || globalThis;
-        const blob = new win.Blob([exportSamples(this.samples, this.debug)], { type: "application/json" });
-        const url = win.URL.createObjectURL(blob), link = doc.createElement("a");
-        link.href = url;
-        link.download = this.debug ? "default_templates.json" : "graphite-personal-templates.json";
-        link.click();
-        this.downloads.set(url, win.setTimeout(() => {
-          win.URL.revokeObjectURL(url);
-          this.downloads.delete(url);
-        }, 1000));
-      }
-      onClose() {
-        this.closed = true;
-        this.symbolPicker?.destroy();
-        for (const binding of this.bindings)
-          binding.destroy();
-        if (!this.options.overlays)
-          this.overlays?.destroy();
-        const win = this.contentEl.ownerDocument.defaultView;
-        for (const [url, timer] of this.downloads) {
-          win.clearTimeout(timer);
-          win.URL.revokeObjectURL(url);
-        }
-        this.downloads.clear();
-        this.recorder?.destroy();
-        this.contentEl.empty();
-        if (this.plugin.symbolRecorder === this)
-          this.plugin.symbolRecorder = null;
-        this.plugin.refreshBeginnerHints?.(this.contentEl.ownerDocument);
-      }
-    };
-  }
-  var SymbolRecorderModal = createSymbolRecorder(Modal);
-  function mountSymbolRecorder(container, plugin, options = {}) {
-    const Panel = createSymbolRecorder(class {
-      constructor() {
-        this.contentEl = container;
-      }
-      close() {
-        if (this.options.onClose)
-          this.options.onClose();
-        else
-          this.onClose();
-      }
-    });
-    const panel = new Panel(plugin.app, plugin, options);
-    panel.onOpen();
-    return panel;
-  }
-  module2.exports = { PenRecorder, SymbolRecorderModal, mountSymbolRecorder };
-});
-
-// src/settings/presentation.js
-var require_presentation = __commonJS((exports2, module2) => {
-  var { bindingLabel } = require_binding_codes();
-  var { INPUT_FIELDS, singleButton } = require_input_profile();
-  var { formats, hints: formatHints } = require_formats();
-  var GROUPS = {
-    storage: [["defaults", "Конспекты"], ["document", "Открытый конспект"], ["transfer", "Перенос и восстановление"]],
-    controls: [["tablet", "Планшет и перо"], ["touch", "Сенсорный экран"], ["zoom", "Масштабирование"], ["eraser", "Ластик"], ["scroll", "Прокрутка"], ["pan", "Перемещение холста"], ["hints", "Подсказки"], ["diagnostics", "Диагностика"]],
-    appearance: [["motion", "Движение интерфейса"], ["canvas", "Холст"], ["accent", "Акцент интерфейса"], ["pie-main", "Pie-menu"], ["pie-alternative", "Pie-menu · альтернативный режим"], ["base-ink", "Базовые штрихи"], ["quick-highlight", "Быстрое выделение"], ["accent-ink", "Акцентная ручка"], ["paper", "Бумага"]],
-    pie: [["pressure", "Давление"], ["timing", "Выдержка и заполнение"], ["zones", "Мёртвые зоны"]],
-    ergonomics: [["automatic", "Автоформатирование"], ["lines", "Линии"], ["shapes", "Фигуры"], ["snapping", "Привязки"], ["gestures", "Жесты"]],
-    calibration: [["symbols", "Распознавание символов"], ["verification", "Проверка написания"]],
-    system: [["profile", "Планшет"], ["input", "Давление пера"], ["compatibility", "Совместимость"]],
-    vdb: [["diagnostics", "Отображение"], ["field", "Построение полей"], ["clustering", "Объединение штрихов"], ["rows", "Строки"]]
-  };
-  var COPY = {};
-  var inputGroups = { profile: "profile", lower: "tablet", upper: "tablet", eraser: "tablet", nativeDiagnostics: "diagnostics" };
-  var inputKeywords = {
-    profile: "планшет перо универсальный Huion Microsoft Surface Wacom однокнопочное",
-    tablet: "планшет перо",
-    touch: "сенсорный экран касания жесты",
-    diagnostics: "диагностика ввода HID Windows Native"
-  };
-  for (const [key, label, description, options] of INPUT_FIELDS) {
-    const group = inputGroups[key] || "touch";
-    copy(`input.${key}`, group, label, description, [
-      `${description} Настройка применяется после завершения жеста на этом устройстве.`,
-      ...Object.entries(key === "profile" ? options : {}).map(([profile, name]) => `${name} — ${singleButton({ profile }) ? "одна боковая кнопка." : "две боковые кнопки."}`)
-    ].join(`
-`), inputKeywords[group]);
-  }
-  function bindingSearch(input) {
-    return {
-      id: "input.bindings",
-      category: "controls",
-      label: singleButton(input) ? "Клавиши управления с клавиатуры" : "Клавиши пера",
-      description: "Клавиши пера настроить клавиши обучить раскладку обучение назначение клавиш привязка кнопок планшет драйвер клавиатура нижняя кнопка пера верхняя кнопка пера",
-      keywords: `input.lower input.upper F9 F8 пробел Space Num Lock ${input.lower} ${input.upper} ${bindingLabel(input.lower)} ${bindingLabel(input.upper)}`
-    };
-  }
-  COPY["input.profile"].note = "Выбранный профиль может изменить список настроек на вкладке «Управление».";
-  copy("beginnerMode", "hints", "Режим новичка", "Показывать подсказки в правом нижнем углу холста.", "Подсказки следуют вашей раскладке меню. Например, «Эллипс — сослаться». Через текст можно рисовать.", "подсказки обучение фигуры жесты Pie");
-  copy("canvasCursorStyle", "canvas", "Курсор холста", "Указатель для письма, инструментов и перемещения холста.", `Перекрестие — крест 24 × 24 px.
-Полая точка — кольцо диаметром 6 px.
-Заполненная точка — сплошной круг диаметром 6 px.
-Без курсора — скрывает указатель на бумаге. В меню и на ручках рамки действуют собственные указатели.`, "курсор перекрестие точка кольцо заполненная закрашенная скрыть");
-  copy("newDocumentFormat", "defaults", "Формат новых конспектов", "Уже созданные конспекты сохранят свой формат.", formats.map(({ value, label }) => `${label} — ${formatHints[value]}`).join(`
-`), "хранение файлы сжатие json grph конвертер оптимизация");
-  copy("viewportMode", "defaults", "Отрисовка холста", "Для больших страниц рекомендуем автоматический режим.", `Автоматически — Graphite подбирает режим по размеру страницы и масштабу.
-Весь документ — рисовать все штрихи, в том числе за пределами экрана.
-По полям — рисовать целиком поля рядом с видимой областью.
-По штрихам — рисовать только штрихи в окне и у его краёв.
-Проверка границ — искать пропуски при отрисовке по штрихам.`, "скорость память виртуализация svg");
-  copy("showRecoveryNotice", "transfer", "Уведомления о резервных копиях", "При запуске показывать количество копий, которые нужно проверить.", "Graphite проверяет копии в фоне независимо от этой настройки. Посмотреть их можно в разделе «Восстановление».", "копий для проверки резервные копии напоминание сообщение при входе");
-  function copy(id, group, label, description, help, keywords = "", requires) {
-    COPY[id] = { group, label, description, help, keywords, requires };
-  }
-  copy("smoothZoom", "zoom", "Плавный зум", "Мягко приближать и отдалять холст.", "Сглаживает переход к выбранному масштабу. При уменьшении движения масштаб меняется сразу.", "масштаб колесо zoom");
-  copy("zoomSpeed", "zoom", "Скорость зума", "Насколько быстро меняется масштаб при прокрутке.", "Больше — крупнее шаг приближения или отдаления; 1× — обычная скорость.", "масштаб увеличение");
-  copy("smoothScroll", "scroll", "Плавная прокрутка", "Мягко прокручивать холст колёсиком.", "Сглаживает начало и остановку прокрутки. Системное уменьшение движения имеет приоритет.", "колесо scroll");
-  copy("scrollSpeed", "scroll", "Скорость прокрутки", "Расстояние прокрутки за один шаг колёсика.", "Больше — дальше перемещение за тот же поворот колеса.", "колесо scroll");
-  copy("panSpeed", "pan", "Скорость перемещения", "Чувствительность перемещения холста пером или мышью.", "Больше — холст проходит большее расстояние. Множитель включается после распознавания pan, без скачка камеры.", "pan панорамирование перетаскивание");
-  copy("panInertia", "pan", "Инерция перемещения", "Продолжать движение после отпускания холста.", "Плавное затухание после pan. Новый контакт останавливает движение; уменьшение движения отключает инерцию.", "pan инерция");
-  copy("quickEditEnabled", "tablet", "Быстрое редактирование", "Удерживайте верхнюю кнопку пера или назначенную ей клавишу 250 мс. Если у пера одна боковая кнопка, удерживайте её.", "Пока кнопка нажата, можно соединять и разрезать поля несколькими касаниями. Эскиз переключается коротким нажатием верхней кнопки или двойным нажатием единственной кнопки.", "эскиз перо F8 скрепка ножницы VDB");
-  copy("animations", "motion", "Анимации интерфейса", "Плавные переходы меню и настроек.", "Системное уменьшение движения всегда имеет приоритет. Его изменение учитывается сразу, в том числе в открытом окне.", "движение reduced motion эффекты");
-  copy("appearance.accent", "accent", "Цвет акцента и выделения", "Общий цвет выбора в интерфейсе Graphite.", "Используется в меню, селекторах, меню фигур и других элементах выбора. Выделение основного Pie-menu по умолчанию связано с ним; цвет акцентной ручки настраивается отдельно.", "акцент выделение селектор меню цвет");
-  for (const [page, title] of [["main", "Основной режим"], ["alternative", "Альтернативный режим"]])
-    for (const [key, label] of [["selection", "Выделенный элемент"], ["separator", "Разделяющие линии"], ["cursor", "Курсор"]])
-      copy(`appearance.pie.${page}.${key}`, `pie-${page}`, label, `${title}: цвет темы или точный HEX.`, page === "alternative" ? "Каждый цвет по умолчанию привязан к основному режиму. Изменение цвета отключает только его привязку; включение привязки забывает собственный цвет." : "Цвет применяется сразу к Pie-menu и его предпросмотру. Связанные цвета альтернативного режима следуют за этим значением.", `цвет палитра pie menu ${title} ${label} привязка`);
-  copy("appearance.baseInk", "base-ink", "Цвет базовых штрихов", "Обычная рукопись, включая уже существующие штрихи.", "Меняет отображение штрихов без собственного цвета. Акцентная ручка, комментарии, явно окрашенные штрихи, ссылки, теги и пометки текстовыделителя сохраняют свой цвет. Рисунок и Undo не изменяются.", "цвет чернила рукопись основной базовый");
-  copy("penDefaults.smoothing", "base-ink", "Сглаживание по умолчанию", "Базовое сглаживание новых штрихов.", "0% сохраняет исходную траекторию, 100% даёт максимальное сглаживание; заводское значение — 50%. Обновляет текущую настройку и точку сброса в Pie-menu. Изменение через Pie временно отклоняет перо от этой базы.", "обычный базовый штрих ручка перо smoothing плавность");
-  copy("penDefaults.width", "base-ink", "Толщина по умолчанию", "Базовая толщина в пикселях холста.", "Обновляет текущую толщину новых штрихов и отметку значения по умолчанию в Pie-menu. Сброс в Pie возвращает к выбранной здесь базе. Уже написанная рукопись сохраняет собственную толщину.", "обычный базовый штрих ширина ручка перо width");
-  copy("appearance.quickHighlight.color", "quick-highlight", "Цвет быстрого выделения", "Цвет выбранной рукописи при следующем действии.", "Быстрое выделение перекрашивает выбранные штрихи и применяет заданное утолщение. Существующие выделения сохраняют свой цвет; действие отменяется одним Undo.", "цвет быстро выделить акцент волна", undefined);
-  copy("appearance.quickHighlight.increase", "quick-highlight", "Утолщение быстрого выделения", "На сколько процентов утолщать выбранные штрихи.", "Применяется при следующем быстром выделении относительно собственной ширины штриха. 0% меняет только цвет. Существующие выделения не пересчитываются.", "ширина толщина быстро выделить");
-  copy("appearance.accentInk", "accent-ink", "Цвет акцентной ручки", "Цвет новых акцентных штрихов и значка ручки.", "По умолчанию используется красный цвет текущей темы. Новые штрихи сохраняют выбранный цвет при начале контакта; уже написанные акцентные штрихи не перекрашиваются.", "цвет акцент красный ручка перо");
-  copy("newCanvasMode", "paper", "Бумага новых рисунков", "С какой бумагой создавать следующий рисунок.", `Лист с сеткой — страница с клетками.
-Свободное полотно — неограниченный холст с точками.
-У существующего документа собственная бумага; выбор здесь её не меняет.`, "лист сетка точки полотно формат");
-  copy("automaticFormatting", "automatic", "Автоформатирование", "Преобразовывать новые штрихи в геометрию и символы.", "При выключении сохраняется исходная рукопись. Навигация, инструменты и готовые объекты остаются доступны. Жест стрелки и штриховое удаление управляются собственными переключателями.", "распознавание сырые чернила raw ink");
-  var automatic = ["automaticFormatting", "Автоформатирование выключено. Значение сохранено для следующего включения."];
-  copy("recognizeLines", "lines", "Распознавать линии", "Выпрямлять подходящие свободные штрихи.", "Выключите, если короткие элементы письма слишком часто превращаются в прямые.", "прямая", automatic);
-  copy("lineSensitivity", "lines", "Чувствительность линий", "Насколько неровный штрих может стать прямой.", "Больше — мягче допуски, больше штрихов распознаётся. Меньше — требуется более ровное движение.", "точность допуск", ["recognizeLines", "Распознавание линий выключено."]);
-  copy("lineMinVoxels", "lines", "Минимальная длина линии", "Не выпрямлять штрихи короче заданного числа клеток.", "Длина равна значению × размер клетки текущего документа. Больше — меньше коротких случайных линий. Это не экранные пиксели.", "длина ячейки воксели", ["recognizeLines", "Распознавание линий выключено."]);
-  for (const [id, label, desc, help] of [
-    ["recognizeRectangles", "Распознавать прямоугольники", "Замыкать подходящие штрихи в прямоугольную рамку.", "Включает рамки, собранные из нескольких сторон."],
-    ["recognizeAngles", "Распознавать углы", "Выпрямлять углы и незамкнутые прямоугольные контуры.", "Полезно для схем. Выключите, если угловатые буквы слишком часто становятся геометрией."],
-    ["recognizeEllipses", "Распознавать эллипсы", "Преобразовывать замкнутые овальные контуры.", "Подходит для выделения и контейнеров вокруг рукописи."],
-    ["recognizeWaves", "Распознавать волны", "Распознавать волнообразное подчёркивание.", "Распознанная волна может открывать настроенное меню действий над содержимым."]
-  ])
-    copy(id, "shapes", label, desc, help, "фигура геометрия", automatic);
-  copy("ellipseSensitivity", "shapes", "Чувствительность эллипсов", "Допуск к неровности овального контура.", "Больше — мягче требования к эллипсу. Меньше — меньше случайных овалов в рукописи.", "овал точность", ["recognizeEllipses", "Распознавание эллипсов выключено."]);
-  for (const [id, label, parent] of [["rectanglePreset", "Точность прямоугольников", "recognizeRectangles"], ["cornerPreset", "Точность углов", "recognizeAngles"], ["wavePreset", "Точность волн", "recognizeWaves"]])
-    copy(id, "shapes", label, "Выберите, насколько точно нужно рисовать фигуру.", `Строго — меньше случайных преобразований.
-Стандартно — привычные допуски.
-Мягко — больше допустимых отклонений.`, "пресет строго стандартно мягко", [parent, "Распознавание этой фигуры выключено."]);
-  copy("geometrySnap", "snapping", "Привязка геометрии", "Соединять близкие концы линий и стороны фигур.", "Помогает строить цельные схемы. Действует на новую геометрию.", "магнит соединение", automatic);
-  copy("gridSnap", "snapping", "Привязка к сетке", "Выравнивать новую геометрию по клеткам бумаги.", "Действует на бумаге с сеткой и использует клетку текущего документа.", "магнит клетка", automatic);
-  copy("arrowGestures", "gestures", "Жест стрелки", "Соединять линию и наконечник в одну стрелку.", "Распознаёт подходящие последовательные штрихи независимо от общего автоформатирования. Уже готовые стрелки сохраняются.", "наконечник");
-  copy("scratchErase", "eraser", "Штриховое удаление", "Удалять чернила зигзагом поверх них.", "Отмена доступна через Undo. Жест имеет собственный переключатель и работает независимо от общего автоформатирования.", "штриховой ластик зачёркивание зигзаг undo");
-  copy("scratchSensitivity", "eraser", "Чувствительность распознавания", "Сдвиньте влево, если ластик срабатывает при письме, или вправо, если он редко распознаёт штриховку.", "При 75% и выше может хватить пяти ровных разворотов пера. 0% — самый строгий режим. Чтобы отключить жест, выключите «Штриховое удаление».", "чувствительность ластика штриховка жест зигзаг удаление порог ритм", ["scratchErase", "Штриховое удаление выключено. Значение сохранено для следующего включения."]);
-  copy("pieMenu.minPressure", "pressure", "Порог давления", "Нажим, с которого начинается активация Pie.", "Больше — нужно сильнее нажать. Меньше — легче открыть меню, но выше риск случайного вызова.", "нажим порог");
-  copy("pieMenu.maxPressure", "pressure", "Давление максимальной скорости", "Нажим, при котором индикатор заполняется быстрее всего.", "Между нижним и верхним порогами время заполнения плавно сокращается. Верхний порог всегда выше нижнего.", "нажим максимум");
-  copy("pieMenu.mousePressure", "pressure", "Давление для мыши", "Нажим мыши в тестовом поле и на настоящем холсте.", "Удерживайте левую кнопку без движения для вызова Pie-menu. Перо продолжает использовать своё реальное давление. Значение ниже порога не открывает меню ни в тестовом поле, ни на холсте.", "мышь давление mouse нажим тест");
-  copy("pieMenu.holdDelayMs", "timing", "Выдержка перед заполнением", "Как долго спокойно удерживать перо до индикатора.", "Больше — меньше случайных вызовов во время письма. Меньше — меню начинает открываться раньше.", "тихая выдержка задержка удержание");
-  copy("pieMenu.slowMs", "timing", "Заполнение при пороге", "Время заполнения при минимальном рабочем нажиме.", "Больше — медленнее открытие при слабом нажиме. Время при максимальном нажиме не может быть больше этого значения.", "загрузка медленно длительность");
-  copy("pieMenu.fastMs", "timing", "Заполнение при максимуме", "Время заполнения при сильном рабочем нажиме.", "Больше — медленнее открытие при сильном нажиме. Значение ограничено временем заполнения при пороге.", "загрузка быстро длительность");
-  copy("pieMenu.holdDeadZonePx", "zones", "Смещение во время выдержки", "Насколько можно сдвинуть перо до появления индикатора.", "Больше — легче удержать жест при дрожании руки. Меньше — движение быстрее отменяет выдержку. Единица — CSS px независимо от масштаба холста.", "зона тихой выдержки дрожание");
-  copy("pieMenu.loadDeadZonePx", "zones", "Смещение при заполнении", "Допустимое движение, пока заполняется индикатор.", "Больше — терпимее к движению пера. Меньше — проще продолжить письмо вместо открытия меню.", "зона загрузки мёртвая зона");
-  copy("pieMenu.menuDeadZonePx", "zones", "Нейтральный центр меню", "Радиус, внутри которого сектор не выбирается.", "Больше — проще отменить выбор возвращением в центр, но нужно дальше отвести перо к сектору.", "зона центра меню радиус отмена");
-  copy("symbols.mode", "automatic", "Режим форматирования", "Выберите «Автоматически» или «Предлагать», чтобы открыть калибровку символов.", `Автоматически — заменять уверенно распознанные символы.
-Предлагать — подтверждать предложение вручную.
-Выключено — сохранять рукопись символов. Геометрия остаётся доступной.`, "auto suggest off значки символы калибровка бета β", automatic);
-  copy("symbols.sensitivity", "symbols", "Чувствительность символов", "Насколько написание может отличаться от образцов.", "Больше — шире допуски и больше совпадений; возможны ложные срабатывания. Меньше — строже сходство.", "порог точность сходство");
-  copy("symbols.gestureMode", "verification", "Проверка движений", "Учитывать порядок и направление штрихов.", `Выключено — не использовать порядок движений при сравнении.
-Проверять — отклонять противоречащий жест.
-Мягко — учитывать жест в оценке.`, "veto soft порядок написание");
-  copy("symbols.standaloneBullets", "verification", "Отдельные буллеты", "Распознавать маленькие буллеты вне списка.", "Включите для одиночных точек и кружков. Для буллетов в списке и вне его ширина и высота ограничены 20 px холста.", "точка кружок список");
-  copy("pressureSource", "input", "Источник давления", "Откуда получать нажим пера.", `Автоматически — Pointer Events без запуска Windows helper.
-Pointer Events — обычный ввод.
-Windows native — дополнительный Raw Input helper, включаемый явно на Windows. При его недоступности продолжают работать Pointer Events.`, "native raw input pointer windows драйвер");
-  copy("pieMenu.huionFix", "compatibility", "Huion Fix", "Восстанавливаться после ложных отрывов пера.", "Помогает при запоздавших событиях нижней кнопки или назначенной клавиши и разрывах контакта у некоторых драйверов Huion. Включайте при таких симптомах.", "драйвер false lift space pan");
-  copy("showVdb", "diagnostics", "Показывать VDB", "Показывать поля и связи постоянно, в том числе во время письма.", "Если выключено, поля видны только при трансформации и работе с инструментами «Ножницы», «Скрепка» и «Раздвинуть». Скрытые поля продолжают рассчитываться и объединяться.", "показывать границы полей диагностика контур область");
-  copy("cellSize", "field", "Размер клетки VDB", "Размер ячейки, по которой строится поле чернил.", "Меньше — точнее поле, больше — грубее объединение и границы. Клетка меняет шаг сетки и привязки. Ширина нового листа A4 всегда 640 px.", "воксель сетка");
-  copy("paddingCells", "field", "Отступ границы поля", "На сколько клеток расширять поле вокруг чернил.", "Больше — свободнее граница вокруг содержимого. Это не поля страницы и не масштабирование чернил.", "padding граница");
-  copy("smoothingCells", "field", "Сглаживание поля VDB", "Закрывать небольшие провалы в занятости поля.", "Больше — более цельная область. Это обработка клеток поля, а не сглаживание траектории пера.", "smoothing морфология");
-  copy("blockingMaxGapCells", "field", "Заполнение промежутков", "Максимальный промежуток между клетками для заполнения.", "Больше — поле может перекрывать более широкие внутренние щели. 0 отключает этот этап.", "максимальная щель blocking gap");
-  copy("clusterXRadiusFast", "clustering", "Горизонталь: быстрое письмо", "Допустимое расстояние между быстро написанными штрихами.", "Больше — объединять более далёкие штрихи. Используется при паузе не больше «Границы быстрого письма».", "радиус x быстро fast");
-  copy("clusterXRadiusSlow", "clustering", "Горизонталь: после паузы", "Допустимое расстояние после более длинной паузы.", "Больше — легче продолжить прежнее поле после остановки. Действует совместно с вертикальным радиусом.", "радиус x медленно slow");
-  copy("clusterYRadius", "clustering", "Вертикальное расстояние", "Допустимый разрыв по вертикали при объединении.", "Больше — объединять более разнесённые по высоте штрихи. Слишком большое значение может сближать соседние строки.", "вертикальный радиус y");
-  copy("fastTimeGapMs", "clustering", "Граница быстрого письма", "Пауза, до которой используется радиус быстрого письма.", "Больше — дольше использовать fast-радиус. Результат зависит от обоих горизонтальных радиусов; увеличение не всегда усиливает объединение.", "быстрая пауза интервал время");
-  copy("lineTolerancePx", "rows", "Допуск строки", "Допустимое различие нижних уровней штрихов одной строки.", "Больше — свободнее объединение неровного письма в строки. Меньше — строже разделение соседних уровней.", "baseline базовая линия");
-  var APPLY_LABELS = { presentation: "Сразу", startup: "При следующем запуске Graphite", "new-document": "Для новых рисунков", "next-batch": "Со следующего пакета распознавания", "next-gesture": "Со следующего жеста", "next-action": "Со следующего действия", "idle-input": "После завершения ввода" };
-  function presentation(descriptor) {
-    return { ...descriptor, ...COPY[descriptor.id] };
-  }
-  function dependency(descriptor, settings) {
-    const item = COPY[descriptor.id];
-    if (descriptor.category === "calibration" && settings.automaticFormatting === false)
-      return "Автоформатирование выключено. Образцы и параметры сохраняются; символы начнут распознаваться после включения.";
-    if (descriptor.category === "ergonomics" && !["automaticFormatting", "arrowGestures"].includes(descriptor.id) && settings.automaticFormatting === false)
-      return automatic[1];
-    if (descriptor.id.startsWith("symbols.") && descriptor.id !== "symbols.mode" && settings.symbols?.mode === "off")
-      return "Распознавание символов выключено. Значение сохранено.";
-    return item?.requires && settings[item.requires[0]] === false ? item.requires[1] : "";
-  }
-  function defaultLabel(d) {
-    const value = d.type === "color" ? d.inherit ? d.inherit === "appearance.accent" ? "Из акцента интерфейса" : "Из основного режима" : d.default ? require_color_values().colorLabel(d.default) : "По теме" : d.type === "boolean" ? d.default ? "Включено" : "Выключено" : d.options?.[d.default] ?? String(d.default);
-    return `${value}${d.unit ? ` ${d.unit}` : ""}`;
-  }
-  module2.exports = { GROUPS, COPY, APPLY_LABELS, presentation, dependency, defaultLabel, bindingSearch };
-});
-
 // src/settings/beta.svg
 var beta_default = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
   <path d="M5.85 16.1V7.75C5.85 5.07 7.54 3.2 10.15 3.2C12.39 3.2 14 4.64 14 6.68C14 7.79 13.43 8.74 12.45 9.28C13.79 9.8 14.55 10.87 14.55 12.31C14.55 14.48 12.8 15.96 10.46 15.96C9.31 15.96 8.33 15.55 7.65 14.88V16.1A.9.9 0 0 1 5.85 16.1ZM7.65 11.86C7.65 13.25 8.82 14.25 10.34 14.25C11.78 14.25 12.71 13.48 12.71 12.22C12.71 10.94 11.67 10.18 9.98 10.18A.84.84 0 0 1 9.98 8.5C11.37 8.5 12.2 7.78 12.2 6.68C12.2 5.62 11.38 4.91 10.15 4.91C8.63 4.91 7.65 5.99 7.65 7.75Z"/>
@@ -52319,194 +51066,73 @@ var init_beta_icon = __esm(() => {
   outline = beta_default.match(/<path d="([^"]+)"/)[1];
 });
 
-// src/settings/scroll-region.js
-var require_scroll_region = __commonJS((exports2, module2) => {
-  class SettingsScrollRegion {
-    constructor(element, { label } = {}) {
-      this.element = element;
-      this.doc = element.ownerDocument;
-      this.win = this.doc.defaultView;
-      this.listeners = [];
-      element.classList.add("graphite-scroll-region");
-      if (label) {
-        element.setAttribute("aria-label", label);
-        element.tabIndex = 0;
+// src/settings/menu-side-preview.js
+var require_menu_side_preview = __commonJS((exports2, module2) => {
+  var { segmented } = require_option_picker();
+  var { createAlternativeIndicator } = require_alternative_menu();
+  var { ContextMenu } = require_context_menu();
+  var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
+  function menuSideControl(host, panel, controls, d, onChange) {
+    const options = Object.entries(d.options).map(([value, label]) => ({ value, label }));
+    const control = segmented(controls, { label: d.label, options, value: host.store.value.menuSide, onChange });
+    const preview = host.el("div", panel, "graphite-side-preview");
+    preview.setAttribute("role", "img");
+    const scene = host.el("div", preview, "graphite-side-scene");
+    scene.inert = true;
+    scene.setAttribute("aria-hidden", "true");
+    const sample = host.el("div", scene, "graphite-side-sample");
+    const svg = (tag) => host.ownerDoc.createElementNS("http://www.w3.org/2000/svg", tag);
+    const ink = svg("svg"), path = svg("path");
+    ink.setAttribute("viewBox", "-3 0 134 74");
+    path.setAttribute("d", "M0 53 Q16 73 37 36 C74 -22 50 90 82 50 S99 63 128 33");
+    ink.appendChild(path);
+    sample.appendChild(ink);
+    const anchor = host.el("div", sample, "graphite-alternative-anchor is-visible is-open");
+    anchor.appendChild(createAlternativeIndicator(host.ownerDoc));
+    function menu(title, items) {
+      const menu2 = new ContextMenu({ svg: ink, setMenuIcon: host.setIcon }, { label: title, mount: scene, preview: true });
+      menu2.setPage("root", { title, groups: [{ items }] });
+      return menu2;
+    }
+    const root = menu("Штрих", [
+      { action: "color", label: "Цвет", icon: "palette", next: true },
+      { action: "links", label: "Связи", icon: "link", next: true }
+    ]);
+    const child = menu("Цвет", [
+      { action: "blue", label: "Синий", color: "var(--color-blue)" },
+      { action: "green", label: "Зелёный", color: "var(--color-green)" }
+    ]);
+    const { setValue, destroy } = control;
+    let previous;
+    control.finish = () => finishMenuPageTransition(preview);
+    control.setValue = (value) => {
+      setValue(value);
+      if (previous === value)
+        return control;
+      control.finish();
+      const left = value === "left";
+      preview.setAttribute("aria-label", `Индикатор и вложенные меню ${left ? "слева" : "справа"} от штриха`);
+      scene.classList.toggle("graphite-menu-left", left);
+      if (previous) {
+        host.settle?.();
+        playMenuPageTransition(host, preview, [{ element: scene, keyframes: [
+          { opacity: 0, translate: `${left ? 12 : -12}px 0` },
+          { opacity: 1, translate: "0 0" }
+        ] }], () => {});
       }
-      this.frame = this.doc.createElement("div");
-      this.frame.className = "graphite-scroll-frame";
-      element.parentNode.insertBefore(this.frame, element);
-      this.frame.appendChild(element);
-      this.track = this.doc.createElement("div");
-      this.track.className = "graphite-scroll-track";
-      this.track.setAttribute("aria-hidden", "true");
-      this.thumb = this.doc.createElement("div");
-      this.thumb.className = "graphite-scroll-thumb";
-      this.track.appendChild(this.thumb);
-      this.frame.appendChild(this.track);
-      this.listen(element, "scroll", () => this.schedule());
-      this.listen(this.win, "resize", () => this.schedule());
-      this.listen(this.track, "pointerdown", (event) => {
-        if (event.button !== 0 || event.isPrimary === false || this.press)
-          return;
-        event.preventDefault();
-        const rect = this.track.getBoundingClientRect();
-        this.press = { id: event.pointerId, start: event.clientY, top: element.scrollTop, grab: event.target === this.thumb ? event.clientY - this.thumb.getBoundingClientRect().top : this.thumbSize / 2 };
-        try {
-          this.track.setPointerCapture(event.pointerId);
-        } catch {}
-        this.drag(event, rect);
-      });
-      this.listen(this.track, "pointermove", (event) => {
-        if (this.press?.id === event.pointerId)
-          this.drag(event);
-      });
-      for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
-        this.listen(this.track, type, (event) => {
-          if (this.press?.id === event.pointerId)
-            this.release();
-        });
-      this.listen(this.win, "blur", () => this.release());
-      this.resize = this.win.ResizeObserver ? new this.win.ResizeObserver(() => this.schedule()) : null;
-      this.resize?.observe(element);
-      this.resize?.observe(this.frame);
-      this.mutation = this.win.MutationObserver ? new this.win.MutationObserver(() => this.schedule()) : null;
-      this.mutation?.observe(element, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden", "open"] });
-      this.schedule();
-    }
-    listen(target, type, handler) {
-      target.addEventListener?.(type, handler);
-      this.listeners.push(() => target.removeEventListener?.(type, handler));
-    }
-    schedule() {
-      if (this.raf != null || this.destroyed)
-        return;
-      if (!this.win.requestAnimationFrame) {
-        this.refresh();
-        return;
-      }
-      this.raf = this.win.requestAnimationFrame(() => {
-        this.raf = null;
-        this.refresh();
-      });
-    }
-    refresh() {
-      const el = this.element, height = el.clientHeight, total = el.scrollHeight;
-      if (!height || !total) {
-        this.track.hidden = true;
-        return;
-      }
-      this.track.hidden = total <= height + 1;
-      this.max = total - height;
-      this.length = Math.max(0, this.frame.clientHeight - 8);
-      this.thumbSize = Math.min(this.length, Math.max(28, this.length * height / total));
-      this.travel = this.length - this.thumbSize;
-      this.thumb.style.height = `${this.thumbSize}px`;
-      this.thumb.style.transform = `translateY(${this.max > 0 ? Math.max(0, Math.min(this.max, el.scrollTop)) / this.max * this.travel : 0}px)`;
-    }
-    drag(event, rect = this.track.getBoundingClientRect()) {
-      if (!this.press || !this.travel)
-        return;
-      this.element.scrollTop = Math.max(0, Math.min(this.max, (event.clientY - rect.top - this.press.grab) / this.travel * this.max));
-      this.refresh();
-    }
-    release() {
-      const press = this.press;
-      this.press = null;
-      if (press && this.track.hasPointerCapture?.(press.id))
-        this.track.releasePointerCapture(press.id);
-    }
-    destroy() {
-      this.destroyed = true;
-      this.release();
-      if (this.raf != null)
-        this.win.cancelAnimationFrame(this.raf);
-      this.resize?.disconnect();
-      this.mutation?.disconnect();
-      for (const remove of this.listeners)
-        remove();
-      this.track.remove();
-    }
+      previous = value;
+      return control;
+    };
+    control.destroy = () => {
+      finishMenuPageTransition(preview);
+      root.destroy();
+      child.destroy();
+      preview.remove();
+      destroy();
+    };
+    return control;
   }
-  module2.exports = { SettingsScrollRegion };
-});
-
-// src/settings/input-check.js
-var require_input_check = __commonJS((exports2, module2) => {
-  var { InputCapabilities } = require_input_trace();
-  var { mapped } = require_key_bindings();
-  var { modified, composing, numpadNavigation } = require_binding_codes();
-  function mountInputCheck(modal, group) {
-    const actions = modal.el("div", group, "graphite-input-check-actions");
-    modal.button(actions, "Проверить перо", () => start("pen"));
-    modal.button(actions, "Проверить сенсорный экран", () => start("touch"));
-    modal.button(actions, "Записать события", () => {
-      modal.afterClose = () => modal.plugin.inputDiagnosticCommand(true);
-      modal.close();
-    });
-    modal.el("p", group, "graphite-settings-help", "Проверки проходят в тестовом поле. Запись закроет настройки и соберёт события на активном холсте за 15 секунд.");
-    const pad = modal.el("div", group, "graphite-input-check-pad");
-    pad.tabIndex = 0;
-    pad.setAttribute("role", "group");
-    const output = modal.el("p", group, "graphite-settings-help");
-    output.setAttribute("role", "status");
-    let capabilities, mode, input;
-    const release = () => {
-      for (const id of capabilities?.active.keys() || []) {
-        if (pad.hasPointerCapture?.(id))
-          pad.releasePointerCapture(id);
-      }
-      capabilities = null;
-      pad.hidden = output.hidden = true;
-    };
-    const show = () => {
-      const native = modal.plugin.penPressureSource?.status || (modal.plugin.isWindowsNativeAvailable?.() ? "выключен" : "недоступен");
-      const text = `${capabilities.summary(input)} · Windows Native: ${native}`;
-      if (output.textContent !== text)
-        output.textContent = text;
-    };
-    function start(kind) {
-      release();
-      mode = kind;
-      input = modal.store.confirmed.input;
-      capabilities = new InputCapabilities;
-      pad.hidden = output.hidden = false;
-      pad.textContent = mode === "pen" ? "Проведите линию с нажимом, нажмите кнопки в воздухе и при касании. Попробуйте обратный наконечник." : "Коснитесь поля одним, двумя и тремя пальцами одновременно. Ниже показан максимум касаний.";
-      pad.focus();
-      show();
-    }
-    const observe = (event) => {
-      if (!capabilities || event.pointerType !== mode)
-        return;
-      if (event.cancelable)
-        event.preventDefault();
-      if (event.type === "pointerdown") {
-        try {
-          pad.setPointerCapture(event.pointerId);
-        } catch {}
-      }
-      if (event.type === "lostpointercapture" && pad.hasPointerCapture?.(event.pointerId))
-        return;
-      capabilities.observe(event);
-      show();
-    };
-    for (const type of ["pointerdown", "pointerrawupdate", "pointermove", "pointerup", "pointercancel", "lostpointercapture"])
-      pad.addEventListener(type, observe);
-    pad.addEventListener("contextmenu", (event) => event.preventDefault());
-    for (const type of ["keydown", "keyup"])
-      pad.addEventListener(type, (event) => {
-        if (!capabilities || mode !== "pen" || modified(event) || composing(event) || numpadNavigation(event) || !(mapped(event, input.lower) || mapped(event, input.upper)))
-          return;
-        event.preventDefault();
-        capabilities.observe(event, input);
-        show();
-      });
-    release();
-    return { suspend: release, destroy: release, syncInput(next) {
-      if (capabilities && (next.profile !== input.profile || next.lower !== input.lower || next.upper !== input.upper))
-        release();
-    } };
-  }
-  module2.exports = { mountInputCheck };
+  module2.exports = { menuSideControl };
 });
 
 // src/settings/color-control.js
@@ -52690,7 +51316,11 @@ var require_controls = __commonJS((exports2, module2) => {
         input = toggle.toggleEl;
         input.querySelector("input")?.setAttribute("aria-label", d.label);
       });
-    else if (d.type === "select") {
+    else if (d.id === "menuSide") {
+      component = require_menu_side_preview().menuSideControl(modal, panel, controls, d, (value) => save(value));
+      modal.disposables.push(component);
+      input = component.element;
+    } else if (d.type === "select") {
       const options = selectOptions = Object.entries(d.options).filter(([value2]) => d.id !== "pressureSource" || value2 !== "native" || modal.plugin?.isWindowsNativeAvailable?.() === true);
       const stored = get(modal.store.value, d.id), value = options.some(([option]) => option === String(stored)) ? stored : d.default;
       const createIcon = d.id === "canvasCursorStyle" ? (option, doc) => {
@@ -52738,6 +51368,8 @@ var require_controls = __commonJS((exports2, module2) => {
     const entry = { input, number, row, component, descriptor: d, editing: false, reason };
     modal.controls.set(d.id, entry);
     entry.focusEl = d.type === "boolean" && input.tabIndex < 0 ? input.querySelector("input") || input : input;
+    if (d.id === "menuSide")
+      input.tabIndex = -1;
     entry.show = (value, force = false) => {
       if (selectOptions && !selectOptions.some(([option]) => option === String(value)))
         value = d.default;
@@ -53367,7 +51999,9 @@ var require_binding_control = __commonJS((exports2, module2) => {
   }
 
   class BindingControl {
-    constructor(modal, parent) {
+    constructor(modal, parent, write = (patch, options) => modal.plugin.updateSettings(patch, options), { twoButtonOnly = false } = {}) {
+      this.twoButtonOnly = twoButtonOnly;
+      this.write = write;
       this.modal = modal;
       const root = this.row = modal.el("div", parent, "graphite-binding-control");
       root.dataset.setting = "input.bindings";
@@ -53410,7 +52044,7 @@ var require_binding_control = __commonJS((exports2, module2) => {
     }
     refresh() {
       const { modal } = this, { store } = modal, { confirmed, value } = store;
-      const input = confirmed.input, single = singleButton(value.input), quick = value.quickEditEnabled;
+      const input = confirmed.input, single = !this.twoButtonOnly && singleButton(value.input), quick = value.quickEditEnabled;
       if (this.dialog && !this.saving && !this.dialog.saving && (store.readOnly || !sameHardware(this.dialog.base, value))) {
         this.dialog.close(false);
         modal.announce("Настройки оборудования изменились. Начните обучение заново.");
@@ -53444,7 +52078,7 @@ var require_binding_control = __commonJS((exports2, module2) => {
       this.feedback.hidden = !this.result && !this.failure;
       this.undo.hidden = !this.previous || !!this.failure;
       this.retry.hidden = !this.failure;
-      this.message.textContent = this.failure ? "Не удалось сохранить клавиши." : this.result ? `✓ ${store.deviceStorage?.scope === "device" ? "Раскладка сохранена" : "Раскладка применена на этот сеанс"}: ${roles.lower.toLowerCase()} — ${bindingLabel(input.lower)}, ${roles.upper.toLowerCase()} — ${bindingLabel(input.upper)}.` : "";
+      this.message.textContent = this.failure ? "Не удалось сохранить клавиши." : this.result ? `✓ ${modal.draft ? "Раскладка выбрана" : store.deviceStorage?.scope === "device" ? "Раскладка сохранена" : "Раскладка применена на этот сеанс"}: ${roles.lower.toLowerCase()} — ${bindingLabel(input.lower)}, ${roles.upper.toLowerCase()} — ${bindingLabel(input.upper)}.` : "";
     }
     open() {
       if (this.trigger.disabled || this.modal.closed || this.dialog)
@@ -53464,7 +52098,7 @@ var require_binding_control = __commonJS((exports2, module2) => {
       this.saving = true;
       this.refresh();
       try {
-        await modal.plugin.updateSettings({ "input.lower": lower, "input.upper": upper }, { expected: {
+        await this.write({ "input.lower": lower, "input.upper": upper }, { expected: {
           "input.lower": before.lower,
           "input.upper": before.upper,
           "input.profile": before.profile,
@@ -53501,6 +52135,2747 @@ var require_binding_control = __commonJS((exports2, module2) => {
     }
   }
   module2.exports = { BindingControl };
+});
+
+// src/settings/setup-host.js
+var require_setup_host = __commonJS((exports2, module2) => {
+  var { HudButtonInput } = require_hud_button_input();
+  var { MotionPreference } = require_motion_preference();
+  var { SettingsOverlays } = require_overlays();
+  var { BindingControl } = require_binding_control();
+  var { SETTINGS_BY_ID } = require_schema();
+  var { addControl } = require_controls();
+  var { applyPatch, get } = require_normalize();
+  var { applyAppearanceCSS, applyUIAccent } = require_appearance();
+  var { singleButton } = require_input_profile();
+  var { bindingLabel } = require_binding_codes();
+  var { finishMenuExits, finishMenuMotion, playMenuPageTransition, playMenuEntrance } = require_menu_motion();
+  var sequence = 0;
+
+  class SetupHost {
+    constructor(view, { Setting, setIcon }, coordinator) {
+      const plugin = view.plugin, ownerDoc = view.contentEl.ownerDocument, ownerWin = ownerDoc.defaultView;
+      Object.assign(this, { view, Setting, setIcon, plugin, ownerDoc, ownerWin, coordinator, draft: coordinator?.draft });
+      const draft = this.draft;
+      this.store = draft ? { get value() {
+        return draft.value;
+      }, get confirmed() {
+        return draft.value;
+      }, deviceStorage: plugin.settingsStore.deviceStorage } : plugin.settingsStore;
+      this.motionQuery = new MotionPreference(ownerWin, this.store.value.animations !== false);
+      this.disposables = [];
+      this.persistent = [];
+      this.controls = new Map;
+      this.failed = new Map;
+      this.renderers = [];
+      this.prefix = `setup-${++sequence}-`;
+      this.containerEl = this.el("div", view.contentEl, `graphite-setup-layer ${draft ? "is-wizard" : "is-quick"}`);
+      this.containerEl.dataset.graphiteUi = "true";
+      this.contentEl = this.el("section", this.containerEl, "graphite-settings graphite-setup-card");
+      this.contentEl.setAttribute("role", "dialog");
+      this.contentEl.tabIndex = -1;
+      this.overlayHost = this.el("div", ownerDoc.body, "graphite-settings-overlays graphite-setup-overlays");
+      this.overlays = new SettingsOverlays(this.overlayHost, () => this.settleOverlays());
+      this.containerEl.addEventListener("contextmenu", (e) => e.preventDefault());
+      this.containerEl.addEventListener("keydown", (e) => {
+        if (e.repeat && ["Enter", " ", "Escape"].includes(e.key))
+          e.preventDefault();
+        if (e.key === "Escape" && !e.defaultPrevented) {
+          e.preventDefault();
+          if (this.resetDialog)
+            this.dismissReset();
+          else if (!this.overlays.close())
+            this.escape?.();
+        }
+        if (e.key === "Tab" && this.resetDialog) {
+          e.preventDefault();
+          (this.ownerDoc.activeElement === this.resetCancel ? this.resetConfirm : this.resetCancel).focus();
+        }
+        e.stopPropagation();
+      });
+      this.motionChange = () => this.containerEl.classList.toggle("graphite-no-animations", this.motionQuery.matches);
+      this.motionChange();
+      this.motionQuery.addEventListener("change", this.motionChange);
+    }
+    el(tag, parent, cls, text) {
+      const node = this.ownerDoc.createElement(tag);
+      if (cls)
+        node.className = cls;
+      if (text != null)
+        node.textContent = text;
+      parent.appendChild(node);
+      return node;
+    }
+    button(parent, label, activate, cls, bindings = this.disposables) {
+      const button = this.el("button", parent, cls, label);
+      button.type = "button";
+      bindings.push(new HudButtonInput(button, { enabled: () => !this.closed && !button.closest("[inert]"), activate, guardPenClick: true }));
+      return button;
+    }
+    writeButton(...args) {
+      return this.button(...args);
+    }
+    resetButton(parent, description, apply, bindings = this.disposables) {
+      const reset = this.button(parent, "Сбросить настройки", () => {
+        if (this.resetDialog)
+          return;
+        this.disarm?.();
+        this.overlays.close(false);
+        this.settleOverlays();
+        this.contentEl.inert = true;
+        const layer = this.resetDialog = this.el("div", this.containerEl, "graphite-setup-confirm");
+        const dialog = this.el("section", layer, "graphite-settings graphite-setup-dialog");
+        dialog.setAttribute("role", "alertdialog");
+        dialog.setAttribute("aria-modal", "true");
+        dialog.setAttribute("aria-label", "Сбросить настройки?");
+        this.el("h3", dialog, "", "Сбросить настройки?");
+        this.el("p", dialog, "", description);
+        const buttons = this.el("div", dialog, "graphite-setup-confirm-actions");
+        this.resetBindings = [];
+        this.resetCancel = this.button(buttons, "Отменить", () => this.dismissReset(), "is-quiet", this.resetBindings);
+        this.resetConfirm = this.button(buttons, "Сбросить", () => {
+          this.dismissReset();
+          apply();
+        }, "mod-cta", this.resetBindings);
+        this.resetCancel.focus();
+        playMenuEntrance(this, dialog);
+      }, "graphite-setup-reset is-quiet", bindings);
+      const icon = this.el("span", reset);
+      this.setIcon?.(icon, "rotate-ccw");
+      reset.prepend(icon);
+      reset.setAttribute("aria-haspopup", "dialog");
+      return reset;
+    }
+    dismissReset() {
+      if (!this.resetDialog)
+        return;
+      finishMenuMotion(this.resetDialog.firstChild);
+      for (const binding of this.resetBindings)
+        binding.destroy();
+      this.resetDialog.remove();
+      this.resetDialog = null;
+      this.resetBindings = null;
+      this.contentEl.inert = false;
+      if (!this.closed)
+        this.reset.focus({ preventScroll: true });
+    }
+    ownsKey(e) {
+      return !this.closed && (!e.view || e.view === this.ownerWin) && (this.overlayHost.contains(e.target) || this.overlayHost.contains(this.ownerDoc.activeElement));
+    }
+    announce(message) {
+      if (this.message)
+        this.message.textContent = message;
+    }
+    control(id, parent = this.page) {
+      const entry = addControl(this, parent, SETTINGS_BY_ID.get(id), this.Setting);
+      const meta = entry.row.querySelector(".graphite-setting-meta");
+      entry.input.id = this.prefix + entry.input.id;
+      meta.id = this.prefix + meta.id;
+      entry.input.setAttribute("aria-describedby", meta.id);
+      return entry;
+    }
+    conditional(test, parent = this.page) {
+      const block = this.el("div", parent, "graphite-setup-fold");
+      let visible;
+      this.disposables.push({ destroy: () => finishMenuMotion(block) });
+      this.renderers.push((value) => {
+        const show = test(value);
+        if (visible === show)
+          return;
+        finishMenuMotion(block);
+        block.inert = !show;
+        block.setAttribute("aria-hidden", String(!show));
+        if (visible !== undefined && show)
+          playMenuPageTransition(this, block, [{ element: block, keyframes: [{ opacity: 0 }, { opacity: 1 }] }], () => {});
+        visible = show;
+      });
+      return block;
+    }
+    bindings() {
+      const slot = this.el("div", this.page, "graphite-setup-bindings");
+      const group = this.conditional((v) => !singleButton(v.input), slot);
+      const binding = new BindingControl(this, group, (patch, options) => this.write(patch, options), { twoButtonOnly: true });
+      this.disposables.push(binding);
+      this.renderers.push(() => binding.refresh());
+      const single = this.conditional((v) => singleButton(v.input), slot);
+      this.el("div", single, "setting-item-name", "Боковая кнопка пера");
+      this.el("div", single, "setting-item-description", "Одно нажатие — действие с объектом, два — режим эскиза. Клавиши доступны в разделе «Управление».");
+    }
+    recommendation(parent, text) {
+      const line = this.el("div", parent, "graphite-setup-advice");
+      const icon = this.el("span", line);
+      icon.setAttribute("aria-hidden", "true");
+      this.setIcon?.(icon, "lightbulb");
+      this.el("span", line, "", text);
+      return line;
+    }
+    pressure() {
+      if (this.plugin.isWindowsNativeAvailable()) {
+        const pressure = this.control("pressureSource");
+        pressure.row.querySelector(".setting-item-description").textContent = "";
+        this.recommendation(pressure.row.querySelector(".setting-item-info"), this.draft && !this.draft.replay ? "С рекомендациями включим Windows Native для точного нажима, если вы не выбрали другой источник." : "Для точного нажима рекомендуем Windows Native.");
+      } else
+        this.el("p", this.page, "setting-item-description", "Источник давления — Pointer Events. Windows Native доступен только в Windows.");
+    }
+    quickEdit() {
+      const desc = this.control("quickEditEnabled").row.querySelector(".setting-item-description");
+      this.renderers.push(({ input }) => {
+        desc.textContent = `Удерживайте ${singleButton(input) ? "боковую кнопку пера" : `верхнюю кнопку пера (${bindingLabel(input.upper)})`} 250 мс, чтобы редактировать штрихи.`;
+      });
+    }
+    async write(patch, options) {
+      if (this.draft) {
+        this.draft.edit(patch);
+        this.coordinator.persist();
+        this.refresh();
+      } else {
+        this.disarm();
+        await this.plugin.updateSettings(patch, options);
+      }
+    }
+    async commit(patch) {
+      if (this.closed)
+        return false;
+      this.announce("");
+      try {
+        await this.write(patch);
+        return true;
+      } catch (error) {
+        this.announce(`Не удалось сохранить настройки. ${error.message}`);
+        this.refresh();
+        return false;
+      }
+    }
+    previewPreference(path, value) {
+      if (this.closed)
+        return;
+      const settings = value === undefined ? this.store.value : applyPatch(this.store.value, { [path]: value });
+      applyAppearanceCSS(this.containerEl, settings.appearance);
+      applyUIAccent(this.containerEl, settings.appearance);
+      applyUIAccent(this.overlayHost, settings.appearance);
+      this.ink?.update(settings);
+    }
+    refresh() {
+      if (this.closed)
+        return;
+      const settings = this.store.value;
+      this.motionQuery.setEnabled(this.plugin.settings.animations !== false);
+      for (const [path, entry] of this.controls) {
+        if (!entry.editing)
+          entry.show(get(settings, path));
+        entry.refresh();
+        entry.component.setDisabled(!!this.store.readOnly);
+      }
+      for (const render of this.renderers)
+        render(settings);
+      this.previewPreference();
+    }
+    settleOverlays() {
+      this.settle?.();
+      finishMenuExits(this);
+      for (const { component } of this.controls.values())
+        finishMenuExits(component);
+    }
+    clearPage() {
+      this.overlays.destroy();
+      finishMenuExits(this);
+      for (const item of this.disposables)
+        item.destroy();
+      this.disposables = [];
+      this.renderers = [];
+      this.controls.clear();
+      this.ink = null;
+    }
+    destroy() {
+      if (this.closed)
+        return;
+      this.closed = true;
+      this.unsubscribe?.();
+      this.dismissReset();
+      this.clearPage();
+      for (const item of this.persistent)
+        item.destroy();
+      finishMenuMotion(this.contentEl);
+      finishMenuMotion(this.viewport);
+      this.motionQuery.destroy();
+      this.overlayHost.remove();
+      this.containerEl.remove();
+    }
+  }
+  module2.exports = { SetupHost };
+});
+
+// src/quick-setup/modal.js
+var require_modal = __commonJS((exports2, module2) => {
+  var { SetupHost } = require_setup_host();
+  var { SETTINGS_BY_ID } = require_schema();
+  var { singleButton } = require_input_profile();
+  var { playMenuEntrance, playMenuPageTransition } = require_menu_motion();
+  function resetPatch(settings, nativeAvailable = true) {
+    const ids = ["beginnerMode", "canvasCursorStyle", "menuSide", "quickEditEnabled"];
+    if (nativeAvailable)
+      ids.push("pressureSource");
+    if (!singleButton(settings.input))
+      ids.push("input.lower", "input.upper");
+    return Object.fromEntries(ids.map((id) => [id, SETTINGS_BY_ID.get(id).default]));
+  }
+
+  class QuickSetup extends SetupHost {
+    constructor(view, ui) {
+      super(view, ui);
+      this.contentEl.setAttribute("aria-label", "Быстрая настройка");
+      this.locked = [view.scrollEl, view.bottomBar].map((node) => [node, node.inert]);
+      for (const [node] of this.locked)
+        node.inert = true;
+      const header = this.el("header", this.contentEl, "graphite-setup-line graphite-quick-header");
+      const icon = this.el("span", header);
+      this.setIcon(icon, "sliders-horizontal");
+      this.el("h2", header, "", "Быстрая настройка");
+      this.cross = this.button(header, "", () => this.close(), "is-quiet");
+      this.cross.setAttribute("aria-label", "Закрыть");
+      this.setIcon(this.cross, "x");
+      this.page = this.el("div", this.contentEl, "graphite-setup-page");
+      this.control("beginnerMode");
+      this.control("canvasCursorStyle");
+      this.control("menuSide");
+      this.bindings();
+      this.pressure();
+      this.quickEdit();
+      this.message = this.el("div", this.contentEl, "graphite-setup-status");
+      this.message.setAttribute("role", "status");
+      const footer = this.footer = this.el("footer", this.contentEl, "graphite-setup-actions");
+      this.reset = this.resetButton(footer, "Вернуть заводские значения только для параметров быстрой настройки?", () => this.applyReset());
+      this.done = this.button(footer, "Я готов", () => this.ready(), "graphite-setup-primary");
+      this.unsubscribe = this.store.subscribe((store, paths) => {
+        if (this.closed || this.saving)
+          return;
+        if (paths || this.previous !== store.confirmed)
+          this.disarm();
+        this.previous = store.confirmed;
+        this.refresh();
+        this.done.disabled = this.reset.disabled = !!(store.readOnly || store.pending.length);
+      });
+      this.cross.focus({ preventScroll: true });
+      playMenuEntrance(this, this.contentEl);
+    }
+    async applyReset() {
+      const value = this.store.confirmed;
+      try {
+        await this.write(resetPatch(value, this.plugin.isWindowsNativeAvailable()), { expected: { "input.profile": value.input.profile } });
+        this.announce("Настройки сброшены.");
+      } catch (error) {
+        this.announce(error.message);
+      }
+    }
+    disarm() {
+      this.armed = false;
+      this.done.textContent = "Я готов";
+      this.announce("");
+    }
+    async ready() {
+      if (this.saving || this.closed || this.store.pending.length)
+        return;
+      if (!this.armed) {
+        this.armed = true;
+        this.done.textContent = "Уверен?";
+        this.announce("Кнопка исчезнет с холста. Вернуть её можно в разделе «Гайды и начало работы».");
+        return;
+      }
+      this.saving = true;
+      this.contentEl.inert = true;
+      try {
+        await this.plugin.updateSettings({ quickSetupEnabled: false });
+      } catch (error) {
+        this.saving = false;
+        this.contentEl.inert = false;
+        this.disarm();
+        this.announce(`Не удалось скрыть кнопку. ${error.message}`);
+        return;
+      }
+      if (!this.closed)
+        playMenuPageTransition(this, this.contentEl, [{ element: this.contentEl, keyframes: [{ opacity: 1 }, { opacity: 0, scale: 0.97 }] }], () => this.close());
+    }
+    escape() {
+      this.close();
+    }
+    close() {
+      if (this.closed)
+        return;
+      this.view.quickSetup = null;
+      super.destroy();
+      for (const [node, inert] of this.locked)
+        node.inert = inert;
+      if (!this.view.closing && this.plugin.app.workspace.activeLeaf === this.view.leaf)
+        this.view.scrollEl.focus({ preventScroll: true });
+    }
+  }
+  module2.exports = { QuickSetup, resetPatch };
+});
+
+// src/quick-setup/button.js
+var require_button = __commonJS((exports2, module2) => {
+  var { HudButtonInput } = require_hud_button_input();
+  var { playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
+  function available(view) {
+    return !!(view.ready && !view.closing && view.file && view.file === view.loadedFile && view.documentLoaded && view.plugin.settings.onboardingState === "completed" && view.plugin.settings.quickSetupEnabled && !view.plugin.unloading && !view.session?.readOnly && !view.session?.conflict && !view.storageBusy && !view.setupScreen && !view.plugin.settingsStore?.readOnly && !view.plugin.settingsInputGates?.has(view.svg?.ownerDocument) && !view.splashScreen?.blocksInput && !view.splashInputGate?.blocked);
+  }
+  function syncButton(view, animate, ui) {
+    const old = view.quickButton, tip = view.plugin.onboardingCoordinator?.quickTip;
+    if (!available(view)) {
+      if (view.quickSetup && !view.quickSetup.saving)
+        view.quickSetup.close();
+      if (!old || old.leaving)
+        return;
+      old.cancelTip?.();
+      if (!animate)
+        return old.destroy();
+      old.leaving = true;
+      old.element.inert = true;
+      playMenuPageTransition(view, old.element, [{ element: old.element, keyframes: [{ opacity: 1, scale: 1 }, { opacity: 0, scale: 0.84 }] }], old.destroy);
+      return;
+    }
+    if (old && !old.leaving)
+      return tip?.sync(view, old);
+    old?.destroy();
+    const element = view.hudEl.createEl("button", { cls: "graphite-hud-button graphite-quick-button" });
+    element.type = "button";
+    element.dataset.graphiteUi = "true";
+    element.setAttribute("aria-haspopup", "dialog");
+    ui.setIcon(element.createSpan(), "sliders-horizontal");
+    element.createSpan({ text: "Быстрая настройка" });
+    const input = new HudButtonInput(element, {
+      enabled: () => available(view) && !view.inputBlocked() && !view.settingsContactBusy() && !view.toolHost?.busy,
+      activate: () => {
+        view.quickButton?.cancelTip?.();
+        view.onWindowBlur();
+        view.filePicker?.close(false);
+        const { QuickSetup } = require_modal();
+        view.quickSetup = new QuickSetup(view, ui);
+      }
+    });
+    const destroy = () => {
+      if (view.quickButton?.element !== element)
+        return;
+      view.quickButton.cancelTip?.();
+      view.quickButton = null;
+      finishMenuPageTransition(element);
+      input.destroy();
+      element.remove();
+    };
+    view.quickButton = { element, input, destroy };
+    tip?.sync(view, view.quickButton);
+    playMenuPageTransition(view, element, [{ element, keyframes: [{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }] }], () => {});
+  }
+  module2.exports = { available, syncButton };
+});
+
+// engine/background-processor.js
+var require_background_processor = __commonJS((exports2, module2) => {
+  var { GraphiteEngine } = require_engine();
+  var { unpackStateSteps, metadataKeys, stageAppend } = require_background_state();
+  var { cooperate, Cancelled, equalValue } = require_cooperative();
+  var { isImmutableSettings, freezeSettings } = require_immutable_settings();
+  var { StrokeSpatialIndex } = require_stroke_selection();
+  var { groupBounds } = require_content_index();
+  var { computeBBox, unionBBox } = require_geometry2();
+  var descriptor = (node) => ({ ...node, strokes: node.strokes.map((s) => s.id) });
+  function lineFit(result) {
+    const { nodes, removedNodes } = result.state;
+    const stroke = result.changedStrokes[0], node = nodes?.[0];
+    return result.live && result.formatted && nodes.length === 1 && !removedNodes.length && result.changedStrokes.length === 1 && node.primitive === "line" && stroke.primitive === "line" && node.strokes.length === 1 && node.strokes[0] === stroke.id && result.grid.barriers && !result.state.wetStrokes.length && { node, stroke };
+  }
+  function fieldExtent(node) {
+    let box = unionBBox(node.bbox, groupBounds(node));
+    for (const stroke of node.strokes)
+      box = unionBBox(box, stroke.bbox);
+    return box;
+  }
+  function* indexSettledPage(document2, fit, packed, options) {
+    if (!fit || !packed.revision || packed.wetStrokes.length || packed.symbolSuggestions?.length || options.arrowGestures || options.geometrySnap !== false || options.symbols?.enabled || metadataKeys.some((k) => document2[k]?.length) || document2.nodes.at(-1)?.id !== fit.node.id)
+      return;
+    const spatial = new StrokeSpatialIndex([], 128, (box) => box), ids = new Set;
+    for (const node of document2.nodes) {
+      if (node.topology || !node.strokes.length || node.primitive && node.primitive !== "line")
+        return;
+      for (const s of node.strokes) {
+        if (s.recognitionPending || s.primitive && s.primitive !== "line" || s.symbol || s.arrow || s.ellipse || s.checkbox || s.originIds || !s.points.length || ids.has(s.id))
+          return;
+        ids.add(s.id);
+      }
+      spatial.add(fieldExtent(node));
+      yield;
+    }
+    return { fit, spatial, ids, barriers: new Set(document2.barrierCells), canvas: packed.canvas, fields: packed.fieldState };
+  }
+  function createBackgroundProcessor({ yieldTask, symbolMatcher } = {}) {
+    const previousStrokes = new Map;
+    let engine, optionsKey, settled, requestedOptions = {}, matcherGeneration = 0;
+    return async ({ id, operation, options, packed, cancellation, isCancelled }) => {
+      const receivedAt = performance.now();
+      const signal = cancellation && new Int32Array(cancellation);
+      const cancelled = () => isCancelled?.() || signal && Atomics.load(signal, 0) !== 0;
+      if (options && !equalValue(requestedOptions, options))
+        settled = null;
+      if (options)
+        requestedOptions = { ...options };
+      const schedule = { budgetMs: yieldTask ? 2 : 4, yieldTask: yieldTask || (globalThis.scheduler?.yield ? () => globalThis.scheduler.yield() : undefined) };
+      try {
+        const base = settled;
+        settled = null;
+        if (base && operation === "primitive-preview" && !cancelled() && equalValue(base.fields, packed.fieldState) && equalValue(base.canvas, packed.canvas)) {
+          const staged = await cooperate(stageAppend(packed, previousStrokes, base.fit), schedule);
+          if (staged && !cancelled()) {
+            const local = await cooperate(isolatedSteps(base, staged), schedule);
+            if (local) {
+              staged.commit();
+              if (cancelled())
+                throw new Cancelled;
+              return local;
+            }
+          }
+        }
+        const state = await cooperate(unpackStateSteps(packed, previousStrokes), schedule);
+        return await cooperate(processSteps(state), { ...schedule, cancelled });
+      } catch (error) {
+        engine = settled = null;
+        if (error instanceof Cancelled)
+          return { id, cancelled: true };
+        return { id, error: error.stack || String(error) };
+      }
+      function* isolatedSteps(base, staged) {
+        const { node, stroke, profile } = staged, size = engine.document.cellSize;
+        if (!stroke.recognitionPending || !stroke.pendingPrimitive || stroke.originalStrokes || stroke.originIds || stroke.primitive || stroke.sketch || stroke.manualTransform || stroke.preserveInk || stroke.ellipseId || node.topology || node.primitive || !node.vdb || !stroke.points.length || stroke.points.length > 4096 || base.ids.has(stroke.id) || !equalValue(stroke.bbox, computeBBox(stroke.points)))
+          return;
+        const field = { ...node, strokes: [{ ...stroke }] };
+        const gap = Math.max(8, engine.document.paddingCells + 2) * size;
+        if (base.spatial.query(fieldExtent(field), gap).length)
+          return;
+        const state = {
+          nodes: [field],
+          wetStrokes: [],
+          canvas: packed.canvas,
+          fieldState: packed.fieldState,
+          canvasModeStored: packed.canvasModeStored,
+          recognitionProfile: profile
+        };
+        for (const key of metadataKeys)
+          state[key] = [];
+        const result = yield* processSteps(state, true);
+        const fit = lineFit(result);
+        if (!fit || fit.node.id !== node.id || !equalValue(fit.stroke.originalStrokes?.[0]?.points, stroke.points))
+          return;
+        const box = fieldExtent(engine.document.nodes[0]);
+        if (base.spatial.query(box, gap).length)
+          return;
+        for (const key of result.grid.barriers)
+          base.barriers.add(key);
+        result.grid.barriers = new Set(base.barriers);
+        delete result.state.nodeOrder;
+        result.state.replaceAt = packed.appendOrder.offset;
+        result.diagnostics.local = true;
+        base.ids.add(stroke.id);
+        base.spatial.add(box);
+        base.fit = fit;
+        settled = base;
+        return result;
+      }
+      function* processSteps(state, isolated = false) {
+        const currentOptions = { ...requestedOptions, ...state.recognitionProfile };
+        if (typeof requestedOptions.automaticFormatting === "boolean")
+          currentOptions.automaticFormatting = requestedOptions.automaticFormatting;
+        if (requestedOptions.symbols) {
+          const symbols = currentOptions.symbols, { mode, enabled } = requestedOptions.symbols;
+          if (!symbols || mode !== symbols.mode || enabled !== symbols.enabled) {
+            const effective = { ...symbols, mode, enabled };
+            currentOptions.symbols = isImmutableSettings(symbols) ? freezeSettings(effective) : effective;
+          }
+        }
+        if (!engine || !equalValue(optionsKey, currentOptions)) {
+          engine = new GraphiteEngine(currentOptions, { symbolMatcher });
+          optionsKey = currentOptions;
+          matcherGeneration++;
+        }
+        const document2 = engine.document;
+        const live = document2.liveFields && operation !== "compile";
+        const fields = operation === "compile" || live;
+        const inputNodes = fields && (packed.revision || live) ? new Map : null;
+        const beforeVdb = new Map, beforeNodes = new Map;
+        for (let i = 0;i < state.nodes.length; i++) {
+          const node = state.nodes[i], old = document2.nodeIndex.get(node.id);
+          if (inputNodes)
+            inputNodes.set(node.id, descriptor(node));
+          if (!fields) {
+            beforeVdb.set(node.id, node.vdb);
+            beforeNodes.set(node.id, { ellipse: node.ellipse, bbox: node.bbox, strokes: node.strokes.map((s) => s.id) });
+          }
+          if (old && equalValue(old, node))
+            state.nodes[i] = old;
+          if (i % 64 === 0)
+            yield;
+        }
+        const sameInk = state.wetStrokes.length === document2.wetStrokes.length && state.nodes.length === document2.nodes.length && state.wetStrokes.every((s, i) => s === document2.wetStrokes[i]) && state.nodes.every((n, i) => n === document2.nodes[i]);
+        const oldCanvas = document2.canvas;
+        if (state.canvas)
+          document2.canvas = { ...state.canvas };
+        document2.canvasModeStored = state.canvasModeStored === true;
+        const fieldChanged = state.fieldState && !equalValue(require_field_profile().documentFieldState(document2), state.fieldState);
+        if (fieldChanged) {
+          require_field_profile().installFieldState(document2, state.fieldState);
+          engine.syncFieldOptions();
+        }
+        document2.recognitionProfile = state.recognitionProfile;
+        const paperChanged = ["mode", "cellSize", "widthPx", "marginPx"].some((k) => oldCanvas[k] !== document2.canvas[k]);
+        if (!sameInk) {
+          document2.wetStrokes = state.wetStrokes;
+          document2.nodes = state.nodes;
+        }
+        for (const key of metadataKeys)
+          if (!equalValue(document2[key], state[key]))
+            document2[key] = structuredClone(state[key]);
+        if (!sameInk || paperChanged || fieldChanged)
+          yield* document2.rebuildGridSteps();
+        engine.pipeline = engine.createPipeline();
+        engine.setSymbolSuggestions(packed.symbolSuggestions || []);
+        const before = new Map;
+        for (const stroke of document2.getContentStrokes()) {
+          before.set(stroke.id, { ...stroke });
+          if (before.size % 128 === 0)
+            yield;
+        }
+        const beforeGrid = new Map(document2.grid.owners), beforeBarriers = document2.barrierCells;
+        const beforeCounts = live && document2.barrierCounts;
+        const prepareAt = performance.now();
+        const primitiveOnly = operation === "primitive-preview" || operation === "writing-preview";
+        const params = { symbols: !primitiveOnly, writingOnly: operation === "writing-preview", final: operation === "compile" || operation === "settle" };
+        if (live && document2.wetStrokes.length)
+          yield* require_live_fields().publishLegacy(document2);
+        const changed = live ? yield* require_live_fields().recognizeFields(engine, params) : yield* engine.preparePrimitiveSteps(params);
+        const compileAt = performance.now();
+        if (operation === "compile")
+          yield* engine.pipeline.steps({ prepare: false });
+        if (!isolated && cancelled())
+          throw new Cancelled;
+        const changedStrokes = [];
+        let count = 0;
+        for (const stroke of document2.getContentStrokes()) {
+          if (!equalValue(before.get(stroke.id), stroke))
+            changedStrokes.push(stroke);
+          if (++count % 128 === 0)
+            yield;
+        }
+        const updates = { wetStrokes: document2.wetStrokes.map((s) => s.id), canvasModeStored: document2.canvasModeStored };
+        for (const key of metadataKeys.filter((k) => !["contentReserves", "retainedStrokeIds"].includes(k)))
+          if (!equalValue(document2[key], state[key]))
+            updates[key] = document2[key];
+        const reserveRefs = (reserves) => reserves.map((reserve) => ({ id: reserve.id, nodes: reserve.nodes.map(require_retained_content().nodeReferences) }));
+        if (!equalValue(reserveRefs(document2.contentReserves), reserveRefs(state.contentReserves)))
+          updates.reserveReferences = reserveRefs(document2.contentReserves);
+        if (fields) {
+          updates.nodes = [];
+          const edited = new Set(changedStrokes.map((s) => s.id));
+          if (inputNodes)
+            updates.nodeOrder = [];
+          for (const field of document2.nodes) {
+            const node = descriptor(field);
+            if (inputNodes)
+              updates.nodeOrder.push(node.id);
+            if (!inputNodes || node.strokes.some((id2) => edited.has(id2)) || !equalValue(node, inputNodes.get(node.id)))
+              updates.nodes.push(node);
+            inputNodes?.delete(node.id);
+            if (++count % 64 === 0)
+              yield;
+          }
+          if (inputNodes)
+            updates.removedNodes = [...inputNodes.keys()];
+        }
+        const nodeVdb = !fields ? [] : undefined, nodeGeometry = nodeVdb ? [] : undefined;
+        if (nodeVdb)
+          for (const node of document2.nodes) {
+            if (!equalValue(beforeVdb.get(node.id), node.vdb))
+              nodeVdb.push([node.id, node.vdb]);
+            const geometry = { ellipse: node.ellipse, bbox: node.bbox, strokes: node.strokes.map((s) => s.id) };
+            if (!equalValue(beforeNodes.get(node.id), geometry))
+              nodeGeometry.push({
+                id: node.id,
+                ...geometry,
+                kind: node.kind,
+                primitive: node.primitive,
+                closed: node.closed,
+                barrier: node.barrier
+              });
+            if (++count % 64 === 0)
+              yield;
+          }
+        const ownerUpdates = new Map;
+        for (const id2 of new Set([...beforeGrid.keys(), ...document2.grid.owners.keys()])) {
+          const cells = document2.grid.owners.get(id2);
+          if (!equalValue(beforeGrid.get(id2), cells))
+            ownerUpdates.set(id2, cells || new Set);
+          if (++count % 128 === 0)
+            yield;
+        }
+        for (const [id2] of nodeVdb || [])
+          ownerUpdates.set(id2, document2.grid.owners.get(id2) || new Set);
+        const barriers = equalValue(beforeBarriers, document2.barrierCells) ? undefined : document2.barrierCells;
+        let barrierCounts;
+        if (beforeCounts && document2.barrierCounts) {
+          barrierCounts = new Map;
+          if (beforeCounts !== document2.barrierCounts) {
+            for (const [key, n] of document2.barrierCounts)
+              if (beforeCounts.get(key) !== n)
+                barrierCounts.set(key, n);
+            for (const key of beforeCounts.keys())
+              if (!document2.barrierCounts.has(key))
+                barrierCounts.set(key, 0);
+          }
+        }
+        const previewDelta = nodeVdb && (changedStrokes.length || nodeGeometry.length || ownerUpdates.size || barriers || Object.keys(updates).some((key) => key !== "wetStrokes" && key !== "canvasModeStored") || !equalValue(updates.wetStrokes, packed.wetStrokes));
+        const liveDelta = live && (updates.nodes.length || updates.removedNodes.length || ownerUpdates.size || barriers);
+        const result = {
+          id,
+          live,
+          formatted: live && !!changed,
+          changed: changed + (nodeVdb?.length || 0) || (liveDelta || previewDelta ? 1 : 0),
+          symbolChanged: engine.lastSymbolChange || 0,
+          changedIds: changedStrokes.map((s) => s.id),
+          changedStrokes,
+          symbolSuggestions: !primitiveOnly ? engine.getSymbolSuggestions().map(({ points, ...item }) => item) : undefined,
+          state: updates,
+          durationMs: performance.now() - prepareAt,
+          timings: { unpackMs: prepareAt - receivedAt, prepareMs: compileAt - prepareAt, compileMs: performance.now() - compileAt, totalMs: performance.now() - receivedAt },
+          diagnostics: {
+            appendOrder: true,
+            matcherGeneration,
+            rankings: engine.symbolMatcher?.stats.rankings || 0,
+            features: engine.symbolMatcher?.stats.features || 0,
+            transferredPoints: packed.samples.length / 4,
+            transferredStrokes: packed.strokes.length,
+            transferredNodes: packed.nodes.length,
+            transferredProfile: !!packed.recognitionProfile,
+            inputRevision: packed.revision
+          },
+          nodeVdb,
+          nodeGeometry,
+          grid: { delta: true, owners: ownerUpdates, barriers, barrierCounts }
+        };
+        if (!isolated && operation === "primitive-preview" && !symbolMatcher) {
+          const fit = lineFit(result);
+          if (fit && updates.nodeOrder?.length === state.nodes.length && updates.nodeOrder.every((id2, i) => state.nodes[i].id === id2))
+            settled = yield* indexSettledPage(document2, fit, packed, currentOptions);
+        }
+        return result;
+      }
+    };
+  }
+  module2.exports = { createBackgroundProcessor };
+});
+
+// src/storage/protected-view.js
+var require_protected_view = __commonJS((exports2, module2) => {
+  var { staticPreview } = require_static_preview();
+  var { withSource, GeometryReader } = require_source();
+  var { openDocument } = require_reader();
+  var { check } = require_primitives2();
+  async function protectedView(view, file, signal, reason) {
+    const vault = view.app.vault, local = view.plugin.tagIndex?.local, doc = view.contentEl.ownerDocument;
+    const container = doc.createElement("section");
+    container.className = "graphite-protected-view";
+    const status = doc.createElement("p"), content = doc.createElement("div");
+    const prev = doc.createElement("button"), next = doc.createElement("button");
+    prev.textContent = "Назад";
+    next.textContent = "Далее";
+    container.append(status, prev, next, content);
+    const disputed = reason === "WEB_LINKS";
+    if (disputed) {
+      const copy = doc.createElement("button");
+      copy.textContent = "Сохранить копию исходного файла";
+      copy.onclick = async () => {
+        copy.disabled = true;
+        try {
+          const bytes = await require_source().readBytes(vault, file, signal);
+          const { fingerprint } = await require_container().openContainer(bytes, { signal, fingerprint: true });
+          check(identity && fingerprint === identity, "Файл изменился. Откройте его заново.");
+          signal.throwIfAborted();
+          const record = await require_session().coordinatorFor(vault).history.prepare(file, bytes, null, "unsaved");
+          if (signal.aborted)
+            return;
+          copy.textContent = `Копия проверена · ${record.id}`;
+        } catch (error) {
+          copy.disabled = false;
+          status.textContent = error.message;
+        }
+      };
+      container.appendChild(copy);
+    }
+    let page = 0, revision = 0, identity;
+    const show = async (target) => {
+      if (signal.aborted)
+        return;
+      const request = ++revision;
+      prev.disabled = next.disabled = true;
+      content.replaceChildren();
+      status.textContent = "Подготовка защищённого просмотра…";
+      try {
+        const { tree, ids, count } = await withSource(vault, file, local, async (source) => {
+          const opened = await openDocument(source, { signal, protectedInkOnly: disputed, fingerprint: disputed });
+          check(disputed || opened.format === "grph", "Для этого документа доступен автономный экспорт JSON");
+          identity ??= opened.fingerprint;
+          check(identity === opened.fingerprint, "Файл изменился. Откройте его заново.");
+          const strokes = [...opened.tree.wetStrokes, ...opened.tree.nodes.flatMap((n) => n.strokes)];
+          const ids2 = strokes.slice(128 * target, 128 * (target + 1)).map((s) => s.id);
+          const tree2 = await new GeometryReader(opened).ensureGeometry({ sourceStrokeIds: ids2 }, signal);
+          return { tree: tree2, ids: ids2, count: strokes.length };
+        }, signal);
+        if (request !== revision || signal.aborted)
+          return;
+        const commentsVisible = view.plugin.commentPreferences?.get(file.path) ?? false;
+        const svg = staticPreview(doc, tree, ids, { protectedView: true, commentsVisible, baseInk: view.preferences?.appearance?.baseInk });
+        content.replaceChildren(svg);
+        page = target;
+        prev.disabled = !page;
+        next.disabled = (page + 1) * 128 >= count;
+        status.textContent = `Только чтение · часть ${page + 1} из ${Math.max(1, Math.ceil(count / 128))} · ` + (disputed ? "Не удалось проверить привязки сайтов. Переходы отключены." : "Превышен лимит редактора. Полный экспорт доступен через graphite.py.");
+      } catch (error) {
+        if (request === revision && !signal.aborted)
+          status.textContent = error.message;
+      }
+    };
+    prev.onclick = () => show(page - 1);
+    next.onclick = () => show(page + 1);
+    view.refreshProtectedView = () => show(page);
+    view.contentEl.appendChild(container);
+    view.protectedPanel = container;
+    await show(0);
+  }
+  module2.exports = { protectedView };
+});
+
+// src/settings/appearance-preview.js
+var require_appearance_preview = __commonJS((exports2, module2) => {
+  var { PenSmoothing } = require_pen_smoothing();
+  var { strokePathData } = require_stroke_path();
+  var { themeCSS } = require_theme_palette();
+  var NS = "http://www.w3.org/2000/svg";
+  var WORD = [
+    [[28, 91], [39, 86], [48, 56], [44, 87], [48, 100], [58, 92], [67, 57], [63, 89], [71, 60], [84, 54], [88, 64], [81, 93], [88, 100], [101, 88], [118, 29], [124, 24], [123, 42], [102, 99], [115, 75], [130, 65], [119, 82], [123, 99], [139, 88], [152, 80], [162, 87], [156, 100], [143, 99], [140, 91]],
+    [[50, 39], [51, 37], [53, 38]]
+  ];
+  var STROKES = [
+    Array.from({ length: 81 }, (_, i) => [22 + i * 2.2, 42 + Math.sin(i / 6) * 13]),
+    Array.from({ length: 81 }, (_, i) => [22 + i * 2.2, 92 + Math.sin(i / 4) * 7])
+  ];
+  function samples(path) {
+    const result = [];
+    for (let i = 0;i < path.length - 1; i++) {
+      const [x2, y2] = path[i], [nx, ny] = path[i + 1], count = Math.max(1, Math.ceil(Math.hypot(nx - x2, ny - y2) / 2));
+      for (let j = 0;j < count; j++) {
+        const t = j / count, n = result.length;
+        result.push({ x: x2 + (nx - x2) * t + Math.sin(n * 2.1) * 0.65, y: y2 + (ny - y2) * t + Math.cos(n * 1.7) * 0.65, t: n * 8 });
+      }
+    }
+    const [x, y] = path.at(-1);
+    result.push({ x, y, t: result.length * 8 });
+    return result;
+  }
+  var WORD_SAMPLES = WORD.map(samples);
+  var STROKE_SAMPLES = STROKES.map(samples);
+
+  class AppearanceInkPreview {
+    constructor(modal, parent, kind) {
+      this.modal = modal;
+      this.kind = kind;
+      const el = this.element = modal.el("div", parent, "graphite-settings-ink-preview");
+      const svg = this.svg = modal.ownerDoc.createElementNS(NS, "svg");
+      svg.setAttribute("viewBox", "0 0 220 144");
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", kind === "base-ink" ? "Пример базовых штрихов" : kind === "quick-highlight" ? "Рукописное слово ink: быстрое выделение" : "Рукописное слово ink: акцентная ручка");
+      el.appendChild(svg);
+      this.paths = (kind === "base-ink" ? STROKE_SAMPLES : WORD_SAMPLES).map(() => {
+        const path = modal.ownerDoc.createElementNS(NS, "path");
+        for (const [name, value] of Object.entries({ fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" }))
+          path.setAttribute(name, value);
+        svg.appendChild(path);
+        return path;
+      });
+    }
+    update(settings) {
+      const { appearance: a, penDefaults: pen } = settings, highlight = this.kind === "quick-highlight";
+      const color = highlight ? a.quickHighlight.color : this.kind === "accent-ink" ? a.accentInk : a.baseInk;
+      const width = pen.width * (highlight ? 1 + a.quickHighlight.increase / 100 : 1);
+      const css = themeCSS(this.modal.contentEl, color) || "var(--text-normal)";
+      if (this.color !== css) {
+        this.color = css;
+        this.svg.style.color = css;
+      }
+      if (this.smoothing !== pen.smoothing) {
+        this.smoothing = pen.smoothing;
+        this.svg.setAttribute("data-smoothing", String(pen.smoothing));
+        const source = this.kind === "base-ink" ? STROKE_SAMPLES : WORD_SAMPLES;
+        source.forEach((points, i) => {
+          const filter = new PenSmoothing(pen.smoothing);
+          this.paths[i].setAttribute("d", strokePathData(points.map((p) => filter.update(p)).filter(Boolean), true));
+        });
+      }
+      if (this.width !== width) {
+        this.width = width;
+        this.svg.setAttribute("data-width", String(width));
+        for (const path of this.paths) {
+          path.setAttribute("stroke", "currentColor");
+          path.setAttribute("stroke-width", String(width));
+        }
+      }
+    }
+    destroy() {
+      this.element.remove();
+    }
+  }
+  module2.exports = { AppearanceInkPreview };
+});
+
+// src/onboarding/pages.js
+var require_pages = __commonJS((exports2, module2) => {
+  var { PROFILES } = require_input_profile();
+  var { segmented } = require_option_picker();
+  var { AppearanceInkPreview } = require_appearance_preview();
+  var { settingRow } = require_controls();
+  var { SETTINGS_BY_ID } = require_schema();
+  function choices(host, path, labels, cls) {
+    const descriptor = SETTINGS_BY_ID.get(path);
+    const control = segmented(host.page, {
+      label: descriptor.label,
+      options: Object.keys(descriptor.options).map((value, i) => ({ value, label: labels[i] })),
+      onChange: (value) => host.commit({ [path]: value })
+    });
+    control.element.classList.add(cls);
+    control.element.dataset.setting = path;
+    host.disposables.push(control);
+    host.renderers.push((v) => control.setValue(path === "input.profile" ? v.input.profile : v[path]));
+    return control.buttons;
+  }
+  function hardware(h) {
+    const buttons = choices(h, "input.profile", ["Универсальный", "Huion", "Wacom", "Surface", "Одна кнопка"], "graphite-profiles");
+    buttons.forEach((button, i) => {
+      button.title = Object.values(PROFILES)[i];
+      button.setAttribute("aria-label", button.title);
+      const icon = h.el("span", button);
+      h.setIcon(icon, ["pen-tool", "tablet", "tablet", "monitor", "pen-line"][i]);
+      button.prepend(icon);
+    });
+    h.bindings();
+    h.pressure();
+    h.control("pieMenu.huionFix", h.conditional((v) => v.input.profile === "huion"));
+  }
+  function basics(h) {
+    h.control("beginnerMode");
+    h.quickEdit();
+    h.el("h4", h.page, "", "Бумага новых рисунков");
+    const buttons = choices(h, "newCanvasMode", ["Тетрадный лист", "Свободное полотно"], "graphite-setup-paper");
+    buttons.forEach((button, i) => {
+      const paper = require_paper().normalizeCanvas({ mode: i ? "free-dots" : "a4-grid" });
+      const surface = h.el("span", button, "graphite-surface" + (i ? "" : " is-a4-grid"));
+      surface.style.backgroundSize = `${paper.cellSize}px ${paper.cellSize}px`;
+      if (!i)
+        h.el("span", surface, "graphite-paper-margin").style.right = `${100 * paper.marginPx / paper.widthPx}%`;
+      button.prepend(surface);
+    });
+    h.el("p", h.page, "setting-item-description", "Это начальный вариант для новых листов. При открытии чистого листа можно выбрать другую бумагу.");
+  }
+  function appearance(h) {
+    h.control("canvasCursorStyle");
+    h.control("appearance.accent");
+    const group = h.el("div", h.page, "graphite-setup-ink");
+    h.ink = new AppearanceInkPreview(h, group, "base-ink");
+    h.disposables.push(h.ink);
+    const fields = h.el("div", group, "graphite-setup-fields");
+    for (const [id, label] of [["appearance.baseInk", "Цвет штрихов"], ["penDefaults.smoothing", "Сглаживание"], ["penDefaults.width", "Толщина"]]) {
+      const entry = h.control(id, fields);
+      entry.row.querySelector(".setting-item-name").textContent = label;
+      if (id === "penDefaults.width")
+        entry.row.querySelector(".graphite-settings-unit").textContent = "px";
+    }
+  }
+  function handedness(h) {
+    h.control("menuSide");
+    h.el("p", h.page, "setting-item-description", "Выберите сторону, с которой рука не закрывает меню. У края листа Graphite найдёт свободное место. Положение Pie-menu и кнопок холста останется прежним.");
+  }
+  function online(h) {
+    function toggle(parent, id, label, desc) {
+      const setting = settingRow(h.Setting, parent, label, desc, "boolean");
+      setting.settingEl.dataset.setting = id;
+      setting.addToggle((t) => {
+        t.toggleEl.querySelector("input")?.setAttribute("aria-label", label);
+        t.onChange((value) => {
+          if (h.store.value[id] !== value)
+            h.commit({ [id]: value });
+        });
+        h.renderers.push((v) => t.setValue(id === "tutorialSheetsAutoUpdate" ? v.onlineContentEnabled && v[id] : v[id]));
+      });
+    }
+    toggle(h.page, "onlineContentEnabled", "Расширенный онлайн-контент", "Новости Graphite, новые гайды и обновления.");
+    h.recommendation(h.page, "Пока оставьте выключенным: материалы доступны офлайн, а загрузка обновлений появится позже.");
+    toggle(h.conditional((v) => v.onlineContentEnabled), "tutorialSheetsAutoUpdate", "Автообновление обучающих листов", "Получать новые версии Welcome-листа и встроенных уроков.");
+  }
+  var pages = [
+    ["Настроим ваше перо", "Выберите устройство, назначьте кнопки и настройте нажим.", hardware, "M32 65l5-17L82 5q5-4 12 3t3 10L52 61z M37 48l15 13M60 32l6-6m0 12 6-6M29 67C-5 78 16 49 20 54S5 64 4 53"],
+    ["Первые штрихи", "Настроим основные возможности для комфортного начала работы.", basics, "M28 7h54l15 15v46H28zM82 7v15h15M10 54Q29 74 48 35C64 0 43 65 61 46S64 56 83 43Q97 34 117 42"],
+    ["Сделайте Graphite своим", "Выберите курсор, цвет и характер штриха.", appearance, "M8 26Q20 4 48 16T111 8M8 45Q20 23 48 35T111 27M8 64Q20 42 48 54T111 46"],
+    ["Вы левша или правша?", "Выберите удобное расположение меню.", handedness, "M4 48Q23 14 20 38T35 35M44 8h32v48H44zM84 22h31v46H84zM52 21h15M52 32h11M92 34h14M92 46h9"],
+    ["Будьте впереди планеты!", "Сохраним ваш выбор на будущее. Пока все материалы работают офлайн.", online, "M91 39a30 30 0 1 1-60 0 30 30 0 1 1 60 0M29 39C-45 100 168 5 92 22M103 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z"]
+  ];
+  module2.exports = { pages };
+});
+
+// src/onboarding/screen.js
+var require_screen2 = __commonJS((exports2, module2) => {
+  var { SetupHost } = require_setup_host();
+  var { pages } = require_pages();
+  var { playMenuPageTransition, finishMenuPageTransition, playMenuEntrance, finishMenuEntrance } = require_menu_motion();
+  function illustration(parent, d, cls) {
+    const doc = parent.ownerDocument, make = (tag) => doc.createElementNS("http://www.w3.org/2000/svg", tag);
+    const svg = make("svg");
+    svg.setAttribute("class", cls);
+    svg.setAttribute("viewBox", "0 0 120 76");
+    svg.setAttribute("aria-hidden", "true");
+    const parts = d.split(/(?=M)/);
+    parts.forEach((part, i) => {
+      const path = make("path");
+      path.setAttribute("d", part);
+      path.setAttribute("pathLength", "1");
+      path.setAttribute("stroke-width", d === pages[2][3] ? 1 + 2 * i : 2.5);
+      svg.appendChild(path);
+    });
+    parent.appendChild(svg);
+    return svg;
+  }
+
+  class SetupScreen extends SetupHost {
+    constructor(view, coordinator, owner) {
+      super(view, coordinator.ui, coordinator);
+      view.contentEl.classList.add("has-graphite-setup");
+      this.contentEl.setAttribute("aria-label", "Первая настройка Graphite");
+      if (!owner) {
+        this.contentEl.classList.add("is-waiting");
+        this.el("h3", this.contentEl, "", "Первая настройка Graphite");
+        this.button(this.contentEl, "Продолжить настройку", () => coordinator.transfer(view), "graphite-setup-primary");
+        return;
+      }
+      const banner = this.banner = this.el("header", this.contentEl, "graphite-splash-banner graphite-setup-banner");
+      const line = this.el("div", banner, "graphite-setup-line");
+      this.el("strong", line, "", `Graphite · ${view.file.basename || view.file.name || view.file.path}`);
+      const button = (parent, label, activate, cls) => this.button(parent, label, activate, cls, this.persistent);
+      this.recommend = button(line, "Продолжить с рекомендациями", () => this.finish(true), "graphite-recommend");
+      const icon = this.el("span", this.recommend);
+      this.setIcon(icon, "list-checks");
+      this.recommend.prepend(icon);
+      this.setIcon(this.el("span", this.recommend), "arrow-right");
+      this.recommend.title = "Сохраним ваши изменения и подберём остальные настройки." + (!this.draft.replay && this.plugin.isWindowsNativeAvailable() ? " Если вы не выбрали источник давления, включится Windows Native." : "");
+      const hero = this.el("div", banner, "graphite-setup-hero");
+      this.slides = pages.map(([title, caption, , path]) => {
+        const slide = this.el("div", hero, "graphite-setup-slide");
+        const copy = this.el("div", slide, "graphite-setup-copy");
+        const heading = this.el("h2", copy, "", title);
+        heading.tabIndex = -1;
+        this.el("p", copy, "graphite-setup-caption", caption);
+        const art = illustration(slide, path, "graphite-setup-art");
+        return { slide, heading, copy, art };
+      });
+      const progress = this.el("nav", banner, "graphite-setup-progress");
+      progress.setAttribute("aria-label", "Шаги настройки");
+      this.dots = pages.map(([title], i) => {
+        const dot = button(progress, "", () => this.navigate(i));
+        dot.setAttribute("aria-label", `${i + 1}. ${title}`);
+        return dot;
+      });
+      this.stepText = this.el("span", progress);
+      this.stepText.setAttribute("aria-live", "polite");
+      this.viewport = this.el("div", this.contentEl, "graphite-setup-viewport");
+      this.local = this.el("div", this.contentEl, "graphite-setup-status");
+      this.message = this.el("div", this.contentEl, "graphite-setup-status");
+      this.message.setAttribute("role", "alert");
+      const footer = this.el("footer", this.contentEl, "graphite-setup-actions");
+      this.back = button(footer, "Назад", () => this.draft.step ? this.navigate(this.draft.step - 1) : this.escape());
+      this.reset = this.resetButton(footer, "Вернуть заводские значения на всех пяти шагах? Изменения применятся только после завершения настройки.", () => {
+        this.draft.reset(this.plugin.isWindowsNativeAvailable());
+        this.coordinator.persist();
+        this.render();
+        this.announce("Параметры мастера сброшены.");
+      }, this.persistent);
+      this.next = button(footer, "Далее", () => this.retry != null ? this.finish(this.retry) : this.draft.step === 4 ? this.finish(false) : this.navigate(this.draft.step + 1), "graphite-setup-primary");
+      this.render();
+      playMenuEntrance(this, this.contentEl);
+    }
+    warnLocal() {
+      if (this.local)
+        this.local.textContent = "Черновик доступен только до перезапуска Obsidian.";
+    }
+    busy(value) {
+      this.contentEl.inert = value;
+      this.contentEl.setAttribute("aria-busy", String(value));
+      if (value && this.next) {
+        this.settle();
+        this.next.textContent = "Сохраняем…";
+      }
+    }
+    escape() {
+      this.coordinator.cancel(this.view);
+    }
+    valid() {
+      for (const entry of this.controls.values())
+        if (entry.editing) {
+          if (entry.number?.getAttribute("aria-invalid") === "true") {
+            this.announce("Проверьте числовое значение.");
+            entry.number.focus();
+            return false;
+          }
+          entry.number?.blur();
+          if (entry.editing)
+            return false;
+        }
+      return !this.closed && !this.resetDialog && !this.coordinator.commitPromise && !this.overlays.active;
+    }
+    finish(recommended) {
+      if (this.valid())
+        return this.coordinator.finish(this.view, recommended);
+    }
+    navigate(step) {
+      if (this.draft.step === step || !pages[step] || !this.valid())
+        return;
+      const direction = Math.sign(step - this.draft.step);
+      this.draft.step = step;
+      this.draft.visited = Math.max(step, this.draft.visited);
+      this.coordinator.persist();
+      this.render(direction);
+    }
+    render(direction) {
+      this.settle();
+      this.clearPage();
+      this.page?.remove();
+      this.retry = null;
+      this.announce("");
+      const { step, visited, replay } = this.draft, [, , build] = pages[step];
+      const current = this.current = this.slides[step];
+      this.title = current.heading;
+      for (const slide of this.slides) {
+        slide.slide.setAttribute("aria-hidden", String(slide !== current));
+        slide.slide.classList.toggle("is-active", slide === current);
+      }
+      this.stepText.textContent = `Шаг ${step + 1} из 5`;
+      this.dots.forEach((dot, i) => {
+        dot.disabled = i > visited;
+        dot.setAttribute("aria-current", i === step ? "step" : "false");
+        dot.classList.toggle("is-past", i < step);
+      });
+      this.back.disabled = !step && !replay;
+      this.back.textContent = !step && replay ? "Отменить" : "Назад";
+      this.next.textContent = step === 4 ? "Погнали!" : "Далее";
+      this.page = this.el("div", this.viewport, "graphite-setup-page");
+      this.page.dataset.step = String(step);
+      build(this);
+      this.refresh();
+      if (direction || this.plugin.app.workspace.activeLeaf === this.view.leaf)
+        this.title.focus({ preventScroll: true });
+      this.contentEl.scrollTop = 0;
+      if (direction) {
+        playMenuPageTransition(this, this.viewport, [
+          ...[current.copy, this.page].map((element) => ({ element, keyframes: [{ opacity: 0, translate: `${direction * 12}px 0` }, { opacity: 1, translate: "0 0" }] })),
+          { element: current.art, keyframes: [{ opacity: 0, translate: `${direction * 16}px 0`, rotate: `${direction * 4}deg` }, { opacity: 1, translate: "0 0", rotate: "0deg" }] }
+        ], () => {});
+      }
+    }
+    settle() {
+      finishMenuEntrance(this.contentEl);
+      finishMenuPageTransition(this.viewport);
+      this.controls.get("menuSide")?.component.finish();
+    }
+    failure(error, recommended) {
+      this.stopFlourish?.();
+      this.refresh();
+      this.retry = recommended;
+      this.next.textContent = "Повторить";
+      this.announce(error.code === "SETTINGS_CONFLICT" ? "Настройки изменились извне. Проверьте выбор и подтвердите повторно." : "Не удалось сохранить настройки. Ваши изменения остались в черновике.");
+    }
+    flourish() {
+      if (this.closed)
+        return;
+      const stage = this.el("div", this.containerEl, "graphite-setup-success");
+      stage.setAttribute("role", "status");
+      const art = illustration(stage, "M7 50C25 49 54 7 44 14C26 24 11 73 41 46Q58 29 50 46C38 69 83 8 68 37S88 37 95 40Q105 44 111 33M21 64Q63 51 99 56M94 14v10M101 26l8-6M84 17l4 7", "graphite-setup-sign");
+      this.el("h2", stage, "", "Всё готово!");
+      this.contentEl.setAttribute("aria-busy", "false");
+      const animations = this.motionQuery.matches || !art.animate ? [] : [...art.children].map((part, i) => part.animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], {
+        duration: i ? 170 : 490,
+        delay: i === 0 ? 50 : i === 1 ? 490 : 580 + 22 * (i - 2),
+        easing: "ease-out",
+        fill: "both"
+      }));
+      if (animations.length)
+        animations.push(stage.animate([{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }], { duration: 160, easing: "ease-out" }));
+      return new Promise((resolve) => {
+        const stopDrawing = () => {
+          for (const animation of animations)
+            animation.cancel();
+        };
+        const finish = this.stopFlourish = () => {
+          this.ownerWin.clearTimeout(timer);
+          this.motionQuery.removeEventListener("change", stopDrawing);
+          stopDrawing();
+          this.stopFlourish = null;
+          resolve();
+        };
+        const timer = this.ownerWin.setTimeout(finish, 1400);
+        this.motionQuery.addEventListener("change", stopDrawing);
+      });
+    }
+    leave() {
+      this.settleOverlays();
+      return new Promise((resolve) => playMenuPageTransition(this, this.contentEl, [
+        { element: this.contentEl, keyframes: [{ opacity: 1, translate: "0 0" }, { opacity: 0, translate: "0 -14px" }] }
+      ], () => {
+        this.contentEl.hidden = true;
+        resolve();
+      }));
+    }
+    destroy() {
+      this.stopFlourish?.();
+      super.destroy();
+      this.view.contentEl.classList.remove("has-graphite-setup");
+    }
+  }
+  module2.exports = { mountScreen: (...args) => new SetupScreen(...args) };
+});
+
+// src/onboarding/draft.js
+var require_draft = __commonJS((exports2, module2) => {
+  var { applyPatch, get, normalizeSettings } = require_normalize();
+  var { vaultLocalStorage } = require_storage();
+  var STEPS = ["hardware", "basics", "appearance", "handedness", "online"];
+  var PATHS = [
+    "input.profile",
+    "input.lower",
+    "input.upper",
+    "pieMenu.huionFix",
+    "pressureSource",
+    "beginnerMode",
+    "quickEditEnabled",
+    "newCanvasMode",
+    "canvasCursorStyle",
+    "appearance.accent",
+    "appearance.baseInk",
+    "penDefaults.width",
+    "penDefaults.smoothing",
+    "menuSide",
+    "onlineContentEnabled",
+    "tutorialSheetsAutoUpdate"
+  ];
+  var KEY = "graphite-files:onboarding-draft:v1";
+
+  class SetupDraft {
+    constructor(base, saved, replay = false) {
+      this.base = base;
+      this.replay = replay;
+      this.values = {};
+      this.step = 0;
+      this.visited = 0;
+      if (!replay && saved?.version === 1) {
+        this.step = Math.max(0, STEPS.indexOf(saved.step));
+        this.visited = Math.max(this.step, STEPS.indexOf(saved.visited));
+        this.edit(saved.values || {});
+      } else
+        this.edit({});
+    }
+    edit(patch) {
+      for (const path of PATHS)
+        if (Object.hasOwn(patch, path))
+          this.values[path] = patch[path];
+      const normalized = applyPatch(this.base, this.values);
+      for (const path of Object.keys(this.values))
+        this.values[path] = get(normalized, path);
+      this.value = applyPatch(this.base, this.patch());
+    }
+    reset(windows) {
+      const defaults = normalizeSettings({});
+      this.values = {};
+      for (const path of PATHS) {
+        if (path === "pressureSource" && !windows || path === "pieMenu.huionFix")
+          continue;
+        const value = get(defaults, path);
+        if (JSON.stringify(value) !== JSON.stringify(get(this.base, path)))
+          this.values[path] = value;
+      }
+      this.edit({});
+    }
+    patch(recommended = false, windows = false) {
+      const patch = { ...this.values }, profile = patch["input.profile"] ?? this.base.input.profile;
+      if (profile !== "huion")
+        delete patch["pieMenu.huionFix"];
+      else if (!this.replay || this.base.input.profile !== "huion")
+        patch["pieMenu.huionFix"] ??= true;
+      if (recommended && windows && !this.replay)
+        patch.pressureSource ??= "native";
+      return patch;
+    }
+    commit(recommended, windows) {
+      const patch = this.patch(recommended, windows);
+      if (!this.replay)
+        Object.assign(patch, { onboardingState: "completed", quickSetupEnabled: true });
+      const expected = {};
+      for (const path of Object.keys(patch)) {
+        expected[path] = get(this.base, path);
+        if (path.startsWith("penDefaults.")) {
+          const current = path.replace("penDefaults.", "penSettings.");
+          expected[current] = get(this.base, current);
+        }
+      }
+      if ("input.lower" in patch || "pieMenu.huionFix" in patch)
+        expected["input.profile"] = this.base.input.profile;
+      return { patch, expected };
+    }
+    serialize() {
+      return { version: 1, step: STEPS[this.step], visited: STEPS[this.visited], values: { ...this.values } };
+    }
+  }
+  function draftStorage(app) {
+    return vaultLocalStorage(app, KEY);
+  }
+  module2.exports = { SetupDraft, draftStorage, STEPS };
+});
+
+// src/quick-setup/tip.js
+var require_tip = __commonJS((exports2, module2) => {
+  var { vaultLocalStorage } = require_storage();
+  var { playMenuEntrance, finishMenuEntrance } = require_menu_motion();
+
+  class QuickSetupTip {
+    constructor(app) {
+      this.storage = vaultLocalStorage(app, "graphite-files:quick-setup-tip:v1");
+      this.resumed = new WeakMap;
+      this.writes = Promise.resolve();
+      this.pending = false;
+    }
+    async initialize() {
+      try {
+        this.pending = await this.storage.read() === true;
+      } catch {}
+    }
+    setPending(pending) {
+      if (this.pending === pending)
+        return;
+      this.pending = pending;
+      this.writes = this.writes.then(() => this.storage.write(pending || null)).catch(() => {});
+    }
+    eligible(view) {
+      return this.pending && this.resumed.get(view) !== view.file && view.app.workspace.activeLeaf === view.leaf && !view.inputBlocked();
+    }
+    sync(view, button) {
+      if (!this.eligible(view) || button.cancelTip)
+        return;
+      const element = button.element, doc = element.ownerDocument, win = doc.defaultView;
+      const frame = win.requestAnimationFrame(() => {
+        button.cancelTip = null;
+        if (!this.eligible(view) || view.quickButton !== button || button.leaving || element.ownerDocument !== doc || !element.getClientRects().length || doc.hidden || !require_button().available(view))
+          return;
+        const tip = view.hudEl.createDiv({ cls: "graphite-quick-tip" });
+        tip.setAttribute("role", "status");
+        tip.createEl("strong", { text: "Быстрая настройка" });
+        tip.createSpan({ text: "Здесь можно менять основные настройки, пока не подберёте удобное управление." });
+        element.classList.add("is-pointed");
+        const dismiss = button.cancelTip = () => {
+          doc.removeEventListener("pointerdown", dismiss, true);
+          doc.removeEventListener("keydown", dismiss, true);
+          finishMenuEntrance(tip);
+          tip.remove();
+          element.classList.remove("is-pointed");
+          button.cancelTip = null;
+        };
+        doc.addEventListener("pointerdown", dismiss, true);
+        doc.addEventListener("keydown", dismiss, true);
+        this.setPending(false);
+        playMenuEntrance(view, tip);
+      });
+      button.cancelTip = () => {
+        win.cancelAnimationFrame(frame);
+        button.cancelTip = null;
+      };
+    }
+  }
+  module2.exports = { QuickSetupTip };
+});
+
+// src/onboarding/coordinator.js
+var require_coordinator = __commonJS((exports2, module2) => {
+  var { SetupDraft, draftStorage } = require_draft();
+  var { QuickSetupTip } = require_tip();
+
+  class OnboardingCoordinator {
+    constructor(plugin, ui, storage = draftStorage(plugin.app)) {
+      Object.assign(this, { plugin, ui, storage });
+      this.store = plugin.settingsStore;
+      this.quickTip = new QuickSetupTip(plugin.app);
+      this.required = !this.store.readOnly && this.store.confirmed.onboardingState === "required";
+      this.pendingViews = new Map;
+      this.writes = Promise.resolve();
+    }
+    async initialize() {
+      if (!this.required) {
+        if (this.store.confirmed.quickSetupEnabled)
+          await this.quickTip.initialize();
+        return;
+      }
+      try {
+        this.saved = await this.storage.read();
+      } catch {
+        this.localError = true;
+      }
+    }
+    persist(value = this.draft.serialize()) {
+      if (this.draft?.replay)
+        return;
+      this.saved = value;
+      this.writes = this.writes.then(() => this.storage.write(value)).catch(() => {
+        this.localError = true;
+        this.ownerView?.setupScreen?.warnLocal?.();
+      });
+    }
+    defer(view, file, data) {
+      if (!this.required)
+        return false;
+      if (!file || view.file !== file || view.closing || this.plugin.unloading)
+        return true;
+      const old = this.pendingViews.get(view);
+      if (old?.file === file) {
+        if (data !== undefined)
+          old.data = data;
+        return true;
+      }
+      this.draft ??= new SetupDraft(this.store.confirmed, this.saved);
+      this.pendingViews.set(view, { file, data });
+      this.ownerView ??= view;
+      this.mount(view);
+      return true;
+    }
+    mount(view) {
+      view.setupScreen?.destroy();
+      view.setupScreen = this.ui.screen(view, this, view === this.ownerView);
+      view.setupScreen.busy(!!this.commitPromise);
+      if (this.localError)
+        view.setupScreen.warnLocal?.();
+    }
+    transfer(view) {
+      if (this.commitPromise || !this.pendingViews.has(view) || view === this.ownerView)
+        return;
+      const old = this.ownerView;
+      this.ownerView = view;
+      if (old)
+        this.mount(old);
+      this.mount(view);
+    }
+    syncWindows() {
+      for (const view of this.pendingViews.keys())
+        if (view.contentEl.ownerDocument !== view.setupScreen?.ownerDoc)
+          this.mount(view);
+    }
+    replay(view, document2) {
+      if (this.required || this.commitPromise || this.ownerView || this.plugin.unloading || !view?.documentLoaded || view.closing || !view.file || view.loadedFile !== view.file || view.engine.document !== document2 || view.session?.readOnly || view.session?.conflict || view.storageBusy || view.settingsContactBusy())
+        return;
+      view.onWindowBlur();
+      view.quickSetup?.close();
+      this.draft = new SetupDraft(this.store.confirmed, null, true);
+      this.pendingViews.set(view, { file: view.file, document: document2 });
+      this.ownerView = view;
+      this.mount(view);
+      view.syncQuickSetup();
+    }
+    detach(view, file) {
+      const intent = this.pendingViews.get(view);
+      if (!intent || file && intent.file !== file)
+        return;
+      this.pendingViews.delete(view);
+      view.setupScreen?.destroy();
+      view.setupScreen = null;
+      if (view === this.ownerView) {
+        this.ownerView = this.pendingViews.keys().next().value;
+        if (this.ownerView)
+          this.mount(this.ownerView);
+        else if (!this.commitPromise)
+          this.draft = null;
+      }
+    }
+    cancel(view) {
+      if (this.draft?.replay && this.ownerView === view && !this.commitPromise) {
+        this.detach(view);
+        view.restoreSetupFocus();
+      }
+    }
+    finish(view, recommended) {
+      if (this.commitPromise || view !== this.ownerView || !this.draft)
+        return this.commitPromise;
+      const draft = this.draft;
+      const { patch, expected } = draft.commit(recommended, this.plugin.isWindowsNativeAvailable());
+      this.commitPromise = Promise.resolve().then(async () => {
+        try {
+          await this.plugin.updateSettings(patch, { expected });
+        } catch (error) {
+          if (!draft.replay && this.store.confirmed.onboardingState === "completed")
+            return this.release(draft);
+          draft.base = this.store.confirmed;
+          draft.edit({});
+          this.ownerView?.setupScreen?.failure(error, recommended);
+          return false;
+        }
+        if (!draft.replay)
+          this.quickTip.setPending(true);
+        const screen = this.ownerView?.setupScreen;
+        await screen?.leave?.();
+        if (!screen?.closed && screen === this.ownerView?.setupScreen)
+          await screen?.flourish?.();
+        return this.release(draft);
+      }).finally(() => {
+        this.commitPromise = null;
+        for (const v of this.pendingViews.keys())
+          v.setupScreen.busy(false);
+        if (!this.ownerView)
+          this.draft = null;
+      });
+      for (const v of this.pendingViews.keys())
+        v.setupScreen.busy(true);
+      return this.commitPromise;
+    }
+    release(draft) {
+      if (!draft.replay) {
+        this.required = false;
+        this.persist(null);
+      }
+      const entries = [...this.pendingViews];
+      this.pendingViews.clear();
+      this.ownerView = null;
+      this.draft = null;
+      for (const [view, intent] of entries) {
+        view.setupScreen.destroy();
+        view.setupScreen = null;
+        if (view.closing || this.plugin.unloading || view.file !== intent.file)
+          continue;
+        if (draft.replay)
+          view.restoreSetupFocus();
+        else {
+          this.quickTip.resumed.set(view, intent.file);
+          view.resumeSetupOpen(intent).catch((error) => console.error("Graphite: deferred open", error));
+        }
+      }
+      return true;
+    }
+    destroy() {
+      this.ownerView = null;
+      for (const view of this.pendingViews.keys())
+        this.detach(view);
+      this.draft = null;
+    }
+  }
+  module2.exports = { OnboardingCoordinator };
+});
+
+// engine/storage/jobs.js
+var require_jobs = __commonJS((exports2, module2) => {
+  var { check, bytes, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join, MAGIC } = require_primitives2();
+  var { readDocument, openDocument } = require_reader();
+  var { encodeDocument } = require_writer();
+  var { tagProjection } = require_tag_projection();
+  async function compare(input, format, signal) {
+    input = typeof input === "string" ? utf8(input) : bytes(input);
+    const opened = await openDocument(input, { signal }), tree = await opened.materialize();
+    const from = opened.profile === "compact" ? "compact" : opened.format;
+    const json = from === "json" ? input : utf8(require_primitives2().stringify(tree));
+    const sizes = { json: json.length };
+    let chosen = format === "json" ? json : null, compacted = 0;
+    if ([6, 7].includes(tree.version) && typeof CompressionStream === "function" && typeof DecompressionStream === "function") {
+      for (const mode of ["grph", "compact"]) {
+        const result = await encodeDocument(tree, { profile: mode === "compact" ? "compact" : "exact", signal, verify: true });
+        sizes[mode] = result.bytes.length;
+        if (mode === format) {
+          chosen = result.bytes;
+          compacted = result.stats.compacted;
+        }
+      }
+    }
+    check(chosen, "Невозможно записать выбранный формат", "UNSUPPORTED");
+    const skip = from === format && (from === "json" || opened.major === 2 && chosen.length >= input.length);
+    return { from, sizes, compacted, skip, targetBytes: skip ? input.length : chosen.length, after: await sha(skip ? input : chosen) };
+  }
+  async function probe() {
+    const input = new Uint8Array(1024), data = await compress(input);
+    check(data !== input && equal(input, await inflate(data, input.length)), "gzip unavailable", "UNSUPPORTED");
+    const corrupt = data.slice();
+    corrupt[corrupt.length - 8] ^= 1;
+    for (const bad of [corrupt, join([data, data]), data.slice(0, -1)]) {
+      let rejected = false;
+      try {
+        await inflate(bad, input.length);
+      } catch {
+        rejected = true;
+      }
+      check(rejected, "Invalid gzip accepted", "UNSUPPORTED");
+    }
+    return { bytes: input, hash: await sha(input) };
+  }
+  async function codecJob({ task, input, format, profile, preserveGeometry }, previous, signal) {
+    if (task === "probe")
+      return probe();
+    if (task === "compare")
+      return compare(input, format, signal);
+    if (task === "scanJSON") {
+      checkJSONTokens(text(input, true));
+      return { hash: await sha(input) };
+    }
+    check(task === "encode" || task === "convert", "Unknown codec operation");
+    const tree = await readDocument(input, { signal });
+    let result;
+    if (format === "grph" || format === "compact") {
+      check(typeof CompressionStream === "function" && typeof DecompressionStream === "function", "Требуется поддержка gzip", "UNSUPPORTED");
+      result = await encodeDocument(tree, { signal, previous, verify: true, profile: format === "compact" ? "compact" : profile, preserveGeometry });
+    } else {
+      check(format === "json", "Unknown output format");
+      const raw = task === "encode" && input instanceof Uint8Array && !equal(input.subarray(0, 8), MAGIC);
+      result = { bytes: raw ? input : utf8(task === "encode" && typeof input === "string" ? input : require_primitives2().stringify(tree)) };
+    }
+    const projection = tagProjection(tree);
+    if (task === "convert" && format === "json") {
+      const restored = await readDocument(result.bytes, { signal });
+      check(equalTree(restored, tree) && equalTree(projection, tagProjection(restored)), "Расхождение после преобразования");
+    }
+    return { ...result, projection, schema: tree.version };
+  }
+  function codecHandler() {
+    const blocks = new Map;
+    let held = 0;
+    return async (message, reply) => {
+      const { id, version, revision, session } = message, stamp = { id, version, revision, session };
+      try {
+        check(version === 1, "Storage protocol mismatch", "UNSUPPORTED");
+        const last = blocks.get(message.previous);
+        const result = await codecJob(message, last?.session === session ? last?.cache : undefined);
+        const { cache, ...value } = result;
+        if (cache) {
+          const size = value.bytes.length + cache.assignments.size * 192;
+          if (size <= 32 * 1024 * 1024) {
+            blocks.set(id, { session, cache, size });
+            held += size;
+            value.token = id;
+            while (held > 64 * 1024 * 1024 || blocks.size > 4) {
+              const key = blocks.keys().next().value;
+              held -= blocks.get(key).size;
+              blocks.delete(key);
+            }
+          }
+        }
+        reply({ ...stamp, value }, value.bytes ? [value.bytes.buffer] : []);
+      } catch (error) {
+        reply({ ...stamp, error: { code: error.code || "INVALID", message: error.message } });
+      }
+    };
+  }
+  module2.exports = { codecJob, codecHandler, probe };
+});
+
+// src/storage/migration.js
+var require_migration = __commonJS((exports2, module2) => {
+  var { check, sha, exact, utf8, stringify, equalTree, bytes, LIMITS } = require_primitives2();
+  var { readDocument, openDocument } = require_reader();
+  var { codecJob } = require_jobs();
+  var { coordinatorFor } = require_session();
+  var { readBytes, isBinary, currentFile } = require_source();
+  var { modeOf } = require_formats();
+  function safePath(value) {
+    const path = String(value || "").trim().replace(/\\/g, "/");
+    check(path && path.split("/").every((s) => s && !s.startsWith(".") && !/[\x00-\x1f:*?"<>|]|[. ]$/.test(s)), "Укажите путь внутри хранилища");
+    return path;
+  }
+  function drawing(path) {
+    return /\.(graphite|gph)$/i.test(path);
+  }
+  var identity = (path) => path.normalize("NFC").toLowerCase();
+  var actions = ["json", "grph", "compact", "export"];
+  function adopt(session, mode, hash, cache = null) {
+    if (!session)
+      return;
+    session.format = mode === "compact" ? "grph" : mode;
+    session.profile = mode === "json" ? undefined : mode === "compact" ? "compact" : "exact";
+    session.hash = hash;
+    session.cache = cache;
+    session.verifiedText = null;
+    session.stats = null;
+  }
+  function freeName(vault, path) {
+    const names = new Set(vault.getFiles().map((f) => identity(f.path)));
+    const ext = path.match(/\.[^./]+$/)?.[0] || "", base = path.slice(0, path.length - ext.length);
+    for (let i = 1;; i++) {
+      const candidate = i === 1 ? path : `${base} ${i}${ext}`;
+      if (!names.has(identity(candidate)) && !vault.getAbstractFileByPath(candidate))
+        return candidate;
+    }
+  }
+  async function createCopy(vault, path, data) {
+    path = safePath(path);
+    check(data.byteLength <= LIMITS.file, "Слишком большой файл. Используйте автономный экспорт.", "LIMIT");
+    const available = freeName(vault, path);
+    check(available === path, `Имя занято. Свободное имя — ${available}`, "CONFLICT");
+    const parent = path.split("/").slice(0, -1).join("/");
+    if (parent && !vault.getAbstractFileByPath(parent))
+      await vault.createFolder(parent);
+    const file = await vault.createBinary(path, exact(data));
+    check(await sha(await readBytes(vault, file)) === await sha(data), "Не удалось подтвердить копию", "IO");
+    return file;
+  }
+
+  class Migration {
+    constructor(plugin) {
+      this.plugin = plugin;
+      this.vault = plugin.app.vault;
+      this.queue = coordinatorFor(this.vault);
+      this.history = this.queue.history;
+    }
+    views() {
+      return this.plugin.app.workspace.getLeavesOfType("graphite-canvas").map((l) => l.view);
+    }
+    owner(file) {
+      return this.views().find((v) => v.file === file && v.session && !v.session.readOnly);
+    }
+    convert(input, format, signal, session, task = "convert") {
+      const message = { task, input, format };
+      return this.queue.codec ? this.queue.codec.run(message, { signal, transfer: true, session: session?.id }) : codecJob(message, null, signal);
+    }
+    files(folder = "", destination) {
+      const prefix = folder ? safePath(folder) + "/" : "";
+      const excluded = [this.vault.configDir, this.history.root, destination].filter(Boolean).map((p) => identity(safePrefix(p)));
+      function safePrefix(p) {
+        return p.replace(/\\/g, "/").replace(/\/$/, "") + "/";
+      }
+      return this.vault.getFiles().filter((f) => drawing(f.path) && f.path.startsWith(prefix) && !f.path.split("/").some((p) => p.startsWith(".")) && !excluded.some((p) => identity(f.path).startsWith(p))).sort((a, b) => a.path.localeCompare(b.path));
+    }
+    async inspect(file, to, signal) {
+      const path = file.path, view = this.owner(file);
+      check(drawing(path) && safePath(path) === path, "Выберите файл Graphite");
+      if (view?.saveTask)
+        await view.saveTask;
+      const data = await readBytes(this.vault, file, signal);
+      const before = await sha(data), from = view?.session.hash === before ? modeOf(view.session) : isBinary(data) ? "grph" : "json";
+      const entry = { path, from, to, before, bytes: data.length, open: !!view, status: "planned" };
+      if (to !== "export" && view && (!view.session || view.session.conflict || view.session.hash !== before || view.dirty || view.drawing || view.saveTask || view.toolHost?.busy))
+        return { ...entry, status: "conflict", error: "Вкладка занята или есть несохранённые изменения" };
+      if (to === "export") {
+        const opened = await openDocument(data, { signal }), result2 = utf8(stringify(await opened.materialize(), true));
+        return { ...entry, from: modeOf(opened), targetBytes: result2.length, after: await sha(result2) };
+      }
+      const { skip, ...result } = await this.convert(data, to, signal, null, "compare");
+      currentFile(this.vault, file, path);
+      return { ...entry, ...result, reload: !!view?.session.stats?.compacted, status: skip ? "skipped" : "planned" };
+    }
+    async plan(files, to, { signal, progress = () => {}, destination } = {}) {
+      check(actions.includes(to), "Неверное направление");
+      if (to === "export")
+        destination = safePath(destination || "");
+      const batch = { id: `${Date.now()}-${crypto.randomUUID()}`, to, destination, entries: [], sequence: 0 };
+      const seen = new Set;
+      for (const file of files) {
+        signal?.throwIfAborted();
+        try {
+          const entry = await this.inspect(file, to, signal);
+          if (to === "export") {
+            entry.target = safePath(`${destination}/${entry.path}.json`);
+            check(!seen.has(identity(entry.target)), "Выходное имя занято", "CONFLICT");
+            seen.add(identity(entry.target));
+            const existing = this.vault.getAbstractFileByPath(entry.target);
+            if (existing) {
+              check(await sha(await readBytes(this.vault, existing, signal)) === entry.after, "Выходное имя занято", "CONFLICT");
+              entry.status = "skipped";
+            } else
+              check(freeName(this.vault, entry.target) === entry.target, "Выходное имя занято", "CONFLICT");
+          }
+          batch.entries.push(entry);
+        } catch (error) {
+          signal?.throwIfAborted();
+          batch.entries.push({ path: file.path, status: error.code === "CONFLICT" ? "conflict" : "failed", error: error.message });
+        }
+        progress(batch.entries.length, files.length, batch);
+      }
+      return batch;
+    }
+    async checkpoint(batch) {
+      await this.history.init();
+      batch.sequence++;
+      const path = this.history.path(batch.id, `batch${batch.sequence % 2}`), a = this.vault.adapter;
+      const value = JSON.stringify(batch);
+      await a.write(path, value);
+      check(await a.read(path) === value, "Не удалось проверить журнал переноса", "IO");
+    }
+    async batches() {
+      const a = this.vault.adapter;
+      if (!a?.list || !await a.exists(this.history.root))
+        return [];
+      const seen = new Map;
+      for (const path of (await a.list(this.history.root)).files) {
+        if (!/\.batch[01]$/.test(path))
+          continue;
+        try {
+          const batch = JSON.parse(await a.read(path));
+          if (this.history.path(batch.id, `batch${batch.sequence % 2}`) !== path || !Array.isArray(batch.entries) || !actions.includes(batch.to))
+            continue;
+          if (!seen.has(batch.id) || seen.get(batch.id).sequence < batch.sequence)
+            seen.set(batch.id, batch);
+        } catch {}
+      }
+      return [...seen.values()].sort((a2, b) => b.id.localeCompare(a2.id));
+    }
+    async apply(entry, batch, signal) {
+      check(drawing(safePath(entry.path)) && entry.to === batch.to, "Некорректная запись плана");
+      const file = this.vault.getAbstractFileByPath(entry.path);
+      check(file, "Исходник перемещён", "CONFLICT");
+      const view = entry.to === "export" ? null : this.owner(file), session = view?.session;
+      const reload = !!session?.stats?.compacted;
+      if (view)
+        check(!view.drawing && !view.toolHost?.busy && !view.saveTask && !view.dirty && !session.conflict && !view.storageBusy, "Вкладка занята", "CONFLICT");
+      if (view)
+        view.storageBusy = true;
+      try {
+        await this.queue.run(file, async () => {
+          const data = await readBytes(this.vault, file, signal), hash = await sha(data);
+          if (entry.to === "export") {
+            check(entry.target === `${safePath(batch.destination)}/${entry.path}.json`, "Некорректный путь экспорта");
+            const existing = this.vault.getAbstractFileByPath(entry.target);
+            if (existing) {
+              check(await sha(await readBytes(this.vault, existing)) === entry.after, "Выходное имя занято", "CONFLICT");
+              return;
+            }
+            check(hash === entry.before, "Источник изменился", "CONFLICT");
+            const bytes2 = utf8(stringify(await readDocument(data, { signal }), true));
+            check(await sha(bytes2) === entry.after, "Изменён план экспорта", "CONFLICT");
+            signal?.throwIfAborted();
+            await createCopy(this.vault, entry.target, bytes2);
+            return;
+          }
+          if (hash === entry.after) {
+            await readDocument(data, { signal });
+            check(entry.backup, "Обнаружена другая копия целевой версии", "CONFLICT");
+            const record = (await this.history.list()).find((r) => r.id === entry.backup && r.operation === batch.id && r.path === entry.path && r.before === entry.before && r.after === hash);
+            check(record, "Не найдена запись переноса", "CONFLICT");
+            await this.history.read(record);
+            if (record.status === "prepared")
+              await this.history.record(record, "verified");
+            if (session && session.hash === entry.before)
+              adopt(session, entry.to, hash);
+            return;
+          }
+          check(hash === entry.before && (!session || session.hash === hash), "Источник изменился", "CONFLICT");
+          const out = await this.convert(data, entry.to, signal, session);
+          const target = await sha(out.bytes);
+          check(!entry.sizes || target === entry.after, "Расчёт изменился. Рассчитайте план заново.", "CONFLICT");
+          entry.after = target;
+          entry.compacted = out.stats?.compacted || 0;
+          const current = () => file.path === entry.path && (!view || view.session === session && view.file === file && !view.dirty && !view.drawing && !view.closing);
+          const result = await this.queue.publish(file, hash, out.bytes, {
+            session,
+            kind: "migration",
+            signal,
+            current,
+            operation: batch.id,
+            onPrepared: async (record) => {
+              entry.backup = record.id;
+              entry.status = "prepared";
+              await this.checkpoint(batch);
+              entry.status = "writing";
+              await this.checkpoint(batch);
+            }
+          });
+          entry.backup = result.record?.id;
+          adopt(session, entry.to, result.hash, out.cache);
+        });
+        if (view && (entry.compacted || reload) && view.session === session)
+          await view.onLoadFile?.(file, { replace: true });
+        await this.plugin.tagIndex?.read(file);
+      } finally {
+        if (view)
+          view.storageBusy = false;
+      }
+    }
+    async run(batch, { signal, progress = () => {} } = {}) {
+      check(!this.running, "Перенос уже выполняется");
+      this.running = true;
+      try {
+        await this.checkpoint(batch);
+        for (const [i, entry] of batch.entries.entries()) {
+          if (signal?.aborted)
+            break;
+          if (!entry.before || !["planned", "prepared", "writing", "failed"].includes(entry.status))
+            continue;
+          while (this.views().some((v) => v.drawing)) {
+            if (signal?.aborted)
+              return batch;
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          }
+          try {
+            await this.apply(entry, batch, signal);
+            entry.status = "verified";
+            delete entry.error;
+          } catch (error) {
+            if (signal?.aborted)
+              break;
+            entry.status = error.code === "CONFLICT" ? "conflict" : "failed";
+            entry.error = error.message;
+          }
+          await this.checkpoint(batch);
+          progress(i + 1, batch.entries.length, batch);
+        }
+        return batch;
+      } finally {
+        this.running = false;
+      }
+    }
+    async rollback(batch, { signal, progress = () => {} } = {}) {
+      check(!this.running && batch.to !== "export", "Откат сейчас недоступен");
+      this.running = true;
+      try {
+        const records = new Map((await this.history.list()).map((e) => [e.id, e]));
+        for (const [i, e] of batch.entries.entries()) {
+          if (signal?.aborted)
+            break;
+          if (!e.backup || e.status === "restored")
+            continue;
+          try {
+            const record = records.get(e.backup);
+            check(record && record.operation === batch.id && record.path === e.path && record.after === e.after && record.before === e.before, "Копия не найдена");
+            const file = this.vault.getAbstractFileByPath(e.path);
+            check(file, "Файл перемещён", "CONFLICT");
+            if (await sha(await readBytes(this.vault, file, signal)) !== record.before)
+              await this.restore(record);
+            e.status = "restored";
+            delete e.error;
+          } catch (error) {
+            if (signal?.aborted)
+              break;
+            e.status = "conflict";
+            e.error = error.message;
+          }
+          await this.checkpoint(batch);
+          progress(i + 1, batch.entries.length, batch);
+        }
+        return batch;
+      } finally {
+        this.running = false;
+      }
+    }
+    async restore(record, destination) {
+      const copy = arguments.length > 1;
+      if (copy)
+        check(drawing(safePath(destination)), "Укажите имя .graphite или .gph");
+      const data = await this.history.read(record), original = await openDocument(data), tree = await original.materialize();
+      if (copy)
+        return createCopy(this.vault, destination, data);
+      check(record.kind === "migration" && record.status === "verified" && drawing(safePath(record.path)), "Выберите проверенную копию переноса");
+      const file = this.vault.getAbstractFileByPath(record.path);
+      check(file, "Файл перемещён", "CONFLICT");
+      const view = this.owner(file), session = view?.session;
+      if (view) {
+        check(!view.dirty && !view.saveTask && !view.drawing && !view.toolHost?.busy && !view.storageBusy && session.hash === record.after, "Сохраните копию рядом", "CONFLICT");
+        view.storageBusy = true;
+      }
+      let reload = false;
+      try {
+        await this.queue.run(file, async () => {
+          const current = await readBytes(this.vault, file);
+          check(await sha(current) === record.after, "После переноса файл изменился. Восстановите копию рядом.", "CONFLICT");
+          const opened = await openDocument(current), saved = await opened.materialize();
+          reload = !equalTree(saved, tree);
+          if (reload) {
+            check(opened.profile === "compact", "Копия не соответствует файлу", "CONFLICT");
+            const approved = await this.convert(data.slice(), "compact");
+            check(equalTree(saved, await readDocument(approved.bytes)), "Копия не соответствует файлу", "CONFLICT");
+          }
+          const result = await this.queue.publish(file, record.after, data, { kind: "rollback", session, current: () => file.path === record.path && (!view || view.session === session && !view.dirty && !view.closing) });
+          adopt(session, modeOf(original), result.hash);
+          await this.history.record(record, "restored");
+        });
+        if (view && reload && view.session === session)
+          await view.onLoadFile?.(file, { replace: true });
+        await this.plugin.tagIndex?.read(file);
+        return file;
+      } finally {
+        if (view)
+          view.storageBusy = false;
+      }
+    }
+    async importJSON(input, path, format) {
+      check(drawing(safePath(path)), "Укажите имя .graphite или .gph");
+      input = typeof input === "string" ? utf8(input) : bytes(input);
+      check(!isBinary(input), "Выберите JSON");
+      return createCopy(this.vault, path, (await this.convert(input.slice(), format)).bytes);
+    }
+    async exportRaw(file, path) {
+      check(/\.bak$/i.test(safePath(path)), "Укажите имя .bak");
+      return createCopy(this.vault, path, await readBytes(this.vault, file));
+    }
+    async exportJSON(file, path, view) {
+      check(/\.json$/i.test(safePath(path)), "Укажите имя .json");
+      check(!view || view.file === file && view.documentLoaded && !view.drawing, "Дождитесь окончания ввода");
+      const raw = view ? view.getViewData() : await readBytes(this.vault, file);
+      return createCopy(this.vault, path, utf8(stringify(await readDocument(raw), true)));
+    }
+  }
+  module2.exports = { Migration, createCopy, safePath, freeName };
+});
+
+// src/storage/codec.js
+var require_codec = __commonJS((exports2, module2) => {
+  var { check, sha, StorageError } = require_primitives2();
+  var { codecJob } = require_jobs();
+
+  class StorageCodec {
+    constructor(createWorker) {
+      this.createWorker = createWorker;
+      this.pending = [];
+      this.counter = 0;
+    }
+    async probe() {
+      if (!this.ready)
+        this.ready = (async () => {
+          try {
+            const result = await this.enqueue({ task: "probe" }, {});
+            check(result.bytes?.length === 1024 && await sha(result.bytes) === result.hash, "Worker integrity check failed");
+            return true;
+          } catch {
+            this.stop();
+            return false;
+          }
+        })();
+      return this.ready;
+    }
+    async run(message, options = {}) {
+      const { signal, previous } = options;
+      signal?.throwIfAborted();
+      if (!this.closed && await this.probe() && !this.closed) {
+        signal?.throwIfAborted();
+        const result = await this.enqueue({ ...message, previous: previous?.token }, options);
+        if (result.token)
+          result.cache = { token: result.token };
+        return result;
+      }
+      return codecJob(message, previous?.blocks ? previous : null, signal);
+    }
+    enqueue(message, { signal, session, revision, priority = 0, transfer = false }) {
+      return new Promise((resolve, reject) => {
+        check(!this.closed, "Worker closed", "IO");
+        signal?.throwIfAborted();
+        const job = { message: { operation: "storage", id: ++this.counter, version: 1, session, revision, ...message }, priority, transfer, signal, resolve, reject };
+        job.cancel = () => {
+          if (this.active === job)
+            this.finish(signal.reason, true);
+          else {
+            const i = this.pending.indexOf(job);
+            if (i >= 0)
+              this.pending.splice(i, 1);
+            reject(signal.reason);
+          }
+        };
+        signal?.addEventListener("abort", job.cancel, { once: true });
+        this.pending.push(job);
+        this.pending.sort((a, b) => b.priority - a.priority);
+        this.next();
+      });
+    }
+    next() {
+      if (this.active || this.closed)
+        return;
+      clearTimeout(this.timer);
+      const job = this.active = this.pending.shift();
+      if (!job) {
+        this.timer = setTimeout(() => this.stop(), 60000);
+        this.timer.unref?.();
+        return;
+      }
+      try {
+        if (!this.worker) {
+          const w = this.worker = this.createWorker();
+          w.on("message", (reply) => {
+            const msg = this.active?.message;
+            if (w !== this.worker || !msg || reply.id !== msg.id)
+              return;
+            if (reply.version !== msg.version || reply.session !== msg.session || reply.revision !== msg.revision)
+              return this.finish(new StorageError("STALE", "Worker reply mismatch"), true);
+            this.finish(reply.error ? Object.assign(Error(reply.error.message), { code: reply.error.code }) : null, false, reply.value);
+          });
+          const lost = () => {
+            if (w === this.worker)
+              this.finish(new StorageError("IO", "Worker недоступен"), true);
+          };
+          w.on("exit", lost);
+          w.on("error", lost);
+        }
+        const { input } = job.message;
+        const transferable = job.transfer && input?.byteOffset === 0 && input.byteLength === input.buffer.byteLength;
+        this.timer = setTimeout(() => this.finish(new StorageError("IO", "Worker timed out"), true), job.message.task === "probe" ? 6000 : 120000);
+        this.worker.postMessage(job.message, transferable ? [input.buffer] : []);
+      } catch (error) {
+        this.finish(error, true);
+      }
+    }
+    finish(error, terminate, value) {
+      const job = this.active;
+      this.active = null;
+      clearTimeout(this.timer);
+      if (terminate)
+        this.stop();
+      if (job) {
+        job.signal?.removeEventListener("abort", job.cancel);
+        if (error)
+          job.reject(error);
+        else
+          job.resolve(value);
+      }
+      this.next();
+    }
+    stop() {
+      const w = this.worker;
+      this.worker = null;
+      w?.terminate();
+    }
+    close() {
+      this.closed = true;
+      const error = new StorageError("IO", "Worker closed");
+      for (const job of this.pending.splice(0)) {
+        job.signal?.removeEventListener("abort", job.cancel);
+        job.reject(error);
+      }
+      this.finish(error, true);
+    }
+  }
+  module2.exports = { StorageCodec };
+});
+
+// src/symbol-recorder.js
+var require_symbol_recorder = __commonJS((exports2, module2) => {
+  var { Modal, Notice } = require("obsidian");
+  var { ALL_SYMBOLS, enabledSymbols } = require_symbol_catalog();
+  var { MIN_EXAMPLES, sampleCounts, missingCalibration, cleanSample, exportSamples, importSamples } = require_symbol_templates();
+  var { strokePathData } = require_stroke_path();
+  var { OptionPicker } = require_option_picker();
+  var { SettingsOverlays } = require_overlays();
+  var { HudButtonInput } = require_hud_button_input();
+  var NS = "http://www.w3.org/2000/svg";
+
+  class PenRecorder {
+    constructor(container, onChange = () => {}) {
+      this.strokes = [];
+      this.onChange = onChange;
+      this.doc = container.ownerDocument || document;
+      this.svg = this.doc.createElementNS(NS, "svg");
+      this.svg.setAttribute("viewBox", "0 0 384 240");
+      this.svg.setAttribute("class", "graphite-recorder-pad");
+      this.svg.setAttribute("aria-label", "Поле записи символа пером. Завершите все штрихи и нажмите Сохранить пример.");
+      this.svg.setAttribute("role", "img");
+      container.appendChild(this.svg);
+      this.render();
+      this.handlers = {
+        pointerdown: (event) => this.down(event),
+        pointermove: (event) => this.move(event),
+        pointerup: (event) => this.end(event),
+        pointercancel: (event) => this.cancel(event),
+        lostpointercapture: (event) => this.cancel(event)
+      };
+      for (const [name, handler] of Object.entries(this.handlers))
+        this.svg.addEventListener(name, handler);
+    }
+    point(event) {
+      const rect = this.svg.getBoundingClientRect();
+      const scale = Math.max(0.001, Math.min(rect.width / 384, rect.height / 240));
+      return {
+        x: (event.clientX - rect.left - (rect.width - 384 * scale) / 2) / scale,
+        y: (event.clientY - rect.top - (rect.height - 240 * scale) / 2) / scale,
+        pressure: event.pressure > 0 ? event.pressure : 0.5,
+        t: event.timeStamp
+      };
+    }
+    down(event) {
+      if (this.disabled || this.active || event.isPrimary === false || event.button > 0 || event.buttons & 34)
+        return;
+      const point = this.point(event);
+      if (!this.inside(point))
+        return;
+      event.preventDefault();
+      this.pointer = event.pointerId;
+      this.active = [point];
+      this.svg.setPointerCapture(event.pointerId);
+      this.render();
+      this.onChange();
+    }
+    move(event) {
+      if (!this.active || event.pointerId !== this.pointer)
+        return;
+      if (event.buttons & 34) {
+        this.cancel(event);
+        return;
+      }
+      event.preventDefault();
+      const samples = event.getCoalescedEvents?.() || [];
+      for (const sample of samples.length ? samples : [event]) {
+        const point = this.point(sample), last = this.active.at(-1);
+        if (this.inside(point) && Math.hypot(point.x - last.x, point.y - last.y) >= 0.35 && this.active.length < 4096)
+          this.active.push(point);
+      }
+      this.render();
+    }
+    end(event) {
+      if (!this.active || event.pointerId !== this.pointer)
+        return;
+      const point = this.point(event), last = this.active.at(-1);
+      if (this.inside(point) && Math.hypot(point.x - last.x, point.y - last.y) >= 0.35)
+        this.active.push(point);
+      if (this.strokes.length < 12)
+        this.strokes.push(this.active);
+      this.active = null;
+      this.release();
+      this.render();
+      this.onChange();
+    }
+    cancel(event) {
+      if (event.pointerId !== this.pointer)
+        return;
+      this.active = null;
+      this.release();
+      this.render();
+      this.onChange();
+    }
+    inside(point) {
+      return point.x >= 0 && point.x <= 384 && point.y >= 0 && point.y <= 240;
+    }
+    release() {
+      const pointer = this.pointer;
+      this.pointer = null;
+      if (pointer !== null && pointer !== undefined && this.svg.hasPointerCapture(pointer))
+        this.svg.releasePointerCapture(pointer);
+    }
+    clear() {
+      this.active = null;
+      this.release();
+      this.strokes = [];
+      this.render();
+      this.onChange();
+    }
+    undo() {
+      if (!this.active) {
+        this.strokes.pop();
+        this.render();
+        this.onChange();
+      }
+    }
+    render() {
+      this.svg.replaceChildren();
+      const grid = this.doc.createElementNS(NS, "path");
+      grid.setAttribute("class", "graphite-recorder-grid");
+      let data = "";
+      for (let x = 16;x < 384; x += 16)
+        data += `M${x} 0V240 `;
+      for (let y = 16;y < 240; y += 16)
+        data += `M0 ${y}H384 `;
+      grid.setAttribute("d", data);
+      this.svg.appendChild(grid);
+      for (const points of this.strokes.concat(this.active ? [this.active] : [])) {
+        const path = this.doc.createElementNS(NS, "path");
+        path.setAttribute("class", "graphite-stroke");
+        path.setAttribute("d", strokePathData(points, true));
+        this.svg.appendChild(path);
+      }
+    }
+    destroy() {
+      this.active = null;
+      this.release();
+      for (const [name, handler] of Object.entries(this.handlers))
+        this.svg.removeEventListener(name, handler);
+    }
+  }
+  function createSymbolRecorder(Parent) {
+    return class SymbolRecorder extends Parent {
+      constructor(app, plugin, options = {}) {
+        super(app);
+        this.plugin = plugin;
+        this.options = options;
+        this.debug = options.debug === true;
+        this.symbols = options.symbols || (this.debug ? ALL_SYMBOLS : [...enabledSymbols(this.settings)]);
+        this.buffers = new Map;
+        this.bindings = [];
+        this.downloads = new Map;
+        this.minimum = this.debug ? 10 : MIN_EXAMPLES;
+        this.index = 0;
+        if (!this.debug && !options.symbols) {
+          const missing = missingCalibration(this.settings);
+          this.index = Math.max(0, this.symbols.indexOf(missing[0]));
+        }
+      }
+      get sampleKey() {
+        return this.debug ? "debugSamples" : "samples";
+      }
+      get settings() {
+        return this.plugin.settingsStore?.value.symbols || this.plugin.symbolSettings || this.plugin.settings?.symbols || {};
+      }
+      get samples() {
+        return (this.plugin.settingsStore?.value.symbols || this.plugin.symbolSettings)[this.sampleKey] || [];
+      }
+      setReadOnly(value) {
+        this.readOnly = value;
+        if (value)
+          this.suspend();
+        this.refreshAvailability();
+      }
+      suspend() {
+        if (this.recorder?.active)
+          this.recorder.cancel({ pointerId: this.recorder.pointer });
+      }
+      stash() {
+        this.suspend();
+        if (this.recorder && this.recordingSymbol)
+          this.buffers.set(this.recordingSymbol, this.recorder.strokes.map((stroke) => stroke.map((point) => ({ ...point }))));
+      }
+      refreshSymbols() {
+        if (this.options.symbols || this.debug || this.closed || this.saving)
+          return;
+        const next = [...enabledSymbols(this.settings)];
+        if (JSON.stringify(next) === JSON.stringify(this.symbols))
+          return;
+        const current = this.symbols[this.index];
+        this.stash();
+        this.symbols = next;
+        this.index = Math.max(0, next.indexOf(current));
+        this.draw();
+      }
+      refreshAvailability() {
+        const disabled = !!(this.readOnly || this.saving);
+        if (this.recorder)
+          this.recorder.disabled = disabled;
+        for (const element of this.contentEl.querySelectorAll?.("button,input,select") || [])
+          element.disabled = disabled;
+        if (this.saveButton)
+          this.saveButton.disabled = disabled || !this.recorder.strokes.length || !!this.recorder.active;
+        this.symbolPicker?.setDisabled(disabled);
+      }
+      onOpen() {
+        this.plugin.refreshBeginnerHints?.(this.contentEl.ownerDocument);
+        this.modalEl?.classList.add("graphite-recorder-modal");
+        this.draw();
+      }
+      draw() {
+        if (this.closed)
+          return;
+        const active = this.contentEl.ownerDocument?.activeElement;
+        const focusSymbol = active === this.symbolPicker?.button, focusAction = active?.dataset?.recorderAction;
+        this.stash();
+        this.symbolPicker?.destroy();
+        this.symbolPicker = null;
+        for (const binding of this.bindings)
+          binding.destroy();
+        this.bindings = [];
+        this.recorder?.destroy();
+        this.recorder = null;
+        this.saveButton = null;
+        const el = this.contentEl;
+        el.empty();
+        el.createEl("h2", { text: this.debug ? "Запись встроенной базы Graphite" : "Персональная калибровка символов" });
+        if (this.debug)
+          el.createEl("p", { text: "Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера." });
+        if (!this.symbols.length) {
+          this.recordingSymbol = null;
+          el.createEl("p", { cls: "graphite-settings-help", text: "Нет выбранных символов. Включите нужные категории и знаки в параметрах калибровки." });
+          return;
+        }
+        const counts = sampleCounts(this.samples);
+        if (this.options.initialCalibration && !this.debug) {
+          const progress = el.createEl("progress");
+          progress.max = this.symbols.length * MIN_EXAMPLES;
+          progress.value = this.symbols.reduce((sum, symbol) => sum + Math.min(MIN_EXAMPLES, counts.get(symbol) || 0), 0);
+          progress.setAttribute("aria-label", "Начальная калибровка символов");
+        }
+        const current = this.symbols[this.index];
+        const controls = el.createDiv({ cls: "graphite-recorder-symbol-row" });
+        this.overlays ||= this.options.overlays || new SettingsOverlays(el);
+        this.symbolPicker = new OptionPicker(controls, { label: "Записываемый символ", options: this.symbols.map((symbol) => {
+          const count = counts.get(symbol) || 0;
+          return { value: symbol, label: `${symbol} · ${count < this.minimum ? `${count}/${this.minimum}` : `${count} ✓`}` };
+        }), value: current, overlays: this.overlays, motionQuery: this.options.motionQuery, setIcon: this.options.setIcon, onChange: (value) => {
+          if (this.saving || this.readOnly)
+            return;
+          this.index = this.symbols.indexOf(value);
+          this.draw();
+        } });
+        controls.createDiv({ cls: "graphite-recorder-glyph", text: current });
+        el.createEl("p", { text: current === "•" ? "Поставьте закрашенную точку в своём обычном размере. Её размер будет проверяться до нормализации." : current === "◦" ? "Нарисуйте маленький пустой буллет в обычном размере; большой O или 0 — другой знак." : current === "⇒" ? "Подходит и слитная стрелка, и ваше обычное написание =>. Чередуйте варианты." : current === "↵" ? "Нарисуйте стрелку сверху вниз с поворотом направо. Наконечник смотрит вправо. Прежние записи с поворотом налево также узнаются." : current === "√" ? "Нарисуйте корень одним непрерывным движением: вниз, длиннее вверх, затем вправо. Допустим короткий вводный штрих." : current === "∞" ? "Нарисуйте горизонтальную восьмёрку одним движением, с пересечением в середине. Два отдельных кружка не подходят." : current === "{" || current === "}" ? "Запишите эту сторону отдельно. Образцы другой скобки не отражаются автоматически." : "Пишите в привычном размере: мелкая сетка — половина клетки, крупная — клетка 32 px. Не требуется обводить знак сверху." });
+        this.recorder = new PenRecorder(el, () => this.refreshAvailability());
+        this.recordingSymbol = current;
+        this.recorder.strokes = this.buffers.get(current) || [];
+        this.recorder.render();
+        const buttons = el.createDiv({ cls: "graphite-recorder-controls" });
+        const button = (text, action, host = buttons) => {
+          const item = host.createEl("button", { text });
+          item.type = "button";
+          item.dataset.recorderAction = text;
+          this.bindings.push(new HudButtonInput(item, { enabled: () => !this.closed && !this.saving && !this.readOnly, activate: action }));
+          return item;
+        };
+        button("Убрать штрих", () => this.recorder.undo());
+        button("Очистить пример", () => this.recorder.clear());
+        this.saveButton = button("Сохранить пример", () => this.saveExample());
+        this.saveButton.classList.add("mod-cta");
+        this.saveButton.disabled = true;
+        button("Предыдущий", () => {
+          this.index = (this.index + this.symbols.length - 1) % this.symbols.length;
+          this.draw();
+        });
+        button("Следующий", () => {
+          this.index = (this.index + 1) % this.symbols.length;
+          this.draw();
+        });
+        button("Следующий недостающий", () => {
+          const counts2 = sampleCounts(this.samples);
+          for (let offset = 1;offset <= this.symbols.length; offset++) {
+            const next = (this.index + offset) % this.symbols.length;
+            if ((counts2.get(this.symbols[next]) || 0) < this.minimum) {
+              this.index = next;
+              this.draw();
+              break;
+            }
+          }
+        });
+        button("Удалить последний пример", async () => {
+          const key = this.sampleKey;
+          const index = this.samples.findLastIndex((sample) => sample.symbol === current);
+          if (index < 0)
+            return;
+          const samples = this.samples.slice();
+          samples.splice(index, 1);
+          try {
+            this.saving = true;
+            this.refreshAvailability();
+            await this.plugin.updateSymbolSettings({ [key]: samples });
+            this.draw();
+          } catch (error) {
+            new Notice(`Не удалось удалить пример: ${error.message}`);
+          } finally {
+            this.saving = false;
+            if (!this.closed) {
+              this.refreshSymbols();
+              this.refreshAvailability();
+            }
+          }
+        });
+        const files = el.createEl("details", { cls: "graphite-recorder-files" });
+        files.createEl("summary", { text: "Импорт и экспорт образцов" });
+        button("Экспорт JSON", () => this.export(), files);
+        const input = files.createEl("input", { type: "file", attr: { accept: ".json,application/json", "aria-label": "Импорт JSON-базы" } });
+        input.addEventListener("change", async () => {
+          if (this.closed || this.readOnly || this.saving)
+            return;
+          if (!input.files?.[0])
+            return;
+          this.saving = true;
+          this.refreshAvailability();
+          try {
+            const text = await input.files[0].text();
+            if (this.closed || this.readOnly)
+              return;
+            const samples = importSamples(text, this.debug ? "recorded" : "personal");
+            const key = this.sampleKey;
+            const ids = new Set(this.samples.map((sample) => sample.id));
+            await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(samples.filter((sample) => !ids.has(sample.id))) });
+            this.draw();
+          } catch (error) {
+            new Notice(`Не удалось импортировать базу: ${error.message}`);
+          } finally {
+            this.saving = false;
+            if (!this.closed) {
+              this.refreshSymbols();
+              this.refreshAvailability();
+            }
+          }
+        });
+        if (!this.debug && !missingCalibration(this.settings).length) {
+          const finish = button("Завершить калибровку", () => this.close());
+          finish.classList.add("mod-cta");
+        }
+        this.refreshAvailability();
+        const focus = focusSymbol ? this.symbolPicker.button : focusAction ? [...el.querySelectorAll("button")].find((item) => item.dataset.recorderAction === focusAction) : null;
+        if (focus && !focus.disabled)
+          focus.focus?.({ preventScroll: true });
+      }
+      async saveExample() {
+        if (this.closed || this.readOnly || this.saving || !this.recorder || this.recorder.active || !this.recorder.strokes.length)
+          return;
+        const symbol = this.symbols[this.index];
+        const raw = { symbol, strokes: this.recorder.strokes, cellSize: 32 };
+        const sample = cleanSample(raw, this.debug ? "recorded" : "personal");
+        if (!sample) {
+          new Notice("Слишком большой или некорректный образец.");
+          return;
+        }
+        this.saving = true;
+        this.refreshAvailability();
+        try {
+          const key = this.sampleKey;
+          await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(sample) });
+          this.buffers.delete(symbol);
+          this.recorder.strokes = [];
+          const counts = sampleCounts(this.samples);
+          if ((counts.get(symbol) || 0) >= this.minimum) {
+            const next = this.symbols.findIndex((item, index) => index > this.index && (counts.get(item) || 0) < this.minimum);
+            if (next >= 0)
+              this.index = next;
+          }
+          if (!this.closed)
+            this.draw();
+        } catch (error) {
+          new Notice(`Не удалось сохранить пример: ${error.message}`);
+        } finally {
+          this.saving = false;
+          if (!this.closed) {
+            this.refreshSymbols();
+            this.refreshAvailability();
+          }
+        }
+      }
+      export() {
+        const doc = this.contentEl.ownerDocument || document, win = doc.defaultView || globalThis;
+        const blob = new win.Blob([exportSamples(this.samples, this.debug)], { type: "application/json" });
+        const url = win.URL.createObjectURL(blob), link = doc.createElement("a");
+        link.href = url;
+        link.download = this.debug ? "default_templates.json" : "graphite-personal-templates.json";
+        link.click();
+        this.downloads.set(url, win.setTimeout(() => {
+          win.URL.revokeObjectURL(url);
+          this.downloads.delete(url);
+        }, 1000));
+      }
+      onClose() {
+        this.closed = true;
+        this.symbolPicker?.destroy();
+        for (const binding of this.bindings)
+          binding.destroy();
+        if (!this.options.overlays)
+          this.overlays?.destroy();
+        const win = this.contentEl.ownerDocument.defaultView;
+        for (const [url, timer] of this.downloads) {
+          win.clearTimeout(timer);
+          win.URL.revokeObjectURL(url);
+        }
+        this.downloads.clear();
+        this.recorder?.destroy();
+        this.contentEl.empty();
+        if (this.plugin.symbolRecorder === this)
+          this.plugin.symbolRecorder = null;
+        this.plugin.refreshBeginnerHints?.(this.contentEl.ownerDocument);
+      }
+    };
+  }
+  var SymbolRecorderModal = createSymbolRecorder(Modal);
+  function mountSymbolRecorder(container, plugin, options = {}) {
+    const Panel = createSymbolRecorder(class {
+      constructor() {
+        this.contentEl = container;
+      }
+      close() {
+        if (this.options.onClose)
+          this.options.onClose();
+        else
+          this.onClose();
+      }
+    });
+    const panel = new Panel(plugin.app, plugin, options);
+    panel.onOpen();
+    return panel;
+  }
+  module2.exports = { PenRecorder, SymbolRecorderModal, mountSymbolRecorder };
+});
+
+// src/settings/scroll-region.js
+var require_scroll_region = __commonJS((exports2, module2) => {
+  class SettingsScrollRegion {
+    constructor(element, { label } = {}) {
+      this.element = element;
+      this.doc = element.ownerDocument;
+      this.win = this.doc.defaultView;
+      this.listeners = [];
+      element.classList.add("graphite-scroll-region");
+      if (label) {
+        element.setAttribute("aria-label", label);
+        element.tabIndex = 0;
+      }
+      this.frame = this.doc.createElement("div");
+      this.frame.className = "graphite-scroll-frame";
+      element.parentNode.insertBefore(this.frame, element);
+      this.frame.appendChild(element);
+      this.track = this.doc.createElement("div");
+      this.track.className = "graphite-scroll-track";
+      this.track.setAttribute("aria-hidden", "true");
+      this.thumb = this.doc.createElement("div");
+      this.thumb.className = "graphite-scroll-thumb";
+      this.track.appendChild(this.thumb);
+      this.frame.appendChild(this.track);
+      this.listen(element, "scroll", () => this.schedule());
+      this.listen(this.win, "resize", () => this.schedule());
+      this.listen(this.track, "pointerdown", (event) => {
+        if (event.button !== 0 || event.isPrimary === false || this.press)
+          return;
+        event.preventDefault();
+        const rect = this.track.getBoundingClientRect();
+        this.press = { id: event.pointerId, start: event.clientY, top: element.scrollTop, grab: event.target === this.thumb ? event.clientY - this.thumb.getBoundingClientRect().top : this.thumbSize / 2 };
+        try {
+          this.track.setPointerCapture(event.pointerId);
+        } catch {}
+        this.drag(event, rect);
+      });
+      this.listen(this.track, "pointermove", (event) => {
+        if (this.press?.id === event.pointerId)
+          this.drag(event);
+      });
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+        this.listen(this.track, type, (event) => {
+          if (this.press?.id === event.pointerId)
+            this.release();
+        });
+      this.listen(this.win, "blur", () => this.release());
+      this.resize = this.win.ResizeObserver ? new this.win.ResizeObserver(() => this.schedule()) : null;
+      this.resize?.observe(element);
+      this.resize?.observe(this.frame);
+      this.mutation = this.win.MutationObserver ? new this.win.MutationObserver(() => this.schedule()) : null;
+      this.mutation?.observe(element, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden", "open"] });
+      this.schedule();
+    }
+    listen(target, type, handler) {
+      target.addEventListener?.(type, handler);
+      this.listeners.push(() => target.removeEventListener?.(type, handler));
+    }
+    schedule() {
+      if (this.raf != null || this.destroyed)
+        return;
+      if (!this.win.requestAnimationFrame) {
+        this.refresh();
+        return;
+      }
+      this.raf = this.win.requestAnimationFrame(() => {
+        this.raf = null;
+        this.refresh();
+      });
+    }
+    refresh() {
+      const el = this.element, height = el.clientHeight, total = el.scrollHeight;
+      if (!height || !total) {
+        this.track.hidden = true;
+        return;
+      }
+      this.track.hidden = total <= height + 1;
+      this.max = total - height;
+      this.length = Math.max(0, this.frame.clientHeight - 8);
+      this.thumbSize = Math.min(this.length, Math.max(28, this.length * height / total));
+      this.travel = this.length - this.thumbSize;
+      this.thumb.style.height = `${this.thumbSize}px`;
+      this.thumb.style.transform = `translateY(${this.max > 0 ? Math.max(0, Math.min(this.max, el.scrollTop)) / this.max * this.travel : 0}px)`;
+    }
+    drag(event, rect = this.track.getBoundingClientRect()) {
+      if (!this.press || !this.travel)
+        return;
+      this.element.scrollTop = Math.max(0, Math.min(this.max, (event.clientY - rect.top - this.press.grab) / this.travel * this.max));
+      this.refresh();
+    }
+    release() {
+      const press = this.press;
+      this.press = null;
+      if (press && this.track.hasPointerCapture?.(press.id))
+        this.track.releasePointerCapture(press.id);
+    }
+    destroy() {
+      this.destroyed = true;
+      this.release();
+      if (this.raf != null)
+        this.win.cancelAnimationFrame(this.raf);
+      this.resize?.disconnect();
+      this.mutation?.disconnect();
+      for (const remove of this.listeners)
+        remove();
+      this.track.remove();
+    }
+  }
+  module2.exports = { SettingsScrollRegion };
+});
+
+// src/settings/input-check.js
+var require_input_check = __commonJS((exports2, module2) => {
+  var { InputCapabilities } = require_input_trace();
+  var { mapped } = require_key_bindings();
+  var { modified, composing, numpadNavigation } = require_binding_codes();
+  function mountInputCheck(modal, group) {
+    const actions = modal.el("div", group, "graphite-input-check-actions");
+    modal.button(actions, "Проверить перо", () => start("pen"));
+    modal.button(actions, "Проверить сенсорный экран", () => start("touch"));
+    modal.button(actions, "Записать события", () => {
+      modal.afterClose = () => modal.plugin.inputDiagnosticCommand(true);
+      modal.close();
+    });
+    modal.el("p", group, "graphite-settings-help", "Проверки проходят в тестовом поле. Запись закроет настройки и соберёт события на активном холсте за 15 секунд.");
+    const pad = modal.el("div", group, "graphite-input-check-pad");
+    pad.tabIndex = 0;
+    pad.setAttribute("role", "group");
+    const output = modal.el("p", group, "graphite-settings-help");
+    output.setAttribute("role", "status");
+    let capabilities, mode, input;
+    const release = () => {
+      for (const id of capabilities?.active.keys() || []) {
+        if (pad.hasPointerCapture?.(id))
+          pad.releasePointerCapture(id);
+      }
+      capabilities = null;
+      pad.hidden = output.hidden = true;
+    };
+    const show = () => {
+      const native = modal.plugin.penPressureSource?.status || (modal.plugin.isWindowsNativeAvailable?.() ? "выключен" : "недоступен");
+      const text = `${capabilities.summary(input)} · Windows Native: ${native}`;
+      if (output.textContent !== text)
+        output.textContent = text;
+    };
+    function start(kind) {
+      release();
+      mode = kind;
+      input = modal.store.confirmed.input;
+      capabilities = new InputCapabilities;
+      pad.hidden = output.hidden = false;
+      pad.textContent = mode === "pen" ? "Проведите линию с нажимом, нажмите кнопки в воздухе и при касании. Попробуйте обратный наконечник." : "Коснитесь поля одним, двумя и тремя пальцами одновременно. Ниже показан максимум касаний.";
+      pad.focus();
+      show();
+    }
+    const observe = (event) => {
+      if (!capabilities || event.pointerType !== mode)
+        return;
+      if (event.cancelable)
+        event.preventDefault();
+      if (event.type === "pointerdown") {
+        try {
+          pad.setPointerCapture(event.pointerId);
+        } catch {}
+      }
+      if (event.type === "lostpointercapture" && pad.hasPointerCapture?.(event.pointerId))
+        return;
+      capabilities.observe(event);
+      show();
+    };
+    for (const type of ["pointerdown", "pointerrawupdate", "pointermove", "pointerup", "pointercancel", "lostpointercapture"])
+      pad.addEventListener(type, observe);
+    pad.addEventListener("contextmenu", (event) => event.preventDefault());
+    for (const type of ["keydown", "keyup"])
+      pad.addEventListener(type, (event) => {
+        if (!capabilities || mode !== "pen" || modified(event) || composing(event) || numpadNavigation(event) || !(mapped(event, input.lower) || mapped(event, input.upper)))
+          return;
+        event.preventDefault();
+        capabilities.observe(event, input);
+        show();
+      });
+    release();
+    return { suspend: release, destroy: release, syncInput(next) {
+      if (capabilities && (next.profile !== input.profile || next.lower !== input.lower || next.upper !== input.upper))
+        release();
+    } };
+  }
+  module2.exports = { mountInputCheck };
 });
 
 // src/settings/layout-reorder.js
@@ -53922,7 +55297,7 @@ var require_layout_drag = __commonJS((exports2, module2) => {
 
 // src/settings/layout-preview.js
 var require_layout_preview = __commonJS((exports2, module2) => {
-  var { createAlternativeSlot } = require_alternative_menu();
+  var { createAlternativeSlot, createAlternativeIndicator } = require_alternative_menu();
   var { StrokeWidthControl } = require_stroke_width_control();
   var { actionAllowed } = require_alternative_layout();
   var SVG_NS3 = "http://www.w3.org/2000/svg";
@@ -53951,12 +55326,7 @@ var require_layout_preview = __commonJS((exports2, module2) => {
     const anchor = doc.createElement("div");
     anchor.className = "graphite-alternative-anchor is-visible is-open";
     element.appendChild(anchor);
-    const indicator = doc.createElement("div");
-    indicator.className = "graphite-alternative-indicator";
-    indicator.setAttribute("aria-hidden", "true");
-    for (let i = 0;i < 3; i++)
-      indicator.appendChild(doc.createElement("span"));
-    anchor.appendChild(indicator);
+    anchor.appendChild(createAlternativeIndicator(doc));
     const menu = doc.createElement("div");
     menu.className = "graphite-alternative-menu";
     menu.setAttribute("role", "group");
@@ -54316,86 +55686,37 @@ var require_layout_editor = __commonJS((exports2, module2) => {
   module2.exports = { LayoutEditor, SHAPE_LABELS };
 });
 
-// src/settings/appearance-preview.js
-var require_appearance_preview = __commonJS((exports2, module2) => {
-  var { PenSmoothing } = require_pen_smoothing();
-  var { strokePathData } = require_stroke_path();
-  var { themeCSS } = require_theme_palette();
-  var NS = "http://www.w3.org/2000/svg";
-  var WORD = [
-    [[28, 91], [39, 86], [48, 56], [44, 87], [48, 100], [58, 92], [67, 57], [63, 89], [71, 60], [84, 54], [88, 64], [81, 93], [88, 100], [101, 88], [118, 29], [124, 24], [123, 42], [102, 99], [115, 75], [130, 65], [119, 82], [123, 99], [139, 88], [152, 80], [162, 87], [156, 100], [143, 99], [140, 91]],
-    [[50, 39], [51, 37], [53, 38]]
-  ];
-  var STROKES = [
-    Array.from({ length: 81 }, (_, i) => [22 + i * 2.2, 42 + Math.sin(i / 6) * 13]),
-    Array.from({ length: 81 }, (_, i) => [22 + i * 2.2, 92 + Math.sin(i / 4) * 7])
-  ];
-  function samples(path) {
-    const result = [];
-    for (let i = 0;i < path.length - 1; i++) {
-      const [x2, y2] = path[i], [nx, ny] = path[i + 1], count = Math.max(1, Math.ceil(Math.hypot(nx - x2, ny - y2) / 2));
-      for (let j = 0;j < count; j++) {
-        const t = j / count, n = result.length;
-        result.push({ x: x2 + (nx - x2) * t + Math.sin(n * 2.1) * 0.65, y: y2 + (ny - y2) * t + Math.cos(n * 1.7) * 0.65, t: n * 8 });
-      }
-    }
-    const [x, y] = path.at(-1);
-    result.push({ x, y, t: result.length * 8 });
-    return result;
+// src/settings/guides.js
+var require_guides = __commonJS((exports2, module2) => {
+  var replaySearch = {
+    id: "restartSetup",
+    category: "guides",
+    label: "Пройти первую настройку заново",
+    description: "Повторно настройте устройство, оформление и основные возможности Graphite.",
+    keywords: "первый запуск первоначальная настройка мастер приветствие знакомство гайды начало работы onboarding welcome first run getting started"
+  };
+  function mountGuides(modal, group) {
+    const { targetView: view, targetDocument: document2, plugin } = modal;
+    const row = new modal.Setting(group).setName(replaySearch.label);
+    const valid = () => !!(view?.file && view.documentLoaded && view.loadedFile === view.file && view.engine.document === document2 && !view.closing && !view.session?.readOnly && !view.session?.conflict && !view.storageBusy && !modal.store.readOnly && plugin.app.workspace.activeLeaf === view.leaf && !plugin.onboardingCoordinator?.ownerView);
+    modal.startSetup = modal.button(row.controlEl, "Начать", () => {
+      if (!valid())
+        return refresh();
+      modal.afterClose = async () => {
+        await modal.store.io;
+        if (valid())
+          plugin.onboardingCoordinator.replay(view, document2);
+      };
+      modal.close();
+    });
+    const refresh = () => {
+      modal.startSetup.disabled = !valid();
+      row.setDesc(valid() ? replaySearch.description : "Откройте файл Graphite, чтобы пройти настройку.");
+    };
+    refresh();
+    return refresh;
   }
-  var WORD_SAMPLES = WORD.map(samples);
-  var STROKE_SAMPLES = STROKES.map(samples);
-
-  class AppearanceInkPreview {
-    constructor(modal, parent, kind) {
-      this.modal = modal;
-      this.kind = kind;
-      const el = this.element = modal.el("div", parent, "graphite-settings-ink-preview");
-      const svg = this.svg = modal.ownerDoc.createElementNS(NS, "svg");
-      svg.setAttribute("viewBox", "0 0 220 144");
-      svg.setAttribute("role", "img");
-      svg.setAttribute("aria-label", kind === "base-ink" ? "Пример базовых штрихов" : kind === "quick-highlight" ? "Рукописное слово ink: быстрое выделение" : "Рукописное слово ink: акцентная ручка");
-      el.appendChild(svg);
-      this.paths = (kind === "base-ink" ? STROKE_SAMPLES : WORD_SAMPLES).map(() => {
-        const path = modal.ownerDoc.createElementNS(NS, "path");
-        for (const [name, value] of Object.entries({ fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" }))
-          path.setAttribute(name, value);
-        svg.appendChild(path);
-        return path;
-      });
-    }
-    update(settings) {
-      const { appearance: a, penDefaults: pen } = settings, highlight = this.kind === "quick-highlight";
-      const color = highlight ? a.quickHighlight.color : this.kind === "accent-ink" ? a.accentInk : a.baseInk;
-      const width = pen.width * (highlight ? 1 + a.quickHighlight.increase / 100 : 1);
-      const css = themeCSS(this.modal.contentEl, color) || "var(--text-normal)";
-      if (this.color !== css) {
-        this.color = css;
-        this.svg.style.color = css;
-      }
-      if (this.smoothing !== pen.smoothing) {
-        this.smoothing = pen.smoothing;
-        this.svg.setAttribute("data-smoothing", String(pen.smoothing));
-        const source = this.kind === "base-ink" ? STROKE_SAMPLES : WORD_SAMPLES;
-        source.forEach((points, i) => {
-          const filter = new PenSmoothing(pen.smoothing);
-          this.paths[i].setAttribute("d", strokePathData(points.map((p) => filter.update(p)).filter(Boolean), true));
-        });
-      }
-      if (this.width !== width) {
-        this.width = width;
-        this.svg.setAttribute("data-width", String(width));
-        for (const path of this.paths) {
-          path.setAttribute("stroke", "currentColor");
-          path.setAttribute("stroke-width", String(width));
-        }
-      }
-    }
-    destroy() {
-      this.element.remove();
-    }
-  }
-  module2.exports = { AppearanceInkPreview };
+  module2.exports = { replaySearch, mountGuides };
 });
 
 // src/storage/report.js
@@ -56117,7 +57438,7 @@ var require_symbol_categories = __commonJS((exports2, module2) => {
 });
 
 // src/settings/modal.js
-var require_modal = __commonJS((exports2, module2) => {
+var require_modal2 = __commonJS((exports2, module2) => {
   var { CATEGORIES, SETTINGS } = require_schema();
   var { clone, get, put, normalizeSettings } = require_normalize();
   var { applyAppearanceCSS, applyUIAccent, retainDocumentAppearance, releaseDocumentAppearance } = require_appearance();
@@ -56200,15 +57521,16 @@ var require_modal = __commonJS((exports2, module2) => {
         this.contentEl.empty();
         this.overlayHost = this.el("div", this.containerEl, "graphite-settings-overlays");
         this.overlays = new SettingsOverlays(this.overlayHost);
+        this.plugin.settingsInputGates.add(this.ownerDoc);
         for (const leaf of this.app.workspace.getLeavesOfType("graphite-canvas")) {
           const view = leaf.view;
           if (view?.svg?.ownerDocument === this.ownerDoc) {
+            view.syncQuickSetup?.();
             view.onWindowBlur?.();
             view.filePicker?.close(false);
             view.lowerKeyHeld = false;
           }
         }
-        this.plugin.settingsInputGates.add(this.ownerDoc);
         const head = this.el("header", this.contentEl, "graphite-settings-header");
         const brand = this.el("div", head, "graphite-settings-brand");
         this.el("h2", brand, "", "Graphite");
@@ -56340,6 +57662,8 @@ var require_modal = __commonJS((exports2, module2) => {
             this.mountPieColors(group, heading);
           else {
             let fields = group;
+            if (category === "guides")
+              this.refreshGuides = require_guides().mountGuides(this, group);
             if (category === "appearance" && ["base-ink", "quick-highlight", "accent-ink"].includes(id)) {
               const body = this.el("div", group, "graphite-settings-appearance-body"), art = this.el("div", body, "graphite-settings-appearance-art");
               const preview = new (require_appearance_preview()).AppearanceInkPreview(this, art, id);
@@ -56463,7 +57787,7 @@ var require_modal = __commonJS((exports2, module2) => {
             this.mountVdb(panel);
           if (id === "appearance")
             this.mountPaper(panel);
-          if (id !== "alternative")
+          if (id !== "alternative" && id !== "guides")
             this.writeButton(panel, "Сбросить параметры раздела", () => this.resetCategory(id), "graphite-settings-reset is-quiet");
           animateDetails(this, panel);
         }
@@ -56618,6 +57942,7 @@ var require_modal = __commonJS((exports2, module2) => {
         if (statusOnly === true && !this.store.readOnly)
           return;
         this.bindingControl?.refresh();
+        this.refreshGuides?.();
         this.inputCheck?.syncInput(this.store.confirmed.input);
         const input = this.store.value.input, showTouch = input.profile === "surface";
         if (this.touchGroup)
@@ -56694,6 +58019,7 @@ var require_modal = __commonJS((exports2, module2) => {
         const aliases = { alternative: "Альт. меню фигур альтернативные", ergonomics: "Эргономика рисования Эргономика и форматирование", calibration: "Калибровка β бета", system: "Система и совместимость Система и оборудование", vdb: "VDB и дополнительно" };
         const entries = SETTINGS.filter((item) => item.id !== "input.lower" && item.id !== "input.upper").map(presentation).concat([
           bindingSearch(this.store.value.input),
+          require_guides().replaySearch,
           ...require_panel2().storageSearch,
           { id: "pieLayout", category: "pie", label: "Раскладка Pie 6 / 8", description: "слоты страницы переставить" },
           { id: "recording", category: "calibration", label: "Запись символов", description: "образцы импорт экспорт JSON следующий недостающий пример" },
@@ -56718,7 +58044,7 @@ var require_modal = __commonJS((exports2, module2) => {
             if (item.category === "calibration")
               this.selectCalibration(item.id === "recording" ? "recording" : "parameters");
             const entry = this.controls.get(item.id), collapsed = entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
-            const target = item.id === "input.bindings" && this.bindingControl.reveal() || (collapsed ? this.controls.get("automaticFormatting")?.focusEl : entry?.focusEl) || this.drafts.get(item.id)?.host.querySelector("button,[role=button]") || (item.id === "recording" ? this.recorder?.symbolPicker?.button : this.packHost?.querySelector("input,[role=switch],button"));
+            const target = item.id === "restartSetup" && this.startSetup || item.id === "input.bindings" && this.bindingControl.reveal() || (collapsed ? this.controls.get("automaticFormatting")?.focusEl : entry?.focusEl) || this.drafts.get(item.id)?.host.querySelector("button,[role=button]") || (item.id === "recording" ? this.recorder?.symbolPicker?.button : this.packHost?.querySelector("input,[role=switch],button"));
             if (collapsed)
               this.announce("Включите автоформатирование, чтобы открыть найденную настройку.");
             target?.scrollIntoView?.({ block: "center" });
@@ -57287,6 +58613,10 @@ ${value.error}` : ""}` : "Windows native недоступен. Использу�
           if (entry.pointer != null && entry.input.hasPointerCapture?.(entry.pointer))
             entry.input.releasePointerCapture(entry.pointer);
         this.plugin.settingsInputGates.delete(this.ownerDoc);
+        for (const { view } of this.app.workspace.getLeavesOfType("graphite-canvas")) {
+          if (view?.svg?.ownerDocument === this.ownerDoc)
+            view.syncQuickSetup?.();
+        }
         this.plugin.refreshBeginnerHints?.(this.ownerDoc);
         if (this.plugin.settingsModal === this)
           this.plugin.settingsModal = null;
@@ -57626,6 +58956,7 @@ class GraphiteView extends (FileView || TextFileView) {
   set storageBusy(value) {
     this._storageBusy = value;
     this.beginnerHint?.invalidate();
+    this.syncQuickSetup();
   }
   get panReleaseGraceMs() {
     return this.huionFix ? PAN_HUION_RELEASE_GRACE_MS : PIE_RELEASE_GRACE_MS;
@@ -57853,6 +59184,18 @@ class GraphiteView extends (FileView || TextFileView) {
     }
   }
   async onOpen() {
+    if (this.plugin.onboardingCoordinator?.required) {
+      this.contentEl.empty();
+      this.contentEl.classList.add("graphite-view-content");
+      this.deferredEditor = true;
+      if (this.file)
+        this.plugin.onboardingCoordinator.defer(this, this.file);
+      return;
+    }
+    this.mountEditor();
+  }
+  mountEditor() {
+    this.deferredEditor = false;
     this.addSettingsAction();
     if (FileView && this.app.vault.on) {
       this.registerEvent(this.app.vault.on("modify", (file) => {
@@ -57863,6 +59206,7 @@ class GraphiteView extends (FileView || TextFileView) {
         if (file !== this.session?.file)
           return;
         this.session.conflict = true;
+        this.syncQuickSetup();
         if (this.dirty)
           this.rescueSnapshot().catch((error) => console.warn("Graphite: emergency copy", error));
       }));
@@ -57928,6 +59272,7 @@ class GraphiteView extends (FileView || TextFileView) {
       onSelect: (tool, context) => runAlternativeTool(tool, { ...context, view: this, engine: this.engine })
     });
     this.symbolSuggestion = new SymbolSuggestionIndicator(this.surfaceEl, () => this.beginnerHint?.invalidate());
+    this.symbolSuggestion.side = require_menu_placement().direction(this);
     this.bottomBar = this.contentEl.createDiv({ cls: "graphite-bottom-bar" });
     this.hudEl = this.bottomBar.createDiv({ cls: "graphite-hud" });
     this.zoomEl = this.hudEl.createEl("button", { cls: "graphite-zoom graphite-hud-button", text: "100%" });
@@ -58088,6 +59433,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.registerCanvasEvent("document", "visibilitychange", () => {
       if (this.canvasInputDocument.hidden)
         this.onWindowBlur();
+      else
+        this.syncQuickSetup();
     });
     this.registerCanvasEvent("window", "focus", () => this.flashcards?.resume());
     this.registerCanvasEvent("window", "resize", () => {
@@ -58102,10 +59449,13 @@ class GraphiteView extends (FileView || TextFileView) {
       this.canvasResizeObserver.observe(this.scrollEl, { box: "border-box" });
     }
     this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-      if (leaf !== this.leaf)
+      if (leaf !== this.leaf) {
+        this.quickButton?.cancelTip?.();
         this.onWindowBlur();
-      else
+      } else {
         this.flashcards?.resume();
+        this.syncQuickSetup();
+      }
     }));
     this.registerEvent(this.app.workspace.on("layout-change", () => this.bindCanvasDocument()));
     this.colorThemeKey = themeKey(this.contentEl);
@@ -58147,6 +59497,8 @@ class GraphiteView extends (FileView || TextFileView) {
     return !this.documentLoaded || !navigation && this.session?.readOnly || this.storageBusy || this.modalInputBlocked() || this.splashScreen?.blocksInput === true || this.splashInputGate?.blocked === true;
   }
   modalInputBlocked() {
+    if (this.setupScreen || this.quickSetup)
+      return true;
     const releaseModal = this.plugin?.splashReleaseModal;
     return this.plugin?.settingsInputGates?.has(this.svg?.ownerDocument) === true || !!(this.plugin?.symbolRecorder && this.plugin.symbolRecorder.contentEl.ownerDocument === this.svg?.ownerDocument) || !!(releaseModal && (releaseModal.ownerView === this || releaseModal.contentEl.ownerDocument === this.svg?.ownerDocument));
   }
@@ -58170,10 +59522,23 @@ class GraphiteView extends (FileView || TextFileView) {
     this.beginnerHint?.sync(true);
   }
   applyPreferences(settings) {
+    if (this.deferredEditor) {
+      this.setupScreen?.motionQuery?.setEnabled(settings.animations !== false);
+      return;
+    }
     this.cameraState = null;
     const previous = this.preferences;
     const previousAppearance = JSON.stringify(this.preferences?.appearance?.baseInk ?? null);
     settings = this.preferences = { ...this.preferences, ...settings };
+    if (previous?.menuSide !== settings.menuSide) {
+      if (this.symbolSuggestion)
+        this.symbolSuggestion.side = require_menu_placement().direction(this);
+      for (const indicator of [this.alternativeMenu, this.symbolSuggestion])
+        if (indicator?.viewport)
+          indicator.updateViewport(indicator.viewport);
+      this.strokeLinks?.positionMenu?.();
+      this.flashcards?.positionMenu?.();
+    }
     if (settings.quickEditEnabled === false && previous?.quickEditEnabled !== false) {
       this.upperButton.cancel();
       if (this.singleButton.busy && this.singleButton.state !== "wait")
@@ -58464,6 +59829,9 @@ class GraphiteView extends (FileView || TextFileView) {
     this.commentControl?.sync();
     if (doc === this.canvasInputDocument)
       return;
+    this.quickSetup?.close();
+    this.quickButton?.cancelTip?.();
+    this.quickButton?.input.bindDocument();
     this.inputDiagnostics?.stop(false);
     this.onWindowBlur();
     const spacing = this.toolHost?.mode === "spacing";
@@ -58493,6 +59861,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.motionQuery?.setWindow?.(doc.defaultView);
     this.splashScreen?.syncDocument();
     this.splashInputGate?.syncDocument();
+    this.syncQuickSetup();
     this.createSmoothingPanel();
     this.createInkPressure();
     this.createPieMenu();
@@ -58506,6 +59875,11 @@ class GraphiteView extends (FileView || TextFileView) {
   }
   async onClose() {
     this.closing = true;
+    this.plugin.onboardingCoordinator?.detach(this);
+    this.quickSetup?.close();
+    this.quickButton?.destroy();
+    if (this.deferredEditor)
+      return;
     this.inkTiles?.reset();
     this.inkTiles = null;
     this.viewportScheduler?.cancelWindowWork();
@@ -58601,6 +59975,7 @@ class GraphiteView extends (FileView || TextFileView) {
       onStateChange: () => {
         this.splashInputGate?.sync();
         this.beginnerHint?.invalidate();
+        this.syncQuickSetup();
       },
       onError: (error) => {
         console.error("Graphite: start screen action failed", error);
@@ -58615,6 +59990,7 @@ class GraphiteView extends (FileView || TextFileView) {
       canDismiss: () => !this.modalInputBlocked(),
       onDismiss: () => this.dismissSplash(),
       onUnblock: () => {
+        this.syncQuickSetup();
         this.beginnerHint?.invalidate();
         if (!this.closing && !this.modalInputBlocked() && this.app.workspace.activeLeaf === this.leaf)
           this.scrollEl?.focus({ preventScroll: true });
@@ -60414,6 +61790,16 @@ class GraphiteView extends (FileView || TextFileView) {
       this.debugGroup.appendChild(layer);
     this.wetPreviewLayer = layer;
   }
+  syncQuickSetup(animate = false) {
+    if (this.quickButton || this.plugin?.settings?.quickSetupEnabled && this.hudEl)
+      require_button().syncButton(this, animate, { Setting, setIcon });
+  }
+  restoreSetupFocus() {
+    this.updateHint();
+    this.syncQuickSetup();
+    if (this.app.workspace.activeLeaf === this.leaf)
+      (this.splashScreen?.visible ? this.hintEl?.querySelector("button") : this.scrollEl)?.focus({ preventScroll: true });
+  }
   updateHint() {
     this.beginnerHint?.invalidate();
     if (!this.hintEl) {
@@ -60426,6 +61812,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const visible = documentReady && !(hintsDisabled || hasContent || this.drawing || canvasInitialized || this.chooserDismissed);
     if (this.splashScreen) {
       this.splashScreen.update({ visible, selectedMode: this.engine.document.canvas.mode, documentKey: this.engine.document, immediate: !documentReady });
+      this.syncQuickSetup();
       return;
     }
     this.hintEl.classList.toggle("is-hidden", !visible);
@@ -63115,6 +64502,7 @@ class GraphiteView extends (FileView || TextFileView) {
         return;
       if (this.dirty || this.drawing || this.toolHost?.busy || this.saveTask || this.pendingHighlight) {
         session.conflict = true;
+        this.syncQuickSetup();
         this.beginnerHint?.invalidate();
         new Notice("Файл изменён извне. Автосохранение приостановлено. Сохраните локальную копию.", 1e4);
         return;
@@ -63181,6 +64569,12 @@ class GraphiteView extends (FileView || TextFileView) {
     }
   }
   async onUnloadFile(file) {
+    this.plugin.onboardingCoordinator?.detach(this, file);
+    this.plugin.onboardingCoordinator?.quickTip?.resumed.delete(this);
+    this.quickButton?.cancelTip?.();
+    this.quickSetup?.close();
+    if (this.deferredEditor)
+      return;
     if (!FileView)
       return super.onUnloadFile?.(file);
     this.closeProtectedView();
@@ -63200,7 +64594,27 @@ class GraphiteView extends (FileView || TextFileView) {
     this.protectedPanel?.remove();
     this.protectedPanel = null;
   }
+  async resumeSetupOpen({ file, data }) {
+    if (this.file !== file || this.closing)
+      return;
+    this.contentEl.classList.add("graphite-awaiting-document");
+    try {
+      this.mountEditor();
+      if (!FileView && data !== undefined)
+        this.setViewData(data, true);
+      else
+        await this.onLoadFile(file);
+    } finally {
+      this.contentEl.classList.remove("graphite-awaiting-document");
+    }
+  }
   async onLoadFile(file, { replace = false } = {}) {
+    if (this.plugin.onboardingCoordinator?.defer(this, file))
+      return;
+    if (this.deferredEditor)
+      this.mountEditor();
+    this.plugin.onboardingCoordinator?.detach(this);
+    this.quickSetup?.close();
     this.closeProtectedView();
     if (FileView) {
       if (this.session?.file === file && !replace && (this.dirty || this.drawing || this.toolHost?.busy || this.saveTask || this.pendingHighlight)) {
@@ -63347,6 +64761,10 @@ class GraphiteView extends (FileView || TextFileView) {
   setViewData(data, clear) {
     if (this.closing)
       return;
+    if (this.plugin.onboardingCoordinator?.defer(this, this.file, data))
+      return;
+    if (this.deferredEditor)
+      this.mountEditor();
     if (clear && this.reading) {
       if (this.reading === this.opening && this.reading.file === this.file)
         this.reading.data = data;
@@ -63475,6 +64893,11 @@ class GraphiteView extends (FileView || TextFileView) {
     this.toolHost?.cancelGesture();
   }
   clear() {
+    this.plugin.onboardingCoordinator?.detach(this);
+    this.quickSetup?.close();
+    this.quickButton?.destroy();
+    if (this.deferredEditor)
+      return;
     this.resetDocumentInput();
     this.inkTiles?.reset(false);
     this.viewportScheduler?.cancelWindowWork();
@@ -63621,6 +65044,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       saved = penFile && await adapter.exists(penFile.path) ? await penFile.load() : await this.loadData();
     } catch (error) {
       this.settingsLoadError = error;
+      saved = { onboardingState: "completed" };
     }
     this.settingsStore = new SettingsStore({
       initial: saved,
@@ -63658,6 +65082,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       }
     }
     await this.settingsStore.initialize();
+    const ui = { Setting, setIcon, screen: (view, coordinator, owner) => require_screen2().mountScreen(view, coordinator, owner) };
+    this.onboardingCoordinator = new (require_coordinator()).OnboardingCoordinator(this, ui);
+    await this.onboardingCoordinator.initialize();
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.onboardingCoordinator.syncWindows()));
     this.migration = new (require_migration()).Migration(this);
     if (FileView && typeof window !== "undefined" && window.Worker) {
       const { StorageCodec } = require_codec();
@@ -63812,7 +65240,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
   getActiveGraphiteView() {
     const view = this.app.workspace.getActiveViewOfType(GraphiteView);
-    return view?.documentLoaded === false || view?.session?.readOnly || view?.storageBusy ? null : view;
+    return view?.documentLoaded === false || view?.session?.readOnly || view?.storageBusy || view?.setupScreen || view?.quickSetup ? null : view;
   }
   needsSymbolCalibration() {
     return this.symbolSettings?.enabled !== false && missingCalibration(this.symbolSettings).length > 0;
@@ -63893,7 +65321,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       const leaf = options.mainWindow ? workspace.getMostRecentLeaf?.(workspace.rootSplit) : options.targetView?.leaf || workspace.activeLeaf;
       const doc = (options.mainWindow ? workspace.rootSplit?.doc : null) || leaf?.view?.containerEl?.ownerDocument || this.getActiveGraphiteView()?.svg?.ownerDocument || globalThis.document;
       const view = options.targetView || views().find((view2) => view2 === leaf?.view) || this.getActiveGraphiteView();
-      return { doc, view: view?.svg?.ownerDocument === doc ? view : null };
+      return { doc, view: view?.svg?.ownerDocument === doc && view?.documentLoaded !== false && !view?.setupScreen && !view?.quickSetup ? view : null };
     };
     const busy = (doc) => views().some((view) => view?.svg?.ownerDocument === doc && (view.settingsContactBusy?.() || view.drawing || view.panState));
     try {
@@ -63929,7 +65357,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         this.symbolRecorder.open();
         return;
       }
-      const SettingsModal = require_modal().createSettingsModal(Modal, Setting, setIcon, Scope);
+      const SettingsModal = require_modal2().createSettingsModal(Modal, Setting, setIcon, Scope);
       this.settingsModal = new SettingsModal(this.app, this, request.category, { ...options, storageAction: request.storageAction, targetView: target().view });
       this.settingsModal.open();
     } finally {
@@ -64077,6 +65505,11 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     this.splashReleaseModal?.forceClose({ restoreFocus: false });
     this.unloading = true;
     this.settingsModal?.forceClose();
+    this.onboardingCoordinator?.destroy();
+    for (const { view } of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      view?.quickSetup?.close();
+      view?.quickButton?.destroy();
+    }
     if (this.migration) {
       this.migration.queue.codec = null;
       this.migration.queue.local = null;

@@ -2,11 +2,12 @@ const { playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits,
   cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition, finishMenuMotion } = require("./menu-motion");
 const { CURSOR_HOTSPOT_PX } = require("./canvas-cursor");
 const CURSOR_HEADER_GAP = 4;
+const {direction,rootPlacement}=require('./menu-placement');
 
 // Shared presentation for saved-object editors. The owner keeps document edits
 // and gesture hit-testing; this shell owns rows, page navigation and UI contacts.
 class ContextMenu {
-  constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack, mount } = {}) {
+  constructor(view, { label, className = "", unfold = false, onAction, onClose, onBack, mount, preview = false } = {}) {
     finishMenuExits(view);
     this.view = view; this.doc = view.svg.ownerDocument; this.win = this.doc.defaultView;
     this.onAction = onAction; this.onClose = onClose; this.onBack = onBack; this.unfold = unfold;
@@ -29,6 +30,10 @@ class ContextMenu {
     this.body = this.node("div", "graphite-context-body", null, this.surface);
     this.mount = mount;
     (mount || this.doc.body).appendChild(this.element);
+    this.controls = []; this.entries = []; this.backButton.hidden = true;
+    // Settings use the exact same row and header renderer, without installing
+    // wheel, resize or input handlers on a non-interactive sample.
+    if(preview){this.element.inert=true;return;}
     this.element.addEventListener("click", event => {
       event.preventDefault(); event.stopPropagation?.();
       if (event.detail || event.pointerType || this.win.performance.now() - (this.lastPointerAt ?? -Infinity) < 750) return;
@@ -44,7 +49,6 @@ class ContextMenu {
     this.observer = this.win.ResizeObserver ? new this.win.ResizeObserver(this.resize) : null;
     this.observer?.observe(view.scrollEl);
     this.win.addEventListener?.("resize", this.resize);
-    this.controls = []; this.entries = []; this.backButton.hidden = true;
   }
   node(tag, className, text, parent) {
     const element = this.doc.createElement(tag); if (className) element.className = className;
@@ -127,7 +131,7 @@ class ContextMenu {
     for (const [id, item] of this.pages) item.element.hidden = id !== key;
     this.page = key; this.sequence++; this.updateHeader(); this.body.scrollTop = page.scroll || 0; this.position();
     if (!this.opened) { this.opened = true; playMenuEntrance(this.view, this.element, { unfold: this.unfold }); }
-    else if (before) this.transitionPage(before, key === "root" ? -1 : 1, depth);
+    else if (before) this.transitionPage(before, (key === "root" ? -1 : 1)*(this.element.graphiteSide || 1), depth);
     if (focus) (this.entries.find(item => !item.element.disabled)?.element || this.backButton).focus?.({ preventScroll: true });
   }
   transitionPage({ rect: before, snapshot }, direction, depth) {
@@ -179,7 +183,13 @@ class ContextMenu {
     // Double-tap menus place the divider below their measured heading just
     // above the drawing crosshair. Relative rects cancel the slider transform.
     const headerBottom = this.unfold ? this.header.getBoundingClientRect().bottom - rect.top : 0;
-    this.element.style.left = `${Math.max(viewport.left + 8, Math.min(viewport.right - measuredWidth - 8, anchor.right + 6))}px`;
+    const {left,side}=rootPlacement(anchor,measuredWidth,viewport,direction(this.view));
+    this.element.style.left = `${left}px`;
+    if(Number.isFinite(anchor.left)) {
+      this.element.graphiteSide=side;
+      this.element.classList.toggle('graphite-menu-left',side===-1);
+      this.backButton.textContent=side===-1?'→':'←';
+    }
     const scale = this.win.devicePixelRatio || 1;
     // The 24 px cursor SVG starts painting 1 px inside its box; use the same
     // physical-pixel rounding as CanvasCursor.paint(), including at zoom.

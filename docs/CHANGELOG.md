@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.21.0] - 2026-12-20
+
+### Added
+
+- Set up your pen, paper, writing aids, appearance and menu placement before opening the first drawing in a new vault. Resume a local draft or finish with recommendations that respect your choices. Online content preferences are saved for future use; no downloads are made.
+- Adjust common settings above the zoom indicator while trying out the canvas. A one-time hint points to the shortcut on the next drawing open. Hide it with **Я готов → Уверен?** and restore it or replay setup under **Гайды и начало работы**.
+- Choose the left or right side for ink indicators, context menus and nested editors. Menus adapt to the space at the edge of the pane.
+
+### Changed
+
+- New two-button pen profiles use `F9` for the lower button and `F8` for the upper button. Existing bindings are preserved.
+- Settings schema 5 records setup completion per vault. Upgrading an existing configuration skips first-run setup.
+
 ## [0.20.4] - 2026-12-19
 
 ### Changed

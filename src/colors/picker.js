@@ -258,13 +258,16 @@ class ColorPicker {
     if (surface) surface.motion.finish();
     const viewport = { left: Math.max(0, bounds.left), top: Math.max(0, bounds.top),
       right: Math.min(bounds.right, this.win.innerWidth || bounds.right), bottom: Math.min(bounds.bottom, this.win.innerHeight || bounds.bottom) };
-    const parent = this.session.parent, rect = this.session.anchor || parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
+    const parent = this.session.parent;
+    if(parent && !this.session.anchor) parent.style.translate='';
+    const rect = this.session.anchor || parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
     const compact = viewport.right - viewport.left < (rect.width || 216) + 302;
     if (parent) parent.style.visibility = compact ? "hidden" : "";
     this.back.hidden = !parent;
     const width = Math.max(0, Math.min(280, viewport.right - viewport.left - 16)), height = 364;
     const preferred = this.session.anchor ? rect.right + 8 + width <= viewport.right - 8 ? rect.right + 8 : rect.left - width - 8 : compact ? rect.left || viewport.left + 8 : rect.right + 6;
-    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, preferred));
+    const left = parent && !this.session.anchor ? require('../menu-placement').alignChild(this,rect,width,viewport,compact)
+      : Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, preferred));
     // Reserve the upper block once. Its growth never moves the lower controls.
     const top = Math.max(viewport.top + Math.min(234, Math.max(0, viewport.bottom - viewport.top - height - 16)) + 8,
       Math.min(viewport.bottom - height - 8, rect.top));
@@ -563,7 +566,7 @@ class ColorPicker {
       maxWidth: "none", maxHeight: "none", margin: "0", transform: "none", transformOrigin: "50% 50%", translate: "0 0", scale: "1", clipPath, boxSizing: "border-box", zIndex: popout ? "10001" : picker ? "1010" : "1009" });
     this.doc.body.appendChild(element);
     const motion = popout ? MENU_POPOUT_EXIT_MOTION : { ...EXIT_MOTION, fill: "forwards" };
-    const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity, translate: "0 0" }, { opacity: 0, translate: "0 5px" }];
+    const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity, translate: "0 0" }, { opacity: 0, translate: require('../menu-placement').childMotion(element) }];
     const animation = element.animate(frames, motion);
     let timer;
     const finish = () => {
@@ -596,7 +599,7 @@ class ColorPicker {
     this.session = null; this.draft = undefined; this.fieldDirty = false; this.fieldPointer = null;
     this.view.beginnerHint?.invalidate();
     this.stopInertia();
-    this.release(); if (parent) parent.style.visibility = "";
+    this.release(); if (parent) { parent.style.visibility = ""; parent.style.translate=''; }
     if (this.drawFrame) this.win.cancelAnimationFrame(this.drawFrame); this.drawFrame = null;
     if (this.previewFrame) this.win.cancelAnimationFrame(this.previewFrame); this.previewFrame = null;
     if (surface) {
@@ -614,7 +617,11 @@ class ColorPicker {
       view.scrollEl.focus?.({ preventScroll: true });
     } else if (parent?.graphiteMenu) parent.graphiteMenu.restoreLauncher();
     else parent?.querySelector?.("button")?.focus?.({ preventScroll: true });
-    for (const exit of exits) this.playExit(exit);
+    // Outside dismissal moves both shells together; Back returns to the parent.
+    for (const exit of exits) {
+      if(parents)exit.element.graphiteChild=false;
+      this.playExit(exit);
+    }
     onClose?.();
     if (!target && resume && !view.widthSession && !edit?.closed && view.ready) view.resumeRecognition();
   }

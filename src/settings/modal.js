@@ -54,11 +54,11 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.contentEl.classList.add("graphite-settings"); this.contentEl.empty();
       this.overlayHost = this.el("div",this.containerEl,"graphite-settings-overlays");
       this.overlays=new SettingsOverlays(this.overlayHost);
+      this.plugin.settingsInputGates.add(this.ownerDoc);
       for (const leaf of this.app.workspace.getLeavesOfType("graphite-canvas")) {
         const view = leaf.view;
-        if (view?.svg?.ownerDocument === this.ownerDoc) { view.onWindowBlur?.();view.filePicker?.close(false);view.lowerKeyHeld=false; }
+        if (view?.svg?.ownerDocument === this.ownerDoc) { view.syncQuickSetup?.();view.onWindowBlur?.();view.filePicker?.close(false);view.lowerKeyHeld=false; }
       }
-      this.plugin.settingsInputGates.add(this.ownerDoc);
       const head = this.el("header",this.contentEl,"graphite-settings-header");
       const brand=this.el("div",head,"graphite-settings-brand");this.el("h2",brand,"","Graphite");this.el("span",brand,"graphite-settings-version",this.plugin.manifest?.version || "");
       this.search = this.el("input",head,"graphite-settings-search");
@@ -127,6 +127,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if(category==="appearance"&&id==="pie-main")this.mountPieColors(group,heading);
         else {
           let fields=group;
+          if(category==='guides')this.refreshGuides=require('./guides').mountGuides(this,group);
           if(category==="appearance"&&["base-ink","quick-highlight","accent-ink"].includes(id)){
             const body=this.el("div",group,"graphite-settings-appearance-body"),art=this.el("div",body,"graphite-settings-appearance-art");
             const preview=new (require("./appearance-preview").AppearanceInkPreview)(this,art,id);this.inkPreviews.push(preview);this.disposables.push(preview);
@@ -204,7 +205,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
         if (id === "vdb") this.mountVdb(panel);
         if (id === "appearance") this.mountPaper(panel);
-        if(id!=="alternative")this.writeButton(panel,"Сбросить параметры раздела",() => this.resetCategory(id),"graphite-settings-reset is-quiet");
+        if(id!=="alternative"&&id!=='guides')this.writeButton(panel,"Сбросить параметры раздела",() => this.resetCategory(id),"graphite-settings-reset is-quiet");
         animateDetails(this,panel);
       }
       panel.hidden = false;
@@ -297,6 +298,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
       if (statusOnly === true && !this.store.readOnly) return;
       this.bindingControl?.refresh();
+      this.refreshGuides?.();
       this.inputCheck?.syncInput(this.store.confirmed.input);
       const input=this.store.value.input,showTouch=input.profile==='surface';
       if (this.touchGroup) this.touchGroup.hidden = !showTouch;
@@ -348,6 +350,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       const aliases={alternative:"Альт. меню фигур альтернативные",ergonomics:"Эргономика рисования Эргономика и форматирование",calibration:"Калибровка β бета",system:"Система и совместимость Система и оборудование",vdb:"VDB и дополнительно"};
       const entries = SETTINGS.filter(item=>item.id!=='input.lower'&&item.id!=='input.upper').map(presentation).concat([
         bindingSearch(this.store.value.input),
+        require('./guides').replaySearch,
         ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:"Раскладка Pie 6 / 8",description:"слоты страницы переставить"},
         {id:"recording",category:"calibration",label:"Запись символов",description:"образцы импорт экспорт JSON следующий недостающий пример"},
@@ -369,7 +372,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
           if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
           if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
           const entry = this.controls.get(item.id),collapsed=entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
-          const target = (item.id==='input.bindings' && this.bindingControl.reveal()) ||
+          const target = (item.id==='restartSetup' && this.startSetup) || (item.id==='input.bindings' && this.bindingControl.reveal()) ||
             (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) ||
             this.drafts.get(item.id)?.host.querySelector("button,[role=button]") ||
             (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));
@@ -679,6 +682,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       for(const disposable of this.disposables)disposable.destroy();this.disposables=[];this.overlayHost?.remove();
       for (const entry of this.controls.values()) if (entry.pointer != null && entry.input.hasPointerCapture?.(entry.pointer)) entry.input.releasePointerCapture(entry.pointer);
       this.plugin.settingsInputGates.delete(this.ownerDoc);
+      for(const {view} of this.app.workspace.getLeavesOfType('graphite-canvas')){
+        if(view?.svg?.ownerDocument===this.ownerDoc)view.syncQuickSetup?.();
+      }
       this.plugin.refreshBeginnerHints?.(this.ownerDoc);
       if (this.plugin.settingsModal === this) this.plugin.settingsModal = null;
       this.contentEl.empty();

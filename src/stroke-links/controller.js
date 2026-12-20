@@ -234,7 +234,7 @@ class StrokeLinkController {
     const scope=available.find(scope=>scope.facets.some(facet=>facet.key===id))||available[0];
     const sourceIds=scope?.ids||link?.sourceStrokeIds;if(!sourceIds?.length)return;
     const inkBox=scope?.box||this.view.engine.widths.bounds(this.view.engine.links.resolve(sourceIds)),v=this.view,r=v.svg.getBoundingClientRect();
-    const box={right:r.left+(inkBox.maxX-v.canvasOrigin.x)*v.zoom,bottom:r.top+(inkBox.maxY-v.canvasOrigin.y)*v.zoom};
+    const box={left:r.left+(inkBox.minX-v.canvasOrigin.x)*v.zoom,right:r.left+(inkBox.maxX-v.canvasOrigin.x)*v.zoom,bottom:r.top+(inkBox.maxY-v.canvasOrigin.y)*v.zoom};
     const cursorY=Number.isFinite(point?.clientY)?point.clientY:null;
     const shell=new ContextMenu(this.view,{label:"Редактирование штрихов",className:"graphite-stroke-editor",unfold:cursorY!==null,
       onAction:(action,target,keyboard)=>this.selectAction(action,this.menu?.linkId,target,keyboard),onClose:()=>this.closeMenu(true),
@@ -268,7 +268,7 @@ class StrokeLinkController {
     if(link)menu.linkId=link.id;
     menu.session=new WaveEditSession(this.view,menu.sourceIds);menu.control=new StrokeWidthControl(this.view,menu.session);
     const box=this.view.engine.widths.bounds(menu.session.targets),r=this.view.svg.getBoundingClientRect();
-    menu.box={right:r.left+(box.maxX-this.view.canvasOrigin.x)*this.view.zoom,bottom:r.top+(box.maxY-this.view.canvasOrigin.y)*this.view.zoom};
+    menu.box={left:r.left+(box.minX-this.view.canvasOrigin.x)*this.view.zoom,right:r.left+(box.maxX-this.view.canvasOrigin.x)*this.view.zoom,bottom:r.top+(box.maxY-this.view.canvasOrigin.y)*this.view.zoom};
     menu.shell.anchor={...menu.box,bottom:menu.cursorY??menu.box.bottom};
     this.refreshMenu();menu.shell.showPage("root",{focus:false});
   }

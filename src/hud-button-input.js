@@ -2,9 +2,13 @@
 // Mouse and keyboard keep native click activation; every pen contact owns its
 // following click copies so a toggle can never run twice.
 class HudButtonInput {
-  constructor(button, { enabled = () => true, activate, onPress = () => {} }) {
+  constructor(button, { enabled = () => true, activate, onPress = () => {}, guardPenClick = false }) {
     this.button = button; this.enabled = enabled; this.activate = activate; this.onPress = onPress;
+    this.guardPenClick = guardPenClick;
     this.listeners = []; this.documentListeners = []; this.press = null; this.penClick = false;
+    if (guardPenClick) this.on(button, 'keydown', event => {
+      if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) this.penReleasedAt = undefined;
+    });
     this.on(button, "pointerenter", () => this.bindDocument());
     this.on(button, "focus", () => this.bindDocument());
     this.on(button, "pointerdown", event => this.down(event));
@@ -55,6 +59,7 @@ class HudButtonInput {
     this.move(event); press.released = true;
     if (!press.pen) return;
     this.consume(event); this.press = null;
+    if (this.guardPenClick) this.penReleasedAt = this.doc.defaultView.performance.now();
     if (this.button.hasPointerCapture?.(press.id)) { try { this.button.releasePointerCapture(press.id); } catch {} }
     const rect = this.button.getBoundingClientRect();
     if (press.valid && event.button === 0 && !(event.buttons & 34) && this.available() &&
@@ -62,6 +67,11 @@ class HudButtonInput {
   }
   click(event) {
     const keyboard = !event.pointerType && !(event.detail > 0);
+    // Some tablet drivers also emit a detail-zero click without pointerType.
+    // It must not advance a second wizard step or confirm a destructive choice.
+    if (keyboard && this.penReleasedAt != null && this.doc.defaultView.performance.now() - this.penReleasedAt < 750) {
+      this.consume(event); return;
+    }
     if (!keyboard && (this.penClick || event.pointerType === "pen")) { this.consume(event); return; }
     const press = this.press; this.press = null;
     if (this.available() && (keyboard || press?.valid && press.released && (event.pointerId == null || event.pointerId === press.id))) return this.activate(event);

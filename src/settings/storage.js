@@ -22,6 +22,25 @@ function rootKey(app) {
   }
   return null;
 }
+// Small, vault-local UI state. Never fall back to a shared key across vaults.
+function vaultLocalStorage(app,name) {
+  if(app?.loadLocalStorage && app?.saveLocalStorage)return {
+    read:()=>app.loadLocalStorage(name),
+    async write(value){
+      await app.saveLocalStorage(name,value);
+      if(value && JSON.stringify(await app.loadLocalStorage(name))!==JSON.stringify(value))throw new Error(name);
+    }
+  };
+  const root=rootKey(app),key=`${name}:${root}`;
+  return {
+    read:()=>root && JSON.parse(globalThis.localStorage.getItem(key)),
+    write(value){
+      if(!root)throw new Error(name);
+      if(value==null)globalThis.localStorage.removeItem(key);
+      else globalThis.localStorage.setItem(key,JSON.stringify(value));
+    }
+  };
+}
 function createDeviceStorage(app, host = globalThis) {
   const key = rootKey(app);
   let local;
@@ -55,4 +74,4 @@ function createDeviceStorage(app, host = globalThis) {
   return fallback ? { ...fallback, scope: "device", label: "На этом устройстве (по пути хранилища)" }
     : { scope: "vault", label: "Общее для этого хранилища", read: () => null, write: () => {} };
 }
-module.exports = { DEVICE_PATHS, LOCAL_KEY, rootKey, deviceValues, createDeviceStorage };
+module.exports = { DEVICE_PATHS, LOCAL_KEY, rootKey, deviceValues, createDeviceStorage, vaultLocalStorage };

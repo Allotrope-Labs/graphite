@@ -10,7 +10,7 @@ class SettingsStore {
     // Profile and HID opt-in belong to this device. A shared vault image
     // cannot opt another machine in, even when local storage is unavailable.
     try { this.confirmed = migrateSettings(deviceStorage && initial?.input ? {...initial,input:undefined} : initial); }
-    catch (error) { this.confirmed = migrateSettings({}); this.readOnly = true; this.loadError = error; }
+    catch (error) { this.confirmed = migrateSettings({onboardingState:'completed'}); this.readOnly = true; this.loadError = error; }
     this.read = read; this.write = write;
     this.deviceStorage = deviceStorage; this.onChange = onChange; this.pending = [];
     this.listeners = new Set(); this.running = false; this.revision = 0; this.status = "saved"; this.io = Promise.resolve();
@@ -127,6 +127,9 @@ class SettingsStore {
       // Build the local overlay before normalization: trusted normalized branches
       // are immutable and cannot be patched in place after an external reread.
       const input = {...raw,legacyFieldDefaults:this.confirmed.legacyFieldDefaults};
+      // A stale sync image cannot reopen a completed wizard or bypass an unfinished one.
+      if (this.confirmed.onboardingState === 'completed' || raw.onboardingState == null)
+        input.onboardingState = this.confirmed.onboardingState;
       if (this.deviceStorage) input.input=this.confirmed.input;
       if (this.deviceStorage?.scope === "device") for (const path of DEVICE_PATHS) put(input,path,get(this.confirmed,path));
       external = migrateSettings(input);

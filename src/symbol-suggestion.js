@@ -88,7 +88,7 @@ class SymbolSuggestionIndicator {
     this.viewport = { zoom, origin: { ...origin } };
     if (!this.target) return;
     const box = this.target.suggestion.bbox;
-    this.element.style.left = `${(box.maxX - origin.x) * zoom - SIZE}px`;
+    this.element.style.left = `${require('./menu-placement').indicatorX(box,origin,zoom,SIZE,this.side)}px`;
     this.element.style.top = `${(box.maxY - origin.y) * zoom + PADDING}px`;
   }
 

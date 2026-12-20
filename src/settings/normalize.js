@@ -10,7 +10,7 @@ const { FACTORY_DEFAULTS } = require("../default-preferences");
 const { normalizeColor } = require("../../engine/color-values");
 const { normalizeAppearance } = require("../appearance");
 const { freezeSettings } = require("../../engine/immutable-settings");
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const normalizedSettings = new WeakSet();
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const get = (object,path) => path.split(".").reduce((value,key) => value?.[key], object);
@@ -45,6 +45,9 @@ function normalizeSettings(raw = {}, previous) {
   for(const key of ["showHints","angleSnap"])result[key]=typeof raw[key]==="boolean"?raw[key]:true;
   result.commentVisibility = reuse("commentVisibility",value=>Object.fromEntries(Object.entries(value || {}).filter(([path,value]) => path && typeof value === "boolean")));
   result.settingsVersion = SCHEMA_VERSION;
+  // Installation metadata is deliberately outside SETTINGS (including factory resets).
+  result.onboardingState = raw.onboardingState === 'required' ? 'required' : 'completed';
+  for (const key of ['onlineContentEnabled','tutorialSheetsAutoUpdate']) result[key] = raw[key] === true;
   result.legacyFieldDefaults = previous?.legacyFieldDefaults || normalizeFieldState(raw.legacyFieldDefaults || raw);
   for(const key of ["pieMenu","pieLayout","alternativeMenus","penSettings","penDefaults","appearance","symbols","commentVisibility","legacyFieldDefaults"])freezeSettings(result[key]);
   normalizedSettings.add(result);return Object.freeze(result);

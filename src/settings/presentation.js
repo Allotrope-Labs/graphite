@@ -4,7 +4,8 @@ const { INPUT_FIELDS, singleButton } = require('../input/input-profile');
 const { formats, hints: formatHints } = require('../storage/formats');
 const GROUPS = {
   storage: [["defaults","Конспекты"],["document","Открытый конспект"],["transfer","Перенос и восстановление"]],
-  controls: [["tablet","Планшет и перо"],["touch","Сенсорный экран"],["zoom","Масштабирование"],["eraser","Ластик"],["scroll","Прокрутка"],["pan","Перемещение холста"],["hints","Подсказки"],["diagnostics","Диагностика"]],
+  controls: [["tablet","Планшет и перо"],["placement","Расположение меню"],["touch","Сенсорный экран"],["zoom","Масштабирование"],["eraser","Ластик"],["scroll","Прокрутка"],["pan","Перемещение холста"],["hints","Подсказки"],["diagnostics","Диагностика"]],
+  guides: [["start","Знакомство с Graphite"]],
   appearance: [["motion","Движение интерфейса"],["canvas","Холст"],["accent","Акцент интерфейса"],["pie-main","Pie-menu"],["pie-alternative","Pie-menu · альтернативный режим"],["base-ink","Базовые штрихи"],["quick-highlight","Быстрое выделение"],["accent-ink","Акцентная ручка"],["paper","Бумага"]],
   pie: [["pressure","Давление"],["timing","Выдержка и заполнение"],["zones","Мёртвые зоны"]],
   ergonomics: [["automatic","Автоформатирование"],["lines","Линии"],["shapes","Фигуры"],["snapping","Привязки"],["gestures","Жесты"]],
@@ -13,6 +14,8 @@ const GROUPS = {
   vdb: [["diagnostics","Отображение"],["field","Построение полей"],["clustering","Объединение штрихов"],["rows","Строки"]]
 };
 const COPY = {};
+copy('menuSide','placement','Сторона новых меню','С какой стороны штриха показывать индикаторы и открывать меню.','Слева — вложенные меню раскрываются влево.\nСправа — вправо. У края холста меню подстраивается под свободное место.','swap hands левша правша положение индикатор');
+copy('quickSetupEnabled','start','Включить быстрые настройки','Показывать кнопку «Быстрая настройка» над индикатором масштаба.','Откройте основные параметры прямо на холсте. После подтверждения «Я готов» кнопку можно вернуть здесь.','гайды начало работы быстрый доступ welcome onboarding quick setup quick settings');
 const inputGroups = {profile:'profile', lower:'tablet', upper:'tablet', eraser:'tablet', nativeDiagnostics:'diagnostics'};
 const inputKeywords = {
   profile:'планшет перо универсальный Huion Microsoft Surface Wacom однокнопочное',

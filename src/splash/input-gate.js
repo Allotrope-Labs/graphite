@@ -15,6 +15,7 @@ class SplashInputGate {
   get blocked() { return this.screen.blocksInput || this.contacts.size > 0; }
   consume(event) { event.preventDefault?.(); event.stopImmediatePropagation?.(); event.stopPropagation?.(); return true; }
   handle(event) {
+    if(this.parent.classList.contains('has-graphite-setup'))return false;
     const target = event.target, inPane = this.parent.contains(target), inScreen = this.screen.element.contains(target);
     if (event.type?.startsWith("key")) {
       if (!this.blocked || event.key === "Tab" || inScreen && this.screen.visible || target?.closest?.(".modal-container, .menu")) return false;

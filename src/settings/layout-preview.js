@@ -1,4 +1,4 @@
-const { createAlternativeSlot } = require("../alternative-menu");
+const { createAlternativeSlot, createAlternativeIndicator } = require("../alternative-menu");
 const { StrokeWidthControl } = require("../alternative-tools/stroke-width-control");
 const { actionAllowed } = require("../alternative-layout");
 const SVG_NS="http://www.w3.org/2000/svg";
@@ -13,7 +13,7 @@ function createAlternativeLayoutPreview(container,{primitive,ids,actions,setIcon
   const attrs=primitive==="ellipse"?{cx:110,cy:66,rx:95,ry:43}:primitive==="rectangle"?{x:14,y:24,width:192,height:84,rx:3}:{d:"M 20 99 Q 27 90 34 99 T 62 99 T 90 99 T 118 99 T 146 99 T 174 99 T 202 99"};
   for(const [key,value]of Object.entries(attrs))shape.setAttribute(key,String(value));shape.classList.add("graphite-layout-sample-shape");sample.appendChild(shape);element.appendChild(sample);
   const anchor=doc.createElement("div");anchor.className="graphite-alternative-anchor is-visible is-open";element.appendChild(anchor);
-  const indicator=doc.createElement("div");indicator.className="graphite-alternative-indicator";indicator.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)indicator.appendChild(doc.createElement("span"));anchor.appendChild(indicator);
+  anchor.appendChild(createAlternativeIndicator(doc));
   const menu=doc.createElement("div");menu.className="graphite-alternative-menu";menu.setAttribute("role","group");menu.setAttribute("aria-label","Слоты альтернативного меню");anchor.appendChild(menu);
   const controls=new Map(),slots=[],contents=[];
   const makeSlot=(id,index)=>{

@@ -1,7 +1,7 @@
 // One owner for child surfaces. Escape closes the top child before the Modal.
 class SettingsOverlays {
-  constructor(host) { this.host=host;this.entries=[]; }
-  open(entry) { this.close(false);this.entries.push(entry); }
+  constructor(host,beforeOpen) { this.host=host;this.beforeOpen=beforeOpen;this.entries=[]; }
+  open(entry) { this.close(false);this.beforeOpen?.();this.entries.push(entry); }
   close(restore=true) { const entry=this.entries.pop();if(!entry)return false;entry.close(restore);return true; }
   get active() { return this.entries.length>0; }
   destroy() { while(this.close(false)) {} }

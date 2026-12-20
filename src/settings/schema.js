@@ -6,7 +6,8 @@ const CATEGORIES = Object.freeze([
   ["controls","Управление","sliders-horizontal"], ["appearance","Внешний вид","palette"], ["pie","Pie-Menu","pie-chart"],
   ["alternative","Меню фигур","shapes"],
   ["ergonomics","Распознавание","wand-2"], ["calibration","Калибровка","scan-line",true],
-  ["system","Оборудование","cpu"], ["vdb","Поля и VDB","grid"], ["storage","Хранение и перенос","hard-drive"]
+  ["system","Оборудование","cpu"], ["vdb","Поля и VDB","grid"], ["storage","Хранение и перенос","hard-drive"],
+  ["guides","Гайды и начало работы","book-open"]
 ].map(([id,label,icon,beta=false]) => Object.freeze({id,label,icon,beta})));
 /** @typedef {{id:string,category:string,label:string,description:string,default:*,type:string,
  * scope:string,apply:string,min?:number,max?:number,step?:number,unit?:string,options?:Object,beta?:boolean}} SettingDescriptor */
@@ -24,6 +25,8 @@ setting("smoothZoom","controls","Плавный зум","Мягкий разго
 setting("scratchErase","controls","Штриховое удаление","Зигзаг по чернилам удаляет затронутые штрихи; доступно Undo.",RECOGNITION_DEFAULTS.scratchErase,{apply:"next-batch"});
 setting("scratchSensitivity","controls","Чувствительность распознавания","Насколько легко штриховка включает ластик.",FACTORY_DEFAULTS.scratchSensitivity,{min:0,max:100,step:1,unit:"%",apply:"next-gesture"});
 setting('beginnerMode','controls','Режим новичка','Контекстные подсказки на холсте.',true);
+setting('menuSide','controls','Сторона новых меню','Расположение индикаторов и меню штрихов.','right',{options:{left:'Слева',right:'Справа'}});
+setting('quickSetupEnabled','guides','Включить быстрые настройки','Кнопка над индикатором масштаба.',false);
 setting('canvasCursorStyle','appearance','Курсор холста','Вид указателя при письме и перемещении.','crosshair',
   {options:{crosshair:'Перекрестие','hollow-dot':'Полая точка','filled-dot':'Заполненная точка',none:'Без курсора'}});
 setting("smoothScroll","controls","Плавная прокрутка","Инерционная прокрутка колёсиком.",true);

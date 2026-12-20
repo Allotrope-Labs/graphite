@@ -2,6 +2,7 @@ const { playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits } = 
 const { AlternativeMenuScope, actionApplicable } = require("./alternative-tools/menu-scope");
 const INDICATOR_SIZE = 24;
 const INDICATOR_PADDING = 8;
+const {direction,indicatorX,rootPlacement}=require('./menu-placement');
 
 function createAlternativeSlot(doc,{tool,label,setIcon}={}) {
   const element=doc.createElement("button");element.className="graphite-alternative-slot";
@@ -10,6 +11,14 @@ function createAlternativeSlot(doc,{tool,label,setIcon}={}) {
   let icon;
   if(tool?.icon&&setIcon){icon=doc.createElement("span");icon.className="graphite-alternative-icon";icon.setAttribute("aria-hidden","true");setIcon(icon,tool.icon);element.prepend(icon);}
   return {element,icon};
+}
+
+function createAlternativeIndicator(doc) {
+  const indicator=doc.createElement('div');
+  indicator.className='graphite-alternative-indicator';
+  indicator.setAttribute('aria-hidden','true');
+  for(let i=0;i<3;i++)indicator.appendChild(doc.createElement('span'));
+  return indicator;
 }
 
 class AlternativeActionMenu {
@@ -22,10 +31,7 @@ class AlternativeActionMenu {
     this.element = this.doc.createElement("div");
     this.element.className = "graphite-alternative-anchor";
     surface.appendChild(this.element);
-    this.indicator = this.doc.createElement("div");
-    this.indicator.className = "graphite-alternative-indicator";
-    this.indicator.setAttribute("aria-hidden", "true");
-    for (let i = 0; i < 3; i++) this.indicator.appendChild(this.doc.createElement("span"));
+    this.indicator = createAlternativeIndicator(this.doc);
     this.element.appendChild(this.indicator);
     this.menuEl = this.doc.createElement("div");
     this.menuEl.className = "graphite-alternative-menu";
@@ -91,7 +97,7 @@ class AlternativeActionMenu {
     this.viewport = { zoom, origin: { ...origin } };
     if (!this.target) return;
     const box = this.target.stroke.bbox;
-    this.element.style.left = `${(box.maxX - origin.x) * zoom - INDICATOR_SIZE}px`;
+    this.element.style.left = `${indicatorX(box,origin,zoom,INDICATOR_SIZE,direction(this.view))}px`;
     this.element.style.top = `${(box.maxY - origin.y) * zoom + INDICATOR_PADDING}px`;
     if (this.isOpen) this.positionMenu();
   }
@@ -165,7 +171,8 @@ class AlternativeActionMenu {
     const rect = this.menuEl.getBoundingClientRect(), width = rect.width || (this.controls.length ? 272 : 240);
     const height = (rect.height || 144) - this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0);
     const reserve = this.controls.length ? 26 : 0;
-    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8, anchor.right + 6));
+    const {left,side}=rootPlacement(anchor,width,viewport,direction(this.view));
+    this.menuEl.graphiteSide=side;
     const top = Math.max(viewport.top + 8 + reserve, Math.min(viewport.bottom - height - 8 - reserve, anchor.bottom - height));
     // Reserve the wrapped hint row on narrow panes without forcing a layout read.
     const hintBand = viewport.right - viewport.left < 1000 ? 144 : 76;
@@ -266,4 +273,4 @@ class AlternativeActionMenu {
   destroy() { this.reset(); this.element.remove(); }
 }
 
-module.exports = { AlternativeActionMenu, INDICATOR_PADDING, createAlternativeSlot };
+module.exports = { AlternativeActionMenu, INDICATOR_PADDING, createAlternativeSlot, createAlternativeIndicator };

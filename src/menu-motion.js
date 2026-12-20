@@ -83,6 +83,8 @@ function playMenuPageTransition(view, element, effects, cleanup) {
 function playMenuEntrance(view, element, { unfold = false, from = "0 7px", origin, direction, popout = false, distance = popout ? 32 : 7 } = {}) {
   finishMenuEntrance(element);
   if (!element?.animate || view?.motionQuery?.matches) return;
+  if(element.graphiteChild) from=require('./menu-placement').childMotion(element);
+  else if(element.graphiteSide===-1 && !origin && !unfold) from='9px 0';
   const doc = element.ownerDocument, win = doc.defaultView, preference = view?.motionQuery;
   let growthX = .5, growthY = .5;
   if (origin) {
@@ -114,6 +116,7 @@ function playMenuEntrance(view, element, { unfold = false, from = "0 7px", origi
     [{ opacity: 0, translate: from, transform: smallTransform, transformOrigin: growthOrigin, clipPath: folded }, { opacity: 1, offset: .4 },
       { opacity: 1, translate: "0 0", transform: baseTransform, transformOrigin: growthOrigin, clipPath: "inset(-48px -48px -48px -48px round 8px)" }] :
     [{ opacity: 0, translate: from }, { opacity: 1, translate: "0 0" }];
+  if(unfold && element.graphiteSide===-1) frames[0].clipPath='inset(-48px -48px 100% 28%)';
   const motion = popout && !unfold ? MENU_POPOUT_MOTION : MENU_MOTION;
   const animation = element.animate(frames, motion);
   let timer;

@@ -313,14 +313,12 @@ class StrokeTagPicker {
     }
     if (parent) parent.style.translate = "";
     const rect = parent?.getBoundingClientRect(), width = parseFloat(this.element.style.width);
-    const left = Math.max(viewport.left + 8, Math.min(viewport.right - width - 8,
-      rect ? this.hiddenParent ? rect.left : rect.right + 6 : viewport.left + 8));
+    const left = require('../menu-placement').alignChild(this,rect,width,viewport,!!this.hiddenParent);
     const top = Math.max(viewport.top + 8, Math.min(viewport.bottom - this.placementHeight - 8, this.placementTop ?? Math.max(viewport.top + 8 + this.placementGrowth,
       Math.min(viewport.bottom - this.placementHeight - 8, rect?.top ?? viewport.top + 8 + this.placementGrowth))));
     this.placementTop = top;
     // Reserve growth above the catalog once. Assignment updates never move the
     // list or its parent vertically, and compact panes preserve the same session.
-    if (rect && !this.hiddenParent) parent.style.translate = `${left - rect.right - 6}px 0px`;
     this.element.style.left = `${left}px`; this.element.style.top = `${top + this.placementHeight}px`;
   }
   scroller(target) {
@@ -478,7 +476,7 @@ class StrokeTagPicker {
       element.inert = true; element.setAttribute("aria-hidden", "true"); element.removeAttribute("role");
       element.classList.add("is-closing"); element.style.width = `${rect.width}px`; element.style.height = `${rect.height}px`;
       this.doc.body.appendChild(element);
-      this.animate(element, [{ opacity, translate }, { opacity: 0, translate: "0 5px" }], () => element.remove(), { ...MENU_MOTION, duration: 120 });
+      this.animate(element, [{ opacity, translate }, { opacity: 0, translate: require('../menu-placement').childMotion(element) }], () => element.remove(), { ...MENU_MOTION, duration: 120 });
     }
     if (!closeParent) this.view.strokeLinks?.positionMenu();
     if (session) { this.view.refreshLinkStyles(); if (this.view.ready) this.view.resumeRecognition(); }

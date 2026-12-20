@@ -16,9 +16,9 @@ const SPLASH_CATALOG = {
     { id: "free-dots", title: "Свободный холст", summary: "Точечная сетка", icon: "canvas.free" }
   ],
   news: [
-    { id: "release-0.20.4", version: "0.20.4", title: "Живые поля",
-      summary: "Обновление полей во время письма и предпросмотр перемещений.", icon: "news.release",
-      action: { type: "release", releaseId: "0.20.4" } },
+    { id: "release-0.21.0", version: "0.21.0", title: "Начало работы",
+      summary: "Настройка пера, внешнего вида и стороны меню.", icon: "news.release",
+      action: { type: "release", releaseId: "0.21.0" } },
     { id: "appearance-0.18.7", version: "0.18.7", title: "Ваши цвета и почерк",
       summary: "Акцент интерфейса, чернила и параметры пера.", icon: "news.release",
       action: { type: "settings", category: "appearance" } },
@@ -27,6 +27,12 @@ const SPLASH_CATALOG = {
       action: { type: "settings", category: "pie" } }
   ],
   releases: {
+    "0.21.0": { title: "Начало работы", version: "0.21.0",
+      intro: "При первом открытии рисунка в новом хранилище Graphite поможет настроить перо и холст.",
+      sections: [{ title: "Попробуйте на своём рисунке", items: [
+        "В разделе «Управление» выберите, с какой стороны штриха открывать меню.",
+        "В разделе «Гайды и начало работы» можно заново пройти настройку или вернуть кнопку над масштабом."
+      ] }] },
     "0.20.4": { title: "Живые поля", version: "0.20.4",
       intro: "Поля обновляются по мере письма. Эллипс плавно расширяется вокруг рукописи.",
       sections: [{ title: "Работа с большими конспектами", items: [

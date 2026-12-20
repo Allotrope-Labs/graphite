@@ -392,7 +392,8 @@ class FlashcardController {
       left: frameRight,
       bottom: canvas.top + (card.box.minY - this.view.canvasOrigin.y) * this.view.zoom };
     // Keep a screen-sized gap from the frame, not its edge-clamped close button.
-    shell.anchor = { right: cursorY === null ? rect.left - 6 : frameRight + FRAME_MENU_GAP_PX - 6, bottom: cursorY ?? rect.bottom + 6 };
+    const frameLeft=canvas.left+(card.box.minX-this.view.canvasOrigin.x)*this.view.zoom;
+    shell.anchor = { left:frameLeft-FRAME_MENU_GAP_PX+6, right: cursorY === null ? rect.left - 6 : frameRight + FRAME_MENU_GAP_PX - 6, bottom: cursorY ?? rect.bottom + 6 };
     this.refreshMenuActions(); shell.showPage("root"); this.syncControls();
     if (choices) this.view.strokeLinks?.navigation.showHighlight(choices.map(item => item.card.owner));
   }

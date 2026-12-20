@@ -10,7 +10,9 @@ function sameHardware(a,b) {
 }
 
 class BindingControl {
-  constructor(modal,parent) {
+  constructor(modal,parent,write=(patch,options)=>modal.plugin.updateSettings(patch,options),{twoButtonOnly=false}={}) {
+    this.twoButtonOnly=twoButtonOnly;
+    this.write=write;
     this.modal=modal;
     const root=this.row=modal.el('div',parent,'graphite-binding-control');
     root.dataset.setting='input.bindings';
@@ -52,7 +54,7 @@ class BindingControl {
   }
   refresh() {
     const {modal}=this,{store}=modal,{confirmed,value}=store;
-    const input=confirmed.input,single=singleButton(value.input),quick=value.quickEditEnabled;
+    const input=confirmed.input,single=!this.twoButtonOnly && singleButton(value.input),quick=value.quickEditEnabled;
     if (this.dialog && !this.saving && !this.dialog.saving && (store.readOnly || !sameHardware(this.dialog.base,value))) {
       this.dialog.close(false);
       modal.announce('Настройки оборудования изменились. Начните обучение заново.');
@@ -83,7 +85,7 @@ class BindingControl {
     this.undo.hidden=!this.previous || !!this.failure;
     this.retry.hidden=!this.failure;
     this.message.textContent=this.failure?'Не удалось сохранить клавиши.':this.result?
-      `✓ ${store.deviceStorage?.scope==='device'?'Раскладка сохранена':'Раскладка применена на этот сеанс'}: ${roles.lower.toLowerCase()} — ${bindingLabel(input.lower)}, ${roles.upper.toLowerCase()} — ${bindingLabel(input.upper)}.`:'';
+      `✓ ${modal.draft?'Раскладка выбрана':store.deviceStorage?.scope==='device'?'Раскладка сохранена':'Раскладка применена на этот сеанс'}: ${roles.lower.toLowerCase()} — ${bindingLabel(input.lower)}, ${roles.upper.toLowerCase()} — ${bindingLabel(input.upper)}.`:'';
   }
   open() {
     if(this.trigger.disabled || this.modal.closed || this.dialog)return;
@@ -101,7 +103,7 @@ class BindingControl {
     try {
       // Keep the optimistic pair out of the UI until the device write succeeds.
       // Comparing both old keys (even when one is unchanged) also protects swaps.
-      await modal.plugin.updateSettings({'input.lower':lower,'input.upper':upper},{expected:{
+      await this.write({'input.lower':lower,'input.upper':upper},{expected:{
         'input.lower':before.lower,'input.upper':before.upper,'input.profile':before.profile,'pieMenu.huionFix':base.pieMenu.huionFix
       }});
       if(modal.closed)return true;

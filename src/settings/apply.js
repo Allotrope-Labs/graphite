@@ -18,7 +18,7 @@ function applySettings(plugin, settings, paths) {
     return;
   }
   const recognitionChanged = !previous || Object.keys(RECOGNITION_DEFAULTS).some(key=>previous[key]!==settings[key]) || !same(previous.symbols,settings.symbols);
-  const presentationChanged = !previous || ["appearance","pieLayout","pieMenu","input"].some(key=>!same(previous[key],settings[key])) ||
+  const presentationChanged = !previous || previous.menuSide!==settings.menuSide || ["appearance","pieLayout","pieMenu","input"].some(key=>!same(previous[key],settings[key])) ||
     ["viewportMode","smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia","quickEditEnabled"].some(key=>previous[key]!==settings[key]);
   let previewsChanged = JSON.stringify(previous?.appearance?.baseInk ?? null) !== JSON.stringify(settings.appearance?.baseInk ?? null);
   plugin.settings = settings; plugin.debugSettings = settings;
@@ -36,10 +36,12 @@ function applySettings(plugin, settings, paths) {
   }
   if (previewsChanged) plugin.backlinksAdapter?.refresh();
   const menusChanged = !previous || !same(previous.alternativeMenus,settings.alternativeMenus);
+  if(previous?.quickSetupEnabled && !settings.quickSetupEnabled)plugin.onboardingCoordinator?.quickTip?.setPending(false);
   if (menusChanged) plugin.alternativeActions?.configure?.(settings.alternativeMenus);
   const recognition = recognitionChanged ? {...normalizeRecognition(settings),symbols:plugin.runtimeSymbolSettings()} : null;
   for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) {
     const view = leaf.view;
+    if (previous?.quickSetupEnabled!==settings.quickSetupEnabled) view?.syncQuickSetup?.(true);
     if (previous?.scratchSensitivity !== settings.scratchSensitivity) view?.engine?.setScratchSensitivity?.(settings.scratchSensitivity);
     if (previewsChanged && view?.strokeLinks?.preview?.readController) view.strokeLinks.hideHover();
     if (previewsChanged) void view?.refreshProtectedView?.();

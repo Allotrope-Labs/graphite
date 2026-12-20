@@ -317,7 +317,7 @@ class GraphiteView extends (FileView || TextFileView) {
   get commentsVisible() { return this.commentInk || this.commentVisibility; }
   get huionFix() { return (this.pieMenu?.settings || this.plugin?.debugSettings?.pieMenu)?.huionFix === true; }
   get storageBusy() { return this._storageBusy; }
-  set storageBusy(value) { this._storageBusy = value; this.beginnerHint?.invalidate(); }
+  set storageBusy(value) { this._storageBusy = value; this.beginnerHint?.invalidate(); this.syncQuickSetup(); }
   get panReleaseGraceMs() { return this.huionFix ? PAN_HUION_RELEASE_GRACE_MS : PIE_RELEASE_GRACE_MS; }
   get navigationBusy() {
     return Boolean(this.lowerKeyHeld || this.panState || this.alternativeButton.press || this.panInertia ||
@@ -485,12 +485,23 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   async onOpen() {
+    if(this.plugin.onboardingCoordinator?.required){
+      this.contentEl.empty();this.contentEl.classList.add('graphite-view-content');
+      this.deferredEditor=true;
+      if(this.file)this.plugin.onboardingCoordinator.defer(this,this.file);
+      return;
+    }
+    this.mountEditor();
+  }
+
+  mountEditor() {
+    this.deferredEditor=false;
     this.addSettingsAction();
     if(FileView&&this.app.vault.on){
       this.registerEvent(this.app.vault.on('modify',file=>{if(file===this.file)void this.externalChange(file);}));
       this.registerEvent(this.app.vault.on('delete',file=>{
         if(file!==this.session?.file)return;
-        this.session.conflict=true;
+        this.session.conflict=true;this.syncQuickSetup();
         if(this.dirty)void this.rescueSnapshot().catch(error=>console.warn('Graphite: emergency copy',error));
       }));
     }
@@ -565,6 +576,7 @@ class GraphiteView extends (FileView || TextFileView) {
       onSelect: (tool, context) => runAlternativeTool(tool, { ...context, view: this, engine: this.engine })
     });
     this.symbolSuggestion = new SymbolSuggestionIndicator(this.surfaceEl, () => this.beginnerHint?.invalidate());
+    this.symbolSuggestion.side=require('./menu-placement').direction(this);
     this.bottomBar = this.contentEl.createDiv({ cls: "graphite-bottom-bar" });
     this.hudEl = this.bottomBar.createDiv({ cls: "graphite-hud" });
     this.zoomEl = this.hudEl.createEl("button", { cls: "graphite-zoom graphite-hud-button", text: "100%" });
@@ -694,7 +706,10 @@ class GraphiteView extends (FileView || TextFileView) {
       this.inputDiagnostics?.complete(event);
     });
     this.registerCanvasEvent("window", "blur", () => this.onWindowBlur());
-    this.registerCanvasEvent('document','visibilitychange',()=>{if (this.canvasInputDocument.hidden) this.onWindowBlur();});
+    this.registerCanvasEvent('document','visibilitychange',()=>{
+      if (this.canvasInputDocument.hidden) this.onWindowBlur();
+      else this.syncQuickSetup();
+    });
     this.registerCanvasEvent("window", "focus", () => this.flashcards?.resume());
     this.registerCanvasEvent("window", "resize", () => { this.smoothingPanel?.reset(); this.onViewportResize(); });
     const ResizeObserver = this.scrollEl.ownerDocument.defaultView.ResizeObserver;
@@ -704,7 +719,10 @@ class GraphiteView extends (FileView || TextFileView) {
       this.canvasResizeObserver = new ResizeObserver(() => this.onViewportResize());
       this.canvasResizeObserver.observe(this.scrollEl, { box:"border-box" });
     }
-    this.registerEvent(this.app.workspace.on("active-leaf-change", leaf => { if (leaf !== this.leaf) this.onWindowBlur(); else this.flashcards?.resume(); }));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", leaf => {
+      if (leaf !== this.leaf) { this.quickButton?.cancelTip?.(); this.onWindowBlur(); }
+      else { this.flashcards?.resume(); this.syncQuickSetup(); }
+    }));
     this.registerEvent(this.app.workspace.on("layout-change", () => this.bindCanvasDocument()));
     this.colorThemeKey = themeKey(this.contentEl);
     this.registerEvent(this.app.workspace.on("css-change", () => this.requestThemeRefresh()));
@@ -750,6 +768,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   modalInputBlocked() {
+    if(this.setupScreen || this.quickSetup)return true;
     const releaseModal = this.plugin?.splashReleaseModal;
     return this.plugin?.settingsInputGates?.has(this.svg?.ownerDocument) === true ||
       !!(this.plugin?.symbolRecorder && this.plugin.symbolRecorder.contentEl.ownerDocument === this.svg?.ownerDocument) ||
@@ -779,10 +798,16 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   applyPreferences(settings) {
+    if(this.deferredEditor){this.setupScreen?.motionQuery?.setEnabled(settings.animations!==false);return;}
     this.cameraState=null;
     const previous=this.preferences;
     const previousAppearance = JSON.stringify(this.preferences?.appearance?.baseInk ?? null);
     settings = this.preferences = {...this.preferences,...settings};
+    if(previous?.menuSide!==settings.menuSide){
+      if(this.symbolSuggestion)this.symbolSuggestion.side=require('./menu-placement').direction(this);
+      for(const indicator of [this.alternativeMenu,this.symbolSuggestion]) if(indicator?.viewport) indicator.updateViewport(indicator.viewport);
+      this.strokeLinks?.positionMenu?.(); this.flashcards?.positionMenu?.();
+    }
     if (settings.quickEditEnabled === false && previous?.quickEditEnabled !== false) {
       this.upperButton.cancel();
       if (this.singleButton.busy && this.singleButton.state!=='wait') this.inputRouter.cancelSingle();
@@ -1048,6 +1073,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (!this.ready || !doc) return;
     this.commentControl?.sync();
     if (doc === this.canvasInputDocument) return;
+    this.quickSetup?.close();this.quickButton?.cancelTip?.();this.quickButton?.input.bindDocument();
     this.inputDiagnostics?.stop(false);
     this.onWindowBlur();
     // Spacing has its own document-level pointer handlers and resize observer.
@@ -1074,6 +1100,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.motionQuery?.setWindow?.(doc.defaultView);
     this.splashScreen?.syncDocument();
     this.splashInputGate?.syncDocument();
+    this.syncQuickSetup();
     this.createSmoothingPanel();
     this.createInkPressure();
     this.createPieMenu();
@@ -1087,6 +1114,9 @@ class GraphiteView extends (FileView || TextFileView) {
 
   async onClose() {
     this.closing = true;
+    this.plugin.onboardingCoordinator?.detach(this);
+    this.quickSetup?.close();this.quickButton?.destroy();
+    if(this.deferredEditor)return;
     this.inkTiles?.reset();this.inkTiles=null;
     this.viewportScheduler?.cancelWindowWork();
     // A detached Electron window need not receive blur or another keyup.
@@ -1158,7 +1188,7 @@ class GraphiteView extends (FileView || TextFileView) {
       supportSession: supportSessionFor(this.app),
       onAction: (action, source) => this.runSplashAction(action, source),
       onHideFocus: () => { if (!this.closing) this.scrollEl?.focus({ preventScroll: true }); },
-      onStateChange: () => { this.splashInputGate?.sync(); this.beginnerHint?.invalidate(); },
+      onStateChange: () => { this.splashInputGate?.sync(); this.beginnerHint?.invalidate(); this.syncQuickSetup(); },
       onError: error => { console.error("Graphite: start screen action failed", error); new Notice("Не удалось выполнить действие. Повторите попытку."); }
     });
     this.hintEl = this.splashScreen.element;
@@ -1168,7 +1198,7 @@ class GraphiteView extends (FileView || TextFileView) {
       isActive: () => this.app.workspace.activeLeaf === this.leaf,
       canDismiss: () => !this.modalInputBlocked(),
       onDismiss: () => this.dismissSplash(),
-      onUnblock: () => { this.beginnerHint?.invalidate(); if (!this.closing && !this.modalInputBlocked() && this.app.workspace.activeLeaf === this.leaf) this.scrollEl?.focus({ preventScroll: true }); }
+      onUnblock: () => { this.syncQuickSetup(); this.beginnerHint?.invalidate(); if (!this.closing && !this.modalInputBlocked() && this.app.workspace.activeLeaf === this.leaf) this.scrollEl?.focus({ preventScroll: true }); }
     });
   }
 
@@ -2780,6 +2810,16 @@ class GraphiteView extends (FileView || TextFileView) {
     this.wetPreviewLayer = layer;
   }
 
+  syncQuickSetup(animate=false) {
+    if(this.quickButton || this.plugin?.settings?.quickSetupEnabled && this.hudEl)
+      require('./quick-setup/button').syncButton(this,animate,{Setting,setIcon});
+  }
+
+  restoreSetupFocus() {
+    this.updateHint();this.syncQuickSetup();
+    if(this.app.workspace.activeLeaf===this.leaf)(this.splashScreen?.visible?this.hintEl?.querySelector('button'):this.scrollEl)?.focus({preventScroll:true});
+  }
+
   updateHint() {
     this.beginnerHint?.invalidate();
     if (!this.hintEl) {
@@ -2792,6 +2832,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const visible = documentReady && !(hintsDisabled || hasContent || this.drawing || canvasInitialized || this.chooserDismissed);
     if (this.splashScreen) {
       this.splashScreen.update({ visible, selectedMode: this.engine.document.canvas.mode, documentKey: this.engine.document, immediate: !documentReady });
+      this.syncQuickSetup();
       return;
     }
     this.hintEl.classList.toggle("is-hidden", !visible);
@@ -5129,7 +5170,7 @@ class GraphiteView extends (FileView || TextFileView) {
     try{
       if(!await session.changed()||this.session!==session||session.generation!==generation||this.closing)return;
       if(this.dirty||this.drawing||this.toolHost?.busy||this.saveTask||this.pendingHighlight){
-        session.conflict=true;this.beginnerHint?.invalidate();new Notice('Файл изменён извне. Автосохранение приостановлено. Сохраните локальную копию.',10000);return;
+        session.conflict=true;this.syncQuickSetup();this.beginnerHint?.invalidate();new Notice('Файл изменён извне. Автосохранение приостановлено. Сохраните локальную копию.',10000);return;
       }
       await this.onLoadFile(file);
     }catch(error){if(!session.signal.aborted)new Notice(error.message);}
@@ -5168,6 +5209,11 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   async onUnloadFile(file){
+    this.plugin.onboardingCoordinator?.detach(this,file);
+    this.plugin.onboardingCoordinator?.quickTip?.resumed.delete(this);
+    this.quickButton?.cancelTip?.();
+    this.quickSetup?.close();
+    if(this.deferredEditor)return;
     if(!FileView)return super.onUnloadFile?.(file);
     this.closeProtectedView();
     if(this.opening?.file===file){this.opening.session?.close();this.opening=null;}
@@ -5180,7 +5226,21 @@ class GraphiteView extends (FileView || TextFileView) {
     this.protectedPanel?.remove();this.protectedPanel=null;
   }
 
+  async resumeSetupOpen({file,data}) {
+    if(this.file!==file || this.closing)return;
+    this.contentEl.classList.add('graphite-awaiting-document');
+    try {
+      this.mountEditor();
+      if(!FileView && data!==undefined)this.setViewData(data,true);
+      else await this.onLoadFile(file);
+    } finally {this.contentEl.classList.remove('graphite-awaiting-document');}
+  }
+
   async onLoadFile(file,{replace=false}={}) {
+    if(this.plugin.onboardingCoordinator?.defer(this,file))return;
+    if(this.deferredEditor)this.mountEditor();
+    this.plugin.onboardingCoordinator?.detach(this);
+    this.quickSetup?.close();
     this.closeProtectedView();
     if(FileView){
       if(this.session?.file===file&&!replace&&(this.dirty||this.drawing||this.toolHost?.busy||this.saveTask||this.pendingHighlight)){
@@ -5293,6 +5353,8 @@ class GraphiteView extends (FileView || TextFileView) {
 
   setViewData(data, clear) {
     if (this.closing) return;
+    if(this.plugin.onboardingCoordinator?.defer(this,this.file,data))return;
+    if(this.deferredEditor)this.mountEditor();
     if (clear && this.reading) {
       if (this.reading === this.opening && this.reading.file === this.file) this.reading.data=data;
       return;
@@ -5399,6 +5461,9 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   clear() {
+    this.plugin.onboardingCoordinator?.detach(this);
+    this.quickSetup?.close();this.quickButton?.destroy();
+    if(this.deferredEditor)return;
     this.resetDocumentInput();
     this.inkTiles?.reset(false);
     this.viewportScheduler?.cancelWindowWork();
@@ -5524,7 +5589,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       }
       saved = penFile && await adapter.exists(penFile.path) ? await penFile.load() : await this.loadData();
     }
-    catch (error) { this.settingsLoadError = error; }
+    catch (error) { this.settingsLoadError = error; saved={onboardingState:'completed'}; }
     this.settingsStore = new SettingsStore({initial:saved,penFile,
       read:() => this.loadData(),write:data => this.saveData(data),deviceStorage:createDeviceStorage(this.app),
       onChange:(settings,store,paths) => applySettings(this,settings,paths)});
@@ -5551,6 +5616,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       } catch (error) { console.error("Graphite: failed to load default templates", error); new Notice("Не удалось загрузить default_templates.json; используются встроенные эталоны."); }
     }
     await this.settingsStore.initialize();
+    const ui={Setting,setIcon,screen:(view,coordinator,owner)=>require('./onboarding/screen').mountScreen(view,coordinator,owner)};
+    this.onboardingCoordinator=new (require('./onboarding/coordinator').OnboardingCoordinator)(this,ui);
+    await this.onboardingCoordinator.initialize();
+    this.registerEvent(this.app.workspace.on('layout-change',()=>this.onboardingCoordinator.syncWindows()));
     this.migration=new (require('./storage/migration').Migration)(this);
     if(FileView&&typeof window!=='undefined'&&window.Worker){
       const {StorageCodec}=require('./storage/codec');
@@ -5674,7 +5743,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
 
   getActiveGraphiteView() {
     const view=this.app.workspace.getActiveViewOfType(GraphiteView);
-    return view?.documentLoaded === false || view?.session?.readOnly || view?.storageBusy ? null : view;
+    return view?.documentLoaded === false || view?.session?.readOnly || view?.storageBusy || view?.setupScreen || view?.quickSetup ? null : view;
   }
 
   needsSymbolCalibration() { return this.symbolSettings?.enabled !== false && missingCalibration(this.symbolSettings).length > 0; }
@@ -5739,7 +5808,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       const leaf = options.mainWindow ? workspace.getMostRecentLeaf?.(workspace.rootSplit) : options.targetView?.leaf || workspace.activeLeaf;
       const doc = (options.mainWindow ? workspace.rootSplit?.doc : null) || leaf?.view?.containerEl?.ownerDocument || this.getActiveGraphiteView()?.svg?.ownerDocument || globalThis.document;
       const view = options.targetView || views().find(view => view === leaf?.view) || this.getActiveGraphiteView();
-      return {doc,view:view?.svg?.ownerDocument === doc ? view : null};
+      return {doc,view:view?.svg?.ownerDocument === doc && view?.documentLoaded!==false && !view?.setupScreen && !view?.quickSetup ? view : null};
     };
     const busy = doc => views().some(view => view?.svg?.ownerDocument === doc && (view.settingsContactBusy?.() || view.drawing || view.panState));
     try{
@@ -5907,6 +5976,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if (this.penSaveMessage) this.showPenSaveStatus('');
     this.splashReleaseModal?.forceClose({ restoreFocus: false });
     this.unloading = true; this.settingsModal?.forceClose();
+    this.onboardingCoordinator?.destroy();
+    for(const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)){view?.quickSetup?.close();view?.quickButton?.destroy();}
     // Native ownership must end even if another component's cleanup throws.
     if(this.migration){this.migration.queue.codec=null;this.migration.queue.local=null;}
     for (const key of ["storageCodec", "penPressureSource", "graphCompatibility", "backlinksAdapter", "graphAdapter",
