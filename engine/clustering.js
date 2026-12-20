@@ -291,6 +291,7 @@ function summarizeCluster(strokes, options = {}) {
 
 module.exports = {
   CLUSTER_DEFAULTS,
+  barrierBlocksPair,
   buildLines,
   clusterSteps,
   clusterStrokes,

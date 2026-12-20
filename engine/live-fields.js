@@ -1,6 +1,6 @@
 const {createId,bboxOfStrokes,cellPairs,dilateCellSet,extractBoundary,parseCellKey,cellKey} = require('./geometry');
 const {shouldMerge,summarizeCluster} = require('./clustering');
-const {isFieldContent,isFieldBarrier,fieldContentStrokes} = require('./field-policy');
+const {isFieldContent,isFieldBarrier,fieldContentStrokes,isFieldMark,markOwners} = require('./field-policy');
 const {samePaperRegion,paperRegion,marginX} = require('./paper');
 const {extendField,primeField} = require('./field-cells');
 const {canAutoMerge,inheritTopology} = require('./tools/field-topology');
@@ -48,7 +48,8 @@ function neighbours(d,s,index) {
       if(node && samePaperRegion(node,s,d.canvas))candidates.add(node);
     }
   }
-  if(candidates.size===found.size && found.size<=1)return [...found];
+  const mark=!found.size && isFieldMark(s,size);
+  if(!mark && candidates.size===found.size && found.size<=1)return [...found];
   const padded=dilateCellSet(fresh,radius);
   const overlap=new Map();
   for(const node of candidates){
@@ -71,6 +72,7 @@ function neighbours(d,s,index) {
       order++;
     }
   }
+  if(mark && !found.size)for(const owner of markOwners(d,s,fresh))return [owner];
   // Match the full pass: padded contacts in raster order, then proximity
   // contacts in document order. The first protected owner blocks later ones.
   return [...found].sort((a,b)=>(overlap.get(a)??Infinity)-(overlap.get(b)??Infinity) ||

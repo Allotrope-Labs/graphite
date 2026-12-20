@@ -14,7 +14,7 @@ function updateTree(data,changes){
       (data.format && data.format !== DOCUMENT_FORMAT)) throw new Error("Неподдерживаемый документ Graphite");
   let changed = false;
   for (const group of data.fileLinks || []) for (const target of group.targets || []) {
-    const change = changes.find(item => item.groupId === group.id && item.targetId === target.id &&
+    const change = changes.find(item => !item.embedId && item.groupId === group.id && item.targetId === target.id &&
       (!item.oldLink || item.oldLink === target.linkText));
     if (change && target.linkText !== change.linkText) { target.linkText = change.linkText; changed = true; }
   }
@@ -39,6 +39,27 @@ function rebaseEmbed(embed, linkText, rename) {
   embed.target = { ...embed.target, linkText, locator };
 }
 
+function referenceKey(path, ref) {
+  const ids = ref.graphite;
+  return JSON.stringify([path, ids?.groupId, ids?.targetId, ids?.embedId, ref.link]);
+}
+
+function editable(view) {
+  return view.documentLoaded !== false && !view.closing && !view.session?.readOnly &&
+    (!view.session?.file || view.session.file === view.file);
+}
+
+function historyLinks(state) {
+  if (!state.fileLinks?.length && !state.markdownEmbeds?.length) return [];
+  if (!state.fieldPatch) return tagProjection(state).cache.links || [];
+  // A field patch omits unchanged ink, but retains the complete bindings.
+  // Only the private rename pass can use those IDs without checking geometry.
+  const owners = new Set();
+  for (const group of state.fileLinks || []) for (const id of group.sourceStrokeIds) owners.add(id);
+  for (const embed of state.markdownEmbeds || []) for (const id of embed.ownerStrokeIds) owners.add(id);
+  return tagProjection(state, owners).cache.links || [];
+}
+
 class ReferenceUpdater {
   constructor(app, index, views) { this.app = app; this.index = index; this.views = views; this.restore = []; this.jobs = new Map(); this.events = []; this.closed = false; }
   start() {
@@ -61,13 +82,41 @@ class ReferenceUpdater {
     const manager = this.app.fileManager;
     if (typeof manager?.runAsyncLinkUpdate === "function") {
       const original = manager.runAsyncLinkUpdate, updater = this;
+      let nativeOperations = 0;
       const wrapped = manager.runAsyncLinkUpdate = function(operation) {
-        return original.call(this, references => {
+        return original.call(this, async references => {
           updater.appendHistoryReferences(references);
-          return operation(references);
+          nativeOperations++;
+          try { return await operation(references); }
+          finally { nativeOperations--; }
         });
       };
       this.restore.push(() => { if (manager.runAsyncLinkUpdate === wrapped) manager.runAsyncLinkUpdate = original; });
+      // Vault.rename bypasses FileManager's reference collection. Capture the
+      // original resolution before TFile.path and the basename lookup change.
+      // Let Obsidian handle relative paths, ambiguity and the update prompt.
+      const vault = this.app.vault;
+      if (typeof vault.rename === 'function' && typeof manager.updateAllLinks === 'function') {
+        const rename = vault.rename, own = Object.getOwnPropertyDescriptor(vault, 'rename');
+        const direct = vault.rename = async function(file, path, ...args) {
+          if (updater.closed || nativeOperations || file.path === path ||
+              !(file.children || isGraphite(file) || file.extension?.toLowerCase() === 'md'))
+            return rename.call(this, file, path, ...args);
+          const refs = [];
+          updater.appendHistoryReferences(refs, file);
+          const result = await rename.call(this, file, path, ...args);
+          // Never send projected offsets to Obsidian's plain-text writer if
+          // the rename changed the source extension or replaced the file.
+          const current = refs.filter(({sourceFile}) => isGraphite(sourceFile) &&
+            vault.getAbstractFileByPath(sourceFile.path) === sourceFile);
+          if (!updater.closed && current.length) await manager.updateAllLinks(current);
+          return result;
+        };
+        this.restore.push(() => {
+          if (vault.rename !== direct) return;
+          if (own) Object.defineProperty(vault, 'rename', own); else delete vault.rename;
+        });
+      }
     }
     if (!cache.linkUpdaters && typeof cache.getBacklinksForFile === "function") {
       const original = cache.getBacklinksForFile, updater = this;
@@ -95,27 +144,31 @@ class ReferenceUpdater {
     this.status = "Файловые references подключены"; return true;
   }
   iterateReferences(extension, callback, includeHistory = false) {
-    const live = this.views().filter(view => view.file?.extension === extension && view.documentLoaded!==false && !view.session?.readOnly), paths = new Set(live.map(view => view.file.path));
+    const live = this.views().filter(view => view.file?.extension === extension && editable(view)), paths = new Set(live.map(view => view.file.path));
     for (const entry of this.index.entries.values()) if (entry.file.extension === extension && !paths.has(entry.path))
       for (const ref of entry.cache.links || []) callback(entry.path, ref);
     const seen = new Set();
     for (const view of live) {
-      const states = [view.engine.document, ...(includeHistory ? view.engine.history.entries.flatMap(entry => [entry.before, entry.after]) : [])];
-      for (const state of states) for (const ref of tagProjection(state).cache.links || []) {
-        const key = JSON.stringify([view.file.path, ref.graphite.groupId, ref.graphite.targetId, ref.link]);
+      const visit = ref => {
+        const key = referenceKey(view.file.path, ref);
         if (!seen.has(key)) { seen.add(key); callback(view.file.path, ref); }
+      };
+      for (const ref of tagProjection(view.engine.document).cache.links || []) visit(ref);
+      if (includeHistory) for (const {before, after} of view.engine.history.entries) {
+        for (const ref of historyLinks(before)) visit(ref);
+        for (const ref of historyLinks(after)) visit(ref);
       }
     }
   }
-  appendHistoryReferences(references) {
+  appendHistoryReferences(references, moving = null) {
     if (!Array.isArray(references) || this.closed) return;
-    const key = (path, ref) => JSON.stringify([path, ref.graphite?.groupId, ref.graphite?.targetId, ref.link]);
-    const seen = new Set(references.map(item => key(item.sourceFile.path, item.reference)));
+    const affected = file => !moving || file === moving || moving.children && file.path.startsWith(`${moving.path}/`);
+    const seen = new Set(references.map(item => referenceKey(item.sourceFile.path, item.reference)));
     for (const extension of ["gph", "graphite"]) this.iterateReferences(extension, (path, reference) => {
-      const id = key(path, reference);if (seen.has(id)) return;
+      const id = referenceKey(path, reference);if (seen.has(id)) return;
       const sourceFile = this.app.vault.getAbstractFileByPath(path), linkpath = reference.link.split("#")[0], cache = this.app.metadataCache;
       const resolved = cache.getLinkpathDest?.(linkpath, path) || [cache.getFirstLinkpathDest(linkpath, path)].filter(Boolean);
-      if (sourceFile && resolved.length) {
+      if (sourceFile && resolved.length && (affected(sourceFile) || affected(resolved[0]))) {
         references.push({ sourceFile, reference, resolvedFile: resolved[0], resolvedPaths: resolved.map(file => file.path) });seen.add(id);
       }
     }, true);
@@ -135,25 +188,39 @@ class ReferenceUpdater {
       return parsed && ids ? [{ ...ids, oldLink: reference.link, linkText: parsed.linkText }] : [];
     });
     if (!changes.length || this.closed) return;
-    const previous = this.jobs.get(file.path) || Promise.resolve();
-    const job = previous.catch(() => {}).then(() => this.apply(file, changes)); this.jobs.set(file.path, job);
-    try { await job; } finally { if (this.jobs.get(file.path) === job) this.jobs.delete(file.path); }
+    const previous = this.jobs.get(file) || Promise.resolve();
+    const job = previous.catch(() => {}).then(() => this.apply(file, changes)); this.jobs.set(file, job);
+    try { await job; } finally { if (this.jobs.get(file) === job) this.jobs.delete(file); }
   }
   async apply(file, changes) {
-    const views = this.views().filter(view => view.file === file && view.documentLoaded!==false && !view.session?.readOnly);
+    if (this.closed) return;
+    const writers = () => this.views().filter(view => view.file === file && editable(view));
+    const views = writers();
+    const pending = [];
     for (const view of views) {
       if(view.storageBusy||view.session?.conflict)throw Error('Graphite: файл занят или изменён извне');
       view.cancelPreviewWork();
       view.embedPicker?.close(); view.reservePanel?.close(); view.markdownEmbeds?.exitReading();
       view.toolHost?.deactivate();
-      if (view.saveTask||view.savePromise) await (view.saveTask||view.savePromise);
+      if (view.saveTask||view.savePromise) pending.push(view.saveTask||view.savePromise);
+    }
+    if (pending.length) {
+      const documents = views.map(view => view.engine.document);
+      await Promise.all(pending);
+      if (this.closed) return;
+      // A save can finish after this tab opened a copy with identical IDs.
+      // Resolve the current writer again, or use the closed-file coordinator.
+      const current = writers();
+      if (current.length !== views.length || current.some((view, i) => view !== views[i] ||
+          view.engine.document !== documents[i] || view.storageBusy || view.session?.conflict))
+        return this.apply(file, changes);
     }
     if (views.length) {
       for (const view of views) {
         view.engine.files.rebase((target, group) => {
           // Split groups acquire new IDs. The original target survives in
           // both branches of history and must be rebased in each one.
-          const change = changes.find(item => item.targetId === target.id &&
+          const change = changes.find(item => !item.embedId && item.targetId === target.id &&
             (!item.oldLink || item.oldLink === target.linkText));
           return change ? { linkText: change.linkText } : {};
         });

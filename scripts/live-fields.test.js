@@ -11,6 +11,94 @@ const config = {liveFields:true, deferPrimitives:true, cellSize:16, scratchErase
 const ink = (x,y=100) => points([[x,y],[x+8,y+12],[x+16,y]]);
 const { fixture, append, arc, verify } = require('./live-fields-fixture');
 
+const basin=[{x:8,y:8},{x:8,y:168},{x:264,y:168},{x:264,y:8}];
+const underline=y=>Array.from({length:101},(_,i)=>({x:80+i,y:y+7*Math.sin(i*6*Math.PI/100)}));
+const markOptions={...config,automaticFormatting:true,smoothingCells:3,blockingMaxGapCells:16};
+
+test('dots and fitted waves inside filled VDB cells follow the existing field through history and reload',()=>{
+  for(const liveFields of [true,false]){
+    const e=new GraphiteEngine({...markOptions,liveFields}),d=e.document;
+    const draw=(points,id,createdAt,preserveInk=false)=>{
+      e.addStroke(points,{id,createdAt,preserveInk});
+      if(!liveFields)e.compileWetStrokes();
+    };
+    draw(basin,'ink',1000,true);
+    const id=d.nodes[0].id;
+    expect(d.grid.getOwnerCells(id).has('8,3')).toBe(true);
+    expect(d.computeNodeCells(d.nodes[0],{applyBlocking:false}).has('8,3')).toBe(false);
+    draw([{x:136,y:56}],'dot',4000);
+    expect(d.nodes).toHaveLength(1);
+    if(liveFields){e.undo();expect(d.nodes[0].strokes.map(s=>s.id)).toEqual(['ink']);e.redo();}
+    draw(underline(96),'wave',8000);
+    expect(d.nodes).toHaveLength(1);expect(d.nodes[0].id).toBe(id);
+    expect(d.content.find('wave').primitive).toBe('wave');
+    expect(d.nodes[0].topology.parts.find(p=>p.descriptor.primitive==='wave').strokeIds).toEqual(['wave']);
+    checkGrid(d);
+    const loaded=new GraphiteEngine(markOptions);loaded.load(e.serialize());
+    expect(loaded.getNodes()).toHaveLength(1);
+    loaded.tools.transformFields([id],{dx:32,dy:0});
+    expect(loaded.document.content.find('dot').points[0].x).toBe(168);
+    expect(loaded.document.content.find('wave').bbox.minX).toBeCloseTo(d.content.find('wave').bbox.minX+32);
+  }
+});
+
+test('a batch of neighbouring marks joins the field even when the marks cluster first',()=>{
+  const dot=[{x:136,y:56}];
+  for(const pair of [[dot,[{x:148,y:56}]],[dot,underline(62)],[underline(62),underline(80)]]){
+    const e=new GraphiteEngine({...markOptions,liveFields:false});
+    e.addStroke(basin,{id:'ink',createdAt:100,preserveInk:true});e.compileWetStrokes();
+    const id=e.getNodes()[0].id;
+    pair.forEach((points,i)=>e.addStroke(points,{id:`mark${i}`,createdAt:4000+i*500}));
+    const imported=new GraphiteEngine(markOptions);imported.load(e.serialize());
+    e.compileWetStrokes();
+    for(const engine of [e,imported]){
+      expect(engine.getNodes()).toHaveLength(1);
+      expect(engine.getNodes()[0].id).toBe(id);
+      expect(engine.getNodes()[0].strokes.map(s=>s.id).sort()).toEqual(['ink','mark0','mark1']);
+      checkGrid(engine.document);
+    }
+  }
+});
+
+test('a mark already attached to handwriting cannot pull it into an overlapping filled gap',()=>{
+  const e=new GraphiteEngine({...markOptions,liveFields:false});
+  e.addStroke(basin,{id:'ink',createdAt:100,preserveInk:true});e.compileWetStrokes();
+  e.addStroke(ink(130,56),{id:'letter',createdAt:4000,preserveInk:true});
+  e.addStroke([{x:136,y:56}],{id:'dot',createdAt:4500});e.compileWetStrokes();
+  const loaded=new GraphiteEngine(markOptions);loaded.load(e.serialize());
+  expect(loaded.getNodes().map(node=>node.strokes.map(s=>s.id))).toEqual([['ink'],['letter','dot']]);
+});
+
+test('marks use occupied cells, not bounding boxes or another layer; ordinary strokes still ignore fill',()=>{
+  for(const sketch of [false,true]){
+    const e=new GraphiteEngine(markOptions);
+    e.addStroke(basin,{id:'ink',preserveInk:true,sketch,createdAt:100});
+    e.addStroke([{x:136,y:56},{x:136.5,y:56.2}],{id:'tap',createdAt:2000});
+    expect(e.getNodes()).toHaveLength(sketch?2:1);
+    e.addStroke(ink(96,112),{id:'letter',createdAt:4000,preserveInk:true});
+    expect(e.getNodes()).toHaveLength(sketch?3:2);
+  }
+  const e=new GraphiteEngine({...markOptions,blockingMaxGapCells:0});
+  e.addStroke(basin,{preserveInk:true,createdAt:100});e.addStroke([{x:136,y:56}],{createdAt:4000});
+  expect(e.getNodes()).toHaveLength(2);
+});
+
+test('a wave under text uses its three-cell action strip but cannot cross a divider',()=>{
+  for(const liveFields of [true,false])for(const divider of [true,false]){
+    const e=new GraphiteEngine({...markOptions,liveFields});
+    e.addStroke(ink(100,40),{id:'text',createdAt:100,preserveInk:true});
+    if(!liveFields)e.compileWetStrokes();
+    if(divider){
+      const s=Object.assign(e.document.createStroke([{x:20,y:72},{x:240,y:72}],{id:'line'}),{primitive:'line',barrier:true});
+      e.document.addNode({id:'barrier',kind:'line',primitive:'line',strokes:[s],bbox:s.bbox});
+    }
+    e.addStroke(underline(96),{id:'wave',createdAt:4000});
+    if(!liveFields)e.compileWetStrokes();
+    expect(e.document.content.find('wave').primitive).toBe('wave');
+    expect(e.getNodes()).toHaveLength(divider?3:1);
+  }
+});
+
 test('dense dilation preserves first visits, including negative and sparse cell coordinates',()=>{
   const {dilateCellSet,dilateCellSteps}=require('../engine/geometry');
   const {drain}=require('../engine/cooperative');

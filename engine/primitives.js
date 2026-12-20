@@ -408,7 +408,7 @@ function waveOscillationStats(t, residual) {
   return { crossings: crossings.length, minPeak, maxPeak };
 }
 
-function fitWaveBends(t, values, span, baseline) {
+function waveProfile(t, values, baseline) {
   const residual = smoothSeries(values.map((value, index) =>
     value - baseline.offset - baseline.slope * t[index]
   ), 3);
@@ -450,6 +450,32 @@ function fitWaveBends(t, values, span, baseline) {
     extrema.push({ index: lastExtreme, t: t[lastExtreme], value: residual[lastExtreme], sign: direction });
   }
   const confirmed = hasTerminalExtreme ? extrema.slice(0, -1) : extrema;
+  return { residual, extrema, confirmed, baseline };
+}
+
+// A handwritten m/w can be an excellent two-period sine fit. Look for two
+// compact arches with three reversals and full-height outer legs, in the
+// stroke's own coordinate system. A sine starting on the midline only has
+// half-height outer legs. Allow a short entry stroke or exit hook.
+function doubleArch(profile, span) {
+  const { confirmed, residual } = profile;
+  if (confirmed.length < 3 || confirmed.length > 5) return false;
+  const turns = [{t:0,value:residual[0]}, ...confirmed, {t:1,value:residual.at(-1)}];
+  for (let i = 0; i + 4 < turns.length; i++) {
+    const [start, a, b, c, end] = turns.slice(i, i + 5);
+    // Entry and exit hooks together may use half a leg (1/8 of the
+    // stroke). A regular 2.5-period wave has a fifth leg, not a hook.
+    if (end.t - start.t < 7 / 8) continue;
+    const height = Math.max(Math.abs(a.value - b.value), Math.abs(c.value - b.value));
+    if (height < span / 4.5) continue;
+    if ((a.value - start.value) * a.sign >= height * .6 &&
+        (c.value - end.value) * c.sign >= height * .6) return true;
+  }
+  return false;
+}
+
+function fitWaveBends(t, span, profile) {
+  const { residual, extrema, confirmed, baseline } = profile;
   if (confirmed.length < 4) return null;
   const gaps = [];
   const swings = [];
@@ -634,7 +660,9 @@ function detectWave(stroke, options = {}) {
   if (maxCycles < PRIMITIVE_DEFAULTS.waveMinCycles) {
     return null;
   }
-  const bends = fitWaveBends(normalized, across, span, linear);
+  const profile = waveProfile(normalized, across, linear);
+  if (profile && doubleArch(profile, span)) return null;
+  const bends = profile && fitWaveBends(normalized, span, profile);
   // A triangle wave also fits a sine very well, but its half-cycles are
   // straight sides joined by sharp corners rather than rounded bends.
   if (bends && bends.straightBendRatio > 0.75) return null;

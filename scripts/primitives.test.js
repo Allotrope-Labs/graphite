@@ -376,6 +376,38 @@ describe("shape recognition", () => {
 });
 
 describe("wave recognition", () => {
+  test('angular and rounded m/w stay handwriting at pen-up and after compilation', () => {
+    const examples = [
+      pathPoints([[0,0],[12,27],[24,3],[36,27],[48,0]]),
+      pathPoints([[0,0],[3,22],[7,27],[10,26],[18,6],[22,4],[26,22],[30,27],[34,24],[43,0]]),
+      pathPoints([[0,0],[2,24],[8,8],[14,0],[19,3],[22,25],[27,8],[32,2],[39,3],[43,25]]),
+      pathPoints([[0,24],[4,5],[10,0],[16,5],[22,23],[29,2],[35,0],[42,4],[46,24],[52,17]]),
+      Array.from({length:121},(_,i)=>({x:i*.4,y:22*Math.abs(Math.sin(i*Math.PI/60)),t:i*5})),
+      wavePoints({length:62,amplitude:12,cycles:2,phase:Math.PI/2})
+    ];
+    for (const points of examples) for (const sign of [-1,1]) for (const scale of [1,2]) {
+      const raw = points.map(({x,y,t})=>({x:scale*(x-.15*y),y:sign*scale*(y+.15*x),t}));
+      const stroke = createStroke(raw);
+      for (const wavePreset of ['strict','standard','soft']) {
+        expect(detectWave(stroke,{cellSize:16,wavePreset})?.kind).toBeUndefined();
+        expect(detectWave(createStroke(raw.slice().reverse()),{cellSize:16,wavePreset})?.kind).toBeUndefined();
+      }
+      const e = new GraphiteEngine({cellSize:16,deferPrimitives:true,scratchErase:false});
+      expect(e.addStroke(raw,{id:'letter'}).primitive).toBeUndefined();
+      e.preparePrimitiveStrokes();e.compileWetStrokes();
+      expect(e.getContentStrokes()[0].points).toEqual(stroke.points);
+    }
+  });
+
+  test('short waves crossing the baseline and long waves starting at a peak still fit',()=>{
+    for(const options of [{length:70,amplitude:11,cycles:2},{length:76,amplitude:10,cycles:1.5},
+        {length:70,amplitude:11,cycles:2.5},{length:70,amplitude:11,cycles:2.5,phase:Math.PI/2},
+        {length:230,amplitude:12,cycles:2,phase:Math.PI/2},
+        {length:85,amplitude:12,cycles:3,phase:-Math.PI/2}]){
+      expect(detectWave(createStroke(wavePoints(options)),{cellSize:16})?.kind).toBe('wave');
+    }
+  });
+
   test("smooth sine waves are recognized regardless of tilt", () => {
     for (const rotation of [0, 0.35, -0.6, Math.PI / 2, 2.1]) {
       for (const cycles of [1.5, 2.5, 4]) {

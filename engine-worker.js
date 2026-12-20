@@ -2813,7 +2813,7 @@ var require_primitives = __commonJS((exports2, module2) => {
       return null;
     return { crossings: crossings.length, minPeak, maxPeak };
   }
-  function fitWaveBends(t, values, span, baseline) {
+  function waveProfile(t, values, baseline) {
     const residual = smoothSeries(values.map((value, index) => value - baseline.offset - baseline.slope * t[index]), 3);
     const sorted = residual.slice().sort((a, b) => a - b);
     const range = sorted[Math.floor(sorted.length * 0.95)] - sorted[Math.floor(sorted.length * 0.05)];
@@ -2857,6 +2857,27 @@ var require_primitives = __commonJS((exports2, module2) => {
       extrema.push({ index: lastExtreme, t: t[lastExtreme], value: residual[lastExtreme], sign: direction });
     }
     const confirmed = hasTerminalExtreme ? extrema.slice(0, -1) : extrema;
+    return { residual, extrema, confirmed, baseline };
+  }
+  function doubleArch(profile, span) {
+    const { confirmed, residual } = profile;
+    if (confirmed.length < 3 || confirmed.length > 5)
+      return false;
+    const turns = [{ t: 0, value: residual[0] }, ...confirmed, { t: 1, value: residual.at(-1) }];
+    for (let i = 0;i + 4 < turns.length; i++) {
+      const [start, a, b, c, end] = turns.slice(i, i + 5);
+      if (end.t - start.t < 7 / 8)
+        continue;
+      const height = Math.max(Math.abs(a.value - b.value), Math.abs(c.value - b.value));
+      if (height < span / 4.5)
+        continue;
+      if ((a.value - start.value) * a.sign >= height * 0.6 && (c.value - end.value) * c.sign >= height * 0.6)
+        return true;
+    }
+    return false;
+  }
+  function fitWaveBends(t, span, profile) {
+    const { residual, extrema, confirmed, baseline } = profile;
     if (confirmed.length < 4)
       return null;
     const gaps = [];
@@ -3032,7 +3053,10 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (maxCycles < PRIMITIVE_DEFAULTS.waveMinCycles) {
       return null;
     }
-    const bends = fitWaveBends(normalized, across, span, linear);
+    const profile = waveProfile(normalized, across, linear);
+    if (profile && doubleArch(profile, span))
+      return null;
+    const bends = profile && fitWaveBends(normalized, span, profile);
     if (bends && bends.straightBendRatio > 0.75)
       return null;
     const oscillation = waveOscillationStats(normalized, across.map((value, index) => value - (linear.offset + linear.slope * normalized[index])));
@@ -4852,6 +4876,7 @@ var require_clustering = __commonJS((exports2, module2) => {
   }
   module2.exports = {
     CLUSTER_DEFAULTS,
+    barrierBlocksPair,
     buildLines,
     clusterSteps,
     clusterStrokes,
@@ -5116,6 +5141,221 @@ var require_field_topology = __commonJS((exports2, module2) => {
   };
 });
 
+// engine/alternative-targets.js
+var require_alternative_targets = __commonJS((exports2, module2) => {
+  var { computeBBox } = require_geometry2();
+  var { expandIntersections, ellipseTargets, visualInk, inkIntersects } = require_stroke_selection();
+  var { strokeIdentityIds } = require_stroke_identity();
+  var WAVE_INTERACTION_CELLS = 3;
+  var INTERIOR_EPSILON = 0.00001;
+  function boxesOverlap(a, b) {
+    return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
+  }
+  function ownStrokeIds(stroke) {
+    return new Set(strokeIdentityIds(stroke));
+  }
+  function otherStrokes(shape, strokes) {
+    const ownIds = ownStrokeIds(shape);
+    return strokes.filter((stroke) => stroke.points?.length && stroke.bbox && ![...ownStrokeIds(stroke)].some((id) => ownIds.has(id)));
+  }
+  function hasOtherStroke(shape, strokes, box, matches) {
+    const own = ownStrokeIds(shape);
+    return strokes.some((stroke) => stroke.points?.length && stroke.bbox && boxesOverlap(box, stroke.bbox) && !strokeIdentityIds(stroke).some((id) => own.has(id)) && matches(stroke));
+  }
+  function preparePolygon(polygon) {
+    if (polygon.length < 3)
+      return null;
+    let area = 0;
+    const edges = [];
+    for (let i = 0;i < polygon.length; i++) {
+      const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+      area += a.x * b.y - a.y * b.x;
+      const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+      if (length)
+        edges.push({ a, dx, dy, length });
+    }
+    return Math.abs(area) < INTERIOR_EPSILON ? null : { sign: Math.sign(area), edges };
+  }
+  function strokeInPolygon(stroke, polygon, inset = INTERIOR_EPSILON) {
+    if (!polygon)
+      return false;
+    const { sign, edges } = polygon;
+    for (let i = 0;i < stroke.points.length; i++) {
+      const start = stroke.points[i];
+      const end = stroke.points[i + 1] && !stroke.points[i + 1].move ? stroke.points[i + 1] : start;
+      let from = 0, to = 1;
+      for (let j = 0;j < edges.length; j++) {
+        const { a, dx, dy, length } = edges[j];
+        const first = sign * (dx * (start.y - a.y) - dy * (start.x - a.x)) / length - inset;
+        const last = sign * (dx * (end.y - a.y) - dy * (end.x - a.x)) / length - inset;
+        if (first < 0 && last < 0) {
+          to = -1;
+          break;
+        }
+        if (first < 0)
+          from = Math.max(from, first / (first - last));
+        else if (last < 0)
+          to = Math.min(to, first / (first - last));
+        if (from > to)
+          break;
+      }
+      if (from <= to)
+        return true;
+    }
+    return false;
+  }
+  function rectangleHasTargets(shape, { strokes = [] } = {}) {
+    const polygon = shape.points?.length >= 4 ? shape.points : [
+      { x: shape.bbox.minX, y: shape.bbox.minY },
+      { x: shape.bbox.maxX, y: shape.bbox.minY },
+      { x: shape.bbox.maxX, y: shape.bbox.maxY },
+      { x: shape.bbox.minX, y: shape.bbox.maxY }
+    ];
+    const prepared = preparePolygon(polygon);
+    return hasOtherStroke(shape, strokes, shape.bbox, (stroke) => strokeInPolygon(stroke, prepared));
+  }
+  function rectangleTargets(shape, { strokes = [] } = {}) {
+    if (shape.primitive !== "rectangle")
+      return [];
+    const polygon = (shape.points || []).filter((point, index, points) => !index || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
+    if (polygon.length > 1 && polygon[0].x === polygon.at(-1).x && polygon[0].y === polygon.at(-1).y)
+      polygon.pop();
+    if (polygon.length < 3 || polygon.some((point) => point.move))
+      return [];
+    const area = polygon.reduce((sum, a, i) => {
+      const b = polygon[(i + 1) % polygon.length];
+      return sum + a.x * b.y - a.y * b.x;
+    }, 0);
+    if (Math.abs(area) < INTERIOR_EPSILON)
+      return [];
+    const sign = Math.sign(area);
+    const inside = (point) => polygon.every((a, i) => {
+      const b = polygon[(i + 1) % polygon.length], dx = b.x - a.x, dy = b.y - a.y;
+      return sign * (dx * (point.y - a.y) - dy * (point.x - a.x)) > INTERIOR_EPSILON * Math.hypot(dx, dy);
+    });
+    const candidates = otherStrokes(shape, strokes), contained = new Set(candidates.filter((stroke) => {
+      const ink = visualInk(stroke);
+      return ink.points?.length && ink.points.every(inside);
+    }));
+    const excluded = new Set(candidates.filter((stroke) => !contained.has(stroke)).flatMap(strokeIdentityIds));
+    return candidates.filter((stroke) => contained.has(stroke) && !strokeIdentityIds(stroke).some((id) => excluded.has(id)));
+  }
+  function alternativeTargets(shape, { strokes = [], cellSize = 16 } = {}) {
+    if (!shape)
+      return [];
+    if (shape.primitive === "rectangle")
+      return rectangleTargets(shape, { strokes });
+    if (shape.primitive === "wave")
+      return waveTargets(shape, { strokes, cellSize });
+    if (shape.primitive !== "ellipse")
+      return [];
+    const box = shape.bbox, ellipse = shape.ellipseBase || shape.ellipse || box && {
+      cx: (box.minX + box.maxX) / 2,
+      cy: (box.minY + box.maxY) / 2,
+      rx: (box.maxX - box.minX) / 2,
+      ry: (box.maxY - box.minY) / 2,
+      rotation: 0
+    };
+    return ellipseTargets(ellipse, otherStrokes(shape, strokes));
+  }
+  function ellipseHasTargets(shape, { strokes = [] } = {}) {
+    const box = shape.bbox;
+    const ellipse = shape.ellipse || {
+      cx: (box.minX + box.maxX) / 2,
+      cy: (box.minY + box.maxY) / 2,
+      rx: (box.maxX - box.minX) / 2,
+      ry: (box.maxY - box.minY) / 2,
+      rotation: 0
+    };
+    if (!(ellipse.rx > 0 && ellipse.ry > 0))
+      return false;
+    const cos = Math.cos(ellipse.rotation), sin = Math.sin(ellipse.rotation);
+    const local = (point) => ({
+      x: ((point.x - ellipse.cx) * cos + (point.y - ellipse.cy) * sin) / ellipse.rx,
+      y: (-(point.x - ellipse.cx) * sin + (point.y - ellipse.cy) * cos) / ellipse.ry
+    });
+    return hasOtherStroke(shape, strokes, box, (stroke) => {
+      for (let i = 0;i < stroke.points.length; i++) {
+        const a = local(stroke.points[i]);
+        const b = stroke.points[i + 1] && !stroke.points[i + 1].move ? local(stroke.points[i + 1]) : a;
+        const dx = b.x - a.x, dy = b.y - a.y, lengthSq = dx * dx + dy * dy;
+        const t = lengthSq ? Math.max(0, Math.min(1, -(a.x * dx + a.y * dy) / lengthSq)) : 0;
+        if ((a.x + dx * t) ** 2 + (a.y + dy * t) ** 2 < 1 - INTERIOR_EPSILON)
+          return true;
+      }
+      return false;
+    });
+  }
+  function waveRegion(shape, cellSize) {
+    const points = shape.points || [];
+    if (points.length < 2)
+      return null;
+    const baseline = shape.wave?.baseline;
+    let dx = baseline?.dx ?? points.at(-1).x - points[0].x;
+    let dy = baseline?.dy ?? points.at(-1).y - points[0].y;
+    const length = Math.hypot(dx, dy);
+    if (!length)
+      return null;
+    if (dx < 0 || Math.abs(dx) < 0.00000001 && dy < 0) {
+      dx = -dx;
+      dy = -dy;
+    }
+    const reach = Math.max(1, cellSize) * WAVE_INTERACTION_CELLS;
+    const offset = { x: dy / length * reach, y: -dx / length * reach };
+    const upper = points.map((point) => ({ x: point.x + offset.x, y: point.y + offset.y }));
+    const box = computeBBox(points.concat(upper));
+    const strips = [];
+    return { box, matches: (stroke) => {
+      for (let i = 1;i < points.length; i++) {
+        if (points[i].move)
+          continue;
+        if (strips[i] === undefined)
+          strips[i] = preparePolygon([points[i - 1], points[i], upper[i], upper[i - 1]]);
+        if (strokeInPolygon(stroke, strips[i], 0))
+          return true;
+      }
+      return false;
+    } };
+  }
+  function waveHasTargets(shape, { strokes = [], cellSize = 16, queryWave } = {}) {
+    const region = waveRegion(shape, cellSize);
+    return Boolean(region && hasOtherStroke(shape, queryWave ? queryWave(region.box) : strokes, region.box, region.matches));
+  }
+  function waveTargets(shape, { strokes = [], cellSize = 16, index } = {}) {
+    const region = waveRegion(shape, cellSize);
+    if (!region)
+      return [];
+    if (index) {
+      const ids = ownStrokeIds(shape), eligible = (s) => !s.sketch && s.points?.length && s.bbox && !strokeIdentityIds(s).some((id) => ids.has(id));
+      const queue = index.query(region.box).filter((s) => eligible(s) && boxesOverlap(region.box, s.bbox) && region.matches(s));
+      const seen = new Set(queue);
+      for (let i = 0;i < queue.length; i++) {
+        const from = queue[i], box = visualInk(from).bbox;
+        for (const s of index.query(box, INTERIOR_EPSILON)) {
+          if (seen.has(s) || !eligible(s) || !inkIntersects(from, s, INTERIOR_EPSILON))
+            continue;
+          seen.add(s);
+          queue.push(s);
+        }
+      }
+      return queue.sort((a, b) => index.rank.get(a) - index.rank.get(b));
+    }
+    const candidates = otherStrokes(shape, strokes);
+    const seeds = candidates.filter((stroke) => boxesOverlap(region.box, stroke.bbox) && region.matches(stroke));
+    return expandIntersections(seeds, candidates, INTERIOR_EPSILON);
+  }
+  function inheritWaveColor(shape, context) {
+    if (shape.primitive !== "wave" || shape.color || shape.comment === true)
+      return false;
+    const color = waveTargets(shape, context.index ? context : { ...context, strokes: context.strokes.filter((stroke) => !stroke.sketch) }).find((stroke) => stroke.comment !== true && stroke.primitive !== "wave" && stroke.color)?.color;
+    if (!color)
+      return false;
+    shape.color = color;
+    return true;
+  }
+  module2.exports = { rectangleHasTargets, rectangleTargets, alternativeTargets, ellipseHasTargets, waveRegion, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
+});
+
 // engine/field-policy.js
 var require_field_policy = __commonJS((exports2, module2) => {
   var CONTENT_PRIMITIVES = new Set(["symbol", "wave", "checkbox"]);
@@ -5141,7 +5381,60 @@ var require_field_policy = __commonJS((exports2, module2) => {
       return [];
     return node.strokes.filter(isFieldContent);
   }
-  module2.exports = { isFieldBarrier, isFieldContent, fieldContentStrokes };
+  function isFieldMark(stroke, cellSize) {
+    if (stroke.primitive === "wave")
+      return true;
+    if (stroke.primitive)
+      return stroke.primitive === "symbol" && ["•", "◦"].includes(stroke.symbol?.value);
+    const b = stroke.bbox;
+    return b && Math.max(b.maxX - b.minX, b.maxY - b.minY) <= cellSize / 4;
+  }
+  function* markOwners(d, stroke, cells, self2) {
+    const { samePaperRegion } = require_paper();
+    const { bboxOfStrokes, strokeSeparation } = require_geometry2();
+    const seen = new Set([self2]);
+    const eligible = (node) => node && !seen.has(node) && samePaperRegion(node, stroke, d.canvas);
+    const layer = (node) => fieldContentStrokes(node).filter((s) => !!s.sketch === !!stroke.sketch);
+    const partial = new Map;
+    for (const key of cells) {
+      if (!stroke.sketch && d.barrierCells.has(key))
+        continue;
+      for (const id of d.grid.cells.get(key) || []) {
+        const node = d.nodeIndex.get(id);
+        if (!eligible(node))
+          continue;
+        if (!partial.has(node)) {
+          const strokes = layer(node);
+          if (!strokes.length) {
+            seen.add(node);
+            continue;
+          }
+          partial.set(node, strokes.length === node.strokes.length ? null : d.computeNodeCells({ strokes, bbox: bboxOfStrokes(strokes) }));
+        }
+        if (partial.get(node) && !partial.get(node).has(key))
+          continue;
+        seen.add(node);
+        yield node;
+      }
+    }
+    if (stroke.primitive !== "wave" || stroke.sketch)
+      return;
+    const region = require_alternative_targets().waveRegion(stroke, d.cellSize);
+    if (!region)
+      return;
+    const { barrierBlocksPair } = require_clustering();
+    const index = d.content, distances = new Map;
+    for (const other of index.query(region.box)) {
+      const node = index.owner.get(other);
+      if (!eligible(node) || other.sketch || other.primitive === "wave" || !isFieldContent(other) || !samePaperRegion(other, stroke, d.canvas) || barrierBlocksPair(stroke, other, d) || !region.matches(other) || node.topology && !layer(node).includes(other))
+        continue;
+      const distance = strokeSeparation(stroke, other).distance;
+      if (distance < (distances.get(node) ?? Infinity))
+        distances.set(node, distance);
+    }
+    yield* [...distances.keys()].sort((a, b) => distances.get(a) - distances.get(b));
+  }
+  module2.exports = { isFieldBarrier, isFieldContent, fieldContentStrokes, isFieldMark, markOwners };
 });
 
 // engine/geometry.js
@@ -10502,7 +10795,7 @@ var require_document = __commonJS((exports2, module2) => {
   var { normalizeStrokeColorGroups } = require_stroke_color_groups();
   var { normalizeMarkdownEmbeds } = require_markdown_embeds();
   var { normalizeReserves } = require_content_reserves();
-  var { isFieldBarrier, isFieldContent, fieldContentStrokes } = require_field_policy();
+  var { isFieldBarrier, isFieldContent, fieldContentStrokes, isFieldMark, markOwners } = require_field_policy();
   var { arrowFieldSteps } = require_arrow_fields();
   var { HIGHLIGHT_LAYER, normalizeHighlights } = require_highlights();
   var { reconcileHighlights } = require_highlight_anchors();
@@ -11673,6 +11966,26 @@ var require_document = __commonJS((exports2, module2) => {
           }
         }
       }
+      let markIndex;
+      marks:
+        for (let i = 0;i < contentNodes.length; i++) {
+          if (i % 128 === 0)
+            yield;
+          if (!mergeNodes[i] || find(i) !== i || !members[i].every((node) => node.strokes.every((s) => isFieldMark(s, this.cellSize))))
+            continue;
+          markIndex ||= yield* this.contentSteps();
+          for (const node of members[i])
+            for (const stroke of node.strokes) {
+              if (stroke.primitive === "wave")
+                yield* markIndex.spatialSteps();
+              const cells = node.strokes.length === 1 ? occupiedById.get(node.id) : this.computeNodeCells({ strokes: [stroke], bbox: stroke.bbox }, { applyBlocking: false, wetCluster: true });
+              for (const owner of markOwners(this, stroke, cells, node)) {
+                const target = markIndex.position(owner);
+                if (find(target) !== i && union(target, i))
+                  continue marks;
+              }
+            }
+        }
       const arrowCandidates = yield* arrowFieldSteps(contentNodes, this.cellSize, this.canvas);
       const arrowTargets = new Map;
       for (const { index, targets } of arrowCandidates) {
@@ -12470,221 +12783,6 @@ var require_document = __commonJS((exports2, module2) => {
     DOCUMENT_VERSION,
     GraphiteDocument
   };
-});
-
-// engine/alternative-targets.js
-var require_alternative_targets = __commonJS((exports2, module2) => {
-  var { computeBBox } = require_geometry2();
-  var { expandIntersections, ellipseTargets, visualInk, inkIntersects } = require_stroke_selection();
-  var { strokeIdentityIds } = require_stroke_identity();
-  var WAVE_INTERACTION_CELLS = 3;
-  var INTERIOR_EPSILON = 0.00001;
-  function boxesOverlap(a, b) {
-    return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
-  }
-  function ownStrokeIds(stroke) {
-    return new Set(strokeIdentityIds(stroke));
-  }
-  function otherStrokes(shape, strokes) {
-    const ownIds = ownStrokeIds(shape);
-    return strokes.filter((stroke) => stroke.points?.length && stroke.bbox && ![...ownStrokeIds(stroke)].some((id) => ownIds.has(id)));
-  }
-  function hasOtherStroke(shape, strokes, box, matches) {
-    const own = ownStrokeIds(shape);
-    return strokes.some((stroke) => stroke.points?.length && stroke.bbox && boxesOverlap(box, stroke.bbox) && !strokeIdentityIds(stroke).some((id) => own.has(id)) && matches(stroke));
-  }
-  function preparePolygon(polygon) {
-    if (polygon.length < 3)
-      return null;
-    let area = 0;
-    const edges = [];
-    for (let i = 0;i < polygon.length; i++) {
-      const a = polygon[i], b = polygon[(i + 1) % polygon.length];
-      area += a.x * b.y - a.y * b.x;
-      const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
-      if (length)
-        edges.push({ a, dx, dy, length });
-    }
-    return Math.abs(area) < INTERIOR_EPSILON ? null : { sign: Math.sign(area), edges };
-  }
-  function strokeInPolygon(stroke, polygon, inset = INTERIOR_EPSILON) {
-    if (!polygon)
-      return false;
-    const { sign, edges } = polygon;
-    for (let i = 0;i < stroke.points.length; i++) {
-      const start = stroke.points[i];
-      const end = stroke.points[i + 1] && !stroke.points[i + 1].move ? stroke.points[i + 1] : start;
-      let from = 0, to = 1;
-      for (let j = 0;j < edges.length; j++) {
-        const { a, dx, dy, length } = edges[j];
-        const first = sign * (dx * (start.y - a.y) - dy * (start.x - a.x)) / length - inset;
-        const last = sign * (dx * (end.y - a.y) - dy * (end.x - a.x)) / length - inset;
-        if (first < 0 && last < 0) {
-          to = -1;
-          break;
-        }
-        if (first < 0)
-          from = Math.max(from, first / (first - last));
-        else if (last < 0)
-          to = Math.min(to, first / (first - last));
-        if (from > to)
-          break;
-      }
-      if (from <= to)
-        return true;
-    }
-    return false;
-  }
-  function rectangleHasTargets(shape, { strokes = [] } = {}) {
-    const polygon = shape.points?.length >= 4 ? shape.points : [
-      { x: shape.bbox.minX, y: shape.bbox.minY },
-      { x: shape.bbox.maxX, y: shape.bbox.minY },
-      { x: shape.bbox.maxX, y: shape.bbox.maxY },
-      { x: shape.bbox.minX, y: shape.bbox.maxY }
-    ];
-    const prepared = preparePolygon(polygon);
-    return hasOtherStroke(shape, strokes, shape.bbox, (stroke) => strokeInPolygon(stroke, prepared));
-  }
-  function rectangleTargets(shape, { strokes = [] } = {}) {
-    if (shape.primitive !== "rectangle")
-      return [];
-    const polygon = (shape.points || []).filter((point, index, points) => !index || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
-    if (polygon.length > 1 && polygon[0].x === polygon.at(-1).x && polygon[0].y === polygon.at(-1).y)
-      polygon.pop();
-    if (polygon.length < 3 || polygon.some((point) => point.move))
-      return [];
-    const area = polygon.reduce((sum, a, i) => {
-      const b = polygon[(i + 1) % polygon.length];
-      return sum + a.x * b.y - a.y * b.x;
-    }, 0);
-    if (Math.abs(area) < INTERIOR_EPSILON)
-      return [];
-    const sign = Math.sign(area);
-    const inside = (point) => polygon.every((a, i) => {
-      const b = polygon[(i + 1) % polygon.length], dx = b.x - a.x, dy = b.y - a.y;
-      return sign * (dx * (point.y - a.y) - dy * (point.x - a.x)) > INTERIOR_EPSILON * Math.hypot(dx, dy);
-    });
-    const candidates = otherStrokes(shape, strokes), contained = new Set(candidates.filter((stroke) => {
-      const ink = visualInk(stroke);
-      return ink.points?.length && ink.points.every(inside);
-    }));
-    const excluded = new Set(candidates.filter((stroke) => !contained.has(stroke)).flatMap(strokeIdentityIds));
-    return candidates.filter((stroke) => contained.has(stroke) && !strokeIdentityIds(stroke).some((id) => excluded.has(id)));
-  }
-  function alternativeTargets(shape, { strokes = [], cellSize = 16 } = {}) {
-    if (!shape)
-      return [];
-    if (shape.primitive === "rectangle")
-      return rectangleTargets(shape, { strokes });
-    if (shape.primitive === "wave")
-      return waveTargets(shape, { strokes, cellSize });
-    if (shape.primitive !== "ellipse")
-      return [];
-    const box = shape.bbox, ellipse = shape.ellipseBase || shape.ellipse || box && {
-      cx: (box.minX + box.maxX) / 2,
-      cy: (box.minY + box.maxY) / 2,
-      rx: (box.maxX - box.minX) / 2,
-      ry: (box.maxY - box.minY) / 2,
-      rotation: 0
-    };
-    return ellipseTargets(ellipse, otherStrokes(shape, strokes));
-  }
-  function ellipseHasTargets(shape, { strokes = [] } = {}) {
-    const box = shape.bbox;
-    const ellipse = shape.ellipse || {
-      cx: (box.minX + box.maxX) / 2,
-      cy: (box.minY + box.maxY) / 2,
-      rx: (box.maxX - box.minX) / 2,
-      ry: (box.maxY - box.minY) / 2,
-      rotation: 0
-    };
-    if (!(ellipse.rx > 0 && ellipse.ry > 0))
-      return false;
-    const cos = Math.cos(ellipse.rotation), sin = Math.sin(ellipse.rotation);
-    const local = (point) => ({
-      x: ((point.x - ellipse.cx) * cos + (point.y - ellipse.cy) * sin) / ellipse.rx,
-      y: (-(point.x - ellipse.cx) * sin + (point.y - ellipse.cy) * cos) / ellipse.ry
-    });
-    return hasOtherStroke(shape, strokes, box, (stroke) => {
-      for (let i = 0;i < stroke.points.length; i++) {
-        const a = local(stroke.points[i]);
-        const b = stroke.points[i + 1] && !stroke.points[i + 1].move ? local(stroke.points[i + 1]) : a;
-        const dx = b.x - a.x, dy = b.y - a.y, lengthSq = dx * dx + dy * dy;
-        const t = lengthSq ? Math.max(0, Math.min(1, -(a.x * dx + a.y * dy) / lengthSq)) : 0;
-        if ((a.x + dx * t) ** 2 + (a.y + dy * t) ** 2 < 1 - INTERIOR_EPSILON)
-          return true;
-      }
-      return false;
-    });
-  }
-  function waveRegion(shape, cellSize) {
-    const points = shape.points || [];
-    if (points.length < 2)
-      return null;
-    const baseline = shape.wave?.baseline;
-    let dx = baseline?.dx ?? points.at(-1).x - points[0].x;
-    let dy = baseline?.dy ?? points.at(-1).y - points[0].y;
-    const length = Math.hypot(dx, dy);
-    if (!length)
-      return null;
-    if (dx < 0 || Math.abs(dx) < 0.00000001 && dy < 0) {
-      dx = -dx;
-      dy = -dy;
-    }
-    const reach = Math.max(1, cellSize) * WAVE_INTERACTION_CELLS;
-    const offset = { x: dy / length * reach, y: -dx / length * reach };
-    const upper = points.map((point) => ({ x: point.x + offset.x, y: point.y + offset.y }));
-    const box = computeBBox(points.concat(upper));
-    const strips = [];
-    return { box, matches: (stroke) => {
-      for (let i = 1;i < points.length; i++) {
-        if (points[i].move)
-          continue;
-        if (strips[i] === undefined)
-          strips[i] = preparePolygon([points[i - 1], points[i], upper[i], upper[i - 1]]);
-        if (strokeInPolygon(stroke, strips[i], 0))
-          return true;
-      }
-      return false;
-    } };
-  }
-  function waveHasTargets(shape, { strokes = [], cellSize = 16, queryWave } = {}) {
-    const region = waveRegion(shape, cellSize);
-    return Boolean(region && hasOtherStroke(shape, queryWave ? queryWave(region.box) : strokes, region.box, region.matches));
-  }
-  function waveTargets(shape, { strokes = [], cellSize = 16, index } = {}) {
-    const region = waveRegion(shape, cellSize);
-    if (!region)
-      return [];
-    if (index) {
-      const ids = ownStrokeIds(shape), eligible = (s) => !s.sketch && s.points?.length && s.bbox && !strokeIdentityIds(s).some((id) => ids.has(id));
-      const queue = index.query(region.box).filter((s) => eligible(s) && boxesOverlap(region.box, s.bbox) && region.matches(s));
-      const seen = new Set(queue);
-      for (let i = 0;i < queue.length; i++) {
-        const from = queue[i], box = visualInk(from).bbox;
-        for (const s of index.query(box, INTERIOR_EPSILON)) {
-          if (seen.has(s) || !eligible(s) || !inkIntersects(from, s, INTERIOR_EPSILON))
-            continue;
-          seen.add(s);
-          queue.push(s);
-        }
-      }
-      return queue.sort((a, b) => index.rank.get(a) - index.rank.get(b));
-    }
-    const candidates = otherStrokes(shape, strokes);
-    const seeds = candidates.filter((stroke) => boxesOverlap(region.box, stroke.bbox) && region.matches(stroke));
-    return expandIntersections(seeds, candidates, INTERIOR_EPSILON);
-  }
-  function inheritWaveColor(shape, context) {
-    if (shape.primitive !== "wave" || shape.color || shape.comment === true)
-      return false;
-    const color = waveTargets(shape, context.index ? context : { ...context, strokes: context.strokes.filter((stroke) => !stroke.sketch) }).find((stroke) => stroke.comment !== true && stroke.primitive !== "wave" && stroke.color)?.color;
-    if (!color)
-      return false;
-    shape.color = color;
-    return true;
-  }
-  module2.exports = { rectangleHasTargets, rectangleTargets, alternativeTargets, ellipseHasTargets, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
 });
 
 // engine/pipeline.js
@@ -17298,7 +17396,7 @@ var require_field_cells = __commonJS((exports2, module2) => {
 var require_live_fields = __commonJS((exports2, module2) => {
   var { createId, bboxOfStrokes, cellPairs, dilateCellSet, extractBoundary, parseCellKey, cellKey } = require_geometry2();
   var { shouldMerge, summarizeCluster } = require_clustering();
-  var { isFieldContent, isFieldBarrier, fieldContentStrokes } = require_field_policy();
+  var { isFieldContent, isFieldBarrier, fieldContentStrokes, isFieldMark, markOwners } = require_field_policy();
   var { samePaperRegion, paperRegion, marginX } = require_paper();
   var { extendField, primeField } = require_field_cells();
   var { canAutoMerge, inheritTopology } = require_field_topology();
@@ -17361,7 +17459,8 @@ var require_live_fields = __commonJS((exports2, module2) => {
           candidates.add(node);
       }
     }
-    if (candidates.size === found.size && found.size <= 1)
+    const mark = !found.size && isFieldMark(s, size);
+    if (!mark && candidates.size === found.size && found.size <= 1)
       return [...found];
     const padded = dilateCellSet(fresh, radius);
     const overlap = new Map;
@@ -17392,6 +17491,9 @@ var require_live_fields = __commonJS((exports2, module2) => {
         order++;
       }
     }
+    if (mark && !found.size)
+      for (const owner of markOwners(d, s, fresh))
+        return [owner];
     return [...found].sort((a, b) => (overlap.get(a) ?? Infinity) - (overlap.get(b) ?? Infinity) || index.offsets.get(a) - index.offsets.get(b));
   }
   function updateEnclosures(d, node, created, removed) {

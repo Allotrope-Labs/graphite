@@ -56,6 +56,25 @@ test("open rename invalidates background work, waits for save, and rebases split
   engine.undo();expect(engine.files.selection(["a", "b"])[0].linkText).toBe("New");engine.redo();
   expect(engine.files.selection(["a"])[0].linkText).toBe("New");
 });
+test('a tab reused during a pending save cannot receive the previous drawing’s rename', async () => {
+  const source = {path:'Original.gph', extension:'gph'}, copy = {path:'Copy.gph', extension:'gph'};
+  const engine = new GraphiteEngine();
+  engine.document.addWetStroke(createStroke([{x:5,y:10},{x:30,y:40}], {id:'ink'}));
+  engine.files.add(['ink'], 'Old');
+  const reference = tagProjection(engine.document).cache.links[0];
+  let disk = engine.serialize();
+  const duplicate = new GraphiteEngine(); duplicate.load(disk);
+  const view = {file:source, engine, markDirty(){this.dirty=true;}, renderAll(){}, async saveNow(){},
+    cancelPreviewWork(){
+      this.saveTask = Promise.resolve().then(()=>{ this.file=copy; this.engine=duplicate; this.saveTask=null; });
+    }};
+  const vault = {async process(file, update){ expect(file).toBe(source); disk=update(disk); }};
+  const updater = new ReferenceUpdater({vault}, {read:async()=>{}}, ()=>[view]);
+  await updater.applyUpdates(source, [{reference, change:'[[New]]'}]);
+  expect(duplicate.files.selection(['ink'])[0].linkText).toBe('Old');
+  expect(view.dirty).toBeFalsy();
+  expect(JSON.parse(disk).fileLinks[0].targets[0].linkText).toBe('New');
+});
 test("native rename enumerates history-only references without exposing them as live backlinks", async () => {
   const engine = new GraphiteEngine({ symbols: { enabled: false } });
   engine.document.addWetStroke(createStroke([{ x: 0, y: 0 }, { x: 20, y: 10 }], { id: "a" }));
@@ -84,6 +103,63 @@ test("native rename enumerates history-only references without exposing them as 
   expect(engine.files.all).toEqual([]);expect(engine.history.undoCount).toBe(2);
   engine.undo();expect(engine.files.selection(["a"])[0]).toMatchObject({ linkText: "New#Heading", alias: "Label" });
   engine.redo();expect(engine.files.all).toEqual([]);
+});
+test("compact field history keeps removed links and redo-only embeds eligible for rename, without publishing backlinks", async () => {
+  const engine = new GraphiteEngine({ liveFields: true, automaticFormatting: false });
+  engine.addStroke([{ x: 10, y: 20 }, { x: 30, y: 40 }], { id: 'ink', preserveInk: true });
+  const frame = createStroke([[80,10],[320,10],[320,190],[80,190],[80,10]].map(([x,y]) => ({x,y})), { id: 'frame' });
+  frame.primitive = 'rectangle';
+  engine.document.addNode({ id: 'box', kind: 'shape', primitive: 'rectangle', bbox: frame.bbox, strokes: [frame] });
+  engine.files.add(['ink'], '[[Before#Section|Label]]');
+  engine.files.remove(['ink'], engine.files.selection(['ink'])[0]);
+  engine.embeds.attach('frame', 'Before#^block'); engine.undo();
+  expect(engine.history.entries.at(-1).after.nodes).toHaveLength(0);
+  const source = { path: 'Sketch.graphite', extension: 'graphite' }, target = { path: 'Before.md' };
+  const view = { file: source, engine, cancelPreviewWork() {}, markDirty() {}, renderAll() {}, saveNow: async () => {} };
+  const updater = new ReferenceUpdater({ vault: { getAbstractFileByPath: () => source }, metadataCache: { getLinkpathDest: () => [target] } },
+    { entries: new Map(), read: async () => {} }, () => [view]);
+  const live = [], refs = [], undo = engine.history.undoCount;
+  updater.iterateReferences('graphite', (_, ref) => live.push(ref));
+  updater.appendHistoryReferences(refs);
+  expect(live).toEqual([]);
+  expect(refs.map(r => r.reference.link)).toEqual(['Before#Section', 'Before#^block']);
+  await updater.applyUpdates(source, refs.map(({reference}) => ({reference, change:reference.original.replace('Before', 'After')})));
+  expect(engine.history.undoCount).toBe(undo); expect(engine.history.redoCount).toBe(1);
+  engine.undo(); expect(engine.files.selection(['ink'])[0]).toMatchObject({linkText:'After#Section', alias:'Label'});
+  engine.redo(); engine.redo();
+  expect(engine.embeds.all[0].target).toMatchObject({linkText:'After#^block', locator:{kind:'block', id:'block'}});
+});
+test('direct vault renames use the native update decision once, with the original file identity and path', async () => {
+  const source = { path:'Art/Source.gph', extension:'gph' }, target = { path:'Notes/Before.md', extension:'md' };
+  const other = { path:'Elsewhere/Before.md', extension:'md' }, calls = [];
+  const data = raw('Before#Section');
+  data.fileLinks[0].targets.push({id:'different', linkText:'Elsewhere/Before'});
+  data.markdownEmbeds = [{id:'embed',ownerStrokeIds:['ink'],target:{linkText:'Before#^block'}}];
+  const entry = {...tagProjection(data), file:source, path:source.path};
+  const cache = { linkUpdaters:{}, resolvedLinks:{}, unresolvedLinks:{}, getLinkpathDest(link) {
+    if (link === 'Elsewhere/Before') return [other];
+    return target.path === 'Notes/Before.md' ? [target,other] : [other];
+  }};
+  const rename = async (file, path) => { file.path = path; file.extension = path.split('.').at(-1); };
+  const vault = {rename, on() {}, offref() {}, getAbstractFileByPath:path=>[source,target,other].find(f=>f.path===path)};
+  const manager = {runAsyncLinkUpdate: async op => op([]), async updateAllLinks(refs) {
+    calls.push(refs.map(r=>[r.sourceFile.path,r.reference.original,r.resolvedFile.path,r.resolvedPaths]));
+    // Simulate declining the host's update prompt.
+  }};
+  const updater = new ReferenceUpdater({vault,metadataCache:cache,fileManager:manager}, {entries:new Map([[source.path,entry]])}, ()=>[]);
+  updater.start();
+  await vault.rename(target, 'New.md');
+  const originals = ['[[Before#Section|Label]]','![[Before#^block]]'];
+  expect(calls).toEqual([originals.map(text=>[source.path,text,'New.md',['Notes/Before.md',other.path]])]);
+  expect(entry.cache.links[0].link).toBe('Before#Section');
+  await manager.runAsyncLinkUpdate(async () => { await Promise.resolve(); await vault.rename(other, 'Elsewhere/After.md'); });
+  expect(calls).toHaveLength(1);
+  await vault.rename(source,'Moved/Source.gph');
+  expect(calls).toHaveLength(2); expect(calls[1].every(row=>row[0]==='Moved/Source.gph')).toBe(true);
+  entry.path = source.path;
+  await vault.rename(source,'Moved/Source.bak');
+  expect(calls).toHaveLength(2);
+  updater.close(); expect(vault.rename).toBe(rename);
 });
 test("heading and block renames rebase references held only in redo snapshots", async () => {
   for (const [oldPath, newPath] of [["Heading", "New Heading"], ["^block", "^renamed"]]) {

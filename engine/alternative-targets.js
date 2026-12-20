@@ -189,4 +189,4 @@ function inheritWaveColor(shape, context) {
   return true;
 }
 
-module.exports = { rectangleHasTargets, rectangleTargets, alternativeTargets, ellipseHasTargets, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
+module.exports = { rectangleHasTargets, rectangleTargets, alternativeTargets, ellipseHasTargets, waveRegion, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };

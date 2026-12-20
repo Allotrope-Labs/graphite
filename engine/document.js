@@ -12,7 +12,7 @@ const { normalizeFlashcards } = require("./flashcards");
 const { normalizeStrokeColorGroups } = require("./stroke-color-groups");
 const { normalizeMarkdownEmbeds } = require("./markdown-embeds");
 const { normalizeReserves } = require("./content-reserves");
-const { isFieldBarrier, isFieldContent, fieldContentStrokes } = require("./field-policy");
+const { isFieldBarrier, isFieldContent, fieldContentStrokes, isFieldMark, markOwners } = require("./field-policy");
 const { arrowFieldSteps } = require("./arrow-fields");
 const { HIGHLIGHT_LAYER, normalizeHighlights } = require("./highlights");
 const { reconcileHighlights } = require("./highlight-anchors");
@@ -1199,6 +1199,26 @@ class GraphiteDocument {
         if (find(i) === find(j)) continue;
         if (shouldBridgeContentNodes(left, right, clusterOptions)) {
           union(i, j);
+        }
+      }
+    }
+
+    // Dots can already share a text node and adjacent waves can already be
+    // unioned. Attach the whole mark-only component to at most one other
+    // field; a mark that joined handwriting must not pull it into a gap.
+    let markIndex;
+    marks: for (let i = 0; i < contentNodes.length; i++) {
+      if (i % 128 === 0) yield;
+      if (!mergeNodes[i] || find(i) !== i ||
+          !members[i].every(node => node.strokes.every(s => isFieldMark(s, this.cellSize)))) continue;
+      markIndex ||= yield* this.contentSteps();
+      for (const node of members[i]) for (const stroke of node.strokes) {
+        if (stroke.primitive === 'wave') yield* markIndex.spatialSteps();
+        const cells = node.strokes.length === 1 ? occupiedById.get(node.id) :
+          this.computeNodeCells({ strokes: [stroke], bbox: stroke.bbox }, { applyBlocking: false, wetCluster: true });
+        for (const owner of markOwners(this, stroke, cells, node)) {
+          const target = markIndex.position(owner);
+          if (find(target) !== i && union(target, i)) continue marks;
         }
       }
     }
