@@ -543,6 +543,26 @@
   background: var(--background-secondary);
 }
 
+/* A pane-sized bitmap follows the camera inside the paper clip. Its edges
+   must never extend either scrollbar or become a pointer target. */
+.graphite-ink-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  contain: strict;
+  pointer-events: none;
+}
+
+.graphite-ink-preview {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+}
+
 .graphite-canvas-layer > .graphite-surface {
   position: absolute;
   inset: 0 auto auto 0;
@@ -617,6 +637,20 @@
 
 .graphite-svg.is-pie {
   cursor: none;
+}
+
+.graphite-svg.is-zoom-source {
+  overflow: visible;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.graphite-pen-surface {
+  pointer-events: none;
+  contain: strict;
+}
+.graphite-pen-surface:has(.graphite-active-group > path) {
+  will-change: transform;
 }
 
 .graphite-scroll.is-panning {

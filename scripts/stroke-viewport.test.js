@@ -88,3 +88,55 @@ test('auto budgets use indexed counts even after an in-place edit and removal',(
   expect(ink.characters).toBe(characters-88);
   expect(ink.fits()).toBe(true);
 });
+
+test('a pane flushes input before the camera and viewport; cancellation survives a popout',()=>{
+  const {RenderFrames}=require('../src/render-frames');
+  const window=()=>({frames:new Set(),requestAnimationFrame(f){this.frames.add(f);return f;},cancelAnimationFrame(f){this.frames.delete(f);},
+    tick(t){const batch=[...this.frames];this.frames.clear();for(const f of batch)f(t);}});
+  const a=window(),b=window(),q=new RenderFrames(a),calls=[];
+  const stale=q.request('viewport',()=>calls.push('stale'));
+  q.request('camera',t=>{
+    q.cancel(stale);calls.push(t);q.request('viewport',()=>calls.push(q.time));
+    q.request('camera',t=>calls.push(t));
+  });
+  q.request('input',()=>calls.push('pen'));
+  expect(a.frames.size).toBe(1);a.tick(100);
+  expect(calls).toEqual(['pen',100,100]);expect(q.time).toBeNull();
+  q.rebind(b);expect(a.frames.size).toBe(0);b.tick(101);
+  expect(calls).toEqual(['pen',100,100,101]);
+  q.request('background',()=>calls.push('cancelled'));q.dispose();expect(b.frames.size).toBe(0);
+});
+
+test('camera snapshot uses the actual rounded position, pane offset and subpixel correction',()=>{
+  const {readCamera,cameraLayout}=require('../src/render-frames');
+  const view={renderFrames:{},canvasOrigin:{x:-100,y:-200},zoom:2,cameraOffset:{x:.25,y:-.25},maxCameraLeft:w=>500-w,
+    svg:{getBoundingClientRect:()=>({left:14.25,top:28.75})},scrollEl:{clientWidth:400,clientHeight:300,scrollHeight:700,
+      scrollLeft:6,scrollTop:35,getBoundingClientRect:()=>({left:20,top:40,right:420,bottom:340})}};
+  const state=readCamera(view);
+  expect([state.maxLeft,state.maxTop]).toEqual([100,400]);
+  state.left=10.5;state.top=100.75;
+  expect(cameraLayout(view).box).toEqual({minX:-94.75,minY:-161.625,maxX:105.25,maxY:-11.625});
+  view.panInertia={animation:{}};expect(cameraLayout(view)).toBeNull();
+});
+
+test('camera stamps are consumed once; visible paths and pins beat the budget, retention expires in slices',()=>{
+  const v=scene(),scheduler=v.viewportScheduler,ink=scheduler.ink;
+  scheduler.mode='auto';v.viewportDiagnostics=false;ink.camera=null;
+  v.renderFrames={period:8,time:200};v.flashcards.requestViewport=()=>{};
+  const move=(x,t,width=400)=>{
+    v.cameraStamp=t;v.renderFrames.time=t+90;
+    v.syncNodeWindow({minX:x,minY:0,maxX:x+width,maxY:100});
+    expect(v.cameraStamp).toBeUndefined();expect(v.pathCache.size).toBe(v.strokePaths.size);
+    for(const {stroke} of ink.index.query({minX:x,minY:0,maxX:x+width,maxY:100}))expect(v.strokePaths.has(stroke.id)).toBe(true);
+  };
+  move(0,100,3400);move(30,116,3400);
+  expect(ink.camera.time).toBe(116);expect(ink.camera.forecast.minX).toBeCloseTo(217.5);
+  move(40,116,3400);expect(ink.camera.forecast).toBeNull();
+  const unpin=ink.pin('selection',['s699']);move(8000,500);
+  expect(v.strokePaths.has('s699')).toBe(true);expect(v.strokePaths.has('s0')).toBe(true);
+  unpin();const before=v.strokePaths.size;move(8000,1100);
+  expect(v.strokePaths.size).toBeGreaterThanOrEqual(before-96);
+  for(let i=0;i<5;i++)move(8000,1700+i*16);
+  expect(v.strokePaths.has('s0')).toBe(false);expect(v.strokePaths.has('s699')).toBe(false);
+  scheduler.cancelWindowWork();
+});

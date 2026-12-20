@@ -346,7 +346,11 @@ class FlashcardController {
     // Read geometry once before controls/guards write styles. Re-reading after
     // each card forces synchronous layout, especially for offscreen documents.
     const layout = camera || this.layout(), visible = new Set(this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id));
-    this.view.syncNodeWindow?.(layout.box, false, [], changedNodes);
+    const tiles=this.view.inkTiles;
+    if(!tiles?.viewport(layout.box,cameraChanged,changedNodes||refresh)){
+      this.view.syncNodeWindow?.(layout.box, false, [], changedNodes);
+      if(tiles?.ink&&!tiles.dense)tiles.update(layout.box,false);
+    }
     let changed = false;
     for (const card of this.cards) if (!visible.has(card.id)) this.transitions.delete(card.id);
     for (const card of this.cards) if (this.isOpen(card.id) && !visible.has(card.id)) { this.revealed.delete(card.id); this.transitions.delete(card.id); changed = true; }

@@ -603,12 +603,14 @@ class FlashcardRenderer {
   schedule() {
     if (this.frame !== null || !this.view.ready || this.controller.suspended || this.doc.hidden) return;
     if (!this.controller.viewportPending && ![...this.items.values()].some(item => item.textureTask || item.dirty || this.controller.transitions.has(item.card.id) || item.ctx && !this.controller.isOpen(item.card.id) && !this.view.motionQuery?.matches)) return;
-    this.frame = this.win.requestAnimationFrame(now => {
-      if (this.controller.viewportPending) this.controller.updateViewport();
-      this.paint(now, true);
-      this.frame = null;
+    const draw = now => {
+      try {
+        if (this.controller.viewportPending) this.controller.updateViewport(false,null,this.view.cameraLayout?.());
+        this.paint(now, true);
+      } finally { this.frame = null; }
       this.schedule();
-    });
+    };
+    this.frame = this.view.renderFrames?.request('viewport',draw) ?? this.win.requestAnimationFrame(draw);
   }
   renderDetached(parent, targetBox) {
     for (const card of this.controller.cards) {
@@ -622,7 +624,11 @@ class FlashcardRenderer {
     }
   }
   suspend() {
-    if (this.frame !== null) this.win.cancelAnimationFrame(this.frame); this.frame = null;
+    if (this.frame !== null) {
+      if (this.view.renderFrames) this.view.renderFrames.cancel(this.frame);
+      else this.win.cancelAnimationFrame(this.frame);
+      this.frame = null;
+    }
     if (this.idle !== undefined) this.win.cancelIdleCallback?.(this.idle); this.idle = undefined;
   }
   destroy() {

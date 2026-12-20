@@ -5,13 +5,67 @@ const modes=new Set(['full','nodes','strokes-shadow','strokes','auto']);
 const touches=(a,b,p=0)=>a.minX<=b.maxX+p&&a.maxX>=b.minX-p&&a.minY<=b.maxY+p&&a.maxY>=b.minY-p;
 const valid=b=>b&&[b.minX,b.minY,b.maxX,b.maxY].every(Number.isFinite)&&b.maxX>b.minX&&b.maxY>b.minY;
 const same=(a,b)=>a===b||!!a&&!!b&&a.length===b.length&&a.every((x,i)=>x===b[i]);
+const distance=(box,b)=>Math.max(0,box.minX-b.maxX,b.minX-box.maxX,box.minY-b.maxY,b.minY-box.maxY);
+
+// Treat the forecast as a hint. Forecast work can use only the time left by
+// visible ink. Estimate the next slice from measured mounting costs, rather
+// than assuming that one pressure outline costs one short pen stroke.
+class WindowBudget {
+  constructor(){this.msPerUnit=.024;this.expiry=new Map();}
+  begin(view,time){
+    this.covered=!!view.inkTiles?.hydrating;
+    if(this.time!==time){
+      this.time=time;
+      // Rebuild the destination window after a fling while it is covered.
+      // Use the idle budget here, not the smaller speculative scrolling slice.
+      this.remaining=Math.min(2,view.renderFrames.period*(this.covered ? .26 : .12))/this.msPerUnit;
+      this.removals=this.covered ? 40 : 96;
+    }
+    this.units=0;this.deferred=false;this.missing=false;this.wake=Infinity;
+  }
+  measure(ms){
+    if(this.units>=8)this.msPerUnit=.8*this.msPerUnit+.2*Math.max(.008,Math.min(.1,ms/this.units));
+  }
+  select(active,previous,box,forecast,keep,time){
+    const pending=[];
+    for(const r of active){
+      if(previous.has(r))continue;
+      const cost=Math.min(64,1+r.weight/8000);
+      if(!this.covered&&touches(box,r.box)){this.remaining-=cost;this.units+=cost;}
+      else {active.delete(r);pending.push({r,cost,d:distance(box,r.box)});}
+    }
+    pending.sort((a,b)=>a.d-b.d);
+    for(const {r,cost,d} of pending){
+      if(this.remaining<=0){this.deferred=true;this.missing=d===0;break;}
+      this.remaining-=cost;this.units+=cost;active.add(r);
+    }
+    let retained=0,weight=0;
+    for(const r of previous){
+      if(active.has(r)||touches(box,r.box,keep)||forecast&&touches(forecast,r.box,keep)){
+        this.expiry.delete(r);active.add(r);continue;
+      }
+      // Cap time retention independently of the visible population. Do not
+      // keep a new copy of every expensive path visited during a long scroll.
+      const until=this.expiry.get(r)??time+500;
+      if(until>time&&retained<512&&weight+r.weight<=4000000){
+        retained++;weight+=r.weight;this.expiry.set(r,until);
+        this.wake=Math.min(this.wake,until);active.add(r);
+      }else if(this.removals>0){
+        this.removals--;this.expiry.delete(r);
+      }else{
+        this.deferred=true;active.add(r);
+      }
+    }
+  }
+}
 
 // Bound resident SVG by estimated path volume as well as object count. A
 // pressure point emits multiple disk sweeps, ordinary ink just a few coordinates.
 const residentLimit = {nodes:128, paths:1280, points:80000, characters:4000000};
 function pathWeight(stroke){
-  return stroke.points.length*(stroke.inkDynamics?400:44);
+  return stroke.points.length*(stroke.inkDynamics||stroke.ink?.penType==='handwriting'?400:44);
 }
+const specialInk=s=>!!(s.comment||s.sketch||s.callout||s.icon||s.iconPaths||s.paths);
 
 // Include display rounding, anti-aliasing at minimum zoom and isolated move
 // segments without changing the exact painted bounds used by other tools.
@@ -26,7 +80,7 @@ class StrokeViewport {
   constructor(document,widthFor,defer=false){
     this.document=document;this.records=new Map();this.points=0;this.previous=new Set();this.pins=new Map();
     this.index=new StrokeSpatialIndex([],128,r=>r.box);
-    this.characters=0;
+    this.characters=0;this.special=0;
     if(!defer)require('../engine/cooperative').drain(this.populate(widthFor));
   }
   *populate(widthFor){
@@ -36,8 +90,12 @@ class StrokeViewport {
     }
     return this;
   }
-  add(node,stroke,rank,widthFor){
-    const record={node,stroke,rank,box:paintBox(stroke,widthFor(stroke)),weight:pathWeight(stroke),count:stroke.points.length};
+  add(node,stroke,rank,widthFor,append=false){
+    const width=widthFor(stroke);
+    const record={node,stroke,rank,width,box:paintBox(stroke,width),weight:pathWeight(stroke),count:stroke.points.length,
+      special:specialInk(stroke)};
+    if(record.special)this.special++;
+    this.invalidate?.(record.box,append?record:null);
     this.characters+=record.weight;
     this.records.set(stroke.id,record);this.index.add(record);this.points+=stroke.points.length;
     this.lastPlan=null;
@@ -46,14 +104,21 @@ class StrokeViewport {
   remove(id){
     const record=this.records.get(id);
     if(!record)return;
+    if(record.special)this.special--;
+    this.invalidate?.(record.box,null,record.stroke);
     this.index.remove(record);this.records.delete(id);this.previous.delete(record);
+    this.budget?.expiry.delete(record);
     this.characters-=record.weight;
     this.points-=record.count;this.lastPlan=null;
   }
   relocate(strokes,widthFor){
     for(const stroke of strokes){
       const r=this.records.get(stroke.id);if(!r)continue;
-      const old=r.box;r.stroke=stroke;r.box=paintBox(stroke,widthFor(stroke));this.index.relocate(r,old);
+      const old=r.box;r.stroke=stroke;r.width=widthFor(stroke);r.box=paintBox(stroke,r.width);this.index.relocate(r,old);
+      const special=specialInk(stroke);
+      if(special!==r.special){this.special+=special?1:-1;r.special=special;}
+      this.lastPlan=null;
+      this.invalidate?.(old,null,stroke);this.invalidate?.(r.box);
       this.points+=stroke.points.length-r.count;r.count=stroke.points.length;
       this.characters-=r.weight;r.weight=pathWeight(stroke);this.characters+=r.weight;
     }
@@ -66,11 +131,14 @@ class StrokeViewport {
     return this.document.nodes.length<=residentLimit.nodes && this.records.size<=residentLimit.paths &&
       this.points<=residentLimit.points && this.characters<=residentLimit.characters;
   }
-  query(view,box,extra,mode,now=performance.now()){
+  query(view,box,extra,mode,now=performance.now(),budget=null){
     if(!valid(box)||!(view.zoom>0))return this.lastPlan;
     const zoom=view.zoom,margin=160/zoom,keep=256/zoom;
     const active=new Set(this.index.query(box,margin));
-    const fraction=[...active].reduce((n,r)=>n+r.stroke.points.length,0)/Math.max(1,this.points);
+    let points=0,weight=0;
+    for(const r of active){points+=r.count;weight+=r.weight;}
+    this.load={paths:active.size,points,weight};
+    const fraction=points/Math.max(1,this.points);
     const busy=view.zoomPreview||view.panInertia||view.panState||view.navigationBusy||view.drawing||view.toolHost?.busy;
     if(mode==='auto'){
       // Decide on the initial window. Do not promote a sparse document to a
@@ -89,17 +157,30 @@ class StrokeViewport {
     // the leading strip on every duplicate callback.
     const duplicate=last&&box.minX===last.minX&&box.minY===last.minY&&box.maxX===last.maxX&&box.maxY===last.maxY;
     let forecast=null;
-    if(duplicate&&now-last.time<120&&!view.zoomPreview){
+    if(duplicate&&now>=last.time&&now-last.time<120&&!view.zoomPreview){
       forecast=last.forecast;
     }else if(!duplicate&&last&&now-last.time>0&&now-last.time<120&&!view.zoomPreview){
-      const advance=(d,span)=>Math.sign(d)*Math.min(span,Math.abs(d)*100/(now-last.time));
-      const dx=advance(box.minX-last.minX,box.maxX-box.minX),dy=advance(box.minY-last.minY,box.maxY-box.minY);
+      const advance=(d,span,prev)=>{
+        const target=Math.min(span,Math.abs(d)*100/(now-last.time));
+        if(mode!=='auto')return Math.sign(d)*target;
+        // A reversal takes effect immediately. Limit how quickly a single
+        // short sample can grow the strip; damp changes in the same direction.
+        const prior=Math.sign(prev)===Math.sign(d)?Math.abs(prev):0;
+        const smoothed=prior ? .55*prior+.45*target : target;
+        return Math.sign(d)*Math.min(span,prior+span*.16,smoothed);
+      };
+      const dx=advance(box.minX-last.minX,box.maxX-box.minX,(last.forecast?.minX??last.minX)-last.minX);
+      const dy=advance(box.minY-last.minY,box.maxY-box.minY,(last.forecast?.minY??last.minY)-last.minY);
       if(dx||dy)forecast={minX:box.minX+dx,maxX:box.maxX+dx,minY:box.minY+dy,maxY:box.maxY+dy};
     }
     if(!duplicate)this.camera={...box,time:now,forecast};
     if(forecast)for(const r of this.index.query(forecast,margin))active.add(r);
-    const retain=extra.length||view.zoomPreview||view.drawing||view.toolHost?.busy||view.colorFeedback?.active;
-    for(const r of this.previous)if(retain||touches(box,r.box,keep)||forecast&&touches(forecast,r.box,keep))active.add(r);
+    const retain=extra.length||view.drawing||view.toolHost?.busy||view.colorFeedback?.active;
+    if(budget&&!retain&&this.fine)budget.select(active,this.previous,box,forecast,keep,budget.time);
+    else {
+      this.budget?.expiry.clear();
+      for(const r of this.previous)if(retain||view.zoomPreview||touches(box,r.box,keep)||forecast&&touches(forecast,r.box,keep))active.add(r);
+    }
     const add=id=>{const r=this.records.get(id);if(r)active.add(r);};
     for(const ids of this.pins.values())for(const id of ids)add(id);
     for(const id of view.erasePreviewIds||[])add(id);
@@ -154,12 +235,37 @@ class ViewportScheduler {
     this.ink.resident=false;
     return false;
   }
-  plan(view,box,extra){
+  cancelWindowWork(){
+    if(this.wakeTimer!=null)clearTimeout(this.wakeTimer);
+    this.wakeTimer=null;this.wakeAt=null;
+  }
+  continueWindow(view,budget){
+    // requestViewport during the viewport phase just sets its pending bit;
+    // the renderer checks it again after painting, on the next frame.
+    if(budget.deferred){view.flashcards.requestViewport();return;}
+    if(this.wakeAt===budget.wake)return;
+    this.cancelWindowWork();
+    if(!Number.isFinite(budget.wake))return;
+    this.wakeAt=budget.wake;
+    this.wakeTimer=setTimeout(()=>{
+      this.wakeTimer=this.wakeAt=null;
+      if(view.viewportScheduler===this&&!view.closing)view.flashcards?.requestViewport();
+    }, Math.max(1,budget.wake-budget.time));
+  }
+  plan(view,box,extra,cameraOnly=false){
+    this.currentBudget=null;
     const all=this.document.nodes;
     if(!this.nodes)return {nodes:all,groups:null};
     // A pinned selection can cause syncNodeWindow to reorder its working set.
     if(this.resident())return {nodes:all.slice(),groups:null};
-    const plan=this.ink?.query(view,box,extra,this.mode);
+    const stamp=view.cameraStamp??view.cameraTime?.()??performance.now();
+    view.cameraStamp=undefined;
+    if(cameraOnly&&this.ink&&this.mode==='auto'&&view.renderFrames&&(this.ink.previous.size||view.inkTiles?.hydrating)&&!view.viewportDiagnostics){
+      this.currentBudget=this.ink.budget??=new WindowBudget();
+      this.currentBudget.begin(view,view.renderFrames.time??stamp);
+    }
+    const plan=this.ink?.query(view,box,extra,this.mode,stamp,this.currentBudget);
+    if(this.currentBudget)this.continueWindow(view,this.currentBudget);
     if(!plan?.fine&&this.mode!=='nodes'&&all.length<=256)return {nodes:all.slice(),groups:null};
     const nodes=this.nodes.query(view,box,extra);
     if(!plan?.fine)return {nodes,groups:null};

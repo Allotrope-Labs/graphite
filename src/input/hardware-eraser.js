@@ -18,6 +18,7 @@ class HardwareEraser {
     if (!v.input.eraser || !v.ready || v.engine.document.captureInk || v.widthSession || v.flashcards?.busy ||
         v.panState || v.lowerKeyHeld || v.drawing || v.toolHost?.busy || v.colorPicker?.session) return false;
     v.stopSmoothNavigation();v.stopPanInertia();v.flushPendingHighlight();
+    v.inkTiles?.hide();
     v.pieMenu?.cancel();v.strokeLinks?.dismissForPan();v.markdownEmbeds?.cancelTap();
     v.clearRecentPanInk();v.resetLowerTaps();v.alternativeMenu?.close();
     try { v.svg.setPointerCapture(e.pointerId); } catch { return false; }

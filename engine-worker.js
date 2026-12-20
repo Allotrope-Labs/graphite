@@ -21320,6 +21320,10 @@ var require_ink_outline = __commonJS((exports2, module2) => {
       if (this.length || this.prefix)
         this.bytes[this.length++] = 32;
     }
+    initialDisk(point, radius) {
+      this.begin();
+      this.text(diskPath(point, radius));
+    }
     command(code) {
       const out = this.bytes, n = this.length;
       out[n] = 32;
@@ -21471,15 +21475,16 @@ var require_ink_outline = __commonJS((exports2, module2) => {
   }
 
   class PreviewOutline {
-    constructor() {
-      this.buffer = new OutlineBuffer;
+    constructor(buffer = new OutlineBuffer, sweep = diskSweep) {
+      this.buffer = buffer;
+      this.sweep = sweep;
       this.work = Array.from({ length: MAX_CURVE_DEPTH }, () => [scratchPoint(), scratchPoint(), scratchPoint()]);
       this.samples = Array.from({ length: 3 }, scratchPoint);
       this.local = Array.from({ length: 3 }, scratchPoint);
     }
     curve(a, b, c, depth) {
       if (depth >= MAX_CURVE_DEPTH || flatEnough(a, b, c, this.width, this.tolerance)) {
-        diskSweep(a, c, this.width, this.buffer);
+        this.sweep(a, c, this.width, this.buffer);
         return;
       }
       const row = this.work[depth], left = row[0], mid = row[1], right = row[2];
@@ -21494,7 +21499,7 @@ var require_ink_outline = __commonJS((exports2, module2) => {
       out.y = (svgNumber(y) - this.ty) / this.scale;
       out.factor = factor;
     }
-    path(stroke, width, scale, tx, ty, original) {
+    path(stroke, width, scale, tx, ty, original, tolerance = OUTLINE_TOLERANCE) {
       const { points } = stroke;
       if (scale === 1 && original != null && Number.isInteger(tx * 1000) && Number.isInteger(ty * 1000) && sameTranslatedPath(points, tx, ty))
         return original;
@@ -21503,7 +21508,7 @@ var require_ink_outline = __commonJS((exports2, module2) => {
       this.tx = tx;
       this.ty = ty;
       this.width = widthValue(width) / Math.abs(scale);
-      this.tolerance = OUTLINE_TOLERANCE / Math.abs(scale);
+      this.tolerance = tolerance / Math.abs(scale);
       let [a, b, c] = this.samples, [from, to, control] = this.local, count = 0;
       buffer.reset();
       for (let i = 0;i <= points.length; i++) {
@@ -21512,7 +21517,7 @@ var require_ink_outline = __commonJS((exports2, module2) => {
           continue;
         if (count && (!p || p.move)) {
           this.point(to, count === 1 ? b.x + 0.01 : b.x, b.y, b.factor);
-          diskSweep(from, to, this.width, buffer);
+          this.sweep(from, to, this.width, buffer);
           count = 0;
         }
         if (!p)
@@ -21522,19 +21527,18 @@ var require_ink_outline = __commonJS((exports2, module2) => {
         c.factor = clampFactor(factors[i] ?? 1);
         if (!count) {
           this.point(to, c.x, c.y, c.factor);
-          buffer.begin();
-          buffer.text(diskPath(to, this.width * c.factor / 2));
+          buffer.initialDisk?.(to, this.width * c.factor / 2);
         } else {
           this.point(to, (b.x + c.x) / 2, (b.y + c.y) / 2, (b.factor + c.factor) / 2);
           if (count === 1)
-            diskSweep(from, to, this.width, buffer);
+            this.sweep(from, to, this.width, buffer);
           else {
             this.point(control, b.x, b.y, b.factor);
             if (smoothDisplayTurn(a, b, c))
               this.curve(from, control, to, 0);
             else {
-              diskSweep(from, control, this.width, buffer);
-              diskSweep(control, to, this.width, buffer);
+              this.sweep(from, control, this.width, buffer);
+              this.sweep(control, to, this.width, buffer);
             }
           }
         }

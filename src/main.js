@@ -16,6 +16,8 @@ const { InkDynamicsSession } = require("./ink-dynamics");
 const { InkPressureInput } = require("./ink-pressure-input");
 const { InkOutlinePath, prepareStrokePath, handwritingStroke, inkPaintedBounds, retainLiveOutline } = require("./ink-outline");
 const { InkPaints } = require("./ink-paints");
+const { RenderFrames, readCamera, cameraLayout } = require('./render-frames');
+const { createInkTiles } = require('./ink-tiles');
 const { baseStrokeWidth, effectiveStrokeColor } = require("../engine/ink-style");
 const { HighlightRenderer } = require("./highlights/renderer");
 const { highlightSnapshot } = require("../engine/highlights");
@@ -509,6 +511,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.zoomGroup = createSvgElement("g", { class: "graphite-zoom-group" });
     this.svg.appendChild(this.zoomGroup);
     this.canvasInputDocument = this.svg.ownerDocument;
+    this.renderFrames = new RenderFrames(this.canvasInputDocument.defaultView);
     this.bindInputClock(this.canvasInputDocument.defaultView);
     // Route before document-level panels and the cursor. A rejected palm or
     // compatibility mouse packet must not displace the pen's zoom anchor.
@@ -538,6 +541,12 @@ class GraphiteView extends (FileView || TextFileView) {
     this.zoomGroup.append(this.highlightGroup, this.nodeGroup, this.wetGroup, this.activeGroup, this.toolGroup);
     this.inkPaints = new InkPaints(this, createSvgElement);
     this.canvasLayer.append(this.debugSvg, this.svg);
+    this.inkTiles = createInkTiles(this);
+    // A separate paint surface for ordinary pen input. Keep the original
+    // in-stack group for masks, answer guards and foreground tools.
+    this.penSvg=createSvgElement('svg',{class:'graphite-svg graphite-pen-surface','aria-hidden':'true',preserveAspectRatio:'none'});
+    this.penGroup=createSvgElement('g',{class:'graphite-active-group'});
+    this.penSvg.appendChild(this.penGroup);this.canvasLayer.appendChild(this.penSvg);
     this.colorPicker = new ColorPicker(this);
     this.highlightRenderer = new HighlightRenderer(this);
     this.createInkPressure();
@@ -601,7 +610,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
     this.setSurfaceHeight(Math.max(MIN_SURFACE_HEIGHT, Math.round(window.innerHeight * 2.5)));
 
-    this.registerDomEvent(this.scrollEl, "scroll", () => { this.maybeGrow();this.strokeLinks?.hideHover();this.flashcards?.requestViewport();this.colorPicker?.close(false);if (!this.flashcards) this.markdownEmbeds?.sync(); });
+    this.registerDomEvent(this.scrollEl, "scroll", () => this.onCameraScroll());
     // Track hover across overlay controls, including mouse-only packets from tablet drivers.
     for (const type of ["pointerover", "mousemove"]) {
       this.registerCanvasEvent("window", type, event => this.rememberCursorPosition(event), { capture:true, passive:true });
@@ -691,6 +700,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const ResizeObserver = this.scrollEl.ownerDocument.defaultView.ResizeObserver;
     if (ResizeObserver) {
       this.viewportSize = { width:this.scrollEl.offsetWidth, height:this.scrollEl.offsetHeight };
+      this.viewportDpr=this.scrollEl.ownerDocument.defaultView.devicePixelRatio||1;
       this.canvasResizeObserver = new ResizeObserver(() => this.onViewportResize());
       this.canvasResizeObserver.observe(this.scrollEl, { box:"border-box" });
     }
@@ -769,6 +779,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   applyPreferences(settings) {
+    this.cameraState=null;
     const previous=this.preferences;
     const previousAppearance = JSON.stringify(this.preferences?.appearance?.baseInk ?? null);
     settings = this.preferences = {...this.preferences,...settings};
@@ -783,7 +794,9 @@ class GraphiteView extends (FileView || TextFileView) {
     const doc=this.contentEl?.ownerDocument;
     if(this.appearanceDocument!==doc)releaseDocumentAppearance(this.appearanceDocument,this);
     this.appearanceDocument=doc;retainDocumentAppearance(doc,this,this.preferences.appearance);
-    if(previousAppearance!==JSON.stringify(this.preferences.appearance.baseInk))this.flashcards?.renderer?.invalidateTheme?.();
+    if(previousAppearance!==JSON.stringify(this.preferences.appearance.baseInk)){
+      this.inkTiles?.invalidate();this.flashcards?.renderer?.invalidateTheme?.();
+    }
     this.smoothZoom = settings.smoothZoom !== false; this.smoothScroll = settings.smoothScroll !== false;
     if (!this.smoothZoom) this.stopSmoothZoom();
     if (!this.smoothScroll) this.stopWheelScroll();
@@ -809,6 +822,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.debugGroup?.classList.toggle("is-vdb-visible", visible);
     const wasVisible = this.vdbVisible;
     this.vdbVisible = !!visible;
+    if(visible)this.inkTiles?.hide();
     if (this.ready && visible && (!wasVisible || previous!==this.debugWindow) && this.debugGroup) {
       for (const [id,rendered] of this.renderedNodes) {
         const node = this.engine.document.nodeIndex.get(id);
@@ -904,6 +918,7 @@ class GraphiteView extends (FileView || TextFileView) {
   setSketchMode(enabled) {
     if (enabled === this.sketchMode || (enabled && this.toolHost?.mode)) return;
     this.sketchMode = enabled;
+    this.inkTiles?.hide();
     this.beginnerHint?.invalidate();
     this.contentEl?.classList.toggle("is-sketch-mode", enabled);
     this.svg?.classList.toggle("is-sketch-mode", enabled);
@@ -1028,6 +1043,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   bindCanvasDocument() {
+    this.cameraState=null;
     const doc = this.svg?.ownerDocument;
     if (!this.ready || !doc) return;
     this.commentControl?.sync();
@@ -1044,6 +1060,11 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.colorThemeFrame != null) this.canvasInputDocument.defaultView.cancelAnimationFrame(this.colorThemeFrame);
     this.colorThemeFrame = null;
     this.canvasInputDocument = doc;
+    this.inkTiles?.reset();
+    this.inkTiles=createInkTiles(this);
+    if(this.viewportScheduler?.mode==='auto')this.inkTiles?.bind(this.viewportScheduler.ink,this.colorThemeKey);
+    this.cameraStamp=undefined;
+    this.renderFrames?.rebind(doc.defaultView);
     this.bindInputClock(doc.defaultView);
     for (const entry of this.canvasInputEvents) {
       entry.target.removeEventListener(entry.type, entry.handler, entry.options);
@@ -1066,6 +1087,8 @@ class GraphiteView extends (FileView || TextFileView) {
 
   async onClose() {
     this.closing = true;
+    this.inkTiles?.reset();this.inkTiles=null;
+    this.viewportScheduler?.cancelWindowWork();
     // A detached Electron window need not receive blur or another keyup.
     // Release input before the first asynchronous session flush.
     this.resetDocumentInput();
@@ -1117,6 +1140,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.symbolSuggestion = null;
     this.alternativeMenu = null;
     this.backgroundEngine?.close();
+    this.renderFrames?.dispose();
     await this.saveNow();
     this.ready = false;
   }
@@ -1195,6 +1219,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const canvas = this.engine.document.canvas;
     const key = `${canvas.mode}:${this.surfaceHeight}:${this.surfaceWidth}:${this.zoom}:${this.canvasOrigin.x}:${this.canvasOrigin.y}:${canvas.cellSize}:${canvas.marginPx}`;
     if (this.viewportKey === key) { this.updateHorizontalBounds(); return; }
+    this.cameraState=null;
     this.viewportKey = key;
     this.surfaceEl.style.height = `${this.surfaceHeight * this.zoom}px`;
     if (!this.surfaceWidth) return;
@@ -1209,6 +1234,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (viewBox !== this.svgViewBox) {
       this.svgViewBox = viewBox;
       this.svg.setAttribute("viewBox", viewBox);
+      this.penSvg?.setAttribute('viewBox',viewBox);
       this.debugSvg?.setAttribute("viewBox", viewBox);
       this.svg.setAttribute("preserveAspectRatio", "none");
     }
@@ -1219,13 +1245,13 @@ class GraphiteView extends (FileView || TextFileView) {
     this.updateHorizontalBounds();
   }
 
-  maxCameraLeft() {
+  maxCameraLeft(viewportWidth = this.scrollEl.clientWidth) {
     // Descendants and translated compositor layers can enlarge scrollWidth.
     // Notebook navigation is bounded by the paper itself, never that overflow.
     const width = this.engine.document.canvas.mode === "a4-grid"
       ? this.surfaceWidth * this.zoom : this.scrollEl.scrollWidth;
     if (!Number.isFinite(width)) return Infinity;
-    const overflow = width - this.scrollEl.clientWidth;
+    const overflow = width - viewportWidth;
     // exp(log(zoom)) can put an exactly fitting sheet a few ulps past its edge.
     return overflow > 1e-7 ? overflow : 0;
   }
@@ -1240,11 +1266,15 @@ class GraphiteView extends (FileView || TextFileView) {
 
   onViewportResize() {
     if (!this.ready || !this.scrollEl) return;
+    this.cameraState=null;
     // Observe pane dimensions, not scrollbar-driven client-size changes caused
     // by our own zoom commit, which must not interrupt the next zoom gesture.
     const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
-    if (this.viewportSize?.width === width && this.viewportSize?.height === height) return;
+    const dpr=this.scrollEl.ownerDocument?.defaultView?.devicePixelRatio||1;
+    if (this.viewportSize?.width === width && this.viewportSize?.height === height && this.viewportDpr===dpr) return;
+    this.viewportDpr=dpr;
+    this.inkTiles?.hide();
     this.touch.reset();
     this.hardwareEraser?.cancel();
     this.flushPanScroll();
@@ -1327,7 +1357,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.colorPicker?.close(false);
     const scroll = this.scrollEl, rect = scroll.getBoundingClientRect(), bounds = this.svg.getBoundingClientRect();
     const screen = anchor || { x:rect.left + scroll.clientWidth / 2, y:rect.top + scroll.clientHeight / 2 };
-    this.zoomPreview = { baseZoom:this.zoom, left:bounds.left, top:bounds.top, x:0, y:0,
+    this.cameraState=null;
+    this.zoomPreview = { scroll:rect, baseZoom:this.zoom, left:bounds.left, top:bounds.top, x:0, y:0,
       screen, worldX:this.canvasOrigin.x + (screen.x - bounds.left) / this.zoom,
       worldY:this.canvasOrigin.y + (screen.y - bounds.top) / this.zoom,
       viewportLeft:rect.left, viewportTop:rect.top, width:scroll.clientWidth, height:scroll.clientHeight,
@@ -1343,6 +1374,7 @@ class GraphiteView extends (FileView || TextFileView) {
     layer.insertBefore(this.zoomPaperEl, this.debugSvg || this.svg);
     this.zoomMarginEl = this.zoomPaperEl.createDiv({ cls:"graphite-paper-margin" });
     this.svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    this.penSvg?.setAttribute('viewBox',`0 0 ${width} ${height}`);
     this.debugSvg?.setAttribute("viewBox", `0 0 ${width} ${height}`);
     this.scrollEl.classList.add("is-zooming");
     if (paint) this.previewZoom(this.zoom);
@@ -1363,10 +1395,11 @@ class GraphiteView extends (FileView || TextFileView) {
       top = Math.min(preview.viewportTop + 24, top);
     }
     preview.x = left - preview.left; preview.y = top - preview.top;
+    this.cameraStamp=this.cameraTime();
     const x = left - preview.viewportLeft - this.canvasOrigin.x * this.zoom;
     const y = top - preview.viewportTop - this.canvasOrigin.y * this.zoom;
     const matrix = `matrix(${this.zoom} 0 0 ${this.zoom} ${x} ${y})`;
-    this.zoomGroup.setAttribute("transform", matrix);
+    if(this.activePath)this.penGroup?.setAttribute('transform',matrix);
     if (this.debugSvg) this.debugGroup.setAttribute("transform",matrix);
     this.markdownEmbeds?.updateResolution();
     // Keep the paper's exact CSS grid, margin and shadow in an isolated layer.
@@ -1386,14 +1419,19 @@ class GraphiteView extends (FileView || TextFileView) {
       this.svg.style.clipPath = `inset(${Math.max(0, top - preview.viewportTop)}px ${Math.max(0,
          preview.viewportLeft + preview.width - left - this.surfaceWidth * this.zoom)}px 0 ${Math.max(0, left - preview.viewportLeft)}px)`;
       if (this.debugSvg) this.debugSvg.style.clipPath=this.svg.style.clipPath;
+      if(this.penSvg)this.penSvg.style.clipPath=this.svg.style.clipPath;
     } else paper.style.backgroundPosition = `${x}px ${y}px`;
     this.updateZoomLabel();
+    this.inkTiles?.update(this.cameraLayout()?.box,true);
+    if(!this.inkTiles?.compositeZoom(x,y,matrix))this.zoomGroup.setAttribute('transform',matrix);
     this.flashcards?.requestViewport();
   }
 
   commitZoomPreview() {
     const preview = this.zoomPreview;
     if (!preview) return;
+    const covered=!!this.inkTiles?.showing;
+    this.inkTiles?.releaseZoom();
     let left = preview.left + preview.x, top = preview.top + preview.y;
     if (!preview.paper) {
       // Allocate the visible world rectangle once, before replacing the preview
@@ -1414,6 +1452,8 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     this.zoomPreview = null;
     this.zoomGroup.removeAttribute("transform");
+    this.penGroup?.removeAttribute('transform');
+    if(this.penSvg)this.penSvg.style.clipPath='';
     if (this.debugSvg) {
       this.debugGroup.removeAttribute("transform");
       this.debugSvg.style.clipPath="";
@@ -1429,7 +1469,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.updateCanvasViewport();
     const after = this.svg.getBoundingClientRect();
     this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x + after.left - left,
-      this.scrollEl.scrollTop - this.cameraOffset.y + after.top - top);
+      this.scrollEl.scrollTop - this.cameraOffset.y + after.top - top,null,covered);
     this.maybeGrow();
     this.toolHost?.render();
   }
@@ -1489,9 +1529,9 @@ class GraphiteView extends (FileView || TextFileView) {
       if (Math.abs(moved.x + dx) > 0.01) { motion.x = new SmoothValue(0, time); motion.appliedX = 0; nextX.done = true; }
       if (Math.abs(moved.y + dy) > 0.01) { motion.y = new SmoothValue(0, time); motion.appliedY = 0; nextY.done = true; }
       if (nextX.done && nextY.done) this.stopWheelScroll();
-      else this.wheelScrollFrame = requestAnimationFrame(step);
+      else this.wheelScrollFrame = this.requestRenderFrame('camera',step);
     };
-    this.wheelScrollFrame = requestAnimationFrame(step);
+    this.wheelScrollFrame = this.requestRenderFrame('camera',step);
   }
 
   canAnimateNavigation() {
@@ -1541,14 +1581,14 @@ class GraphiteView extends (FileView || TextFileView) {
       const next = this.zoomMotion.sample(Number.isFinite(timestamp) ? timestamp : performance.now());
       this.previewZoom(next.done ? this.zoomTarget() : Math.exp(next.value));
       if (next.done) this.stopSmoothZoom();
-      else this.zoomFrame = requestAnimationFrame(step);
+      else this.zoomFrame = this.requestRenderFrame('camera',step);
     };
-    this.zoomFrame = requestAnimationFrame(step);
+    this.zoomFrame = this.requestRenderFrame('camera',step);
   }
 
   stopSmoothZoom({panning = false} = {}) {
     if (this.zoomFrame === null && !this.zoomMotion && !this.zoomPreview) return;
-    if (this.zoomFrame !== null) cancelAnimationFrame(this.zoomFrame);
+    if (this.zoomFrame !== null) this.cancelRenderFrame(this.zoomFrame);
     this.zoomFrame = null;
     // Finish the requested HUD step around the preview's center before the
     // drag acquires its origin. Free zoom and ink stop at the displayed frame.
@@ -1564,7 +1604,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   stopWheelScroll() {
     if (this.wheelScrollFrame === null && !this.wheelScroll) return;
-    if (this.wheelScrollFrame !== null) cancelAnimationFrame(this.wheelScrollFrame);
+    if (this.wheelScrollFrame !== null) this.cancelRenderFrame(this.wheelScrollFrame);
     this.wheelScrollFrame = null;
     this.wheelScroll = null;
     this.resumeNavigationWork();
@@ -1625,6 +1665,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.scrollEl.classList.toggle("is-a4-grid", canvas.mode === "a4-grid");
     if (key === this.layoutKey) { this.updateCanvasViewport(); return; }
     this.layoutKey = key;
+    this.cameraState=null;
     this.cameraOffset = { x:0, y:0 };
     this.surfaceEl.style.translate = "";
     if (canvas.mode === "a4-grid") {
@@ -1649,6 +1690,8 @@ class GraphiteView extends (FileView || TextFileView) {
       this.scrollEl.scrollLeft = -this.canvasOrigin.x * this.zoom;
       this.scrollEl.scrollTop = -this.canvasOrigin.y * this.zoom;
     }
+    this.cameraState=null;
+    this.cameraStamp=this.cameraTime();
     this.updateCanvasViewport();
   }
 
@@ -1660,28 +1703,26 @@ class GraphiteView extends (FileView || TextFileView) {
     if (!this.scrollEl || this.panInertia || this.zoomPreview) {
       return;
     }
+    const {left,top,width,height}=this.cameraState||readCamera(this);
     let changed = false;
-    if ((this.scrollEl.scrollTop + this.scrollEl.clientHeight) / this.zoom > this.surfaceHeight - 600) {
-      this.setSurfaceHeight(this.surfaceHeight + Math.max(1200, this.scrollEl.clientHeight / this.zoom));
+    if ((top + height) / this.zoom > this.surfaceHeight - 600) {
+      this.setSurfaceHeight(this.surfaceHeight + Math.max(1200, height / this.zoom));
     }
     if (this.engine.document.canvas.mode === "free-dots" && this.surfaceWidth) {
-      if ((this.scrollEl.scrollLeft + this.scrollEl.clientWidth) / this.zoom > this.surfaceWidth - 600) {
+      if ((left + width) / this.zoom > this.surfaceWidth - 600) {
         this.surfaceWidth += 1600;
         changed = true;
       }
-      if (this.scrollEl.scrollLeft / this.zoom < 200) {
+      const growX=left/this.zoom<200,growY=top/this.zoom<200;
+      if (growX) {
         this.canvasOrigin.x -= 1200; this.surfaceWidth += 1200;
-        this.updateCanvasViewport();
-        this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x + 1200 * this.zoom,
-          this.scrollEl.scrollTop - this.cameraOffset.y);
+        changed=true;
       }
-      if (this.scrollEl.scrollTop / this.zoom < 200) {
+      if (growY) {
         this.canvasOrigin.y -= 1200;
         this.setSurfaceHeight(this.surfaceHeight + 1200);
-        this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x,
-          this.scrollEl.scrollTop - this.cameraOffset.y + 1200 * this.zoom);
-      }
-      if (changed) this.updateCanvasViewport();
+      } else if (changed) this.updateCanvasViewport();
+      if(growX||growY)this.setCameraScroll(left+(growX?1200*this.zoom:0),top+(growY?1200*this.zoom:0));
     }
   }
 
@@ -1808,6 +1849,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   refreshColors() {
+    this.inkTiles?.invalidate();
     for (const stroke of this.engine.getContentStrokes()) {
       const path = this.strokePaths.get(stroke.id); if (path) this.styleStrokeColor(path, stroke);
     }
@@ -1855,6 +1897,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   refreshLinkStyles() {
+    this.inkTiles?.hide();
     const fileSources=(this.engine.files?.all||[]).concat(this.engine.document.webLinks || []).flatMap(group=>group.sourceStrokeIds);
     const sources=new Set([...this.engine.links.all.flatMap(link=>link.sourceStrokeIds),...fileSources]);
     const referenced=new Set([...this.engine.links.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds)),...fileSources]);
@@ -1934,7 +1977,7 @@ class GraphiteView extends (FileView || TextFileView) {
   playStrokeFade(path) { this.colorFeedback.fade(path); }
 
   clearErasePreview() {
-    if (this.erasePreviewFrame !== null) cancelAnimationFrame(this.erasePreviewFrame);
+    if (this.erasePreviewFrame !== null) this.cancelRenderFrame(this.erasePreviewFrame);
     this.erasePreviewFrame = null;
     for (const id of this.erasePreviewIds) this.strokePaths.get(id)?.classList.remove("graphite-erase-target");
     this.erasePreviewIds.clear();
@@ -1944,6 +1987,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   paintEraseTargets(targets) {
+    if(targets.strokeIds.length||targets.strokeIds.size)this.inkTiles?.hide();
     const ids=new Set(targets.strokeIds);
     for (const id of this.erasePreviewIds) if (!ids.has(id)) this.strokePaths.get(id)?.classList.remove('graphite-erase-target');
     for (const id of ids) this.strokePaths.get(id)?.classList.add('graphite-erase-target');
@@ -1963,7 +2007,7 @@ class GraphiteView extends (FileView || TextFileView) {
   scheduleErasePreview() {
     if (this.erasePreviewFrame !== null || !this.engine.options.scratchErase ||
       this.engine.document.captureInk || this.activeHighlight || this.pressMode !== "ink") return;
-    this.erasePreviewFrame = requestAnimationFrame(() => {
+    this.erasePreviewFrame = this.requestRenderFrame('input',() => {
       this.erasePreviewFrame = null;
       if (!this.drawing) return;
       const targets = this.engine.previewEraseTargets(this.activeErasePoints || this.activePoints, this.activeEraseState, this.activeInk?.sketch);
@@ -1972,7 +2016,7 @@ class GraphiteView extends (FileView || TextFileView) {
       if (targets.regions.length) {
         if (!this.eraseRegionPath) {
           this.eraseRegionPath = createSvgElement("path", {class:"graphite-erase-region"});
-          this.activeGroup.insertBefore(this.eraseRegionPath,this.activePath);
+          (this.activePath?.parentNode||this.activeGroup).insertBefore(this.eraseRegionPath,this.activePath);
         }
         this.eraseRegionPath.setAttribute("d",eraseRegionPathData(targets.regions));
       } else { this.eraseRegionPath?.remove();this.eraseRegionPath = null; }
@@ -2044,7 +2088,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   scheduleActiveRender() {
     if (this.activeRenderFrame !== null) return;
-    this.activeRenderFrame = requestAnimationFrame(() => {
+    this.activeRenderFrame = this.requestRenderFrame('input',() => {
       this.activeRenderFrame = null;
       if (!this.drawing) return;
       if (this.activeHighlight) this.syncHighlights();
@@ -2431,6 +2475,8 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     // The surface dimensions have already been applied. Mounting SVG ink
     // doesn't change the camera, but reading it again forces layout of all ink.
+    // A replacement window below is authoritative, including after undo.
+    this.inkTiles?.hide(false);
     const layout = camera || this.flashcards?.layout?.();
     this.clearErasePreview();
     this.toolHost?.clearTransformPreview();
@@ -2439,19 +2485,21 @@ class GraphiteView extends (FileView || TextFileView) {
     // in the DOM. Undo/Redo can replace either representation in one render.
     this.syncWetPaths({ syncFlashcards: false });
     const document = this.engine.document;
+    this.viewportScheduler?.cancelWindowWork();
     try {
       this.viewportScheduler=new (require('./stroke-viewport').ViewportScheduler)(this,preparedViewport);
     } catch(error) {
       this.viewportScheduler=null;console.warn('Graphite: viewport fallback',error);
     }
     this.nodeViewport=this.viewportScheduler?.nodes||null;
+    this.inkTiles?.bind(this.viewportScheduler?.mode==='auto'?this.viewportScheduler.ink:null,this.colorThemeKey);
     this.syncNodeWindow(this.nodeViewport && this.flashcards.viewport(layout),true);
     this.renderWetVdbPreview();
     for (const id of this.pathCache.keys()) {
       if (!this.strokePaths.has(id)) this.pathCache.delete(id);
     }
     if (this.drawing && this.activePath) {
-      this.activeGroup.appendChild(this.activePath);
+      this.activeSurface().appendChild(this.activePath);
       this.erasePreviewIds.clear();
       this.scheduleErasePreview();
     }
@@ -2467,6 +2515,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   syncNodeWindow(box, full = false, extra = [], changed = null) {
     const d = this.engine.document, window = this.nodeViewport;
+    if(extra.length||changed)this.inkTiles?.hide();
     if (this.debugWindow && box && !this.panInertia?.animation) {
       const region=vdbRuns.windowFor(box,this.zoom,this.debugWindow);
       if (region!==this.debugWindow) {
@@ -2488,11 +2537,13 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     const {same}=require('./stroke-viewport');
     let nodes=d.nodes,groups=null;
-    if(window)try{({nodes,groups}=this.viewportScheduler.plan(this,box,extra));}
+    if(window)try{({nodes,groups}=this.viewportScheduler.plan(this,box,extra,!full&&!changed&&!extra.length));}
     catch(error){
+      this.inkTiles?.reset(false);
       console.warn('Graphite: viewport fallback',error);this.nodeViewport=this.viewportScheduler=null;
       nodes=d.nodes.slice();full=true;this.strokePaths.clear();this.syncWetPaths({syncFlashcards:false});
     }
+    const budget=this.viewportScheduler?.currentBudget, started=budget&&performance.now();
     const nodeMap=d.nodeIndex;
     const subset=node=>groups&&node.renderMode!=='text'?(groups.get(node)||[]):node.strokes;
     const mounted = new Set(nodes.map(node=>node.id));
@@ -2580,6 +2631,7 @@ class GraphiteView extends (FileView || TextFileView) {
       place(this.nodeGroup, rendered.nodeLayer, inkIndex++);
     }
     if (!full) this.flashcards?.syncOwnerPaths();
+    if(budget)budget.measure(performance.now()-started);
   }
 
   refreshMountedFields(changed) {
@@ -2600,6 +2652,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const d=this.engine.document,{node,created,stroke,removed,oldMode}=change.field;
     const ink=this.viewportScheduler?.ink;
     if(removed){
+      this.inkTiles?.invalidate();
       for(const old of removed)this.nodeViewport?.remove(old);
       if(oldMode==='text')this.nodeViewport?.append(change.field);
       if(ink)for(const [rank,item] of node.strokes.entries()){
@@ -2607,7 +2660,8 @@ class GraphiteView extends (FileView || TextFileView) {
         if(record){record.node=node;record.rank=rank;}
       }
     }else this.nodeViewport?.append(change.field);
-    if(ink)ink.previous.add(ink.add(node,stroke,node.strokes.length-1,s=>this.strokeWidth(s)));
+    if(ink)ink.previous.add(ink.add(node,stroke,node.strokes.length-1,s=>this.strokeWidth(s),
+      !removed&&!change.grownFields&&oldMode!=='text'));
     const changed=new Set(change.grownFields||[]);
     if(removed)changed.add(node);
     for(const dependent of d.content.dependents([node.id,...(change.grownStrokes||[]).map(item=>item.node.id)]))changed.add(dependent);
@@ -2616,10 +2670,19 @@ class GraphiteView extends (FileView || TextFileView) {
     const previous=this.renderedNodes.get(node.id);
     if(removed){
       this.syncNodeWindow(this.flashcards?.viewport?.(),false,[],changed);
-    }else if(!previous && created){
-      const rendered=this.renderNode(node,d.nodeIndex);
-      this.nodeGroup.appendChild(rendered.nodeLayer);
-      this.debugGroup.appendChild(rendered.debugLayer);
+    }else if(!previous && (created||this.inkTiles?.overlay)){
+      // A quick pen contact can arrive before the destination SVG window.
+      // Install only its new path; the covered window fills in the rest.
+      const rendered=this.renderNode(node,d.nodeIndex,false,created?node.strokes:[stroke]);
+      const next=!created&&d.nodes.slice(d.content.offsets.get(node)+1).find(n=>this.renderedNodes.has(n.id));
+      const sibling=next&&this.renderedNodes.get(next.id);
+      if(sibling){
+        this.nodeGroup.insertBefore(rendered.nodeLayer,sibling.nodeLayer);
+        this.debugGroup.insertBefore(rendered.debugLayer,sibling.debugLayer);
+      }else{
+        this.nodeGroup.appendChild(rendered.nodeLayer);
+        this.debugGroup.appendChild(rendered.debugLayer);
+      }
     }else if(previous && !previous.showText && !isComment(stroke) && !previous.commentBatches.length){
       const path=this.createStrokePath(stroke);
       previous.nodeLayer.appendChild(path);
@@ -2646,6 +2709,7 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     if(isComment(stroke))this.commentControl?.sync();
     if(stroke.callout)this.syncCallouts();
+    if(this.inkTiles?.worker)this.flashcards?.requestViewport();
     this.syncAlternativeMenu();
   }
 
@@ -2765,6 +2829,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.resetLowerTaps();
     if (this.drawing) return;
     if (event.button !== 0) return;
+    if(this.inkTiles?.showing && (this.penId==='highlighter-pen'||this.commentInk||this.sketchMode||
+        this.activeSurface()!==this.penGroup||!this.inkTiles.covers(this.cameraLayout()?.box||this.flashcards.viewport())))this.inkTiles.hide();
     this.flushPendingHighlight();
     if (this.toolHost?.pointerDown(event)) {
       if (this.isPiePointer(event)) {
@@ -3453,10 +3519,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (pan) {
       // Multiple raw events and all their coalesced samples share one camera
       // until paint. Clamp each delta in order, even when the drag reverses.
-      const camera = pan.camera ||= { left:this.scrollEl.scrollLeft - this.cameraOffset.x,
-        top:this.scrollEl.scrollTop - this.cameraOffset.y, maxLeft:this.maxCameraLeft(),
-        width:this.scrollEl.clientWidth, height:this.scrollEl.clientHeight,
-        maxTop:Math.max(0, (this.scrollEl.scrollHeight ?? Infinity) - this.scrollEl.clientHeight) };
+      const camera = pan.camera ||= { ...(this.cameraState||readCamera(this)) };
       const left = Math.max(0, Math.min(camera.maxLeft, camera.left - x));
       const top = Math.max(0, Math.min(camera.maxTop, camera.top - y));
       const moved = { x:camera.left - left, y:camera.top - top };
@@ -3467,16 +3530,17 @@ class GraphiteView extends (FileView || TextFileView) {
           (left / this.zoom < 200 || top / this.zoom < 200 ||
             (left + camera.width) / this.zoom > this.surfaceWidth - 600)) this.flushPanScroll();
       else if (pan.scrollFrame == null) {
-        pan.scrollFrame = requestAnimationFrame(() => {
+        pan.scrollFrame = this.requestRenderFrame('camera',() => {
           pan.scrollFrame = null;
           if (this.panState === pan) this.flushPanScroll();
         });
       }
       return moved;
     }
-    const left = this.scrollEl.scrollLeft - this.cameraOffset.x, top = this.scrollEl.scrollTop - this.cameraOffset.y;
+    const {left,top}=this.cameraState||readCamera(this);
     this.setCameraScroll(left - x, top - y);
-    const moved = { x:left - (this.scrollEl.scrollLeft - this.cameraOffset.x), y:top - (this.scrollEl.scrollTop - this.cameraOffset.y) };
+    const applied=this.cameraState||readCamera(this);
+    const moved = { x:left-applied.left, y:top-applied.top };
     this.maybeGrow();
     return moved;
   }
@@ -3484,7 +3548,7 @@ class GraphiteView extends (FileView || TextFileView) {
   flushPanScroll() {
     const pan = this.panState, camera = pan?.camera;
     if (!camera) return;
-    if (pan.scrollFrame != null) cancelAnimationFrame(pan.scrollFrame);
+    if (pan.scrollFrame != null) this.cancelRenderFrame(pan.scrollFrame);
     pan.scrollFrame = null;
     pan.camera = null;
     this.setCameraScroll(camera.left, camera.top);
@@ -3498,18 +3562,45 @@ class GraphiteView extends (FileView || TextFileView) {
     this.scrollEl.classList.remove('is-camera-moving');
   }
 
-  setCameraScroll(left, top, bounds = null) {
+  requestRenderFrame(phase,run) {
+    return this.renderFrames ? this.renderFrames.request(phase,run) : requestAnimationFrame(run);
+  }
+
+  cancelRenderFrame(job) {
+    if(this.renderFrames)this.renderFrames.cancel(job);else cancelAnimationFrame(job);
+  }
+
+  cameraTime() {
+    return this.renderFrames?.time ?? this.scrollEl?.ownerDocument?.timeline?.currentTime ?? performance.now();
+  }
+
+  onCameraScroll() {
+    const el=this.scrollEl, state=this.cameraState;
+    // Ignore an echo of an applied write for timing and scheduling purposes.
+    const external=!state || state.rawX!==el.scrollLeft || state.rawY!==el.scrollTop;
+    if(external){this.cameraState=null;this.cameraStamp=this.cameraTime();this.inkTiles?.hide();}
+    this.maybeGrow();this.strokeLinks?.hideHover();this.colorPicker?.close(false);
+    if(external)this.flashcards?.requestViewport();
+    if(!this.flashcards)this.markdownEmbeds?.sync();
+  }
+
+  cameraLayout() { return cameraLayout(this); }
+
+  setCameraScroll(left, top, bounds = null, preview = true) {
     const scroll = this.scrollEl;
-    const clamp = (value, extent, viewport) => Math.max(0, Number.isFinite(extent) ? Math.min(value, Math.max(0, extent - viewport)) : value);
-    left = Math.max(0, Math.min(left, this.maxCameraLeft(), bounds?.maxLeft ?? Infinity));
-    top = bounds ? Math.max(0, Math.min(bounds.maxTop, top)) : clamp(top, scroll.scrollHeight, scroll.clientHeight);
-    if (scroll.scrollLeft !== left) scroll.scrollLeft = left;
-    if (scroll.scrollTop !== top) scroll.scrollTop = top;
+    const time=this.cameraTime(),state=this.cameraState||readCamera(this);
+    left = Math.max(0, Math.min(left, state.maxLeft, bounds?.maxLeft ?? Infinity));
+    top = Math.max(0, Math.min(top,bounds?.maxTop??state.maxTop));
+    if (state.rawX !== left) scroll.scrollLeft = left;
+    if (state.rawY !== top) scroll.scrollTop = top;
     // Some Chromium/Windows configurations quantize scroll offsets. Preserve
     // the subpixel remainder visually as well as mathematically, including
     // after the final inertia frame. A new drag continues from that position.
-    const x = scroll.scrollLeft - left, y = scroll.scrollTop - top;
+    state.rawX=scroll.scrollLeft;state.rawY=scroll.scrollTop;
+    const x = state.rawX - left, y = state.rawY - top;
     const offset = { x:Math.abs(x) <= 1 ? x : 0, y:Math.abs(y) <= 1 ? y : 0 };
+    state.left=state.rawX-offset.x;state.top=state.rawY-offset.y;
+    this.cameraStamp=time;
     if (offset.x !== this.cameraOffset.x || offset.y !== this.cameraOffset.y) {
       // Link navigation and smooth wheel motion can also translate a dense
       // page every frame. Keep fractional offsets on the compositor, as for
@@ -3523,6 +3614,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.surfaceEl.style.translate = `${offset.x}px ${offset.y}px`;
       this.cameraOffset = offset;
     }
+    if(this.inkTiles?.ink&&!this.zoomPreview)this.inkTiles.update(this.cameraLayout()?.box,preview);
     this.flashcards?.requestViewport();
   }
 
@@ -3563,7 +3655,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   stopPanInertia() {
     if (this.panInertiaFrame === null && !this.panInertia) return;
-    if (this.panInertiaFrame !== null) cancelAnimationFrame(this.panInertiaFrame);
+    if (this.panInertiaFrame !== null) this.cancelRenderFrame(this.panInertiaFrame);
     this.panInertiaFrame = null;
     const inertia = this.panInertia;
     this.panInertia = null;
@@ -3612,6 +3704,9 @@ class GraphiteView extends (FileView || TextFileView) {
 
   animatePanInertia(vx, vy, bounds) {
     if (typeof this.surfaceEl.animate !== "function") return false;
+    // A pane-sized bitmap cannot cover a compositor-only excursion. Keep
+    // sampling the analytic coast on the same clock as the tile presenter.
+    if(this.inkTiles?.showing)return false;
     const left = this.scrollEl.scrollLeft - this.cameraOffset.x, top = this.scrollEl.scrollTop - this.cameraOffset.y;
     const speed = Math.hypot(vx, vy);
     let duration = PAN_INERTIA_DECAY_MS * Math.log(speed * PAN_INERTIA_DECAY_MS / PAN_INERTIA_REMAINDER_PX);
@@ -3696,22 +3791,21 @@ class GraphiteView extends (FileView || TextFileView) {
       // Evaluate the analytic position from release, retaining fractional motion
       // across frames and free-canvas origin growth. Rounded scroll getters must
       // not erase tiny deltas or trigger a premature stop at the tail.
-      const x = activeX ? this.scrollEl.scrollLeft - this.cameraOffset.x + this.canvasOrigin.x * this.zoom - (startX - vx * distance) : 0;
-      const y = activeY ? this.scrollEl.scrollTop - this.cameraOffset.y + this.canvasOrigin.y * this.zoom - (startY - vy * distance) : 0;
+      const {left,top}=this.cameraState||readCamera(this);
+      const x = activeX ? left + this.canvasOrigin.x * this.zoom - (startX - vx * distance) : 0;
+      const y = activeY ? top + this.canvasOrigin.y * this.zoom - (startY - vy * distance) : 0;
       // Same scroll/subpixel camera as the drag, with no layer promotion or
       // animation-to-scroll handoff at either end of the coast.
-      const left = this.scrollEl.scrollLeft - this.cameraOffset.x;
-      const top = this.scrollEl.scrollTop - this.cameraOffset.y;
       this.setCameraScroll(left - x, top - y, bounds);
-      const moved = { x:left - (this.scrollEl.scrollLeft - this.cameraOffset.x),
-        y:top - (this.scrollEl.scrollTop - this.cameraOffset.y) };
+      const applied=this.cameraState||readCamera(this);
+      const moved = { x:left-applied.left,y:top-applied.top };
       if (Math.abs(x - moved.x) > 1) activeX = false;
       if (Math.abs(y - moved.y) > 1) activeY = false;
       const remaining = Math.hypot(activeX ? vx : 0, activeY ? vy : 0) * PAN_INERTIA_DECAY_MS * decay;
-      if (remaining > PAN_INERTIA_REMAINDER_PX) this.panInertiaFrame = requestAnimationFrame(step);
+      if (remaining > PAN_INERTIA_REMAINDER_PX) this.panInertiaFrame = this.requestRenderFrame('camera',step);
       else this.stopPanInertia();
     };
-    this.panInertiaFrame = requestAnimationFrame(step);
+    this.panInertiaFrame = this.requestRenderFrame('camera',step);
     return true;
   }
 
@@ -3722,6 +3816,13 @@ class GraphiteView extends (FileView || TextFileView) {
       this.engine.document.captureInk !== true;
   }
 
+  activeSurface() {
+    const d=this.engine.document;
+    return this.penGroup&&!d.flashcards?.length&&!this.flashcards?.cards?.length&&!d.markdownEmbeds?.length&&
+      !this.toolHost?.mode&&!this.activeGroup.hasAttribute('mask')&&!this.activeGroup.hasAttribute('clip-path')
+      ? this.penGroup : this.activeGroup;
+  }
+
   startActivePath() {
     if (!this.activePoints || this.activePath) return;
     if (this.activeHighlight) { this.syncHighlights(); return; }
@@ -3730,7 +3831,7 @@ class GraphiteView extends (FileView || TextFileView) {
       ? new InkOutlinePath(this.activePoints, this.activeDynamics.factors, this.activeInk.ink.width) : null;
     this.activePath = this.createActivePath(this.activePoints);
     this.paintedSamples=this.activePoints.length;
-    this.activeGroup.appendChild(this.activePath);
+    this.activeSurface().appendChild(this.activePath);
   }
 
   enterPieMode() {
@@ -3743,7 +3844,7 @@ class GraphiteView extends (FileView || TextFileView) {
     // Restore any tool preview without releasing the menu's contact capture.
     this.toolHost?.cancelGesture({ releasePointer: false });
     this.clearErasePreview();
-    if (this.activeRenderFrame !== null) cancelAnimationFrame(this.activeRenderFrame);
+    if (this.activeRenderFrame !== null) this.cancelRenderFrame(this.activeRenderFrame);
     this.activeRenderFrame = null;
     if (this.activePath && this.activePath.parentNode) {
       this.activePath.parentNode.removeChild(this.activePath);
@@ -4090,7 +4191,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const erasePoints = this.activeErasePoints;
     this.activeEraseState = null;
     this.clearErasePreview();
-    if (this.activeRenderFrame !== null) cancelAnimationFrame(this.activeRenderFrame);
+    if (this.activeRenderFrame !== null) this.cancelRenderFrame(this.activeRenderFrame);
     this.activeRenderFrame = null;
     const points = this.activePoints;
     const prepared = this.preparedInk;
@@ -4131,10 +4232,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.activePointerId = null;
     this.activePointerSample = null;
     this.svg.classList.remove("is-drawing", "is-pie");
-
-    if (path && path.parentNode) {
-      path.parentNode.removeChild(path);
-    }
 
     if (pointerId !== null && this.svg.hasPointerCapture(pointerId)) {
       this.svg.releasePointerCapture(pointerId);
@@ -4177,6 +4274,9 @@ class GraphiteView extends (FileView || TextFileView) {
       }
     }
 
+    // An adopted path has already moved to the wet or compiled layer. Only
+    // retire a temporary preview after the permanent representation exists.
+    if(path && (path.parentNode===this.activeGroup || path.parentNode===this.penGroup))path.remove();
     this.engine.endRecognitionBatch();
     this.updateHint();
     this.resumeRecognition();
@@ -4591,6 +4691,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   syncRecognitionFields({previous,next}) {
+    this.inkTiles?.invalidate();
     const {content}=this.engine.document,ink=this.viewportScheduler.ink;
     const retained=ink && new Set();
     if(ink)for(const node of next)for(const stroke of node.strokes){
@@ -5299,6 +5400,9 @@ class GraphiteView extends (FileView || TextFileView) {
 
   clear() {
     this.resetDocumentInput();
+    this.inkTiles?.reset(false);
+    this.viewportScheduler?.cancelWindowWork();
+    this.cameraState=null;this.cameraStamp=undefined;
     this.cancelQueuedSave();
     this.ellipseMotion.clear();
     this.opening?.session?.close();
@@ -5331,6 +5435,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.nodeGroup) emptyElement(this.nodeGroup);
     if (this.wetGroup) emptyElement(this.wetGroup);
     if (this.activeGroup) emptyElement(this.activeGroup);
+    if (this.penGroup) emptyElement(this.penGroup);
     this.highlightRenderer?.clear();
     this.renderedNodes.clear();
     this.pathCache.clear();this.strokePaths.clear();this.inkPaints?.reset();
@@ -5346,7 +5451,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.flashcards?.cancelContact();
     if(this.strokeLinks)this.strokeLinks.contact=null;
     this.clearErasePreview();
-    if (this.activeRenderFrame !== null) cancelAnimationFrame(this.activeRenderFrame);
+    if (this.activeRenderFrame !== null) this.cancelRenderFrame(this.activeRenderFrame);
     this.activeRenderFrame = null;
     this.drawing = false;
     this.pressMode = null;
