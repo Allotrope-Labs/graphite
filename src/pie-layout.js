@@ -1,17 +1,18 @@
+const { tr } = require("../engine/i18n");
 const ACTIONS = Object.freeze({
-  transform: { label: "Трансформация", shortLabel: "Трансформ.", icon: "move", toolId: "transform" },
-  scissors: { label: "Ножницы", icon: "scissors", toolId: "scissors" },
-  paperclip: { label: "Скрепка", icon: "paperclip", toolId: "paperclip" },
-  spacing: { label: "Раздвинуть", icon: "between-horizontal-start", toolId: "spacing" },
-  "highlighter-pen": { label: "Текстовыделитель", shortLabel: "Маркер", icon: "highlighter", penId: "highlighter-pen" },
-  "comment-pen": { label: "Перо комментариев", shortLabel: "Коммент.", icon: "message-square", penId: "comment-pen" },
-  "accent-pen": { label: "Акцентная ручка", shortLabel: "Акцент", icon: "pen-line", penId: "accent-pen" },
-  "primary-pen": { label: "Основная ручка", shortLabel: "Основная", icon: "pen-line", penId: "primary-pen" },
-  width: { label: "Ширина", icon: "width", settingId: "width" },
-  smoothing: { label: "Сглаживание", shortLabel: "Сглажив.", icon: "smoothing", settingId: "smoothing" },
-  color: { label: "Цвет", icon: "palette", settingId: "color" },
-  penType: { label: "Вид пера", icon: "pen-tool", settingId: "penType" },
-  noti: { label: "Noti", icon: "noti", description: "Say hello to Graphite’s cat." }
+  transform: { get label() { return tr("Трансформация", "Transform"); }, get shortLabel() { return tr("Трансформ.", "Transform"); }, icon: "move", toolId: "transform" },
+  scissors: { get label() { return tr("Ножницы", "Scissors"); }, icon: "scissors", toolId: "scissors" },
+  paperclip: { get label() { return tr("Скрепка", "Paperclip"); }, icon: "paperclip", toolId: "paperclip" },
+  spacing: { get label() { return tr("Раздвинуть", "Split"); }, icon: "between-horizontal-start", toolId: "spacing" },
+  "highlighter-pen": { get label() { return tr("Текстовыделитель", "Highlighter"); }, get shortLabel() { return tr("Маркер", "Highlight"); }, icon: "highlighter", penId: "highlighter-pen" },
+  "comment-pen": { get label() { return tr("Перо комментариев", "Whisper Ink"); }, get shortLabel() { return tr("Коммент.", "Whisper Ink"); }, icon: "message-square", penId: "comment-pen" },
+  "accent-pen": { get label() { return tr("Акцентная ручка", "Accent pen"); }, get shortLabel() { return tr("Акцент", "Accent"); }, icon: "pen-line", penId: "accent-pen" },
+  "primary-pen": { get label() { return tr("Основная ручка", "Main pen"); }, get shortLabel() { return tr("Основная", "Main"); }, icon: "pen-line", penId: "primary-pen" },
+  width: { get label() { return tr("Ширина", "Width"); }, icon: "width", settingId: "width" },
+  smoothing: { get label() { return tr("Сглаживание", "Smoothing"); }, get shortLabel() { return tr("Сглажив.", "Smooth"); }, icon: "smoothing", settingId: "smoothing" },
+  color: { get label() { return tr("Цвет", "Color"); }, icon: "palette", settingId: "color" },
+  penType: { get label() { return tr("Вид пера", "Pen type"); }, icon: "pen-tool", settingId: "penType" },
+  noti: { label: "Noti", icon: "noti", get description() { return tr("Поздоровайтесь с котом Graphite.", "Say hello to Graphite’s cat."); } }
 });
 const SIX_IDS = ["top","upper-right","lower-right","bottom","lower-left","upper-left"];
 const EIGHT_IDS = ["top","upper-right","right","lower-right","bottom","lower-left","left","upper-left"];
@@ -42,7 +43,9 @@ function layoutSectors(layout, page = "tools") {
   return layout.profiles[layout.count][page].map((actionId,index) => ({
     id: ids[index], angle: -90 + index * 360 / layout.count, halfAngle: 180 / layout.count,
     tone: layout.count === 6 ? [1,2,3,1,3,2][index] : index % 3 + 1,
-    actionId, ...(ACTIONS[actionId] || { label: "Пусто", icon: "", reserved: true })
+    actionId, ...(ACTIONS[actionId] || { icon: "", reserved: true }),
+    get label() { return ACTIONS[actionId]?.label || tr("Пусто", "Empty"); },
+    get shortLabel() { return ACTIONS[actionId]?.shortLabel; }
   }));
 }
 module.exports = { PIE_ACTIONS: ACTIONS, DEFAULT_LAYOUT, SIX_IDS, EIGHT_IDS,

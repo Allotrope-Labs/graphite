@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 // UTF-16 offsets refer to the prepared string used for splicing. The exact
 // adapter text is retained separately for the comparison inside process().
 // Only scan new images, after JSON.parse has validated the full grammar.
@@ -18,7 +19,7 @@ function fields(text, start) {
     const keyStart = i;
     string();
     const key = JSON.parse(text.slice(keyStart, i));
-    if (result.has(key)) throw new Error('Повторяющееся поле в настройках Graphite');
+    if (result.has(key)) throw new Error(tr("Повторяющееся поле в настройках Graphite", "Duplicate field in Graphite settings"));
     space(); i++; space();
     const from = i;
     let depth = 0;
@@ -80,7 +81,7 @@ class PenFile {
     if (text === this.image?.text) return this.image.raw;
     const offset = text.charCodeAt(0) === 0xfeff ? 1 : 0;
     const raw = JSON.parse(text.slice(offset));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Некорректный файл настроек Graphite');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(tr("Некорректный файл настроек Graphite", "Invalid Graphite settings file"));
     const large = text.length >= 256 * 1024 && (raw.symbols?.samples?.length || raw.symbols?.debugSamples?.length);
     const prepared = large ? text.slice(0,offset) + compactCalibration(text.slice(offset)) : text;
     const pen = fields(prepared, offset).get('penSettings');
@@ -111,12 +112,12 @@ class PenFile {
       result = await this.adapter.process(this.path, current => {
         if (this.image !== base || current !== base.text) {
           conflict = true;
-          throw new Error('Настройки изменились во время записи');
+          throw new Error(tr("Настройки изменились во время записи", "Settings changed while Graphite was saving them."));
         }
         submitted = true;
         return text;
       });
-      if (!submitted || result !== text) throw new Error('Не удалось подтвердить запись настроек пера');
+      if (!submitted || result !== text) throw new Error(tr("Не удалось подтвердить запись настроек пера", "Couldn’t confirm that your pen settings were saved."));
     } catch (error) {
       if (conflict) return 'retry';
       if (!submitted) throw error;
@@ -125,7 +126,7 @@ class PenFile {
       try { actual = await this.adapter.read(this.path); }
       catch (cause) {
         this.image = null;
-        throw Object.assign(new Error('Не удалось проверить запись. Откройте настройки Graphite для повторной проверки.', {cause}), {code:'SETTINGS_UNVERIFIED'});
+        throw Object.assign(new Error(tr("Не удалось проверить запись. Откройте настройки Graphite для повторной проверки.", "Couldn’t verify the save. Open Graphite settings to check again."), {cause}), {code:'SETTINGS_UNVERIFIED'});
       }
       if (actual === base.text) throw error;
       if (actual !== text) return 'retry';

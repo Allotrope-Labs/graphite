@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const {check,bytes,exact}=require('../../engine/storage/primitives');
 const {readBytes,imageHash}=require('./source');
 const idPattern=/^\d+-[0-9a-f-]+$/;
@@ -10,16 +11,16 @@ class RecoveryStore {
   }
   async init(){
     const a=this.adapter;
-    check(a?.writeBinary&&a.readBinary&&a.write&&a.read&&a.exists&&a.mkdir,'Резервирование недоступно','IO');
+    check(a?.writeBinary&&a.readBinary&&a.write&&a.read&&a.exists&&a.mkdir,tr("Резервирование недоступно", "Backups are unavailable."),'IO');
     if(!await a.exists(this.root))try{await a.mkdir(this.root);}catch(e){if(!await a.exists(this.root))throw e;}
   }
-  path(id,ext){check(idPattern.test(id),'Неизвестная копия');return `${this.root}/${id}.${ext}`;}
+  path(id,ext){check(idPattern.test(id),tr("Неизвестная копия", "Unknown backup"));return `${this.root}/${id}.${ext}`;}
   async record(info,status){
     const entry={...info,status},raw=JSON.stringify(entry),a=this.adapter;
     // Separate immutable prepared record and completion receipt. A crash
     // while publishing a receipt cannot erase the original recovery data.
     const path=this.path(entry.id,status==='prepared'?'json':'done');
-    await a.write(path,raw);check(await a.read(path)===raw,'Не удалось проверить журнал','IO');
+    await a.write(path,raw);check(await a.read(path)===raw,tr("Не удалось проверить журнал", "Couldn’t verify the log."),'IO');
     return entry;
   }
   async prepare(file,data,after,kind='save',operation,sourceHash){
@@ -31,7 +32,7 @@ class RecoveryStore {
   }
   async read(entry){
     const data=bytes(await this.adapter.readBinary(this.path(entry.id,'bak')));
-    check(data.length===entry.size&&await imageHash(data)===entry.before,'Повреждена резервная копия','HASH');return data;
+    check(data.length===entry.size&&await imageHash(data)===entry.before,tr("Повреждена резервная копия", "The backup is damaged."),'HASH');return data;
   }
   async list(){
     const a=this.adapter;if(!a?.list||!await a.exists(this.root))return [];

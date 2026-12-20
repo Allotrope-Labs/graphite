@@ -1,3 +1,4 @@
+const { tr } = require("../i18n");
 const {check,bytes,utf8,text,checkJSONTokens,sha,compress,inflate,equal,equalTree,join,MAGIC}=require('./primitives');
 const {readDocument,openDocument}=require('./reader');
 const {encodeDocument}=require('./writer');
@@ -18,7 +19,7 @@ async function compare(input,format,signal){
       if(mode===format){chosen=result.bytes;compacted=result.stats.compacted;}
     }
   }
-  check(chosen,'Невозможно записать выбранный формат','UNSUPPORTED');
+  check(chosen,tr("Невозможно записать выбранный формат", "Graphite can’t save in the selected format."),'UNSUPPORTED');
   const skip=from===format&&(from==='json'||opened.major===2&&chosen.length>=input.length);
   return {from,sizes,compacted,skip,targetBytes:skip?input.length:chosen.length,after:await sha(skip?input:chosen)};
 }
@@ -48,7 +49,7 @@ async function codecJob({task,input,format,profile,preserveGeometry},previous,si
   const tree=await readDocument(input,{signal});
   let result;
   if(format==='grph'||format==='compact'){
-    check(typeof CompressionStream==='function'&&typeof DecompressionStream==='function','Требуется поддержка gzip','UNSUPPORTED');
+    check(typeof CompressionStream==='function'&&typeof DecompressionStream==='function',tr("Требуется поддержка gzip", "This operation requires gzip support."),'UNSUPPORTED');
     result=await encodeDocument(tree,{signal,previous,verify:true,profile:format==='compact'?'compact':profile,preserveGeometry});
   }else{
     check(format==='json','Unknown output format');
@@ -60,7 +61,7 @@ async function codecJob({task,input,format,profile,preserveGeometry},previous,si
   const projection=tagProjection(tree);
   if(task==='convert'&&format==='json'){
     const restored=await readDocument(result.bytes,{signal});
-    check(equalTree(restored,tree)&&equalTree(projection,tagProjection(restored)),'Расхождение после преобразования');
+    check(equalTree(restored,tree)&&equalTree(projection,tagProjection(restored)),tr("Расхождение после преобразования", "The converted file didn’t match the original."));
   }
   return {...result,projection,schema:tree.version};
 }

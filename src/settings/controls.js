@@ -1,5 +1,6 @@
+const { tr } = require("../../engine/i18n");
 const { get } = require("./normalize");
-const { presentation, dependency, APPLY_LABELS, defaultLabel } = require("./presentation");
+const { presentation, dependency, defaultLabel } = require("./presentation");
 const { OptionPicker } = require("./option-picker");
 const { decorateLabel } = require("./beta-icon");
 
@@ -12,15 +13,16 @@ function settingRow(Setting,panel,label,description,type) {
 }
 
 function addControl(modal, panel, descriptor, Setting) {
+  const { APPLY_LABELS } = require('./presentation');
   const d=presentation(descriptor),setting=settingRow(Setting,panel,d.label,d.description,d.type);
   const label=decorateLabel(setting.nameEl,d);
   const row=setting.settingEl;row.dataset.setting=d.id;
   const controls=setting.controlEl,details=modal.el("details",setting.infoEl,"graphite-setting-details");
-  modal.el("summary",details,"","Подробнее");modal.el("p",details,"graphite-setting-help",d.help);
+  modal.el("summary",details,"",tr("Подробнее", "Learn more"));modal.el("p",details,"graphite-setting-help",d.help);
   const storage=modal.store.deviceStorage;
-  const scope=d.scope!=="device"?"Общее для хранилища":d.id.startsWith('input.') && storage.scope==='vault'
-    ? 'Только на время работы плагина: локальное хранилище недоступно' : storage.label;
-  const meta=modal.el("p",details,"graphite-setting-meta",`По умолчанию: ${defaultLabel(d)} · ${APPLY_LABELS[d.apply]}. ${scope}.`);
+  const scope=d.scope!=="device"?tr("Общее для хранилища", "Shared across this vault"):d.id.startsWith('input.') && storage.scope==='vault'
+    ? tr("Только на время работы плагина: локальное хранилище недоступно", "For this session only. Local storage is unavailable") : storage.label;
+  const meta=modal.el("p",details,"graphite-setting-meta",tr("По умолчанию: {0} · {1}. {2}.", "Default: {0} · {1}. {2}.", defaultLabel(d), APPLY_LABELS[d.apply], scope));
   meta.id=`graphite-setting-help-${d.id.replace(/\./g,"-")}`;
   const reason=modal.el("p",setting.infoEl,"graphite-setting-dependency");reason.hidden=true;
   let input,component,number,reset,selectOptions;
@@ -68,7 +70,7 @@ function addControl(modal, panel, descriptor, Setting) {
     return saving.then(ok=>{
       if(!ok||modal.closed)return ok;
       const after=modal.store.confirmed.pieMenu;
-      if(d.id.startsWith("pieMenu.")&&((d.id!=="pieMenu.fastMs"&&after.fastMs!==before.fastMs)||(d.id!=="pieMenu.maxPressure"&&after.maxPressure!==before.maxPressure)))modal.announce("Связанные значения давления и времени скорректированы автоматически.");
+      if(d.id.startsWith("pieMenu.")&&((d.id!=="pieMenu.fastMs"&&after.fastMs!==before.fastMs)||(d.id!=="pieMenu.maxPressure"&&after.maxPressure!==before.maxPressure)))modal.announce(tr("Связанные значения давления и времени скорректированы автоматически.", "Graphite adjusted the related pressure and timing settings automatically."));
       return ok;
     });
   };
@@ -86,8 +88,8 @@ function addControl(modal, panel, descriptor, Setting) {
     number.addEventListener("keydown",event=>{if(event.key==="Enter"&&valid()){event.preventDefault();save(Number(number.value));}});
   }
   const resetValue=()=>{if(!modal.closed&&!modal.store.readOnly){entry.cancel();save(d.default);}};
-  setting.addExtraButton(button=>{reset=button;button.setIcon("rotate-ccw").setTooltip(`Сбросить: ${d.label}`).onClick(resetValue);});
-  reset.extraSettingsEl.classList.add("graphite-settings-reset-value");reset.extraSettingsEl.setAttribute("aria-label",`Сбросить: ${d.label}`);reset.extraSettingsEl.setAttribute("role","button");entry.reset=reset;
+  setting.addExtraButton(button=>{reset=button;button.setIcon("rotate-ccw").setTooltip(tr("Сбросить: {0}", "Reset {0}", d.label)).onClick(resetValue);});
+  reset.extraSettingsEl.classList.add("graphite-settings-reset-value");reset.extraSettingsEl.setAttribute("aria-label",tr("Сбросить: {0}", "Reset {0}", d.label));reset.extraSettingsEl.setAttribute("role","button");entry.reset=reset;
   if(reset.extraSettingsEl.tabIndex<0){reset.extraSettingsEl.tabIndex=0;reset.extraSettingsEl.addEventListener("keydown",event=>{if(!event.defaultPrevented&&(event.key==="Enter"||event.key===" ")){event.preventDefault();resetValue();}});}
   entry.refresh=()=>{const message=dependency(d,modal.store.value);reason.textContent=message;reason.hidden=!message;row.classList.toggle("is-dependent",!!message);row.classList.toggle("is-failed",modal.failed.has(d.id));row.classList.toggle("is-modified",JSON.stringify(get(modal.store.value,d.id))!==JSON.stringify(d.default));};
   return entry;

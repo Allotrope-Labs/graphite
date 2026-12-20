@@ -1,3 +1,4 @@
+const { tr } = require("./i18n");
 // Version-pinned defaults also describe legacy files whose field options were
 // never serialized. Do not replace these with a mutable plugin preference.
 const FIELD_DEFAULTS = Object.freeze({ cellSize: 32, paddingCells: 0, smoothingCells: 2,
@@ -26,7 +27,7 @@ function readFieldProfile(raw) {
   if (!raw || raw.version !== 1 || FIELD_KEYS.some(key => !Number.isFinite(raw[key]) ||
       raw[key] < LIMITS[key][0] || raw[key] > LIMITS[key][1] ||
       (["paddingCells","smoothingCells","blockingMaxGapCells"].includes(key) && !Number.isInteger(raw[key])))) {
-    throw new Error("Некорректный или неподдерживаемый профиль полей Graphite; исходный файл не изменён");
+    throw new Error(tr("Некорректный или неподдерживаемый профиль полей Graphite; исходный файл не изменён", "The drawing’s field settings are invalid or unsupported. The original file is intact."));
   }
   return fieldProfile(raw);
 }

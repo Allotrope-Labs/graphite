@@ -66,6 +66,37 @@ function harness(saved = {}, options = {}) {
   return {plugin,files,events,opened,TFolder,settings,context,notices,ready:()=>layoutReady.forEach(fn=>fn()),modalOpens:()=>modalOpens};
 }
 
+test('vault language survives reload and relabels registered commands and the settings tab in place',async()=>{
+  const {setLanguage}=require('../engine/i18n');
+  const {plugin,settings}=harness({recognitionLanguage:'auto',commentVisibility:{'Заметки/Рисунок.gph':true}});
+  // Obsidian may namespace and return the very object it receives.
+  plugin.addCommand=command=>{
+    command.id=`graphite-files:${command.id}`;command.name=`Graphite: ${command.name}`;
+    plugin.commands.push(command);return command;
+  };
+  try {
+    await plugin.onload();
+    const original=plugin.commands.map(({id,name})=>[id,name]);
+    const scissors=plugin.commands.find(command=>command.id==='graphite-files:tool-scissors');
+    const split=plugin.commands.find(command=>command.id==='graphite-files:tool-spacing'),callback=split.checkCallback;
+    plugin.tab.containerEl={empty(){},isConnected:true};plugin.tab.display();
+    expect(scissors.name).toBe('Graphite: Ножницы');expect(split.name).toBe('Graphite: Раздвинуть');
+    await plugin.updateSettings({language:'en'});
+    expect(split.name).toBe('Graphite: Split Tool');expect(split.checkCallback).toBe(callback);
+    expect(scissors.name).toBe('Graphite: Scissors');
+    expect(plugin.tab.containerEl.lang).toBe('en');expect(settings.at(-1).buttonText).toBe('Open');
+    expect(plugin.saved).toMatchObject({language:'en',recognitionLanguage:'auto',commentVisibility:{'Заметки/Рисунок.gph':true}});
+    const saved=plugin.saved;
+    await plugin.updateSettings({language:'ru'});
+    expect(plugin.commands.map(({id,name})=>[id,name])).toEqual(original);
+    expect(settings.at(-1).buttonText).toBe('Открыть');
+    const restarted=harness(saved).plugin;await restarted.onload();
+    expect(restarted.commands.find(command=>command.id==='tool-scissors').name).toBe('Scissors');
+    expect(restarted.commands.find(command=>command.id==='tool-spacing').name).toBe('Split Tool');
+    expect(restarted.settings.language).toBe('en');
+  } finally {setLanguage('ru');}
+});
+
 test('startup checks recovery copies silently unless reminders are enabled and copies need review',async()=>{
   async function start(saved,count){
     const h=harness(saved),{plugin}=h;

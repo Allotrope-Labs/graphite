@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const {segmented}=require('./option-picker');
 const {createAlternativeIndicator}=require('../alternative-menu');
 const {ContextMenu}=require('../context-menu');
@@ -25,13 +26,13 @@ function menuSideControl(host,panel,controls,d,onChange) {
     menu.setPage('root',{title,groups:[{items}]});
     return menu;
   }
-  const root=menu('Штрих',[
-    {action:'color',label:'Цвет',icon:'palette',next:true},
-    {action:'links',label:'Связи',icon:'link',next:true}
+  const root=menu(tr("Штрих", "Stroke"),[
+    {action:'color',label:tr("Цвет", "Color"),icon:'palette',next:true},
+    {action:'links',label:tr("Связи", "Links"),icon:'link',next:true}
   ]);
-  const child=menu('Цвет',[
-    {action:'blue',label:'Синий',color:'var(--color-blue)'},
-    {action:'green',label:'Зелёный',color:'var(--color-green)'}
+  const child=menu(tr("Цвет", "Color"),[
+    {action:'blue',label:tr("Синий", "Blue"),color:'var(--color-blue)'},
+    {action:'green',label:tr("Зелёный", "Green"),color:'var(--color-green)'}
   ]);
   const {setValue,destroy}=control;
   let previous;
@@ -41,7 +42,7 @@ function menuSideControl(host,panel,controls,d,onChange) {
     if(previous===value)return control;
     control.finish();
     const left=value==='left';
-    preview.setAttribute('aria-label',`Индикатор и вложенные меню ${left?'слева':'справа'} от штриха`);
+    preview.setAttribute('aria-label',tr("Индикатор и вложенные меню {0} от штриха", "Indicator and submenus {0} of the stroke", left?tr("слева", "to the left"):tr("справа", "to the right")));
     scene.classList.toggle('graphite-menu-left',left);
     if(previous){
       host.settle?.();

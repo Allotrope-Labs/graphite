@@ -1,3 +1,4 @@
+const { tr } = require("../i18n");
 const { bboxOfStrokes, computeBBox, pointToBBoxDistanceSq } = require("../geometry");
 const { isComment } = require("../comment-ink");
 const { visualInk, StrokeSpatialIndex } = require("../stroke-selection");
@@ -41,7 +42,7 @@ function sideMeasure(strokes, axis, boundary) {
 
 class SpacingSession {
   constructor(tools, point, options = {}) {
-    if (!point || ![point.x, point.y].every(Number.isFinite)) throw new Error("Некорректная граница раздвигания");
+    if (!point || ![point.x, point.y].every(Number.isFinite)) throw new Error(tr("Некорректная граница раздвигания", "Choose a valid starting point for the Split Tool."));
     this.tools = tools; this.engine = tools.engine; this.document = this.engine.document;
     this.point = { x: point.x, y: point.y }; this.before = this.document.captureHistoryState();
     this.nodes = this.document.nodes.slice(); this.wet = this.document.wetStrokes.slice();

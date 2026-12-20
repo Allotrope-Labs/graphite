@@ -1,3 +1,4 @@
+const { tr, localized } = require("../engine/i18n");
 const { PenPressureInput } = require("./pen-pressure");
 const { PieSectionButton } = require("./pie-section-button");
 const { PieMenuMotion } = require("./pie-menu-motion");
@@ -52,7 +53,7 @@ const SETTINGS_SECTORS = layoutSectors(null,"settings");
 // or setting action of the sector in front of it. Paths are prepared off input.
 const RESET_TARGETS = SETTINGS_SECTORS.filter(sector => PEN_RESET_FIELDS.includes(sector.settingId)).map(sector => Object.freeze({
   id: `reset-${sector.settingId}`, resetId: sector.settingId, sectorId: sector.id,
-  label: sector.label, shortLabel: sector.shortLabel || sector.label, angle: sector.angle,
+  get label(){return sector.label;}, get shortLabel(){return sector.shortLabel || sector.label;}, angle: sector.angle,
   compactPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_COMPACT_RADIUS),
   expandedPath: sectorPath(sector.angle, RESET_INNER_RADIUS, RESET_EXPANDED_RADIUS)
 }));
@@ -64,7 +65,7 @@ function customReset(target, settings, defaults = PEN_DEFAULTS) {
 
 function pieSectorForPen(sector, penId) {
   return (sector?.penId === "accent-pen" && penId === "accent-pen") || (sector?.penId === "comment-pen" && penId === "comment-pen") || (sector?.penId === "highlighter-pen" && penId === "highlighter-pen")
-    ? { ...sector, label: "Основная ручка", shortLabel: "Основная", icon: "pen-line", penId: "primary-pen" }
+    ? { ...sector, label: tr("Основная ручка", "Main pen"), shortLabel: tr("Основная", "Main"), icon: "pen-line", penId: "primary-pen" }
     : sector;
 }
 
@@ -78,13 +79,22 @@ function pieAction(sector) {
   return null;
 }
 
+// Short names fit inside the ring; the accessible description stays unabbreviated.
+const sectorColors = localized(() => ({
+  accent:tr("Акцент", "Accent"), red:tr("Красный", "Red"), orange:tr("Оранжевый", "Orange"),
+  yellow:tr("Жёлтый", "Yellow"), green:tr("Зелёный", "Green"), cyan:tr("Бирюзовый", "Cyan"),
+  blue:tr("Синий", "Blue"), purple:tr("Фиолетовый", "Purple"), pink:tr("Розовый", "Pink")
+}));
+const compactColors = localized(() => ({
+  orange:tr("Оранж.", "Orange"), cyan:tr("Бирюз.", "Cyan"), purple:tr("Фиолет.", "Purple"),
+  muted:tr("Приглуш.", "Muted"), faint:tr("Второст.", "Faint")
+}));
 function settingSectorLabel(definition, settings) {
   const normalized = normalizePenSettings(settings);
   const detail = definition.settingId === "width" ? `${normalized.width} px` : definition.settingId === "smoothing" ? `${normalized.smoothing}%`
-    : definition.settingId === "penType" ? normalized.penType === "handwriting" ? "Рукописное" : "Стандартное"
-    : definition.settingId === "color" ? normalized.color ? colorLabel(normalized.color).replace(/ темы$/, "") : "Основной" : null;
-  const compact = definition.settingId === "color" ? { "Оранжевый": "Оранж.", "Бирюзовый": "Бирюз.", "Фиолетовый": "Фиолет.",
-    "Приглушённый": "Приглуш.", "Второстепенный": "Второст." }[detail] : null;
+    : definition.settingId === "penType" ? normalized.penType === "handwriting" ? tr("Рукописное", "Handwriting") : tr("Стандартное", "Standard")
+    : definition.settingId === "color" ? normalized.color ? sectorColors()[normalized.color.role] || colorLabel(normalized.color) : tr("Основной", "Default") : null;
+  const compact = definition.settingId === "color" ? compactColors()[normalized.color?.role] : null;
   return detail ? { ...definition, detail: compact || detail, description: detail } : definition;
 }
 
@@ -869,7 +879,7 @@ class PressurePieMenu {
     page.badgeArtwork = createSvgElement(this.doc, "g", { id: `${this.holeId}-${section}-resets` }); page.badges.appendChild(page.badgeArtwork);
     for (const target of RESET_TARGETS) {
       const group = createSvgElement(this.doc, "g", { class: "graphite-pie-reset", "data-reset": target.resetId,
-        "aria-label": `Сбросить: ${target.label}` });
+        "aria-label": tr("Сбросить: {0}", "Reset {0}", target.label) });
       const shape = createSvgElement(this.doc, "path", { class: "graphite-pie-reset-shape", d: target.compactPath });
       shape.style.d = `path("${target.compactPath}")`;
       group.appendChild(shape);
@@ -880,7 +890,7 @@ class PressurePieMenu {
       group.appendChild(resetIcon);
       const position = polar(target.angle, RESET_LABEL_RADIUS + (target.angle === -90 ? 0 : target.angle < 0 ? -2 : 2));
       const label = createSvgElement(this.doc, "text", { class: "graphite-pie-reset-label", x: position.x, y: position.y - 6 });
-      label.textContent = "Сбросить"; group.appendChild(label);
+      label.textContent = tr("Сбросить", "Reset"); group.appendChild(label);
       const detail = createSvgElement(this.doc, "text", { class: "graphite-pie-reset-label graphite-pie-reset-detail", x: position.x, y: position.y + 7 });
       detail.textContent = target.shortLabel; group.appendChild(detail);
       const available = customReset(target, settings, normalizePenSettings(this.getPenDefaults?.()));
@@ -1520,7 +1530,7 @@ function createPiePointer(doc) {
 function createPieLayoutPreview(container,{layout,section="tools",setIcon,motionQuery,selected=0,pointer=false}={}) {
   const doc=container.ownerDocument,element=doc.createElement("div");
   element.className="graphite-pie graphite-layout-pie is-open";element.setAttribute("data-section",section);
-  const svg=createSvgElement(doc,"svg",{viewBox:"-112 -112 224 224",role:"group","aria-label":"Секторы раскладки Pie"});
+  const svg=createSvgElement(doc,"svg",{viewBox:"-112 -112 224 224",role:"group","aria-label":tr("Секторы раскладки Pie", "Pie menu sectors")});
   const defs=createSvgElement(doc,"defs"),holeId=`graphite-pie-editor-${++menuSequence}`;
   const clip=createSvgElement(doc,"clipPath",{id:holeId,clipPathUnits:"userSpaceOnUse"});
   clip.appendChild(createSvgElement(doc,"path",{d:annulusPath(INNER_RADIUS,240),"clip-rule":"evenodd"}));defs.appendChild(clip);svg.appendChild(defs);
@@ -1548,7 +1558,7 @@ function createPieLayoutPreview(container,{layout,section="tools",setIcon,motion
         slot.setAttribute("role","button");slot.setAttribute("tabindex",active?"0":"-1");slot.removeAttribute("aria-disabled");
         for(const node of [slot,content]){if(sector.reserved)node.setAttribute("data-reserved","true");else node.removeAttribute("data-reserved");}
         for(const [key,value]of [["data-tool",sector.toolId],["data-setting",sector.settingId]]){if(value)slot.setAttribute(key,value);else slot.removeAttribute(key);}
-        slot.setAttribute("aria-label",`Слот ${i+1}: ${sector.reserved?"Пусто":sector.label}`);
+        slot.setAttribute("aria-label",tr("Слот {0}: {1}", "Slot {0}: {1}", i+1, sector.reserved?tr("Пусто", "Empty"):sector.label));
       });
     }
     const page=renderer.pages.get(nextSection);preview.page=page;preview.slots=[...page.sectorEls.values()];preview.contents=[...page.contentEls.values()];select(index);

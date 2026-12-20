@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { normalizeStroke } = require("../engine/geometry");
 const { strokeIdentityIds } = require("../engine/stroke-identity");
 const { normalizeFlashcards, resolveOwner } = require("../engine/flashcards");
@@ -14,7 +15,7 @@ function areaStrokes(area) {
 function previewCardPolygons(data, payload, strokes, protectedView = true) {
   const cards = normalizeFlashcards(data.flashcards), polygons = [];
   if (protectedView && data.flashcards !== undefined && (!Array.isArray(data.flashcards) || cards.length !== data.flashcards.length))
-    throw Error("Не удалось проверить карточки");
+    throw Error(tr("Не удалось проверить карточки", "Couldn’t verify the flashcards"));
   if (!cards.length) return polygons;
   const byAlias = new Map(), matches = new Map();
   for (const card of cards) {
@@ -29,7 +30,7 @@ function previewCardPolygons(data, payload, strokes, protectedView = true) {
     if (!affected.size) return;
     const candidate = local ? stroke : normalizeStroke(stroke);
     if (!candidate || protectedView && candidate.primitive === "rectangle" && !rectanglePolygon(candidate))
-      throw Error("Не удалось проверить маску карточки");
+      throw Error(tr("Не удалось проверить маску карточки", "Couldn’t verify which part of the flashcard to hide"));
     for (const card of affected) matches.get(card)[local ? "local" : "other"].push(candidate);
   }
   for (const stroke of strokes) collect(stroke, true);
@@ -39,7 +40,7 @@ function previewCardPolygons(data, payload, strokes, protectedView = true) {
   for (const [card, { local, other }] of matches) {
     const owner = resolveOwner(card, local.concat(other));
     if (owner && local.includes(owner)) polygons.push(rectanglePolygon(owner));
-    else if (protectedView && (!owner || local.length)) throw Error("Не удалось проверить маску карточки");
+    else if (protectedView && (!owner || local.length)) throw Error(tr("Не удалось проверить маску карточки", "Couldn’t verify which part of the flashcard to hide"));
   }
   return polygons;
 }

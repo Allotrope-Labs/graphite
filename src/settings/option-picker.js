@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 let sequence=0;
 const { HudButtonInput } = require("../hud-button-input");
 const { playMenuExit, finishMenuExits } = require("../menu-motion");
@@ -15,7 +16,7 @@ class OptionPicker {
   }
   setOptions(options) { this.options=options;this.setValue(this.value);if(this.popup)this.close(false);return this; }
   renderIcon(element,option) { element.replaceChildren();const artwork=option&&this.createIcon?.(option,this.doc);if(artwork)element.appendChild(artwork);else if(option?.icon)this.setIcon?.(element,option.icon);element.hidden=!element.firstChild; }
-  setValue(value) { this.value=String(value??"");const option=this.options.find(item=>String(item.value)===this.value);this.text.textContent=option?.label||"Пусто";this.renderIcon(this.icon,option);return this; }
+  setValue(value) { this.value=String(value??"");const option=this.options.find(item=>String(item.value)===this.value);this.text.textContent=option?.label||tr("Пусто", "Empty");this.renderIcon(this.icon,option);return this; }
   setDisabled(disabled) { this.button.disabled=disabled;if(disabled)this.close(false);return this; }
   open(direction=1) {
     if(this.button.disabled||this.popup)return;

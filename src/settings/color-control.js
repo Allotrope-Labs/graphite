@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { ColorPicker, createPreferenceColorTarget } = require("../colors/picker");
 const { colorLabel } = require("../../engine/color-values");
 const { themeCSS, resolveCSSColor } = require("../colors/theme-palette");
@@ -16,15 +17,15 @@ class SettingsColorControl {
     if(descriptor.inherit){
       this.element.classList.add("has-link");
       this.link=modal.writeButton(this.element,"",()=>this.toggleLink(),"graphite-settings-color-link");
-      this.inheritLabel=descriptor.inherit==="appearance.accent"?"Из акцента интерфейса":"Из основного режима";
-      this.link.setAttribute("aria-label",`Привязать ${this.inheritLabel.toLocaleLowerCase()}: ${descriptor.label}`);this.link.setAttribute("title",`Привязать ${this.inheritLabel.toLocaleLowerCase()}`);
+      this.inheritLabel=descriptor.inherit==="appearance.accent"?tr("Из акцента интерфейса", "Interface accent"):tr("Из основного режима", "Main page color");
+      this.link.setAttribute("aria-label",tr("Привязать {0}: {1}", "Use the {0} for {1}", this.inheritLabel.toLocaleLowerCase(), descriptor.label));this.link.setAttribute("title",tr("Привязать {0}", "Use the {0}", this.inheritLabel.toLocaleLowerCase()));
       const icon=modal.el("span",this.link);icon.setAttribute("aria-hidden","true");modal.setIcon?.(icon,"link");
     }
   }
   current() { const d=this.descriptor,a=this.modal.store.value.appearance;return d.id.startsWith("appearance.pie.")?pieColor(a,d.id.split(".")[2],d.id.split(".").at(-1)):this.value; }
   css() { return themeCSS(this.modal.contentEl,this.current())|| (this.descriptor.id.startsWith("appearance.pie.")?PIE_FALLBACKS[this.descriptor.id.split(".").at(-1)]:this.descriptor.id==="appearance.accent"?"var(--interactive-accent)":"var(--text-normal)"); }
   setValue(value) {
-    this.value=value;this.label.textContent=this.descriptor.inherit&&value==null?this.inheritLabel:value?colorLabel(value):"По теме";
+    this.value=value;this.label.textContent=this.descriptor.inherit&&value==null?this.inheritLabel:value?colorLabel(value):tr("По теме", "Theme default");
     this.sample.style.backgroundColor=this.css();
     this.link?.setAttribute("aria-pressed",String(value==null));
     if(this.picker?.session)this.picker.refreshTarget();return this;
@@ -41,10 +42,10 @@ class SettingsColorControl {
     this.picker=new ColorPicker(view);
     const target=createPreferenceColorTarget({getValue:()=>this.current()||resolveCSSColor(m.contentEl,this.css()),isValid:()=>!m.closed&&!m.store.readOnly,
       preview:(value,{continuous=false}={})=>m.previewPreference(this.descriptor.id,value,{immediate:true,continuous}),cancel:()=>m.previewPreference(this.descriptor.id,undefined),
-      commit:value=>this.onChange(value??this.descriptor.default),onError:()=>m.announce("Не удалось сохранить цвет. Повторите сохранение внизу окна.")});
+      commit:value=>this.onChange(value??this.descriptor.default),onError:()=>m.announce(tr("Не удалось сохранить цвет. Повторите сохранение внизу окна.", "Couldn’t save this color. Choose Try again at the bottom of the window."))});
     target.shouldCommit=value=>value!=null&&get(m.store.value,this.descriptor.id)==null;
     this.picker.openTarget(target,{anchor:this.button.getBoundingClientRect?.(),viewport:{left:0,top:0,right:m.ownerWin.innerWidth,bottom:m.ownerWin.innerHeight},label:this.descriptor.label,onClose:()=>this.release()});
-    this.picker.element.classList.add("graphite-settings-color-editor");this.picker.element.setAttribute("aria-modal","true");this.picker.resetButton.textContent=this.descriptor.inherit?`Привязать ${this.inheritLabel.toLocaleLowerCase()}`:"Вернуть цвет по умолчанию";
+    this.picker.element.classList.add("graphite-settings-color-editor");this.picker.element.setAttribute("aria-modal","true");this.picker.resetButton.textContent=this.descriptor.inherit?tr("Привязать {0}", "Use the {0}", this.inheritLabel.toLocaleLowerCase()):tr("Вернуть цвет по умолчанию", "Restore default color");
     this.key=event=>{if(!event.defaultPrevented)this.keyDown(event);};m.ownerWin.addEventListener("keydown",this.key,true);
     this.resize=()=>{if(this.picker?.session){this.picker.session.viewport={left:0,top:0,right:m.ownerWin.innerWidth,bottom:m.ownerWin.innerHeight};this.picker.alignToParent();}};m.ownerWin.addEventListener("resize",this.resize);
   }

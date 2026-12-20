@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { InputCapabilities } = require('../input/input-trace');
 const { mapped } = require('../input/key-bindings');
 const { modified, composing, numpadNavigation } = require('../input/binding-codes');
@@ -6,13 +7,13 @@ const { modified, composing, numpadNavigation } = require('../input/binding-code
 // never creates a stroke or history entry, and does not retain the helper.
 function mountInputCheck(modal, group) {
   const actions = modal.el('div', group, 'graphite-input-check-actions');
-  modal.button(actions, 'Проверить перо', () => start('pen'));
-  modal.button(actions, 'Проверить сенсорный экран', () => start('touch'));
-  modal.button(actions, 'Записать события', () => {
+  modal.button(actions, tr("Проверить перо", "Test pen"), () => start('pen'));
+  modal.button(actions, tr("Проверить сенсорный экран", "Test touchscreen"), () => start('touch'));
+  modal.button(actions, tr("Записать события", "Record input"), () => {
     modal.afterClose = () => modal.plugin.inputDiagnosticCommand(true);
     modal.close();
   });
-  modal.el('p', group, 'graphite-settings-help', 'Проверки проходят в тестовом поле. Запись закроет настройки и соберёт события на активном холсте за 15 секунд.');
+  modal.el('p', group, 'graphite-settings-help', tr("Проверки проходят в тестовом поле. Запись закроет настройки и соберёт события на активном холсте за 15 секунд.", "Try your pen or touchscreen on the test pad. Recording closes settings and captures 15 seconds of input on the active canvas."));
   const pad = modal.el('div', group, 'graphite-input-check-pad');
   pad.tabIndex = 0;
   pad.setAttribute('role', 'group');
@@ -27,7 +28,7 @@ function mountInputCheck(modal, group) {
     pad.hidden = output.hidden = true;
   };
   const show = () => {
-    const native = modal.plugin.penPressureSource?.status || (modal.plugin.isWindowsNativeAvailable?.() ? 'выключен' : 'недоступен');
+    const native = modal.plugin.penPressureSource?.status || (modal.plugin.isWindowsNativeAvailable?.() ? tr("выключен", "off") : tr("недоступен", "unavailable"));
     const text = `${capabilities.summary(input)} · Windows Native: ${native}`;
     if (output.textContent !== text) output.textContent = text;
   };
@@ -38,8 +39,8 @@ function mountInputCheck(modal, group) {
     capabilities = new InputCapabilities();
     pad.hidden = output.hidden = false;
     pad.textContent = mode === 'pen'
-      ? 'Проведите линию с нажимом, нажмите кнопки в воздухе и при касании. Попробуйте обратный наконечник.'
-      : 'Коснитесь поля одним, двумя и тремя пальцами одновременно. Ниже показан максимум касаний.';
+      ? tr("Проведите линию с нажимом, нажмите кнопки в воздухе и при касании. Попробуйте обратный наконечник.", "Draw a line with varying pressure. Press the buttons while hovering and while touching the pad. Try the eraser end, too.")
+      : tr("Коснитесь поля одним, двумя и тремя пальцами одновременно. Ниже показан максимум касаний.", "Touch the pad with one finger, then two, then three at once. The highest count appears below.");
     pad.focus();
     show();
   }

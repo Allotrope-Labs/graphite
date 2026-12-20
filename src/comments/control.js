@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { HudButtonInput } = require("../hud-button-input");
 const SVG_NS = "http://www.w3.org/2000/svg";
 let nextId = 0;
@@ -10,7 +11,7 @@ class CommentControl {
     this.id = `graphite-comment-tip-${++nextId}`;
     const button = this.button = this.doc.createElement("button");
     button.type = "button"; button.className = "graphite-hud-button graphite-comments-toggle";
-    button.setAttribute("data-graphite-ui", "true"); button.setAttribute("aria-label", "Комментарии");
+    button.setAttribute("data-graphite-ui", "true");
     const icon = this.doc.createElementNS(SVG_NS, "svg");
     for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", width: 20, height: 20, fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false" })) icon.setAttribute(key, String(value));
     const path = d => { const el = this.doc.createElementNS(SVG_NS, "path"); el.setAttribute("d", d); icon.appendChild(el); return el; };
@@ -57,14 +58,15 @@ class CommentControl {
     return !v.ready || v.penId === "comment-pen" || v.drawing || !!v.panState || !!v.toolHost?.busy || !!v.widthSession?.drag || !!v.flashcards?.busy;
   }
   text() { return this.view.penId === "comment-pen"
-    ? "Комментарии показаны на время работы пером. После смены пера вернётся прежняя видимость."
-    : this.view.commentsVisible ? "Скрыть комментарии" : "Показать комментарии"; }
+    ? tr("Комментарии показаны на время работы пером. После смены пера вернётся прежняя видимость.", "Whisper Ink stays visible while you write with it. Switch pens to go back to your previous setting.")
+    : this.view.commentsVisible ? tr("Скрыть комментарии", "Hide Whisper Ink") : tr("Показать комментарии", "Show Whisper Ink"); }
   sync() {
     if (this.destroyed) return;
     this.bindDocument();
     const has = this.view.engine.getContentStrokes().some(stroke => stroke.comment === true);
     if (!has && this.doc.activeElement === this.button) this.view.scrollEl.focus?.({ preventScroll: true });
     this.button.hidden = !has;
+    this.button.setAttribute("aria-label", tr("Комментарии", "Whisper Ink"));
     this.button.setAttribute("aria-pressed", String(this.view.commentsVisible));
     this.button.setAttribute("aria-disabled", String(this.view.penId === "comment-pen"));
     this.button.classList.toggle("is-visible", this.view.commentsVisible);

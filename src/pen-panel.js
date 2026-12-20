@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { playMenuEntrance, finishMenuEntrance, finishMenuMotion } = require("./menu-motion");
 
 // Single-contact, pen-first dialog shell. It owns an entire outside contact and
@@ -27,9 +28,9 @@ class PenPanel {
     this.element.setAttribute("role", "dialog"); this.element.setAttribute("aria-label", label); this.element.setAttribute("data-graphite-ui", "true"); this.element.tabIndex = -1;
     this.doc.body.appendChild(this.element);
     this.navigation = this.node("div", "graphite-picker-heading");
-    this.backButton = this.button("←", "back", this.navigation); this.backButton.setAttribute("aria-label", "Назад"); this.backButton.hidden = !parent;
+    this.backButton = this.button("←", "back", this.navigation); this.backButton.setAttribute("aria-label", tr("Назад", "Back")); this.backButton.hidden = !parent;
     this.node("strong", "", label, this.navigation);
-    this.button("×", "close", this.navigation).setAttribute("aria-label", "Закрыть панель");
+    this.button("×", "close", this.navigation).setAttribute("aria-label", tr("Закрыть панель", "Close panel"));
     this.element.addEventListener("click", event => { event.preventDefault(); event.stopImmediatePropagation?.(); if (!event.detail && !event.pointerType && this.win.performance.now() - (this.lastPointerAt ?? -Infinity) >= 750) { const button = event.target.closest?.("button"); if (button && !button.disabled) this.action(button.dataset.action); } });
     if (parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     return this.session;

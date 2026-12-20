@@ -1,12 +1,15 @@
 const { normalizeRecognition } = require("../../engine/recognition-options");
 const { samePenSettings } = require("../pen-settings");
 const { RECOGNITION_DEFAULTS } = require("../../engine/recognition-options");
+const { setLanguage } = require('../../engine/i18n');
 const same = (a,b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 // Presentation, recognition and hardware have distinct lifetimes. In
 // particular no preference notification reconfigures document field geometry.
 function applySettings(plugin, settings, paths) {
   const previous = plugin.settings;
+  const languageChanged = previous && previous.language !== settings.language;
+  setLanguage(settings.language);
   if (previous && paths && require('./pen-file').penOnly(paths)) {
     plugin.settings = plugin.debugSettings = plugin.savedData = settings;
     plugin.symbolSettings = settings.symbols;
@@ -34,7 +37,12 @@ function applySettings(plugin, settings, paths) {
       previewsChanged = true;
     }
   }
-  if (previewsChanged) plugin.backlinksAdapter?.refresh();
+  if (previewsChanged || languageChanged) plugin.backlinksAdapter?.refresh();
+  if (languageChanged) {
+    plugin.refreshCommandNames?.();
+    if (plugin.settingsTab?.containerEl?.isConnected) plugin.settingsTab.display();
+    plugin.symbolRecorder?.draw?.();
+  }
   const menusChanged = !previous || !same(previous.alternativeMenus,settings.alternativeMenus);
   if(previous?.quickSetupEnabled && !settings.quickSetupEnabled)plugin.onboardingCoordinator?.quickTip?.setPending(false);
   if (menusChanged) plugin.alternativeActions?.configure?.(settings.alternativeMenus);
@@ -44,7 +52,8 @@ function applySettings(plugin, settings, paths) {
     if (previous?.quickSetupEnabled!==settings.quickSetupEnabled) view?.syncQuickSetup?.(true);
     if (previous?.scratchSensitivity !== settings.scratchSensitivity) view?.engine?.setScratchSensitivity?.(settings.scratchSensitivity);
     if (previewsChanged && view?.strokeLinks?.preview?.readController) view.strokeLinks.hideHover();
-    if (previewsChanged) void view?.refreshProtectedView?.();
+    if (languageChanged) view?.refreshLanguage?.();
+    if (previewsChanged || languageChanged) void view?.refreshProtectedView?.();
     if(presentationChanged) view?.applyPreferences?.(settings);
     else if (previous.canvasCursorStyle !== settings.canvasCursorStyle || previous.beginnerMode !== settings.beginnerMode)
       view?.applyCanvasPreferences?.(settings);

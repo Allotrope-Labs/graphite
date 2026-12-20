@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { Modal, Notice } = require("obsidian");
 const { ALL_SYMBOLS, enabledSymbols } = require("../engine/symbol-catalog");
 const { MIN_EXAMPLES, sampleCounts, missingCalibration, cleanSample, exportSamples, importSamples } = require("../engine/symbol-templates");
@@ -16,7 +17,7 @@ class PenRecorder {
     this.svg = this.doc.createElementNS(NS, "svg");
     this.svg.setAttribute("viewBox", "0 0 384 240");
     this.svg.setAttribute("class", "graphite-recorder-pad");
-    this.svg.setAttribute("aria-label", "Поле записи символа пером. Завершите все штрихи и нажмите Сохранить пример.");
+    this.svg.setAttribute("aria-label", tr("Поле записи символа пером. Завершите все штрихи и нажмите Сохранить пример.", "Symbol practice pad. Finish drawing the symbol, then select Save sample."));
     this.svg.setAttribute("role", "img");
     container.appendChild(this.svg);
     this.render();
@@ -153,55 +154,55 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     this.stash();this.symbolPicker?.destroy();this.symbolPicker=null;for(const binding of this.bindings)binding.destroy();this.bindings=[];
     this.recorder?.destroy();this.recorder=null;this.saveButton=null;
     const el = this.contentEl; el.empty();
-    el.createEl("h2", { text: this.debug ? "Запись встроенной базы Graphite" : "Персональная калибровка символов" });
-    if (this.debug) el.createEl("p", { text: "Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера." });
-    if(!this.symbols.length){this.recordingSymbol=null;el.createEl("p",{cls:"graphite-settings-help",text:"Нет выбранных символов. Включите нужные категории и знаки в параметрах калибровки."});return;}
+    el.createEl("h2", { text: this.debug ? tr("Запись встроенной базы Graphite", "Record the built-in Graphite symbol library") : tr("Персональная калибровка символов", "Personal symbol calibration") });
+    if (this.debug) el.createEl("p", { text: tr("Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера.", "Draw 10–20 examples of each symbol by hand. Export them as JSON for default_templates.json. Vector templates don’t count as pen samples.") });
+    if(!this.symbols.length){this.recordingSymbol=null;el.createEl("p",{cls:"graphite-settings-help",text:tr("Нет выбранных символов. Включите нужные категории и знаки в параметрах калибровки.", "No symbols selected. Choose categories and symbols in the calibration settings first.")});return;}
     const counts = sampleCounts(this.samples);
     if (this.options.initialCalibration && !this.debug) {
       const progress = el.createEl("progress");
       progress.max = this.symbols.length * MIN_EXAMPLES;
       progress.value = this.symbols.reduce((sum, symbol) => sum + Math.min(MIN_EXAMPLES, counts.get(symbol) || 0), 0);
-      progress.setAttribute("aria-label", "Начальная калибровка символов");
+      progress.setAttribute("aria-label", tr("Начальная калибровка символов", "Initial symbol calibration"));
     }
     const current = this.symbols[this.index];
     const controls = el.createDiv({ cls: "graphite-recorder-symbol-row" });
     this.overlays ||= this.options.overlays || new SettingsOverlays(el);
-    this.symbolPicker=new OptionPicker(controls,{label:"Записываемый символ",options:this.symbols.map(symbol=>{
+    this.symbolPicker=new OptionPicker(controls,{label:tr("Записываемый символ", "Symbol to draw"),options:this.symbols.map(symbol=>{
       const count=counts.get(symbol)||0;
       return {value:symbol,label:`${symbol} · ${count < this.minimum ? `${count}/${this.minimum}` : `${count} ✓`}`};
     }),value:current,overlays:this.overlays,motionQuery:this.options.motionQuery,setIcon:this.options.setIcon,onChange:value=>{if(this.saving||this.readOnly)return;this.index=this.symbols.indexOf(value);this.draw();}});
     controls.createDiv({ cls: "graphite-recorder-glyph", text: current });
-    el.createEl("p", { text: current === "•" ? "Поставьте закрашенную точку в своём обычном размере. Её размер будет проверяться до нормализации."
-      : current === "◦" ? "Нарисуйте маленький пустой буллет в обычном размере; большой O или 0 — другой знак."
-      : current === "⇒" ? "Подходит и слитная стрелка, и ваше обычное написание =>. Чередуйте варианты."
-        : current === "↵" ? "Нарисуйте стрелку сверху вниз с поворотом направо. Наконечник смотрит вправо. Прежние записи с поворотом налево также узнаются."
-       : current === "√" ? "Нарисуйте корень одним непрерывным движением: вниз, длиннее вверх, затем вправо. Допустим короткий вводный штрих."
-       : current === "∞" ? "Нарисуйте горизонтальную восьмёрку одним движением, с пересечением в середине. Два отдельных кружка не подходят."
-      : current === "{" || current === "}" ? "Запишите эту сторону отдельно. Образцы другой скобки не отражаются автоматически."
-      : "Пишите в привычном размере: мелкая сетка — половина клетки, крупная — клетка 32 px. Не требуется обводить знак сверху." });
+    el.createEl("p", { text: current === "•" ? tr("Поставьте закрашенную точку в своём обычном размере. Её размер будет проверяться до нормализации.", "Draw a solid dot at your usual size. Graphite checks its size before scaling the sample.")
+      : current === "◦" ? tr("Нарисуйте маленький пустой буллет в обычном размере; большой O или 0 — другой знак.", "Draw a small hollow bullet at your usual size. A full-size O or 0 is a different symbol.")
+      : current === "⇒" ? tr("Подходит и слитная стрелка, и ваше обычное написание =>. Чередуйте варианты.", "Try alternating between a single, connected arrow and the way you usually write =>.")
+        : current === "↵" ? tr("Нарисуйте стрелку сверху вниз с поворотом направо. Наконечник смотрит вправо. Прежние записи с поворотом налево также узнаются.", "Draw down, then turn right. The arrowhead should point right. Graphite still recognizes older samples that turn left.")
+       : current === "√" ? tr("Нарисуйте корень одним непрерывным движением: вниз, длиннее вверх, затем вправо. Допустим короткий вводный штрих.", "Draw the square root sign in one stroke: down, farther up, then right. A short lead-in is fine.")
+       : current === "∞" ? tr("Нарисуйте горизонтальную восьмёрку одним движением, с пересечением в середине. Два отдельных кружка не подходят.", "Draw a sideways figure eight in one stroke, crossing in the middle. Two separate circles won’t work.")
+      : current === "{" || current === "}" ? tr("Запишите эту сторону отдельно. Образцы другой скобки не отражаются автоматически.", "Draw this brace separately. Graphite doesn’t mirror samples of the other brace.")
+      : tr("Пишите в привычном размере: мелкая сетка — половина клетки, крупная — клетка 32 px. Не требуется обводить знак сверху.", "Write at your usual size. Each large square is one grid cell (32 px), and each small square is half a cell across. No need to trace the symbol above.") });
     this.recorder = new PenRecorder(el, () => this.refreshAvailability());
     this.recordingSymbol=current;this.recorder.strokes=this.buffers.get(current)||[];this.recorder.render();
     const buttons = el.createDiv({ cls: "graphite-recorder-controls" });
     const button = (text, action,host=buttons) => { const item = host.createEl("button", { text });item.type="button";item.dataset.recorderAction=text;this.bindings.push(new HudButtonInput(item,{enabled:()=>!this.closed&&!this.saving&&!this.readOnly,activate:action}));return item; };
-    button("Убрать штрих", () => this.recorder.undo());
-    button("Очистить пример", () => this.recorder.clear());
-    this.saveButton = button("Сохранить пример", () => this.saveExample());
+    button(tr("Убрать штрих", "Undo last stroke"), () => this.recorder.undo());
+    button(tr("Очистить пример", "Clear sample"), () => this.recorder.clear());
+    this.saveButton = button(tr("Сохранить пример", "Save sample"), () => this.saveExample());
     this.saveButton.classList.add("mod-cta"); this.saveButton.disabled = true;
-    button("Предыдущий", () => { this.index = (this.index + this.symbols.length - 1) % this.symbols.length; this.draw(); });
-    button("Следующий", () => { this.index = (this.index + 1) % this.symbols.length; this.draw(); });
-    button("Следующий недостающий",()=>{const counts=sampleCounts(this.samples);for(let offset=1;offset<=this.symbols.length;offset++){const next=(this.index+offset)%this.symbols.length;if((counts.get(this.symbols[next])||0)<this.minimum){this.index=next;this.draw();break;}}});
-    button("Удалить последний пример", async () => {
+    button(tr("Предыдущий", "Previous"), () => { this.index = (this.index + this.symbols.length - 1) % this.symbols.length; this.draw(); });
+    button(tr("Следующий", "Next"), () => { this.index = (this.index + 1) % this.symbols.length; this.draw(); });
+    button(tr("Следующий недостающий", "Next missing sample"),()=>{const counts=sampleCounts(this.samples);for(let offset=1;offset<=this.symbols.length;offset++){const next=(this.index+offset)%this.symbols.length;if((counts.get(this.symbols[next])||0)<this.minimum){this.index=next;this.draw();break;}}});
+    button(tr("Удалить последний пример", "Delete last sample"), async () => {
       const key = this.sampleKey;
       const index = this.samples.findLastIndex((sample) => sample.symbol === current);
       if (index < 0) return;
       const samples = this.samples.slice(); samples.splice(index, 1);
       try { this.saving=true;this.refreshAvailability();await this.plugin.updateSymbolSettings({ [key]: samples }); this.draw(); }
-      catch (error) { new Notice(`Не удалось удалить пример: ${error.message}`); }
+      catch (error) { new Notice(tr("Не удалось удалить пример: {0}", "Couldn’t delete the sample: {0}", error.message)); }
       finally{this.saving=false;if(!this.closed){this.refreshSymbols();this.refreshAvailability();}}
     });
-    const files=el.createEl("details",{cls:"graphite-recorder-files"});files.createEl("summary",{text:"Импорт и экспорт образцов"});
-    button("Экспорт JSON", () => this.export(),files);
-    const input = files.createEl("input", { type: "file", attr: { accept: ".json,application/json", "aria-label": "Импорт JSON-базы" } });
+    const files=el.createEl("details",{cls:"graphite-recorder-files"});files.createEl("summary",{text:tr("Импорт и экспорт образцов", "Import and export samples")});
+    button(tr("Экспорт JSON", "Export JSON"), () => this.export(),files);
+    const input = files.createEl("input", { type: "file", attr: { accept: ".json,application/json", "aria-label": tr("Импорт JSON-базы", "Import JSON library") } });
     input.addEventListener("change", async () => {
       if(this.closed||this.readOnly||this.saving)return;
       if(!input.files?.[0])return;
@@ -214,11 +215,11 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
         const ids = new Set(this.samples.map((sample) => sample.id));
         await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(samples.filter((sample) => !ids.has(sample.id))) });
         this.draw();
-      } catch (error) { new Notice(`Не удалось импортировать базу: ${error.message}`); }
+      } catch (error) { new Notice(tr("Не удалось импортировать базу: {0}", "Couldn’t import the library: {0}", error.message)); }
       finally{this.saving=false;if(!this.closed){this.refreshSymbols();this.refreshAvailability();}}
     });
     if (!this.debug && !missingCalibration(this.settings).length) {
-      const finish = button("Завершить калибровку", () => this.close()); finish.classList.add("mod-cta");
+      const finish = button(tr("Завершить калибровку", "Finish calibration"), () => this.close()); finish.classList.add("mod-cta");
     }
     this.refreshAvailability();
     const focus=focusSymbol?this.symbolPicker.button:focusAction?[...el.querySelectorAll("button")].find(item=>item.dataset.recorderAction===focusAction):null;
@@ -230,7 +231,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     const symbol = this.symbols[this.index];
     const raw = { symbol, strokes: this.recorder.strokes, cellSize: 32 };
     const sample = cleanSample(raw, this.debug ? "recorded" : "personal");
-    if (!sample) { new Notice("Слишком большой или некорректный образец."); return; }
+    if (!sample) { new Notice(tr("Слишком большой или некорректный образец.", "This sample is too large or invalid.")); return; }
     this.saving = true;this.refreshAvailability();
     try {
       const key = this.sampleKey;
@@ -242,7 +243,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
         if (next >= 0) this.index = next;
       }
       if(!this.closed)this.draw();
-    } catch (error) { new Notice(`Не удалось сохранить пример: ${error.message}`); }
+    } catch (error) { new Notice(tr("Не удалось сохранить пример: {0}", "Couldn’t save the sample: {0}", error.message)); }
     finally {
       this.saving = false;
       if(!this.closed){this.refreshSymbols();this.refreshAvailability();}

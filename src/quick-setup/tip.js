@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const {vaultLocalStorage}=require('../settings/storage');
 const {playMenuEntrance,finishMenuEntrance}=require('../menu-motion');
 
@@ -28,8 +29,8 @@ class QuickSetupTip {
         !element.getClientRects().length || doc.hidden || !require('./button').available(view))return;
       const tip=view.hudEl.createDiv({cls:'graphite-quick-tip'});
       tip.setAttribute('role','status');
-      tip.createEl('strong',{text:'Быстрая настройка'});
-      tip.createSpan({text:'Здесь можно менять основные настройки, пока не подберёте удобное управление.'});
+      tip.createEl('strong',{text:tr("Быстрая настройка", "Quick setup")});
+      tip.createSpan({text:tr("Здесь можно менять основные настройки, пока не подберёте удобное управление.", "Try a few strokes, then come back here to fine-tune the controls until they feel just right.")});
       element.classList.add('is-pointed');
       const dismiss=button.cancelTip=()=>{
         doc.removeEventListener('pointerdown',dismiss,true);doc.removeEventListener('keydown',dismiss,true);

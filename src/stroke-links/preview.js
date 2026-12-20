@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { renderPreviewSnapshot } = require("../obsidian-files/static-preview");
 const { visibleInk, selectableInk } = require("../comments/visibility");
 const { strokeIdentityIds, resolvesStroke } = require("../../engine/stroke-identity");
@@ -26,7 +27,7 @@ class StrokeLinkPreview {
     const targets=visibleInk(view,allTargets).map(stroke=>({stroke,width:view.strokeWidth?.(stroke) ?? view.engine.widths.width(stroke)}))
       .map(item=>({...item,box:previewInkBounds(item.stroke,item.width,concealed)})).filter(item=>item.box);
     const element=doc.createElement("div");element.className="graphite-link-preview";
-    element.setAttribute("role","tooltip");element.setAttribute("aria-label","Предпросмотр ссылки");
+    element.setAttribute("role","tooltip");element.setAttribute("aria-label",tr("Предпросмотр ссылки", "Link preview"));
     const tags=view.engine.tags?.selection(link.sourceStrokeIds)||[];
     const exposed=link.hitId===undefined ? selectableInk(view,view.engine.links.resolve(link.sourceStrokeIds)).flatMap(strokeIdentityIds)
       : this.controller.exposedSources(link,link.hitId);
@@ -38,14 +39,14 @@ class StrokeLinkPreview {
         if(target.kind==='web'){
           const {host,path}=require('../../engine/web-links').webLabel(target);
           const row=doc.createElement('button');row.type='button';row.className='graphite-preview-site';row.dir='ltr';
-          row.textContent=`↗ ${host} · ${path} · Внешняя ссылка`;
-          row.setAttribute('aria-label',`Открыть ${host} в браузере · ${path}`);
+          row.textContent=tr("↗ {0} · {1} · Внешняя ссылка", "↗ {0} · {1} · External link", host, path);
+          row.setAttribute('aria-label',tr("Открыть {0} в браузере · {1}", "Open {0} in your browser · {1}", host, path));
           const open=this.controller.webAction(link.id,target,link.hitId);
           row.addEventListener('click',()=>{if(this.element===element)open();});list.appendChild(row);continue;
         }
         const row=doc.createElement("a");row.href="#";row.textContent=target.alias?`${target.alias} · ${target.linkText}`:target.linkText;
         const exists=view.app.metadataCache.getFirstLinkpathDest(target.linkText.split("#")[0],view.file?.path||"");
-        row.title=exists?target.linkText:"Файл не найден";
+        row.title=exists?target.linkText:tr("Файл не найден", "File not found");
         row.addEventListener("click",event=>{event.preventDefault();void view.app.workspace.openLinkText(target.linkText,view.file?.path||"",event.ctrlKey||event.metaKey);});list.appendChild(row);
         const slot=doc.createElement("div");slot.className="graphite-preview-destination";list.appendChild(slot);
         if(exists&&/^(gph|graphite)$/i.test(exists.extension)) {
@@ -56,7 +57,7 @@ class StrokeLinkPreview {
             if(signal.aborted||this.element!==element)return;
             slot.appendChild(renderPreviewSnapshot(doc,snapshot,{commentsVisible:view.plugin?.commentPreferences?.get(exists.path),baseInk:view.plugin?.settings?.appearance?.baseInk}));
             this.position();
-          }).catch(()=>{if(!signal.aborted&&this.element===element)slot.textContent='Предпросмотр недоступен';}));
+          }).catch(()=>{if(!signal.aborted&&this.element===element)slot.textContent=tr("Предпросмотр недоступен", "Preview unavailable");}));
         } else if(exists?.extension==='md') {
           void view.app.vault.cachedRead(exists).then(async raw=>{
             if(this.element!==element)return;
@@ -109,7 +110,7 @@ class StrokeLinkPreview {
       view.flashcards?.renderer.renderDetached(svg,box);
       content.appendChild(svg);
     } else if(!link.tagOnly&&!link.fileOnly) {
-      content.textContent=allTargets.length ? "Цель скрыта · покажите комментарии или откройте флеш-карточку" : "Цель удалена · двойной тап: дополнить или удалить ссылку";
+      content.textContent=allTargets.length ? tr("Цель скрыта · покажите комментарии или откройте флеш-карточку", "Destination hidden · Show Whisper Ink or reveal the flashcard answer") : tr("Цель удалена · двойной тап: дополнить или удалить ссылку", "Destination deleted · Double-tap to add strokes or remove the link");
       if (!allTargets.length) element.classList.add("is-broken");
     }
     else content.hidden=true;

@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { MarkdownResolver } = require("./resolver");
 const { rectanglePolygon, bounds, overlaps, contains, encloses, transformPolygon } = require("../../engine/flashcard-geometry");
 const { progress, createRevealMask, revealContour } = require("../flashcards/reveal");
@@ -51,6 +52,13 @@ class MarkdownEmbedRenderer {
     // Compositor-only canvas inertia does not dispatch scroll events. Observe
     // every rendered embed so viewport participation follows compositor motion.
     this.readingObserver = this.win.IntersectionObserver ? new this.win.IntersectionObserver(() => { if (this.reading && !this.doc.hidden) this.sync(); }, { root: view.scrollEl }) : null;
+  }
+  refreshLanguage() {
+    if (this.exitButton) this.exitButton.textContent = tr("К письму", "Back to writing");
+    for (const item of this.items.values()) {
+      item.sourceTitle?.refreshLanguage();
+      if (this.isReading(item)) item.content.setAttribute("aria-label", tr("Чтение Markdown", "Reading Markdown"));
+    }
   }
   invalidateSource() {
     this.revision++; this.view.embedPicker?.sourceChanged();
@@ -338,7 +346,7 @@ class MarkdownEmbedRenderer {
     this.reading.pages.set(item.embed.id, page);
     this.reading.keepAlive = false;
     page.hole = this.svg("polygon", { points: item.polygon.map(p => `${p.x},${p.y}`).join(" ") }); this.inkHoles.appendChild(page.hole);
-    item.host.inert = false; item.host.classList.add("is-reading"); item.content.tabIndex = 0; item.content.setAttribute("aria-label", "Чтение Markdown");
+    item.host.inert = false; item.host.classList.add("is-reading"); item.content.tabIndex = 0; item.content.setAttribute("aria-label", tr("Чтение Markdown", "Reading Markdown"));
     this.scrollbars.start(item);
     this.place(item);
   }
@@ -408,7 +416,7 @@ class MarkdownEmbedRenderer {
     this.view.beginnerHint?.invalidate();
     for (const entry of this.items.values()) this.readingObserver?.observe(entry.foreign);
     this.maskReadingInk();
-    this.exitButton = this.doc.createElement("button"); this.exitButton.className = "graphite-markdown-exit"; this.exitButton.textContent = "К письму";
+    this.exitButton = this.doc.createElement("button"); this.exitButton.className = "graphite-markdown-exit"; this.exitButton.textContent = tr("К письму", "Back to writing");
     this.exitButton.setAttribute("data-graphite-ui", "true"); this.exitButton.addEventListener("click", () => this.exitReading()); this.view.contentEl.appendChild(this.exitButton);
     this.view.scrollEl.focus?.({ preventScroll: true }); this.syncVisibility();
     const joined = this.focusReading(item); if (!joined) this.setFoldOpen(item, false, false); return joined;

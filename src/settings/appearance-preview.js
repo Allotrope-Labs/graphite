@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { PenSmoothing } = require("../pen-smoothing");
 const { strokePathData } = require("../stroke-path");
 const { themeCSS } = require("../colors/theme-palette");
@@ -27,7 +28,7 @@ class AppearanceInkPreview {
     this.modal=modal;this.kind=kind;
     const el=this.element=modal.el("div",parent,"graphite-settings-ink-preview");
     const svg=this.svg=modal.ownerDoc.createElementNS(NS,"svg");svg.setAttribute("viewBox","0 0 220 144");svg.setAttribute("role","img");
-    svg.setAttribute("aria-label",kind==="base-ink"?"Пример базовых штрихов":kind==="quick-highlight"?"Рукописное слово ink: быстрое выделение":"Рукописное слово ink: акцентная ручка");el.appendChild(svg);
+    svg.setAttribute("aria-label",kind==="base-ink"?tr("Пример базовых штрихов", "Sample strokes in your default ink"):kind==="quick-highlight"?tr("Рукописное слово ink: быстрое выделение", "The handwritten word “ink” with Quick highlight applied"):tr("Рукописное слово ink: акцентная ручка", "The word “ink” written with the accent pen"));el.appendChild(svg);
     this.paths=(kind==="base-ink"?STROKE_SAMPLES:WORD_SAMPLES).map(()=>{const path=modal.ownerDoc.createElementNS(NS,"path");for(const [name,value]of Object.entries({fill:"none","stroke-linecap":"round","stroke-linejoin":"round"}))path.setAttribute(name,value);svg.appendChild(path);return path;});
   }
   update(settings) {

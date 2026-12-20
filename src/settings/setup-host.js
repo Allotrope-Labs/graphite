@@ -1,8 +1,9 @@
+const { tr, getLanguage } = require("../../engine/i18n");
 const {HudButtonInput}=require('../hud-button-input');
 const {MotionPreference}=require('../motion-preference');
 const {SettingsOverlays}=require('./overlays');
 const {BindingControl}=require('./binding-control');
-const {SETTINGS_BY_ID}=require('./schema');
+const schema=require('./schema');
 const {addControl}=require('./controls');
 const {applyPatch,get}=require('./normalize');
 const {applyAppearanceCSS,applyUIAccent}=require('../appearance');
@@ -27,6 +28,7 @@ class SetupHost {
     this.contentEl=this.el('section',this.containerEl,'graphite-settings graphite-setup-card');
     this.contentEl.setAttribute('role','dialog');this.contentEl.tabIndex=-1;
     this.overlayHost=this.el('div',ownerDoc.body,'graphite-settings-overlays graphite-setup-overlays');
+    this.containerEl.lang=this.overlayHost.lang=getLanguage();
     this.overlays=new SettingsOverlays(this.overlayHost,()=>this.settleOverlays());
     this.containerEl.addEventListener('contextmenu',e=>e.preventDefault());
     this.containerEl.addEventListener('keydown',e=>{
@@ -50,18 +52,18 @@ class SetupHost {
   }
   writeButton(...args){return this.button(...args);}
   resetButton(parent,description,apply,bindings=this.disposables){
-    const reset=this.button(parent,'Сбросить настройки',()=>{
+    const reset=this.button(parent,tr("Сбросить настройки", "Reset settings"),()=>{
       if(this.resetDialog)return;
       this.disarm?.();this.overlays.close(false);this.settleOverlays();this.contentEl.inert=true;
       const layer=this.resetDialog=this.el('div',this.containerEl,'graphite-setup-confirm');
       const dialog=this.el('section',layer,'graphite-settings graphite-setup-dialog');
       dialog.setAttribute('role','alertdialog');dialog.setAttribute('aria-modal','true');
-      dialog.setAttribute('aria-label','Сбросить настройки?');
-      this.el('h3',dialog,'','Сбросить настройки?');this.el('p',dialog,'',description);
+      dialog.setAttribute('aria-label',tr("Сбросить настройки?", "Reset settings?"));
+      this.el('h3',dialog,'',tr("Сбросить настройки?", "Reset settings?"));this.el('p',dialog,'',description);
       const buttons=this.el('div',dialog,'graphite-setup-confirm-actions');
       this.resetBindings=[];
-      this.resetCancel=this.button(buttons,'Отменить',()=>this.dismissReset(),'is-quiet',this.resetBindings);
-      this.resetConfirm=this.button(buttons,'Сбросить',()=>{this.dismissReset();apply();},'mod-cta',this.resetBindings);
+      this.resetCancel=this.button(buttons,tr("Отменить", "Cancel"),()=>this.dismissReset(),'is-quiet',this.resetBindings);
+      this.resetConfirm=this.button(buttons,tr("Сбросить", "Reset"),()=>{this.dismissReset();apply();},'mod-cta',this.resetBindings);
       this.resetCancel.focus();playMenuEntrance(this,dialog);
     },'graphite-setup-reset is-quiet',bindings);
     const icon=this.el('span',reset);this.setIcon?.(icon,'rotate-ccw');reset.prepend(icon);
@@ -77,7 +79,7 @@ class SetupHost {
   ownsKey(e){return !this.closed && (!e.view || e.view===this.ownerWin) && (this.overlayHost.contains(e.target) || this.overlayHost.contains(this.ownerDoc.activeElement));}
   announce(message){if(this.message)this.message.textContent=message;}
   control(id,parent=this.page) {
-    const entry=addControl(this,parent,SETTINGS_BY_ID.get(id),this.Setting);
+    const entry=addControl(this,parent,schema.SETTINGS_BY_ID.get(id),this.Setting);
     const meta=entry.row.querySelector('.graphite-setting-meta');
     entry.input.id=this.prefix+entry.input.id;meta.id=this.prefix+meta.id;
     entry.input.setAttribute('aria-describedby',meta.id);
@@ -102,8 +104,8 @@ class SetupHost {
     const binding=new BindingControl(this,group,(patch,options)=>this.write(patch,options),{twoButtonOnly:true});
     this.disposables.push(binding);this.renderers.push(()=>binding.refresh());
     const single=this.conditional(v=>singleButton(v.input),slot);
-    this.el('div',single,'setting-item-name','Боковая кнопка пера');
-    this.el('div',single,'setting-item-description','Одно нажатие — действие с объектом, два — режим эскиза. Клавиши доступны в разделе «Управление».');
+    this.el('div',single,'setting-item-name',tr("Боковая кнопка пера", "Side button"));
+    this.el('div',single,'setting-item-description',tr("Одно нажатие — действие с объектом, два — режим эскиза. Клавиши доступны в разделе «Управление».", "Press once to act on an object or twice to toggle sketch mode. You can set up keyboard shortcuts under Controls."));
   }
   recommendation(parent,text){
     const line=this.el('div',parent,'graphite-setup-advice');
@@ -115,13 +117,13 @@ class SetupHost {
       const pressure=this.control('pressureSource');
       pressure.row.querySelector('.setting-item-description').textContent='';
       this.recommendation(pressure.row.querySelector('.setting-item-info'),this.draft&&!this.draft.replay?
-        'С рекомендациями включим Windows Native для точного нажима, если вы не выбрали другой источник.':
-        'Для точного нажима рекомендуем Windows Native.');
-    }else this.el('p',this.page,'setting-item-description','Источник давления — Pointer Events. Windows Native доступен только в Windows.');
+        tr("С рекомендациями включим Windows Native для точного нажима, если вы не выбрали другой источник.", "If you finish with recommended settings, we’ll use Windows Native for more precise pressure readings unless you’ve picked another source."):
+        tr("Для точного нажима рекомендуем Windows Native.", "For more precise pressure readings, we recommend Windows Native."));
+    }else this.el('p',this.page,'setting-item-description',tr("Источник давления — Pointer Events. Windows Native доступен только в Windows.", "Your pen uses Pointer Events. Windows Native is only available on Windows."));
   }
   quickEdit() {
     const desc=this.control('quickEditEnabled').row.querySelector('.setting-item-description');
-    this.renderers.push(({input})=>{desc.textContent=`Удерживайте ${singleButton(input)?'боковую кнопку пера':`верхнюю кнопку пера (${bindingLabel(input.upper)})`} 250 мс, чтобы редактировать штрихи.`;});
+    this.renderers.push(({input})=>{desc.textContent=tr("Удерживайте {0} 250 мс, чтобы редактировать штрихи.", "Hold {0} for 250 ms to edit strokes.", singleButton(input)?tr("боковую кнопку пера", "the side button"):tr("верхнюю кнопку пера ({0})", "the upper pen button ({0})", bindingLabel(input.upper)));});
   }
   async write(patch,options){
     if(this.draft){this.draft.edit(patch);this.coordinator.persist();this.refresh();}
@@ -131,7 +133,7 @@ class SetupHost {
     if(this.closed)return false;
     this.announce('');
     try{await this.write(patch);return true;}
-    catch(error){this.announce(`Не удалось сохранить настройки. ${error.message}`);this.refresh();return false;}
+    catch(error){this.announce(tr("Не удалось сохранить настройки. {0}", "Couldn’t save your settings. {0}", error.message));this.refresh();return false;}
   }
   previewPreference(path,value) {
     if(this.closed)return;

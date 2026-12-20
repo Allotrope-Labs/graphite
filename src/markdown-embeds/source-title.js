@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 
 class SourceTitle {
@@ -5,7 +6,7 @@ class SourceTitle {
     const name = result.file?.basename || result.path.split(/[\\/]/).at(-1).replace(/\.md$/i, "");
     this.name = name; this.fullName = `${name}.md`;
     this.element = doc.createElementNS(XHTML_NS, "div"); this.element.className = "graphite-markdown-source";
-    this.element.setAttribute("role", "group"); this.element.setAttribute("aria-label", `Файл: ${this.fullName}`); this.element.title = result.path;
+    this.element.setAttribute("role", "group"); this.refreshLanguage(); this.element.title = result.path;
     this.text = doc.createElementNS(XHTML_NS, "span"); this.text.className = "graphite-markdown-source-name"; this.text.textContent = name;
     // Measure the complete filename without changing the visible text or
     // reserving space for an extension that does not fit.
@@ -17,6 +18,7 @@ class SourceTitle {
       this.observer.observe(this.element); this.observer.observe(this.measure);
     }
   }
+  refreshLanguage() { this.element.setAttribute("aria-label", tr("Файл: {0}", "File: {0}", this.fullName)); }
   refresh() {
     const width = this.element.getBoundingClientRect().width, fullWidth = this.measure.getBoundingClientRect().width;
     const text = width > 0 && fullWidth > 0 && fullWidth <= width ? this.fullName : this.name;

@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { cleanSymbolPaths } = require("../engine/symbols");
 const { computeBBox } = require("../engine/geometry");
 const { INPUT_DEFAULTS, singleButton } = require('./input/input-profile');
@@ -63,8 +64,8 @@ class SymbolSuggestionIndicator {
   updateLabel(input=this.input || INPUT_DEFAULTS) {
     this.input=input;
     if (!this.target) return;
-    const button=singleButton(input)?'боковая':'нижняя';
-    this.element.setAttribute('aria-label',`Заменить на ${this.target.suggestion.match.symbol}: ${button} кнопка пера или ${bindingLabel(input.lower)}`);
+    const button=singleButton(input)?tr("боковая", "side"):tr("нижняя", "lower");
+    this.element.setAttribute('aria-label',tr("Заменить на {0}: {1} кнопка пера или {2}", "Replace with {0}: press the {1} pen button or {2}", this.target.suggestion.match.symbol, button, bindingLabel(input.lower)));
   }
 
   renderIcon(symbol) {

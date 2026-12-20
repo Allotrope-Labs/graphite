@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const {buttonsOf} = require('./pointer-state');
 const {mapped} = require('./key-bindings');
 const {bindingLabel} = require('./binding-codes');
@@ -36,11 +37,11 @@ class InputCapabilities {
   summary(input) {
     const r=this.result,single=input && singleButton(input);
     const key=(label,role)=>input?`${label} (${bindingLabel(input[role])})`:label;
-    return [['Перо',r.pen],['Давление',r.pressure],['Наконечник',r.tip],['Боковая кнопка',r.barrel],
-      ['В воздухе',r.hoverBarrel],['Вторая кнопка',r.middle],['Ластик',r.eraser],
-      [key(single?'Клавиша действия':'Нижняя клавиша','lower'),r.lowerKey],
-      [key(single?'Клавиша эскиза':'Верхняя клавиша','upper'),r.upperKey]]
-      .map(([label,seen])=>`${label}: ${seen?'✓':'—'}`).join(' · ')+` · Касаний: ${r.touches}`;
+    return [[tr("Перо", "Pen"),r.pen],[tr("Давление", "Pressure"),r.pressure],[tr("Наконечник", "Tip"),r.tip],[tr("Боковая кнопка", "Side button"),r.barrel],
+      [tr("В воздухе", "Hover"),r.hoverBarrel],[tr("Вторая кнопка", "Second button"),r.middle],[tr("Ластик", "Eraser"),r.eraser],
+      [key(single?tr("Клавиша действия", "Action key"):tr("Нижняя клавиша", "Lower button key"),'lower'),r.lowerKey],
+      [key(single?tr("Клавиша эскиза", "Sketch key"):tr("Верхняя клавиша", "Upper button key"),'upper'),r.upperKey]]
+      .map(([label,seen])=>`${label}: ${seen?'✓':'—'}`).join(' · ')+tr(" · Касаний: {0}", " · Touches: {0}", r.touches);
   }
 }
 function owner(view) {

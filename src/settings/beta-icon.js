@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 import artwork from "./beta.svg" with { type: "text" };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -17,5 +18,5 @@ export function decorateLabel(element, item) {
   path.setAttribute("fill", "currentColor");
   icon.appendChild(path);
   element.appendChild(icon);
-  return `${item.label} (бета)`;
+  return tr("{0} (бета)", "{0} (beta)", item.label);
 }

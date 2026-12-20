@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits } = require("./menu-motion");
 const { AlternativeMenuScope, actionApplicable } = require("./alternative-tools/menu-scope");
 const INDICATOR_SIZE = 24;
@@ -7,7 +8,7 @@ const {direction,indicatorX,rootPlacement}=require('./menu-placement');
 function createAlternativeSlot(doc,{tool,label,setIcon}={}) {
   const element=doc.createElement("button");element.className="graphite-alternative-slot";
   element.setAttribute("type","button");element.setAttribute("role","menuitem");element.setAttribute("aria-disabled",String(!tool));
-  element.textContent=tool?label||tool.label:"[None]";
+  element.textContent=tool?label||tool.label:tr("[Пусто]", "[Empty]");
   let icon;
   if(tool?.icon&&setIcon){icon=doc.createElement("span");icon.className="graphite-alternative-icon";icon.setAttribute("aria-hidden","true");setIcon(icon,tool.icon);element.prepend(icon);}
   return {element,icon};
@@ -36,7 +37,7 @@ class AlternativeActionMenu {
     this.menuEl = this.doc.createElement("div");
     this.menuEl.className = "graphite-alternative-menu";
     this.menuEl.setAttribute("role", "menu");
-    this.menuEl.setAttribute("aria-label", "Альтернативные действия");
+    this.menuEl.setAttribute("aria-label", tr("Альтернативные действия", "Shape actions"));
     this.element.appendChild(this.menuEl);
     this.buttons = [];
     this.pointer = null;
@@ -134,13 +135,14 @@ class AlternativeActionMenu {
   }
 
   refreshLabels() {
+    this.menuEl.setAttribute("aria-label", tr("Альтернативные действия", "Shape actions"));
     if (!this.isOpen || !this.target) return;
     const stroke = this.view?.engine.getContentStrokes().find(stroke => stroke.id === this.target.stroke.id) || this.target.stroke;
     for (const item of this.buttons) if (!item.control) {
       const tool=this.availableTool(item.slot);
       item.element.setAttribute("aria-disabled",String(!tool));
       item.hintLabel = tool && (item.slot.label || this.labelFor(tool, stroke) || tool.label);
-      item.element.textContent = item.hintLabel || "[None]";
+      item.element.textContent = item.hintLabel || tr("[Пусто]", "[Empty]");
       if (item.icon) item.element.prepend(item.icon);
     }
     this.view?.beginnerHint?.invalidate();

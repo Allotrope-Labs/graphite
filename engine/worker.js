@@ -2,6 +2,7 @@ const processJob=require("./background-processor").createBackgroundProcessor();
 let parts, tagDecoder, tagText = '',prefix=new Uint8Array(),binaryChunks,storage;
 function receive(message, reply) {
   if(message.operation==='storage'){
+    require('./i18n').setLanguage(message.language);
     storage??=require('./storage/jobs').codecHandler();
     void storage(message,reply);return;
   }

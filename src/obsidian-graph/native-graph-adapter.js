@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { buildGraph, localGraph, removeOrphans, drawing } = require("./graph-data");
 const { NodeDecorator } = require("./node-decorator");
 
@@ -5,7 +6,7 @@ class NativeGraphAdapter {
   constructor(app, index, tagBridge) {
     this.app = app; this.index = index; this.tagBridge = tagBridge;
     this.restore = []; this.engines = new Map(); this.watchers = new Map(); this.events = []; this.closed = false;
-    this.status = "Ожидание Graph";
+    this.status = tr("Ожидание Graph", "Waiting for Graph view");
   }
   wrap(object, name, make, restorers = this.restore) {
     if (typeof object?.[name] !== "function") return;
@@ -53,7 +54,7 @@ class NativeGraphAdapter {
     const engine = view.dataEngine || view.engine, renderer = view.renderer;
     if (!engine || !renderer || this.engines.has(engine)) return !!engine && this.engines.has(engine);
     if (!["render", "setQuery"].every(name => typeof engine[name] === "function") || typeof renderer.setData !== "function" || !engine.options) {
-      this.status = "Эта версия Graph не поддерживает адаптер Graphite"; return false;
+      this.status = tr("Эта версия Graph не поддерживает адаптер Graphite", "This version of Graph view doesn’t support Graphite integration"); return false;
     }
     const adapter = this, decorator = new NodeDecorator(), restore = [];
     this.unwatch(view);
@@ -82,7 +83,7 @@ class NativeGraphAdapter {
       adapter.release(engine); return original.apply(this, args);
     }, restore);
     this.prepareQueries(engine); engine.render();
-    this.status = "Нативный Graph подключён"; return true;
+    this.status = tr("Нативный Graph подключён", "Connected to Obsidian’s Graph view"); return true;
   }
   prepareQueries(engine) {
     for (const { query } of engine.searchQueries || []) this.tagBridge?.attachMatcher(query);

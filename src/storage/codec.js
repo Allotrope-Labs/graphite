@@ -1,3 +1,4 @@
+const { tr, getLanguage } = require("../../engine/i18n");
 const {check,sha,StorageError}=require('../../engine/storage/primitives');
 const {codecJob}=require('../../engine/storage/jobs');
 
@@ -29,7 +30,7 @@ class StorageCodec {
   enqueue(message,{signal,session,revision,priority=0,transfer=false}){
     return new Promise((resolve,reject)=>{
       check(!this.closed,'Worker closed','IO');signal?.throwIfAborted();
-      const job={message:{operation:'storage',id:++this.counter,version:1,session,revision,...message},priority,transfer,signal,resolve,reject};
+      const job={message:{operation:'storage',id:++this.counter,version:1,language:getLanguage(),session,revision,...message},priority,transfer,signal,resolve,reject};
       job.cancel=()=>{
         if(this.active===job)this.finish(signal.reason,true);
         else{const i=this.pending.indexOf(job);if(i>=0)this.pending.splice(i,1);reject(signal.reason);}
@@ -53,7 +54,7 @@ class StorageCodec {
             return this.finish(new StorageError('STALE','Worker reply mismatch'),true);
           this.finish(reply.error?Object.assign(Error(reply.error.message),{code:reply.error.code}):null,false,reply.value);
         });
-        const lost=()=>{if(w===this.worker)this.finish(new StorageError('IO','Worker недоступен'),true);};
+        const lost=()=>{if(w===this.worker)this.finish(new StorageError('IO',tr("Worker недоступен", "The background worker is unavailable.")),true);};
         w.on('exit',lost);w.on('error',lost);
       }
       const {input}=job.message;

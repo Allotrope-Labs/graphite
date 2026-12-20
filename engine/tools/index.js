@@ -1,3 +1,4 @@
+const { tr } = require("../i18n");
 const { createId, computeBBox } = require("../geometry");
 const { summarizeCluster } = require("../clustering");
 const { topologyOf, partIds, remapNodeReferences, partNode, splitByPart } = require("./field-topology");
@@ -85,7 +86,7 @@ class TransformSession {
     this.document = this.engine.document; this.history = this.engine.history;
     this.historyIndex = this.history.index; this.historyHead = this.history.entries.at(-1);
     this.selection = options.selection || tools.resolver.selection(nodeIds);
-    if (!this.selection.strokeIds.length) throw new Error("Нет штрихов для трансформации");
+    if (!this.selection.strokeIds.length) throw new Error(tr("Нет штрихов для трансформации", "There are no strokes to transform."));
     // UI gestures stage their frozen membership and transform parameters. The
     // default programmatic session still applies each update synchronously.
     this.deferred = options.deferred === true;

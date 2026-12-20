@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { alternativeTargets } = require("../alternative-targets");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const { StrokeWidthControl } = require("./stroke-width-control");
@@ -10,14 +11,14 @@ const TEST_TEXT_COLOR = "#e05252";
 // Alternative tools are one-shot actions on resolved strokes. Keep their
 // definitions separate from the persistent modes exposed by Pie-menu.
 const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
-  Object.freeze({ id: "quick-highlight", group: ALTERNATIVE_TOOL_GROUP, label: "Быстро выделить", icon: "highlighter",
+  Object.freeze({ id: "quick-highlight", group: ALTERNATIVE_TOOL_GROUP, get label() { return tr("Быстро выделить", "Quick highlight"); }, icon: "highlighter",
     feedback: "text-color", resolveTargets: alternativeTargets,
     run({ engine, view, targets, consumeStrokeId }) {
       const preferences = require("../appearance").normalizeAppearance(view?.plugin?.settings?.appearance).quickHighlight;
       return engine.quickHighlightStrokes(targets.map(stroke => stroke.id), { consumeStrokeId, ...preferences });
     }
   }),
-  Object.freeze({ id: "stroke-width", group: ALTERNATIVE_TOOL_GROUP, label: "Толщина штрихов", session: true, keepMenuOpen: true,
+  Object.freeze({ id: "stroke-width", group: ALTERNATIVE_TOOL_GROUP, get label() { return tr("Толщина штрихов", "Stroke width"); }, session: true, keepMenuOpen: true,
     run() { return false; },
     createControl({ view, stroke, scope }) {
       if (!view || !contextAllowed("stroke-width",stroke?.primitive)) return null;
@@ -25,26 +26,26 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
       return session ? new StrokeWidthControl(view, session) : null;
     }
   }),
-  Object.freeze({ id: "flashcard", group: ALTERNATIVE_TOOL_GROUP, label: "Создать флеш-карточку", icon: "layers",
-    labelFor({ view, stroke }) { return view.engine.flashcards.forStroke(stroke) ? "Меню флеш-карточки" : "Создать флеш-карточку"; },
+  Object.freeze({ id: "flashcard", group: ALTERNATIVE_TOOL_GROUP, get label() { return tr("Создать флеш-карточку", "Create flashcard"); }, icon: "layers",
+    labelFor({ view, stroke }) { return view.engine.flashcards.forStroke(stroke) ? tr("Меню флеш-карточки", "Flashcard options") : tr("Создать флеш-карточку", "Create flashcard"); },
     run({ engine, stroke }) { return engine.flashcards.create(stroke.id); }
   }),
-  Object.freeze({ id: "callout", group: ALTERNATIVE_TOOL_GROUP, label: "Добавить заливку", icon: "paint-bucket", session: true, keepMenuOpen: true,
-    labelFor({ stroke }) { return stroke.callout ? "Изменить заливку" : "Добавить заливку"; },
+  Object.freeze({ id: "callout", group: ALTERNATIVE_TOOL_GROUP, get label() { return tr("Добавить заливку", "Add fill"); }, icon: "paint-bucket", session: true, keepMenuOpen: true,
+    labelFor({ stroke }) { return stroke.callout ? tr("Изменить заливку", "Change fill") : tr("Добавить заливку", "Add fill"); },
     run({ view, stroke }) { return view.colorPicker?.openCallout(stroke.id, view.alternativeMenu?.menuEl) || false; }
   }),
-  Object.freeze({ id: "markdown-embed", group: ALTERNATIVE_TOOL_GROUP, label: "Встроить заметку", icon: "file-text", session: true, keepMenuOpen: true,
-    labelFor({ view, stroke }) { return view.engine.embeds.forStroke(stroke) ? "Изменить встраивание" : "Встроить заметку"; },
+  Object.freeze({ id: "markdown-embed", group: ALTERNATIVE_TOOL_GROUP, get label() { return tr("Встроить заметку", "Embeds"); }, icon: "file-text", session: true, keepMenuOpen: true,
+    labelFor({ view, stroke }) { return view.engine.embeds.forStroke(stroke) ? tr("Изменить встраивание", "Edit embed") : tr("Встроить заметку", "Embed a note"); },
     run({ view, stroke, keyboard = false }) {
       const picker = view.embedPicker, parent = view.alternativeMenu?.menuEl;
       if (picker?.session?.parent === parent && picker.session.strokeId === stroke.id) { picker.close(false); return true; }
       return picker?.open(stroke.id, parent, { keyboard }) || false;
     }
   }),
-  Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, label: "Привязать к #tag", icon: "tag", session: true, keepMenuOpen: true,
+  Object.freeze({ id: "stroke-tags", group: ALTERNATIVE_TOOL_GROUP, get label() { return tr("Привязать к #tag", "Add tags"); }, icon: "tag", session: true, keepMenuOpen: true,
     labelFor({view, stroke, scope = view.alternativeMenu?.scope}) {
       const selected = scope?.sourceIds || alternativeTargets(stroke,{strokes:candidates(view),cellSize:view.engine.document.cellSize}).flatMap(strokeIdentityIds);
-      return view.engine.tags.selection(selected).length ? "Изменить #tag" : "Привязать к #tag";
+      return view.engine.tags.selection(selected).length ? tr("Изменить #tag", "Edit tags") : tr("Привязать к #tag", "Add tags");
     },
     run({view, targets, consumeStrokeId}) {
       if (view.tagPicker?.session) {
@@ -52,9 +53,9 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
       }
       return view.tagPicker?.open(targets.flatMap(strokeIdentityIds),{ellipseId:consumeStrokeId,parent:view.alternativeMenu?.menuEl}) || false;
     }}),
-  Object.freeze({id:"stroke-files",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на заметку/файл",icon:"file-symlink",session:true,keepMenuOpen:true,
+  Object.freeze({id:"stroke-files",group:ALTERNATIVE_TOOL_GROUP,get label() { return tr("Ссылка на заметку/файл", "Link to a note or file"); },icon:"file-symlink",session:true,keepMenuOpen:true,
     run({view,targets,consumeStrokeId}) { return view.filePicker?.open(targets.flatMap(strokeIdentityIds),{ellipseId:consumeStrokeId,parent:view.alternativeMenu?.menuEl}) || false; }}),
-  Object.freeze({id:"stroke-link",group:ALTERNATIVE_TOOL_GROUP,label:"Ссылка на штрих",icon:"link",session:true,keepMenuOpen:true,
+  Object.freeze({id:"stroke-link",group:ALTERNATIVE_TOOL_GROUP,get label() { return tr("Ссылка на штрих", "Stroke links"); },icon:"link",session:true,keepMenuOpen:true,
     run({view,targets,consumeStrokeId}) {
       const existing=targets.map(stroke=>view.engine.links.sourceLink(stroke)).find(Boolean);
       if(existing){view.strokeLinks?.openMenu(existing.id);return false;}
@@ -63,7 +64,7 @@ const ALTERNATIVE_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     id: "text-color",
     group: ALTERNATIVE_TOOL_GROUP,
-    label: "Изменить цвет",
+    get label() { return tr("Изменить цвет", "Change color"); },
     session: true, keepMenuOpen: true,
     icon: "palette",
     color: TEST_TEXT_COLOR,

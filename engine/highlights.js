@@ -1,3 +1,4 @@
+const { tr } = require("./i18n");
 const { createId } = require("./geometry");
 const { strokeIdentityIds } = require("./stroke-identity");
 const { fragmentHighlightSteps,ownedFragmentIds,sourceIndex,reconcileHighlights } = require("./highlight-anchors");
@@ -12,7 +13,7 @@ const freeze = value => {
 
 function normalizeHighlights(raw) {
   if (raw === undefined) return [];
-  const invalid = () => { throw new Error("Повреждена подсветка Graphite: исходный файл не изменён"); };
+  const invalid = () => { throw new Error(tr("Повреждена подсветка Graphite: исходный файл не изменён", "The highlights in this drawing are damaged. The original file is intact.")); };
   if (!Array.isArray(raw)) invalid();
   const markIds = new Set(), fragmentIds = new Set();
   return raw.map(value => {
@@ -62,8 +63,8 @@ class HighlightTransformSession {
     this.highlightOriginals = this.document.highlights; this.before = this.document.captureHistoryState();
     this.history = this.engine.history; this.historyIndex = this.history.index; this.historyHead = this.history.entries.at(-1);
     this.highlightIds = [...new Set(ids)].filter(id => highlights.get(id));
-    if (!this.highlightIds.length) throw new Error("Нет пометок для трансформации");
-    if (this.highlightIds.some(id => !highlights.canTransform(highlights.get(id)))) throw new Error("Пометка защищена от трансформации");
+    if (!this.highlightIds.length) throw new Error(tr("Нет пометок для трансформации", "There are no highlights to transform."));
+    if (this.highlightIds.some(id => !highlights.canTransform(highlights.get(id)))) throw new Error(tr("Пометка защищена от трансформации", "This highlight is locked and can’t be transformed."));
     const selected = new Set(this.highlightIds);
     this.highlightFragmentIds = new Set(this.highlightOriginals.filter(mark => selected.has(mark.id)).flatMap(mark => mark.fragments.map(fragment => fragment.id)));
     this.selection = {kind:"highlight",highlightIds:this.highlightIds,nodeIds:[],strokeIds:[],bbox:highlights.bounds(this.highlightIds)};

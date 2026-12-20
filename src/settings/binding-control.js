@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { INPUT_DEFAULTS, singleButton } = require('../input/input-profile');
 const { bindingLabel } = require('../input/binding-codes');
 const { settingRow } = require('./controls');
@@ -17,14 +18,14 @@ class BindingControl {
     const root=this.row=modal.el('div',parent,'graphite-binding-control');
     root.dataset.setting='input.bindings';
     this.singleInfo=modal.el('div',root,'graphite-binding-single');
-    modal.el('div',this.singleInfo,'setting-item-name','Боковая кнопка пера');
+    modal.el('div',this.singleInfo,'setting-item-name',tr("Боковая кнопка пера", "Side button"));
     this.gestures=modal.el('div',this.singleInfo,'setting-item-description');
     this.fold=modal.el('details',this.singleInfo,'graphite-setting-details');
-    modal.el('summary',this.fold,'','Клавиши управления с клавиатуры');
+    modal.el('summary',this.fold,'',tr("Клавиши управления с клавиатуры", "Keyboard shortcuts"));
     this.fold.dataset.graphiteDisclosure='true';
     this.collapse=new SettingsCollapse(modal,this.fold,{details:true});
     this.body=modal.el('div',root,'graphite-binding-body');
-    const setting=this.setting=settingRow(modal.Setting,this.body,'Клавиши пера','','binding');
+    const setting=this.setting=settingRow(modal.Setting,this.body,tr("Клавиши пера", "Pen button shortcuts"),'','binding');
     const pair=modal.el('div',setting.infoEl,'graphite-binding-pair');
     this.keys=['lower','upper'].map(role=>{
       const line=modal.el('span',pair);
@@ -32,20 +33,20 @@ class BindingControl {
     });
     this.description=modal.el('div',setting.infoEl,'setting-item-description');
     const details=modal.el('details',setting.infoEl,'graphite-setting-details');
-    modal.el('summary',details,'','Подробнее');
+    modal.el('summary',details,'',tr("Подробнее", "Learn more"));
     this.help=modal.el('p',details,'graphite-setting-help');
     const storage=modal.store.deviceStorage;
-    modal.el('p',details,'graphite-setting-meta',`По умолчанию: ${INPUT_DEFAULTS.lower} / ${INPUT_DEFAULTS.upper}. `+
-      `Одна пара для всех профилей. Применяется после завершения ввода. ${storage?.scope==='device'?storage.label:'Только на время работы плагина: локальное хранилище недоступно'}.`);
-    this.trigger=modal.button(setting.controlEl,'Обучить раскладку',()=>this.open());
+    modal.el('p',details,'graphite-setting-meta',tr("По умолчанию: {0} / {1}. ", "Defaults: {0} / {1}. ", INPUT_DEFAULTS.lower, INPUT_DEFAULTS.upper)+
+      tr("Одна пара для всех профилей. Применяется после завершения ввода. {0}.", "All profiles share this pair of keys. Changes take effect when you finish the current gesture. {0}.", storage?.scope==='device'?storage.label:tr("Только на время работы плагина: локальное хранилище недоступно", "For this session only. Local storage is unavailable")));
+    this.trigger=modal.button(setting.controlEl,tr("Обучить раскладку", "Assign keys"),()=>this.open());
     this.trigger.setAttribute('aria-haspopup','dialog');
     this.reset=modal.button(setting.controlEl,'',()=>this.save(INPUT_DEFAULTS,modal.store.confirmed,'reset'),'graphite-settings-reset-value is-quiet');
-    this.reset.setAttribute('aria-label','Сбросить обе клавиши до F9 и F8');
+    this.reset.setAttribute('aria-label',tr("Сбросить обе клавиши до F9 и F8", "Reset both keys to F9 and F8"));
     modal.setIcon?.(this.reset,'rotate-ccw');
     this.feedback=modal.el('div',this.body,'graphite-binding-feedback');
     this.message=modal.el('span',this.feedback);this.message.setAttribute('role','status');
-    this.undo=modal.button(this.feedback,'Отменить изменение',()=>this.save(this.previous,modal.store.confirmed,'undo'),'is-quiet');
-    this.retry=modal.button(this.feedback,'Повторить',()=>this.retryChange());
+    this.undo=modal.button(this.feedback,tr("Отменить изменение", "Undo change"),()=>this.save(this.previous,modal.store.confirmed,'undo'),'is-quiet');
+    this.retry=modal.button(this.feedback,tr("Повторить", "Try again"),()=>this.retryChange());
     this.refresh();
   }
   reveal() {
@@ -57,22 +58,22 @@ class BindingControl {
     const input=confirmed.input,single=!this.twoButtonOnly && singleButton(value.input),quick=value.quickEditEnabled;
     if (this.dialog && !this.saving && !this.dialog.saving && (store.readOnly || !sameHardware(this.dialog.base,value))) {
       this.dialog.close(false);
-      modal.announce('Настройки оборудования изменились. Начните обучение заново.');
+      modal.announce(tr("Настройки оборудования изменились. Начните обучение заново.", "Your device settings changed. Start assigning keys again."));
     }
     if (single!==this.single) {
       this.single=single;
       this.singleInfo.hidden=!single;
       this.collapse.setExpanded(false,{animate:false});
       (single ? this.fold : this.row).appendChild(this.body);
-      this.setting.setName(single?'Клавиши холста':'Клавиши пера');
-      this.trigger.textContent=single?'Настроить клавиши':'Обучить раскладку';
-      this.description.textContent=single?'Эти клавиши работают независимо от боковой кнопки.':'Назначьте те же клавиши кнопкам пера в драйвере планшета.';
+      this.setting.setName(single?tr("Клавиши холста", "Canvas shortcuts"):tr("Клавиши пера", "Pen button shortcuts"));
+      this.trigger.textContent=single?tr("Настроить клавиши", "Set shortcuts"):tr("Обучить раскладку", "Assign keys");
+      this.description.textContent=single?tr("Эти клавиши работают независимо от боковой кнопки.", "These keys work independently of the side button."):tr("Назначьте те же клавиши кнопкам пера в драйвере планшета.", "Assign these same keys to your pen buttons in the tablet driver.");
     }
     const roles=roleLabels(single,quick);
-    this.gestures.textContent='Один клик — действие с объектом через 250 мс, двойной — эскиз. Если начать писать, одиночный клик отменится.'+
-      (quick?' Удержание от 250 мс — быстрое редактирование.':'')+' В открытом Pie клик сразу меняет раздел.';
-    this.help.textContent='Первая клавиша подтверждает символ, открывает меню фигуры, меняет раздел Pie или отменяет штриховое удаление. Удерживайте её и двигайте перо или мышь, чтобы перемещать холст. Двойное нажатие отменяет последнее действие при письме или закрывает инструмент.\nВторая клавиша переключает эскиз'+
-      (quick?' и при удержании от 250 мс открывает быстрое редактирование.':'.')+'\nИспользуйте F1–F24, буквы, цифры, знаки, пробел или цифровой блок с Num Lock. Положение клавиши не зависит от языка ввода.';
+    this.gestures.textContent=tr("Один клик — действие с объектом через 250 мс, двойной — эскиз. Если начать писать, одиночный клик отменится.", "Press once to act on an object after 250 ms, or twice to toggle sketch mode. Start writing to cancel a single press.")+
+      (quick?tr(" Удержание от 250 мс — быстрое редактирование.", " Hold for 250 ms to use Quick Edit."):'')+tr(" В открытом Pie клик сразу меняет раздел.", " When the pie menu is open, a single press switches pages immediately.");
+    this.help.textContent=tr("Первая клавиша подтверждает символ, открывает меню фигуры, меняет раздел Pie или отменяет штриховое удаление. Удерживайте её и двигайте перо или мышь, чтобы перемещать холст. Двойное нажатие отменяет последнее действие при письме или закрывает инструмент.\nВторая клавиша переключает эскиз", "Use the first key to accept a symbol, open a shape menu, switch pie menu pages, or cancel a scratch-out gesture. Hold it and move your pen or mouse to pan. Press twice to undo while writing or to exit the current tool.\nThe second key toggles sketch mode")+
+      (quick?tr(" и при удержании от 250 мс открывает быстрое редактирование.", " when you tap it. Hold it for 250 ms to use Quick Edit."):'.')+tr("\nИспользуйте F1–F24, буквы, цифры, знаки, пробел или цифровой блок с Num Lock. Положение клавиши не зависит от языка ввода.", "\nChoose F1–F24, a letter, a number, a punctuation key, Space, or a keypad key with Num Lock on. Graphite uses the physical key, even if you switch keyboard layouts.");
     for(const {role,label,key} of this.keys) {
       label.textContent=roles[role];key.textContent=bindingLabel(input[role]);
     }
@@ -84,8 +85,8 @@ class BindingControl {
     this.feedback.hidden=!this.result && !this.failure;
     this.undo.hidden=!this.previous || !!this.failure;
     this.retry.hidden=!this.failure;
-    this.message.textContent=this.failure?'Не удалось сохранить клавиши.':this.result?
-      `✓ ${modal.draft?'Раскладка выбрана':store.deviceStorage?.scope==='device'?'Раскладка сохранена':'Раскладка применена на этот сеанс'}: ${roles.lower.toLowerCase()} — ${bindingLabel(input.lower)}, ${roles.upper.toLowerCase()} — ${bindingLabel(input.upper)}.`:'';
+    this.message.textContent=this.failure?tr("Не удалось сохранить клавиши.", "Couldn’t save your shortcuts."):this.result?
+      `✓ ${modal.draft?tr("Раскладка выбрана", "Shortcuts selected"):store.deviceStorage?.scope==='device'?tr("Раскладка сохранена", "Shortcuts saved"):tr("Раскладка применена на этот сеанс", "Shortcuts set for this session")}: ${roles.lower.toLowerCase()} — ${bindingLabel(input.lower)}, ${roles.upper.toLowerCase()} — ${bindingLabel(input.upper)}.`:'';
   }
   open() {
     if(this.trigger.disabled || this.modal.closed || this.dialog)return;

@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { parseFileLink } = require("../../engine/file-links");
 const { normalizeTarget } = require("../../engine/markdown-embeds");
 const MAX_SOURCE = 300000, MAX_RENDER = 120000, MAX_EMBEDS = 32, MAX_DEPTH = 3;
@@ -65,13 +66,13 @@ function selectContent(text, cache, locator = { kind: "file" }) {
   if (locator.kind === "file") return { text, headings, line: 0 };
   if (locator.kind === "block") {
     const block = cache?.blocks?.[locator.id];
-    if (!block?.position) throw new Error("Блок не найден");
+    if (!block?.position) throw new Error(tr("Блок не найден", "Block not found"));
     const { start, end } = block.position;
-    if (!Number.isInteger(start.line) || !Number.isInteger(end.line) || start.line < 0 || end.line >= lines.length || start.line > end.line) throw new Error("Блок не найден · обновите источник");
+    if (!Number.isInteger(start.line) || !Number.isInteger(end.line) || start.line < 0 || end.line >= lines.length || start.line > end.line) throw new Error(tr("Блок не найден · обновите источник", "Block not found. Refresh the source note."));
     const content = Number.isFinite(start.offset) && Number.isFinite(end.offset) ? text.slice(start.offset, end.offset) :
       lines.slice(start.line, end.line + 1).map((line, i) => i === 0 ? line.slice(start.col || 0) : line).join("\n");
     const marker = new RegExp(`\\s*\\^${locator.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
-    if (!marker.test(content)) throw new Error("Блок не найден · обновите источник");
+    if (!marker.test(content)) throw new Error(tr("Блок не найден · обновите источник", "Block not found. Refresh the source note."));
     return { text: content.replace(marker, ""), headings, line: start.line };
   }
   let candidates = headings.filter(item => key(item.heading) === key(locator.heading));
@@ -79,10 +80,10 @@ function selectContent(text, cache, locator = { kind: "file" }) {
   if (candidates.length > 1 || locator.duplicates > 1) {
     // Duplicate sections cannot be safely relocated by a line number after an
     // edit. Preserve a duplicated locator only while its exact position holds.
-    if (candidates.length !== locator.duplicates || !Number.isInteger(locator.line)) throw new Error("Раздел неоднозначен");
+    if (candidates.length !== locator.duplicates || !Number.isInteger(locator.line)) throw new Error(tr("Раздел неоднозначен", "More than one heading matches this link"));
     candidates = candidates.filter(item => item.line === locator.line && item.locator.occurrence === locator.occurrence);
   }
-  if (candidates.length !== 1) throw new Error(candidates.length ? "Раздел неоднозначен" : "Раздел не найден");
+  if (candidates.length !== 1) throw new Error(candidates.length ? tr("Раздел неоднозначен", "More than one heading matches this link") : tr("Раздел не найден", "Heading not found"));
   const selected = candidates[0], index = headings.indexOf(selected), next = headings.slice(index + 1).find(item => item.level <= selected.level);
   return { text: lines.slice(selected.line, next ? next.line : lines.length).join("\n"), headings, line: selected.line, locator: selected.locator };
 }
@@ -90,24 +91,24 @@ function selectContent(text, cache, locator = { kind: "file" }) {
 class MarkdownResolver {
   constructor(app) { this.app = app; }
   file(linkText, sourcePath) {
-    const parsed = parseFileLink(linkText); if (!parsed) throw new Error("Недопустимая внутренняя ссылка");
+    const parsed = parseFileLink(linkText); if (!parsed) throw new Error(tr("Недопустимая внутренняя ссылка", "Invalid internal link"));
     const path = parsed.linkText.split("#")[0];
     const file = path ? this.app.metadataCache.getFirstLinkpathDest(path, sourcePath) : this.app.vault.getAbstractFileByPath(sourcePath);
-    if (!file || file.extension?.toLowerCase() !== "md") throw new Error("Markdown-файл не найден");
+    if (!file || file.extension?.toLowerCase() !== "md") throw new Error(tr("Markdown-файл не найден", "Markdown file not found"));
     return file;
   }
   async resolve(value, sourcePath) {
-    const target = normalizeTarget(value); if (!target) throw new Error("Выберите Markdown-заметку");
+    const target = normalizeTarget(value); if (!target) throw new Error(tr("Выберите Markdown-заметку", "Choose a Markdown note"));
     const file = this.file(target.linkText, sourcePath), path = file.path;
-    if (file.stat?.size > MAX_SOURCE * 4) throw new Error("Заметка слишком велика для встраивания · откройте исходник");
+    if (file.stat?.size > MAX_SOURCE * 4) throw new Error(tr("Заметка слишком велика для встраивания · откройте исходник", "This note is too large to embed. Open the original instead."));
     const text = await this.app.vault.cachedRead(file);
-    if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) throw new Error("Источник изменился · обновите выбор");
-    if (text.length > MAX_SOURCE) throw new Error("Заметка слишком велика для встраивания · откройте исходник");
+    if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) throw new Error(tr("Источник изменился · обновите выбор", "The source changed. Select it again."));
+    if (text.length > MAX_SOURCE) throw new Error(tr("Заметка слишком велика для встраивания · откройте исходник", "This note is too large to embed. Open the original instead."));
     const cache = this.app.metadataCache.getFileCache(file) || {}, selected = selectContent(text, cache, target.locator);
-    if (selected.text.length > MAX_RENDER) throw new Error("Раздел слишком велик для встраивания · выберите меньший раздел");
+    if (selected.text.length > MAX_RENDER) throw new Error(tr("Раздел слишком велик для встраивания · выберите меньший раздел", "This section is too large to embed. Choose a shorter section."));
     const result = { ...selected, file, path, target: { ...target, locator: selected.locator || target.locator }, sourceText: text, mtime: file.stat?.mtime, cache };
     result.renderText = await this.guard(selected.text, path, new Set([path]), 0, { count: 0, remaining: MAX_RENDER - selected.text.length });
-    if (result.renderText.length > MAX_RENDER) throw new Error("Вложения слишком велики для встраивания · откройте исходник");
+    if (result.renderText.length > MAX_RENDER) throw new Error(tr("Вложения слишком велики для встраивания · откройте исходник", "These attachments are too large to embed. Open the original note instead."));
     return result;
   }
   async guard(text, sourcePath, ancestors, depth, budget) {
@@ -123,11 +124,11 @@ class MarkdownResolver {
       if (!file || !/^(md|gph|graphite)$/i.test(file.extension)) { result += match[0]; continue; }
       const link = `[[${file.path}${destination.includes("#") ? "#" + destination.split("#").slice(1).join("#") : ""}]]`;
       if (file.extension.toLowerCase() !== "md" || ancestors.has(file.path) || depth >= MAX_DEPTH || ++budget.count > MAX_EMBEDS) {
-        result += `\n> Вложение ограничено: ${link}\n`; continue;
+        result += tr("\n> Вложение ограничено: {0}\n", "\n> Embed limit reached: {0}\n", link); continue;
       }
-      if (file.stat?.size > MAX_RENDER * 4) { result += `\n> Открыть большое вложение: ${link}\n`; continue; }
+      if (file.stat?.size > MAX_RENDER * 4) { result += tr("\n> Открыть большое вложение: {0}\n", "\n> Open large attachment: {0}\n", link); continue; }
       const nested = await this.app.vault.cachedRead(file);
-      if (nested.length > budget.remaining || nested.length > MAX_RENDER) { result += `\n> Открыть большое вложение: ${link}\n`; continue; }
+      if (nested.length > budget.remaining || nested.length > MAX_RENDER) { result += tr("\n> Открыть большое вложение: {0}\n", "\n> Open large attachment: {0}\n", link); continue; }
       budget.remaining -= nested.length;
       try {
         const target = normalizeTarget({ linkText: file.path + (destination.includes("#") ? "#" + destination.split("#").slice(1).join("#") : "") }), selected = selectContent(nested, this.app.metadataCache.getFileCache(file) || {}, target.locator);
@@ -145,7 +146,7 @@ class MarkdownResolver {
           return `${open}${left}${encodeURI(absolutePath).replace(/#/g, "%23")}${suffix}${right}${close}`;
         }) + text.slice(end), guarded);
         result += `\n> ${link}\n\n${absolute}\n`;
-      } catch { result += `\n> Вложенный раздел не найден: ${link}\n`; }
+      } catch { result += tr("\n> Вложенный раздел не найден: {0}\n", "\n> Embedded section not found: {0}\n", link); }
     }
     return result + text.slice(offset);
   }

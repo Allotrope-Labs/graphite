@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { StrokeFilePicker } = require("../stroke-files/picker");
 const { MarkdownResolver } = require("./resolver");
 const { normalizeTarget } = require("../../engine/markdown-embeds");
@@ -17,13 +18,13 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
     super.open([owner.id], { parent, keyboard, entrance: false });
     const session = this.session; Object.assign(session, { strokeId, owner, current: this.view.engine.embeds.forStroke(owner), keyboard });
     this.element.classList.add("graphite-embed-picker"); this.element.setAttribute("data-graphite-ui", "true");
-    this.headingTitle.textContent = session.current ? "Заменить заметку" : "Встроить заметку";
-    this.element.setAttribute("aria-label", "Встроить заметку"); this.list.removeAttribute("aria-multiselectable");
+    this.headingTitle.textContent = session.current ? tr("Заменить заметку", "Replace note") : tr("Встроить заметку", "Embed a note");
+    this.element.setAttribute("aria-label", tr("Встроить заметку", "Embed a note")); this.list.removeAttribute("aria-multiselectable");
     this.assigned.replaceChildren();
     this.targetButton = this.button("", "__catalog", this.assigned, "graphite-tag-chip graphite-embed-target");
     this.actions = this.node("div", "graphite-embed-actions", null, this.assigned);
-    this.previewButton = this.button("До / После", "__preview", this.actions);
-    this.confirm = this.button("Встроить", "__commit", this.actions, "mod-cta"); this.confirm.disabled = true;
+    this.previewButton = this.button(tr("До / После", "Before / After"), "__preview", this.actions);
+    this.confirm = this.button(tr("Встроить", "Embed"), "__commit", this.actions, "mod-cta"); this.confirm.disabled = true;
     this.catalog();
     if (keyboard) this.input.focus({ preventScroll: true }); else this.element.focus({ preventScroll: true });
     if (session.current) void this.choose(session.current.target);
@@ -42,22 +43,22 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
     const rows = super.catalogRows(filter); if (filter) return rows;
     const recent = this.recent.flatMap(path => {
       const item = this.files.find(item => item.file.path === path), entry = item && this.tree.byKey.get(item.linkText); if (!entry) return [];
-      const row = { ...entry, key: `recent:${entry.key}`, depth: 0, parentKey: null, description: `Недавно · ${path}` };
+      const row = { ...entry, key: `recent:${entry.key}`, depth: 0, parentKey: null, description: tr("Недавно · {0}", "Recent · {0}", path) };
       this.byLink.set(row.key, row); return [row];
     });
     return recent.concat(rows);
   }
   catalogSelection() { return []; }
   catalogHint() { return ""; }
-  emptyText() { return this.mode === "review" ? this.result ? "Разделов нет" : "" : "Нет совпадений"; }
+  emptyText() { return this.mode === "review" ? this.result ? tr("Разделов нет", "This note has no headings") : "" : tr("Нет совпадений", "No matches"); }
   iconFor(item) { return item.heading ? "heading" : super.iconFor(item); }
   pickerLayout(viewport) { return { ...super.pickerLayout(viewport), growth: 76 }; }
   refresh(motion = null) {
     if (!this.session) return;
     if (this.mode === "review") { this.renderReview(); return; }
     this.sequence++; super.refresh(motion);
-    this.input.placeholder = "Заметка или [[ссылка#раздел]]"; this.input.setAttribute("aria-label", "Поиск Markdown-заметки или внутренняя ссылка");
-    this.list.setAttribute("aria-label", "Markdown-заметки"); this.hint.hidden = !this.hint.textContent;
+    this.input.placeholder = tr("Заметка или [[ссылка#раздел]]", "Note or [[Note#Heading]]"); this.input.setAttribute("aria-label", tr("Поиск Markdown-заметки или внутренняя ссылка", "Search Markdown notes or paste an internal link"));
+    this.list.setAttribute("aria-label", tr("Markdown-заметки", "Markdown notes")); this.hint.hidden = !this.hint.textContent;
   }
   renderAssigned() {
     const show = this.mode === "review";
@@ -83,16 +84,16 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
     let target = normalizeTarget(value);
     if (!target && typeof value === "string" && value.trim().startsWith("#") && this.mode === "review" && this.target)
       target = normalizeTarget(this.target.linkText.split("#")[0] + value.trim());
-    if (!target) { this.status("Выберите существующую Markdown-заметку", true); return; }
+    if (!target) { this.status(tr("Выберите существующую Markdown-заметку", "Choose an existing Markdown note"), true); return; }
     if (this.mode === "catalog") this.catalogQuery = this.input.value;
     const sameSource = this.mode === "review" && this.outline?.target.linkText.split("#")[0] === target.linkText.split("#")[0];
     if (!sameSource) { this.outline = null; this.list.scrollTop = 0; }
     this.clearPreview(); this.stopInertia();
     const sequence = ++this.sequence; this.mode = "review"; this.confirm.disabled = true;
     this.result = null; this.analysis = null; this.target = target;
-    this.input.value = ""; this.input.placeholder = "#^блок или [[ссылка#раздел]]"; this.input.setAttribute("aria-label", "Ссылка на блок или раздел");
-    this.list.setAttribute("aria-label", "Разделы заметки"); this.element.setAttribute("aria-busy", "true");
-    this.status("Загрузка…"); this.renderReview();
+    this.input.value = ""; this.input.placeholder = tr("#^блок или [[ссылка#раздел]]", "#^block-id or [[Note#Heading]]"); this.input.setAttribute("aria-label", tr("Ссылка на блок или раздел", "Link to a block or heading"));
+    this.list.setAttribute("aria-label", tr("Разделы заметки", "Note headings")); this.element.setAttribute("aria-busy", "true");
+    this.status(tr("Загрузка…", "Loading…")); this.renderReview();
     try {
       const result = await this.resolver.resolve(target, this.view.file?.path || "");
       if (this.session !== session || sequence !== this.sequence || session.document !== this.view.engine.document) return;
@@ -100,8 +101,8 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
       session.current = this.view.engine.embeds.forStroke(currentOwner); this.currentSignature = JSON.stringify(session.current);
       this.result = this.outline = result; this.target = result.target; this.analysis = session.current ? null : this.view.engine.reserves.analyze(session.strokeId, { textBounds: node => this.textBounds(node) });
       this.ownerSignature = JSON.stringify(currentOwner);
-      this.confirm.disabled = false; this.confirm.textContent = session.current ? "Применить замену" : this.analysis?.count ? "Сохранить в резерв и встроить" : "Встроить";
-      this.status(this.analysis?.count || this.analysis?.crossingCount ? `В резерв: ${this.analysis.count} · пересекающих: ${this.analysis.crossingCount}` : "");
+      this.confirm.disabled = false; this.confirm.textContent = session.current ? tr("Применить замену", "Replace embed") : this.analysis?.count ? tr("Сохранить в резерв и встроить", "Save content and embed") : tr("Встроить", "Embed");
+      this.status(this.analysis?.count || this.analysis?.crossingCount ? tr("В резерв: {0} · пересекающих: {1}", "Items to save: {0} · Crossing the frame: {1}", this.analysis.count, this.analysis.crossingCount) : "");
       this.element.removeAttribute("aria-busy"); this.renderReview(); this.showPreview();
     } catch (error) {
       if (this.session === session && sequence === this.sequence) { this.status(error.message, true); this.confirm.disabled = true; this.element.removeAttribute("aria-busy"); }
@@ -115,9 +116,9 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
   renderReview() {
     if (!this.session || this.mode !== "review") return;
     const result = this.outline, choices = result ? [
-      { key: "__whole", name: "Вся заметка", description: result.path, depth: 0 },
+      { key: "__whole", name: tr("Вся заметка", "Entire note"), description: result.path, depth: 0 },
       ...result.headings.map((heading, index) => ({ key: `__heading:${index}`, name: heading.heading, heading,
-        description: [...heading.ancestry, `Строка ${heading.line + 1}`].join(" / "), depth: Math.min(5, heading.level - 1) }))
+        description: [...heading.ancestry, tr("Строка {0}", "Line {0}", heading.line + 1)].join(" / "), depth: Math.min(5, heading.level - 1) }))
     ] : [];
     this.byLink = new Map(choices.map(item => [item.key, { ...item, linkText: item.key, file: result.file }]));
     this.filtered = choices.map(item => item.key);
@@ -152,13 +153,13 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
       const latest = await this.resolver.resolve(this.target, this.view.file?.path || "");
       if (session !== this.session || sequence !== this.sequence || session.document !== this.view.engine.document) return;
       if(session.alternativeScope && !session.alternativeScope.allows("markdown-embed"))return;
-      if (latest.sourceText !== result.sourceText || latest.renderText !== result.renderText || JSON.stringify(latest.headings) !== JSON.stringify(result.headings)) { await this.choose(this.target); this.status("Источник изменился · проверьте предпросмотр", true); return; }
+      if (latest.sourceText !== result.sourceText || latest.renderText !== result.renderText || JSON.stringify(latest.headings) !== JSON.stringify(result.headings)) { await this.choose(this.target); this.status(tr("Источник изменился · проверьте предпросмотр", "The source changed. Check the preview again."), true); return; }
       const owner = this.view.engine.getContentStrokes().find(stroke => stroke.id === session.strokeId);
-      if (!owner || JSON.stringify(owner) !== this.ownerSignature || JSON.stringify(this.view.engine.embeds.forStroke(owner)) !== this.currentSignature) { await this.choose(this.target); this.status("Рамка изменилась · проверьте выбор", true); return; }
-      if (this.analysis && !this.view.engine.reserves.valid(this.analysis)) { await this.choose(this.target); this.status("Содержимое изменилось · проверьте перенос", true); return; }
+      if (!owner || JSON.stringify(owner) !== this.ownerSignature || JSON.stringify(this.view.engine.embeds.forStroke(owner)) !== this.currentSignature) { await this.choose(this.target); this.status(tr("Рамка изменилась · проверьте выбор", "The frame changed. Check your selection."), true); return; }
+      if (this.analysis && !this.view.engine.reserves.valid(this.analysis)) { await this.choose(this.target); this.status(tr("Содержимое изменилось · проверьте перенос", "The contents changed. Check what will be saved."), true); return; }
       const same = session.current && JSON.stringify(session.current.target) === JSON.stringify(this.target);
       this.view.cancelPreviewWork(); const changed = !same && this.view.engine.embeds.attach(session.strokeId, this.target, { analysis: this.analysis });
-      if (!same && !changed) { this.status("Рамка изменилась · повторите выбор", true); this.confirm.disabled = false; return; }
+      if (!same && !changed) { this.status(tr("Рамка изменилась · повторите выбор", "The frame changed. Select it again."), true); this.confirm.disabled = false; return; }
       const parent = session.parent; this.close(false);
       this.recent = [result.path, ...this.recent.filter(path => path !== result.path)].slice(0, 6);
       if (changed) { this.view.renderAll(); this.view.markDirty(); void this.view.saveNow(); }
@@ -176,7 +177,7 @@ class MarkdownEmbedPicker extends StrokeFilePicker {
   removeTag(value) {
     if (value === "__close") { this.close(); return; }
     if (value === "__commit") { void this.commit(); return; }
-    if (value === "__preview") { this.previewOff = !this.previewOff; this.previewButton.textContent = this.previewOff ? "После" : "До / После"; this.clearPreview(); if (!this.previewOff) this.showPreview(); return; }
+    if (value === "__preview") { this.previewOff = !this.previewOff; this.previewButton.textContent = this.previewOff ? tr("После", "After") : tr("До / После", "Before / After"); this.clearPreview(); if (!this.previewOff) this.showPreview(); return; }
     if (value === "__catalog" || value === "__back" && this.mode === "review") { this.catalog(); return; }
     if (value === "__back") this.close(false);
   }

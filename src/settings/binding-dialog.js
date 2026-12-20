@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { PROFILES, INPUT_DEFAULTS, singleButton } = require('../input/input-profile');
 const { BindingLearner } = require('../input/binding-learner');
 const { bindingLabel, physicalCode } = require('../input/binding-codes');
@@ -5,12 +6,12 @@ const { buttonsOf } = require('../input/pointer-state');
 const { playMenuEntrance, playMenuExit, finishMenuExits, finishMenuMotion } = require('../menu-motion');
 
 function roleLabels(single,quick) {
-  return single ? {lower:'Действие и перемещение',upper:quick?'Эскиз и правка':'Эскиз'} : {lower:'Нижняя',upper:'Верхняя'};
+  return single ? {lower:tr("Действие и перемещение", "Action and pan"),upper:quick?tr("Эскиз и правка", "Sketch and edit"):tr("Эскиз", "Sketch")} : {lower:tr("Нижняя", "Lower"),upper:tr("Верхняя", "Upper")};
 }
 function instruction(profile) {
-  if(singleButton({profile}))return 'Оставьте боковую кнопку в штатном режиме. Здесь назначаются только клавиши клавиатуры.';
-  const name=profile==='dual'?'планшета':PROFILES[profile];
-  return `В драйвере ${name} назначьте те же клавиши для Obsidian. Драйвер должен удерживать клавишу до отпускания кнопки.`;
+  if(singleButton({profile}))return tr("Оставьте боковую кнопку в штатном режиме. Здесь назначаются только клавиши клавиатуры.", "Leave the pen’s side button at its default setting. You’re only assigning keyboard shortcuts here.");
+  const name=profile==='dual'?tr("планшета", "tablet"):PROFILES[profile];
+  return tr("В драйвере {0} назначьте те же клавиши для Obsidian. Драйвер должен удерживать клавишу до отпускания кнопки.", "In your {0} driver, assign the same keys to Obsidian. Set each key to stay pressed until you release the pen button.", name);
 }
 
 // The stylus and its leaders share a viewBox. Labels stay in the DOM so they
@@ -61,19 +62,19 @@ class BindingDialog {
     const surface=this.surface=modal.el('div',modal.overlayHost,'graphite-binding-overlay graphite-settings');
     const dialog=this.dialog=modal.el('section',surface,'graphite-binding-dialog');
     dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');
-    dialog.setAttribute('aria-label','Обучение раскладки');dialog.dataset.settingsKeys='true';
+    dialog.setAttribute('aria-label',tr("Обучение раскладки", "Assign shortcuts"));dialog.dataset.settingsKeys='true';
     const head=modal.el('header',dialog);
-    modal.el('h3',head,'','Обучение раскладки');
+    modal.el('h3',head,'',tr("Обучение раскладки", "Assign shortcuts"));
     const button=(host,label,action,cls)=>modal.button(host,label,action,cls,this.bindings);
     this.cross=button(head,'',()=>this.cancel(),'graphite-binding-close is-quiet');
-    modal.setIcon?.(this.cross,'x');this.cross.setAttribute('aria-label','Закрыть обучение');
-    modal.el('div',dialog,'graphite-binding-caption','Рекомендуемые клавиши по умолчанию');
+    modal.setIcon?.(this.cross,'x');this.cross.setAttribute('aria-label',tr("Закрыть обучение", "Close shortcut setup"));
+    modal.el('div',dialog,'graphite-binding-caption',tr("Рекомендуемые клавиши по умолчанию", "Recommended defaults"));
     const defaults=modal.el('div',dialog,'graphite-binding-pair');
     for(const role of ['lower','upper']) {
       const item=modal.el('span',defaults,'',roles[role]);
       modal.el('kbd',item,'graphite-binding-key',bindingLabel(INPUT_DEFAULTS[role]));
     }
-    modal.el('div',dialog,'graphite-binding-device',`${PROFILES[base.input.profile]} · Huion Fix ${base.pieMenu.huionFix?'включён':'выключен'}`);
+    modal.el('div',dialog,'graphite-binding-device',`${PROFILES[base.input.profile]} · Huion Fix ${base.pieMenu.huionFix?tr("включён", "on"):tr("выключен", "off")}`);
     const pad=this.pad=modal.el('div',dialog,'graphite-binding-pad');
     pad.tabIndex=0;pad.setAttribute('role','group');
     this.progress=modal.el('div',pad,'graphite-binding-progress');
@@ -90,11 +91,11 @@ class BindingDialog {
     this.prompt=modal.el('div',pad,'graphite-binding-prompt');this.prompt.setAttribute('role','status');
     this.hint=modal.el('div',pad,'graphite-binding-hint');this.hint.setAttribute('role','status');
     modal.el('p',dialog,'graphite-binding-guide',instruction(base.input.profile)+(this.single?
-      ' Если система перехватывает клавишу, выберите другую.':' Если клавиша не определяется, проверьте настройки драйвера или выберите другую.'));
+      tr(" Если система перехватывает клавишу, выберите другую.", " If your system intercepts the key, choose another one."):tr(" Если клавиша не определяется, проверьте настройки драйвера или выберите другую.", " If Graphite doesn’t detect the key, check your driver settings or try a different key.")));
     const footer=modal.el('footer',dialog);
-    this.back=button(footer,'Назад',()=>this.startOver(),'is-quiet');
-    this.retry=button(footer,'Повторить',()=>this.repeat());
-    this.cancelButton=button(footer,'Отменить',()=>this.cancel());
+    this.back=button(footer,tr("Назад", "Back"),()=>this.startOver(),'is-quiet');
+    this.retry=button(footer,tr("Повторить", "Try again"),()=>this.repeat());
+    this.cancelButton=button(footer,tr("Отменить", "Cancel"),()=>this.cancel());
     // The public Obsidian Scope runs before window capture. Both routes use
     // the same event identity; no second press can be synthesized by the host.
     this.scopeKey=modal.scope?.register(null,null,e=>{if(this.key(e))return false;});
@@ -168,17 +169,17 @@ class BindingDialog {
       }
       key.textContent=code?bindingLabel(code):'···';key.classList.toggle('is-pressed',active&&!!l.held);
     }
-    this.progress.textContent=`Шаг ${l.lower?2:1} из 2`;
-    this.prompt.textContent=this.saving?'Сохранение…':this.failed?'Не удалось сохранить раскладку':this.paused?'Обучение приостановлено':
-      l.held?`Отпустите клавишу ${bindingLabel(l.held)}`:single?`Нажмите клавишу: ${roles[role].toLowerCase()}`:
-      `Нажмите клавишу ${l.lower?'верхней':'нижней'} кнопки`;
+    this.progress.textContent=tr("Шаг {0} из 2", "Step {0} of 2", l.lower?2:1);
+    this.prompt.textContent=this.saving?tr("Сохранение…", "Saving…"):this.failed?tr("Не удалось сохранить раскладку", "Couldn’t save your shortcuts"):this.paused?tr("Обучение приостановлено", "Shortcut setup paused"):
+      l.held?tr("Отпустите клавишу {0}", "Release {0}", bindingLabel(l.held)):single?tr("Нажмите клавишу: {0}", "Press the key for {0}", roles[role].toLowerCase()):
+      tr("Нажмите клавишу {0} кнопки", "Press the key assigned to the {0} pen button", l.lower?tr("верхней", "upper"):tr("нижней", "lower"));
     this.pad.setAttribute('aria-label',`${this.progress.textContent}. ${this.prompt.textContent}`);
-    const errors={modifier:'Нажмите одну клавишу без Ctrl, Alt, Shift или Win.',overlap:'Отпустите все клавиши и нажмите только одну.',
-      numLock:'Включите Num Lock или выберите другую клавишу.',unsupported:'Выберите F1–F24, букву, цифру, знак или пробел.',
-      duplicate:`Эта клавиша уже назначена: ${roles.lower.toLowerCase()}. Выберите другую.`};
-    const issue=this.failed?'Прежние клавиши действуют. Повторите сохранение.':this.missingUp?'Нет сигнала отпускания. Отпустите клавишу или повторите шаг.':
-      errors[l.error] || (this.nativeHint && (single?'Нажмите клавишу на клавиатуре.':'Сигнал пера без клавиши. Нажмите клавишу или настройте драйвер.'));
-    this.hint.textContent=issue || 'После второго отпускания раскладка сохранится автоматически.';
+    const errors={modifier:tr("Нажмите одну клавишу без Ctrl, Alt, Shift или Win.", "Press one key without Ctrl, Alt, Shift, or the Windows key."),overlap:tr("Отпустите все клавиши и нажмите только одну.", "Release all keys, then press just one."),
+      numLock:tr("Включите Num Lock или выберите другую клавишу.", "Turn on Num Lock or choose another key."),unsupported:tr("Выберите F1–F24, букву, цифру, знак или пробел.", "Choose F1–F24, a letter, a number, a punctuation key, or Space."),
+      duplicate:tr("Эта клавиша уже назначена: {0}. Выберите другую.", "That key is already assigned to {0}. Choose another one.", roles.lower.toLowerCase())};
+    const issue=this.failed?tr("Прежние клавиши действуют. Повторите сохранение.", "Your previous shortcuts still work. Try saving again."):this.missingUp?tr("Нет сигнала отпускания. Отпустите клавишу или повторите шаг.", "Graphite hasn’t detected a release. Let go of the key or repeat this step."):
+      errors[l.error] || (this.nativeHint && (single?tr("Нажмите клавишу на клавиатуре.", "Press a key on your keyboard."):tr("Сигнал пера без клавиши. Нажмите клавишу или настройте драйвер.", "Graphite detected your pen but no keystroke. Press a key or check your driver settings.")));
+    this.hint.textContent=issue || tr("После второго отпускания раскладка сохранится автоматически.", "Your shortcuts will be saved as soon as you release the second key.");
     this.hint.classList.toggle('is-warning',!!issue);
     this.back.hidden=!l.lower;this.retry.hidden=!this.failed&&!this.missingUp;
     for(const el of [this.cross,this.back,this.retry,this.cancelButton])el.disabled=!!this.saving;

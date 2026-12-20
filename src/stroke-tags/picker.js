@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { ellipseTargets } = require("../../engine/stroke-selection");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const { normalizeTag, tagKey } = require("../../engine/tag-names");
@@ -64,19 +65,19 @@ class StrokeTagPicker {
     this.view.beginnerHint?.invalidate();
     if (ellipseId || parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     const el = this.element = this.doc.createElement("div"); el.className = this.pickerClass();
-    el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Теги выбранных штрихов");
+    el.setAttribute("role", "dialog"); el.setAttribute("aria-label", tr("Теги выбранных штрихов", "Tag selected strokes"));
     el.setAttribute("data-graphite-ui", "true");
     el.tabIndex = -1;
     this.navigation = this.doc.createElement("div"); this.navigation.className = "graphite-picker-heading";
     this.backButton = this.doc.createElement("button"); this.backButton.type = "button"; this.backButton.textContent = "←";
-    this.backButton.setAttribute("aria-label", "Назад"); this.backButton.dataset.removeTag = "__back"; this.backButton.hidden = !parent;
-    this.headingTitle = this.doc.createElement("strong"); this.headingTitle.textContent = "Теги";
+    this.backButton.setAttribute("aria-label", tr("Назад", "Back")); this.backButton.dataset.removeTag = "__back"; this.backButton.hidden = !parent;
+    this.headingTitle = this.doc.createElement("strong"); this.headingTitle.textContent = tr("Теги", "Tags");
     this.closeButton = this.doc.createElement("button"); this.closeButton.type = "button"; this.closeButton.textContent = "×";
-    this.closeButton.setAttribute("aria-label", "Закрыть редактор"); this.closeButton.dataset.removeTag = "__close";
+    this.closeButton.setAttribute("aria-label", tr("Закрыть редактор", "Close editor")); this.closeButton.dataset.removeTag = "__close";
     this.navigation.append(this.backButton, this.headingTitle, this.closeButton); el.appendChild(this.navigation);
     this.header = this.doc.createElement("div"); this.header.className = "graphite-tag-input-block";
-    this.input = this.doc.createElement("input"); this.input.type = "text"; this.input.placeholder = "#новый-тег или поиск";
-    this.input.setAttribute("aria-label", "Новый тег или фильтр тегов"); this.input.spellcheck = false;
+    this.input = this.doc.createElement("input"); this.input.type = "text"; this.input.placeholder = tr("#новый-тег или поиск", "#new-tag or search");
+    this.input.setAttribute("aria-label", tr("Новый тег или фильтр тегов", "Create a tag or filter existing tags")); this.input.spellcheck = false;
     this.input.autocomplete = "off";
     this.hint = this.doc.createElement("div"); this.hint.className = "graphite-tag-hint"; this.hint.setAttribute("aria-live", "polite");
     this.header.append(this.input, this.hint); el.appendChild(this.header);
@@ -84,11 +85,11 @@ class StrokeTagPicker {
     this.assigned = this.doc.createElement("div"); this.assigned.className = "graphite-tag-assigned";
     this.assignedViewport.appendChild(this.assigned); el.appendChild(this.assignedViewport);
     this.list = this.doc.createElement("div"); this.list.className = "graphite-tag-list"; this.list.setAttribute("role", "listbox");
-    this.list.setAttribute("aria-label", "Каталог тегов"); this.list.setAttribute("aria-multiselectable", "true"); this.list.tabIndex = 0;
+    this.list.setAttribute("aria-label", tr("Каталог тегов", "All tags")); this.list.setAttribute("aria-multiselectable", "true"); this.list.tabIndex = 0;
     this.rows = this.doc.createElement("div"); this.rows.className = "graphite-tag-rows"; this.list.appendChild(this.rows); el.appendChild(this.list);
     this.footer = this.doc.createElement("div"); this.footer.className = "graphite-picker-footer"; el.appendChild(this.footer);
     this.clearButton = this.doc.createElement("button"); this.clearButton.type = "button"; this.clearButton.className = "graphite-picker-clear";
-    this.clearButton.textContent = "Снять все теги"; this.clearButton.dataset.removeTag = "__clear"; this.footer.appendChild(this.clearButton);
+    this.clearButton.textContent = tr("Снять все теги", "Remove all tags"); this.clearButton.dataset.removeTag = "__clear"; this.footer.appendChild(this.clearButton);
     this.scrollTrack = this.doc.createElement("div"); this.scrollTrack.className = "graphite-tag-scroll-track"; this.scrollTrack.setAttribute("aria-hidden", "true");
     this.scrollThumb = this.doc.createElement("div"); this.scrollThumb.className = "graphite-tag-scroll-thumb"; this.scrollTrack.appendChild(this.scrollThumb); el.appendChild(this.scrollTrack);
     this.doc.body.appendChild(el);
@@ -122,8 +123,8 @@ class StrokeTagPicker {
     this.filtered = this.catalog.filter(tag => tag.toLowerCase().includes(filter));
     const draft = this.input.value, tag = normalizeTag(draft);
     this.hint.classList.remove("is-error");
-    this.hint.textContent = !draft ? "Нажмите тег, чтобы добавить или снять" : !tag ? "Недопустимое имя тега" :
-      `Привязать ${tag} · Enter или тап по пустоте`;
+    this.hint.textContent = !draft ? tr("Нажмите тег, чтобы добавить или снять", "Tap a tag to add or remove it") : !tag ? tr("Недопустимое имя тега", "Invalid tag name") :
+      tr("Привязать {0} · Enter или тап по пустоте", "Add {0} · Press Enter or tap a blank area", tag);
     this.renderAssigned(); this.renderRows(added);
     this.view.alternativeMenu?.refreshLabels?.();
   }
@@ -190,7 +191,7 @@ class StrokeTagPicker {
         const cross = this.doc.createElement("span"); cross.className = "graphite-tag-chip-cross"; cross.textContent = "×"; cross.setAttribute("aria-hidden", "true");
         chip.append(name, cross); this.chips.set(key, chip);
       }
-      chip.setAttribute('aria-label', item.removeLabel || `Снять ${item.tag}`); chip.title = item.removeLabel || `Снять ${item.tag}`; chip.dataset.removeTag = item.removeKey || item.tag;
+      chip.setAttribute('aria-label', item.removeLabel || tr("Снять {0}", "Remove {0}", item.tag)); chip.title = item.removeLabel || tr("Снять {0}", "Remove {0}", item.tag); chip.dataset.removeTag = item.removeKey || item.tag;
       chip.firstChild.textContent = item.tag + (item.count < item.total ? " ◐" : "");
       if (this.assigned.children[index] !== chip) this.assigned.insertBefore(chip, this.assigned.children[index] || null);
     }
@@ -257,7 +258,7 @@ class StrokeTagPicker {
         name.className = "graphite-catalog-name"; label.append(name, description); row.append(icon, label);
       }
       row.children[1].children[0].textContent = tag;
-      row.children[1].children[1].textContent = selected ? selected.count === selected.total ? "Назначен выбранным штрихам" : `Назначен: ${selected.count} из ${selected.total}` : "Добавить выбранным штрихам";
+      row.children[1].children[1].textContent = selected ? selected.count === selected.total ? tr("Назначен выбранным штрихам", "Applied to the selected strokes") : tr("Назначен: {0} из {1}", "Applied to {0} of {1}", selected.count, selected.total) : tr("Добавить выбранным штрихам", "Add to selected strokes");
       row.setAttribute("aria-description", row.children[1].children[1].textContent);
       visible.add(row);
       if (row.parentNode !== this.rows) { this.rows.appendChild(row); if (added.has(key)) this.animate(row, [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }]); }
@@ -269,7 +270,7 @@ class StrokeTagPicker {
     [...visible].forEach((row, index) => { if (this.rows.children[index] !== row) this.rows.insertBefore(row, this.rows.children[index] || null); });
     if (!this.filtered.length) {
       const empty = this.doc.createElement("div"); empty.className = "graphite-tag-empty";
-      empty.textContent = this.catalog.length ? "Совпадений нет" : "Тегов пока нет"; this.rows.appendChild(empty);
+      empty.textContent = this.catalog.length ? tr("Совпадений нет", "No matches") : tr("Тегов пока нет", "No tags yet"); this.rows.appendChild(empty);
     }
     this.updateScrollIndicator();
   }
@@ -339,7 +340,7 @@ class StrokeTagPicker {
   apply(value) {
     if (!this.session || this.composing) return false;
     const tag = normalizeTag(value);
-    if (!tag) { this.hint.textContent = "Недопустимое имя: без пробелов, с ненумерическим символом"; this.hint.classList.add("is-error"); return false; }
+    if (!tag) { this.hint.textContent = tr("Недопустимое имя: без пробелов, с ненумерическим символом", "Leave out spaces and include at least one character that isn’t a digit"); this.hint.classList.add("is-error"); return false; }
     const canonical = this.catalog.find(item => tagKey(item) === tagKey(tag)) || tag, session = this.session;
     this.edit(options => this.view.engine.tags.add(session.sourceIds, canonical, options));
     this.input.value = ""; this.refresh(); this.position(); return true;

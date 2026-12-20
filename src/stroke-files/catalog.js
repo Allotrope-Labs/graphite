@@ -1,7 +1,8 @@
+const { locale, localized } = require('../../engine/i18n');
 const folderKey = path => `folder:${path}`;
 const parentPath = path => path.slice(0, Math.max(0, path.lastIndexOf("/")));
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const compare = (a, b) => Number(!!b.folder) - Number(!!a.folder) || collator.compare(a.name, b.name) || a.path.localeCompare(b.path);
+const collator = localized(() => new Intl.Collator(locale(), { numeric: true, sensitivity: "base" }));
+const compare = (a, b) => Number(!!b.folder) - Number(!!a.folder) || collator().compare(a.name, b.name) || a.path.localeCompare(b.path);
 
 // Build once per vault revision. Visible rows are a flattened, virtualizable tree;
 // collapsed branches can be skipped without visiting every descendant.

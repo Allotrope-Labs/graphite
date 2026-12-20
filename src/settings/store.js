@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { migrateSettings } = require("./migrations");
 const { applyPatch, get, put, clone } = require("./normalize");
 const { DEVICE_PATHS, deviceValues } = require("./storage");
@@ -92,7 +93,7 @@ class SettingsStore {
     }
   }
   update(patch, { expected } = {}) {
-    if (this.readOnly) return Promise.reject(this.error || new Error("Настройки доступны только для чтения"));
+    if (this.readOnly) return Promise.reject(this.error || new Error(tr("Настройки доступны только для чтения", "Settings are read-only.")));
     patch = {...patch};
     if (patch.input) {
       for (const [key,value] of Object.entries(patch.input)) patch[`input.${key}`] = value;
@@ -100,7 +101,7 @@ class SettingsStore {
     }
     if (('input.lower' in patch || 'input.upper' in patch) &&
         (patch['input.lower'] ?? this.value.input.lower) === (patch['input.upper'] ?? this.value.input.upper))
-      return Promise.reject(new Error('Выберите разные клавиши для нижней и верхней кнопок пера.'));
+      return Promise.reject(new Error(tr("Выберите разные клавиши для нижней и верхней кнопок пера.", "Choose different keys for the lower and upper pen buttons.")));
     if(patch.penDefaults)for(const key of ["width","smoothing"])if(Object.hasOwn(patch.penDefaults,key)&&!Object.hasOwn(patch,`penDefaults.${key}`))patch[`penDefaults.${key}`]=patch.penDefaults[key];
     for(const key of ["width","smoothing"])if(Object.hasOwn(patch,`penDefaults.${key}`)&&!Object.hasOwn(patch,`penSettings.${key}`)&&!Object.hasOwn(patch.penSettings||{},key))patch[`penSettings.${key}`]=patch[`penDefaults.${key}`];
     // Device leaves must remain distinguishable from shared fields even for
@@ -141,9 +142,9 @@ class SettingsStore {
     if (this.readOnly) throw this.error;
     if (('input.lower' in item.patch || 'input.upper' in item.patch) &&
         (item.patch['input.lower'] ?? this.confirmed.input.lower) === (item.patch['input.upper'] ?? this.confirmed.input.upper))
-      throw new Error('Выберите разные клавиши для нижней и верхней кнопок пера.');
+      throw new Error(tr("Выберите разные клавиши для нижней и верхней кнопок пера.", "Choose different keys for the lower and upper pen buttons."));
     if (Object.entries(item.expected || {}).some(([path,value]) => JSON.stringify(get(this.confirmed,path)) !== JSON.stringify(value))) {
-      const error = new Error('Значение изменилось извне. Повторите применение черновика.');
+      const error = new Error(tr("Значение изменилось извне. Повторите применение черновика.", "This setting changed elsewhere. Try applying your draft again."));
       error.code = 'SETTINGS_CONFLICT'; throw error;
     }
   }
@@ -161,7 +162,7 @@ class SettingsStore {
       this.confirmed = next; this.pending.shift(); this.revision++;
       return true;
     }
-    throw Object.assign(new Error('Настройки продолжают изменяться. Повторите правку.'), {code:'SETTINGS_CONFLICT'});
+    throw Object.assign(new Error(tr("Настройки продолжают изменяться. Повторите правку.", "Settings are still changing. Please try your edit again.")), {code:'SETTINGS_CONFLICT'});
   }
   async flush() {
     if (this.running) return;
@@ -189,7 +190,7 @@ class SettingsStore {
             } catch (error) {
               if (hardware) {
                 try { await this.deviceStorage.write({version:1,initialized:true,values:deviceValues(this.confirmed)}); }
-                catch (rollback) { this.deviceReadError = true; error = new Error(`${error.message}; не удалось восстановить локальные настройки: ${rollback.message}`,{cause:error}); }
+                catch (rollback) { this.deviceReadError = true; error = new Error(tr("{0}; не удалось восстановить локальные настройки: {1}", "{0}; couldn’t restore local settings: {1}", error.message, rollback.message),{cause:error}); }
               }
               throw error;
             }

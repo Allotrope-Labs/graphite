@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { createPieIcon } = require("../pie-menu-icons");
 const { LayoutReorder } = require("./layout-reorder");
 const { playMenuPageTransition, finishMenuPageTransition } = require("../menu-motion");
@@ -36,7 +37,7 @@ class LayoutDrag {
       ghost.className="graphite-layout-ghost";ghost.setAttribute("aria-hidden","true");
       const surface=this.doc.createElement("div");surface.className="graphite-layout-ghost-surface";ghost.appendChild(surface);
       surface.appendChild(createPieIcon(this.doc,action?{...action,settingId:id==="stroke-width"?"width":action.settingId}:{icon:"circle-dashed"},this.modal.setIcon));
-      this.modal.overlayHost.appendChild(ghost);this.modal.announce(`Перенос: ${this.editor.label(press.index)}. Наведите на другой слот для обмена.`);
+      this.modal.overlayHost.appendChild(ghost);this.modal.announce(tr("Перенос: {0}. Наведите на другой слот для обмена.", "Moving {0}. Hover over another slot to swap them.", this.editor.label(press.index)));
       ghost.classList.add("is-lifting");
       playMenuPageTransition(this.modal,ghost,[{element:surface,keyframes:[
         {transform:`translate(${origin.x-event.clientX}px, ${origin.y-event.clientY}px) scale(.55)`,opacity:.45},
@@ -50,7 +51,7 @@ class LayoutDrag {
     this.visual.hover(press.target);
     this.slots.forEach((slot,i)=>slot.classList.toggle("is-drop-target",i===press.target));
     this.ghost.classList.toggle("is-invalid",press.target<0);
-    this.editor.dropHint.textContent=press.target>=0?`Обменять «${this.editor.label(press.index)}» и «${this.editor.label(press.target)}»` : "Отпустите вне слотов, чтобы отменить";
+    this.editor.dropHint.textContent=press.target>=0?tr("Обменять «{0}» и «{1}»", "Swap “{0}” and “{1}”", this.editor.label(press.index), this.editor.label(press.target)) : tr("Отпустите вне слотов, чтобы отменить", "Release outside the slots to cancel");
     if(this.raf==null){if(this.win.requestAnimationFrame)this.raf=this.win.requestAnimationFrame(()=>this.paint());else this.paint();}
   }
   paint() { this.raf=null;if(this.ghost&&this.point)this.ghost.style.transform=`translate3d(${this.point.x-22}px,${this.point.y-22}px,0)`; }
@@ -82,7 +83,7 @@ class LayoutDrag {
     this.visual?.destroy();this.visual=null;
     if(this.raf!=null)this.win.cancelAnimationFrame?.(this.raf);this.raf=null;this.ghost?.remove();this.ghost=null;
     for(const slot of this.slots||[])slot.classList.remove("is-drag-source","is-drop-target");
-    this.editor.dropHint.textContent="Перетащите действие на другой слот или используйте кнопки перемещения.";
+    this.editor.dropHint.textContent=tr("Перетащите действие на другой слот или используйте кнопки перемещения.", "Drag an action to another slot or use the arrow buttons to move it.");
     if(press?.button.hasPointerCapture?.(press.id))press.button.releasePointerCapture(press.id);
   }
   unbind() { this.cancel();for(const remove of this.listeners)remove();this.listeners=[]; }

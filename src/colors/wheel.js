@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const clamp = (n, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, n));
 function parseHex(text) {
   const value = String(text).trim().replace(/^#/, "");
@@ -62,7 +63,7 @@ class ColorWheel {
   constructor(doc) {
     this.canvas = doc.createElement("canvas"); this.canvas.width = this.canvas.height = 432;
     this.canvas.className = "graphite-color-wheel"; this.canvas.tabIndex = 0;
-    this.canvas.setAttribute("role", "group"); this.canvas.setAttribute("aria-label", "Оттенок и треугольник насыщенности/яркости. Стрелки: оттенок, Shift: насыщенность, Alt: яркость");
+    this.canvas.setAttribute("role", "group"); this.canvas.setAttribute("aria-label", tr("Оттенок и треугольник насыщенности/яркости. Стрелки: оттенок, Shift: насыщенность, Alt: яркость", "Hue ring and saturation/brightness triangle. Use the arrow keys to adjust hue, Shift + arrows for saturation, and Alt + arrows for brightness."));
     this.cache = doc.createElement("canvas"); this.cache.width = this.cache.height = 432;
   }
   point(event, rect = this.canvas.getBoundingClientRect()) { return { x: (event.clientX - rect.left) * 216 / rect.width, y: (event.clientY - rect.top) * 216 / rect.height }; }

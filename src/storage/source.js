@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const {bytes,utf8,sourceOf,check,LIMITS,MAGIC,equal,sha}=require('../../engine/storage/primitives');
 const {openDocument}=require('../../engine/storage/reader');
 const {cooperate,yieldToHost}=require('../../engine/cooperative');
@@ -20,15 +21,15 @@ async function imageHash(data){
 
 function currentFile(vault,file,path=file.path){
   check(file.path===path&&(!vault.getAbstractFileByPath||vault.getAbstractFileByPath(path)===file),
-    'Файл переименован, заменён или удалён','CONFLICT');
+    tr("Файл переименован, заменён или удалён", "The file was renamed, replaced, or deleted."),'CONFLICT');
 }
 async function readBytes(vault,file,signal){
   const path=file.path;
   signal?.throwIfAborted();currentFile(vault,file,path);
-  check(!(file.stat?.size>LIMITS.file),'Размер файла превышает лимит','LIMIT');
+  check(!(file.stat?.size>LIMITS.file),tr("Размер файла превышает лимит", "The file exceeds the size limit."),'LIMIT');
   const data=vault.readBinary?bytes(await vault.readBinary(file)):utf8(await (vault.read||vault.cachedRead).call(vault,file));
   signal?.throwIfAborted();currentFile(vault,file,path);
-  check(data.length<=LIMITS.file,'Размер файла превышает лимит','LIMIT');
+  check(data.length<=LIMITS.file,tr("Размер файла превышает лимит", "The file exceeds the size limit."),'LIMIT');
   return data;
 }
 
@@ -66,19 +67,19 @@ async function withSource(vault,file,local,consume,signal){
   const name=local.adapter.getFullPath(path),handle=await local.fs.open(name,'r');
   try{
     const before=await handle.stat({bigint:true}),size=Number(before.size);
-    check(before.isFile()&&Number.isSafeInteger(size)&&size<=LIMITS.file,'Недоступный источник','LIMIT');
+    check(before.isFile()&&Number.isSafeInteger(size)&&size<=LIMITS.file,tr("Недоступный источник", "Source unavailable"),'LIMIT');
     const result=await consume({size,async read(offset,n,abort=signal,target){
-      check(Number.isSafeInteger(offset)&&Number.isSafeInteger(n)&&offset>=0&&n>=0&&offset+n<=size,'Неверный диапазон');
+      check(Number.isSafeInteger(offset)&&Number.isSafeInteger(n)&&offset>=0&&n>=0&&offset+n<=size,tr("Неверный диапазон", "Invalid range"));
       const data=target??new Uint8Array(n);
       for(let done=0;done<n;){
         abort?.throwIfAborted();signal?.throwIfAborted();currentFile(vault,file,path);
         const {bytesRead}=await handle.read(data,done,Math.min(524288,n-done),offset+done);
-        check(bytesRead>0,'Неполное чтение','IO');done+=bytesRead;
+        check(bytesRead>0,tr("Неполное чтение", "Couldn’t read all the requested data."),'IO');done+=bytesRead;
       }
       return data;
     }});
     check(sameRevision(before,await handle.stat({bigint:true}))&&sameRevision(before,await local.fs.stat(name,{bigint:true}))&&
-      local.adapter===vault.adapter,'Файл изменён во время чтения','CONFLICT');
+      local.adapter===vault.adapter,tr("Файл изменён во время чтения", "The file changed while Graphite was reading it."),'CONFLICT');
     currentFile(vault,file,path);signal?.throwIfAborted();return result;
   }finally{await handle.close();}
 }
@@ -113,7 +114,7 @@ class GeometryReader {
     const {fragmentVisible}=require('../../engine/highlights');
     const tree=this.file.tree;
     const area=reserveId?tree.contentReserves?.find(r=>r.id===reserveId):tree;
-    check(area,'Неизвестный резерв');
+    check(area,tr("Неизвестный резерв", "Saved content not found"));
     const owners=new Set(),required=new Set(ids||[]);
     for(const card of tree.flashcards||[])for(const id of card.ownerStrokeIds||[])owners.add(id);
     for(const id of owners)required.add(id);

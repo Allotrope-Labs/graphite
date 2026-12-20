@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { bboxOfStrokes, pointInBBox, cellPairs, extractBoundary } = require("../../engine/geometry");
 const { renderOverlay, updateGesturePath, corners } = require("./overlay");
 const { StrokeLinkTool, STROKE_LINK_TOOL } = require("./stroke-link");
@@ -5,7 +6,7 @@ const { SpacingTool, SPACING_TOOL } = require("./spacing");
 const { prepareStrokePath, handwritingStroke, PreviewOutline } = require("../ink-outline");
 const TRANSFORM_TAP_DRIFT_PX = 4;
 const WINDOWED_OUTLINES = 64;
-const QUICK_EDIT = { id: "quick-edit", title: "Быстрое редактирование", hint: "Между полями — скрепка · поперёк поля или связи — ножницы" };
+const QUICK_EDIT = { id: "quick-edit", get title() { return tr("Быстрое редактирование", "Quick Edit"); }, get hint() { return tr("Между полями — скрепка · поперёк поля или связи — ножницы", "Paperclip: draw between fields · Scissors: draw across a field or link"); } };
 
 function beforeGesture(tree,state) {
   const {fieldState,contact,...snapshot}=require('../../engine/history').expandFields(state,tree.nodes);
@@ -62,9 +63,9 @@ function mountSpacingRun({parent,group,paths}) {
 }
 
 const TOOL_DEFINITIONS = Object.freeze([
-  Object.freeze({ id: "transform", title: "Режим трансформации", icon: "move", hint: "Перенос · ручки: масштаб · тап на пересечении: выбор слоя" }),
-  Object.freeze({ id: "scissors", title: "Ножницы", icon: "scissors", hint: "Проведите поперёк VDB-поля, моста или пунктирной связи" }),
-  Object.freeze({ id: "paperclip", title: "Скрепка", icon: "paperclip", hint: "Проведите от одного VDB-поля к другому" }),
+  Object.freeze({ id: "transform", get title() { return tr("Режим трансформации", "Transform mode"); }, icon: "move", get hint() { return tr("Перенос · ручки: масштаб · тап на пересечении: выбор слоя", "Drag to move · Drag handles to resize · Tap an overlap to choose a layer"); } }),
+  Object.freeze({ id: "scissors", get title() { return tr("Ножницы", "Scissors"); }, icon: "scissors", get hint() { return tr("Проведите поперёк VDB-поля, моста или пунктирной связи", "Draw across a VDB field, a bridge, or a dotted link"); } }),
+  Object.freeze({ id: "paperclip", get title() { return tr("Скрепка", "Paperclip"); }, icon: "paperclip", get hint() { return tr("Проведите от одного VDB-поля к другому", "Draw from one VDB field to another"); } }),
   SPACING_TOOL
 ]);
 
@@ -158,10 +159,10 @@ class ToolHost {
       const {singleButton,INPUT_DEFAULTS}=require('../input/input-profile');
       const {bindingLabel}=require('../input/binding-codes');
       const input=this.view.input || INPUT_DEFAULTS;
-      exit=` · два нажатия ${singleButton(input)?'':'нижней кнопки пера / '}${bindingLabel(input.lower)}: выход`;
+      exit=tr(" · два нажатия {0}{1}: выход", " · Press {0}{1} twice to exit", singleButton(input)?'':tr("нижней кнопки пера / ", "the lower pen button or "), bindingLabel(input.lower));
     }
     element.textContent = tool ? `${tool.title} · ${message || tool.hint}${exit}` : "";
-    element.setAttribute("title", tool ? `${tool.title}. Нажмите, чтобы вернуться к письму.` : "");
+    element.setAttribute("title", tool ? tr("{0}. Нажмите, чтобы вернуться к письму.", "{0}. Tap to go back to writing.", tool.title) : "");
   }
 
   updateBBox() {
@@ -512,16 +513,16 @@ class ToolHost {
       if (target && target.id !== fromId) {
         const merged = engine.tools.mergeFields([fromId, target.id],{change:gesture.change={}});
         this.selectedIds = merged ? [merged.id] : [];
-        this.status(merged ? "Поля сшиты" : "Не удалось сшить поля");
+        this.status(merged ? tr("Поля сшиты", "Fields joined") : tr("Не удалось сшить поля", "Couldn’t join the fields"));
         return Boolean(merged);
       }
     }
     if (this.mode === "paperclip") {
-      this.selectedIds = []; this.status("Начните и закончите линию в двух разных полях"); return false;
+      this.selectedIds = []; this.status(tr("Начните и закончите линию в двух разных полях", "Start in one field and finish in another")); return false;
     }
     const result = engine.tools.separateFields(points,{change:gesture.change={}});
     this.selectedIds = result?.nodeIds || [];
-    this.status(result ? "Поля разделены" : "Разрез не разделил поле или связь");
+    this.status(result ? tr("Поля разделены", "Fields separated") : tr("Разрез не разделил поле или связь", "That cut didn’t separate any fields or break a link"));
     return Boolean(result);
   }
 
@@ -550,7 +551,7 @@ class ToolHost {
     } catch (error) {
       gesture.session?.cancel();
       if (gesture.session) this.restoreSelection(gesture.session);
-      this.status("Не удалось применить инструмент");
+      this.status(tr("Не удалось применить инструмент", "Couldn’t apply the tool"));
       console.error("Graphite: field tool failed", error);
     } finally {
       this.clearTransformPreview({ rerender: changed && !!gesture.session, camera });
@@ -611,7 +612,7 @@ class ToolHost {
   renderHighlightDelete(layer,box) {
     if (!this.selectedHighlightIds.length || this.busy || !box) return;
     const size = 28/this.view.zoom, x = box.maxX+10/this.view.zoom, y = box.minY-size-8/this.view.zoom;
-    const button = this.svg("g",{role:"button",tabindex:0,"aria-label":"Удалить пометку","data-highlight-delete":"true","pointer-events":"all"});
+    const button = this.svg("g",{role:"button",tabindex:0,"aria-label":tr("Удалить пометку", "Remove mark"),"data-highlight-delete":"true","pointer-events":"all"});
     button.style?.setProperty("pointer-events","all");
     button.style?.setProperty("touch-action","none");
     button.appendChild(this.svg("rect",{x,y,width:size,height:size,rx:5/this.view.zoom,

@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { bboxOfStrokes } = require("../../engine/geometry");
 const { distanceToInk,visualInk } = require("../../engine/stroke-selection");
 const { StrokeLinkPreview } = require("./preview");
@@ -236,7 +237,7 @@ class StrokeLinkController {
     const inkBox=scope?.box||this.view.engine.widths.bounds(this.view.engine.links.resolve(sourceIds)),v=this.view,r=v.svg.getBoundingClientRect();
     const box={left:r.left+(inkBox.minX-v.canvasOrigin.x)*v.zoom,right:r.left+(inkBox.maxX-v.canvasOrigin.x)*v.zoom,bottom:r.top+(inkBox.maxY-v.canvasOrigin.y)*v.zoom};
     const cursorY=Number.isFinite(point?.clientY)?point.clientY:null;
-    const shell=new ContextMenu(this.view,{label:"Редактирование штрихов",className:"graphite-stroke-editor",unfold:cursorY!==null,
+    const shell=new ContextMenu(this.view,{label:tr("Редактирование штрихов", "Edit strokes"),className:"graphite-stroke-editor",unfold:cursorY!==null,
       onAction:(action,target,keyboard)=>this.selectAction(action,this.menu?.linkId,target,keyboard),onClose:()=>this.closeMenu(true),
       onBack:()=>this.closeMenuChildren()});
     const element=shell.element;
@@ -245,14 +246,14 @@ class StrokeLinkController {
     this.view.beginnerHint?.invalidate();
     Object.defineProperty(this.menu,"buttons",{get:()=>shell.entries});
     if(available.length>1) {
-      const chooser=this.doc.createElement("select");chooser.className="graphite-scope-chooser";chooser.setAttribute("aria-label","Группа штрихов");
+      const chooser=this.doc.createElement("select");chooser.className="graphite-scope-chooser";chooser.setAttribute("aria-label",tr("Группа штрихов", "Stroke group"));
       const tied=candidates?.length>1;
-      if(tied){const option=this.doc.createElement("option");option.value="";option.textContent="Выберите группу";chooser.appendChild(option);}
+      if(tied){const option=this.doc.createElement("option");option.value="";option.textContent=tr("Выберите группу", "Choose a group");chooser.appendChild(option);}
       for(const item of available){const option=this.doc.createElement("option");option.value=item.key;
-         option.textContent=`${item.facets.map(facet=>facet.kind==='width'?`Толщина +${facet.record.increase}%`:facet.kind==='color'?'Цвет':facet.kind==='link'?'Ссылка':facet.kind==='files'?'Файлы':'Теги').join(' · ')} · ${this.view.engine.links.resolve(item.ids).length} штр.`;chooser.appendChild(option);}
+         option.textContent=tr("{0} · {1} штр.", "{0} · {1} {1:stroke|strokes}", item.facets.map(facet=>facet.kind==='width'?tr("Толщина +{0}%", "Width +{0}%", facet.record.increase):facet.kind==='color'?tr("Цвет", "Color"):facet.kind==='link'?tr("Ссылка", "Link"):facet.kind==='files'?tr("Файлы", "Files"):tr("Теги", "Tags")).join(' · '), this.view.engine.links.resolve(item.ids).length);chooser.appendChild(option);}
        chooser.value=tied?"":scope.key;this.menu.chooser=chooser;shell.accessory.appendChild(chooser);
       chooser.addEventListener("change",()=>{const selected=available.find(item=>item.key===chooser.value);if(selected){this.mountScope(selected);this.navigation.showHighlight(this.view.engine.links.resolve(selected.ids));}});
-       if(tied){shell.setPage("root",{title:"Выберите группу",subtitle:"Выбранные штрихи подсветятся на холсте"});shell.showPage("root",{focus:false});this.positionMenu();chooser.focus?.({preventScroll:true});return;}
+       if(tied){shell.setPage("root",{title:tr("Выберите группу", "Choose a group"),subtitle:tr("Выбранные штрихи подсветятся на холсте", "Selected strokes light up on the canvas")});shell.showPage("root",{focus:false});this.positionMenu();chooser.focus?.({preventScroll:true});return;}
     }
     this.mountScope(scope||{ids:sourceIds,facets:[]});
     this.positionMenu();
@@ -283,23 +284,23 @@ class StrokeLinkController {
     const menu=this.menu;if(!menu?.session)return;
     const {shell}=menu,engine=this.view.engine,ids=menu.sourceIds,link=this.selectionLink(ids),targets=engine.destinations.selection(ids),tags=engine.tags.selection(ids),color=engine.colors.selection(ids);
     const linked=!!link||targets.length>0;
-    shell.setPage("root",{title:`Штрихи · ${engine.links.resolve(ids).length}`,controls:[menu.control],groups:[
-      {label:link||linked||tags.length?"Связи и теги":"",items:[
-        ...(link?[{action:"link-menu",label:"Связь на холсте",description:`Связано: ${engine.links.targets(link).length} штрихов`,icon:"link",next:true}]:[]),
-        ...(linked?[{action:"files-menu",label:"Файлы и сайты",description:targets.length?`Ссылок: ${targets.length}`:"Добавить ссылку",icon:"file-symlink",next:true}]:[]),
-        ...(tags.length?[{action:"tags",label:"Теги",description:tags.map(item=>item.tag).join(", "),icon:"tag",next:true}]:[])
+    shell.setPage("root",{title:tr("Штрихи · {0}", "Strokes · {0}", engine.links.resolve(ids).length),controls:[menu.control],groups:[
+      {label:link||linked||tags.length?tr("Связи и теги", "Links and tags"):"",items:[
+        ...(link?[{action:"link-menu",label:tr("Связь на холсте", "Stroke link"),description:tr("Связано: {0} штрихов", "Linked to {0} {0:stroke|strokes}", engine.links.targets(link).length),icon:"link",next:true}]:[]),
+        ...(linked?[{action:"files-menu",label:tr("Файлы и сайты", "Files and websites"),description:targets.length?tr("Ссылок: {0}", "Links: {0}", targets.length):tr("Добавить ссылку", "Add link"),icon:"file-symlink",next:true}]:[]),
+        ...(tags.length?[{action:"tags",label:tr("Теги", "Tags"),description:tags.map(item=>item.tag).join(", "),icon:"tag",next:true}]:[])
       ]},
-      {label:"Оформление",items:[{action:"color",label:"Цвет",description:color.mixed?"Разные цвета":color.color?colorLabel(color.color):"Обычный",color:color.mixed?null:colorCSS(color.color),icon:"palette",next:true},{control:menu.control.element}]}
+      {label:tr("Оформление", "Style"),items:[{action:"color",label:tr("Цвет", "Color"),description:color.mixed?tr("Разные цвета", "Mixed colors"):color.color?colorLabel(color.color):tr("Обычный", "Normal"),color:color.mixed?null:colorCSS(color.color),icon:"palette",next:true},{control:menu.control.element}]}
     ]});
-    if(link)shell.setPage("link",{title:"Связь на холсте",subtitle:`Связано: ${engine.links.targets(link).length} штрихов`,groups:[
-      {items:[{action:"append",label:"Добавить штрихи к связи",description:"Выберите ещё штрихи, к которым ведёт связь",icon:"link"}]},
-      {separated:true,items:[{action:"remove",label:"Убрать связь",description:"Все штрихи останутся на холсте",icon:"unlink",variant:"detach"}]}
+    if(link)shell.setPage("link",{title:tr("Связь на холсте", "Stroke link"),subtitle:tr("Связано: {0} штрихов", "Linked to {0} {0:stroke|strokes}", engine.links.targets(link).length),groups:[
+      {items:[{action:"append",label:tr("Добавить штрихи к связи", "Add strokes to link"),description:tr("Выберите ещё штрихи, к которым ведёт связь", "Select more strokes for this link to point to"),icon:"link"}]},
+      {separated:true,items:[{action:"remove",label:tr("Убрать связь", "Remove link"),description:tr("Все штрихи останутся на холсте", "All strokes will stay on the canvas"),icon:"unlink",variant:"detach"}]}
     ]});
     const groups=targets.map(target=>({label:target.kind==='web'?webLabel(target).host:target.alias||target.linkText.split("/").pop(),items:[
-      {key:`replace:${target.kind}:${target.id}`,action:"replace-file",label:"Изменить",description:target.url||target.linkText,target,icon:"pencil",next:true},
-      {key:`remove:${target.kind}:${target.id}`,action:"remove-file",label:"Убрать",target,icon:"unlink",variant:"detach"}
+      {key:`replace:${target.kind}:${target.id}`,action:"replace-file",label:tr("Изменить", "Edit"),description:target.url||target.linkText,target,icon:"pencil",next:true},
+      {key:`remove:${target.kind}:${target.id}`,action:"remove-file",label:tr("Убрать", "Remove"),target,icon:"unlink",variant:"detach"}
     ]}));
-    shell.setPage("files",{title:"Файлы и сайты",groups:[...groups,{separated:targets.length>0,items:[{action:"add-file",label:"Добавить ссылку",icon:"plus",next:true}]}]});
+    shell.setPage("files",{title:tr("Файлы и сайты", "Files and websites"),groups:[...groups,{separated:targets.length>0,items:[{action:"add-file",label:tr("Добавить ссылку", "Add link"),icon:"plus",next:true}]}]});
     menu.fileTargets=shell.pages.get("files").element;
     if(shell.page==="link"&&!link||shell.page==="files"&&!linked)shell.showPage("root",{focus:false});
     menu.control.refresh();this.positionMenu();
@@ -415,7 +416,7 @@ class StrokeLinkController {
     if(!exposed.length)return false;
     const choices=[],members=this.view.engine.links.resolve(semantic.sourceStrokeIds).map(s=>s.id).sort().join();
     for(const link of this.view.engine.links.all)if(this.view.engine.links.resolve(link.sourceStrokeIds).map(s=>s.id).sort().join()===members)
-      choices.push({label:"На этом холсте",run:()=>this.navigation.navigate(link.id)});
+      choices.push({label:tr("На этом холсте", "On this canvas"),run:()=>this.navigation.navigate(link.id)});
     for(const target of this.view.engine.destinations.selection(exposed)){
       if(target.kind==='web'){
         const {host,path}=webLabel(target);
@@ -425,11 +426,11 @@ class StrokeLinkController {
     }
     if(!choices.length)return false;
     if(choices.length===1){choices[0].run();return true;}
-    this.closeMenu();const box=this.sourceBox(id),shell=new ContextMenu(this.view,{label:"Куда перейти",onClose:()=>this.closeMenu(true),onAction:action=>this.selectAction(action,id)});
+    this.closeMenu();const box=this.sourceBox(id),shell=new ContextMenu(this.view,{label:tr("Куда перейти", "Go to"),onClose:()=>this.closeMenu(true),onAction:action=>this.selectAction(action,id)});
     this.menu={element:shell.element,shell,choices,linkId:id,sourceIds:semantic.sourceStrokeIds,box:{right:box.right,bottom:box.bottom}};
     this.view.beginnerHint?.invalidate();
     Object.defineProperty(this.menu,"buttons",{get:()=>shell.entries});shell.anchor=this.menu.box;
-    shell.setPage("root",{title:"Куда перейти",groups:[{items:choices.map((choice,i)=>({action:`navigate:${i}`,label:choice.label,icon:choice.icon}))}]});shell.showPage("root");return true;
+    shell.setPage("root",{title:tr("Куда перейти", "Go to"),groups:[{items:choices.map((choice,i)=>({action:`navigate:${i}`,label:choice.label,icon:choice.icon}))}]});shell.showPage("root");return true;
   }
 }
 

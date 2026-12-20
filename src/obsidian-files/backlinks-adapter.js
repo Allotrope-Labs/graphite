@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { renderPreviewSnapshot } = require("./static-preview");
 class BacklinksAdapter {
   constructor(app, index, preferences, getBaseInk = () => null) { this.app = app; this.index = index; this.preferences = preferences; this.getBaseInk = getBaseInk; this.items = new Map(); this.restore = []; this.closed = false; }
@@ -55,7 +56,7 @@ class BacklinksAdapter {
     for (const { entry, ref } of matches) {
       if(signal.aborted)return;
       const row = doc.createElement("button");row.type = "button";row.className = "graphite-backlink-source";
-      const title = doc.createElement("strong"), target = doc.createElement("small");title.textContent = entry.path;target.textContent = `${ref.graphite.reserveId ? "В резерве · " : ""}${ref.displayText || ref.link}`;
+      const title = doc.createElement("strong"), target = doc.createElement("small");title.textContent = entry.path;target.textContent = `${ref.graphite.reserveId ? tr("В резерве · ", "In saved content · ") : ""}${ref.displayText || ref.link}`;
       row.append(title, target);host.appendChild(row);
       row.addEventListener("click", async event => {
         const leaf = this.app.workspace.getLeaf(event.ctrlKey || event.metaKey);
@@ -78,7 +79,7 @@ class BacklinksAdapter {
         row.appendChild(renderPreviewSnapshot(doc, snapshot, { commentsVisible: this.preferences?.get(entry.path), baseInk: this.getBaseInk() }));
       } catch {
         if (!current()) return;
-        const message = doc.createElement('small');message.textContent = 'Предпросмотр недоступен';row.appendChild(message);
+        const message = doc.createElement('small');message.textContent = tr("Предпросмотр недоступен", "Preview unavailable");row.appendChild(message);
       }
     }
   }

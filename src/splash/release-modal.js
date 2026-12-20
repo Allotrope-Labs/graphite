@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { HudButtonInput } = require("../hud-button-input");
 const { splashIcon } = require("./icons");
 const { applyAppearanceCSS } = require("../appearance");
@@ -46,7 +47,7 @@ function createReleaseModal(Modal, setIcon) {
       const title = el("h2", this.contentEl, this.release.title); title.id = "graphite-release-title";
       this.modalEl.setAttribute("aria-labelledby", title.id);
       const close = el("button", this.contentEl, null, "graphite-release-close"); close.type = "button";
-      close.setAttribute("aria-label", "Закрыть подробности релиза"); splashIcon(close, "action.close", setIcon);
+      close.setAttribute("aria-label", tr("Закрыть подробности релиза", "Close release notes")); splashIcon(close, "action.close", setIcon);
       this.closeInput = new HudButtonInput(close, { enabled: () => !this.closing && !this.closed, activate: () => this.close() });
       if (this.release.intro) el("p", this.contentEl, this.release.intro);
       for (const section of this.release.sections) {

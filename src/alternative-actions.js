@@ -14,7 +14,7 @@ class AlternativeActionRegistry {
 
   registerTool(tool) {
     if (!tool?.id || typeof tool.run !== "function") throw new TypeError("An alternative tool needs an id and run(context)");
-    const guarded={...tool,group:ALTERNATIVE_TOOL_GROUP};
+    const guarded={...tool,get label(){return tool.label;},group:ALTERNATIVE_TOOL_GROUP};
     for(const key of ["run","labelFor","createControl"]) if(tool[key]) guarded[key]=context=>
       contextAllowed(tool.id,context.stroke?.primitive) && (!context.scope || context.scope.allows(tool.id)) ? tool[key](context) : key==="labelFor" ? "" : false;
     this.tools.set(tool.id, guarded);

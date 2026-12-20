@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits,
   cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition, finishMenuMotion } = require("./menu-motion");
 const { CURSOR_HOTSPOT_PX } = require("./canvas-cursor");
@@ -20,12 +21,12 @@ class ContextMenu {
     this.surface = this.node("div", "graphite-context-surface", null, this.viewport);
     this.header = this.node("div", "graphite-context-header", null, this.surface);
     this.backButton = this.node("button", "graphite-context-back", "←", this.header);
-    this.backButton.type = "button"; this.backButton.setAttribute("aria-label", "Назад");
+    this.backButton.type = "button"; this.backButton.setAttribute("aria-label", tr("Назад", "Back"));
     this.heading = this.node("div", "graphite-context-heading", null, this.header);
     this.title = this.node("strong", "graphite-context-title", label, this.heading);
     this.subtitle = this.node("small", "graphite-context-subtitle", null, this.heading);
     this.closeButton = this.node("button", "graphite-context-close", "×", this.header);
-    this.closeButton.type = "button"; this.closeButton.setAttribute("aria-label", "Закрыть меню");
+    this.closeButton.type = "button"; this.closeButton.setAttribute("aria-label", tr("Закрыть меню", "Close menu"));
     this.accessory = this.node("div", "graphite-context-accessory", null, this.surface);
     this.body = this.node("div", "graphite-context-body", null, this.surface);
     this.mount = mount;

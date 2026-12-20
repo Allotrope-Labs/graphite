@@ -1,12 +1,13 @@
+const { tr } = require("../../engine/i18n");
 const { SCHEMA_VERSION, normalizeSettings } = require("./normalize");
 const { DEFAULT_LAYOUT } = require("../pie-layout");
 const { normalizeFieldState, FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { migrateSymbolSettings } = require("../../engine/symbol-templates");
 function migrateSettings(raw) {
-  if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) throw new Error("Некорректный файл настроек Graphite");
+  if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) throw new Error(tr("Некорректный файл настроек Graphite", "Invalid Graphite settings file"));
   raw ||= {};
-  if (raw.settingsVersion != null && (!Number.isInteger(raw.settingsVersion) || raw.settingsVersion < 0)) throw new Error("Некорректная версия настроек Graphite");
-  if (raw.settingsVersion > SCHEMA_VERSION) throw new Error("Настройки созданы более новой версией Graphite");
+  if (raw.settingsVersion != null && (!Number.isInteger(raw.settingsVersion) || raw.settingsVersion < 0)) throw new Error(tr("Некорректная версия настроек Graphite", "Invalid Graphite settings version"));
+  if (raw.settingsVersion > SCHEMA_VERSION) throw new Error(tr("Настройки созданы более новой версией Graphite", "These settings were saved by a newer version of Graphite."));
   const input = { ...raw };
   // Decide on the raw vault image, before device overlays or initialize() writes defaults.
   if (raw.onboardingState == null) input.onboardingState = Object.keys(raw).length ? 'completed' : 'required';

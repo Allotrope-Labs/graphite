@@ -5019,6 +5019,20 @@ describe("file picker and combined navigation",()=>{
     expect(view.engine.files.selection([a.id])).toHaveLength(2);expect(picker.session).not.toBeNull();
     picker.close();expect(view.engine.files.selection([a.id])).toHaveLength(2);
   });
+  test('English Go to chooses between files without translating their names',()=>{
+    const {setLanguage}=require('../engine/i18n');
+    const {view,a,opened}=setup(),names=['Other.gph','Заметки/Назад {0}.md'];
+    for(const name of names)view.engine.files.add([a.id],name);
+    view.renderAll();const id=`file:${view.engine.files.all[0].id}`;
+    try {
+      setLanguage('en');view.strokeLinks.navigate(id);
+      const {menu}=view.strokeLinks;
+      expect(menu.element.getAttribute('aria-label')).toBe('Go to');expect(menu.shell.title.textContent).toBe('Go to');
+      expect(menu.choices.map(choice=>choice.label)).toEqual(names);
+      view.strokeLinks.selectAction('navigate:1',id);expect(opened[0][0]).toBe(names[1]);
+      setLanguage('ru');view.strokeLinks.navigate(id);expect(view.strokeLinks.menu.shell.title.textContent).toBe('Куда перейти');
+    } finally {setLanguage('ru');view.strokeLinks.closeMenu();}
+  });
   test("one destination navigates directly; combined internal and file destinations require a choice",()=>{
     const {view,a,b,opened}=setup();view.engine.files.add([a.id],"Other.gph");view.renderAll();
     const id=`file:${view.engine.files.all[0].id}`;expect(view.strokeLinks.navigate(id)).toBe(true);expect(opened[0][0]).toBe("Other.gph");
@@ -12443,6 +12457,52 @@ describe("gesture view feedback", () => {
 });
 
 describe("paper view layout", () => {
+  test('language refresh updates open drawings, tools and the start screen without editing ink or history',()=>{
+    const {setLanguage}=require('../engine/i18n'),{applySettings}=require('../src/settings/apply');
+    const {migrateSettings}=require('../src/settings/migrations'),{applyPatch}=require('../src/settings/normalize');
+    const blank=harness(null),drawing=harness(),views=[blank.view,drawing.view];
+    const {view}=drawing,plugin=view.plugin;
+    plugin.settings=migrateSettings({onboardingState:'completed'});
+    for(const h of [blank,drawing]){
+      h.view.plugin=plugin;h.attachSplash();h.document.body=h.document.createElement('body');
+      h.document.body.appendChild(h.view.contentEl);
+      for(const key of ['sketchEl','zoomEl','settingsAction'])h.view[key]=h.document.createElement('button');
+      h.view.createSmoothingPanel();h.view.createPieMenu();
+    }
+    plugin.app={workspace:{getLeavesOfType:()=>views.map(view=>view.leaf)}};
+    view.engine.addStroke([{x:22,y:32},{x:78,y:89}],{preserveInk:true});view.renderAll();view.activateTool('scissors');
+    const doc=view.engine.document,ink=view.engine.serialize(),undo=view.engine.history.undoCount,dirty=view.dirty;
+    const change=language=>applySettings(plugin,applyPatch(plugin.settings,{language}),['language']);
+    const support=()=>blank.view.hintEl.querySelector('.graphite-splash-support').getAttribute('aria-label');
+    try {
+      expect(undo).toBeGreaterThan(0);expect(support()).toContain('Поддержать');
+      const previous=view.pieMenu;view.lowerKeyHeld=true;
+      change('en');expect(view.pieMenu).toBe(previous);
+      view.lowerKeyHeld=false;drawing.advance(81);
+      expect(view.pieMenu).not.toBe(previous);
+      const labels=Object.fromEntries(view.pieMenu.sectors().map(item=>[item.actionId,item.label]));
+      expect(labels).toMatchObject({scissors:'Scissors',spacing:'Split','comment-pen':'Whisper Ink'});
+      expect(view.toolStatusEl.textContent).toContain('Scissors');expect(view.sketchEl.textContent).toBe('Sketch on');
+      expect(view.zoomEl.getAttribute('aria-label')).toContain('Zoom:');
+      expect(blank.view.splashScreen.visible).toBe(true);expect(support()).toContain('1-Click Support');
+      for(const v of views){expect(v.contentEl.lang).toBe('en');expect(v.scrollEl.getAttribute('aria-label')).toBe('Graphite canvas');}
+      change('ru');expect(support()).toContain('Поддержать');expect(view.toolStatusEl.textContent).toContain('Ножницы');
+      expect(view.toolHost.mode).toBe('scissors');expect(view.sketchEl.textContent).toBe('Эскиз вкл.');
+      view.activateTool('spacing');const palette=view.toolHost.adapter.menu;
+      expect(palette.title.textContent).toBe('Раздвинуть');
+      change('en');expect(palette.title.textContent).toBe('Split Tool');
+      expect(palette.element.getAttribute('aria-label')).toBe('Split Tool');
+      expect(view.toolStatusEl.textContent).toContain('Split Tool');
+      change('ru');expect(palette.title.textContent).toBe('Раздвинуть');
+      view.toolHost.deactivate();
+      expect(view.engine.document).toBe(doc);expect(view.engine.serialize()).toBe(ink);
+      expect(view.engine.history.undoCount).toBe(undo);expect(view.dirty).toBe(dirty);
+    } finally {
+      setLanguage('ru');
+      for(const v of views){v.splashScreen.destroy();v.splashInputGate.destroy();v.smoothingPanel.destroy();v.pieMenu.destroy();}
+    }
+  });
+
   test("notebook entry is 149% at the top before the splash and after reopen, with no delayed camera jump", async () => {
     const { view, attachSplash, tick, advance } = harness(null, { initialZoom:true });
     expect(view.zoom).toBe(1.49);

@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { SliderControl } = require("./slider-control");
 const { PenTypeControl, PEN_TYPE_CONTROL_HEIGHT } = require("./pen-type-control");
 const { STROKE_WIDTH_ICON } = require("./stroke-width-icon");
@@ -8,13 +9,13 @@ const { PenMenuMotion } = require("./pen-menu-motion");
 const { PIE_RESET_PREVIEW_GAP } = require("./pie-menu");
 
 const SETTING_CONFIG = Object.freeze({
-  smoothing: { label: "Сглаживание", min: 0, max: 100, step: SMOOTHING_STEP, majorEvery: 5,
-    format: value => `${value}%`, describe: value => `Сглаживание ${value} процентов`,
+  smoothing: { get label() { return tr("Сглаживание", "Smoothing"); }, min: 0, max: 100, step: SMOOTHING_STEP, majorEvery: 5,
+    format: value => `${value}%`, describe: value => tr("Сглаживание {0} процентов", "Smoothing: {0} percent", value),
     icon: [["M2 12L4 6L6 14L8 8", "1.3"], ["M8 8C11 1 12 19 18 6", "1.8"]] },
-  width: { label: "Ширина", min: PEN_WIDTH_MIN, max: PEN_WIDTH_MAX, step: PEN_WIDTH_STEP, defaultValue: 2,
+  width: { get label() { return tr("Ширина", "Width"); }, min: PEN_WIDTH_MIN, max: PEN_WIDTH_MAX, step: PEN_WIDTH_STEP, defaultValue: 2,
     ticks: [.5, 1, 2, 3, 4, 5, 6],
     format: value => `${Number(value.toFixed(2))} px`,
-    describe: value => `Ширина пера ${Number(value.toFixed(2))} пикселя`,
+    describe: value => tr("Ширина пера {0} пикселя", "Pen width: {0} {0:pixel|pixels}", Number(value.toFixed(2))),
     icon: STROKE_WIDTH_ICON }
 });
 const SETTINGS = new Set(["smoothing", "width", "penType", "color"]);
@@ -74,7 +75,7 @@ class PenSettingsPopover {
       entry.control = new PenTypeControl(this.view, session, { getSettings: this.getSettings, onFinish: finished, onCancel: cancelled });
     } else {
       const config=SETTING_CONFIG[settingId];
-      entry.control = new SliderControl(this.view, session, { ...config, getDefault:()=>normalizePenSettings(this.getDefaults())[settingId], describe:value=>`${config.describe(value)}${value===normalizePenSettings(this.getDefaults())[settingId]?", по умолчанию":""}`, explicitKeyboardCommit: true, cancelOnBlur: true, alwaysExpanded: true,
+      entry.control = new SliderControl(this.view, session, { ...config, getDefault:()=>normalizePenSettings(this.getDefaults())[settingId], describe:value=>`${config.describe(value)}${value===normalizePenSettings(this.getDefaults())[settingId]?tr(", по умолчанию", ", default"):""}`, explicitKeyboardCommit: true, cancelOnBlur: true, alwaysExpanded: true,
         cacheRail: true, onExpansion: () => {}, onLayout: () => { if (this.entry === entry) this.position(this.center); }, onFinish: finished, onCancel: cancelled });
     }
     const element = entry.control.element;
@@ -159,7 +160,7 @@ class PenSettingsPopover {
     if (settingId === "color") { this.colorPicker.setInteractive(true); return; }
     // Finish only expansion, not entrance, without replacing or repositioning DOM.
     this.control.setExpanded?.(true, true); this.element.inert = false; this.element.removeAttribute("aria-hidden");
-    this.element.setAttribute("role", "dialog"); this.element.setAttribute("aria-label", settingId === "smoothing" ? "Сглаживание пера" : settingId === "width" ? "Ширина пера" : "Вид пера");
+    this.element.setAttribute("role", "dialog"); this.element.setAttribute("aria-label", settingId === "smoothing" ? tr("Сглаживание пера", "Pen smoothing") : settingId === "width" ? tr("Ширина пера", "Pen width") : tr("Вид пера", "Pen type"));
     if (this.control.slider) { this.control.slider.tabIndex = 0; this.control.slider.focus?.({ preventScroll: true }); }
     else { this.control.setInteractive(true); this.control.button.focus?.({ preventScroll: true }); }
   }

@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { parseFileLink } = require("../../engine/file-links");
 const { isGraphite, tagProjection } = require("../obsidian-tags/vault-index");
 const { DOCUMENT_FORMAT, DOCUMENT_VERSION } = require("../../engine/document-format");
@@ -11,7 +12,7 @@ function updateJSON(raw, changes) {
 }
 function updateTree(data,changes){
   if (!data || Array.isArray(data) || typeof data !== "object" || (data.version != null && data.version > DOCUMENT_VERSION) ||
-      (data.format && data.format !== DOCUMENT_FORMAT)) throw new Error("Неподдерживаемый документ Graphite");
+      (data.format && data.format !== DOCUMENT_FORMAT)) throw new Error(tr("Неподдерживаемый документ Graphite", "Unsupported Graphite drawing"));
   let changed = false;
   for (const group of data.fileLinks || []) for (const target of group.targets || []) {
     const change = changes.find(item => !item.embedId && item.groupId === group.id && item.targetId === target.id &&
@@ -64,7 +65,7 @@ class ReferenceUpdater {
   constructor(app, index, views) { this.app = app; this.index = index; this.views = views; this.restore = []; this.jobs = new Map(); this.events = []; this.closed = false; }
   start() {
     const registry = this.app.metadataCache?.linkUpdaters || this.app.fileManager?.linkUpdaters;
-    if (!registry) { this.status = "Обновление ссылок недоступно в этой версии Obsidian"; return false; }
+    if (!registry) { this.status = tr("Обновление ссылок недоступно в этой версии Obsidian", "This version of Obsidian can’t update Graphite links"); return false; }
     for (const extension of ["gph", "graphite"]) {
       const previous = registry[extension];
       const updater = {
@@ -141,7 +142,7 @@ class ReferenceUpdater {
       }, 50);
     };
     for (const name of ["create", "delete", "rename"]) this.events.push(this.app.vault.on(name, refresh));
-    this.status = "Файловые references подключены"; return true;
+    this.status = tr("Файловые references подключены", "File references connected"); return true;
   }
   iterateReferences(extension, callback, includeHistory = false) {
     const live = this.views().filter(view => view.file?.extension === extension && editable(view)), paths = new Set(live.map(view => view.file.path));
@@ -198,7 +199,7 @@ class ReferenceUpdater {
     const views = writers();
     const pending = [];
     for (const view of views) {
-      if(view.storageBusy||view.session?.conflict)throw Error('Graphite: файл занят или изменён извне');
+      if(view.storageBusy||view.session?.conflict)throw Error(tr("Graphite: файл занят или изменён извне", "Graphite: The file is busy or has changed outside Graphite."));
       view.cancelPreviewWork();
       view.embedPicker?.close(); view.reservePanel?.close(); view.markdownEmbeds?.exitReading();
       view.toolHost?.deactivate();

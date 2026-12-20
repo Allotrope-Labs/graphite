@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { normalizePenSettings } = require("./pen-settings");
 const { prepareStrokePath } = require("./ink-outline");
 const { pressureFactor } = require("./ink-dynamics");
@@ -7,8 +8,8 @@ const { PenMenuMotion } = require("./pen-menu-motion");
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PEN_TYPE_CONTROL_HEIGHT = 98;
 const PEN_TYPES = Object.freeze([
-  Object.freeze({ id: "standard", label: "Стандартное" }),
-  Object.freeze({ id: "handwriting", label: "Рукописное" })
+  Object.freeze({ id: "standard", get label() { return tr("Стандартное", "Standard"); } }),
+  Object.freeze({ id: "handwriting", get label() { return tr("Рукописное", "Handwriting"); } })
 ]);
 // The 65% fixture phase shapes the wave, not smoothing or pressure. Both choices
 // receive the exact same centerline and scenario; only their actual renderer differs.
@@ -35,9 +36,9 @@ class PenTypeControl {
     const root = this.element = this.doc.createElement("div"); root.className = "graphite-pen-type-control";
     root.style.height = `${PEN_TYPE_CONTROL_HEIGHT}px`;
     root.setAttribute("data-graphite-ui", "true");
-    const label = this.doc.createElement("span"); label.className = "graphite-pen-type-label"; label.textContent = "Вид пера";
+    const label = this.doc.createElement("span"); label.className = "graphite-pen-type-label"; label.textContent = tr("Вид пера", "Pen type");
     const button = this.button = this.doc.createElement("button"); button.type = "button"; button.className = "graphite-pen-type-button";
-    button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-label", "Вид пера");
+    button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-label", tr("Вид пера", "Pen type"));
     this.readout = this.doc.createElement("span"); this.readout.className = "graphite-pen-type-name";
     const chevron = this.doc.createElementNS(SVG_NS, "svg");
     for (const [name, value] of Object.entries({ class: "graphite-pen-type-chevron", viewBox: "0 0 20 20", width: "18", height: "18", "aria-hidden": "true", focusable: "false" })) chevron.setAttribute(name, value);
@@ -45,7 +46,7 @@ class PenTypeControl {
     for (const [name, value] of Object.entries({ d: "M6 8L10 12L14 8", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round" })) arrow.setAttribute(name, value);
     chevron.appendChild(arrow);
     this.selectedPreview = this.createPreview(); button.append(this.readout, chevron, this.selectedPreview.svg);
-    const list = this.list = this.doc.createElement("div"); list.className = "graphite-pen-type-list"; list.setAttribute("role", "listbox"); list.setAttribute("aria-label", "Вид пера"); list.tabIndex = -1; list.hidden = true;
+    const list = this.list = this.doc.createElement("div"); list.className = "graphite-pen-type-list"; list.setAttribute("role", "listbox"); list.setAttribute("aria-label", tr("Вид пера", "Pen type")); list.tabIndex = -1; list.hidden = true;
     list.id = `graphite-pen-types-${++nextId}`; button.setAttribute("aria-controls", list.id);
     this.options = PEN_TYPES.map(item => {
       const option = this.doc.createElement("div"); option.className = "graphite-pen-type-option"; option.id = `${list.id}-${item.id}`;
@@ -89,7 +90,7 @@ class PenTypeControl {
     const state = this.session.state(); this.value = state.value === "handwriting" ? "handwriting" : "standard";
     const selected = this.options.find(item => item.id === this.value);
     this.readout.textContent = selected.label; this.paintPreview(this.selectedPreview, this.value);
-    this.button.setAttribute("aria-label", `Вид пера: ${selected.label}`);
+    this.button.setAttribute("aria-label", tr("Вид пера: {0}", "Pen type: {0}", selected.label));
     this.index = this.opened ? this.index : this.options.indexOf(selected);
     for (const option of this.options) { option.element.setAttribute("aria-selected", String(option.id === this.value)); this.paintPreview(option.preview, option.id); }
     this.describeActive();

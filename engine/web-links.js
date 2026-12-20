@@ -1,3 +1,4 @@
+const { tr } = require("./i18n");
 const { strokeIdentityIds } = require('./stroke-identity');
 const LIMIT = 8192;
 const controls = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
@@ -7,8 +8,8 @@ const external = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i;
 // query must never fall through to the create-an-unresolved-note path.
 function webQuery(input) {
   if (typeof input !== 'string') return null;
-  const invalid = {error:'Введите полный адрес с http:// или https://'};
-  if (controls.test(input)) return {error:'Уберите переносы строк и управляющие символы'};
+  const invalid = {error:tr("Введите полный адрес с http:// или https://", "Enter the full address, starting with http:// or https://")};
+  if (controls.test(input)) return {error:tr("Уберите переносы строк и управляющие символы", "Remove line breaks and control characters")};
   let url = input.replace(/^ +| +$/g,''), alias = '';
   const md = /^\[([^\[\]]*)\]\(([^()]+)\)$/.exec(url);
   if (md && external.test(md[2].trim())) { alias = md[1]; url = md[2]; }
@@ -17,13 +18,13 @@ function webQuery(input) {
     return null;
   }
   if (/^https?:\/\/$/i.test(url)) return {...invalid,incomplete:true};
-  if (url.length > LIMIT) return {error:'Адрес длиннее 8 192 символов'};
+  if (url.length > LIMIT) return {error:tr("Адрес длиннее 8 192 символов", "The address is longer than 8,192 characters")};
   const authority = /^https?:\/\/([^/?#]+)/i.exec(url)?.[1];
   if (!authority || /[\s\\]/.test(url) || authority.includes('@') || authority.endsWith(':')) return invalid;
   try {
     const parsed = new URL(url);
     if (!parsed.host || parsed.username || parsed.password || !['http:','https:'].includes(parsed.protocol)) return invalid;
-    if (parsed.href.length > LIMIT) return {error:'Адрес длиннее 8 192 символов'};
+    if (parsed.href.length > LIMIT) return {error:tr("Адрес длиннее 8 192 символов", "The address is longer than 8,192 characters")};
     return {kind:'web',url:parsed.href,alias};
   } catch { return invalid; }
 }
@@ -34,7 +35,7 @@ function webLabel(target) {
 }
 
 function validateWebLinks(groups, strokes) {
-  const check = ok => { if (!ok) throw Object.assign(new Error('Не удалось проверить сайты и их привязки к штрихам. Сохраните исходную копию.'),{code:'WEB_LINKS'}); };
+  const check = ok => { if (!ok) throw Object.assign(new Error(tr("Не удалось проверить сайты и их привязки к штрихам. Сохраните исходную копию.", "Graphite couldn’t verify the web links or the strokes they’re attached to. Save a copy of the original file.")),{code:'WEB_LINKS'}); };
   const id = value => typeof value === 'string' && value.length > 0;
   check(Array.isArray(groups));
   if (!groups.length) return;

@@ -1,11 +1,12 @@
-const { CATEGORIES, SETTINGS } = require("./schema");
+const { tr } = require("../../engine/i18n");
+const schema = require("./schema");
 const { clone, get, put, normalizeSettings } = require("./normalize");
 const { applyAppearanceCSS, applyUIAccent, retainDocumentAppearance, releaseDocumentAppearance } = require("../appearance");
 const { normalizePieLayout, DEFAULT_LAYOUT } = require("../pie-layout");
 const { normalizeAlternativeMenus, DEFAULT_ALTERNATIVE_MENUS } = require("../alternative-layout");
 const { FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { MotionPreference } = require("../motion-preference");
-const { GROUPS, presentation, bindingSearch } = require("./presentation");
+const { presentation, bindingSearch } = require("./presentation");
 const { decorateLabel } = require("./beta-icon");
 const { SettingsOverlays } = require("./overlays");
 const { SettingsScrollRegion } = require("./scroll-region");
@@ -49,31 +50,41 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     onOpen() {
       this.ownerDoc = this.contentEl.ownerDocument; this.ownerWin = this.ownerDoc.defaultView;
-      this.motionQuery = new MotionPreference(this.ownerWin,this.store.confirmed.animations !== false);
-      this.modalEl.classList.add("graphite-settings-modal");
-      this.contentEl.classList.add("graphite-settings"); this.contentEl.empty();
-      this.overlayHost = this.el("div",this.containerEl,"graphite-settings-overlays");
-      this.overlays=new SettingsOverlays(this.overlayHost);
       this.plugin.settingsInputGates.add(this.ownerDoc);
       for (const leaf of this.app.workspace.getLeavesOfType("graphite-canvas")) {
         const view = leaf.view;
         if (view?.svg?.ownerDocument === this.ownerDoc) { view.syncQuickSetup?.();view.onWindowBlur?.();view.filePicker?.close(false);view.lowerKeyHeld=false; }
       }
+      this.mountContents();
+      this.unsubscribe = this.store.subscribe((store,paths) => {
+        if (this.language !== store.confirmed.language) this.refreshLanguage();
+        else this.refresh(paths && require('./pen-file').penOnly(paths));
+      });
+      if(this.options.storageAction)this.storagePanel?.show(this.options.storageAction);
+    }
+    mountContents() {
+      this.language = this.store.confirmed.language;
+      this.motionQuery = new MotionPreference(this.ownerWin,this.store.confirmed.animations !== false);
+      this.modalEl.classList.add("graphite-settings-modal");
+      this.contentEl.classList.add("graphite-settings"); this.contentEl.empty();
+      this.overlayHost = this.el("div",this.containerEl,"graphite-settings-overlays");
+      this.overlays=new SettingsOverlays(this.overlayHost);
+      for (const el of [this.contentEl,this.overlayHost]) el.lang = this.language;
       const head = this.el("header",this.contentEl,"graphite-settings-header");
       const brand=this.el("div",head,"graphite-settings-brand");this.el("h2",brand,"","Graphite");this.el("span",brand,"graphite-settings-version",this.plugin.manifest?.version || "");
       this.search = this.el("input",head,"graphite-settings-search");
-      this.search.type = "search"; this.search.placeholder = "Поиск настроек…";
-      this.search.setAttribute("aria-label","Поиск настроек Graphite");
+      this.search.type = "search"; this.search.placeholder = tr("Поиск настроек…", "Search settings…");
+      this.search.setAttribute("aria-label",tr("Поиск настроек Graphite", "Search Graphite settings"));
       this.search.addEventListener("input",() => this.searchSettings());
       this.results = this.el("div",this.contentEl,"graphite-settings-results"); this.results.hidden = true;
       const body = this.el("div",this.contentEl,"graphite-settings-body");
-      this.nav = this.el("nav",body,"graphite-settings-nav"); this.nav.setAttribute("aria-label","Категории настроек");
+      this.nav = this.el("nav",body,"graphite-settings-nav"); this.nav.setAttribute("aria-label",tr("Категории настроек", "Settings categories"));
       this.navIndicator = this.el("div",this.nav,"graphite-settings-nav-indicator");this.navIndicator.setAttribute("aria-hidden","true");
       this.work = this.el("main",body,"graphite-settings-work");
       this.panelViewport=this.el("div",this.work,"graphite-settings-panel-viewport");
       this.collapses=[];
-      this.disposables.push(new SettingsScrollRegion(this.work,{label:"Содержимое настроек"}),new SettingsScrollRegion(this.nav,{label:"Категории настроек"}));
-      this.navButtons = CATEGORIES.map(item => {
+      this.disposables.push(new SettingsScrollRegion(this.work,{label:tr("Содержимое настроек", "Settings panel")}),new SettingsScrollRegion(this.nav,{label:tr("Категории настроек", "Settings categories")}));
+      this.navButtons = schema.CATEGORIES.map(item => {
         const button = this.button(this.nav,"",() => this.selectCategory(item.id));
         const icon=this.el("span",button,"graphite-settings-nav-icon");icon.setAttribute("aria-hidden","true");setIcon?.(icon,item.icon);
         const label=this.el("span",button,"graphite-settings-nav-label",item.label);
@@ -101,19 +112,59 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       });
       const footer = this.el("footer",this.contentEl,"graphite-settings-footer");
       this.status = this.el("span",footer); this.status.setAttribute("role","status"); this.status.setAttribute("aria-live","polite");
-      this.retry = this.button(footer,"Повторить",() => this.retryChanges()); this.retry.hidden = true;
-      this.writeButton(footer,"Сбросить все настройки",() => this.confirmReset(),"is-destructive");
+      this.retry = this.button(footer,tr("Повторить", "Try again"),() => this.retryChanges()); this.retry.hidden = true;
+      this.writeButton(footer,tr("Сбросить все настройки", "Reset all settings"),() => this.confirmReset(),"is-destructive");
       this.live=this.el("span",footer,"graphite-settings-live");this.live.setAttribute("role","status");this.live.setAttribute("aria-live","polite");
       this.keyHandler = event => this.keyDown(event); this.ownerWin.addEventListener("keydown",this.keyHandler,true);
       this.blurHandler=()=>{for(const entry of this.controls.values())if(entry.pointer!=null)entry.cancel();for(const draft of this.drafts.values())draft.cancelDrag();this.recorder?.suspend?.();this.inputCheck?.suspend();};
       this.ownerWin.addEventListener("blur",this.blurHandler);
-      this.unsubscribe = this.store.subscribe((store,paths) => this.refresh(paths && require('./pen-file').penOnly(paths)));
+      this.refresh();
       this.selectCategory(this.category);
-      if(this.options.storageAction)this.storagePanel?.show(this.options.storageAction);
+    }
+    refreshLanguage() {
+      // Keep the native modal, its input gate and the user's unsaved work.
+      const { category, alternativeShape, calibrationPage, appearancePage, recorder } = this;
+      const scroll = this.work.scrollTop, search = this.search.value, searching = !this.results.hidden;
+      const atBottom = scroll > 0 && this.work.scrollHeight - this.work.clientHeight - scroll <= 1;
+      recorder?.stash();
+      const drafts = new Map();
+      for (const [path,{base,value,page,slot,dirty,conflict}] of this.drafts)
+        drafts.set(path,{base,value,page,slot,dirty,conflict});
+      this.unmountContents();
+      this.panels.clear();this.controls.clear();this.drafts.clear();this.inkPreviews=[];
+      for (const key of ['navPosition','touchGroup','inputCheck','bindingControl','searchInput','searchBindings','prompt','promptBindings',
+        'refreshGuides','startSetup','storagePanel','piePanel','recorder','calibrationPanels','calibrationPage','calibrationRefreshKey',
+        'symbolCategories','refreshCalibration','refreshPaper','appearancePreview','appearancePages','appearanceLayout','appearancePage',
+        'shapePicker','alternativeContent','alternativeShape','updateHardwareStatus','unsubscribeHardware','operationError']) this[key]=null;
+      this.mountContents();
+      // Rebuild draft editors in place. Navigating through their panels would
+      // animate the viewport from a shorter height and clamp the restored scroll.
+      if (drafts.has('pieLayout')) this.ensurePanel('pie');
+      if (alternativeShape) { this.ensurePanel('alternative'); this.selectAlternative(alternativeShape); }
+      for (const [path,state] of drafts) {
+        const draft=this.drafts.get(path);
+        Object.assign(draft,state);draft.render();
+      }
+      if (recorder && !this.calibrationButton.hidden) {
+        this.ensurePanel('calibration');
+        // draw() stashes the current pad first. Don't let the newly mounted,
+        // empty pad overwrite the first sample from the old panel.
+        this.recorder.recordingSymbol=null;
+        this.recorder.buffers=recorder.buffers;
+        this.recorder.index=Math.max(0,this.recorder.symbols.indexOf(recorder.symbols[recorder.index]));
+        this.recorder.draw();
+        this.selectCalibration(calibrationPage);
+      }
+      if (appearancePage) this.selectPieColors(appearancePage);
+      this.refresh();
+      // Translated descriptions can wrap to a different number of lines.
+      this.work.scrollTop = atBottom ? this.work.scrollHeight - this.work.clientHeight : scroll;
+      if (searching) {this.search.value=search;this.searchSettings();this.search.focus();}
+      else if (category==='appearance') this.controls.get('language')?.focusEl.focus({preventScroll:true});
     }
     announce(text) { if(this.live)this.live.textContent=text; }
     groupControls(panel,category) {
-      for(const [id,label]of GROUPS[category]||[]){
+      for(const [id,label]of require('./presentation').GROUPS[category]||[]){
         if(category==="appearance"&&id==="pie-alternative")continue;
         const dependent=category==="ergonomics"&&!["automatic","gestures"].includes(id);
         const wrapper=dependent?this.el("div",panel,"graphite-settings-dependent-group"):null;
@@ -133,13 +184,14 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
             const preview=new (require("./appearance-preview").AppearanceInkPreview)(this,art,id);this.inkPreviews.push(preview);this.disposables.push(preview);
             fields=this.el("div",body,"graphite-settings-appearance-fields");
           }
-          for(const d of SETTINGS.filter(item=>item.category===category&&presentation(item).group===id)) {
+          for(const d of schema.SETTINGS.filter(item=>item.category===category&&presentation(item).group===id)) {
             if(d.id==='input.lower') {
               this.bindingControl=new BindingControl(this,fields);
               this.disposables.push(this.bindingControl);
             } else if(d.id!=='input.upper')this.addControl(fields,d);
           }
         }
+        if(category==='appearance'&&id==='paper')this.mountPaper(group);
         if(category==='controls' && id==='touch') this.touchGroup=group;
         if(category==='controls' && id==='diagnostics') {
           this.inputCheck=mountInputCheck(this,group);
@@ -167,7 +219,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     selectCategory(id) {
       if (!this.work) { this.category = id; return; }
       if (id === "calibration" && this.calibrationButton.hidden) id = "ergonomics";
-      if (!CATEGORIES.some(item => item.id === id)) id = "controls";
+      if (!schema.CATEGORIES.some(item => item.id === id)) id = "controls";
       if(this.category===id&&this.panels.has(id))return;
       const previous=this.panels.get(this.category);
       if(this.categoryTransitionDepth>=2)finishMenuPageTransition(this.panelViewport);
@@ -187,28 +239,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if(previous)previous.graphiteScrollTop=this.work.scrollTop;
       this.category = id;
       for (const [key,panel] of this.panels) panel.hidden = key !== id;
-      let panel = this.panels.get(id);
-      if (!panel) {
-        panel = this.el("section",this.panelViewport,"graphite-settings-panel"); this.panels.set(id,panel);
-        const category=CATEGORIES.find(item => item.id === id);
-        const heading=this.el("h3",panel,"",category.label);
-        panel.setAttribute("aria-label",decorateLabel(heading,category));
-        if (id === "pie") {
-          this.layoutEditor(panel,"pieLayout");
-          const grid=this.el("div",panel,"graphite-settings-pie-grid"),controls=this.el("div",grid,"graphite-settings-pie-controls");
-          this.groupControls(controls,id);
-          this.mountPie(grid);
-        } else if(id!=="calibration")this.groupControls(panel,id);
-        if (id === "alternative") this.mountAlternative(panel);
-        if (id === "calibration") this.mountCalibration(panel);
-        if (id === "system") this.mountHardware(panel);
-        if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
-        if (id === "vdb") this.mountVdb(panel);
-        if (id === "appearance") this.mountPaper(panel);
-        if(id!=="alternative"&&id!=='guides')this.writeButton(panel,"Сбросить параметры раздела",() => this.resetCategory(id),"graphite-settings-reset is-quiet");
-        animateDetails(this,panel);
-      }
-      panel.hidden = false;
+      const panel = this.ensurePanel(id);
       if(id==='storage')this.storagePanel?.describe();
       this.work.scrollTop=panel.graphiteScrollTop||0;
       for (const button of this.navButtons) {
@@ -230,6 +261,29 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         ],()=>{old.remove();this.panelViewport.style.overflow="";this.categoryTransitionDepth=0;});
       }
     }
+    ensurePanel(id) {
+      if (this.panels.has(id)) return this.panels.get(id);
+      const panel = this.el("section",this.panelViewport,"graphite-settings-panel");
+      panel.hidden = id !== this.category;
+      this.panels.set(id,panel);
+      const category=schema.CATEGORIES.find(item => item.id === id);
+      const heading=this.el("h3",panel,"",category.label);
+      panel.setAttribute("aria-label",decorateLabel(heading,category));
+      if (id === "pie") {
+        this.layoutEditor(panel,"pieLayout");
+        const grid=this.el("div",panel,"graphite-settings-pie-grid"),controls=this.el("div",grid,"graphite-settings-pie-controls");
+        this.groupControls(controls,id);
+        this.mountPie(grid);
+      } else if(id!=="calibration")this.groupControls(panel,id);
+      if (id === "alternative") this.mountAlternative(panel);
+      if (id === "calibration") this.mountCalibration(panel);
+      if (id === "system") this.mountHardware(panel);
+      if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
+      if (id === "vdb") this.mountVdb(panel);
+      if(id!=="alternative"&&id!=='guides')this.writeButton(panel,tr("Сбросить параметры раздела", "Reset this section"),() => this.resetCategory(id),"graphite-settings-reset is-quiet");
+      animateDetails(this,panel);
+      return panel;
+    }
     addControl(panel,d) {
       return require("./controls").addControl(this,panel,d,Setting);
     }
@@ -237,7 +291,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if(this.closed||this.store.readOnly)return false;
       if (('input.lower' in patch || 'input.upper' in patch) &&
           (patch['input.lower'] ?? this.store.value.input.lower) === (patch['input.upper'] ?? this.store.value.input.upper)) {
-        this.status.textContent='Выберите разные клавиши для нижней и верхней кнопок пера.';
+        this.status.textContent=tr("Выберите разные клавиши для нижней и верхней кнопок пера.", "Choose different keys for the lower and upper pen buttons.");
         return false;
       }
       this.commitSequence=(this.commitSequence||0)+1;const sequence=this.commitSequence;
@@ -293,8 +347,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     refresh(statusOnly = false) {
       if (this.closed || !this.status) return;
       this.motionQuery.setEnabled(this.store.confirmed.animations!==false);
-      this.status.textContent = this.operationError ? this.operationError : this.store.readOnly ? `Только чтение: ${this.store.error?.message}` : this.store.status === "error" || this.failed.size
-        ? `Не удалось сохранить: ${this.store.error?.message || "ошибка записи"}` : this.store.status === "saving" ? "Сохранение…" : "Сохранено";
+      this.status.textContent = this.operationError ? this.operationError : this.store.readOnly ? tr("Только чтение: {0}", "Read-only: {0}", this.store.error?.message) : this.store.status === "error" || this.failed.size
+        ? tr("Не удалось сохранить: {0}", "Couldn’t save: {0}", this.store.error?.message || tr("ошибка записи", "write error")) : this.store.status === "saving" ? tr("Сохранение…", "Saving…") : tr("Сохранено", "Saved");
       this.retry.hidden = this.store.status !== "error" && !this.failed.size || !!this.store.readOnly;
       if (statusOnly === true && !this.store.readOnly) return;
       this.bindingControl?.refresh();
@@ -338,7 +392,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
           if (draft.dirty) draft.conflict = true;
           else { draft.base = clone(current); draft.value = clone(current); draft.render(); }
         }
-        if (draft.message) draft.message.textContent = draft.conflict ? "Значение изменилось извне. Повторное «Применить» подтвердит ваш черновик." : draft.dirty ? "Есть неприменённые изменения" : "Раскладка сохранена";
+        if (draft.message) draft.message.textContent = draft.conflict ? tr("Значение изменилось извне. Повторное «Применить» подтвердит ваш черновик.", "This setting changed elsewhere. Choose Apply again to use your draft.") : draft.dirty ? tr("Есть неприменённые изменения", "You have unapplied changes") : tr("Раскладка сохранена", "Layout saved");
         draft.editor?.refreshAvailability();
       }
       this.refreshCalibration?.();this.refreshPaper?.();this.refreshAppearance?.();this.syncPieSandbox();
@@ -347,20 +401,23 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       for(const binding of this.searchBindings||[])binding.destroy();this.searchBindings=[];
       const query = this.search.value.trim().toLocaleLowerCase(); this.results.replaceChildren(); this.results.hidden = !query;
       if (!query) return;
-      const aliases={alternative:"Альт. меню фигур альтернативные",ergonomics:"Эргономика рисования Эргономика и форматирование",calibration:"Калибровка β бета",system:"Система и совместимость Система и оборудование",vdb:"VDB и дополнительно"};
-      const entries = SETTINGS.filter(item=>item.id!=='input.lower'&&item.id!=='input.upper').map(presentation).concat([
+      const aliases={alternative:tr("Альт. меню фигур альтернативные", "shape actions alternative menus"),ergonomics:tr("Эргономика рисования Эргономика и форматирование", "drawing handwriting formatting autoformat ergonomics"),calibration:tr("Калибровка β бета", "calibration β beta"),system:tr("Система и совместимость Система и оборудование", "system compatibility hardware device"),vdb:tr("VDB и дополнительно", "advanced VDB settings")};
+      const entries = schema.SETTINGS.filter(item=>item.id!=='input.lower'&&item.id!=='input.upper').map(presentation).concat([
         bindingSearch(this.store.value.input),
         require('./guides').replaySearch,
         ...require('../storage/panel').storageSearch,
-        {id:"pieLayout",category:"pie",label:"Раскладка Pie 6 / 8",description:"слоты страницы переставить"},
-        {id:"recording",category:"calibration",label:"Запись символов",description:"образцы импорт экспорт JSON следующий недостающий пример"},
-        {id:"packs",category:"calibration",label:"Категории символов",description:"базовые задачи буллеты стрелки переходы акценты структура математика логика выбор знаков"},
-        ...Object.entries(SHAPE_LABELS).map(([primitive,label]) => ({id:`alternativeMenus.${primitive}`,category:"alternative",label,description:"альт. меню фигур раскладка слоты действия"}))
+        {id:"pieLayout",category:"pie",label:tr("Раскладка Pie 6 / 8", "Pie menu layout · 6 or 8 sectors"),description:tr("слоты страницы переставить", "slots pages rearrange move tools scissors paperclip split tool spacing highlighter whisper ink comment pen")},
+        {id:"recording",category:"calibration",label:tr("Запись символов", "Record symbols"),description:tr("образцы импорт экспорт JSON следующий недостающий пример", "samples import export JSON next missing example")},
+        {id:"packs",category:"calibration",label:tr("Категории символов", "Symbol categories"),description:tr("базовые задачи буллеты стрелки переходы акценты структура математика логика выбор знаков", "basics bullets arrows transitions emphasis structure math logic choose symbols")},
+        ...Object.entries(SHAPE_LABELS).map(([primitive,label]) => ({id:`alternativeMenus.${primitive}`,category:"alternative",label,description:tr("альт. меню фигур раскладка слоты действия", "shape menu layout slots actions"),
+          keywords: {ellipse:tr('ссылки на штрихи ссылки на файлы сайты теги', 'stroke links file links websites tags'),
+            rectangle:tr('встраивания markdown заметки флеш-карточки заливка', 'embeds markdown notes flashcards fill'),
+            wave:tr('толщина штрихов цвет выделение', 'stroke width color highlight')}[primitive]}))
       ]).filter(item => (item.group !== 'touch' || this.showTouchSettings) &&
         (item.category !== "calibration" || !this.calibrationButton.hidden) &&
         `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
       for (const item of entries) {
-        const category=CATEGORIES.find(c => c.id === item.category);
+        const category=schema.CATEGORIES.find(c => c.id === item.category);
         const label=`${category.label} → ${item.label}`;
         const button=this.button(this.results,label,() => {
           this.selectCategory(item.category); this.results.hidden = true;
@@ -376,7 +433,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
             (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) ||
             this.drafts.get(item.id)?.host.querySelector("button,[role=button]") ||
             (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));
-          if(collapsed)this.announce("Включите автоформатирование, чтобы открыть найденную настройку.");
+          if(collapsed)this.announce(tr("Включите автоформатирование, чтобы открыть найденную настройку.", "Turn on Autoformat to access this setting."));
           target?.scrollIntoView?.({block:"center"}); target?.focus();
           const row=entry?.row||this.drafts.get(item.id)?.host;
           if(row?.animate&&!this.motionQuery.matches){
@@ -386,13 +443,13 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         },undefined,this.searchBindings);
         if (category.beta || item.beta) button.setAttribute("aria-label",decorateLabel(button,{label,beta:true}));
       }
-      if (!entries.length) this.el("p",this.results,"","Ничего не найдено");
+      if (!entries.length) this.el("p",this.results,"",tr("Ничего не найдено", "No settings found"));
     }
     mountAlternative(panel) {
       const editor=this.el("div",panel,"graphite-layout-editor graphite-alternative-editor");
-      const heading=this.el("div",editor,"graphite-layout-heading");this.el("h4",heading,"","Раскладка меню");
+      const heading=this.el("div",editor,"graphite-layout-heading");this.el("h4",heading,"",tr("Раскладка меню", "Menu layout"));
       const toolbar=this.el("div",heading,"graphite-layout-toolbar");
-      this.shapePicker=new OptionPicker(toolbar,{label:"Фигура для настройки",options:Object.entries(SHAPE_LABELS).map(([value,label])=>({value,label})),value:"ellipse",onChange:value=>this.selectAlternative(value),overlays:this.overlays,motionQuery:this.motionQuery,setIcon});this.disposables.push(this.shapePicker);
+      this.shapePicker=new OptionPicker(toolbar,{label:tr("Фигура для настройки", "Choose a shape to customize"),options:Object.entries(SHAPE_LABELS).map(([value,label])=>({value,label})),value:"ellipse",onChange:value=>this.selectAlternative(value),overlays:this.overlays,motionQuery:this.motionQuery,setIcon});this.disposables.push(this.shapePicker);
       this.alternativeContent=this.el("div",editor,"graphite-layout-shape-field");
       for(const primitive of Object.keys(SHAPE_LABELS))this.layoutEditor(this.alternativeContent,`alternativeMenus.${primitive}`,{embedded:true});
       this.selectAlternative("ellipse");
@@ -433,17 +490,17 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     mountPie(panel) {
       this.piePanel = require("../pie-settings").mountPiePanel(this.el("div",panel,"graphite-settings-sandbox"),this.plugin,{Setting,setIcon,overlayHost:this.overlayHost,isActive:()=>this.category==="pie"&&!this.closed});
-      this.disposables.push(new SettingsScrollRegion(this.piePanel.contentEl,{label:"Тестовое поле Pie и параметры проверки"}));this.syncPieSandbox();
+      this.disposables.push(new SettingsScrollRegion(this.piePanel.contentEl,{label:tr("Тестовое поле Pie и параметры проверки", "Pie menu test pad and test settings")}));this.syncPieSandbox();
     }
     syncPieSandbox() { const draft=this.drafts.get("pieLayout");this.piePanel?.setLayout?.(draft?.value||this.store.confirmed.pieLayout,{draft:!!draft?.dirty}); }
     mountCalibration(panel) {
       const { MIN_EXAMPLES, sampleCounts, missingCalibration } = require("../../engine/symbol-templates");
-      this.calibrationTabs=segmented(panel,{label:CATEGORIES.find(item=>item.id==="calibration").label,options:[{value:"parameters",label:"Параметры"},{value:"recording",label:"Запись"}],value:"parameters",onChange:value=>this.selectCalibration(value)});
+      this.calibrationTabs=segmented(panel,{label:schema.CATEGORIES.find(item=>item.id==="calibration").label,options:[{value:"parameters",label:tr("Параметры", "Settings")},{value:"recording",label:tr("Запись", "Record")}],value:"parameters",onChange:value=>this.selectCalibration(value)});
       this.disposables.push(this.calibrationTabs);
       this.calibrationViewport=this.el("div",panel,"graphite-calibration-viewport");
       const parameters=this.el("div",this.calibrationViewport,"graphite-calibration-parameters"),recording=this.el("div",this.calibrationViewport,"graphite-calibration-recording");this.calibrationPanels={parameters,recording};
       const summary=this.el("p",parameters,"graphite-settings-help");summary.setAttribute("role","status");
-      this.groupControls(parameters,"calibration");this.packHost=this.el("section",parameters,"graphite-settings-group");this.el("h4",this.packHost,"graphite-settings-group-title","Категории символов");
+      this.groupControls(parameters,"calibration");this.packHost=this.el("section",parameters,"graphite-settings-group");this.el("h4",this.packHost,"graphite-settings-group-title",tr("Категории символов", "Symbol categories"));
       this.symbolCategories=new (require("./symbol-categories").SymbolCategories)(this,this.packHost);this.disposables.push(this.symbolCategories);
       this.recorder = require("../symbol-recorder").mountSymbolRecorder(recording,this.plugin,{...this.options,overlays:this.overlays,motionQuery:this.motionQuery,setIcon,onClose:()=>this.close()});
       this.refreshCalibration=()=>{
@@ -452,10 +509,10 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         const counts=sampleCounts(symbols.samples),missing=missingCalibration(symbols);
         const enabled=require("../../engine/symbol-catalog").enabledSymbols(symbols);
         const remaining=missing.reduce((sum,id)=>sum+MIN_EXAMPLES-(counts.get(id)||0),0);
-        const progress=remaining ? `Для завершения калибровки осталось записать образцов — ${remaining}. Знаков без полной калибровки — ${missing.length}.` : "Калибровка готова.";
-        const status=this.store.value.automaticFormatting===false ? "Символы выключены вместе с автоформатированием."
-          : remaining ? "Письмо и геометрия доступны." : "Распознавание символов доступно.";
-        summary.textContent=enabled.size ? `${progress} ${status}` : "Символы не выбраны. Включите категорию и нужные знаки для калибровки.";
+        const progress=remaining ? tr("Для завершения калибровки осталось записать образцов — {0}. Знаков без полной калибровки — {1}.", "Record {0} more {0:sample|samples} across {1} {1:symbol|symbols} to finish calibration.", remaining, missing.length) : tr("Калибровка готова.", "Calibration complete.");
+        const status=this.store.value.automaticFormatting===false ? tr("Символы выключены вместе с автоформатированием.", "Autoformat is off, so symbol recognition is off too.")
+          : remaining ? tr("Письмо и геометрия доступны.", "You can still write and draw shapes.") : tr("Распознавание символов доступно.", "Symbol recognition is ready.");
+        summary.textContent=enabled.size ? `${progress} ${status}` : tr("Символы не выбраны. Включите категорию и нужные знаки для калибровки.", "No symbols selected. Turn on a category and choose the symbols you’d like to calibrate.");
         this.symbolCategories.refresh();
         this.recorder.setReadOnly(!!this.store.readOnly);
         this.recorder.refreshSymbols();
@@ -499,14 +556,15 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       let source;
       const display = value => {
         const view=this.targetView,actual=view?.inkPressure?.history?.at(-1)?.source || view?.pieMenu?.lastPressureSource || "pointer";
-        this.hardwareStatus.textContent=`Выбрано: ${this.store.confirmed.pressureSource}\nФактический источник последнего контакта: ${actual === "native" ? "Windows native" : "Pointer Events"}${view?.pendingHardware ? "\nИзменение ожидает завершения контакта." : ""}\n`+(value ? `Windows helper: ${value.status}\nУстройств: ${value.devices ?? "—"}\nДавление: ${value.receivedPressure ? "получено" : "ожидание"}${value.error ? `\n${value.error}` : ""}` : "Windows native недоступен. Используются Pointer Events.");
+        const sources=schema.SETTINGS_BY_ID.get('pressureSource').options;
+        this.hardwareStatus.textContent=tr("Выбрано: {0}\nФактический источник последнего контакта: {1}{2}\n", "Selected: {0}\nPressure source on last contact: {1}{2}\n", sources[this.store.confirmed.pressureSource], sources[actual] || sources.pointer, view?.pendingHardware ? tr("\nИзменение ожидает завершения контакта.", "\nChanges will take effect when you lift your pen.") : "")+(value ? tr("Windows helper: {0}\nУстройств: {1}\nДавление: {2}{3}", "Windows helper: {0}\nDevices: {1}\nPressure: {2}{3}", value.status, value.devices ?? "—", value.receivedPressure ? tr("получено", "received") : tr("ожидание", "waiting"), value.error ? `\n${value.error}` : "") : tr("Windows native недоступен. Используются Pointer Events.", "Windows Native is unavailable. Using Pointer Events instead."));
       };
       this.updateHardwareStatus=()=>{
         const next=this.plugin.getPenPressureSource();
         if(next!==source){this.unsubscribeHardware?.();source=next;this.unsubscribeHardware=source?.subscribeStatus(display);}
         reconnect.disabled=!source;display(source?.getDiagnostics?.());
       };
-      const reconnect=this.button(panel,"Переподключить helper",() => {
+      const reconnect=this.button(panel,tr("Переподключить helper", "Reconnect helper"),() => {
         const retry=()=>{
           if(this.closed)return;
           this.updateHardwareStatus();if(!source)return;
@@ -516,32 +574,34 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         this.ownerWin.clearTimeout(this.reconnectTimer);retry();
       });
       this.updateHardwareStatus();
-      this.button(panel,"Диагностика ввода (15 секунд)",() => {
+      this.button(panel,tr("Диагностика ввода (15 секунд)", "Run input diagnostics (15 seconds)"),() => {
         const command = this.plugin.inputDiagnosticCommand;this.afterClose=command;this.close();
       });
     }
     mountPaper(panel) {
       const description=this.el("p",panel,"graphite-settings-help"),buttons=[];
-      if (this.targetView) for (const mode of ["a4-grid","free-dots"]) buttons.push(this.button(panel,mode === "a4-grid" ? "Текущий: сетка" : "Текущий: свободное полотно",async () => {
+      if (this.targetView) for (const mode of ["a4-grid","free-dots"]) buttons.push(this.button(panel,mode === "a4-grid" ? tr("Текущий: сетка", "Use grid paper here") : tr("Текущий: свободное полотно", "Use freeform canvas here"),async () => {
         if (this.targetView.engine.document !== this.targetDocument || this.targetView.engine.hasContent()) return;
         try{
           this.operationError=null;
-          if (this.targetView.engine.setCanvas({mode})) { this.targetView.applyLoadedDocument(); this.targetView.markDirty(); await this.targetView.saveNow();if(this.targetView.dirty)this.operationError="Бумага изменена, но рисунок ещё не сохранён. Повторите сохранение рисунка."; }
-        }catch(error){this.operationError=`Не удалось сохранить бумагу: ${error.message}`;}
+          if (this.targetView.engine.setCanvas({mode})) { this.targetView.applyLoadedDocument(); this.targetView.markDirty(); await this.targetView.saveNow();if(this.targetView.dirty)this.operationError=tr("Бумага изменена, но рисунок ещё не сохранён. Повторите сохранение рисунка.", "The paper has changed, but the drawing hasn’t been saved yet. Try saving the drawing again."); }
+        }catch(error){this.operationError=tr("Не удалось сохранить бумагу: {0}", "Couldn’t save the paper setting: {0}", error.message);}
         finally{if(!this.closed){this.refreshPaper();this.refresh();}}
       }));
       this.refreshPaper=()=>{
         const current=!!this.targetView&&this.targetView.engine.document===this.targetDocument,empty=current&&!this.targetView.engine.hasContent();
-        description.textContent=`Бумага текущего рисунка: ${current ? this.targetDocument.canvas.mode : "рисунок не выбран или изменился"}. Сохраняется в документе.${current&&!empty ? " Смена режима доступна только для пустого рисунка." : ""}`;
+        const papers=schema.SETTINGS_BY_ID.get('newCanvasMode').options;
+        description.textContent=current ? tr("Бумага текущего рисунка: {0}. Сохраняется в документе.{1}", "Current paper: {0}. This choice is saved with the drawing.{1}", papers[this.targetDocument.canvas.mode], !empty ? tr(" Смена режима доступна только для пустого рисунка.", " You can only switch paper on a blank drawing.") : "")
+          : tr("Рисунок не выбран или изменился.", "No drawing selected, or the drawing has changed.");
         for(const button of buttons)button.disabled=!empty;
       };this.refreshPaper();
     }
     mountPieColors(group,heading) {
       this.appearanceGroup=group;
-      const header=this.el("div",heading,"graphite-settings-colors-heading"),mode=new Setting(header).setName("Альт. режим");
-      mode.addToggle(toggle=>{this.appearanceMode=toggle;toggle.toggleEl.setAttribute("aria-label","Альтернативный режим цветов Pie-menu");toggle.toggleEl.querySelector("input")?.setAttribute("aria-label","Альтернативный режим цветов Pie-menu");toggle.onChange(value=>{if(!this.renderingAppearance)this.selectPieColors(value?"alternative":"main");});});
+      const header=this.el("div",heading,"graphite-settings-colors-heading"),mode=new Setting(header).setName(tr("Альт. режим", "Alt. page"));
+      mode.addToggle(toggle=>{this.appearanceMode=toggle;toggle.toggleEl.setAttribute("aria-label",tr("Альтернативный режим цветов Pie-menu", "Alternate pie menu colors"));toggle.toggleEl.querySelector("input")?.setAttribute("aria-label",tr("Альтернативный режим цветов Pie-menu", "Alternate pie menu colors"));toggle.onChange(value=>{if(!this.renderingAppearance)this.selectPieColors(value?"alternative":"main");});});
       const body=this.el("div",group,"graphite-settings-colors-body"),art=this.el("div",body,"graphite-settings-colors-preview"),fields=this.el("div",body,"graphite-settings-colors-fields");
-      this.appearancePages={};for(const page of ["main","alternative"]){const host=this.appearancePages[page]=this.el("div",fields,"graphite-settings-colors-page");for(const d of SETTINGS.filter(item=>item.id.startsWith(`appearance.pie.${page}.`)))this.addControl(host,d);}
+      this.appearancePages={};for(const page of ["main","alternative"]){const host=this.appearancePages[page]=this.el("div",fields,"graphite-settings-colors-page");for(const d of schema.SETTINGS.filter(item=>item.id.startsWith(`appearance.pie.${page}.`)))this.addControl(host,d);}
       this.appearanceArt=art;this.appearancePreview=this.createAppearancePreview(this.store.value.pieLayout);
       this.disposables.push(this.appearancePreview);
       this.selectPieColors("main");
@@ -564,36 +624,36 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.refreshAppearance();
     }
     mountVdb(panel) {
-      this.el("p",panel,"graphite-settings-help","Операция изменяет размер клетки, занятость и барьеры, допускает объединение полей. Сохраняются ручные разделения и связи. Уменьшение радиусов не разделяет ранее скомпилированное поле. Чернила не масштабируются, примитивы и символы не распознаются повторно.");
-      const apply = this.button(panel,"Применить профиль и перестроить поля текущего рисунка",async () => {
+      this.el("p",panel,"graphite-settings-help",tr("Операция изменяет размер клетки, занятость и барьеры, допускает объединение полей. Сохраняются ручные разделения и связи. Уменьшение радиусов не разделяет ранее скомпилированное поле. Чернила не масштабируются, примитивы и символы не распознаются повторно.", "Rebuilding changes the grid size, which cells contain ink, and the boundaries between fields. Some fields may merge. Manual splits and links are preserved. Smaller grouping distances won’t split an existing field. Your ink stays the same size, and Graphite won’t reinterpret shapes or symbols."));
+      const apply = this.button(panel,tr("Применить профиль и перестроить поля текущего рисунка", "Apply settings and rebuild fields in this drawing"),async () => {
         const view = this.targetView;
-        if (!view?.ready || view.engine.document !== this.targetDocument || view.settingsContactBusy?.()) {this.operationError="Целевой рисунок изменился или занят. Откройте настройки после завершения контакта.";this.refresh();return;}
+        if (!view?.ready || view.engine.document !== this.targetDocument || view.settingsContactBusy?.()) {this.operationError=tr("Целевой рисунок изменился или занят. Откройте настройки после завершения контакта.", "The drawing has changed or is busy. Finish your gesture, then reopen settings.");this.refresh();return;}
         apply.disabled=true;this.operationError=null;
         try{
           view.cancelPreviewWork(); view.alternativeMenu?.close(); view.colorPicker?.close(false);
           const values = Object.fromEntries(Object.keys(FIELD_DEFAULTS).map(key => [key,this.store.confirmed[key]]));
-          if (view.engine.rebuildFields(values)) { view.applyLoadedDocument(); view.markDirty(); await view.saveNow();if(view.dirty)this.operationError="Поля перестроены, но рисунок ещё не сохранён. Повторите сохранение рисунка."; }
-        }catch(error){this.operationError=`Не удалось перестроить/сохранить поля: ${error.message}`;}
+          if (view.engine.rebuildFields(values)) { view.applyLoadedDocument(); view.markDirty(); await view.saveNow();if(view.dirty)this.operationError=tr("Поля перестроены, но рисунок ещё не сохранён. Повторите сохранение рисунка.", "The fields were rebuilt, but the drawing hasn’t been saved yet. Try saving the drawing again."); }
+        }catch(error){this.operationError=tr("Не удалось перестроить/сохранить поля: {0}", "Couldn’t rebuild or save the fields: {0}", error.message);}
         finally{if(!this.closed){apply.disabled=false;this.refresh();}}
       });
       apply.disabled = !this.targetView;
       this.el("pre",panel,"graphite-settings-diagnostics",JSON.stringify({schema:this.store.confirmed.settingsVersion,document:[6,7],grph:['1.0','1.1'],fieldProfile:1,legacyFieldDefaults:this.store.confirmed.legacyFieldDefaults},null,2));
     }
     resetCategory(category) {
-      const patch = Object.fromEntries(SETTINGS.filter(item => item.category === category).map(item => [item.id,item.default]));
+      const patch = Object.fromEntries(schema.SETTINGS.filter(item => item.category === category).map(item => [item.id,item.default]));
       if(category==="ergonomics")patch["symbols.enabled"]=patch["symbols.mode"]!=="off";
       if(category==="calibration"){patch["symbols.packs"]=[];patch["symbols.disabledCategories"]=[];patch["symbols.disabledSymbols"]=[];}
       return this.commit(patch);
     }
     confirmReset() {
-      this.showPrompt("Сбросить пользовательские настройки? Личные образцы и legacy-профиль сохраняются.",[
-        ["Сбросить",async () => {
+      this.showPrompt(tr("Сбросить пользовательские настройки? Личные образцы и legacy-профиль сохраняются.", "Reset all settings? Your handwriting samples and the field settings for older drawings will be kept."),[
+        [tr("Сбросить", "Reset"),async () => {
           const defaults = normalizeSettings({});
-          const patch = Object.fromEntries(SETTINGS.map(item => [item.id,get(defaults,item.id)]));
+          const patch = Object.fromEntries(schema.SETTINGS.map(item => [item.id,get(defaults,item.id)]));
           Object.assign(patch,{penSettings:defaults.penSettings,pieLayout:defaults.pieLayout,alternativeMenus:defaults.alternativeMenus});
           for (const key of ["mode","enabled","sensitivity","packs","disabledCategories","disabledSymbols","greek","gestureMode","standaloneBullets"]) patch[`symbols.${key}`] = defaults.symbols[key];
           if(await this.commit(patch)&&!this.closed){for(const [path,draft] of this.drafts){draft.base=clone(get(this.store.confirmed,path));draft.value=clone(draft.base);draft.dirty=draft.conflict=false;draft.render();}this.dismissPrompt();this.refresh();}
-        }],["Отменить",() => this.dismissPrompt()]
+        }],[tr("Отменить", "Cancel"),() => this.dismissPrompt()]
       ]);
     }
     showPrompt(message,actions) {
@@ -650,9 +710,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if (this.closed) return;
       const dirty = [...this.drafts].filter(([,draft]) => draft.dirty);
       if (!dirty.length) return this.forceClose();
-      this.showPrompt("Раскладка изменена. Применить изменения перед закрытием?",[
-        ["Применить",async () => { for (const [path] of dirty) if (!await this.applyDraft(path)) return; this.forceClose(); }],
-        ["Отбросить",() => this.forceClose()], ["Вернуться",() => this.dismissPrompt()]
+      this.showPrompt(tr("Раскладка изменена. Применить изменения перед закрытием?", "You’ve changed the menu layout. Apply your changes before closing?"),[
+        [tr("Применить", "Apply"),async () => { for (const [path] of dirty) if (!await this.applyDraft(path)) return; this.forceClose(); }],
+        [tr("Отбросить", "Discard"),() => this.forceClose()], [tr("Вернуться", "Go back"),() => this.dismissPrompt()]
       ]);
     }
     forceClose() { if (this.closed) return; this.closed = true; super.close(); }
@@ -665,11 +725,10 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.piePanel?.motionQuery?.setEnabled(this.plugin.settings.animations!==false);
     }
     refreshPenSettings() { /* Sandbox pen preferences deliberately remain local. */ }
-    onClose() {
-      this.closed=true;
+    unmountContents() {
       if(this.previewFrame!=null)this.ownerWin?.cancelAnimationFrame(this.previewFrame);this.previewFrame=null;this.preferencePreviews.clear();this.continuousPreferencePreviews.clear();
       releaseDocumentAppearance(this.ownerDoc,this);
-      this.unsubscribe?.(); this.unsubscribeHardware?.();
+      this.unsubscribeHardware?.();
       finishMenuExits(this);finishMenuMotion(this.prompt);finishMenuPageTransition(this.panelViewport);this.finishCalibrationTransition();
       this.navObserver?.disconnect();this.navAnimation?.cancel();this.panelAnimation?.cancel();this.searchAnimation?.cancel();this.navAnimation=null;this.motionQuery?.destroy();
       this.ownerWin?.removeEventListener("resize",this.navResize);
@@ -681,6 +740,10 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       for(const draft of this.drafts.values())draft.destroy();
       for(const disposable of this.disposables)disposable.destroy();this.disposables=[];this.overlayHost?.remove();
       for (const entry of this.controls.values()) if (entry.pointer != null && entry.input.hasPointerCapture?.(entry.pointer)) entry.input.releasePointerCapture(entry.pointer);
+    }
+    onClose() {
+      this.closed=true;
+      this.unsubscribe?.();this.unmountContents();
       this.plugin.settingsInputGates.delete(this.ownerDoc);
       for(const {view} of this.app.workspace.getLeavesOfType('graphite-canvas')){
         if(view?.svg?.ownerDocument===this.ownerDoc)view.syncQuickSetup?.();

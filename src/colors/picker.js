@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { normalizeColor, sameColor, colorLabel } = require("../../engine/color-values");
 const { CALLOUT_OPACITY } = require("../../engine/callouts");
 const { resolvesStroke } = require("../../engine/stroke-identity");
@@ -65,7 +66,7 @@ class ColorPicker {
     if (this.session?.strokeId === strokeId) { this.close(); return true; }
     return this.open({ strokeId, parent, points: owner.points });
   }
-  openTarget(target, { anchor, viewport, entranceOrigin, entranceDirection, preview = false, reuse = false, label = "Цвет основной ручки", onClose } = {}) {
+  openTarget(target, { anchor, viewport, entranceOrigin, entranceDirection, preview = false, reuse = false, label = tr("Цвет основной ручки", "Main pen color"), onClose } = {}) {
     if (!target || typeof target.getValue !== "function" || typeof target.commit !== "function" || target.isValid?.() === false) return false;
     // Keep a numeric copy. Neither a mutable Pie center nor DOM replacement can
     // move the pinned palette between preview and the first editing contact.
@@ -123,7 +124,7 @@ class ColorPicker {
   }
   preparePreferenceSurface(value) {
     if (this.preferenceSurface || this.session) return;
-    this.createSurface({ label: "Цвет основной ручки" }); this.retainPreferenceSurface();
+    this.createSurface({ label: tr("Цвет основной ручки", "Main pen color") }); this.retainPreferenceSurface();
     this.element.hidden = true; this.element.inert = true; this.element.setAttribute("aria-hidden", "true"); (this.view.overlayHost || this.doc.body).appendChild(this.element);
     this.session = { reuse: true }; this.value = this.before = normalizeColor(value); this.mixed = false; this.draft = undefined;
     this.hsv = hexToHSV(resolveColor(this.view.contentEl, value));
@@ -136,7 +137,7 @@ class ColorPicker {
   createSurface(context) {
     const element = this.element = this.el("div", "graphite-color-picker");
     element.tabIndex = -1;
-    const label = context.label || (context.strokeId ? "Заливка" : "Цвет штрихов");
+    const label = context.label || (context.strokeId ? tr("Заливка", "Fill") : tr("Цвет штрихов", "Stroke color"));
     element.setAttribute("role", "dialog"); element.setAttribute("aria-label", label); element.setAttribute("data-graphite-ui", "true");
     const surface = this.el("div", "graphite-color-surface", null, element);
     const upper = this.upper = this.el("div", "graphite-color-upper", null, surface);
@@ -145,40 +146,40 @@ class ColorPicker {
     this.wheel.canvas.addEventListener("blur", commitOnBlur);
     const lower = this.lower = this.el("div", "graphite-color-lower", null, surface);
     const heading = this.el("div", "graphite-color-heading", null, lower);
-    this.back = this.button("←", "back", heading); this.back.setAttribute("aria-label", "Назад"); this.back.hidden = !context.parent;
+    this.back = this.button("←", "back", heading); this.back.setAttribute("aria-label", tr("Назад", "Back")); this.back.hidden = !context.parent;
     this.el("strong", "", label, heading);
-    this.button("×", "close", heading).setAttribute("aria-label", "Закрыть редактор цвета");
+    this.button("×", "close", heading).setAttribute("aria-label", tr("Закрыть редактор цвета", "Close color picker"));
     const modes = this.el("div", "graphite-color-modes", null, lower);
     this.modeLabel = this.el("span", "graphite-color-mode-label", null, modes);
-    this.switch = this.button("", "switch", modes, "graphite-color-switch"); this.switch.setAttribute("role", "switch"); this.switch.setAttribute("aria-label", "Точный HEX вместо цветов темы"); this.el("span", "graphite-color-switch-thumb", null, this.switch);
+    this.switch = this.button("", "switch", modes, "graphite-color-switch"); this.switch.setAttribute("role", "switch"); this.switch.setAttribute("aria-label", tr("Точный HEX вместо цветов темы", "Use a fixed hex color instead of a theme color")); this.el("span", "graphite-color-switch-thumb", null, this.switch);
     for (const mode of ["theme", "hex"]) {
       const icon = this.el("span", `graphite-color-mode-icon is-${mode}`, null, this.switch);
       icon.setAttribute("aria-hidden", "true"); icon.appendChild(colorIcon(this.doc, mode));
-      icon.title = mode === "theme" ? "Цвета темы" : "Точный HEX · не экранная пипетка";
+      icon.title = mode === "theme" ? tr("Цвета темы", "Theme colors") : tr("Точный HEX · не экранная пипетка", "Fixed hex color · This doesn’t sample colors from your screen");
     }
     const work = this.work = this.el("div", "graphite-color-work", null, lower);
-    this.roles = this.el("div", "graphite-color-roles", null, work); this.roles.setAttribute("role", "group"); this.roles.setAttribute("aria-label", "Цвета темы");
+    this.roles = this.el("div", "graphite-color-roles", null, work); this.roles.setAttribute("role", "group"); this.roles.setAttribute("aria-label", tr("Цвета темы", "Theme colors"));
     this.scrollTrack = this.el("div", "graphite-tag-scroll-track", null, work); this.scrollTrack.setAttribute("aria-hidden", "true");
     this.scrollThumb = this.el("div", "graphite-tag-scroll-thumb", null, this.scrollTrack);
     this.roles.addEventListener("scroll", () => this.updateScrollIndicator());
     this.fields = this.el("div", "graphite-color-fields", null, work);
     const samples = this.el("div", "graphite-color-samples", null, this.fields);
-    this.oldSample = this.el("span", "graphite-color-sample", "До", samples); this.newSample = this.el("span", "graphite-color-sample", "Сейчас", samples);
+    this.oldSample = this.el("span", "graphite-color-sample", tr("До", "Before"), samples); this.newSample = this.el("span", "graphite-color-sample", tr("Сейчас", "Now"), samples);
     this.inputs = {};
     for (const [label, names] of [["HEX", ["hex"]], ["RGB", ["r", "g", "b"]], ["HSV", ["h", "s", "v"]]]) {
       const row = this.el("div", "graphite-color-field-row", null, this.fields); this.el("span", "", label, row);
       for (const name of names) {
         const input = this.inputs[name] = this.el("input", "", null, row); input.type = "text"; input.inputMode = name === "hex" ? "text" : "numeric"; input.spellcheck = false;
-        input.setAttribute("aria-label", { hex: "HEX", r: "Красный 0–255", g: "Зелёный 0–255", b: "Синий 0–255", h: "Оттенок 0–359", s: "Насыщенность 0–100%", v: "Яркость 0–100%" }[name]);
+        input.setAttribute("aria-label", { hex: "HEX", r: tr("Красный 0–255", "Red, 0–255"), g: tr("Зелёный 0–255", "Green, 0–255"), b: tr("Синий 0–255", "Blue, 0–255"), h: tr("Оттенок 0–359", "Hue, 0–359"), s: tr("Насыщенность 0–100%", "Saturation, 0–100%"), v: tr("Яркость 0–100%", "Brightness, 0–100%") }[name]);
         input.addEventListener("input", () => this.input(name));
         input.addEventListener("blur", commitOnBlur);
       }
-      if (label === "HEX") this.button("⧉", "copy", row).setAttribute("aria-label", "Копировать HEX");
+      if (label === "HEX") this.button("⧉", "copy", row).setAttribute("aria-label", tr("Копировать HEX", "Copy hex code"));
     }
-    this.fix = this.button("Зафиксировать HEX", "fix", this.fields);
+    this.fix = this.button(tr("Зафиксировать HEX", "Use fixed hex color"), "fix", this.fields);
     this.error = this.el("small", "graphite-color-error", null, this.fields); this.error.setAttribute("aria-live", "polite");
     this.readout = this.el("div", "graphite-color-readout", null, lower); this.readout.setAttribute("aria-live", "polite");
-    this.resetButton = this.button(context.strokeId ? "Убрать заливку" : "Вернуть обычный цвет", "reset", lower);
+    this.resetButton = this.button(context.strokeId ? tr("Убрать заливку", "Remove fill") : tr("Вернуть обычный цвет", "Restore default color"), "reset", lower);
     element.addEventListener("click", event => event.stopPropagation());
     element.addEventListener("focusout", event => {
       if (!this.session?.target || !this.interactive) return;
@@ -212,7 +213,7 @@ class ColorPicker {
       const button = this.button(item.label, `role:${item.role}`, this.roles, "graphite-color-role");
       const chosen = !this.mixed && sameColor(item.value, this.value);
       button.setAttribute("aria-pressed", String(chosen)); button.dataset.state = chosen ? "full" : "none";
-      if (item.missing) button.setAttribute("aria-description", "Используется основной цвет текста: роль недоступна в текущей теме");
+      if (item.missing) button.setAttribute("aria-description", tr("Используется основной цвет текста: роль недоступна в текущей теме", "Your theme doesn’t define this color. Using the default text color instead."));
       const check = this.el("span", "graphite-color-check", chosen ? "✓" : "", button); check.setAttribute("aria-hidden", "true");
       const sample = this.el("span", "graphite-color-chip", null, button); sample.style.backgroundColor = item.hex;
       if (this.session.strokeId) { const paper = this.el("span", "graphite-color-paper-chip", null, button); paper.style.setProperty("--sample-color", item.hex); }
@@ -221,7 +222,7 @@ class ColorPicker {
   }
   describe() {
     const current = this.draft === undefined ? this.value : this.draft;
-    this.readout.textContent = this.mixed && this.draft === undefined ? "Разные цвета" : `${colorLabel(current)}${current?.kind === "theme" ? " · Связан с темой" : ""}`;
+    this.readout.textContent = this.mixed && this.draft === undefined ? tr("Разные цвета", "Mixed colors") : `${colorLabel(current)}${current?.kind === "theme" ? tr(" · Связан с темой", " · Follows your theme") : ""}`;
     const hex = resolveColor(this.view.contentEl, this.draft ?? this.value);
     this.oldSample.style.backgroundColor = themeCSS(this.view.contentEl, this.before) || "var(--text-normal)"; this.newSample.style.backgroundColor = hex;
     if (this.session.strokeId) {
@@ -241,7 +242,7 @@ class ColorPicker {
     const hex = mode === "hex"; this.element.classList.toggle("is-hex", hex); this.roles.hidden = hex; this.roles.inert = hex;
     if (!hex && this.drawFrame) { this.win.cancelAnimationFrame(this.drawFrame); this.drawFrame = null; }
     this.fields.hidden = !hex; this.fields.inert = !hex; this.upper.inert = !hex; this.upper.setAttribute("aria-hidden", String(!hex));
-    this.modeLabel.textContent = hex ? "Точный HEX" : "Цвета темы"; this.describe();
+    this.modeLabel.textContent = hex ? tr("Точный HEX", "Fixed hex color") : tr("Цвета темы", "Theme colors"); this.describe();
     this.updateScrollIndicator();
     if ((hex && this.roles.contains(focused)) || (!hex && (this.fields.contains(focused) || this.upper.contains(focused)))) this.switch.focus?.({ preventScroll: true });
     if (hex) this.drawWheel();
@@ -309,7 +310,7 @@ class ColorPicker {
       }
     }
     this.fieldValid = !!hex; this.inputs[name].setAttribute("aria-invalid", String(!hex));
-    this.error.textContent = hex ? "" : "Введите HEX, RGB 0–255 или HSV 0–359 / 0–100%. Без альфа-канала.";
+    this.error.textContent = hex ? "" : tr("Введите HEX, RGB 0–255 или HSV 0–359 / 0–100%. Без альфа-канала.", "Enter a hex code, RGB (0–255), or HSV (0–359°, 0–100%, 0–100%). Leave out the alpha channel.");
     if (!hex) { this.draft = undefined; this.refreshPreview(); return; }
     if (name === "hex" || !"hsv".includes(name)) this.hsv = hexToHSV(hex, this.hsv.h);
     this.preview(hex); this.updateFields(name);

@@ -1,3 +1,4 @@
+const { tr, setLanguage, getLanguage } = require('../engine/i18n');
 const { Modal, Scope, Plugin, PluginSettingTab, Setting, FileView, TextFileView, Notice, TFolder, FileSystemAdapter, normalizePath, setIcon, MarkdownRenderer, Component, Platform, apiVersion } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
@@ -155,24 +156,24 @@ class InputDiagnosticsModal extends Modal {
   constructor(app, report) {
     super(app);
     this.report = JSON.stringify(report, null, 2);
-    this.summary = `${report.summary} · Windows Native: ${report.nativeStatus}${report.overflow?' · Достигнут предел записи':''}`;
+    this.summary = `${report.summary} · Windows Native: ${report.nativeStatus}${report.overflow?tr(" · Достигнут предел записи", " · Recording limit reached"):''}`;
   }
 
   onOpen() {
-    this.contentEl.createEl("h2", { text: "Диагностика ввода" });
+    this.contentEl.createEl("h2", { text: tr("Диагностика ввода", "Input diagnostics") });
     this.contentEl.createEl("p", { text: this.summary });
     const field = this.contentEl.createEl("textarea");
     field.value = this.report;
     field.readOnly = true;
     field.style.width = "100%";
     field.style.height = "300px";
-    this.contentEl.createEl("button", { text: "Скопировать отчёт" }).addEventListener("click", async () => {
+    this.contentEl.createEl("button", { text: tr("Скопировать отчёт", "Copy report") }).addEventListener("click", async () => {
       try {
         await field.ownerDocument.defaultView.navigator.clipboard.writeText(this.report);
-        new Notice("Отчёт скопирован.");
+        new Notice(tr("Отчёт скопирован.", "Report copied."));
       } catch (error) {
         field.focus(); field.select();
-        new Notice("Нажмите Ctrl+C, чтобы скопировать выделенный отчёт.");
+        new Notice(tr("Нажмите Ctrl+C, чтобы скопировать выделенный отчёт.", "Press Ctrl+C to copy the selected report."));
       }
     });
   }
@@ -449,7 +450,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   onPaneMenu(menu, source) {
     super.onPaneMenu?.(menu, source);
-    menu.addItem(item => item.setTitle("Резервы рисунка").setIcon("archive-restore").onClick(() => this.reservePanel?.open()));
+    menu.addItem(item => item.setTitle(tr("Резервы рисунка", "Saved drawing content")).setIcon("archive-restore").onClick(() => this.reservePanel?.open()));
   }
 
   async editEmbeddedSource(embed) {
@@ -471,7 +472,7 @@ class GraphiteView extends (FileView || TextFileView) {
   addSettingsAction() {
     this.settingsAction?.remove();
     const open = () => this.plugin.openSettings("controls",{targetView:this});
-    const action = this.settingsAction = this.addAction("settings","Настройки Graphite",open);
+    const action = this.settingsAction = this.addAction("settings",tr("Настройки Graphite", "Graphite settings"),open);
     action.classList.add("graphite-settings-action");
     const more = action.parentNode.querySelector(".lucide-more-vertical, .lucide-ellipsis-vertical")?.closest(".view-action");
     if (more) more.parentNode.insertBefore(action,more);
@@ -485,6 +486,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   async onOpen() {
+    this.contentEl.lang=getLanguage();
     if(this.plugin.onboardingCoordinator?.required){
       this.contentEl.empty();this.contentEl.classList.add('graphite-view-content');
       this.deferredEditor=true;
@@ -511,7 +513,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.scrollEl = this.contentEl.createDiv({ cls: "graphite-scroll" });
     this.canvasInputEvents = [];
     this.scrollEl.setAttribute("tabindex", "0");
-    this.scrollEl.setAttribute("aria-label", "Холст Graphite");
+    this.scrollEl.setAttribute("aria-label", tr("Холст Graphite", "Graphite canvas"));
     this.motionQuery = new (require("./motion-preference").MotionPreference)(this.scrollEl.ownerDocument.defaultView,this.preferences?.animations!==false);
     this.surfaceEl = this.scrollEl.createDiv({ cls: "graphite-surface" });
     this.marginEl = this.surfaceEl.createDiv({ cls: "graphite-paper-margin" });
@@ -582,11 +584,11 @@ class GraphiteView extends (FileView || TextFileView) {
     this.zoomEl = this.hudEl.createEl("button", { cls: "graphite-zoom graphite-hud-button", text: "100%" });
     this.zoomEl.setAttribute("data-graphite-ui", "true");
     this.commentControl = new CommentControl(this, this.hudEl);
-    this.sketchEl = this.hudEl.createEl("button", { cls: "graphite-hud-button graphite-sketch-toggle", text: "Эксиз вкл." });
+    this.sketchEl = this.hudEl.createEl("button", { cls: "graphite-hud-button graphite-sketch-toggle", text: tr("Эскиз вкл.", "Sketch on") });
     this.sketchEl.type = "button";
     this.sketchEl.hidden = true;
     this.sketchEl.setAttribute("data-graphite-ui", "true");
-    this.sketchEl.setAttribute("aria-label", "Режим эскиза включён. Выключить");
+    this.sketchEl.setAttribute("aria-label", tr("Режим эскиза включён. Выключить", "Sketch mode is on. Turn it off"));
     const sketchInput = new HudButtonInput(this.sketchEl, {
       enabled: () => this.sketchMode && this.canToggleSketch(),
       onPress: event => this.onHudPointerDown(event),
@@ -797,6 +799,30 @@ class GraphiteView extends (FileView || TextFileView) {
     this.beginnerHint?.sync(true);
   }
 
+  refreshLanguage() {
+    if(this.closing)return;
+    this.contentEl.lang=getLanguage();
+    if(this.setupScreen)this.plugin.onboardingCoordinator.mount(this);
+    if(!this.svg)return;
+    this.settingsAction?.setAttribute('aria-label',tr("Настройки Graphite", "Graphite settings"));
+    this.scrollEl.setAttribute('aria-label',tr("Холст Graphite", "Graphite canvas"));
+    this.sketchEl.textContent=tr("Эскиз вкл.", "Sketch on");
+    this.sketchEl.setAttribute('aria-label',tr("Режим эскиза включён. Выключить", "Sketch mode is on. Turn it off"));
+    this.commentControl?.sync();this.symbolSuggestion?.updateLabel();
+    this.alternativeMenu?.refreshLabels();
+    this.markdownEmbeds?.refreshLanguage();
+    this.toolHost?.status();this.toolHost?.adapter?.refreshLanguage?.();
+    this.updateZoomLabel();
+    this.quickButton?.destroy();
+    const modal=this.plugin.settingsModal, focus=modal?.options?.returnFocus?.dataset?.newsId;
+    this.buildCanvasChooser();this.updateHint();
+    if(focus && modal.targetView===this)
+      modal.options.returnFocus=this.hintEl.querySelector(`[data-news-id="${focus}"]`);
+    this.beginnerHint?.sync(true);
+    // Pie surfaces and slider controls are cached. Rebuild them between gestures.
+    this.pendingLanguage=true;this.applyIdleHardware();
+  }
+
   applyPreferences(settings) {
     if(this.deferredEditor){this.setupScreen?.motionQuery?.setEnabled(settings.animations!==false);return;}
     this.cameraState=null;
@@ -892,7 +918,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   applyIdleHardware() {
-    if (!this.pendingHardware || this.closing) return;
+    if ((!this.pendingHardware && !this.pendingLanguage) || this.closing) return;
     const contact = this.panContact, now = performance.now();
     const contactBusy = contact && (contact.tip || now <= (contact.releaseDeadline ?? (contact.releasedAt ?? contact.hoverAt ?? -Infinity) + this.panReleaseGraceMs));
     if (this.lowerKeyHeld || this.eraseLowerKeyHeld || this.upperButton.press || this.upperButton.keyHeld || this.singleButton?.busy || this.touch?.busy || this.hardwareEraser?.active ||
@@ -908,6 +934,11 @@ class GraphiteView extends (FileView || TextFileView) {
     const settings = this.pendingHardware; this.pendingHardware = null;
     if (this.hardwareTimer) this.hardwareWindow.clearTimeout(this.hardwareTimer);
     this.hardwareTimer = null;
+    if(this.pendingLanguage){
+      this.pendingLanguage=false;
+      this.createSmoothingPanel();this.createPieMenu();
+    }
+    if(!settings)return;
     if (settings.input) {
       if (this.input.nativeDiagnostics && !settings.input.nativeDiagnostics) this.inputDiagnostics?.stop(false);
       this.input=normalizeInput(settings.input);
@@ -994,7 +1025,7 @@ class GraphiteView extends (FileView || TextFileView) {
       commit: partial => this.plugin.updatePenSettings(partial),
       onError: error => {
         console.error("Graphite: pen settings save failed", error);
-        new Notice(error.code === 'SETTINGS_UNVERIFIED' ? error.message : "Не удалось сохранить настройки пера. Восстановлены сохранённые значения.");
+        new Notice(error.code === 'SETTINGS_UNVERIFIED' ? error.message : tr("Не удалось сохранить настройки пера. Восстановлены сохранённые значения.", "Couldn’t save your pen settings. Graphite restored the last saved values."));
       }
     });
   }
@@ -1189,7 +1220,7 @@ class GraphiteView extends (FileView || TextFileView) {
       onAction: (action, source) => this.runSplashAction(action, source),
       onHideFocus: () => { if (!this.closing) this.scrollEl?.focus({ preventScroll: true }); },
       onStateChange: () => { this.splashInputGate?.sync(); this.beginnerHint?.invalidate(); this.syncQuickSetup(); },
-      onError: error => { console.error("Graphite: start screen action failed", error); new Notice("Не удалось выполнить действие. Повторите попытку."); }
+      onError: error => { console.error("Graphite: start screen action failed", error); new Notice(tr("Не удалось выполнить действие. Повторите попытку.", "That didn’t work. Please try again.")); }
     });
     this.hintEl = this.splashScreen.element;
     this.canvasButtons = this.splashScreen.canvasButtons;
@@ -1217,7 +1248,7 @@ class GraphiteView extends (FileView || TextFileView) {
       const doc = this.svg.ownerDocument;
       const focused = await this.plugin.focusSettingsWindow(doc);
       if (this.closing || this.plugin.unloading || !this.splashScreen?.visible || doc !== this.svg.ownerDocument) return;
-      if (!focused) { new Notice("Не удалось открыть новости в окне Obsidian. Повторите открытие."); return; }
+      if (!focused) { new Notice(tr("Не удалось открыть новости в окне Obsidian. Повторите открытие.", "Couldn’t open the news in this Obsidian window. Please try again.")); return; }
       this.plugin.splashReleaseModal?.forceClose();
       const ReleaseModal = require("./splash/release-modal").createReleaseModal(Modal, setIcon);
       const modal = new ReleaseModal(this.app, { release, source, appearance: this.preferences?.appearance, motionQuery: this.motionQuery,
@@ -1372,14 +1403,14 @@ class GraphiteView extends (FileView || TextFileView) {
     const percent = Math.round(this.zoom * 100);
     const step = nextZoomStep(this.engine.document, this.zoomTarget(), this.zoomButtonStep);
     const target = Math.round(step.target * 100);
-    const action = step.reset ? (percent === target ? 'Вернуть точный масштаб' : 'Вернуть') : 'Перейти к';
-    const label = `Масштаб ${percent}%. ${action} ${target}%.`;
+    const action = step.reset ? (percent === target ? tr("Вернуть точный масштаб", "Reset zoom to exactly") : tr("Вернуть", "Reset zoom to")) : tr("Перейти к", "Zoom to");
+    const label = tr("Масштаб {0}%. {1} {2}%.", "Zoom: {0}%. {1} {2}%.", percent, action, target);
     if (this.zoomLabel === label && this.zoomLabelElement === this.zoomEl) return;
     this.zoomLabel = label;
     this.zoomLabelElement = this.zoomEl;
     this.zoomLabelPercent = percent;
     this.zoomEl.textContent = `${percent}%`;
-    this.zoomEl.setAttribute('title', `${label} Ctrl + колесо или Ctrl + +/−. Ctrl + 0 — 100%.`);
+    this.zoomEl.setAttribute('title', tr("{0} Ctrl + колесо или Ctrl + +/−. Ctrl + 0 — 100%.", "{0} Hold Ctrl and scroll, or use Ctrl + Plus/Minus. Ctrl + 0 resets zoom to 100%.", label));
     this.zoomEl.setAttribute('aria-label', label);
   }
 
@@ -2082,7 +2113,7 @@ class GraphiteView extends (FileView || TextFileView) {
     }).then(mark => this.completeHighlight(job, mark)).catch(error => {
       if (!(error instanceof Cancelled)) {
         console.error("Graphite: highlighter commit failed", error);
-        new Notice("Не удалось сохранить пометку текстовыделителя.");
+        new Notice(tr("Не удалось сохранить пометку текстовыделителя.", "Couldn’t save the highlight."));
       }
       if (this.pendingHighlight === job) { this.pendingHighlight = null; this.syncHighlights(); }
     });
@@ -4918,7 +4949,7 @@ class GraphiteView extends (FileView || TextFileView) {
       await this.saveNow();
     }
     this.resumeRecognition();
-    new Notice(count ? `Распознано стрелок: ${count}` : "Новых стрелок не найдено");
+    new Notice(count ? tr("Распознано стрелок: {0}", "Recognized {0} {0:arrow|arrows}", count) : tr("Новых стрелок не найдено", "No new arrows found"));
     return count;
   }
 
@@ -5056,7 +5087,7 @@ class GraphiteView extends (FileView || TextFileView) {
           if(error.code==='STALE' && ownsDocument() && !current()){this.saveRequested=true;continue;}
           this.lastSaveError=error;
           console.error("Graphite Files: failed to save drawing", error);
-          new Notice(error.code==='CONFLICT'?error.message:"Не удалось сохранить файл Graphite");
+          new Notice(error.code==='CONFLICT'?error.message:tr("Не удалось сохранить файл Graphite", "Couldn’t save the Graphite file"));
           return;
         } finally {
           // A skipped write, read error or replaced file may never emit modify.
@@ -5156,10 +5187,10 @@ class GraphiteView extends (FileView || TextFileView) {
     const raw=this.getViewData();
     try{
       const record=await session.rescue(raw);
-      new Notice(`Локальная версия в ${session.queue.history.root}/${record.id}.bak`,12000);
+      new Notice(tr("Локальная версия в {0}/{1}.bak", "Local copy saved to {0}/{1}.bak", session.queue.history.root, record.id),12000);
     }catch(error){
       (this.plugin.unsavedSnapshots??=new Map()).set(session.file.path,raw);
-      new Notice('Сбой резервирования. Сохраните локальную копию до выхода из Obsidian.',0);throw error;
+      new Notice(tr("Сбой резервирования. Сохраните локальную копию до выхода из Obsidian.", "Backup failed. Save a local copy before you quit Obsidian."),0);throw error;
     }
   }
 
@@ -5170,7 +5201,7 @@ class GraphiteView extends (FileView || TextFileView) {
     try{
       if(!await session.changed()||this.session!==session||session.generation!==generation||this.closing)return;
       if(this.dirty||this.drawing||this.toolHost?.busy||this.saveTask||this.pendingHighlight){
-        session.conflict=true;this.syncQuickSetup();this.beginnerHint?.invalidate();new Notice('Файл изменён извне. Автосохранение приостановлено. Сохраните локальную копию.',10000);return;
+        session.conflict=true;this.syncQuickSetup();this.beginnerHint?.invalidate();new Notice(tr("Файл изменён извне. Автосохранение приостановлено. Сохраните локальную копию.", "This file changed outside Graphite. Autosave is paused. Save a local copy to keep your edits."),10000);return;
       }
       await this.onLoadFile(file);
     }catch(error){if(!session.signal.aborted)new Notice(error.message);}
@@ -5181,7 +5212,7 @@ class GraphiteView extends (FileView || TextFileView) {
     // preceding document as well as the transient input tree and its text.
     this.session=session;
     session.onRefresh=()=>{if(this.session===session&&!this.closing)void this.externalChange(session.file);};
-    session.onPromote=()=>{if(!this.closing&&this.session===session){this.updateHint();new Notice('Редактирование доступно в этой вкладке.');}};
+    session.onPromote=()=>{if(!this.closing&&this.session===session){this.updateHint();new Notice(tr("Редактирование доступно в этой вкладке.", "You can now edit in this tab."));}};
   }
 
   async onRename(file){
@@ -5320,7 +5351,7 @@ class GraphiteView extends (FileView || TextFileView) {
           this.lastSavedData=job.raw??null;
           prepared.keepCamera=job.refresh;
           this.installViewData(this.lastSavedData,prepared);
-          if(this.session.readOnly)new Notice('Вторая вкладка открыта для чтения. Редактирование доступно в первой вкладке.');
+          if(this.session.readOnly)new Notice(tr("Вторая вкладка открыта для чтения. Редактирование доступно в первой вкладке.", "This tab is read-only. You can edit the drawing in the first tab."));
         }else this.installViewData(job.data,prepared);
         return;
       }
@@ -5328,7 +5359,7 @@ class GraphiteView extends (FileView || TextFileView) {
       if(obsolete()&&job.session?.signal.aborted)return;
       if(job.refresh&&!obsolete()&&this.session!==job.session){
         this.documentLoaded=true;this.session.conflict=true;
-        new Notice('Не удалось открыть внешнюю версию. Локальный конспект доступен для экспорта. '+error.message,12000);return;
+        new Notice(tr("Не удалось открыть внешнюю версию. Локальный конспект доступен для экспорта. ", "Couldn’t open the newer version. You can still export your local copy. ")+error.message,12000);return;
       }
       if(!obsolete()&&job.session&&['LIMIT','WEB_LINKS'].includes(error.code)&&this.contentEl){
         this.failedLoadData='';this.documentLoaded=false;
@@ -5590,6 +5621,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       saved = penFile && await adapter.exists(penFile.path) ? await penFile.load() : await this.loadData();
     }
     catch (error) { this.settingsLoadError = error; saved={onboardingState:'completed'}; }
+    setLanguage(saved?.language);
     this.settingsStore = new SettingsStore({initial:saved,penFile,
       read:() => this.loadData(),write:data => this.saveData(data),deviceStorage:createDeviceStorage(this.app),
       onChange:(settings,store,paths) => applySettings(this,settings,paths)});
@@ -5613,7 +5645,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
           // with pen recordings remains safe even after the next source build.
           this.defaultSymbolTemplates = importSamples(text, "default");
         }
-      } catch (error) { console.error("Graphite: failed to load default templates", error); new Notice("Не удалось загрузить default_templates.json; используются встроенные эталоны."); }
+      } catch (error) { console.error("Graphite: failed to load default templates", error); new Notice(tr("Не удалось загрузить default_templates.json; используются встроенные эталоны.", "Couldn’t load default_templates.json. Using the built-in symbol templates instead.")); }
     }
     await this.settingsStore.initialize();
     const ui={Setting,setIcon,screen:(view,coordinator,owner)=>require('./onboarding/screen').mountScreen(view,coordinator,owner)};
@@ -5630,7 +5662,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if(this.app.vault.adapter?.list)this.app.workspace.onLayoutReady?.(()=>{
       void this.migration.history.reconcile().then(pending=>{
         if(this.settings.showRecoveryNotice && pending.length && !this.unloading)
-          new Notice(`Graphite · Копий для проверки — ${pending.length}. Откройте «Хранение и перенос» → «Восстановление».`,12000);
+          new Notice(tr("Graphite · Копий для проверки — {0}. Откройте «Хранение и перенос» → «Восстановление».", "Graphite · {0} {0:backup needs|backups need} your attention. Go to Storage & transfer → Recovery.", pending.length),12000);
       }).catch(error=>console.warn('Graphite: recovery',error));
     });
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
@@ -5655,37 +5687,60 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.graphAdapter = new NativeGraphAdapter(this.app, this.tagIndex, this.tagBridge).start();
       this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex, this.commentPreferences, () => this.settings.appearance?.baseInk).start();
     }
-    this.addSettingTab(new GraphiteSettingsTab(this.app, this));
-    for(const [action,name] of [['file','Проверка и экспорт конспекта в JSON'],['import','Импортировать JSON'],['convert','Изменить формат конспекта'],['batch','Перенос и экспорт папки или хранилища'],['recovery','Восстановить резервную копию']]){
-      this.addCommand({id:`storage-${action}`,name,callback:()=>this.openSettings('storage',{storageAction:action})});
-    }
+    this.settingsTab=new GraphiteSettingsTab(this.app, this);
+    this.addSettingTab(this.settingsTab);
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
-      menu.addItem((item) => item.setTitle("Создать файл Graphite").setIcon("pencil")
+      menu.addItem((item) => item.setTitle(tr("Создать файл Graphite", "New Graphite file")).setIcon("pencil")
         .onClick(() => this.createGraphiteFile(file)));
     }));
+    this.registerCommands();
+    this.app.workspace.onLayoutReady?.(() => {});
+  }
+
+  registerCommands() {
+    // Keep Obsidian's original command objects, IDs, hotkeys and name prefix.
+    const commands = new Map();
+    const register = command => {
+      // Hosts may namespace the ID in place when registering the command.
+      const { id, name } = command;
+      const registered = this.addCommand(command) || command;
+      const prefix = registered.name.endsWith(name) ? registered.name.slice(0,-name.length) : '';
+      commands.set(id,{registered,prefix});
+    };
+    this.defineCommands(register);
+    this.refreshCommandNames = () => this.defineCommands(({id,name}) => {
+      const {registered,prefix} = commands.get(id);
+      registered.name=prefix+name;
+    });
+  }
+
+  defineCommands(register) {
+    for(const [action,name] of [['file',tr("Проверка и экспорт конспекта в JSON", "Check drawing and export to JSON")],['import',tr("Импортировать JSON", "Import JSON")],['convert',tr("Изменить формат конспекта", "Change drawing format")],['batch',tr("Перенос и экспорт папки или хранилища", "Convert or export a folder or vault")],['recovery',tr("Восстановить резервную копию", "Restore a backup")]]){
+      register({id:`storage-${action}`,name,callback:()=>this.openSettings('storage',{storageAction:action})});
+    }
     for (const [id, name, debug] of [
-      ["calibrate-symbols", "Калибровка символов", false],
-      ["record-default-symbols", "Отладка: записать встроенную базу символов", true]
-    ]) this.addCommand({ id, name, checkCallback: checking => {
+      ["calibrate-symbols", tr("Калибровка символов", "Calibrate symbols"), false],
+      ["record-default-symbols", tr("Отладка: записать встроенную базу символов", "Debug: Record the built-in symbol library"), true]
+    ]) register({ id, name, checkCallback: checking => {
       if (!this.symbolSettings.enabled) return false;
       if (!checking) void this.openSymbolRecorder({ debug });
       return true;
     } });
-    this.addCommand({
-      id: "pie-menu-settings", name: "Настройки pie-menu",
+    register({
+      id: "pie-menu-settings", name: tr("Настройки pie-menu", "Pie menu settings"),
       callback: () => this.openPieSettings()
     });
-    this.addCommand({ id: "content-reserves", name: "Резервы рисунка", checkCallback: checking => {
+    register({ id: "content-reserves", name: tr("Резервы рисунка", "Saved drawing content"), checkCallback: checking => {
       const view = this.getActiveGraphiteView(); if (!view?.ready) return false;
       if (!checking) view.reservePanel?.open(); return true;
     } });
-    this.addCommand({ id: "toggle-sketch-mode", name: "Переключить режим эскиза", checkCallback: checking => {
+    register({ id: "toggle-sketch-mode", name: tr("Переключить режим эскиза", "Toggle sketch mode"), checkCallback: checking => {
       const view = this.getActiveGraphiteView();
       if (!view?.canToggleSketch()) return false;
       if (!checking) view.setSketchMode(!view.sketchMode);
       return true;
     } });
-    for (const tool of TOOL_DEFINITIONS) this.addCommand({
+    for (const tool of TOOL_DEFINITIONS) register({
       id: `tool-${tool.id}`, name: tool.title, icon: tool.icon,
       checkCallback: checking => {
         const view = this.getActiveGraphiteView();
@@ -5694,8 +5749,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         return true;
       }
     });
-    this.addCommand({
-      id: "tool-ink", name: "Вернуться к письму",
+    register({
+      id: "tool-ink", name: tr("Вернуться к письму", "Back to writing"),
       checkCallback: checking => {
         const view = this.getActiveGraphiteView();
         if (!view?.toolHost?.mode) return false;
@@ -5705,40 +5760,39 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     });
     this.inputDiagnosticCommand = (detailed=false) => {
         const view = this.getActiveGraphiteView();
-        if (!view) { new Notice("Откройте файл .gph или .graphite."); return; }
+        if (!view) { new Notice(tr("Откройте файл .gph или .graphite.", "Open a .gph or .graphite file first.")); return; }
         if (view.inputDiagnostics) { view.inputDiagnostics.stop(); return; }
         view.inputDiagnostics = captureInputDiagnostics(view, (report) => {
           view.inputDiagnostics = null;
           if (report) new InputDiagnosticsModal(this.app, report).open();
         },{detailed});
-        new Notice(detailed ? 'Запись ввода: повторите жест на холсте. Отчёт откроется через 15 секунд.' : 'Диагностика пера: нажмите кнопки в воздухе, затем коснитесь холста и проведите линию. Отчёт откроется через 15 секунд.');
+        new Notice(detailed ? tr("Запись ввода: повторите жест на холсте. Отчёт откроется через 15 секунд.", "Recording input. Repeat the gesture on the canvas. Your report will open in 15 seconds.") : tr("Диагностика пера: нажмите кнопки в воздухе, затем коснитесь холста и проведите линию. Отчёт откроется через 15 секунд.", "Pen diagnostics: Press the buttons while hovering, then touch the canvas and draw a line. Your report will open in 15 seconds."));
       };
-    this.addCommand({
-      id: "diagnose-pen-input", name: "Отладка: диагностика кнопки пера (15 секунд)",
+    register({
+      id: "diagnose-pen-input", name: tr("Отладка: диагностика кнопки пера (15 секунд)", "Debug: Test pen buttons (15 seconds)"),
       callback: () => this.inputDiagnosticCommand()
     });
-    this.addCommand({ id:'trace-input',name:'Отладка: подробная трассировка ввода (15 секунд)',callback:()=>this.inputDiagnosticCommand(true) });
-    this.addCommand({
-      id: "restore-symbol-ink", name: "Вернуть исходную рукопись символов",
+    register({ id:'trace-input',name:tr("Отладка: подробная трассировка ввода (15 секунд)", "Debug: Record a detailed input trace (15 seconds)"),callback:()=>this.inputDiagnosticCommand(true) });
+    register({
+      id: "restore-symbol-ink", name: tr("Вернуть исходную рукопись символов", "Restore handwritten symbols"),
       callback: async () => {
         const view = this.getActiveGraphiteView();
         if (!view) return;
         view.abortActiveStroke(); view.pauseRecognition();
         const count = view.engine.restoreSymbols();
         if (count) { view.renderAll(); view.markDirty(); await view.saveNow(); }
-        new Notice(`Восстановлено символов: ${count}`);
+        new Notice(tr("Восстановлено символов: {0}", "Restored {0} handwritten {0:symbol|symbols}", count));
       }
     });
-    this.addCommand({
+    register({
       id: "recognize-arrows",
-      name: "Распознать стрелки на текущем холсте",
+      name: tr("Распознать стрелки на текущем холсте", "Recognize arrows on this canvas"),
       callback: () => {
         const view = this.getActiveGraphiteView();
         if (view) return view.reprocessArrows();
-        new Notice("Откройте файл .gph или .graphite.");
+        new Notice(tr("Откройте файл .gph или .graphite.", "Open a .gph or .graphite file first."));
       }
     });
-    this.app.workspace.onLayoutReady?.(() => {});
   }
 
   getActiveGraphiteView() {
@@ -5820,7 +5874,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         if(doc!==target().doc || busy(doc))continue;
         const focused = await this.focusSettingsWindow(doc);
         if(this.unloading || options.targetView?.closing || win.closed)return;
-        if (!focused) { new Notice("Не удалось открыть настройки Graphite в окне Obsidian. Повторите открытие."); return; }
+        if (!focused) { new Notice(tr("Не удалось открыть настройки Graphite в окне Obsidian. Повторите открытие.", "Couldn’t open Graphite settings in this Obsidian window. Please try again.")); return; }
         if(doc!==target().doc || globalThis.activeWindow && globalThis.activeWindow.document!==doc || busy(doc))continue;
         break;
       }
@@ -5898,7 +5952,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     const save = this.updateSettings(Object.fromEntries(Object.entries(partial).map(([key,value]) => [`penSettings.${key}`,value])));
     this.lastPenSave = save;
     this.penSaveTimer ??= setTimeout(() => {
-      if (!this.unloading) this.showPenSaveStatus('Сохраняем настройки пера…');
+      if (!this.unloading) this.showPenSaveStatus(tr("Сохраняем настройки пера…", "Saving pen settings…"));
     }, 300);
     try { await save; return true; }
     finally {
@@ -5915,7 +5969,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     const prefix = folder.path && folder.path !== "/" ? `${folder.path}/` : "";
     let suffix = 0, path;
     do {
-      path = normalizePath(`${prefix}Без названия${suffix ? ` ${suffix}` : ""}.graphite`);
+      path = normalizePath(tr("{0}Без названия{1}.graphite", "{0}Untitled{1}.graphite", prefix, suffix ? ` ${suffix}` : ""));
       suffix += 1;
     } while (this.app.vault.getAbstractFileByPath(path));
     try {
@@ -5930,8 +5984,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     } catch (error) {
       console.error("Graphite Files: failed to create drawing", error);
       new Notice(error.code==='UNSUPPORTED'
-        ? 'GRPH недоступен на этом устройстве. В разделе «Хранение и перенос» выберите «Полный JSON».'
-        : 'Не удалось создать файл Graphite');
+        ? tr("GRPH недоступен на этом устройстве. В разделе «Хранение и перенос» выберите «Полный JSON».", "GRPH isn’t available on this device. Go to Storage & transfer and select Full JSON.")
+        : tr("Не удалось создать файл Graphite", "Couldn’t create the Graphite file"));
       return null;
     }
   }
@@ -5968,7 +6022,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   setDebugSettings(partial) {
-    return this.updateSettings(partial).catch(error => { console.error("Graphite settings save failed",error); new Notice("Не удалось сохранить настройки Graphite"); });
+    return this.updateSettings(partial).catch(error => { console.error("Graphite settings save failed",error); new Notice(tr("Не удалось сохранить настройки Graphite", "Couldn’t save Graphite settings")); });
   }
 
   onunload() {

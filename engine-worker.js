@@ -711,6 +711,35 @@ SOFTWARE.
 */
 var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
 
+// engine/i18n.js
+var require_i18n = __commonJS((exports2, module2) => {
+  var language = "ru";
+  function setLanguage(value) {
+    language = value === "en" ? "en" : "ru";
+  }
+  function getLanguage() {
+    return language;
+  }
+  function locale() {
+    return language === "en" ? "en-US" : "ru-RU";
+  }
+  function tr(ru, en, ...values) {
+    const message = language === "en" ? en : ru;
+    if (!values.length)
+      return message;
+    return message.replace(/\{(\d+)(?::([^{}|]*)\|([^{}|]*))?\}/g, (_, index, one, other) => one === undefined ? String(values[index]) : Number(values[index]) === 1 ? one : other);
+  }
+  function localized(build) {
+    const cache = new Map;
+    return () => {
+      if (!cache.has(language))
+        cache.set(language, build());
+      return cache.get(language);
+    };
+  }
+  module2.exports = { tr, setLanguage, getLanguage, locale, localized };
+});
+
 // engine/symbol-vectors.json
 var require_symbol_vectors = __commonJS((exports2, module2) => {
   module2.exports = {
@@ -813,6 +842,7 @@ var require_symbol_vectors = __commonJS((exports2, module2) => {
 
 // engine/symbol-catalog.js
 var require_symbol_catalog = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var legacyDefaults = require_symbol_vectors();
   var legacyReturnArrow = { symbol: "↵", pack: "arrows", strokes: [
     [[100, 0], [100, 65], [90, 80], [0, 80]],
@@ -825,18 +855,39 @@ var require_symbol_catalog = __commonJS((exports2, module2) => {
     ...integral.strokes.map((path) => path.map(([x, y]) => [x + 45, y]))
   ] };
   var CORE_STEPS = [
-    { title: "Буллеты", symbols: ["◦", "•"] },
-    { title: "Стрелки и переходы", symbols: ["→", "⇒"] },
-    { title: "Акценты", symbols: ["★", "*", "Δ"] },
-    { title: "Структура", symbols: ["#", "{", "}"] }
+    { get title() {
+      return tr("Буллеты", "Bullets");
+    }, symbols: ["◦", "•"] },
+    { get title() {
+      return tr("Стрелки и переходы", "Arrows and transitions");
+    }, symbols: ["→", "⇒"] },
+    { get title() {
+      return tr("Акценты", "Emphasis");
+    }, symbols: ["★", "*", "Δ"] },
+    { get title() {
+      return tr("Структура", "Structure");
+    }, symbols: ["#", "{", "}"] }
   ];
   var CORE_SYMBOLS = CORE_STEPS.flatMap((step) => step.symbols);
   var PACKS = [
-    { id: "arrows", title: "Стрелки", symbols: ["←", "↑", "↓", "↵"] },
-    { id: "math", title: "Математика", symbols: ["≈", "≠", "∫", "∬", "∑", "∠", "√", "∞"] },
-    { id: "logic", title: "Логика", symbols: ["∀", "∅", "⇔"] }
+    { id: "arrows", get title() {
+      return tr("Стрелки", "Arrows");
+    }, symbols: ["←", "↑", "↓", "↵"] },
+    { id: "math", get title() {
+      return tr("Математика", "Math");
+    }, symbols: ["≈", "≠", "∫", "∬", "∑", "∠", "√", "∞"] },
+    { id: "logic", get title() {
+      return tr("Логика", "Logic");
+    }, symbols: ["∀", "∅", "⇔"] }
   ];
-  var SYMBOL_CATEGORIES = [{ id: "core", title: "Базовые", symbols: CORE_SYMBOLS }].concat(["math", "arrows", "logic"].map((id) => ({ ...PACKS.find((pack) => pack.id === id), optional: true })));
+  var SYMBOL_CATEGORIES = [{ id: "core", get title() {
+    return tr("Базовые", "Basics");
+  }, symbols: CORE_SYMBOLS }].concat(["math", "arrows", "logic"].map((id) => {
+    const pack = PACKS.find((pack2) => pack2.id === id);
+    return { id, get title() {
+      return pack.title;
+    }, symbols: pack.symbols, optional: true };
+  }));
   var ALL_SYMBOLS = CORE_SYMBOLS.concat(PACKS.flatMap((pack) => pack.symbols));
   var active = new Set(ALL_SYMBOLS);
   var defaults = { ...legacyDefaults, templates: legacyDefaults.templates.filter((item) => active.has(item.symbol)).concat(returnArrow, legacyReturnArrow, doubleIntegral) };
@@ -860,20 +911,31 @@ var require_symbol_catalog = __commonJS((exports2, module2) => {
 
 // engine/color-values.js
 var require_color_values = __commonJS((exports2, module2) => {
-  var THEME_ROLES = Object.freeze([
-    ["accent", "--interactive-accent", "Акцент темы", "Акцент интерфейса"],
-    ["red", "--color-red", "Красный темы", "Красный темы"],
-    ["orange", "--color-orange", "Оранжевый темы", "Оранжевый темы"],
-    ["yellow", "--color-yellow", "Жёлтый темы", "Жёлтый темы"],
-    ["green", "--color-green", "Зелёный темы", "Зелёный темы"],
-    ["cyan", "--color-cyan", "Бирюзовый темы", "Бирюзовый темы"],
-    ["blue", "--color-blue", "Синий темы", "Синий темы"],
-    ["purple", "--color-purple", "Фиолетовый темы", "Фиолетовый темы"],
-    ["pink", "--color-pink", "Розовый темы", "Розовый темы"],
-    ["text", "--text-normal", "Основной", "Основной цвет текста"],
-    ["muted", "--text-muted", "Приглушённый", "Приглушённый текст"],
-    ["faint", "--text-faint", "Второстепенный", "Второстепенный текст"]
-  ].map(([role, variable, label, description]) => Object.freeze({ role, variable, label, description })));
+  var { tr, localized } = require_i18n();
+  var themeRoles = localized(() => [
+    ["accent", "--interactive-accent", tr("Акцент темы", "Theme accent"), tr("Акцент интерфейса", "Interface accent")],
+    ["red", "--color-red", tr("Красный темы", "Theme red")],
+    ["orange", "--color-orange", tr("Оранжевый темы", "Theme orange")],
+    ["yellow", "--color-yellow", tr("Жёлтый темы", "Theme yellow")],
+    ["green", "--color-green", tr("Зелёный темы", "Theme green")],
+    ["cyan", "--color-cyan", tr("Бирюзовый темы", "Theme cyan")],
+    ["blue", "--color-blue", tr("Синий темы", "Theme blue")],
+    ["purple", "--color-purple", tr("Фиолетовый темы", "Theme purple")],
+    ["pink", "--color-pink", tr("Розовый темы", "Theme pink")],
+    ["text", "--text-normal", tr("Основной", "Default"), tr("Основной цвет текста", "Normal text")],
+    ["muted", "--text-muted", tr("Приглушённый", "Muted"), tr("Приглушённый текст", "Muted text")],
+    ["faint", "--text-faint", tr("Второстепенный", "Faint"), tr("Второстепенный текст", "Faint text")]
+  ]);
+  var THEME_ROLES = Object.freeze(themeRoles().map(([role, variable], i) => Object.freeze({
+    role,
+    variable,
+    get label() {
+      return themeRoles()[i][2];
+    },
+    get description() {
+      return themeRoles()[i][3] ?? this.label;
+    }
+  })));
   var roles = new Set(THEME_ROLES.map((item) => item.role));
   function normalizeColor(value) {
     if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value))
@@ -889,7 +951,7 @@ var require_color_values = __commonJS((exports2, module2) => {
     const color = normalizeColor(value);
     return typeof color === "string" ? color : color ? `var(${THEME_ROLES.find((item) => item.role === color.role).variable}, var(--text-normal))` : null;
   }
-  var colorLabel = (value) => typeof value === "string" ? value.toUpperCase() : THEME_ROLES.find((item) => item.role === value?.role)?.label || "Без собственного цвета";
+  var colorLabel = (value) => typeof value === "string" ? value.toUpperCase() : THEME_ROLES.find((item) => item.role === value?.role)?.label || tr("Без собственного цвета", "No custom color");
   module2.exports = { THEME_ROLES, normalizeColor, colorKey, sameColor, colorCSS, colorLabel };
 });
 
@@ -7320,6 +7382,7 @@ var require_flashcards = __commonJS((exports2, module2) => {
 
 // engine/web-links.js
 var require_web_links = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { strokeIdentityIds } = require_stroke_identity();
   var LIMIT = 8192;
   var controls = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
@@ -7327,9 +7390,9 @@ var require_web_links = __commonJS((exports2, module2) => {
   function webQuery(input) {
     if (typeof input !== "string")
       return null;
-    const invalid = { error: "Введите полный адрес с http:// или https://" };
+    const invalid = { error: tr("Введите полный адрес с http:// или https://", "Enter the full address, starting with http:// or https://") };
     if (controls.test(input))
-      return { error: "Уберите переносы строк и управляющие символы" };
+      return { error: tr("Уберите переносы строк и управляющие символы", "Remove line breaks and control characters") };
     let url = input.replace(/^ +| +$/g, ""), alias = "";
     const md = /^\[([^\[\]]*)\]\(([^()]+)\)$/.exec(url);
     if (md && external.test(md[2].trim())) {
@@ -7343,7 +7406,7 @@ var require_web_links = __commonJS((exports2, module2) => {
     if (/^https?:\/\/$/i.test(url))
       return { ...invalid, incomplete: true };
     if (url.length > LIMIT)
-      return { error: "Адрес длиннее 8 192 символов" };
+      return { error: tr("Адрес длиннее 8 192 символов", "The address is longer than 8,192 characters") };
     const authority = /^https?:\/\/([^/?#]+)/i.exec(url)?.[1];
     if (!authority || /[\s\\]/.test(url) || authority.includes("@") || authority.endsWith(":"))
       return invalid;
@@ -7352,7 +7415,7 @@ var require_web_links = __commonJS((exports2, module2) => {
       if (!parsed.host || parsed.username || parsed.password || !["http:", "https:"].includes(parsed.protocol))
         return invalid;
       if (parsed.href.length > LIMIT)
-        return { error: "Адрес длиннее 8 192 символов" };
+        return { error: tr("Адрес длиннее 8 192 символов", "The address is longer than 8,192 characters") };
       return { kind: "web", url: parsed.href, alias };
     } catch {
       return invalid;
@@ -7365,7 +7428,7 @@ var require_web_links = __commonJS((exports2, module2) => {
   function validateWebLinks(groups, strokes) {
     const check = (ok) => {
       if (!ok)
-        throw Object.assign(new Error("Не удалось проверить сайты и их привязки к штрихам. Сохраните исходную копию."), { code: "WEB_LINKS" });
+        throw Object.assign(new Error(tr("Не удалось проверить сайты и их привязки к штрихам. Сохраните исходную копию.", "Graphite couldn’t verify the web links or the strokes they’re attached to. Save a copy of the original file.")), { code: "WEB_LINKS" });
     };
     const id = (value) => typeof value === "string" && value.length > 0;
     check(Array.isArray(groups));
@@ -8201,6 +8264,7 @@ var require_stroke_links = __commonJS((exports2, module2) => {
 
 // engine/content-reserves.js
 var require_content_reserves = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { createId, isValidBBox, computeBBox } = require_geometry2();
   var { strokeIdentityIds, resolvesStroke } = require_stroke_identity();
   var { rectanglePolygon, contains, clipSegment, bounds, transformPolygon } = require_flashcard_geometry();
@@ -8217,7 +8281,7 @@ var require_content_reserves = __commonJS((exports2, module2) => {
   ];
   function normalizeReserves(raw) {
     const invalid = () => {
-      throw new Error("Повреждён резерв Graphite: исходный файл не изменён");
+      throw new Error(tr("Повреждён резерв Graphite: исходный файл не изменён", "The saved content in this drawing is damaged. The original file is intact."));
     };
     if (raw === undefined)
       return [];
@@ -9070,6 +9134,7 @@ var require_highlight_anchors = __commonJS((exports2, module2) => {
 
 // engine/highlights.js
 var require_highlights = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { createId } = require_geometry2();
   var { strokeIdentityIds } = require_stroke_identity();
   var { fragmentHighlightSteps, ownedFragmentIds, sourceIndex, reconcileHighlights } = require_highlight_anchors();
@@ -9099,7 +9164,7 @@ var require_highlights = __commonJS((exports2, module2) => {
     if (raw === undefined)
       return [];
     const invalid = () => {
-      throw new Error("Повреждена подсветка Graphite: исходный файл не изменён");
+      throw new Error(tr("Повреждена подсветка Graphite: исходный файл не изменён", "The highlights in this drawing are damaged. The original file is intact."));
     };
     if (!Array.isArray(raw))
       invalid();
@@ -9166,9 +9231,9 @@ var require_highlights = __commonJS((exports2, module2) => {
       this.historyHead = this.history.entries.at(-1);
       this.highlightIds = [...new Set(ids)].filter((id) => highlights.get(id));
       if (!this.highlightIds.length)
-        throw new Error("Нет пометок для трансформации");
+        throw new Error(tr("Нет пометок для трансформации", "There are no highlights to transform."));
       if (this.highlightIds.some((id) => !highlights.canTransform(highlights.get(id))))
-        throw new Error("Пометка защищена от трансформации");
+        throw new Error(tr("Пометка защищена от трансформации", "This highlight is locked and can’t be transformed."));
       const selected = new Set(this.highlightIds);
       this.highlightFragmentIds = new Set(this.highlightOriginals.filter((mark) => selected.has(mark.id)).flatMap((mark) => mark.fragments.map((fragment) => fragment.id)));
       this.selection = { kind: "highlight", highlightIds: this.highlightIds, nodeIds: [], strokeIds: [], bbox: highlights.bounds(this.highlightIds) };
@@ -9363,6 +9428,7 @@ var require_document_format = __commonJS((exports2, module2) => {
 
 // engine/field-profile.js
 var require_field_profile = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var FIELD_DEFAULTS = Object.freeze({
     cellSize: 32,
     paddingCells: 0,
@@ -9403,7 +9469,7 @@ var require_field_profile = __commonJS((exports2, module2) => {
   }
   function readFieldProfile(raw) {
     if (!raw || raw.version !== 1 || FIELD_KEYS.some((key) => !Number.isFinite(raw[key]) || raw[key] < LIMITS[key][0] || raw[key] > LIMITS[key][1] || ["paddingCells", "smoothingCells", "blockingMaxGapCells"].includes(key) && !Number.isInteger(raw[key]))) {
-      throw new Error("Некорректный или неподдерживаемый профиль полей Graphite; исходный файл не изменён");
+      throw new Error(tr("Некорректный или неподдерживаемый профиль полей Graphite; исходный файл не изменён", "The drawing’s field settings are invalid or unsupported. The original file is intact."));
     }
     return fieldProfile(raw);
   }
@@ -10678,6 +10744,7 @@ var require_serialization = __commonJS((exports2, module2) => {
 
 // engine/symbol-templates.js
 var require_symbol_templates = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require_symbol_catalog();
   var { freezeSettings } = require_immutable_settings();
   var MIN_EXAMPLES = 7;
@@ -10761,11 +10828,11 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
   function importSamples(text, source = "personal") {
     const raw = JSON.parse(text);
     if (raw?.version !== 1 || !["graphite-templates", "graphite-personal-templates"].includes(raw.format) || !Array.isArray(raw.templates) || raw.templates.length > 5000) {
-      throw new Error("Ожидается JSON-база Graphite версии 1.");
+      throw new Error(tr("Ожидается JSON-база Graphite версии 1.", "Choose a Graphite symbol library in JSON format (version 1)."));
     }
     const samples = raw.templates.map((item) => cleanSample(item, source));
     if (samples.some((sample) => !sample))
-      throw new Error("В базе есть неизвестный символ или некорректные точки.");
+      throw new Error(tr("В базе есть неизвестный символ или некорректные точки.", "The library contains an unknown symbol or invalid stroke points."));
     return samples;
   }
   function exportSamples(samples, debug = false) {
@@ -10781,6 +10848,7 @@ var require_symbol_templates = __commonJS((exports2, module2) => {
 
 // engine/document.js
 var require_document = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { VDBGrid } = require_vdb_grid();
   var { drain } = require_cooperative();
   var { CLUSTER_DEFAULTS, clusterSteps, shouldMerge, summarizeCluster } = require_clustering();
@@ -12646,12 +12714,12 @@ var require_document = __commonJS((exports2, module2) => {
       let document = new GraphiteDocument(options);
       const verified = raw?.verifiedGraphiteTree;
       if (verified?.[require_primitives2().PARTIAL])
-        throw Error("Неполная геометрия Graphite");
+        throw Error(tr("Неполная геометрия Graphite", "Some stroke data is missing from this drawing."));
       if (!verified && (typeof raw !== "string" || raw.trim() === "")) {
         return document;
       }
       const deferred = options.sliced ? new Map : null;
-      const invalidJSON = (cause) => new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause });
+      const invalidJSON = (cause) => new Error(tr("Повреждённый JSON Graphite: исходный файл не изменён", "This Graphite JSON file is damaged. The original file is intact."), { cause });
       let data;
       try {
         data = verified || (deferred ? yield* require_serialization().parseSteps(raw, undefined, deferred) : JSON.parse(raw));
@@ -12670,14 +12738,14 @@ var require_document = __commonJS((exports2, module2) => {
         return document;
       }
       if (!data || typeof data !== "object") {
-        throw new Error("Некорректный документ Graphite");
+        throw new Error(tr("Некорректный документ Graphite", "Invalid Graphite drawing"));
       }
       if (data.format && data.format !== DOCUMENT_FORMAT || data.version != null && data.version > DOCUMENT_VERSION)
-        throw new Error("Эта версия документа Graphite пока не поддерживается");
+        throw new Error(tr("Эта версия документа Graphite пока не поддерживается", "This version of Graphite can’t open that drawing yet."));
       const legacy = options.legacyFieldDefaults || options;
       const profile = data.version >= 6 ? readFieldProfile(data.fieldProfile) : data.fieldProfile ? readFieldProfile(data.fieldProfile) : fieldProfile(legacy);
       if (data.version >= 6 && (!Number.isFinite(data.canvas?.cellSize) || data.canvas.cellSize < 4 || data.canvas.cellSize > 128))
-        throw new Error("Некорректный размер клетки Graphite; исходный файл не изменён");
+        throw new Error(tr("Некорректный размер клетки Graphite; исходный файл не изменён", "Invalid grid cell size. The original file is intact."));
       document = new GraphiteDocument({
         ...legacy,
         ...profile,
@@ -16296,6 +16364,7 @@ var require_field_resolver = __commonJS((exports2, module2) => {
 
 // engine/tools/spacing.js
 var require_spacing = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { bboxOfStrokes, computeBBox, pointToBBoxDistanceSq } = require_geometry2();
   var { isComment } = require_comment_ink();
   var { visualInk, StrokeSpatialIndex } = require_stroke_selection();
@@ -16338,7 +16407,7 @@ var require_spacing = __commonJS((exports2, module2) => {
   class SpacingSession {
     constructor(tools, point, options = {}) {
       if (!point || ![point.x, point.y].every(Number.isFinite))
-        throw new Error("Некорректная граница раздвигания");
+        throw new Error(tr("Некорректная граница раздвигания", "Choose a valid starting point for the Split Tool."));
       this.tools = tools;
       this.engine = tools.engine;
       this.document = this.engine.document;
@@ -16577,6 +16646,7 @@ var require_spacing = __commonJS((exports2, module2) => {
 
 // engine/tools/index.js
 var require_tools = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { createId, computeBBox } = require_geometry2();
   var { summarizeCluster } = require_clustering();
   var { topologyOf, partIds, remapNodeReferences, partNode, splitByPart } = require_field_topology();
@@ -16671,7 +16741,7 @@ var require_tools = __commonJS((exports2, module2) => {
       this.historyHead = this.history.entries.at(-1);
       this.selection = options.selection || tools.resolver.selection(nodeIds);
       if (!this.selection.strokeIds.length)
-        throw new Error("Нет штрихов для трансформации");
+        throw new Error(tr("Нет штрихов для трансформации", "There are no strokes to transform."));
       this.deferred = options.deferred === true;
       this.remapSplits = options.remapSplits === true;
       this.splitNodeIds = new Map;
@@ -22169,6 +22239,7 @@ var require_writer = __commonJS((exports2, module2) => {
 
 // engine/storage/jobs.js
 var require_jobs = __commonJS((exports2, module2) => {
+  var { tr } = require_i18n();
   var { check, bytes, utf8, text, checkJSONTokens, sha, compress, inflate, equal, equalTree, join, MAGIC } = require_primitives2();
   var { readDocument, openDocument } = require_reader();
   var { encodeDocument } = require_writer();
@@ -22190,7 +22261,7 @@ var require_jobs = __commonJS((exports2, module2) => {
         }
       }
     }
-    check(chosen, "Невозможно записать выбранный формат", "UNSUPPORTED");
+    check(chosen, tr("Невозможно записать выбранный формат", "Graphite can’t save in the selected format."), "UNSUPPORTED");
     const skip = from === format && (from === "json" || opened.major === 2 && chosen.length >= input.length);
     return { from, sizes, compacted, skip, targetBytes: skip ? input.length : chosen.length, after: await sha(skip ? input : chosen) };
   }
@@ -22223,7 +22294,7 @@ var require_jobs = __commonJS((exports2, module2) => {
     const tree = await readDocument(input, { signal });
     let result;
     if (format === "grph" || format === "compact") {
-      check(typeof CompressionStream === "function" && typeof DecompressionStream === "function", "Требуется поддержка gzip", "UNSUPPORTED");
+      check(typeof CompressionStream === "function" && typeof DecompressionStream === "function", tr("Требуется поддержка gzip", "This operation requires gzip support."), "UNSUPPORTED");
       result = await encodeDocument(tree, { signal, previous, verify: true, profile: format === "compact" ? "compact" : profile, preserveGeometry });
     } else {
       check(format === "json", "Unknown output format");
@@ -22233,7 +22304,7 @@ var require_jobs = __commonJS((exports2, module2) => {
     const projection = tagProjection(tree);
     if (task === "convert" && format === "json") {
       const restored = await readDocument(result.bytes, { signal });
-      check(equalTree(restored, tree) && equalTree(projection, tagProjection(restored)), "Расхождение после преобразования");
+      check(equalTree(restored, tree) && equalTree(projection, tagProjection(restored)), tr("Расхождение после преобразования", "The converted file didn’t match the original."));
     }
     return { ...result, projection, schema: tree.version };
   }
@@ -22279,6 +22350,7 @@ var binaryChunks;
 var storage;
 function receive(message, reply) {
   if (message.operation === "storage") {
+    require_i18n().setLanguage(message.language);
     storage ??= require_jobs().codecHandler();
     storage(message, reply);
     return;

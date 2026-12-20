@@ -79,6 +79,98 @@ async function appearanceHarness(initial={}) {
   return {...h,frames,flush:async()=>{for(let i=0;i<16;i++)await Promise.resolve();while(h.store.pending.length)await h.store.io;for(let i=0;i<8;i++)await Promise.resolve();}};
 }
 
+test('interface language is last in Appearance and only changes after a successful vault write',async()=>{
+  const {getLanguage,setLanguage}=require('../engine/i18n'),{applySettings}=require('../src/settings/apply');
+  const h=await harness({},'appearance'),{modal,plugin,store}=h,gate=deferred();
+  plugin.settings=store.confirmed;store.onChange=settings=>applySettings(plugin,settings);
+  const language=()=>modal.controls.get('language');
+  try {
+    const groups=modal.panels.get('appearance').querySelectorAll('.graphite-settings-group');
+    expect(groups.at(-1).contains(language().row)).toBe(true);
+    expect(language().component.options.map(option=>option.label)).toEqual(['Русский','English']);
+    h.setWrite(()=>gate.promise);
+    const change=language().component.onChange('en');
+    expect(getLanguage()).toBe('ru');expect(modal.contentEl.lang).toBe('ru');
+    gate.reject(new Error('offline'));expect(await change).toBe(false);
+    expect(h.disk().language).toBe('ru');expect(modal.status.textContent).toContain('Не удалось сохранить');
+    h.setWrite(null);expect(await modal.retryChanges()).toBe(true);
+    expect(h.disk().language).toBe('en');expect(modal.contentEl.lang).toBe('en');
+    expect(modal.search.placeholder).toBe('Search settings…');expect(language().input.getAttribute('aria-label')).toBe('Interface language');
+    modal.search.value='split tool';modal.searchSettings();
+    expect(modal.results.textContent).toContain('Pie menu layout');
+    expect(modal.results.textContent).not.toContain('Quick Edit');
+    modal.search.value='scissors';modal.searchSettings();
+    expect(modal.results.textContent).toContain('Quick Edit');
+    expect(modal.results.textContent).toContain('Pie menu layout');
+    for(const [word,shape] of [['stroke links','Ellipse'],['embeds','Rectangle']]){
+      modal.search.value=word;modal.searchSettings();
+      expect(modal.results.textContent).toContain(`Shape menus → ${shape}`);
+      modal.results.querySelector('button').emit('click');
+      expect(modal.alternativeShape).toBe(shape.toLowerCase());
+    }
+    modal.selectCategory('appearance');expect(await language().component.onChange('ru')).toBe(true);
+    expect(modal.search.placeholder).toBe('Поиск настроек…');expect(language().input.getAttribute('aria-label')).toBe('Язык интерфейса');
+    expect(h.writes.map(write=>write.language)).toEqual(['en','ru']);
+  } finally {setLanguage('ru');modal.forceClose();}
+});
+
+test('switching languages after visiting an editor keeps Appearance at its full scroll height',async()=>{
+  const {setLanguage}=require('../engine/i18n'),{applySettings}=require('../src/settings/apply');
+  const {modal,plugin,store,win,doc}=await harness({},'alternative');
+  plugin.settings=store.confirmed;store.onChange=settings=>applySettings(plugin,settings);
+  const animate=Element.prototype.animate;
+  Element.prototype.animate=()=>({playState:'running',cancel(){this.playState='idle';}});
+  try {
+    modal.selectCategory('appearance');
+    expect(modal.panelViewport.querySelector('.graphite-settings-category-snapshot')).toBeTruthy();
+    win.emit('resize'); // Finish the ordinary navigation before opening the language picker.
+    Object.assign(modal.work,{scrollHeight:2400,clientHeight:600,scrollTop:1800});
+    const create=doc.createElement;
+    doc.createElement=tag=>tag==='main'?Object.assign(create(tag),{scrollHeight:2431,clientHeight:600}):create(tag);
+    expect(await modal.controls.get('language').component.onChange('en')).toBe(true);
+    expect(modal.panelViewport.querySelector('.graphite-settings-category-snapshot')).toBeNull();
+    expect([...modal.panels.keys()].filter(id=>!modal.panels.get(id).hidden)).toEqual(['appearance']);
+    expect(modal.work.scrollTop).toBe(1831);
+  } finally {
+    if(animate)Element.prototype.animate=animate;else delete Element.prototype.animate;
+    setLanguage('ru');modal.forceClose();
+  }
+});
+
+test('language round trip preserves unsaved layouts, ink samples, scroll and one modal input gate',async()=>{
+  const {setLanguage}=require('../engine/i18n'),{applySettings}=require('../src/settings/apply');
+  const {modal,plugin,store,doc,win}=await calibrationHarness();
+  plugin.settings=store.confirmed;store.onChange=settings=>applySettings(plugin,settings);
+  try {
+    modal.selectCalibration('recording');
+    const sample=[[{x:2,y:3},{x:25,y:40}]];
+    modal.recorder.recorder.strokes=clone(sample);
+    modal.selectCategory('pie');modal.drafts.get('pieLayout').editor.swap(0,1);
+    modal.selectCategory('alternative');modal.selectAlternative('rectangle');
+    modal.drafts.get('alternativeMenus.rectangle').editor.swap(0,1);
+    const drafts=[...modal.drafts].filter(([,d])=>d.dirty).map(([path,d])=>[path,clone(d.value)]);
+    expect(drafts).toHaveLength(2);
+    modal.selectCategory('appearance');modal.selectPieColors('alternative');modal.work.scrollTop=721;
+    for(const lang of ['en','ru']){
+      expect(await modal.controls.get('language').component.onChange(lang)).toBe(true);
+      expect(modal.category).toBe('appearance');expect(modal.work.scrollTop).toBe(721);
+      expect(doc.activeElement).toBe(modal.controls.get('language').focusEl);
+      expect(modal.appearancePage).toBe('alternative');expect(modal.alternativeShape).toBe('rectangle');
+      for(const [path,value] of drafts){
+        expect(modal.drafts.get(path)).toMatchObject({dirty:true,slot:1,value});
+        expect(get(store.confirmed,path)).not.toEqual(value);
+      }
+      expect(modal.calibrationPage).toBe('recording');expect(modal.recorder.recorder.strokes).toEqual(sample);
+      expect(store.confirmed.symbols.samples).toHaveLength(0);
+      expect(store.listeners.size).toBe(1);expect(win.listeners.get('keydown').size).toBe(1);
+      expect(plugin.settingsInputGates.has(doc)).toBe(true);
+    }
+    expect(await modal.applyDraft('pieLayout')).toBe(true);
+    expect(store.confirmed.pieLayout).toEqual(drafts.find(([path])=>path==='pieLayout')[1]);
+  } finally {setLanguage('ru');modal.forceClose();}
+  expect(win.listeners.get('keydown').size).toBe(0);expect(store.listeners.size).toBe(0);expect(plugin.settingsInputGates.size).toBe(0);
+});
+
 test("settings capture an explicit owner drawing, including no drawing, instead of another window's active view",async()=>{
   const active={engine:{document:{id:"popout"}}},target={engine:{document:{id:"main"}}};
   const h=await harness({},"controls",active,false,{targetView:target});

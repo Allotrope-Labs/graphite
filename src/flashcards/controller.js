@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { rectanglePolygon, bounds, contains, encloses, overlaps, fragments, transformPolygon, orderCards } = require("../../engine/flashcard-geometry");
 const { visualInk, distanceToInk } = require("../../engine/stroke-selection");
 const { FlashcardRenderer } = require("./renderer");
@@ -296,7 +297,7 @@ class FlashcardController {
         const group = this.doc.createElement("div"); group.className = "graphite-flashcard-control";
         const close = this.doc.createElement("button");
         close.className = "graphite-flashcard-close"; close.textContent = "×";
-        close.setAttribute("aria-label", "Скрыть ответ"); close.setAttribute("title", "Скрыть ответ");
+        close.setAttribute("aria-label", tr("Скрыть ответ", "Hide answer")); close.setAttribute("title", tr("Скрыть ответ", "Hide answer"));
         close.type = "button"; group.appendChild(close);
         close.addEventListener("click", event => { if (event.detail === 0) this.hide(card.id); });
         this.controlsLayer.appendChild(group);
@@ -377,7 +378,7 @@ class FlashcardController {
     const card = this.rectangle(id); if (!card) return;
     const control = this.controls.get(id);
     const cursorY = Number.isFinite(point?.clientY) ? point.clientY : null;
-    const shell = new ContextMenu(this.view, { label: "Действия рамки", className: "graphite-frame-editor", unfold: cursorY !== null,
+    const shell = new ContextMenu(this.view, { label: tr("Действия рамки", "Frame actions"), className: "graphite-frame-editor", unfold: cursorY !== null,
       onAction: (action, target, keyboard) => this.action(action, this.menu?.id, keyboard),
       onClose: () => this.closeMenu(true), onBack: () => this.closeMenuChildren() });
     const element = shell.element;
@@ -416,32 +417,32 @@ class FlashcardController {
   refreshMenuActions() {
     const menu = this.menu, card = menu && this.rectangle(menu.id); if (!card) return;
     const { shell } = menu, owner = card.owner, embed = this.view.engine.embeds.forStroke(owner), reserves = this.view.engine.reserves.forStroke(owner);
-    const subtitle = embed?.target.linkText.replace(/#/g, " · ") || "", toggle = { action: "toggle", label: this.isOpen(menu.id) ? "Скрыть ответ" : "Показать ответ", icon: this.isOpen(menu.id) ? "eye-off" : "eye" };
+    const subtitle = embed?.target.linkText.replace(/#/g, " · ") || "", toggle = { action: "toggle", label: this.isOpen(menu.id) ? tr("Скрыть ответ", "Hide answer") : tr("Показать ответ", "Reveal answer"), icon: this.isOpen(menu.id) ? "eye-off" : "eye" };
     if (menu.choices) {
-      shell.setPage("root", { title: "Выберите рамку", groups: [{ items: menu.choices.map((item, i) => ({
-        action: `choose:${item.card.id}`, label: `Рамка ${i + 1}`, icon: "square", next: true,
-        description: [this.view.engine.embeds.forStroke(item.card.owner)?.target.linkText, !item.card.rectangleOnly && "Флеш-карточка", item.card.owner.callout && "Заливка"].filter(Boolean).join(" · ")
+      shell.setPage("root", { title: tr("Выберите рамку", "Choose a frame"), groups: [{ items: menu.choices.map((item, i) => ({
+        action: `choose:${item.card.id}`, label: tr("Рамка {0}", "Frame {0}", i + 1), icon: "square", next: true,
+        description: [this.view.engine.embeds.forStroke(item.card.owner)?.target.linkText, !item.card.rectangleOnly && tr("Флеш-карточка", "Flashcard"), item.card.owner.callout && tr("Заливка", "Fill")].filter(Boolean).join(" · ")
       })) }] });
     } else {
-      const quick = [...(embed ? [{ action: "read", label: "Читать заметку", icon: "book-open", disabled: !card.rectangleOnly && !this.isOpen(menu.id),
-        description: !card.rectangleOnly && !this.isOpen(menu.id) ? "Сначала покажите ответ" : "" }] : []), ...(!card.rectangleOnly ? [toggle] : [])];
-      shell.setPage("root", { title: "Рамка", subtitle, groups: [
+      const quick = [...(embed ? [{ action: "read", label: tr("Читать заметку", "Read note"), icon: "book-open", disabled: !card.rectangleOnly && !this.isOpen(menu.id),
+        description: !card.rectangleOnly && !this.isOpen(menu.id) ? tr("Сначала покажите ответ", "Reveal the answer first") : "" }] : []), ...(!card.rectangleOnly ? [toggle] : [])];
+      shell.setPage("root", { title: tr("Рамка", "Frame"), subtitle, groups: [
         { items: quick },
-        { label: quick.length ? "Настройка" : "", items: [
-          embed ? { action: "embed-menu", label: "Встраивание", description: embed.fold ? "Сворачиваемое" : "Обычное", icon: "file-text", next: true } : { action: "embed", label: "Встроить заметку", icon: "file-text", next: true },
-          card.rectangleOnly ? { action: "create", label: "Создать флеш-карточку", icon: "layers" } : { action: "card-menu", label: "Флеш-карточка", description: this.isOpen(menu.id) ? "Ответ показан" : "Ответ скрыт", icon: "layers", next: true },
-          { action: "callout", label: owner.callout ? "Заливка" : "Добавить заливку", description: owner.callout ? colorLabel(owner.callout.color) : "", color: colorCSS(owner.callout?.color), icon: "paint-bucket", next: true }
+        { label: quick.length ? tr("Настройка", "Options") : "", items: [
+          embed ? { action: "embed-menu", label: tr("Встраивание", "Embed"), description: embed.fold ? tr("Сворачиваемое", "Collapsible") : tr("Обычное", "Standard"), icon: "file-text", next: true } : { action: "embed", label: tr("Встроить заметку", "Embed a note"), icon: "file-text", next: true },
+          card.rectangleOnly ? { action: "create", label: tr("Создать флеш-карточку", "Create flashcard"), icon: "layers" } : { action: "card-menu", label: tr("Флеш-карточка", "Flashcard"), description: this.isOpen(menu.id) ? tr("Ответ показан", "Answer visible") : tr("Ответ скрыт", "Answer hidden"), icon: "layers", next: true },
+          { action: "callout", label: owner.callout ? tr("Заливка", "Fill") : tr("Добавить заливку", "Add fill"), description: owner.callout ? colorLabel(owner.callout.color) : "", color: colorCSS(owner.callout?.color), icon: "paint-bucket", next: true }
         ] },
-        { separated: true, items: reserves.length ? [{ action: "reserves", label: "Резервы", description: `${reserves.reduce((n, reserve) => n + this.view.engine.reserves.count(reserve), 0)} объектов`, icon: "archive", next: true }] : [] }
+        { separated: true, items: reserves.length ? [{ action: "reserves", label: tr("Резервы", "Saved content"), description: tr("{0} объектов", "{0} {0:item|items}", reserves.reduce((n, reserve) => n + this.view.engine.reserves.count(reserve), 0)), icon: "archive", next: true }] : [] }
       ] });
-      if (embed) shell.setPage("embed", { title: "Встраивание", subtitle, groups: [
-        { label: "Заметка", items: [{ action: "edit-source", label: "Открыть редактор", icon: "pencil" }, { action: "embed", label: "Заменить заметку или раздел", icon: "replace", next: true }] },
-        { label: "Вид", items: embed.fold ? [{ action: "fold", label: "Изменить размеры", description: "Плашка и раскрытая страница", icon: "maximize" },
-          { action: "unfold", label: "Сделать обычным", description: "Вернуть рамке прежний размер", icon: "square" }] : [{ action: "fold", label: "Сделать сворачиваемым", icon: "fold-vertical" }] },
-        { separated: true, items: [{ action: "remove-embed", label: "Убрать встраивание", description: embed.fold ? "Заметка и резервы останутся. Рамка — размером с плашку" : "Исходная заметка и резервы останутся", variant: "detach", icon: "unlink" }] }
+      if (embed) shell.setPage("embed", { title: tr("Встраивание", "Embed"), subtitle, groups: [
+        { label: tr("Заметка", "Note"), items: [{ action: "edit-source", label: tr("Открыть редактор", "Open in editor"), icon: "pencil" }, { action: "embed", label: tr("Заменить заметку или раздел", "Replace note or section"), icon: "replace", next: true }] },
+        { label: tr("Вид", "Display"), items: embed.fold ? [{ action: "fold", label: tr("Изменить размеры", "Resize"), description: tr("Плашка и раскрытая страница", "Collapsed and expanded sizes"), icon: "maximize" },
+          { action: "unfold", label: tr("Сделать обычным", "Make non-collapsible"), description: tr("Вернуть рамке прежний размер", "Restore the original frame size"), icon: "square" }] : [{ action: "fold", label: tr("Сделать сворачиваемым", "Make collapsible"), icon: "fold-vertical" }] },
+        { separated: true, items: [{ action: "remove-embed", label: tr("Убрать встраивание", "Remove embed"), description: embed.fold ? tr("Заметка и резервы останутся. Рамка — размером с плашку", "Keeps the note and saved content. The frame stays at its collapsed size.") : tr("Исходная заметка и резервы останутся", "Keeps the original note and saved content"), variant: "detach", icon: "unlink" }] }
       ] });
-      if (!card.rectangleOnly) shell.setPage("card", { title: "Флеш-карточка", groups: [{ items: [toggle] }, { separated: true, items: [
-        { action: "remove", label: "Убрать карточку", description: "Рамка и содержимое останутся", variant: "detach", icon: "unlink" }
+      if (!card.rectangleOnly) shell.setPage("card", { title: tr("Флеш-карточка", "Flashcard"), groups: [{ items: [toggle] }, { separated: true, items: [
+        { action: "remove", label: tr("Убрать карточку", "Remove flashcard"), description: tr("Рамка и содержимое останутся", "Keeps the frame and everything inside it"), variant: "detach", icon: "unlink" }
       ] }] });
       if (shell.page === "embed" && !embed || shell.page === "card" && card.rectangleOnly) shell.showPage("root", { focus: false });
     }

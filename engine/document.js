@@ -1,3 +1,4 @@
+const { tr } = require("./i18n");
 const { VDBGrid } = require("./vdb-grid");
 const { drain } = require('./cooperative');
 const { CLUSTER_DEFAULTS, clusterSteps, shouldMerge, summarizeCluster } = require("./clustering");
@@ -1913,13 +1914,13 @@ class GraphiteDocument {
   static *readSteps(raw, options = {}) {
     let document = new GraphiteDocument(options);
     const verified=raw?.verifiedGraphiteTree;
-    if(verified?.[require('./storage/primitives').PARTIAL])throw Error('Неполная геометрия Graphite');
+    if(verified?.[require('./storage/primitives').PARTIAL])throw Error(tr("Неполная геометрия Graphite", "Some stroke data is missing from this drawing."));
     if (!verified && (typeof raw !== "string" || raw.trim() === "")) {
       return document;
     }
 
     const deferred = options.sliced ? new Map() : null;
-    const invalidJSON = cause => new Error("Повреждённый JSON Graphite: исходный файл не изменён", { cause });
+    const invalidJSON = cause => new Error(tr("Повреждённый JSON Graphite: исходный файл не изменён", "This Graphite JSON file is damaged. The original file is intact."), { cause });
     let data;
     try {
       data = verified || (deferred ? yield* require('./serialization').parseSteps(raw, undefined, deferred) : JSON.parse(raw));
@@ -1943,16 +1944,16 @@ class GraphiteDocument {
     }
 
     if (!data || typeof data !== "object") {
-      throw new Error("Некорректный документ Graphite");
+      throw new Error(tr("Некорректный документ Graphite", "Invalid Graphite drawing"));
     }
     if ((data.format && data.format !== DOCUMENT_FORMAT) || (data.version != null && data.version > DOCUMENT_VERSION))
-      throw new Error("Эта версия документа Graphite пока не поддерживается");
+      throw new Error(tr("Эта версия документа Graphite пока не поддерживается", "This version of Graphite can’t open that drawing yet."));
 
     const legacy = options.legacyFieldDefaults || options;
     const profile = data.version >= 6 ? readFieldProfile(data.fieldProfile)
       : data.fieldProfile ? readFieldProfile(data.fieldProfile) : fieldProfile(legacy);
     if (data.version >= 6 && (!Number.isFinite(data.canvas?.cellSize) || data.canvas.cellSize < 4 || data.canvas.cellSize > 128))
-      throw new Error("Некорректный размер клетки Graphite; исходный файл не изменён");
+      throw new Error(tr("Некорректный размер клетки Graphite; исходный файл не изменён", "Invalid grid cell size. The original file is intact."));
     document = new GraphiteDocument({ ...legacy, ...profile,
       cellSize: Number.isFinite(data.canvas?.cellSize) && data.canvas.cellSize >= 4 && data.canvas.cellSize <= 128 ? data.canvas.cellSize : legacy.cellSize });
     if (data.recognitionProfile && typeof data.recognitionProfile === "object") {

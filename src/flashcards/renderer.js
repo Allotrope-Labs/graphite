@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { bounds, overlaps, clipSegment, contains } = require("../../engine/flashcard-geometry");
 const { visualInk } = require("../../engine/stroke-selection");
 const { resolvesStroke } = require("../../engine/stroke-identity");
@@ -620,7 +621,7 @@ class FlashcardRenderer {
       // Detached previews use static coarse coverage; they never clone the
       // answer above it, nor animate a second set of particles.
       const label = this.svg("text", { x: Math.max(card.box.minX, targetBox.minX) + 8, y: Math.max(card.box.minY, targetBox.minY) + 18,
-        fill: "var(--text-muted)", "font-size": 11 }); label.textContent = "Ответ скрыт"; group.appendChild(label); parent.appendChild(group);
+        fill: "var(--text-muted)", "font-size": 11 }); label.textContent = tr("Ответ скрыт", "Answer hidden"); group.appendChild(label); parent.appendChild(group);
     }
   }
   suspend() {

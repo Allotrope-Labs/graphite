@@ -4,6 +4,42 @@ const { migrateSettings } = require("../src/settings/migrations");
 const { SCHEMA_VERSION, applyPatch, clone } = require("../src/settings/normalize");
 const { createDeviceStorage, rootKey, LOCAL_KEY } = require("../src/settings/storage");
 
+describe('interface language',()=>{
+  const {setLanguage,locale,tr}=require('../engine/i18n');
+  test('switching language keeps vault data literal and handles reordered values and English plurals',()=>{
+    const path='Заметки/{0} · $& · {1:one|many}.md';
+    const message=count=>tr('{0}: штрихов — {1}', '{1} {1:stroke|strokes} in {0}',path,count);
+    try {
+      expect(migrateSettings({}).language).toBe('ru');
+      expect(migrateSettings({language:'invalid'}).language).toBe('ru');
+      setLanguage('en');expect(locale()).toBe('en-US');
+      expect(message(1)).toBe(`1 stroke in ${path}`);
+      expect(message(0)).toBe(`0 strokes in ${path}`);
+      expect(message(21)).toBe(`21 strokes in ${path}`);
+      setLanguage('ru');expect(locale()).toBe('ru-RU');
+      expect(message(2)).toBe(`${path}: штрихов — 2`);
+    } finally {setLanguage('ru');}
+  });
+  test('catalogs loaded before vault preferences follow the current language without changing option IDs',()=>{
+    const schema=require('../src/settings/schema'),{presentation}=require('../src/settings/presentation');
+    const {SYMBOL_CATEGORIES}=require('../engine/symbol-catalog'),{formats}=require('../src/storage/formats');
+    const setup=require('../src/onboarding/pages'),{PROFILES}=require('../src/input/input-profile');
+    const registry=require('../src/alternative-actions').createAlternativeActionRegistry();
+    const labels=()=>[setup.pages[0][0],PROFILES.single,formats[0].label,SYMBOL_CATEGORIES[0].title,
+      registry.tools.get('markdown-embed').label,presentation(schema.SETTINGS_BY_ID.get('language')).label];
+    const options=()=>schema.SETTINGS.map(({id,options})=>[id,Object.keys(options||{})]);
+    const russian=labels(),ids=options();
+    try {
+      setLanguage('en');
+      expect(labels()).toEqual(['Let’s set up your pen','Single-button pen','Full JSON','Basics','Embeds','Interface language']);
+      expect(registry.tools.get('stroke-link').label).toBe('Stroke links');
+      expect(registry.tools.get('markdown-embed').labelFor({view:{engine:{embeds:{forStroke:()=>null}}},stroke:{primitive:'rectangle'}})).toBe('Embed a note');
+      expect(options()).toEqual(ids);
+      setLanguage('ru');expect(labels()).toEqual(russian);
+    } finally {setLanguage('ru');}
+  });
+});
+
 describe('pen keyboard learning',()=>{
   const {BindingLearner}=require('../src/input/binding-learner');
   const {bindingLabel}=require('../src/input/binding-codes');
@@ -206,7 +242,7 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(82);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
+    expect(SETTINGS).toHaveLength(83);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test('canvas preferences survive upgrades and stay independent of splash hints',async()=>{

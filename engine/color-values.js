@@ -1,18 +1,22 @@
+const { tr, localized } = require("./i18n");
 // Persist semantic roles, never the resolved colors of a particular theme.
-const THEME_ROLES = Object.freeze([
-  ["accent", "--interactive-accent", "Акцент темы", "Акцент интерфейса"],
-  ["red", "--color-red", "Красный темы", "Красный темы"],
-  ["orange", "--color-orange", "Оранжевый темы", "Оранжевый темы"],
-  ["yellow", "--color-yellow", "Жёлтый темы", "Жёлтый темы"],
-  ["green", "--color-green", "Зелёный темы", "Зелёный темы"],
-  ["cyan", "--color-cyan", "Бирюзовый темы", "Бирюзовый темы"],
-  ["blue", "--color-blue", "Синий темы", "Синий темы"],
-  ["purple", "--color-purple", "Фиолетовый темы", "Фиолетовый темы"],
-  ["pink", "--color-pink", "Розовый темы", "Розовый темы"],
-  ["text", "--text-normal", "Основной", "Основной цвет текста"],
-  ["muted", "--text-muted", "Приглушённый", "Приглушённый текст"],
-  ["faint", "--text-faint", "Второстепенный", "Второстепенный текст"]
-].map(([role, variable, label, description]) => Object.freeze({ role, variable, label, description })));
+const themeRoles = localized(() => [
+  ["accent", "--interactive-accent", tr("Акцент темы", "Theme accent"), tr("Акцент интерфейса", "Interface accent")],
+  ["red", "--color-red", tr("Красный темы", "Theme red")],
+  ["orange", "--color-orange", tr("Оранжевый темы", "Theme orange")],
+  ["yellow", "--color-yellow", tr("Жёлтый темы", "Theme yellow")],
+  ["green", "--color-green", tr("Зелёный темы", "Theme green")],
+  ["cyan", "--color-cyan", tr("Бирюзовый темы", "Theme cyan")],
+  ["blue", "--color-blue", tr("Синий темы", "Theme blue")],
+  ["purple", "--color-purple", tr("Фиолетовый темы", "Theme purple")],
+  ["pink", "--color-pink", tr("Розовый темы", "Theme pink")],
+  ["text", "--text-normal", tr("Основной", "Default"), tr("Основной цвет текста", "Normal text")],
+  ["muted", "--text-muted", tr("Приглушённый", "Muted"), tr("Приглушённый текст", "Muted text")],
+  ["faint", "--text-faint", tr("Второстепенный", "Faint"), tr("Второстепенный текст", "Faint text")]
+]);
+const THEME_ROLES = Object.freeze(themeRoles().map(([role,variable],i) => Object.freeze({
+  role, variable, get label(){return themeRoles()[i][2];}, get description(){return themeRoles()[i][3] ?? this.label;}
+})));
 const roles = new Set(THEME_ROLES.map(item => item.role));
 function normalizeColor(value) {
   if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) return value.toLowerCase();
@@ -24,5 +28,5 @@ function colorCSS(value) {
   const color = normalizeColor(value);
   return typeof color === "string" ? color : color ? `var(${THEME_ROLES.find(item => item.role === color.role).variable}, var(--text-normal))` : null;
 }
-const colorLabel = value => typeof value === "string" ? value.toUpperCase() : THEME_ROLES.find(item => item.role === value?.role)?.label || "Без собственного цвета";
+const colorLabel = value => typeof value === "string" ? value.toUpperCase() : THEME_ROLES.find(item => item.role === value?.role)?.label || tr("Без собственного цвета", "No custom color");
 module.exports = { THEME_ROLES, normalizeColor, colorKey, sameColor, colorCSS, colorLabel };

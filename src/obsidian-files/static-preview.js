@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { normalizeStroke } = require("../../engine/geometry");
 const { normalizeCanvas } = require("../../engine/paper");
 const { resolvesStroke } = require("../../engine/stroke-identity");
@@ -54,14 +55,14 @@ function preparePreview(doc, raw, sourceIds, { reserveId, commentsVisible = fals
   // A thumbnail needs normalized ink, not an editable document's VDB raster,
   // node boundaries and topology. Building those here blocks the UI on big files.
   const data = typeof raw === "string" ? JSON.parse(raw) : raw;
-  if (!data || typeof data !== "object" || data.format && data.format !== DOCUMENT_FORMAT || data.version > DOCUMENT_VERSION) throw new Error("Некорректный документ Graphite");
+  if (!data || typeof data !== "object" || data.format && data.format !== DOCUMENT_FORMAT || data.version > DOCUMENT_VERSION) throw new Error(tr("Некорректный документ Graphite", "Invalid Graphite drawing"));
   const protectedPreview = protectedView || !!data[PARTIAL];
   const payload = reserveId ? data.contentReserves?.find(reserve => reserve.id === reserveId) : data;
-  if (protectedPreview && !payload) throw Error('Неизвестный резерв');
+  if (protectedPreview && !payload) throw Error(tr("Неизвестный резерв", "Saved content not found"));
   const strokes = Array.isArray(payload) ? payload : areaStrokes(payload || {});
   if (!reserveId && !data[PARTIAL] && !strokes.length && Array.isArray(data.strokes)) strokes.push(...data.strokes);
   const all = strokes.map(s => normalizeStroke(s)).filter(Boolean), canvas = normalizeCanvas(data.canvas, 32), widthFor = widthResolver(data.strokeWidthModifiers);
-  if (protectedPreview && all.length !== strokes.length) throw Error('Неполная геометрия Graphite');
+  if (protectedPreview && all.length !== strokes.length) throw Error(tr("Неполная геометрия Graphite", "Some stroke data is missing from this drawing."));
   const polygons = previewCardPolygons(data, payload, all, protectedPreview);
   // Whole-file previews show a stable starting viewport, independent of distant
   // ink. Source/backlink thumbnails still frame the selected logical strokes.
@@ -82,7 +83,7 @@ function preparePreview(doc, raw, sourceIds, { reserveId, commentsVisible = fals
   const callouts = selected.filter(s => s.callout).map(s => ({ id: s.id, primitive: s.primitive, points: rectanglePolygon(s),
     createdAt: s.createdAt, callout: s.callout }));
   const holes = polygons.filter(polygon => paths.some(item => overlaps(inkPaintedBounds(item.stroke, item.width), bounds(polygon))));
-  return { label: sourceIds ? "Рукописный источник Graphite" : canvas.mode === "a4-grid" ? "Начало листа Graphite" : "Область начала координат Graphite",
+  return { label: sourceIds ? tr("Рукописный источник Graphite", "Handwritten link source in Graphite") : canvas.mode === "a4-grid" ? tr("Начало листа Graphite", "Top of the Graphite page") : tr("Область начала координат Graphite", "Graphite canvas near the origin"),
     box: crop || painted, crop: !!crop, coverage: { d: coverage.d }, polygons, holes, callouts,
     paths: paths.map(({stroke,width}) => previewStroke(stroke, width, doc.body,
       { baseInk, tagged: resolvesStroke(stroke, tagged), linked: resolvesStroke(stroke, linked) })) };

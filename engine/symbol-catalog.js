@@ -1,3 +1,4 @@
+const { tr } = require("./i18n");
 const legacyDefaults = require("./symbol-vectors.json");
 const legacyReturnArrow = {symbol:"↵",pack:"arrows",strokes:[
   [[100,0],[100,65],[90,80],[0,80]],[[30,50],[0,80],[30,110]]
@@ -11,19 +12,22 @@ const doubleIntegral={symbol:"∬",pack:"math",strokes:[
 ]};
 
 const CORE_STEPS = [
-  { title: "Буллеты", symbols: ["◦", "•"] },
-  { title: "Стрелки и переходы", symbols: ["→", "⇒"] },
-  { title: "Акценты", symbols: ["★", "*", "Δ"] },
-  { title: "Структура", symbols: ["#", "{", "}"] }
+  { get title() { return tr("Буллеты", "Bullets"); }, symbols: ["◦", "•"] },
+  { get title() { return tr("Стрелки и переходы", "Arrows and transitions"); }, symbols: ["→", "⇒"] },
+  { get title() { return tr("Акценты", "Emphasis"); }, symbols: ["★", "*", "Δ"] },
+  { get title() { return tr("Структура", "Structure"); }, symbols: ["#", "{", "}"] }
 ];
 const CORE_SYMBOLS = CORE_STEPS.flatMap((step) => step.symbols);
 const PACKS = [
-  { id: "arrows", title: "Стрелки", symbols: ["←", "↑", "↓", "↵"] },
-  { id: "math", title: "Математика", symbols: ["≈", "≠", "∫", "∬", "∑", "∠", "√", "∞"] },
-  { id: "logic", title: "Логика", symbols: ["∀", "∅", "⇔"] }
+  { id: "arrows", get title() { return tr("Стрелки", "Arrows"); }, symbols: ["←", "↑", "↓", "↵"] },
+  { id: "math", get title() { return tr("Математика", "Math"); }, symbols: ["≈", "≠", "∫", "∬", "∑", "∠", "√", "∞"] },
+  { id: "logic", get title() { return tr("Логика", "Logic"); }, symbols: ["∀", "∅", "⇔"] }
 ];
-const SYMBOL_CATEGORIES = [{id:"core",title:"Базовые",symbols:CORE_SYMBOLS}]
-  .concat(["math","arrows","logic"].map(id=>({...PACKS.find(pack=>pack.id===id),optional:true})));
+const SYMBOL_CATEGORIES = [{id:"core",get title() { return tr("Базовые", "Basics"); },symbols:CORE_SYMBOLS}]
+  .concat(["math","arrows","logic"].map(id=>{
+    const pack=PACKS.find(pack=>pack.id===id);
+    return {id,get title(){return pack.title;},symbols:pack.symbols,optional:true};
+  }));
 const ALL_SYMBOLS = CORE_SYMBOLS.concat(PACKS.flatMap(pack=>pack.symbols));
 const active = new Set(ALL_SYMBOLS);
 const defaults = {...legacyDefaults,templates:legacyDefaults.templates.filter(item=>active.has(item.symbol)).concat(returnArrow,legacyReturnArrow,doubleIntegral)};

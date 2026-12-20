@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { SETTINGS } = require("./schema");
 const { get, put } = require("./normalize");
 const LOCAL_KEY = "graphite-files:device-prefs:v1";
@@ -49,7 +50,7 @@ function createDeviceStorage(app, host = globalThis) {
     if (value == null) return null;
     if (typeof value !== "object" || Array.isArray(value) || value.version !== 1 || value.initialized !== true ||
         !value.values || typeof value.values !== "object" || Array.isArray(value.values))
-      throw new Error("Некорректные или неподдерживаемые локальные настройки Graphite");
+      throw new Error(tr("Некорректные или неподдерживаемые локальные настройки Graphite", "The local Graphite settings are invalid or unsupported."));
     return value;
   };
   const fallback = local ? { read: () => validate(JSON.parse(local.getItem(key) || "null")),
@@ -60,9 +61,9 @@ function createDeviceStorage(app, host = globalThis) {
       // through the matching public reader before publishing it to runtime.
       await app.saveLocalStorage(LOCAL_KEY,value);
       if(JSON.stringify(validate(await app.loadLocalStorage(LOCAL_KEY)))!==JSON.stringify(value))
-        throw new Error("Не удалось подтвердить локальные настройки Graphite");
+        throw new Error(tr("Не удалось подтвердить локальные настройки Graphite", "Couldn’t verify the local Graphite settings."));
     };
-    return { scope: "device", label: "На этом устройстве и в этом хранилище",
+    return { scope: "device", get label() { return tr("На этом устройстве и в этом хранилище", "For this vault on this device"); },
       async read() {
         const current = await app.loadLocalStorage(LOCAL_KEY);
         if (current != null) return validate(current);
@@ -71,7 +72,7 @@ function createDeviceStorage(app, host = globalThis) {
         return null;
       }, write };
   }
-  return fallback ? { ...fallback, scope: "device", label: "На этом устройстве (по пути хранилища)" }
-    : { scope: "vault", label: "Общее для этого хранилища", read: () => null, write: () => {} };
+  return fallback ? { ...fallback, scope: "device", get label() { return tr("На этом устройстве (по пути хранилища)", "On this device, by vault location"); } }
+    : { scope: "vault", get label() { return tr("Общее для этого хранилища", "Shared across this vault"); }, read: () => null, write: () => {} };
 }
 module.exports = { DEVICE_PATHS, LOCAL_KEY, rootKey, deviceValues, createDeviceStorage, vaultLocalStorage };

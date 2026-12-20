@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { SYMBOL_CATEGORIES, categoryEnabled } = require("../../engine/symbol-catalog");
 const { playMenuEntrance, playMenuExit, finishMenuExits, finishMenuMotion } = require("../menu-motion");
 const { HorizontalListInput } = require("./horizontal-list");
@@ -6,28 +7,28 @@ const SYMBOL_PREVIEWS = Object.freeze({
   arrows:Object.freeze(["←","↑","↓"]),logic:Object.freeze(["∀","∅","⇔"])
 });
 const SYMBOL_NAMES = Object.freeze({
-  "◦":"Пустой буллет", "•":"Закрашенный буллет",
-  "→":"Стрелка вправо", "⇒":"Двойная стрелка вправо", "★":"Звезда", "*":"Звёздочка", "Δ":"Треугольник",
-  "#":"Решётка", "{":"Левая фигурная скобка", "}":"Правая фигурная скобка",
-  "←":"Стрелка влево", "↑":"Стрелка вверх", "↓":"Стрелка вниз", "↵":"Стрелка с поворотом",
-  "≈":"Приблизительно равно", "≠":"Не равно", "∫":"Интеграл", "∬":"Двойной интеграл", "∑":"Сумма",
-  "∠":"Угол", "√":"Корень", "∞":"Бесконечность", "∀":"Для всех", "∅":"Пустое множество", "⇔":"Эквивалентность"
+  get "◦"() { return tr("Пустой буллет", "Hollow bullet"); }, get "•"() { return tr("Закрашенный буллет", "Solid bullet"); },
+  get "→"() { return tr("Стрелка вправо", "Right arrow"); }, get "⇒"() { return tr("Двойная стрелка вправо", "Double right arrow"); }, get "★"() { return tr("Звезда", "Star"); }, get "*"() { return tr("Звёздочка", "Asterisk"); }, get "Δ"() { return tr("Треугольник", "Triangle"); },
+  get "#"() { return tr("Решётка", "Hash sign"); }, get "{"() { return tr("Левая фигурная скобка", "Left brace"); }, get "}"() { return tr("Правая фигурная скобка", "Right brace"); },
+  get "←"() { return tr("Стрелка влево", "Left arrow"); }, get "↑"() { return tr("Стрелка вверх", "Up arrow"); }, get "↓"() { return tr("Стрелка вниз", "Down arrow"); }, get "↵"() { return tr("Стрелка с поворотом", "Bent arrow"); },
+  get "≈"() { return tr("Приблизительно равно", "Approximately equal to"); }, get "≠"() { return tr("Не равно", "Not equal to"); }, get "∫"() { return tr("Интеграл", "Integral"); }, get "∬"() { return tr("Двойной интеграл", "Double integral"); }, get "∑"() { return tr("Сумма", "Sum"); },
+  get "∠"() { return tr("Угол", "Angle"); }, get "√"() { return tr("Корень", "Square root"); }, get "∞"() { return tr("Бесконечность", "Infinity"); }, get "∀"() { return tr("Для всех", "For all"); }, get "∅"() { return tr("Пустое множество", "Empty set"); }, get "⇔"() { return tr("Эквивалентность", "Equivalent to"); }
 });
 
 class SymbolCategories {
   constructor(modal,parent) {
     this.modal=modal;this.bindings=[];this.cards=new Map();
     this.element=modal.el("div",parent,"graphite-symbol-categories");
-    this.element.setAttribute("aria-label","Категории символов");this.element.setAttribute("role","region");this.element.tabIndex=0;
+    this.element.setAttribute("aria-label",tr("Категории символов", "Symbol categories"));this.element.setAttribute("role","region");this.element.tabIndex=0;
     for(const category of SYMBOL_CATEGORIES){
       const card=modal.el("section",this.element,"graphite-symbol-category");card.dataset.symbolCategory=category.id;
-      const examples=modal.el("div",card,"graphite-symbol-category-examples");examples.setAttribute("aria-label",`Примеры: ${category.title}`);
+      const examples=modal.el("div",card,"graphite-symbol-category-examples");examples.setAttribute("aria-label",tr("Примеры: {0}", "Examples: {0}", category.title));
       for(const symbol of SYMBOL_PREVIEWS[category.id])modal.el("span",examples,"",symbol);
       modal.el("h4",card,"graphite-symbol-category-title",category.title);
       const actions=modal.el("div",card,"graphite-symbol-category-actions");
-      const toggle=this.toggle(actions,`Категория: ${category.title}`,()=>this.setCategory(category),this.bindings,"Распознавание");
-      const configure=modal.button(actions,"Настройка категории",()=>this.open(category,configure),"mod-cta graphite-symbol-category-configure",this.bindings);
-      configure.setAttribute("aria-label",`Настройка категории: ${category.title}`);
+      const toggle=this.toggle(actions,tr("Категория: {0}", "Category: {0}", category.title),()=>this.setCategory(category),this.bindings,tr("Распознавание", "Recognition"));
+      const configure=modal.button(actions,tr("Настройка категории", "Customize category"),()=>this.open(category,configure),"mod-cta graphite-symbol-category-configure",this.bindings);
+      configure.setAttribute("aria-label",tr("Настройка категории: {0}", "Customize category: {0}", category.title));
       this.cards.set(category.id,{card,toggle,configure});
     }
     this.scroller=new HorizontalListInput(this.element,{motionQuery:modal.motionQuery,available:()=>!modal.closed&&!modal.prompt&&!this.surface&&modal.category==="calibration"&&modal.calibrationPage==="parameters"});
@@ -66,18 +67,18 @@ class SymbolCategories {
     this.previousInert=!!modal.contentEl.inert;modal.contentEl.inert=true;
     this.surface=modal.el("div",modal.overlayHost,"graphite-symbol-category-overlay graphite-settings");
     const dialog=this.dialog=modal.el("section",this.surface,"graphite-symbol-category-dialog");dialog.tabIndex=-1;
-    dialog.setAttribute("role","dialog");dialog.setAttribute("aria-modal","true");dialog.setAttribute("aria-label",`Категория: ${category.title}`);
+    dialog.setAttribute("role","dialog");dialog.setAttribute("aria-modal","true");dialog.setAttribute("aria-label",tr("Категория: {0}", "Category: {0}", category.title));
     const head=modal.el("div",dialog,"graphite-symbol-category-dialog-header");modal.el("h3",head,"",category.title);
     this.closeButton=modal.button(head,"",()=>this.close(),"graphite-symbol-category-close",this.dialogBindings);
-    this.closeButton.setAttribute("aria-label","Закрыть категорию");
+    this.closeButton.setAttribute("aria-label",tr("Закрыть категорию", "Close category"));
     const icon=modal.ownerDoc.createElementNS("http://www.w3.org/2000/svg","svg");icon.setAttribute("viewBox","0 0 24 24");icon.setAttribute("aria-hidden","true");
     const cross=modal.ownerDoc.createElementNS("http://www.w3.org/2000/svg","path");cross.setAttribute("d","M6 6 18 18M18 6 6 18");icon.appendChild(cross);this.closeButton.appendChild(icon);
-    modal.el("p",dialog,"graphite-symbol-category-description","Выберите символы для распознавания и калибровки.");
+    modal.el("p",dialog,"graphite-symbol-category-description",tr("Выберите символы для распознавания и калибровки.", "Choose which symbols to recognize and calibrate."));
     const list=modal.el("div",dialog,"graphite-symbol-category-list");this.symbolToggles=new Map();
     for(const symbol of category.symbols){
       const row=modal.el("div",list,"graphite-symbol-category-row");modal.el("span",row,"graphite-symbol-category-glyph",symbol);
       modal.el("span",row,"graphite-symbol-category-name",SYMBOL_NAMES[symbol]);
-      this.symbolToggles.set(symbol,this.toggle(row,`Символ ${symbol}: ${SYMBOL_NAMES[symbol]}`,()=>this.setSymbol(symbol),this.dialogBindings));
+      this.symbolToggles.set(symbol,this.toggle(row,tr("Символ {0}: {1}", "Symbol {0}: {1}", symbol, SYMBOL_NAMES[symbol]),()=>this.setSymbol(symbol),this.dialogBindings));
     }
     this.dialogKey=event=>{
       if(event.key!=="Tab")return;

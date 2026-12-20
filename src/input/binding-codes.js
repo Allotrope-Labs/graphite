@@ -1,7 +1,8 @@
+const { tr } = require("../../engine/i18n");
 // Persist physical codes. Display labels must never be used to match a key:
 // for example, both A and Ф on a standard keyboard produce KeyA.
 const labels = {
-  Space:'Пробел', Backquote:'`', Minus:'-', Equal:'=', BracketLeft:'[', BracketRight:']',
+  get Space() { return tr("Пробел", "Space"); }, Backquote:'`', Minus:'-', Equal:'=', BracketLeft:'[', BracketRight:']',
   Backslash:'\\', Semicolon:';', Quote:"'", Comma:',', Period:'.', Slash:'/', IntlBackslash:'ISO \\',
   NumpadAdd:'Num +', NumpadSubtract:'Num -', NumpadMultiply:'Num *', NumpadDivide:'Num /',
   NumpadDecimal:'Num .', NumpadComma:'Num ,', NumpadEqual:'Num ='

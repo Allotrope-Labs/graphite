@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const {HudButtonInput}=require('../hud-button-input');
 const {playMenuPageTransition,finishMenuPageTransition}=require('../menu-motion');
 
@@ -23,7 +24,7 @@ function syncButton(view,animate,ui) {
   old?.destroy();
   const element=view.hudEl.createEl('button',{cls:'graphite-hud-button graphite-quick-button'});
   element.type='button';element.dataset.graphiteUi='true';element.setAttribute('aria-haspopup','dialog');
-  ui.setIcon(element.createSpan(),'sliders-horizontal');element.createSpan({text:'Быстрая настройка'});
+  ui.setIcon(element.createSpan(),'sliders-horizontal');element.createSpan({text:tr("Быстрая настройка", "Quick setup")});
   const input=new HudButtonInput(element,{
     enabled:()=>available(view) && !view.inputBlocked() && !view.settingsContactBusy() && !view.toolHost?.busy,
     activate:()=>{

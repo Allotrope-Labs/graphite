@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { SmoothValue } = require("./smooth-value");
 const EXPANSION_PX = 52;
 const ADJUST_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
@@ -60,7 +61,7 @@ class SliderControl {
     for (const value of [options.format(this.min), options.format(options.max)]) { const span = this.doc.createElement("span"); span.textContent = value; ends.appendChild(span); }
     if (this.defaultTick) {
       const label = this.defaultLabel = this.doc.createElement("span"); label.className = "graphite-width-default-label";
-      label.textContent = options.defaultLabel || `${options.format(options.defaultValue)} · по умолчанию`;
+      label.textContent = options.defaultLabel || tr("{0} · по умолчанию", "{0} · Default", options.format(options.defaultValue));
       label.style.left = `${(options.defaultValue - this.min) / (options.max - this.min) * 100}%`; ends.appendChild(label);
     }
     el.append(header, this.slider, ends);
@@ -109,7 +110,7 @@ class SliderControl {
     if(!this.defaultTick){this.defaultTick=this.doc.createElement("span");this.defaultTick.className="graphite-width-tick is-default";this.defaultTick.setAttribute("aria-hidden","true");this.rail.appendChild(this.defaultTick);}
     if(!this.defaultLabel){this.defaultLabel=this.doc.createElement("span");this.defaultLabel.className="graphite-width-default-label";this.ends.appendChild(this.defaultLabel);}
     this.defaultTick.style.left=this.defaultLabel.style.left=left;
-    this.defaultLabel.textContent=`${this.options.format(value)} · по умолчанию`;
+    this.defaultLabel.textContent=tr("{0} · по умолчанию", "{0} · Default", this.options.format(value));
   }
   layoutDefaultLabel(force = false) {
     if (!this.defaultLabel || !this.element.isConnected || this.element.hidden) return false;
@@ -135,7 +136,7 @@ class SliderControl {
   }
   describe() {
     const value = this.valueAt(this.index);
-    this.readout.textContent = this.mixed ? "Разные" : this.options.format(value);
+    this.readout.textContent = this.mixed ? tr("Разные", "Mixed") : this.options.format(value);
     this.element.classList.toggle("is-mixed", this.mixed);
     this.slider.setAttribute("aria-valuenow", String(value));
     this.slider.setAttribute("aria-valuetext", this.options.describe(value, this.mixed));

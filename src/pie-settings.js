@@ -1,3 +1,4 @@
+const { tr } = require("../engine/i18n");
 const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings } = require("./pie-menu");
 const { PenSettingsPopover } = require("./pen-settings-popover");
 const { normalizePenSettings } = require("./pen-settings");
@@ -6,12 +7,12 @@ const { isSettingsControl } = require("./settings/overlays");
 const { bindingLabel } = require('./input/binding-codes');
 
 const STATE_LABELS = {
-  idle: "ожидание",
-  armed: "ожидание",
-  holding: "выдержка",
-  charging: "загрузка",
-  open: "меню открыто",
-  closing: "закрытие"
+  get idle() { return tr("ожидание", "waiting"); },
+  get armed() { return tr("ожидание", "waiting"); },
+  get holding() { return tr("выдержка", "holding"); },
+  get charging() { return tr("загрузка", "filling"); },
+  get open() { return tr("меню открыто", "menu open"); },
+  get closing() { return tr("закрытие", "closing"); }
 };
 
 function createPieSettingsModal(Modal, Setting, setIcon) {
@@ -66,21 +67,21 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       this.testPie = null;
       this.testPointerId = null;
       this.contentEl.empty();
-      this.contentEl.createEl("h2", { text: "Pie-menu по давлению" });
+      this.contentEl.createEl("h2", { text: tr("Pie-menu по давлению", "Open the pie menu with pressure") });
       this.contentEl.createEl("p", {
         cls: "graphite-pie-settings-hint",
-        text: "Настройте порог, задержки и мёртвые зоны, затем проверьте жест в тестовом поле."
+        text: tr("Настройте порог, задержки и мёртвые зоны, затем проверьте жест в тестовом поле.", "Adjust pressure, timing, and movement limits, then try the gesture on the test pad.")
       });
 
       const grid = this.contentEl.createDiv({ cls: "graphite-pie-settings-grid" });
       const controls = grid.createDiv({ cls: "graphite-pie-settings-controls" });
       const panel = grid.createDiv({ cls: "graphite-pie-test-panel" });
 
-      controls.createEl("h3", { text: "Давление" });
+      controls.createEl("h3", { text: tr("Давление", "Pressure") });
       this.addSlider(controls, {
         key: "minPressure",
-        name: "Порог давления",
-        desc: "Минимальное давление, после которого начинается жест.",
+        name: tr("Порог давления", "Pressure threshold"),
+        desc: tr("Минимальное давление, после которого начинается жест.", "How hard you need to press to start opening the menu."),
         min: 0.3,
         max: 0.95,
         step: 0.01,
@@ -88,48 +89,48 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       });
       this.addSlider(controls, {
         key: "maxPressure",
-        name: "Давление максимальной скорости",
-        desc: "При этом давлении загрузка идёт с минимальной длительностью.",
+        name: tr("Давление максимальной скорости", "Pressure for fastest opening"),
+        desc: tr("При этом давлении загрузка идёт с минимальной длительностью.", "At this pressure, the indicator fills as quickly as possible."),
         min: 0.35,
         max: 1,
         step: 0.01,
         format: (value) => value.toFixed(2)
       });
 
-      controls.createEl("h3", { text: "Задержка и загрузка" });
+      controls.createEl("h3", { text: tr("Задержка и загрузка", "Hold and fill times") });
       this.addSlider(controls, {
         key: "holdDelayMs",
-        name: "Тихая выдержка",
-        desc: "Сколько миллисекунд удерживать давление до появления индикатора.",
+        name: tr("Тихая выдержка", "Hold delay"),
+        desc: tr("Сколько миллисекунд удерживать давление до появления индикатора.", "How long to hold the pen still before the indicator appears, in milliseconds."),
         min: 0,
         max: 1500,
         step: 10,
-        format: (value) => `${Math.round(value)} мс`
+        format: (value) => tr("{0} мс", "{0} ms", Math.round(value))
       });
       this.addSlider(controls, {
         key: "slowMs",
-        name: "Заполнение при пороге",
-        desc: "Длительность заполнения на минимальном рабочем давлении.",
+        name: tr("Заполнение при пороге", "Fill time at threshold"),
+        desc: tr("Длительность заполнения на минимальном рабочем давлении.", "How long the indicator takes to fill at the lowest pressure that opens the menu."),
         min: 50,
         max: 1500,
         step: 10,
-        format: (value) => `${Math.round(value)} мс`
+        format: (value) => tr("{0} мс", "{0} ms", Math.round(value))
       });
       this.addSlider(controls, {
         key: "fastMs",
-        name: "Заполнение при максимуме",
-        desc: "Длительность заполнения на максимальном давлении.",
+        name: tr("Заполнение при максимуме", "Fill time at maximum pressure"),
+        desc: tr("Длительность заполнения на максимальном давлении.", "How long the indicator takes to fill when you press firmly."),
         min: 20,
         max: 800,
         step: 10,
-        format: (value) => `${Math.round(value)} мс`
+        format: (value) => tr("{0} мс", "{0} ms", Math.round(value))
       });
 
-      controls.createEl("h3", { text: "Мёртвые зоны" });
+      controls.createEl("h3", { text: tr("Мёртвые зоны", "Dead zones") });
       this.addSlider(controls, {
         key: "holdDeadZonePx",
-        name: "Зона тихой выдержки",
-        desc: "Допустимое смещение до появления индикатора.",
+        name: tr("Зона тихой выдержки", "Movement during hold"),
+        desc: tr("Допустимое смещение до появления индикатора.", "How far the pen can move before the indicator appears."),
         min: 0,
         max: 20,
         step: 0.1,
@@ -137,8 +138,8 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       });
       this.addSlider(controls, {
         key: "loadDeadZonePx",
-        name: "Зона загрузки",
-        desc: "Допустимое смещение во время заполнения индикатора.",
+        name: tr("Зона загрузки", "Movement during fill"),
+        desc: tr("Допустимое смещение во время заполнения индикатора.", "How far the pen can move while the indicator fills."),
         min: 0,
         max: 40,
         step: 0.5,
@@ -146,8 +147,8 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       });
       this.addSlider(controls, {
         key: "menuDeadZonePx",
-        name: "Зона центра меню",
-        desc: "Радиус центра, в котором сектор не выбирается.",
+        name: tr("Зона центра меню", "Neutral center"),
+        desc: tr("Радиус центра, в котором сектор не выбирается.", "The radius of the center area where no sector is selected."),
         min: 0,
         max: 80,
         step: 1,
@@ -155,9 +156,9 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       });
 
       new Setting(controls)
-        .setName("Сбросить")
-        .setDesc("Вернуть значения pie-menu по умолчанию.")
-        .addButton((button) => button.setButtonText("Сбросить").onClick(() => {
+        .setName(tr("Сбросить", "Reset"))
+        .setDesc(tr("Вернуть значения pie-menu по умолчанию.", "Restore the default pie menu settings."))
+        .addButton((button) => button.setButtonText(tr("Сбросить", "Reset")).onClick(() => {
           if (this.saveTimer) {
             window.clearTimeout(this.saveTimer);
             this.saveTimer = null;
@@ -195,30 +196,30 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     }
 
     buildTestPanel(panel) {
-      const heading = panel.createEl("h3", { text: "Тестовое поле" });
+      const heading = panel.createEl("h3", { text: tr("Тестовое поле", "Test pad") });
       heading.id = "graphite-pie-test-label";
       const pad = panel.createDiv({ cls: "graphite-pie-test-pad" });
-      const placeholder=pad.createDiv({cls:"graphite-pie-test-placeholder",text:"Нажмите и удерживайте"});placeholder.setAttribute("aria-hidden","true");
+      const placeholder=pad.createDiv({cls:"graphite-pie-test-placeholder",text:tr("Нажмите и удерживайте", "Press and hold")});placeholder.setAttribute("aria-hidden","true");
       pad.tabIndex = 0;
       // Obsidian turns aria-label into a hover tooltip. Reference the visible
       // heading instead so the pad stays named without obscuring pen debugging.
       pad.setAttribute("aria-labelledby", heading.id);
       this.statusEl = panel.createEl("p", {
         cls: "graphite-pie-test-status",
-        text: "Готово к проверке."
+        text: tr("Готово к проверке.", "Ready when you are.")
       });
       this.nativeStatusEl = panel.createEl("p", { cls: "graphite-pie-native-status" });
       this.layoutStatusEl=panel.createEl("p",{cls:"graphite-pie-layout-status"});this.layoutStatusEl.setAttribute("role","status");
       this.stageStatusEl=panel.createEl("span",{cls:"graphite-settings-live"});this.stageStatusEl.setAttribute("role","status");
-      const stages=panel.createEl("p",{cls:"graphite-pie-stages",text:"Нажим → выдержка → заполнение → выбор"});stages.setAttribute("aria-hidden","true");
+      const stages=panel.createEl("p",{cls:"graphite-pie-stages",text:tr("Нажим → выдержка → заполнение → выбор", "Press → Hold → Fill → Select")});stages.setAttribute("aria-hidden","true");
 
-      const help=panel.createEl("details",{cls:"graphite-pie-test-hint"});help.createEl("summary",{text:"Как проверить жест"});
+      const help=panel.createEl("details",{cls:"graphite-pie-test-hint"});help.createEl("summary",{text:tr("Как проверить жест", "How to try it")});
       const input={...(this.plugin?.settings?.input || require('./input/input-profile').INPUT_DEFAULTS)};
       const instructions=help.createEl('p');
       this.syncInput=()=>{
         if (this.testPointerId!=null || this.testPie?.isActive || this.testPie?.pendingRelease || this.smoothingPanel?.pinned) return;
         Object.assign(input,this.plugin?.settings?.input);
-        instructions.textContent=`Перо использует реальное давление; для мыши задайте его ползунком. Кнопка пера или ${bindingLabel(input.lower)} переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Выбор инструмента изолирован от холста.`;
+        instructions.textContent=tr("Перо использует реальное давление; для мыши задайте его ползунком. Кнопка пера или {0} переключает раздел. Выберите настройку пера, оторвите перо и настройте отдельным касанием. Плашки за кольцом сбрасывают ширину, сглаживание и цвет. Выбор инструмента изолирован от холста.", "Your pen uses real pressure. For a mouse, set the pressure with the slider. Press the pen button or {0} to switch pages. To adjust a pen setting, point to it, lift your pen, then touch down again. The tabs outside the ring reset width, smoothing, and color. Feel free to experiment here. Your drawing won’t change.", bindingLabel(input.lower));
       };
       this.syncInput();
 
@@ -234,9 +235,9 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         commit: async partial => {
           await this.plugin.updatePenSettings(partial);
           this.refreshPenSettings(); const settings = normalizePenSettings(this.plugin.penSettings);
-          this.setStatus(`Перо: ${settings.width} px · сглаживание ${settings.smoothing}% · ${settings.penType === "handwriting" ? "рукописное" : "стандартное"} · ${colorLabel(settings.color)}. Применяется к новым штрихам.`);
+          this.setStatus(tr("Перо: {0} px · сглаживание {1}% · {2} · {3}. Применяется к новым штрихам.", "Pen: {0} px · {1}% smoothing · {2} · {3}. Applies to new strokes.", settings.width, settings.smoothing, settings.penType === "handwriting" ? tr("рукописное", "handwriting") : tr("стандартное", "standard"), colorLabel(settings.color)));
         },
-        onError: () => this.setStatus("Не удалось сохранить настройку пера. Восстановлено сохранённое значение.")
+        onError: () => this.setStatus(tr("Не удалось сохранить настройку пера. Восстановлено сохранённое значение.", "Couldn’t save this pen setting. Graphite restored the previous value."))
       });
       this.testPie = new PressurePieMenu(this.contentEl, {
         input,
@@ -257,9 +258,9 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
           this.pressureSource = source;
           this.setPressureStatus(pressure);
         },
-        onOpen: () => {pad.classList.add("is-pie");this.setStatus(`Меню открыто — выберите сектор. Кнопка / ${bindingLabel(input.lower)} — другой режим.`);},
+        onOpen: () => {pad.classList.add("is-pie");this.setStatus(tr("Меню открыто — выберите сектор. Кнопка / {0} — другой режим.", "Choose a sector. Press the pen button or {0} to switch pages.", bindingLabel(input.lower)));},
         onPresentationEnd: () => pad.classList.remove("is-pie"),
-        onSectionChange: section => this.setStatus(section === "settings" ? "Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку." : "Основной режим — выберите сектор.")
+        onSectionChange: section => this.setStatus(section === "settings" ? tr("Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку.", "Alternate page · Choose a sector. Lift your pen to use the tool or keep the setting open.") : tr("Основной режим — выберите сектор.", "Main page · Choose a sector."))
       });
       this.testPie.layer.style.zIndex = "10000";
       this.testPie.onLayoutApplied=()=>this.refreshLayoutStatus();
@@ -284,23 +285,23 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
             void this.smoothingPanel.resetSetting(result.resetId).catch(() => {}); return;
           }
           if (["smoothing", "width", "color", "penType"].includes(result.settingId)) {
-            this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(`${result.item.label}: новое касание редактирует. Esc отменяет; ${bindingLabel(input.lower)} возвращает к полю.`); return;
+            this.smoothingPanel.pin(this.testPie.menuCenter, result.settingId); this.setStatus(tr("{0}: новое касание редактирует. Esc отменяет; {1} возвращает к полю.", "{0}: Touch down again to adjust. Press Esc to cancel or {1} to return to the test pad.", result.item.label, bindingLabel(input.lower))); return;
           }
           if (result.action?.kind === "pen") {
             this.testPenId = result.action.penId;
-            this.setStatus(this.testPenId === "highlighter-pen" ? "Выбран текстовыделитель. На рисунке он создаёт отдельные синие пометки; тестовое поле не изменяет документ." : this.testPenId === "accent-pen" ? "Выбрана акцентная ручка. Тестовое поле не изменяет документ." : "Выбрана основная ручка. Тестовое поле не изменяет документ."); return;
+            this.setStatus(this.testPenId === "highlighter-pen" ? tr("Выбран текстовыделитель. На рисунке он создаёт отдельные синие пометки; тестовое поле не изменяет документ.", "Highlighter selected. On the canvas, it adds translucent blue highlights. Your drawing won’t change here.") : this.testPenId === "accent-pen" ? tr("Выбрана акцентная ручка. Тестовое поле не изменяет документ.", "Accent pen selected. Your drawing won’t change here.") : tr("Выбрана основная ручка. Тестовое поле не изменяет документ.", "Main pen selected. Your drawing won’t change here.")); return;
           }
-          this.setStatus(result.item?.reserved ? "Пустой слот — меню закрыто без действия." : result.selection
-             ? `Выбрано действие: ${result.item?.label || result.selection}.`
-            : "Меню закрыто без выбора.");
+          this.setStatus(result.item?.reserved ? tr("Пустой слот — меню закрыто без действия.", "Empty slot. The menu closed without selecting anything.") : result.selection
+             ? tr("Выбрано действие: {0}.", "Selected: {0}.", result.item?.label || result.selection)
+            : tr("Меню закрыто без выбора.", "Menu closed without a selection."));
           return;
         }
-        this.setStatus("Pie-menu не открылось.");
+        this.setStatus(tr("Pie-menu не открылось.", "The pie menu didn’t open."));
       };
       const cancelContact = event => {
         this.testPie.cancel();
         releasePointer(event);
-        this.setStatus("Меню отменено без выбора.");
+        this.setStatus(tr("Меню отменено без выбора.", "Canceled. Nothing selected."));
       };
       const chordedTipUp = event => this.testPie.isOpen && this.testPie.sectionButton.isTipUp(event);
       const buttonPointer = event => {
@@ -422,39 +423,39 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
     refreshPenSettings() { this.testPie?.refreshPenSettings(); this.smoothingPanel?.refresh(); }
 
     stateLabel() {
-      return STATE_LABELS[this.testPie?.stateName] || "ожидание";
+      return STATE_LABELS[this.testPie?.stateName] || tr("ожидание", "waiting");
     }
 
     setPressureStatus(pressure) {
       pressure=Number.isFinite(pressure)?pressure:normalizePieSettings(this.settings).mousePressure;
       const win=this.contentEl.ownerDocument.defaultView,now=win.performance?.now?.()??Date.now(),state=this.stateLabel();
-      if(this.lastStage!==state){this.lastStage=state;if(this.stageStatusEl)this.stageStatusEl.textContent=`Этап: ${state}`;}
+      if(this.lastStage!==state){this.lastStage=state;if(this.stageStatusEl)this.stageStatusEl.textContent=tr("Этап: {0}", "Stage: {0}", state);}
       this.queuedPressure=pressure;
       if(now-(this.lastPressureUpdate??-Infinity)<80&&this.lastDisplayedSource===this.pressureSource){if(this.pressureTimer==null)this.pressureTimer=win.setTimeout(()=>{this.pressureTimer=null;this.lastPressureUpdate=-Infinity;this.setPressureStatus(this.queuedPressure);},80);return;}
       win.clearTimeout(this.pressureTimer);this.pressureTimer=null;this.lastPressureUpdate=now;this.lastDisplayedSource=this.pressureSource;
       const source = this.pressureSource === "native" ? " · Windows Raw Input" : "";
-      if(this.statusEl)this.statusEl.textContent=`Давление ${pressure.toFixed(2)} · ${state}${source}`;
+      if(this.statusEl)this.statusEl.textContent=tr("Давление {0} · {1}{2}", "Pressure: {0} · {1}{2}", pressure.toFixed(2), state, source);
       if (this.pressureSource === "native" && this.nativeStatusEl) {
-        this.nativeStatusEl.textContent = "Windows Raw Input: нативное давление принято в активном контакте.";
+        this.nativeStatusEl.textContent = tr("Windows Raw Input: нативное давление принято в активном контакте.", "Windows Raw Input: Receiving pressure from the current pen contact.");
       }
     }
 
     setNativeStatus(diagnostics) {
       if (!this.nativeStatusEl) return;
       if (!diagnostics) {
-        this.nativeStatusEl.textContent = "Windows Raw Input не используется на этой платформе.";
+        this.nativeStatusEl.textContent = tr("Windows Raw Input не используется на этой платформе.", "Windows Raw Input isn’t available on this platform.");
       } else if (diagnostics.status === "queued") {
-        this.nativeStatusEl.textContent = "Windows Raw Input: фоновый запуск запланирован; обычный ввод уже работает.";
+        this.nativeStatusEl.textContent = tr("Windows Raw Input: фоновый запуск запланирован; обычный ввод уже работает.", "Windows Raw Input will start in the background. You can already write using standard input.");
       } else if (diagnostics.status === "starting") {
-        this.nativeStatusEl.textContent = "Windows Raw Input: запуск PowerShell и компиляция helper…";
+        this.nativeStatusEl.textContent = tr("Windows Raw Input: запуск PowerShell и компиляция helper…", "Windows Raw Input: Starting PowerShell and compiling the helper…");
       } else if (diagnostics.status === "ready") {
-        const devices = diagnostics.devices === null ? "число HID-устройств неизвестно" : `HID-устройств: ${diagnostics.devices}`;
-        const reports = diagnostics.receivedPressure ? "; отчёты давления получены" : "; отчётов давления пока нет";
-        this.nativeStatusEl.textContent = `Windows Raw Input: готов; ${devices}${reports}.`;
+        const devices = diagnostics.devices === null ? tr("число HID-устройств неизвестно", "HID device count unknown") : tr("HID-устройств: {0}", "HID devices: {0}", diagnostics.devices);
+        const reports = diagnostics.receivedPressure ? tr("; отчёты давления получены", "; pressure data received") : tr("; отчётов давления пока нет", "; no pressure data yet");
+        this.nativeStatusEl.textContent = tr("Windows Raw Input: готов; {0}{1}.", "Windows Raw Input: Ready · {0}{1}.", devices, reports);
       } else if (diagnostics.status === "unavailable") {
-        this.nativeStatusEl.textContent = `Windows Raw Input недоступен: ${diagnostics.error || "причина не определена"}`;
+        this.nativeStatusEl.textContent = tr("Windows Raw Input недоступен: {0}", "Windows Raw Input unavailable: {0}", diagnostics.error || tr("причина не определена", "unknown cause"));
       } else {
-        this.nativeStatusEl.textContent = "Windows Raw Input: ожидание открытия Pie-поверхности.";
+        this.nativeStatusEl.textContent = tr("Windows Raw Input: ожидание открытия Pie-поверхности.", "Windows Raw Input: Waiting for the pie menu to open.");
       }
     }
 
@@ -464,7 +465,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       if(this.stageStatusEl)this.stageStatusEl.textContent=text;
     }
     setLayout(layout,{draft=false}={}) { this.layoutDraft=draft;this.testPie?.setLayout(layout);this.refreshLayoutStatus(); }
-    refreshLayoutStatus() { if(this.layoutStatusEl)this.layoutStatusEl.textContent=this.testPie?.nextLayout?"Новая раскладка будет использована со следующего жеста":this.layoutDraft?"Проверяется черновик · не применён":"Проверяется сохранённая раскладка"; }
+    refreshLayoutStatus() { if(this.layoutStatusEl)this.layoutStatusEl.textContent=this.testPie?.nextLayout?tr("Новая раскладка будет использована со следующего жеста", "The new layout takes effect on your next gesture"):this.layoutDraft?tr("Проверяется черновик · не применён", "Testing your draft · Not applied yet"):tr("Проверяется сохранённая раскладка", "Testing your saved layout"); }
   };
 }
 

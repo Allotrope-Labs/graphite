@@ -1,3 +1,4 @@
+const { tr } = require("./i18n");
 const { createId, isValidBBox, computeBBox } = require("./geometry");
 const { strokeIdentityIds, resolvesStroke } = require("./stroke-identity");
 const { rectanglePolygon, contains, clipSegment, bounds, transformPolygon } = require("./flashcard-geometry");
@@ -11,7 +12,7 @@ const corners = box => [{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.minY
   { x: box.maxX, y: box.maxY }, { x: box.minX, y: box.maxY }];
 
 function normalizeReserves(raw) {
-  const invalid = () => { throw new Error("Повреждён резерв Graphite: исходный файл не изменён"); };
+  const invalid = () => { throw new Error(tr("Повреждён резерв Graphite: исходный файл не изменён", "The saved content in this drawing is damaged. The original file is intact.")); };
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) invalid();
   const seen = new Set();

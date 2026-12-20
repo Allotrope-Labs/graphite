@@ -6,6 +6,7 @@
 const { APPEARANCE_DEFAULTS } = require("./appearance");
 const { DEFAULT_SCRATCH_SENSITIVITY } = require("../engine/scratch-sensitivity");
 const FACTORY_DEFAULTS = Object.freeze({
+  language: 'ru',
   newDocumentFormat: 'grph',
   viewportMode: 'auto',
   showRecoveryNotice: false,

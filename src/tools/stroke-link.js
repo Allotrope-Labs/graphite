@@ -1,9 +1,10 @@
+const { tr } = require("../../engine/i18n");
 const { ellipseTargets, selectGestureTargets } = require("../../engine/stroke-selection");
 const { strokeIdentityIds } = require("../../engine/stroke-identity");
 const { selectableInk } = require("../comments/visibility");
 
-const STROKE_LINK_TOOL = Object.freeze({id:"stroke-link",title:"Ссылка на штрихи",
-  hint:"Подчеркните, обведите или зачеркните цель"});
+const STROKE_LINK_TOOL = Object.freeze({id:"stroke-link",get title() { return tr("Ссылка на штрихи", "Stroke link"); },
+  get hint() { return tr("Подчеркните, обведите или зачеркните цель", "Underline, circle, or cross out the strokes you want to link to"); }});
 
 class StrokeLinkTool {
   constructor(host,{sourceIds,ellipseId,linkId,alternativeGuard}) {
@@ -53,14 +54,14 @@ class StrokeLinkTool {
     const engine=this.view.engine,sourceIds=new Set(engine.links.resolve(this.sourceIds).map(stroke=>stroke.id));
     const candidates=engine.links.visibleStrokes().filter(stroke=>stroke.id!==this.ellipseId&&!sourceIds.has(stroke.id));
     const result=selectGestureTargets(points,selectableInk(this.view,candidates),{cellSize:engine.document.cellSize});
-    if(!result.strokes.length){this.host.status("Штрихи не найдены · повторите выделение");this.host.resumeRecognition();return true;}
+    if(!result.strokes.length){this.host.status(tr("Штрихи не найдены · повторите выделение", "No strokes found · Try selecting them again"));this.host.resumeRecognition();return true;}
     this.view.cancelPreviewWork();
     const targets=result.strokes.map(stroke=>stroke.id);
     const fade=this.linkId?null:this.view.captureStrokeFade(this.ellipseId);
     const changed=this.linkId?engine.links.append(this.linkId,targets):engine.links.create(this.sourceIds,targets,{consumeStrokeId:this.ellipseId});
-    if(!changed){this.host.status("Эти штрихи уже добавлены · выберите другие");this.host.resumeRecognition();return true;}
+    if(!changed){this.host.status(tr("Эти штрихи уже добавлены · выберите другие", "Already added · Choose other strokes"));this.host.resumeRecognition();return true;}
     if(!this.linkId)this.host.deactivate();
-    else this.host.status(`Добавлено штрихов: ${result.strokes.length} · можно выделить ещё · выход вручную`);
+    else this.host.status(tr("Добавлено штрихов: {0} · можно выделить ещё · выход вручную", "Strokes added: {0} · Select more or exit when you’re done", result.strokes.length));
     this.view.renderAll();this.view.playStrokeFade(fade);this.view.markDirty();this.view.saveNow();this.host.resumeRecognition();return true;
   }
   cancelGesture({releasePointer=true}={}) {

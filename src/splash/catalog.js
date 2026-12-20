@@ -1,83 +1,84 @@
-const { CATEGORIES } = require("../settings/schema");
+const { tr, localized } = require("../../engine/i18n");
+const schema = require("../settings/schema");
 
 // Ordered, offline release content. Updating this catalog never changes document
 // state; action execution belongs to the owning GraphiteView.
-const SPLASH_CATALOG = {
+const catalog = localized(() => ({
   brand: "Graphite",
-  title: "Новый лист",
-  description: "Выберите пространство для первой мысли.",
-  newsTitle: "Новости Allotrope",
-  communityLabel: "Мы на связи",
-  comingSoon: "Скоро",
-  supportLabel: "Поддержать",
+  title: tr("Новый лист", "A fresh page"),
+  description: tr("Выберите пространство для первой мысли.", "Where would you like to put that first idea?"),
+  newsTitle: tr("Новости Allotrope", "Allotrope news"),
+  communityLabel: tr("Мы на связи", "Stay in touch"),
+  comingSoon: tr("Скоро", "Coming soon"),
+  supportLabel: tr("Поддержать", "1-Click Support"),
   banner: { asset: "banner", position: "center", light: null, dark: null },
   choices: [
-    { id: "a4-grid", title: "Тетрадный лист", summary: "Лист с сеткой", icon: "canvas.notebook" },
-    { id: "free-dots", title: "Свободный холст", summary: "Точечная сетка", icon: "canvas.free" }
+    { id: "a4-grid", title: tr("Тетрадный лист", "Notebook page"), summary: tr("Лист с сеткой", "Grid paper"), icon: "canvas.notebook" },
+    { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   news: [
-    { id: "release-0.21.0", version: "0.21.0", title: "Начало работы",
-      summary: "Настройка пера, внешнего вида и стороны меню.", icon: "news.release",
+    { id: "release-0.21.0", version: "0.21.0", title: tr("Начало работы", "Getting started"),
+      summary: tr("Настройка пера, внешнего вида и стороны меню.", "Set up your pen, choose your colors, and put menus within reach."), icon: "news.release",
       action: { type: "release", releaseId: "0.21.0" } },
-    { id: "appearance-0.18.7", version: "0.18.7", title: "Ваши цвета и почерк",
-      summary: "Акцент интерфейса, чернила и параметры пера.", icon: "news.release",
+    { id: "appearance-0.18.7", version: "0.18.7", title: tr("Ваши цвета и почерк", "Your ink, your style"),
+      summary: tr("Акцент интерфейса, чернила и параметры пера.", "Pick an accent, choose your ink, and fine-tune your pen."), icon: "news.release",
       action: { type: "settings", category: "appearance" } },
-    { id: "pie-0.18.5", version: "0.18.5", title: "Pie-menu под рукой",
-      summary: "Настройте раскладку и проверьте её на тестовом поле.", icon: "news.release",
+    { id: "pie-0.18.5", version: "0.18.5", title: tr("Pie-menu под рукой", "Pie menu at your fingertips"),
+      summary: tr("Настройте раскладку и проверьте её на тестовом поле.", "Arrange your tools, then take the new layout for a spin on the test pad."), icon: "news.release",
       action: { type: "settings", category: "pie" } }
   ],
   releases: {
-    "0.21.0": { title: "Начало работы", version: "0.21.0",
-      intro: "При первом открытии рисунка в новом хранилище Graphite поможет настроить перо и холст.",
-      sections: [{ title: "Попробуйте на своём рисунке", items: [
-        "В разделе «Управление» выберите, с какой стороны штриха открывать меню.",
-        "В разделе «Гайды и начало работы» можно заново пройти настройку или вернуть кнопку над масштабом."
+    "0.21.0": { title: tr("Начало работы", "Getting started"), version: "0.21.0",
+      intro: tr("При первом открытии рисунка в новом хранилище Graphite поможет настроить перо и холст.", "The first time you open a drawing in a new vault, Graphite will help you get your pen and canvas feeling just right."),
+      sections: [{ title: tr("Попробуйте на своём рисунке", "Try it on your canvas"), items: [
+        tr("В разделе «Управление» выберите, с какой стороны штриха открывать меню.", "Under Controls, choose which side of a stroke your menus open on."),
+        tr("В разделе «Гайды и начало работы» можно заново пройти настройку или вернуть кнопку над масштабом.", "Under Guides & setup, you can run setup again or bring back the Quick setup button above the zoom indicator.")
       ] }] },
-    "0.20.4": { title: "Живые поля", version: "0.20.4",
-      intro: "Поля обновляются по мере письма. Эллипс плавно расширяется вокруг рукописи.",
-      sections: [{ title: "Работа с большими конспектами", items: [
-        "При перемещении холста и входе в быстрое редактирование Graphite повторно использует уже подготовленные штрихи и поля.",
-        "При переносе и раздвижении содержимого вы видите предварительный результат. Готовое изменение можно отменить за один шаг."
+    "0.20.4": { title: tr("Живые поля", "Live fields"), version: "0.20.4",
+      intro: tr("Поля обновляются по мере письма. Эллипс плавно расширяется вокруг рукописи.", "Fields now take shape as you write. Draw an ellipse around an idea and watch it grow with your handwriting."),
+      sections: [{ title: tr("Работа с большими конспектами", "More room for big ideas"), items: [
+        tr("При перемещении холста и входе в быстрое редактирование Graphite повторно использует уже подготовленные штрихи и поля.", "Panning and switching to Quick Edit feel smoother because Graphite reuses strokes and fields it’s already prepared."),
+        tr("При переносе и раздвижении содержимого вы видите предварительный результат. Готовое изменение можно отменить за один шаг.", "Preview changes as you move ink or use the Split Tool. One Undo puts everything back.")
       ] }] },
-    "0.20.1": { title: "Перо и рукопись", version: "0.20.1",
-      intro: "Pie быстрее подтверждает выбор при отрыве пера. Защита Huion по-прежнему учитывает запоздалые нажатия кнопки.",
+    "0.20.1": { title: tr("Перо и рукопись", "Pen and ink"), version: "0.20.1",
+      intro: tr("Pie быстрее подтверждает выбор при отрыве пера. Защита Huion по-прежнему учитывает запоздалые нажатия кнопки.", "The pie menu now confirms your choice sooner when you lift your pen. Huion Fix still accounts for delayed button presses."),
       sections: [
-        { title: "На холсте", items: [
-          "Штриховой ластик лучше отличает стирание от прописных букв. Переключатель теперь в разделе «Управление → Ластик».",
-          "После разреза дополнительной скрепки стрелка остаётся с исходным штрихом."
+        { title: tr("На холсте", "On the canvas"), items: [
+          tr("Штриховой ластик лучше отличает стирание от прописных букв. Переключатель теперь в разделе «Управление → Ластик».", "Graphite is better at telling a scratch-out gesture from a capital letter. You’ll find the switch under Controls → Eraser."),
+          tr("После разреза дополнительной скрепки стрелка остаётся с исходным штрихом.", "When you cut an extra paperclip connection, the arrow stays with its original stroke.")
         ] },
-        { title: "Ссылки на сайты", items: [
-          "К рукописи можно привязать сайт. Перед первым сохранением такой ссылки обновите Graphite на всех устройствах."
+        { title: tr("Ссылки на сайты", "Web links"), items: [
+          tr("К рукописи можно привязать сайт. Перед первым сохранением такой ссылки обновите Graphite на всех устройствах.", "You can now link your handwriting to a website. Update Graphite on all your devices before saving your first web link.")
         ] }
       ] },
-    "0.20.0": { title: "Хранение и перенос", version: "0.20.0",
-      intro: "По умолчанию новые конспекты используют «Полный GRPH». В разделе «Хранение и перенос» можно сравнить размеры файлов и выбрать другой формат.",
+    "0.20.0": { title: tr("Хранение и перенос", "Storage & transfer"), version: "0.20.0",
+      intro: tr("По умолчанию новые конспекты используют «Полный GRPH». В разделе «Хранение и перенос» можно сравнить размеры файлов и выбрать другой формат.", "New drawings use Full GRPH by default. Go to Storage & transfer to compare file sizes and choose another format."),
       sections: [
-        { title: "Если вы работаете на нескольких устройствах", items: [
-          "Обновите Graphite на всех устройствах и проверьте, что на каждом из них открывается копия конспекта.",
-          "Если устройство не поддерживает ссылки на сайты, используйте резервную копию до первого сохранения сайта."
+        { title: tr("Если вы работаете на нескольких устройствах", "Working across devices?"), items: [
+          tr("Обновите Graphite на всех устройствах и проверьте, что на каждом из них открывается копия конспекта.", "Update Graphite everywhere, then check that you can open a copy of your drawing on each device."),
+          tr("Если устройство не поддерживает ссылки на сайты, используйте резервную копию до первого сохранения сайта.", "If a device doesn’t support web links, use the backup made before you saved your first one.")
         ] },
-        { title: "Работа с конспектами", items: [
-          "В настройках можно проверить файл, сменить формат целой папки или восстановить конспект из резервной копии.",
-          "Один конспект можно открыть в нескольких вкладках. Когда вы закроете вкладку для редактирования, писать можно будет в другой.",
-          "На больших страницах Graphite отрисовывает штрихи в видимой области и хранит весь конспект для редактирования."
+        { title: tr("Работа с конспектами", "Working with drawings"), items: [
+          tr("В настройках можно проверить файл, сменить формат целой папки или восстановить конспект из резервной копии.", "In settings, you can check a file, convert a whole folder, or bring a drawing back from a backup."),
+          tr("Один конспект можно открыть в нескольких вкладках. Когда вы закроете вкладку для редактирования, писать можно будет в другой.", "Open the same drawing in several tabs. Close the tab you’re writing in to pick up in another one."),
+          tr("На больших страницах Graphite отрисовывает штрихи в видимой области и хранит весь конспект для редактирования.", "On large pages, Graphite draws the strokes in view while keeping the whole drawing available for editing.")
         ] }
       ] },
-    "0.19.5": { title: "Новый старт Graphite", version: "0.19.5",
-      intro: "Выберите бумагу и переходите к мысли. Новости и подробности обновлений доступны без подключения к сети.",
+    "0.19.5": { title: tr("Новый старт Graphite", "A fresh start for Graphite"), version: "0.19.5",
+      intro: tr("Выберите бумагу и переходите к мысли. Новости и подробности обновлений доступны без подключения к сети.", "Pick your paper and get that thought down. News and release notes are right here, even when you’re offline."),
       sections: [
-        { title: "Компактный интерфейс", items: [
-          "Плоские поверхности, небольшие радиусы и короткие строки выбора бумаги.",
-          "Цвета и иконки следуют теме Obsidian и выбранному акценту Graphite.",
-          "Экран адаптируется к узким панелям, масштабу интерфейса и уменьшению движения."
+        { title: tr("Компактный интерфейс", "A little more breathing room"), items: [
+          tr("Плоские поверхности, небольшие радиусы и короткие строки выбора бумаги.", "A simpler layout, gently rounded corners, and a compact paper picker give your ideas more room."),
+          tr("Цвета и иконки следуют теме Obsidian и выбранному акценту Graphite.", "Colors and icons follow your Obsidian theme and the accent you’ve chosen in Graphite."),
+          tr("Экран адаптируется к узким панелям, масштабу интерфейса и уменьшению движения.", "The start screen adapts to narrow panes, interface zoom, and reduced motion.")
         ] },
-        { title: "Новости с действием", items: [
-          "Открывайте встроенные заметки о релизах или переходите прямо к нужным настройкам.",
-          "Ссылки Discord и Telegram появятся здесь, когда сообщества будут готовы."
+        { title: tr("Новости с действием", "From news to pen in hand"), items: [
+          tr("Открывайте встроенные заметки о релизах или переходите прямо к нужным настройкам.", "Read the release notes here or jump straight to the settings you want to try."),
+          tr("Ссылки Discord и Telegram появятся здесь, когда сообщества будут готовы.", "Discord and Telegram links will appear here once the communities are ready.")
         ] },
-        { title: "Начинайте как удобно", items: [
-          "Тетрадный лист и свободный холст выбираются одним нажатием мыши, клавиатуры или пера.",
-          "После первого рисунка или выбора бумаги стартовый экран остаётся скрытым, даже после Undo и повторного открытия пустого листа."
+        { title: tr("Начинайте как удобно", "Start your way"), items: [
+          tr("Тетрадный лист и свободный холст выбираются одним нажатием мыши, клавиатуры или пера.", "Choose a notebook page or a freeform canvas with a click, a keystroke, or a tap of your pen."),
+          tr("После первого рисунка или выбора бумаги стартовый экран остаётся скрытым, даже после Undo и повторного открытия пустого листа.", "Once you pick your paper or make your first mark, the start screen stays out of the way, even if you undo everything and reopen the blank page.")
         ] }
       ] }
   },
@@ -87,7 +88,7 @@ const SPLASH_CATALOG = {
     { id: "telegram", label: "Telegram", icon: "brand.telegram", href: null, status: "coming-soon" }
   ],
   support: { label: "Lava top", icon: "support", wordmark: ["Lava", "top"], href: "https://app.lava.top/allotrope?tabId=about" }
-};
+}));
 
 const text = value => typeof value === "string" ? value.trim() : "";
 function externalHref(value) {
@@ -96,11 +97,12 @@ function externalHref(value) {
 }
 function normalizeAction(action, releases) {
   if (action?.type === "release" && Object.hasOwn(releases, action.releaseId)) return { type: "release", releaseId: action.releaseId };
-  if (action?.type === "settings" && CATEGORIES.some(category => category.id === action.category)) return { type: "settings", category: action.category };
+  if (action?.type === "settings" && schema.CATEGORIES.some(category => category.id === action.category)) return { type: "settings", category: action.category };
   const href = action?.type === "external" && externalHref(action.href);
   return href ? { type: "external", href } : null;
 }
-function normalizeCatalog(raw = SPLASH_CATALOG) {
+function normalizeCatalog(raw = catalog()) {
+  const SPLASH_CATALOG = catalog();
   raw = raw && typeof raw === "object" ? raw : {};
   const result = {};
   for (const key of ["brand", "title", "description", "newsTitle", "communityLabel", "comingSoon", "supportLabel"])
@@ -135,4 +137,4 @@ function normalizeCatalog(raw = SPLASH_CATALOG) {
   return result;
 }
 
-module.exports = { SPLASH_CATALOG, normalizeCatalog, externalHref };
+module.exports = { get SPLASH_CATALOG() { return catalog(); }, normalizeCatalog, externalHref };

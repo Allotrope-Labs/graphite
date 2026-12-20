@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { StrokeTagPicker, ellipseSelection } = require("../stroke-tags/picker");
 const { parseFileLink } = require("../../engine/file-links");
 const { webQuery, webLabel } = require('../../engine/web-links');
@@ -23,19 +24,19 @@ class StrokeFilePicker extends StrokeTagPicker {
     const result = super.open(sourceIds, { ...options, actionId:options.actionId || "stroke-files", entrance: false });
     if(!result)return false;
     this.element.classList.add("graphite-file-picker");
-    this.headingTitle.textContent = this.replacing ? "Изменить ссылку" : "Ссылки на файлы"; this.clearButton.hidden = true;
-    this.element.setAttribute("aria-label", this.replacing ? "Изменить адресата" : "Ссылки на заметки/файлы");
-    this.input.placeholder = "Папка, файл или [[ссылка#раздел|подпись]]";
-    this.input.setAttribute("aria-label", "Поиск файла или внутренняя ссылка");
-    this.list.setAttribute("aria-label", "Папки и файлы");
+    this.headingTitle.textContent = this.replacing ? tr("Изменить ссылку", "Edit link") : tr("Ссылки на файлы", "File links"); this.clearButton.hidden = true;
+    this.element.setAttribute("aria-label", this.replacing ? tr("Изменить адресата", "Change destination") : tr("Ссылки на заметки/файлы", "Links to notes and files"));
+    this.input.placeholder = tr("Папка, файл или [[ссылка#раздел|подпись]]", "Folder, file, or [[Note#Heading|Label]]");
+    this.input.setAttribute("aria-label", tr("Поиск файла или внутренняя ссылка", "Find a file or paste an internal link"));
+    this.list.setAttribute("aria-label", tr("Папки и файлы", "Folders and files"));
     this.list.setAttribute("role", "tree");
     if(this.allowWeb){
       this.session.members=this.memberKey();
-      this.headingTitle.textContent=this.replacing?'Изменить ссылку':'Файлы и сайты';
+      this.headingTitle.textContent=this.replacing?tr("Изменить ссылку", "Edit link"):tr("Файлы и сайты", "Files and websites");
       this.element.setAttribute('aria-label',this.headingTitle.textContent);
-      this.input.placeholder='Файл, [[заметка]] или https://…';
-      this.input.setAttribute('aria-label','Поиск файла, внутренняя ссылка или адрес сайта');
-      this.list.setAttribute('aria-label','Папки, файлы и сайты');
+      this.input.placeholder=tr("Файл, [[заметка]] или https://…", "File, [[Note]], or https://…");
+      this.input.setAttribute('aria-label',tr("Поиск файла, внутренняя ссылка или адрес сайта", "Find a file or paste an internal link or web address"));
+      this.list.setAttribute('aria-label',tr("Папки, файлы и сайты", "Folders, files, and websites"));
       this.hint.id=`graphite-destination-hint-${++sequence}`;
       this.input.setAttribute('aria-describedby',this.hint.id);
       this.input.addEventListener('paste',event=>{
@@ -71,7 +72,7 @@ class StrokeFilePicker extends StrokeTagPicker {
     if(this.allowWeb && (!session?.members || session.document!==this.view.engine.document || this.view.session?.readOnly ||
         this.view.session?.conflict || this.view.storageBusy || this.memberKey()!==session.members ||
         session.scope && !session.scope.allows(session.actionId))) {
-      this.close(false);this.view.destinationNotice?.('Выбор изменился. Откройте ссылки заново.');return false;
+      this.close(false);this.view.destinationNotice?.(tr("Выбор изменился. Откройте ссылки заново.", "Your selection changed. Reopen the links to continue."));return false;
     }
     return super.edit(change);
   }
@@ -84,7 +85,7 @@ class StrokeFilePicker extends StrokeTagPicker {
       const removeKey=keys.get(key);
       if(target.kind!=='web')return {...target,removeKey,tag:target.linkText};
       const {host,path}=webLabel(target);
-      return {...target,removeKey,tag:`${host}${path==='/'?'':path}`,removeLabel:`Убрать сайт ${host}, ${path}`};
+      return {...target,removeKey,tag:`${host}${path==='/'?'':path}`,removeLabel:tr("Убрать сайт {0}, {1}", "Remove web link to {0}, {1}", host, path)};
     });
   }
   filterInput() {
@@ -103,28 +104,28 @@ class StrokeFilePicker extends StrokeTagPicker {
     this.selection=this.catalogSelection();this.clearButton.hidden=true;this.footer.hidden=true;
     this.byLink=new Map();this.filtered=[];
     if(query.error){
-      if(query.incomplete)this.hint.textContent='Допишите адрес сайта';else this.error(query.error);
+      if(query.incomplete)this.hint.textContent=tr("Допишите адрес сайта", "Finish entering the web address");else this.error(query.error);
     }else{
       const {host,path}=webLabel(query),assigned=this.selection.find(t=>t.url===query.url);
-      const description=this.replacing ? `Заменить · ${path}` : !assigned ? `Прикрепить сайт · ${path}` : assigned.count===assigned.total ?
-        'Уже прикреплён · Нажмите, чтобы убрать' : `Назначен ${assigned.count} из ${assigned.total} · Добавить остальным`;
+      const description=this.replacing ? tr("Заменить · {0}", "Replace link · {0}", path) : !assigned ? tr("Прикрепить сайт · {0}", "Add web link · {0}", path) : assigned.count===assigned.total ?
+        tr("Уже прикреплён · Нажмите, чтобы убрать", "Already linked · Tap to remove") : tr("Назначен {0} из {1} · Добавить остальным", "Linked to {0} of {1} · Add to the rest", assigned.count, assigned.total);
       this.byLink.set(key,{key,depth:0,name:host,description,url:query.url});this.filtered=[key];
-      const instruction=!this.replacing && assigned?.count===assigned?.total && assigned ? 'Enter оставит ссылку · Тап по результату уберёт её' :
-        'Enter или тап по результату — '+(this.replacing?'заменить':'прикрепить');
-      this.hint.textContent=instruction+(this.view.engine.document.publishedVersion===7?'':' · После сохранения понадобится поддержка сайтов. Сначала обновите Graphite на всех устройствах.');
+      const instruction=!this.replacing && assigned?.count===assigned?.total && assigned ? tr("Enter оставит ссылку · Тап по результату уберёт её", "Press Enter to keep the link · Tap the result to remove it") :
+        tr("Enter или тап по результату — ", "Press Enter or tap the result to ")+(this.replacing?tr("заменить", "replace the link"):tr("прикрепить", "add the link"));
+      this.hint.textContent=instruction+(this.view.engine.document.publishedVersion===7?'':tr(" · После сохранения понадобится поддержка сайтов. Сначала обновите Graphite на всех устройствах.", " · Once saved, this drawing will require web link support. Update Graphite on all your devices first."));
     }
     this.renderAssigned();this.renderRows();
   }
   catalogRoot() { return this.view.app.vault.getRoot?.(); }
   catalogRows(filter) { return this.tree.visible(filter, this.expandedFolders, this.searchCollapsed); }
-  catalogHint() { return this.replacing ? "Выберите новую цель · Esc сохранит прежнюю" : "Папка — раскрыть · файл — добавить или снять"; }
-  emptyText() { return this.webRow ? '' : 'Нет совпадений · вставьте внутреннюю ссылку'; }
+  catalogHint() { return this.replacing ? tr("Выберите новую цель · Esc сохранит прежнюю", "Choose a new destination · Press Esc to keep the current one") : tr("Папка — раскрыть · файл — добавить или снять", "Tap a folder to expand it or a file to add or remove its link"); }
+  emptyText() { return this.webRow ? '' : tr("Нет совпадений · вставьте внутреннюю ссылку", "No matches · Try pasting an internal link"); }
   iconFor(item) { return item.url ? 'external-link' : item.folder ? "folder" : /^(gph|graphite)$/i.test(item.file.extension) ? "pencil" : item.file.extension === "md" ? "file-text" : "file"; }
   refresh(motion = null) {
     if (!this.session) return;
     if (this.view.motionQuery?.matches) for (const element of [...this.animations.keys()]) this.stopAnimation(element);
     this.input.removeAttribute('aria-invalid');this.hint.classList.remove('is-error');
-    const query=this.allowWeb && (this.pasteError ? {error:'Вставьте один адрес без переноса строки'} : webQuery(this.input.value));
+    const query=this.allowWeb && (this.pasteError ? {error:tr("Вставьте один адрес без переноса строки", "Paste one address on a single line")} : webQuery(this.input.value));
     if(query)return this.showWeb(query);
     if(this.webRow){this.webRow=null;this.byLink=this.tree?.byKey;}
     const source = this.view.file?.path || "";
@@ -191,7 +192,7 @@ class StrokeFilePicker extends StrokeTagPicker {
       }
       row.children[1].children[0].textContent = item.name;
       if(item.url)row.children[1].dir='ltr';
-      row.children[1].children[1].textContent = item.description ?? (item.folder ? "Папка" : item.file.path);
+      row.children[1].children[1].textContent = item.description ?? (item.folder ? tr("Папка", "Folder") : item.file.path);
       if (row.parentNode !== this.rows) this.rows.appendChild(row);
       if (motion) {
         const dy = before ? before.top - (i * 48 - this.list.scrollTop) : -6;
@@ -234,15 +235,15 @@ class StrokeFilePicker extends StrokeTagPicker {
     if(this.pasteError)return false;
     const web=this.allowWeb && webQuery(value);
     if(web?.error)return this.error(web.error);
-    if(web && Object.hasOwn(this.view.engine.document.extraData,'webLinks'))return this.error('В рисунке уже есть расширение webLinks. Сохраните копию для проверки.');
+    if(web && Object.hasOwn(this.view.engine.document.extraData,'webLinks'))return this.error(tr("В рисунке уже есть расширение webLinks. Сохраните копию для проверки.", "This drawing already has a webLinks extension. Save a copy to check it."));
     const parsed = web || parseFileLink(value);
-    if (!parsed) { this.hint.textContent = "Введите внутреннюю ссылку на файл"; this.hint.classList.add("is-error"); return false; }
-    if (!web && this.isCurrentFile(parsed.linkText)) return this.error('Нельзя создать ссылку на текущий файл');
+    if (!parsed) { this.hint.textContent = tr("Введите внутреннюю ссылку на файл", "Enter an internal link to a file"); this.hint.classList.add("is-error"); return false; }
+    if (!web && this.isCurrentFile(parsed.linkText)) return this.error(tr("Нельзя создать ссылку на текущий файл", "You can’t link a drawing to itself"));
     const session = this.session, replacing = this.replacing;
     const changed=this.edit(options => replacing ? this.destinations.replace(session.sourceIds, replacing, parsed, options) : this.destinations.add(session.sourceIds, parsed, options));
     if(this.session!==session)return false;
-    if(!changed && web && !replacing){this.hint.textContent='Уже прикреплён';return false;}
-    if(!changed && replacing && (replacing.url || replacing.linkText)!==(parsed.url || parsed.linkText))return this.error('Адресат изменился. Откройте редактор заново.');
+    if(!changed && web && !replacing){this.hint.textContent=tr("Уже прикреплён", "Already linked");return false;}
+    if(!changed && replacing && (replacing.url || replacing.linkText)!==(parsed.url || parsed.linkText))return this.error(tr("Адресат изменился. Откройте редактор заново.", "The destination changed. Reopen the link editor."));
     this.input.value = "";
     if (replacing) { this.close(false); this.view.strokeLinks?.refreshFileTargets(); }
     else this.refresh();

@@ -1,3 +1,4 @@
+const { tr } = require("./i18n");
 const { CATALOG, ALL_SYMBOLS, PACKS, SYMBOL_CATEGORIES, enabledSymbols } = require("./symbol-catalog");
 const { freezeSettings } = require("./immutable-settings");
 
@@ -69,10 +70,10 @@ function missingCalibration(settings) {
 function importSamples(text, source = "personal") {
   const raw = JSON.parse(text);
   if (raw?.version !== 1 || !["graphite-templates", "graphite-personal-templates"].includes(raw.format) || !Array.isArray(raw.templates) || raw.templates.length > 5000) {
-    throw new Error("Ожидается JSON-база Graphite версии 1.");
+    throw new Error(tr("Ожидается JSON-база Graphite версии 1.", "Choose a Graphite symbol library in JSON format (version 1)."));
   }
   const samples = raw.templates.map((item) => cleanSample(item, source));
-  if (samples.some((sample) => !sample)) throw new Error("В базе есть неизвестный символ или некорректные точки.");
+  if (samples.some((sample) => !sample)) throw new Error(tr("В базе есть неизвестный символ или некорректные точки.", "The library contains an unknown symbol or invalid stroke points."));
   return samples;
 }
 

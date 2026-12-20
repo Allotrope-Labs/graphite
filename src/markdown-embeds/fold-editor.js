@@ -1,3 +1,4 @@
+const { tr } = require("../../engine/i18n");
 const { rectanglePolygon } = require("../../engine/flashcard-geometry");
 const { rectOf, rectPolygon, absoluteRect, fitExpandedRect, resizeFoldRect } = require("../../engine/markdown-fold");
 const HANDLES = [["nw", 0, 0], ["n", .5, 0], ["ne", 1, 0], ["e", 1, .5], ["se", 1, 1], ["s", .5, 1], ["sw", 0, 1], ["w", 0, .5]];
@@ -31,10 +32,10 @@ class FoldEditor {
     this.ownerPath = this.view.strokePaths.get(owner.id); this.ownerPath?.classList.add("graphite-fold-edit-owner");
     this.layer = this.renderer.svg("g", { class: "graphite-fold-editor", "pointer-events": "none", "aria-hidden": "true" }); this.view.toolGroup.appendChild(this.layer);
     this.controls = this.doc.createElement("div"); this.controls.className = "graphite-fold-controls"; this.controls.setAttribute("data-graphite-ui", "true");
-    this.controls.setAttribute("role", "group"); this.controls.setAttribute("aria-label", "Размеры сворачиваемого встраивания");
-    this.confirm = this.button("✓", "Подтвердить размер", () => this.accept());
-    this.back = this.button("←", "Назад к свёрнутому размеру", () => { if (this.session) { this.session.stage = "collapsed"; this.preview(); } });
-    this.cancel = this.button("×", "Отменить настройку", () => this.close());
+    this.controls.setAttribute("role", "group"); this.controls.setAttribute("aria-label", tr("Размеры сворачиваемого встраивания", "Collapsible embed sizes"));
+    this.confirm = this.button("✓", tr("Подтвердить размер", "Confirm size"), () => this.accept());
+    this.back = this.button("←", tr("Назад к свёрнутому размеру", "Back to collapsed size"), () => { if (this.session) { this.session.stage = "collapsed"; this.preview(); } });
+    this.cancel = this.button("×", tr("Отменить настройку", "Cancel resizing"), () => this.close());
     this.doc.body.appendChild(this.controls); this.preview(); this.confirm.focus?.({ preventScroll: true }); return true;
   }
   button(text, label, action) {
@@ -64,7 +65,7 @@ class FoldEditor {
     this.controls.style.left = `${Math.max(pane.left + 6, Math.min(pane.right - 44, x))}px`;
     this.controls.style.top = `${Math.max(pane.top + 6, Math.min(pane.bottom - 150, y))}px`;
     this.back.hidden = s.stage !== "expanded";
-    const label = s.stage === "collapsed" ? "Подтвердить свёрнутый размер" : "Сохранить размеры встраивания";
+    const label = s.stage === "collapsed" ? tr("Подтвердить свёрнутый размер", "Confirm collapsed size") : tr("Сохранить размеры встраивания", "Save embed sizes");
     this.confirm.setAttribute("aria-label", label); this.confirm.title = label;
   }
   accept() {
