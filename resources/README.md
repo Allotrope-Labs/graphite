@@ -2,7 +2,7 @@
 
 [Graphite-Resources](https://github.com/DM-13-Prod/Graphite-Resources) owns the renderer and the [public snapshot](https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main/data/funding.json). Both Graphite READMEs use local copies of the same animated WebP and reduced-motion still. The installed plugin does not fetch this data.
 
-[Sync funding banner](../.github/workflows/update-banner.yml) runs on `master` at minutes 13 and 43 of each hour (UTC). To import immediately after the public generator has finished, use **Actions → Sync funding banner → Run workflow** in Graphite. GitHub can delay scheduled runs.
+[Sync funding banner](../.github/workflows/update-banner.yml) runs on `master` every five minutes (UTC). It detects newly published public totals and imports the matching banner automatically. Use **Actions → Sync funding banner → Run workflow** for an immediate import. GitHub can delay scheduled runs, so check the latest workflow status if an update appears late.
 
 The [importer](funding/sync_funding.py) resolves `main` once, then downloads only the JSON and two images from that commit. It checks the currency, track order, goals, amounts, content-derived filenames, WebP headers, dimensions and SHA-256 of the pair before changing either README. A change to the goals also requires reviewing both README tables and `GOALS` in the importer. Only changed images and README references are committed. The public repository has no write access to Graphite.
 

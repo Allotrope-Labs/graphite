@@ -2,12 +2,14 @@ name: Sync funding banner
 
 on:
   schedule:
-    - cron: '13,43 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
-concurrency: graphite-funding
+concurrency:
+  group: graphite-funding
+  cancel-in-progress: false
 
 jobs:
   sync:
