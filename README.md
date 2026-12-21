@@ -1,489 +1,213 @@
-<p align="center">
-  <img src="docs/assets/graphite-banner.svg" alt="Graphite — A pen-first vector canvas for Obsidian" width="960">
-</p>
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/graphite-banner-light.svg"><img src="docs/assets/graphite-banner.svg" width="960" alt="Graphite — Paper never needed a toolbar. A local-first, pen-first canvas for Obsidian."></picture></p>
 
 <p align="center">
-  <strong>Write freely. Give your ideas structure.</strong><br>
-  A pen-first vector canvas for Obsidian.
+  <a href="#under-the-hood"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/badges/engine-light.svg"><img src="docs/assets/badges/engine.svg" width="224" alt="Engine: 2D VDB · Sparse"></picture></a>
+  <a href="LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/badges/license-light.svg"><img src="docs/assets/badges/license.svg" width="224" alt="AGPL-3.0-only"></picture></a>
+  <a href="#storage-and-recovery"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/badges/format-light.svg"><img src="docs/assets/badges/format.svg" width="224" alt="GRPH · JSON"></picture></a>
 </p>
-
 <p align="center">
-  <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.21.1 · Obsidian 1.5+ · Built with Bun
+  <a href="#install-in-30-seconds"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/badges/install-light.svg"><img src="docs/assets/badges/install.svg" width="224" alt="Install via BRAT"></picture></a>
+  <a href="#reviewer-notes"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/badges/reviewer-notes-light.svg"><img src="docs/assets/badges/reviewer-notes.svg" width="224" alt="Reviewer Notes: Security disclosure"></picture></a>
 </p>
 
----
+Write by hand in Obsidian, move a word like a paragraph and link the ink to a passage in your notes.
 
-## Meet Graphite
+[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/DM-13-Prod/graphite/releases) · **0.21.1** · Obsidian Desktop 1.5.0+
 
-Graphite brings handwritten notes, sketches and structured diagrams into your
-Obsidian vault. Start with ink, then move, reshape and connect your ideas without
-leaving the canvas.
+## The old way / The Graphite solution
 
-New drawings default to **Полный GRPH** (lossless). Under **Хранение и перенос →
-Формат новых конспектов**, choose **Полный JSON** for readable text and Git, or opt
-into **Компактный GRPH** to save more space. Compact keeps every point and may
-round coordinates only when it saves space and the stroke passes the visual
-checks. Restoring the original precision requires a backup.
-
-Existing `.graphite` and `.gph` drawings keep their format and profile. The
-[converter](docs/format/README.md) compares all three sizes before you change
-a drawing, folder or vault. Graphite reads GRPH 1.0 and 1.1 and writes
-[GRPH 2.0](docs/format/grph-2.0.md) on the next binary save.
-
-**Update every device before saving GRPH or attaching a website.** Graphite
-0.19.6 reads v6 JSON. The first save with a website uses schema 7. Removing
-links or converting to JSON preserves v7. Older readers need the verified
-[pre-upgrade copy](docs/format/README.md#drawing-recovery) in a compatible format.
-
-### Writing and navigation
-
-- Beginner mode is on by default. The small translucent hint at the bottom right fades between instructions for the current shape, symbol or Pie action. You can draw through it. Toggle it under **Управление → Подсказки**.
-- Under **Внешний вид → Холст → Курсор холста**, choose a crosshair, a hollow or filled 6 px dot, or no cursor.
-- The zoom button keeps the center of the visible canvas fixed. It cycles through **100 → 149 → 50 → 100%** on a free canvas and **149 → 200 → 100 → 149%** on A4. Starting a pan finishes the selected step so the next click continues the cycle. After a manual change away from the base zoom, the first click restores the base.
-- Unlinked strokes stay at their usual opacity on a single tap. Double-tap tagged, colored or width-adjusted strokes to edit them.
-- You can start writing while a pen adjustment or reset is saving. Each stroke uses the last confirmed settings at contact. A status message appears after 300 ms if the save is still pending.
-- To [attach a website](docs/FILE_LINKS.md#сайты), circle the strokes with an ellipse, choose **Ссылка на заметку/файл**, paste an HTTP or HTTPS address and press Enter.
-
-### What it can do
-
-| Feature | Details |
+| The old way | The Graphite solution |
 | --- | --- |
-| **Pen-first writing** | Pressure-aware ink, pen gestures and a pressure-activated pie menu with two independently configurable pages for tools, pens and pen settings. |
-| **From ink to geometry** | Lines, corners, rectangles, ellipses, waves and arrows, with structural snapping. |
-| **Personal symbols** | Calibrated symbol recognition with automatic, suggestion-only and off modes; original ink can be restored. |
-| **Structured ink fields** | Sparse VDB occupancy grids group strokes into editable fields; transform, scale, separate and merge them. |
-| **Make room with spacing** | Shift wet and compiled ink in four directions, keeping enclosed content together, with a live preview and one Undo step. |
-| **Connections between strokes** | Create stroke-to-stroke links with target previews and navigation. |
-| **File links and Graph** | Multiple file destinations per ink group, native drawing nodes, backlinks and rename-safe undo/redo. |
-| **Tags on handwritten ink** | Assign multiple tags, edit local bindings, and find drawings with native `tag:` search (verified on Obsidian 1.15.1 desktop). |
-| **Spatial flashcards** | Turn a recognized rectangle into a concealed answer; tap to reveal it, then write normally. Nested cards, link previews and viewport reset are supported. |
-| **Live Markdown in frames** | Embed a whole note, heading or block, annotate above it, and enter a separate reading mode. Previous ink stays in persistent, restorable reserves. |
-| **Reversible stroke thickness** | Adjust selected ink from +0% to +150% with live preview, compact controls, and double-tap re-editing. |
-| **Theme-aware ink and CallOuts** | Assign 12 live theme roles or exact HEX colors; re-edit fixed ink groups and add 12%-opacity rectangle backdrops. |
-| **Comment pen** | Separate muted ink at 50% opacity, temporary showing while writing, and remembered visibility for each file. |
-| **Room to think** | Notebook-style grid paper or a free dotted canvas, with smooth zoom, scrolling and panning. |
-| **Editable documents** | Undo/redo, background processing on desktop and vector data stored inside the drawing file. |
+| Clumsy lasso selection just to move a word. | **Move words without a lasso.** Ink is grouped into editable fields; split, merge and transform fields manually when needed. |
+| Toolbars, sliders and panels competing with the page. | A contextual **Pie Menu** appears when you ask for it and then gets out of the way. |
+| Isolated canvas files disconnected from notes. | **Live Graphite nodes** participate in Obsidian's native Graph and backlinks. |
+| Colour palettes that break when a theme changes. | **12 theme-aware colour roles**, plus exact HEX overrides and comment ink. |
+| Accounts, cloud lock-in and fragile exports. | **Local-first storage** in readable JSON or compact GRPH, with no required account, backend or telemetry. |
 
-## Project status
+The lasso remains available as a convenient gesture eraser. It is not required to group, select, move or edit text and fields.
 
-Graphite is under active private development. The current plugin version is
-**0.21.1**, with **Obsidian 1.5.0** as the declared minimum version.
+## Highlights
 
-- The installed plugin is currently named **Graphite Files**; its ID and folder
-  are `graphite-files`. The product and repository are called **Graphite**.
-- Graphite uses Russian when Obsidian is in Russian and English otherwise.
-  Choose a language under **Appearance → Interface language** to override this
-  for the vault. Reset the setting to follow Obsidian again.
-- The current build targets desktop Obsidian (`isDesktopOnly: true`). Electron
-  uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
-  for pen input, while Windows can also use Raw Input.
+Recorded in Graphite in a test Obsidian vault with scripted pen gestures and the standard 5 px pen. The ring turns gold on contact. The stylus in the corner shows the gesture; button assignments depend on your profile.
 
-In 0.19.6, VDB fields and connections appear only while using [field tools](docs/FIELD_TOOLS.md) by default. Paperclip bridges gaps of up to six voxels.
+### Scissors & Paperclip
 
-Version 0.19.5 introduces a compact, flat start screen with theme-aware semantic
-icons, a fully visible embedded AVIF banner and actionable offline release news.
-The 640 px screen places both columns close to the banner. “Новости Allotrope” takes
-33% of the wide layout, with matching icons and no descriptions
-or versions. Paper choices are just 4 px apart. The heart and support label remain
-alongside the tighter Lava top badge, with a heart beat and sparks before following the link.
-The heart stays filled for the Obsidian session; community icons and names share the hover accent.
-The canvas stays locked while the screen is open; a left/right click or pen tap on
-the surrounding canvas only fades it out. News opens
-local release details or the relevant Graphite settings. Splash entry and release
-opening/closing animate smoothly and respect reduced motion. Discord and Telegram
-show “Coming soon” until their destinations are available. Choosing a sheet is
-remembered after Undo and reopening an empty file. Content and assets are maintained
-through a dedicated catalog; see the [start-screen guide](docs/SPLASH-0.19.5.md).
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/highlights/fields-poster.webp"><img src="docs/assets/highlights/fields.webp" alt="A dashed Paperclip stroke joins Echo and Space. Scissors cuts the link, then Undo restores it." width="100%"></picture>
 
-Version 0.18.7 groups all 62 settings with detailed help, searchable aliases,
-keyboard-accessible option lists and theme-aware controls. Stable 6/8-sector Pie
-and shape-layout editors add visible drag-and-drop; the isolated Pie test pad
-automatically uses the current draft. Calibration opens Parameters first, with
-directional transitions to Recording and retained unsaved strokes during navigation.
-Optional symbol packs now gate recognition; upgrading old settings keeps the
-previously available 28 signs.
-Recognition controls apply at packet boundaries; drawing format v6 preserves
-each document's field profile. Calibration is nonblocking.
-Appearance controls add independent Pie page colors, a Graphite UI accent, base
-handwriting and accent-pen colors, quick-highlight styling and configurable pen
-reset defaults. Preview, drawing Pie and test-pad color effects share 320 ms motion.
-The factory profile uses 50% pen smoothing, 2 px pen width and 16 px cells, with Windows native
-input and **Huion Fix** initially off; upgrades preserve explicit previous choices.
-It also includes the Huion false-lift, delayed context-menu and single-use Pan
-recovery fixes, and compositor-based Pie entry. Synthetic input scenarios are
-covered automatically; physical Huion behavior still needs hardware verification.
-See the [changelog](docs/CHANGELOG.md) for current changes and limits.
-See the [0.19.5 release notes](docs/RELEASE-0.19.5.md) for downloads and upgrade details.
+Split fields, connect ideas, and keep the structure editable.
 
-## Install a development copy
+### Field Transformation
 
-This private repository contains the development version.
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/highlights/transform-poster.webp"><img src="docs/assets/highlights/transform.webp" alt="The selected word Echo moves across the canvas. Dragging a corner handle enlarges it proportionally." width="100%"></picture>
 
-1. Close Obsidian and open the vault's `.obsidian/plugins/` directory in a terminal.
-2. Clone into a new `graphite-files` directory:
+Transform fields, not pixels.
 
-   ```sh
-   git clone https://github.com/DM-13-Prod/graphite.git graphite-files
-   ```
+### Adaptive Live Geometry
 
-3. Open Obsidian and enable **Graphite Files** under **Settings → Community plugins**.
-4. Right-click a folder in the file explorer and select **Создать файл Graphite**
-   (“Create Graphite file”). Existing `.graphite` and `.gph` files open in the canvas.
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/highlights/geometry-poster.webp"><img src="docs/assets/highlights/geometry.webp" alt="Graphite smooths a rough arrow, wave and ellipse as the pen lifts after each shape." width="100%"></picture>
 
-The repository includes the built `main.js` and `engine-worker.js`, `manifest.json`,
-`styles.css`, and symbol templates. A fresh clone
-can use these checked-in assets without rebuilding.
-The current build embeds its renderer worker in `main.js`, so a standard
-three-file install (`main.js`, `manifest.json`, `styles.css`) also supports background
-processing. The splash banner is embedded too; it needs no separate runtime asset.
-`engine-worker.js` remains available for standalone engine checks.
+Your stroke stays yours. The geometry gets out of the way.
 
-### Install or update from a release
+### Whisper Ink
 
-Download **`graphite-<version>-plugin.zip`** from the
-[latest published release](https://github.com/DM-13-Prod/graphite/releases/latest).
-Published packages can trail the development version; use the clone instructions
-above for the current checked-in build.
-With Obsidian closed, extract its `graphite-files/` folder into the vault's
-`.obsidian/plugins/` directory, replacing plugin files. The archive includes the
-background worker, default templates and third-party notices; it omits personal
-`data.json`, so an update preserves existing settings and calibration.
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/highlights/whisper-poster.webp"><img src="docs/assets/highlights/whisper.webp" alt="Tapping the eye beside the zoom level hides the handwritten comment Time? and brings it back." width="100%"></picture>
 
-From 0.20.0, the separate **backup ZIP** includes the plugin source, build script
-and offline converter.
+Leave quiet thoughts in the margin without competing with the page.
 
-## Getting started
+### Deep Spatial Links
 
-The first drawing in a new vault opens a welcome screen. Choose **Start setup**
-for five steps: pen and tablet, writing aids and paper, appearance, menu placement,
-and optional online content. Select **Let’s go!** at the end, or **Finish with
-recommended settings** on the welcome screen or at any step.
-Recommendations keep your choices and select Windows Native on Windows if you
-haven't picked a pressure source. Online options start off and make no downloads.
-If you close the tab, Graphite saves your progress locally and resumes on the same
-step. Settings take effect when you finish. Existing vaults skip the wizard.
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/highlights/links-poster.webp"><img src="docs/assets/highlights/links.webp" alt="Circle Echo and preview a heading from Acoustics" width="100%"></picture>
 
-Try **Быстрая настройка** above the zoom indicator while you write. A one-time
-hint points to this button as soon as your first canvas is ready. Use **Я готов → Уверен?**
-to hide it. Under **Гайды и начало работы** in Graphite settings you can bring
-the button back or run setup again. See the [settings guide](docs/SETTINGS.md).
+Connect ink to files, headings, blocks and native Graph nodes.
 
-### On the canvas
+### Markdown Embeds
 
-- Choose notebook grid paper or a free dotted canvas when setting up a drawing.
-- Write with a pen, or use the mouse for basic drawing. Pause to let the engine
-  process ink into geometry and fields.
-- Use the pressure pie menu or Obsidian commands **Режим трансформации**,
-  **Ножницы** and **Скрепка** to move/scale, separate or merge fields.
-- With Pie open, tap and release the **lower pen button / `F9`** to switch to
-  the **alternative** page; tap again to return to the main page. Its colors inherit
-  from the main page until customized in Appearance. Either
-  page accepts tools, pens and pen settings. In the default layout, the alternative
-  upper-right **Сглаживание** (“Smoothing”) sector previews a slider. Lift to pin it, then
-  adjust with a separate contact; releasing commits and closes the panel.
-  **1€ Filter smoothing defaults to 50%**, ranges from 0–100% in 5% steps,
-  and is shared by all three pens and drawings across restarts. It affects new
-  strokes only; 0% bypasses the input filter. See the [Pie-Menu guide](docs/PIE_MENU.md)
-  for keyboard controls, cancellation and pen-driver recovery rules.
-  The filter also suppresses hand tremor during movement. Deferred recognition
-  runs in a persistent desktop worker to keep it out of UI frames.
-- Choose **Раздвинуть** (“Make room”) in the bottom pie sector or commands to shift
-  content in four directions. Releasing applies the result and returns to writing.
-- Hold `F9` and move the mouse **without clicking**, or hover the pen and move it
-  to pan. A short press accepts a symbol suggestion or opens a shape's menu.
-- Use `Ctrl` + mouse wheel to zoom. `Esc` cancels a gesture/menu; another `Esc`
-  returns from a tool to writing.
-- Draw a rectangle and choose **Создать флеш-карточку** (“Create flashcard”) in its
-  contextual menu. Tap inside to reveal; use the external **×** to hide the answer.
-  Double-tap the frame to open its menu, including removal while preserving the frame and ink.
-  The frame has a wider, zoom-independent hitbox for easy tapping.
-- Open **Settings → Graphite Files → Открыть настройки плагина → Открыть**.
-  The **Настройки pie-menu** command opens Pie-Menu settings. To show the
-  **Калибровка β** section and the **Калибровка символов** command, choose
-  Auto or Suggest under **Распознавание → Режим форматирования β**.
-- Draw a wave under ink and choose **Быстро выделить** for +75% stroke width and
-  the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
-  Choose **Добавить заливку** (“Add fill”) on a rectangle for a 12% backdrop. Double-tap an ink
-  group's bounding box or a rectangle's frame to edit it again.
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/highlights/embed-poster.webp"><img src="docs/assets/highlights/embed.webp" alt="The ink inside the frame is saved and Acoustics is embedded. The frame menu makes the note collapsible. Double-tap to read, scroll and double-tap again to fold it." width="100%"></picture>
 
-### Tablet and touch controls
+Double-tap the frame and choose **Embed → Make collapsible**. Confirm both sizes, then double-tap the title to read the note or the open page to fold it.
 
-Select your tablet or pen under **Оборудование → Профиль устройства** in Graphite
-settings. The default is a two-button pen. For Huion or Wacom on Windows, enable
-Windows Ink and map **lower → F9**, **upper → F8** in the driver's Obsidian profile.
-To change both keys, go to **Управление → Планшет и перо → Обучить раскладку**.
-Press and release the lower key, then the upper key. The second release saves the
-pair. Use **Отменить изменение** to undo, or ↺ to restore F9/F8. The same pair applies
-to all profiles on this device in this vault. Huion Fix is a separate setting.
+<a name="install-in-30-seconds"></a>
 
-Choose two different physical keys: F1–F24, A–Z, digits, supported punctuation,
-Space (including legacy drivers) or the numeric keypad with Num Lock on. Match the
-keys in the driver and make sure it sends key-up when you release the button. On
-Surface or a single-button pen, keep the native side button. Expand **Клавиши
-управления с клавиатуры** to change the independent keyboard shortcuts.
+## Install in 30 seconds
 
-| Action | Two buttons (including Huion/Wacom) | Surface / single button |
+1. Install and enable [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian Community Plugins.
+2. Open the Command Palette and choose **BRAT: Add a beta plugin for testing**.
+3. Paste `https://github.com/DM-13-Prod/graphite` and choose the latest release.
+4. Enable **Graphite** under Community Plugins.
+5. Right-click a folder in the file explorer and choose **New Graphite file**.
+
+During the private beta, BRAT needs repository access. For manual installation, close Obsidian and extract the [plugin ZIP](https://github.com/DM-13-Prod/graphite/releases/latest) into `.obsidian/plugins/`. Alternatively place `main.js`, `manifest.json` and `styles.css` together in `graphite-files/` under that directory. Keep `data.json` when updating.
+
+## Support the Project
+
+Graphite is 100% free and licensed under AGPL-3.0-only. To bring native high-frequency pen performance to mobile devices, I need dedicated testing hardware and focused dev-sprint time. Toss a coin and add a platform tag to your donation comment to help accelerate the feature you care about. Every contribution matters. Thank you for staying with us. ::)
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/funding/d46f49af0ea9fb56-still.webp">
+  <img src="docs/assets/funding/d46f49af0ea9fb56-loop.webp" alt="Funding progress for Graphite Core, Android and iPad tracks" width="100%">
+</picture>
+
+Support is voluntary. Graphite has one optional Lava.top button on the start screen, with animated feedback on activation, and no paywall restrictions.
+
+| Tag | Track and goal | What it accelerates |
 | --- | --- | --- |
-| Context action | Lower click | Single side click; waits 250 ms for a second click. Writing cancels the wait. |
-| Toggle sketch | Upper click | Double side click |
-| Quick Edit | Hold upper for 250 ms | Hold side for 250 ms; lift the tip between edits |
-| Pan | Lower + movement | Two fingers or F9 + movement |
-| Change an open Pie page | Lower click | Immediate side click |
+| **#Core** | Graphite Major Updates — **$350** | Advanced tools, procedural algorithms and deep Zero-UI polish. |
+| **#Android** | Android Tablet & S-Pen Port — **$1,000** | Android optimisation sprint plus Samsung tablet and stylus testing hardware. |
+| **#iPad** | iPadOS & macOS Port — **$1,500** | Apple ecosystem sprint plus iPad and Apple Pencil testing hardware. |
 
-The two shortcuts retain their separate roles in every profile. Hold the tip still to
-open Pie. The reverse tip erases entire strokes from first contact; lift to commit
-one Undo step. Two fingers pan and pinch together; **tap with two to undo, three
-to redo**. Pen contact stops inertia and takes priority over touch. Only the
-**Microsoft Surface** profile shows the gesture and palm rejection settings
-under **Управление → Сенсорный экран**.
+Leave the comment empty for general support: 100% goes to the current leading track so the nearest goal closes faster.
 
-Use **Управление → Диагностика** to check which signals actually arrive. Some
-drivers report buttons only on contact. See the [hardware checks and 15-second
-trace guide](docs/TABLET-ACCEPTANCE.md).
+<p align="center"><a href="https://app.lava.top/allotrope?tabId=about"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/support-allotrope-light.svg"><img src="docs/assets/support-allotrope.svg" width="335" alt="Support Allotrope on Lava.top"></picture></a></p>
 
-### Settings and drawing profiles
+P.S. Once all three tracks reach 100%, they merge to unlock the next allotropes: **Graphene & Carbyne**.
 
-The left navigation stays on the left in narrow windows. Ordinary controls save
-when an edit finishes; menu layouts use independent **Apply / Cancel** drafts.
-Closing with an unapplied layout offers Apply, Discard or Back. Search opens and
-focuses the matching control. The Pie test pad has its own pen/tool state.
+## First three minutes
 
-Missing symbol samples disable symbol recognition temporarily, while writing,
-geometry and tools remain available. Resetting preferences preserves personal
-samples and the immutable legacy drawing baseline.
+1. Write a word or a small diagram with a pen or mouse. A pause lets the field engine compile nearby strokes into an editable field.
+2. Use **Transform** to move it, **Scissors** to split it, or **Paperclip** to connect it to another field. The actions use ordinary selection gestures; a lasso is not needed.
+3. Hold the pen tip still and press to open the Pie Menu. Hold `F9` and move to pan, use `Ctrl` + wheel to zoom, and press `Esc` to cancel.
+4. Circle ink with an ellipse, choose **Link to note/file**, and select a note, heading, block or HTTP(S) URL. File links appear in the native Graph/backlinks integration; a website opens only when you explicitly activate it.
+5. To embed a note, heading or block, select the frame and use **Embed**. The source `.md` remains untouched; existing enclosed ink is reserved; new annotations remain editable.
 
-VDB defaults affect new drawings. Existing drawings retain their own profile;
-**«Применить профиль и перестроить поля текущего рисунка»** explicitly rebuilds
-the current document in one Undo step without scaling ink or re-recognizing it.
-Older files open without being rewritten and become v6 on their next save without websites.
-See [settings and migration](docs/SETTINGS.md) for
-the factory profile, device storage and compatibility details.
+**Input:** Pointer Events is the factory default. On Windows, accepting first-run recommendations selects Windows Native if you have not already chosen a source. See [what runs locally](#reviewer-notes) before choosing it.
 
-### Make room
+<a name="storage-and-recovery"></a>
 
-Choose **Split Tool**, touch the canvas at the spacing boundary, and drag right,
-left, down or up. The instructions appear on the button at the bottom of the
-canvas. Tap it to return to writing. The preview includes offscreen content, wet ink and compiled
-fields. Direction can change during the same gesture; stable axis tracking keeps
-small sideways drift from switching it accidentally. Guides show the original
-boundary and the current displacement.
+## Supported formats & storage / recovery
 
-Rectangles, ellipses and their enclosed content move as whole groups, including
-nested containers. Ordinary text fields can split at the boundary. Tags, CallOuts,
-flashcards, Markdown embeds and their reserves follow their owners. Notebook
-paper constrains the shift at its top and side edges and extends downward.
+Graphite recognises `.graphite` and `.gph` files. New drawings use **GRPH 2.0 Exact** by default; **Full JSON** is readable UTF-8 for review and Git; **Compact GRPH** is an opt-in space-saving profile. Files retain their existing profile until you explicitly convert them.
 
-Release to apply one Undo step and resume the selected pen. `Esc`, a pan or lost
-contact cancels the preview; a tap, empty selection or zero shift creates no edit.
-See [field tools](docs/FIELD_TOOLS.md#раздвинуть) for detailed interaction rules.
+- GRPH stores vector strokes and document metadata; it is a format, not encryption.
+- The conversion tool compares sizes before writing, verifies source and output hashes, creates recovery copies, and checks bytes after replacement.
+- `graphite-recovery` journals and verified `.bak` copies can contain private notes, hidden answers and pen samples. Back them up separately and do not publish them.
+- `tools/graphite.py` verifies and converts GRPH 1.0, 1.1 and 2.0 offline with Python's standard library.
+- Saving a website upgrades the logical document to schema 7 (introduced with GRPH 1.1). The next binary save writes GRPH 2.0, even for 1.x files. JSON export does not downgrade v7. Update every device before saving it; keep a verified pre-upgrade copy for older readers.
 
-### Comment pen
-
-The upper-left pie sector selects **Перо комментариев** (“Comment pen”); choosing
-it again returns to the primary pen. The lower-left sector switches primary and
-accent pens, or goes directly from comments to the accent pen. `Esc`, panning and
-field tools preserve the selected pen.
-
-Comment ink uses the theme's muted color at 50% opacity by default. Recoloring
-keeps its type and opacity. Comments attach to ordinary ink and to one another
-using the same field settings, including after compilation and a writing pause.
-They move with their field even when hidden; recognition keeps the two ink types
-separate. Hidden comments do not enlarge the visible VDB or transform frame.
-
-Comments start hidden. An **eye button** beside the zoom indicator appears when
-the active drawing contains comments and remembers manual visibility per file,
-including after restart or rename. Selecting the comment pen temporarily shows
-them and disables the toggle; changing pen restores the manual state. Open views
-share the file preference, while temporary showing stays local to each view.
-Toggling does not change drawing data, Undo, canvas size, zoom or camera position.
-
-Ink fades and the eye's slash draws or erases along its path over **120 ms**.
-Rapid taps reverse the transition, reduced motion settles it immediately, and
-visibility changes reuse existing ink layers. Press `Enter` or `Space` to activate
-the focused button. Screen readers can announce its state and action.
-
-Hidden comments cannot be erased or directly activate links or menus. Closed
-flashcard answers stay concealed, including when their frame is a comment.
-See [comment visibility](docs/FIELD_TOOLS.md#видимость-комментариев) for details.
-
-### Double-tap editors
-
-Frame menus keep frequent actions at the top and group settings under
-**Встраивание** (Embed), **Флеш-карточка** (Flashcard), **Заливка** (Fill) and
-**Резервы** (Reserves), with at most six root rows. Ink menus follow **Canvas link →
-File links → Tags → Color → Thickness**. The thickness slider expands with the same
-animation as the Alt-menu, revealing its label, value and endpoints during adjustment.
-**Back** restores the previous scroll position and launcher focus. Narrow panes hide
-the parent while a child editor is open; scrolling a menu never draws or pans the canvas.
-Root menus unfold downward with the divider below their title and description 4 px above
-the drawing cursor's top edge at the second tap, clamped to the pane.
-Choose **Управление → Расположение меню → Сторона новых меню** to place indicators
-and menus to the left or right of the ink. Near an edge Graphite uses the available
-space. Sections slide in from the side the menu opened on; Back reverses the
-direction. The shell smoothly adjusts its height and vertical
-position over the same 220 ms without stretching content. Reduced motion skips these transitions.
-Child editors slide out from their parent. Tags share the file catalog's
-dimensions, rows and placement; live updates and resizing do not replay the entrance.
-Double-tap and Alt-menus close with a quick 100 ms fade. Input is released immediately,
-so the next stroke can begin while the noninteractive visual copy disappears.
-
-### Embed a Markdown note
-
-1. Draw a rectangle, open its contextual menu, and choose **Встроить заметку**
-   (“Embed note”). A double-tap on any saved rectangle opens the same frame actions.
-2. Use the same searchable file-tree menu as file links, then tap a Markdown file to review it.
-   **Вся заметка** (“Whole note”) is the default;
-   select a heading or enter a `[[Note#^block]]` link for a smaller fragment.
-3. Check the canvas preview and confirm. Fully enclosed ink moves to a persistent
-   reserve inside the drawing; crossing strokes and fields stay whole on the canvas.
-   Opening, previewing, going Back or pressing `Esc` does not edit the document.
-4. Write above the passive Markdown normally. Double-tap inside the embed to read,
-   drag with the pen or mouse to scroll both axes with inertia, and follow links.
-   Hold text with the pen, touch or left mouse button, then drag to select; edges
-   auto-scroll the selection. Shift + mouse drag also selects text. The wheel scrolls
-   smoothly; Shift + wheel scrolls horizontally.
-   Every visible embed joins reading independently, including frames appearing while panning.
-   A tap, scrolling, selection, a link or keyboard focus brings the interacted page
-   and its frame forward with a 240 ms sweep across the overlapping area, preserving
-   each page's scroll position. Pages stay stationary and opaque throughout the transition.
-   Double-tap outside all reading embeds, press **К письму** or use `Esc` to return
-   to writing. Pages and nested blocks smoothly scroll to the top and local ink reappears. Double-tap
-   the frame itself for management. Checkboxes remain read-only.
-
-Text always stays upright, regardless of the frame's drawing direction or rotation.
-Enlarged text is repainted at screen scale to stay crisp without changing line wrapping.
-Small frames show moderately reduced content; normal frames keep the usual font size.
-The filename appears inside the page in a compact header, sits closely above the
-first content line, and scrolls away with the text.
-The frame menu's **Встраивание → Сделать сворачиваемым** (“Embed → Make collapsible”) configures a compact
-multiline filename plaque and a full-size reading page in two preview stages.
-Move and resize each independently using corners or edges; the expanded page always
-contains the plaque. Opening and closing take 240 ms; the frame follows the page
-without stretching its stroke. Double-tap an expanded page to collapse it while
-staying in reading, even after the last page closes; double-tap a plaque to reopen it.
-The selected page progressively covers the previous page without moving either one.
-Leaving reading collapses all open pages. Transform previews use compact
-controls without an instruction panel. The same menu can reconfigure the sizes or restore the original ordinary embed.
-Reading uses plugin-styled scrollbars, including nested code and tables. Space and
-navigation keys scroll without leaving reading; other buttons and focus changes keep the mode active.
-
-The **Встраивание** (Embed) section also changes/removes the embed and opens the native Markdown editor
-beside the drawing; **Резервы** (Reserves) restores ink in place or beside the frame. The
-**Резервы рисунка** (“Drawing reserves”) pane action/command includes reserves whose
-frames were deleted. Replacing the source keeps existing reserves and annotations;
-live source edits do not move handwriting along with words.
-
-Drawings save as **v6** until the first publication of a website upgrades them to **v7**.
-Markdown text stays in its source note. See [Markdown embeds and reserves](docs/MARKDOWN_EMBEDS.md)
-for source limits, heading ambiguity and the data model.
-
-See [file links and Graph](docs/FILE_LINKS.md), [field tools](docs/FIELD_TOOLS.md), [contextual actions and stroke links](docs/ALTERNATIVE_ACTIONS.md)
-and [flashcards](docs/FLASHCARDS.md), plus [Markdown embeds and reserves](docs/MARKDOWN_EMBEDS.md), [colors and CallOuts](docs/COLORS.md) and
-[symbol recognition](docs/SYMBOLS.md), for detailed behavior and developer notes.
-These guides are currently in Russian.
-
-## Development
-
-### Requirements
-
-- [Bun](https://bun.sh/) — the current development environment uses **1.3.14**.
-- Git and access to the private GitHub repository.
-- Obsidian for testing the actual plugin interface.
-
-The current build has no npm dependencies to install. Obsidian supplies its plugin
-API at runtime, and Bun bundles the local CommonJS modules.
-
+Read the [format guide](docs/format/README.md) and [GRPH 2.0 notes](docs/format/grph-2.0.md) before converting a shared vault.
 ```sh
-# Build the background worker and Obsidian plugin bundles
-bun run build
-
-# Run the existing automated suite
-bun run test
-
-# Run setup, quick settings and menu placement tests only
-bun run test:setup
+python tools/graphite.py verify Lecture.graphite
+python tools/graphite.py export Lecture.graphite --pretty -o Lecture.json
 ```
 
-The test command covers engine behavior, recognition, field tools, links, input
-routing and plugin registration. It does not replace testing inside Obsidian.
+<a name="under-the-hood"></a>
 
-Pressure defaults to **Pointer Events**. Under **Оборудование** (Hardware),
-Automatic also uses Pointer Events. Choose **Windows native** here or use the
-first-run recommendations for stationary Raw Input pressure on Windows.
-Separately, **Диагностика Windows Native**
-allows the helper to collect extra HID signals during a requested input trace.
-HID button reports are diagnostic only. macOS and Linux keep Pointer Events.
-Source changes wait for idle input. `bun run build` includes the complete, readable `Program.cs` and
-`Lifetime.cs` sources from `native/pen-pressure-helper/` at the top of `main.js`
-and leaves both JavaScript bundles unminified. Loading the plugin creates no
-helper process. With native input enabled on Windows, the first consuming canvas
-or Pie-menu settings pad schedules startup with `requestIdleCallback` (a 1-second scheduling timeout,
-or a deferred timer on hosts without that API). The system Windows PowerShell
-host then compiles the sources with `Add-Type` and the installed .NET Framework.
-The UI never awaits compilation; Pointer Events stay active while startup is
-queued, during compilation and after a compiler/host error.
+## Under the Hood
 
-Canvases, the Pie test pad and opt-in traces share one process. Releasing the last consumer or unloading the
-plugin cancels queued work and terminates a running helper; stale callbacks cannot
-restart it. Before either compilation, the host installs an owner-process watcher
-and a kill-on-close Windows Job Object to cover compiler descendants as well.
-Stdin EOF also ends the helper independently of its UI message loop. A missing
-`ready` handshake within 5 seconds of spawning disables native input for the open
-surfaces, preserving standard input.
+<details><summary><strong>How ink becomes a field · sparse 2D VDB and workers</strong></summary>
 
-There is no bundled executable, encoded binary, runtime download or dependency
-installation. The .NET compiler can create temporary files in the system temp
-directory and normally removes them after compilation; forced termination can
-interrupt that compiler cleanup. Nothing is written into
-the plugin directory by this path. macOS and Linux never start PowerShell or
-request compilation. Automated host-isolation checks cover those paths; physical
-macOS testing is still pending. Current Obsidian targets Windows 10/11. See the
-[helper guide](native/pen-pressure-helper/README.md) for lifecycle details and
-physical verification. The settings pad labels native readings **Windows Raw Input**.
+Graphite keeps each stroke as a vector path with samples, pressure and timing. It maps occupied regions to cells, groups nearby cells and maintains a live preview while you write. The grid tells the editor which strokes belong together. Moving a field transforms the original ink. Hiding the grid only changes its visibility. Paperclip can bridge short gaps or draw a dotted connection; Scissors separates whole strokes without cropping their paths. This is Graphite’s own sparse 2D index, independent of OpenVDB.
 
-The disabled Windows Ink handwriting-to-text integration has been removed.
-Geometry and symbol recognition, and text already saved in drawings, remain supported.
+Empty page area needs no page-sized bitmap. For fast navigation, the view can temporarily rasterise **visible tiles**. The background engine, storage codec and optional tile renderer can run concurrently. The three-file install embeds worker sources in `main.js`; it does **not** limit execution to one worker. [Runtime and cleanup](docs/reviewer-notes/README.md#workers).
 
-### Package a release
+</details>
+<details><summary><strong>Storage · how safe is a conversion?</strong></summary>
 
-After building, testing and committing a release, Python 3 can package that exact
-commit into an existing, empty directory outside the repository:
+The extension identifies a drawing, not its encoding. Full GRPH preserves coordinates exactly. Compact keeps every sample and may round x/y by at most 0.0005 canvas units per axis when it saves space and preserves the rendered path, bounds and occupied cells. Returning to Exact cannot reconstruct discarded precision. Keep the original backup.
 
-```sh
-python scripts/release.py --ref HEAD --output /path/to/empty-release-directory
-```
+One tab owns writes. After an external change, preserve local edits separately. Batch conversion compares revisions, verifies a backup and checks the resulting bytes. Resume an interrupted job in **Storage & transfer → Recovery**. For older clients, restore a compatible copy to a new name before replacing the original. [Format and offline recovery](docs/format/README.md#drawing-recovery).
 
-The packager verifies matching manifest/package versions, creates install and
-source backup ZIPs with a top-level `graphite-files/` folder, copies the five
-standalone runtime assets and verifies `SHA256SUMS.txt`. The backup follows the
-commit's `export-ignore` rules in `.gitattributes`. Packaging requires Git 2.40+.
+</details>
+<details><summary><strong>Graph and backlinks · what happens when a note moves?</strong></summary>
 
-`bun scripts/runtime-smoke.js` checks the bundled worker and round-trips a generated drawing.
+A group of strokes can reference several files, headings or `^block` IDs. Graphite indexes references so native Graph can show the drawing as a node and backlinks can identify the source with an ink preview. A rename through Obsidian can update references in other drawings, including open views and their Undo/Redo state. A missing target may remain unresolved. HTTP(S) targets use separate records and do not create vault nodes or backlinks. [File links](docs/FILE_LINKS.md).
 
-### Repository map
+</details>
+<details><summary><strong>Markdown embeds · what stays in the source?</strong></summary>
 
-```text
-engine/             Vector document model, VDB, geometry, recognition and tools
-src/                Obsidian integration, canvas, input, menus and link UI
-native/             Windows Raw Input pen-pressure helper source
-scripts/            Tests and build tools
-docs/               Guides and artwork
-main.js             Built Obsidian plugin
-engine-worker.js    Built desktop background worker
-manifest.json       Obsidian plugin identity and compatibility
-styles.css          Plugin styles
-default_templates.json  Default symbol templates
-```
+The drawing stores the target and frame. Obsidian renders the current note, section or block. Attaching it can move fully enclosed ink into a restorable reserve; crossing objects stay intact. New annotations belong to the drawing. Reading, scrolling and temporarily opening a folded card leave the Markdown and Undo stack alone. Defining its folded geometry is an edit. To change the text, open the source in Obsidian. Back up both files. [Embeds and reserves](docs/MARKDOWN_EMBEDS.md).
+
+</details>
+<details><summary><strong>Theme and ink · what survives a theme change?</strong></summary>
+
+Twelve roles resolve against the active theme. Pick a literal HEX value for a fixed colour; check its contrast on both backgrounds. Rectangle CallOut fills use 12% opacity. Whisper Ink uses 50% opacity, can appear temporarily while writing and remembers visibility per drawing. Hidden ink and flashcard answers are still in the file. [Ink and fills](docs/COLORS.md).
+
+</details>
+<details><summary><strong>Windows Native · why use a helper?</strong></summary>
+
+Some drivers deliver no new browser event when the tip stays still and pressure changes. Windows Native can supply those changes for the pressure menu. Pointer Events still control position and contact. The helper is shared by active consumers, compiled locally from readable sources and stopped when no consumer remains. Desktop macOS and Linux use Pointer Events. See the launch conditions, background reporting and failure cases below.
+
+</details>
+
+<a name="reviewer-notes"></a>
+
+## Reviewer Notes / Security Disclosure
+
+| Access | What 0.21.1 does |
+| --- | --- |
+| Account, telemetry, advertising, cloud | None required; no analytics or ad client. |
+| Network | No plugin backend. Online preferences are stored for future use. Opening a website, GitHub or Lava.top hands the URL to the browser. Rendered Markdown, sync and BRAT have their own network behaviour. |
+| Vault | Reads drawings for indexing, renders linked notes, saves drawings, updates references and keeps recovery copies under the vault configuration directory. |
+| Local filesystem | The built-in desktop adapter can read vault files by absolute path for indexing and storage. Device settings can live in app-local storage. Windows compilation may use `%TEMP%`. |
+| Clipboard and downloads | User-initiated copying and export. Review reports before sharing. |
+| Diagnostics | Optional 15-second local traces include coordinates, pressure, mapped buttons and environment details. Native diagnostics are a separate permission. |
+| Support | Voluntary [Lava.top](https://app.lava.top/allotrope?tabId=about) link. No paid features. |
+
+**Windows process boundary.** Pointer Events and Automatic do not require PowerShell. On Windows, choosing Native directly or accepting recommendations with no other source selected enables it. A consuming drawing or Pie test pad schedules startup. An explicitly authorised, active HID trace can independently request the helper, even in Pointer Events mode. Enabling diagnostics alone does not start it.
+
+System Windows PowerShell compiles `Lifetime.cs` and `Program.cs` from `main.js` with `Add-Type`, without downloads, elevation or a bundled executable. Raw Input can receive digitizer reports **while Obsidian is unfocused**. The helper does not transmit coordinates. Failure or a missing ready signal after five seconds leaves Pointer Events available. An owner watcher, a kill-on-close Job Object and stdin EOF bound process lifetime.
+
+**Host integration.** Graphite wraps parts of the Graph, backlink and tag-search interfaces and temporarily changes link enumeration while Breadcrumbs 3.6.x loads. These private interfaces can change. Adapters check capabilities and undo their hooks on unload; a missing feature may leave search, previews or graph nodes incomplete.
+
+**[Full source-level disclosure and verification steps](docs/reviewer-notes/README.md)** · [Report a concern](docs/SECURITY.md)
 
 ## Third-party components
 
-Recognition data, recognizer adaptations, Hershey font data and Feather icons
-have their own notices. See [THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md),
-[DETEXIFY-ODbL.txt](DETEXIFY-ODbL.txt) and [FEATHER-LICENSE.txt](FEATHER-LICENSE.txt).
-The build preserves their complete text in both JavaScript bundles; release ZIPs
-also include the separate notice files.
+| Component | Attribution |
+| --- | --- |
+| $P+ / $P | [Recognizer](docs/THIRD_PARTY_NOTICES.md#p-recognizer-and-p-preprocessing) |
+| Detexify | [ODbL 1.0](DETEXIFY-ODbL.txt) |
+| Hershey | [Hershey data](docs/THIRD_PARTY_NOTICES.md#hershey-font-data) |
+| Feather | [MIT](FEATHER-LICENSE.txt) |
+| README | [Caveat](resources/funding/assets/CAVEAT-LICENSE.txt) · [DM Sans](resources/funding/assets/DM-SANS-LICENSE.txt) |
+
+## Contributing & PR policy
+
+Read [CONTRIBUTING.md](docs/CONTRIBUTING.md), [CLA.md](docs/CLA.md), [AUTHORS.md](docs/AUTHORS.md) and the [PR template](.github/pull_request_template.md). Keep PRs focused, use synthetic fixtures, disclose format/permission/network changes, and retain upstream notices. The copyright assignment is currently a project draft pending the rights-holder identity, jurisdiction and final terms; no PR alone transfers rights.
+
+## License
+
+[GNU Affero General Public License v3.0-only](LICENSE) · [Third-party notices](docs/THIRD_PARTY_NOTICES.md)
 
 ---
 
-**Graphite** · Developed by Allotrope · [DM-13-Prod/graphite](https://github.com/DM-13-Prod/graphite)
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/noti-light.svg"><img src="docs/assets/noti.svg" alt="Noti, the Graphite cat mascot" width="180"></picture><br><em>Check out this cool kitty!</em><br><strong>Crafted with obsession by Allotrope.</strong><br><a href="docs/AUTHORS.md">Authors</a> · <a href="LICENSE">AGPL-3.0-only</a> · <a href="docs/SECURITY.md">Security</a> · <a href="https://app.lava.top/allotrope?tabId=about">Lava.top</a></p>

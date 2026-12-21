@@ -2,6 +2,8 @@
 
 ## [0.21.1] - 2026-12-21
 
+- [Release notes and upgrade instructions](RELEASE-0.21.1.md). Update all clients before saving shared GRPH drawings: the next binary write uses GRPH 2.0.
+- The display name is now Graphite. The plugin ID and installation folder remain `graphite-files`.
 - Show the Quick setup hint once on the first editable canvas, after paper selection if needed.
 - Wait 300 ms before the first welcome. Resume saved drafts and reopen setup immediately.
 

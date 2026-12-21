@@ -1,0 +1,36 @@
+name: Sync funding banner
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency: graphite-funding
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: master
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Import the verified WebP pair from one Graphite-Resources revision
+        run: python resources/funding/sync_funding.py
+      - run: python -m unittest discover -s resources/funding -v
+      - name: Publish the matching images and references together
+        run: |
+          git add -- docs/assets/funding README.md README.ru.md
+          git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Update Graphite funding progress'
+            git push origin HEAD:master
+          else
+            echo 'Both READMEs and the banner are current.'
+          fi

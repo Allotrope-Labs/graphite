@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 1000 1000" role="img"><title>Graphite</title><desc>CubePen: a nib passes through three sheets inside an open cube.</desc>
+<rect width="1000" height="1000" fill="#1d2021"/>
+  <g id="cube" transform="translate(500 500) scale(1.145) translate(-500 -572)" fill="none" stroke="#fbf1c7" stroke-width="14" stroke-linejoin="miter">
+    <path d="M164 378 500 184 836 378V766L500 960 164 766Z"/>
+    <path d="M164 378 274.84000000000003 442 500 312 725.16 442 836 378"/>
+    <path d="M274.84000000000003 442V702L500 832 725.16 702V442M500 832V960M274.84000000000003 702 500 572 725.16 702"/>
+  </g>
+  <g id="paper-and-pen" transform="translate(500 442) scale(1.053) translate(-500 -286)">
+    <g id="handle" fill="#fbf1c7" transform="translate(500 286) rotate(14)">
+      <path d="M-42 110H42L34 364 11 390H-11L-34 364Z" stroke="#1d2021" stroke-width="34"/>
+      <path d="M-42 110H42L34 364 11 390H-11L-34 364Z"/>
+      <path fill="#1d2021" d="M-22 152H-7L-10 340 -20 351Z"/>
+    </g>
+    <g id="sheets" transform="translate(500 286) scale(.93 .86) translate(-500 -306)" fill="#1d2021" stroke="#fbf1c7" stroke-width="23" stroke-linejoin="miter">
+      <path stroke="#1d2021" stroke-width="64" stroke-linejoin="round" d="M206 306 500 158c94 27 200 121 294 148v100L500 554c-94 -27 -200 -121 -294 -148Z"/>
+      <path d="M206 406c94 27 200 121 294 148l294 -148c-94 -27 -200 -121 -294 -148Z"/>
+      <path d="M206 356c94 27 200 121 294 148l294 -148c-94 -27 -200 -121 -294 -148Z"/>
+      <path d="M206 306c94 27 200 121 294 148l294 -148c-94 -27 -200 -121 -294 -148Z"/>
+    </g>
+    <g id="nib" fill="#fabd2f" transform="translate(500 286) rotate(14) scale(.91)">
+      <path stroke="#1d2021" stroke-width="54" stroke-linejoin="round" d="M0-283Q32-172 99-109Q48-68 44-34L-44 34V-19Q-44-65-99-109Q-32-172 0-283Z"/>
+      <path d="M0-283Q32-172 99-109Q48-68 44-34L-44 34V-19Q-44-65-99-109Q-32-172 0-283Z"/>
+      <path fill="#1d2021" d="M0-283 10-124H-10Z"/>
+      <circle fill="#1d2021" cy="-123" r="25"/>
+    </g>
+  </g>
+</svg>

@@ -2,6 +2,7 @@
   "name": "graphite-files",
   "version": "0.21.1",
   "private": true,
+  "license": "AGPL-3.0-only",
   "scripts": {
     "build": "bun scripts/build.js",
     "test:setup": "bun test ./scripts/menu-placement.test.js ./scripts/onboarding.test.js ./scripts/onboarding-lifecycle.test.js ./scripts/quick-setup.test.js",
