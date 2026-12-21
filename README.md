@@ -83,8 +83,8 @@ During the private beta, BRAT needs repository access. For manual installation, 
 Graphite is 100% free and licensed under AGPL-3.0-only. To bring native high-frequency pen performance to mobile devices, I need dedicated testing hardware and focused dev-sprint time. Toss a coin and add a platform tag to your donation comment to help accelerate the feature you care about. Every contribution matters. Thank you for staying with us. ::)
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/funding/d46f49af0ea9fb56-still.webp">
-  <img src="docs/assets/funding/d46f49af0ea9fb56-loop.webp" alt="Funding progress for Graphite Core, Android and iPad tracks" width="100%">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/funding/5da16a2b548ed00e-still.webp">
+  <img src="docs/assets/funding/5da16a2b548ed00e-loop.webp" alt="Funding progress for Graphite Core, Android and iPad tracks" width="100%">
 </picture>
 
 Support is voluntary. Graphite has one optional Lava.top button on the start screen, with animated feedback on activation, and no paywall restrictions.

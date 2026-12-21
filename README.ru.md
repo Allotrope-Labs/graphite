@@ -82,7 +82,7 @@
 
 Graphite полностью бесплатен и распространяется под AGPL-3.0-only. Чтобы принести на мобильные устройства нативную высокочастотную работу пера, мне нужны отдельное тестовое оборудование и сосредоточенное время dev-sprint. Подбросьте монетку и добавьте тег платформы в комментарий к переводу, чтобы ускорить важную для вас возможность. Важен каждый вклад. Спасибо, что остаётесь с нами. ::)
 
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/funding/d46f49af0ea9fb56-still.webp"><img src="docs/assets/funding/d46f49af0ea9fb56-loop.webp" alt="Прогресс поддержки направлений Core, Android и iPad" width="100%"></picture>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/funding/5da16a2b548ed00e-still.webp"><img src="docs/assets/funding/5da16a2b548ed00e-loop.webp" alt="Прогресс поддержки направлений Core, Android и iPad" width="100%"></picture>
 
 Поддержка добровольна. В Graphite есть только одна кнопка Lava.top с анимацией при нажатии на стартовом экране — никаких ограничений функций через оплату.
 
