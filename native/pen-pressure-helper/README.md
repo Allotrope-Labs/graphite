@@ -24,7 +24,9 @@ or Linux pen tests.
 
 In Graphite settings, **Оборудование → Давление пера** selects Pointer Events
 (the default), Automatic or Windows native. Automatic also uses Pointer Events.
-Only an explicit **Windows native** selection enables Raw Input pressure. Source
+Selecting **Windows Native** enables Raw Input pressure. On Windows, accepting
+first-run recommendations also selects it unless you chose another source.
+Skipping recommendations leaves the factory default in place. Source
 changes wait for idle input. The window shows the selected and last actual source, helper status,
 and a reconnect action. If native input is unavailable, Pointer Events remain active.
 

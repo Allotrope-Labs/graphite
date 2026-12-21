@@ -1,0 +1,20 @@
+{
+  "fps": 8,
+  "tracks": [
+    {
+      "tag": "#Core",
+      "raised": 0,
+      "goal": 350
+    },
+    {
+      "tag": "#Android",
+      "raised": 0,
+      "goal": 1000
+    },
+    {
+      "tag": "#iPad",
+      "raised": 0,
+      "goal": 1500
+    }
+  ]
+}

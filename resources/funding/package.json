@@ -1,0 +1,8 @@
+{
+  "name": "graphite-funding",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "scripts": { "render": "python generate_funding.py" },
+  "dependencies": { "sharp": "0.34.5" }
+}

@@ -1,0 +1,47 @@
+name: Update funding banner
+on:
+  push:
+    branches: [master]
+    paths: [resources/data/funding.json, 'resources/funding/**']
+  workflow_dispatch:
+    inputs:
+      core_amount:
+        description: 'Core total (USD, blank keeps current amount)'
+        type: string
+      android_amount:
+        description: 'Android total (USD)'
+        type: string
+      ipad_amount:
+        description: 'iPad total (USD)'
+        type: string
+
+permissions:
+  contents: write
+concurrency: graphite-funding
+jobs:
+  render:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --prefix resources/funding --no-audit --no-fund
+      - run: python resources/funding/generate_funding.py
+        env:
+          CORE_AMOUNT: ${{ inputs.core_amount }}
+          ANDROID_AMOUNT: ${{ inputs.android_amount }}
+          IPAD_AMOUNT: ${{ inputs.ipad_amount }}
+      - name: Publish the matching images and references together
+        run: |
+          git add resources/data/funding.json docs/assets/funding README.md README.ru.md
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Update Graphite funding progress'
+            git push origin HEAD:master
+          fi

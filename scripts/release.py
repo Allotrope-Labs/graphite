@@ -16,6 +16,7 @@ RUNTIME_FILES = (
 )
 NOTICE_FILES = ("docs/THIRD_PARTY_NOTICES.md", "DETEXIFY-ODbL.txt", "FEATHER-LICENSE.txt")
 INSTALL_FILES = RUNTIME_FILES + NOTICE_FILES + (
+    "LICENSE",
     "engine/recognition-subset.json",
     "native/pen-pressure-helper/Program.cs",
     "native/pen-pressure-helper/Lifetime.cs",
