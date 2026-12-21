@@ -1,4 +1,5 @@
 const { describe, test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { SettingsStore } = require("../src/settings/store");
 const { migrateSettings } = require("../src/settings/migrations");
 const { SCHEMA_VERSION, applyPatch, clone } = require("../src/settings/normalize");
@@ -10,8 +11,11 @@ describe('interface language',()=>{
     const path='Заметки/{0} · $& · {1:one|many}.md';
     const message=count=>tr('{0}: штрихов — {1}', '{1} {1:stroke|strokes} in {0}',path,count);
     try {
-      expect(migrateSettings({}).language).toBe('ru');
-      expect(migrateSettings({language:'invalid'}).language).toBe('ru');
+      expect(migrateSettings({}).language).toBe('en');
+      expect(migrateSettings({language:'invalid'}).language).toBe('en');
+      expect(migrateSettings({language:'invalid'},'ru').language).toBe('ru');
+      expect(migrateSettings({language:'en'},'ru').language).toBe('en');
+      setLanguage(undefined);expect(locale()).toBe('en-US');
       setLanguage('en');expect(locale()).toBe('en-US');
       expect(message(1)).toBe(`1 stroke in ${path}`);
       expect(message(0)).toBe(`0 strokes in ${path}`);
@@ -84,7 +88,7 @@ describe('pen keyboard learning',()=>{
 describe('pen edits on a shared settings file', () => {
   async function fixture() {
     const {PenFile} = require('../src/settings/pen-file');
-    const seed = clone(migrateSettings({}));
+    const seed = clone(migrateSettings({},'ru'));
     seed.penSettings.extension = {keep:true, message:'},\"width\":5', nested:[1, {value:'\\'}]};
     seed.penSettings.smoothing = 47;
     const disk = {text:JSON.stringify({note:'🖊', nested:{penSettings:{width:5}}, ...seed}, null, 2)
@@ -132,6 +136,52 @@ describe('pen edits on a shared settings file', () => {
     expect(parsed.extra).toEqual(extra);expect(parsed.symbols).toEqual(raw.symbols);
     expect(parsed.penSettings).toEqual({...raw.penSettings,width:4.25,smoothing:85});
     expect(disk.full).toBe(0);
+  });
+  async function calibratedSetup() {
+    const {store,disk}=await fixture(),raw=JSON.parse(disk.text);
+    delete raw.input;
+    raw.symbols.samples=[{id:'one',symbol:'*',strokes:[[[0,0,.4,0],[2,5,.6,10]]]}];
+    raw.appearance.extension={note:'"accent": null',padding:'x'.repeat(256*1024)};
+    raw.pressureSource='auto';
+    disk.text=JSON.stringify(raw,null,2);
+    const writes=[];
+    store.deviceStorage={scope:'device',write:data=>writes.push(data.values)};
+    await store.reload();
+    return {store,disk,writes,raw};
+  }
+  test('setup saves preserve calibration and device isolation across mixed resets, pen edits and reload',async()=>{
+    const {store,disk,writes,raw}=await calibratedSetup();
+    const samples=store.confirmed.symbols.samples;
+    await store.update({menuSide:'left',beginnerMode:false,pressureSource:'native','appearance.accent':'#abcdef',
+      'penDefaults.width':4.75,'input.profile':'wacom',onlineContentEnabled:true});
+    await store.update({'penSettings.smoothing':85});
+    await store.update(require('../src/quick-setup/modal').resetPatch(store.confirmed));
+    await store.update({'appearance.baseInk':'#001122',quickSetupEnabled:true});
+    await store.reload();
+    expect(disk).toMatchObject({full:0,writes:4});
+    const saved=JSON.parse(disk.text);
+    expect(saved.symbols).toEqual(raw.symbols);expect(saved.appearance.extension).toEqual(raw.appearance.extension);
+    expect(saved).not.toHaveProperty('input');expect(saved.pressureSource).toBe('auto');
+    expect(writes.at(-1)).toMatchObject({input:{profile:'wacom'},pressureSource:'pointer'});
+    expect(saved).toMatchObject({menuSide:'right',beginnerMode:true,onlineContentEnabled:true,quickSetupEnabled:true,
+      appearance:{accent:'#abcdef',baseInk:'#001122'},penDefaults:{width:4.75},penSettings:{width:4.75,smoothing:85}});
+    expect(store.confirmed.symbols.samples).toBe(samples);
+    expect(store.lastDisk).toEqual(saved);
+  });
+  test('mixed quick settings roll back locally on a concurrent edit or a failed shared write',async()=>{
+    const {store,disk,writes,raw}=await calibratedSetup();
+    const patch={menuSide:'left',pressureSource:'native'};
+    disk.text=JSON.stringify({...raw,menuSide:'left'});
+    await expect(store.update(patch,{expected:{menuSide:'right'}})).rejects.toMatchObject({code:'SETTINGS_CONFLICT'});
+    expect(writes.at(-1).pressureSource).toBe('pointer');expect(disk.writes).toBe(0);
+    disk.fail='before';
+    await expect(store.update({...patch,menuSide:'right'})).rejects.toThrow('disk full');
+    expect(writes.at(-1).pressureSource).toBe('pointer');
+    expect(store.confirmed).toMatchObject({menuSide:'left',pressureSource:'pointer'});
+    disk.fail=null;disk.text=JSON.stringify({...raw,menuSide:'left',smoothZoom:false});
+    await store.update({...patch,menuSide:'right'});
+    expect(writes.at(-1).pressureSource).toBe('native');
+    expect(JSON.parse(disk.text)).toMatchObject({smoothZoom:false,pressureSource:'auto',menuSide:'right'});
   });
   test('a second window changes the same length text before commit, guarded edits reject, independent edits rebase',async()=>{
     const {store,disk}=await fixture();
@@ -346,7 +396,7 @@ describe("confirmed settings coordinator",()=>{
     expect(store.readOnly).toBe(true);expect(store.value.zoomSpeed).toBe(3);expect(model.applied).toHaveLength(applied+2);
   });
   test("persistence consumers receive detached nested data and base-only changes refresh reset targets",async()=>{
-    const {applySettings}=require("../src/settings/apply"),initial=migrateSettings({}),calls={presentation:0,recognition:0,pen:0};
+    const {applySettings}=require("../src/settings/apply"),initial=migrateSettings({},'ru'),calls={presentation:0,recognition:0,pen:0};
     const plugin={settings:initial,app:{workspace:{getLeavesOfType:()=>[{view:{applyPreferences(){calls.presentation++;},engine:{configureRecognition(){calls.recognition++;}}}}]}},runtimeSymbolSettings:()=>{throw Error("cosmetic edits rebuilt symbols");},refreshPenSettings(){calls.pen++;}};
     const store=new SettingsStore({initial,write:async data=>{data.appearance.baseInk="#badbad";data.penDefaults.width=6;},onChange:value=>applySettings(plugin,value)});
     await store.initialize();await store.update({"appearance.accent":"#123456"});

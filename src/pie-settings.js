@@ -262,7 +262,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         onPresentationEnd: () => pad.classList.remove("is-pie"),
         onSectionChange: section => this.setStatus(section === "settings" ? tr("Альт. режим — выберите сектор. Отрыв подтверждает действие или закрепляет настройку.", "Alternate page · Choose a sector. Lift your pen to use the tool or keep the setting open.") : tr("Основной режим — выберите сектор.", "Main page · Choose a sector."))
       });
-      this.testPie.layer.style.zIndex = "10000";
+      this.testPie.layer.classList.add("is-test");
       this.testPie.onLayoutApplied=()=>this.refreshLayoutStatus();
 
       const pressureFor = (event) => {

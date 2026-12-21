@@ -1,5 +1,7 @@
 const {test,expect}=require('bun:test');
 const {OnboardingCoordinator}=require('../src/onboarding/coordinator');
+const {mountScreen}=require('../src/onboarding/screen');
+const {fixture}=require('./splash-fixture');
 const {makeView}=require('./view-fixture');
 const {fakeVault}=require('./fixtures/storage/vault');
 const {GraphiteEngine}=require('../engine');
@@ -22,6 +24,46 @@ function setup({fail=false,completed=false}={}){
 function view(id,file){return {id,file,contentEl:{ownerDocument:{}},closing:false,settingsContactBusy:()=>false,
   onWindowBlur(){},syncQuickSetup(){},restoreSetupFocus(){this.focused=true;},
   async resumeSetupOpen(intent){this.resumed=intent;this.documentLoaded=true;}};}
+
+async function openWelcome(saved=null){
+  const {coordinator,plugin}=setup(),{doc,parent,advance}=fixture();
+  const target={plugin,leaf:{},contentEl:parent,file:{path:'A.graphite'}};
+  plugin.app.workspace={activeLeaf:target.leaf};plugin.settings=plugin.settingsStore.confirmed;
+  coordinator.ui={screen:mountScreen,setIcon(){}};
+  coordinator.storage.read=async()=>saved;
+  await coordinator.initialize();coordinator.defer(target,target.file);
+  return {coordinator,target,doc,advance};
+}
+
+test('first welcome keeps the backdrop mounted for 300 ms and only then takes focus',async()=>{
+  const {coordinator,target,doc,advance}=await openWelcome(),screen=target.setupScreen;
+  advance(299);
+  expect(screen.containerEl.isConnected).toBe(true);expect(screen.contentEl.hidden).toBe(true);
+  expect(screen.welcome).toBeFalsy();expect(doc.activeElement).toBeFalsy();
+  advance(1);
+  expect(screen.contentEl.hidden).toBe(false);expect(screen.welcome.isConnected).toBe(true);
+  expect(doc.activeElement).toBe(screen.title);
+  coordinator.mount(target);
+  expect(target.setupScreen.welcome.isConnected).toBe(true);
+  coordinator.destroy();
+});
+
+test('closing before the welcome cancels its focus and preserves the delay for the next open',async()=>{
+  const {coordinator,target,doc,advance}=await openWelcome();
+  advance(60);coordinator.detach(target);advance(300);
+  expect(doc.activeElement).toBeFalsy();expect(doc.listenerCount()).toBe(0);
+  coordinator.defer(target,target.file);
+  expect(target.setupScreen.contentEl.hidden).toBe(true);
+  advance(300);expect(doc.activeElement).toBe(target.setupScreen.title);
+  coordinator.destroy();
+});
+
+test('a saved draft on the welcome page resumes immediately with its existing choices',async()=>{
+  const {coordinator,target}=await openWelcome({version:1,step:'welcome',values:{'input.profile':'wacom'}});
+  expect(target.setupScreen.welcome.isConnected).toBe(true);
+  expect(target.setupScreen.draft.value.input.profile).toBe('wacom');
+  coordinator.destroy();
+});
 
 test('pending views share one owner, transfer and release only current files',async()=>{
   const {coordinator,events}=setup(),file={path:'A.graphite'},a=view('a',file),b=view('b',file);
@@ -63,7 +105,6 @@ for(const recommended of [false,true])test(`completion waits for card exit and f
   drawn.resolve();expect(await finished).toBe(true);
   expect(screen.closed).toBe(true);expect(target.resumed.file).toBe(target.file);
   expect(coordinator.quickTip.pending).toBe(true);
-  expect(coordinator.quickTip.resumed.get(target)).toBe(target.file);
 });
 
 test('closing the owner during card exit skips its flourish and releases the remaining view',async()=>{
@@ -134,6 +175,7 @@ for(const fileView of [true,false])test(`${fileView?'FileView':'TextFileView'} d
   expect(v.engine.document).toBe(before);expect(v.inputBlocked()).toBe(true);
   await coordinator.finish(v,false);await opening;
   expect(mounts).toBe(1);expect(v.loadedFile).toBe(file);expect(v.documentLoaded).toBe(true);
+  expect(coordinator.quickTip.eligible(v)).toBe(true);
   expect(v.engine.document.canvas.mode).toBe('free-dots');expect(vault.writes).toEqual([]);
   await v.onUnloadFile(file);
 });

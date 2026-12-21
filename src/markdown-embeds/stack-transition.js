@@ -32,7 +32,7 @@ class StackTransition {
       group.removeAttribute("data-embed-id");
       const scroll = [];
       for (let n = 0; n < nodes.length; n++) {
-        const node = nodes[n], source = originals[n]; node.style.pointerEvents = "none";
+        const node = nodes[n], source = originals[n];
         if (source.scrollTop || source.scrollLeft) scroll.push([node, source.scrollTop, source.scrollLeft]);
         if (node.matches(".graphite-markdown-embed")) node.inert = true;
         if (node.matches("input, button, a, [tabindex]")) node.tabIndex = -1;
@@ -49,7 +49,7 @@ class StackTransition {
     const intersections = above.map(entry => { const b = bounds(entry.polygon); return { minX: Math.max(box.minX, b.minX), minY: Math.max(box.minY, b.minY), maxX: Math.min(box.maxX, b.maxX), maxY: Math.min(box.maxY, b.maxY) }; });
     const area = { minX: Math.min(...intersections.map(b => b.minX)) - padding, minY: Math.min(...intersections.map(b => b.minY)) - padding,
       maxX: Math.max(...intersections.map(b => b.maxX)) + padding, maxY: Math.max(...intersections.map(b => b.maxY)) + padding };
-    const rect = r.svg("rect", { x: area.minX, y: area.minY, width: area.maxX - area.minX, height: area.maxY - area.minY });
+    const rect = r.svg("rect", { class: "graphite-markdown-stack-sweep", x: area.minX, y: area.minY, width: area.maxX - area.minX, height: area.maxY - area.minY });
     clip.appendChild(rect); r.defs.appendChild(clip);
     const pageClip = r.svg("clipPath", { id: `${id}-page`, clipPathUnits: "userSpaceOnUse" });
     pageClip.appendChild(r.svg("polygon", { points: item.polygon.map(p => `${p.x},${p.y}`).join(" ") })); r.defs.appendChild(pageClip);
@@ -62,7 +62,6 @@ class StackTransition {
     const center = above.reduce((sum, entry) => { const b = bounds(entry.polygon); return { x: sum.x + (b.minX + b.maxX) / 2, y: sum.y + (b.minY + b.maxY) / 2 }; }, { x: 0, y: 0 });
     const dx = center.x / above.length - (box.minX + box.maxX) / 2, dy = center.y / above.length - (box.minY + box.maxY) / 2;
     const horizontal = Math.abs(dx) >= Math.abs(dy), edge = horizontal ? (dx >= 0 ? area.maxX : area.minX) : (dy >= 0 ? area.maxY : area.minY);
-    rect.style.transformOrigin = "0 0";
     // A singular zero-scale matrix is discrete in Chromium. Keep the final
     // sliver outside the page so the entire sweep remains interpolatable.
     const scale = .0001, shift = edge * (1 - scale);

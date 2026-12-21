@@ -308,8 +308,8 @@ class MarkdownEmbedRenderer {
       }
       if (item.inaccessible !== inaccessible) item.host.setAttribute("aria-hidden", String(inaccessible));
       item.inaccessible = inaccessible;
-      item.group.style.visibility = item.foldGeometry?.preview && inaccessible ||
-        concealed.some(card => !this.view.flashcards.transitions.has(card.id) && encloses(card.polygon, item.polygon)) ? "hidden" : "";
+      item.group.classList.toggle("graphite-embed-concealed", item.foldGeometry?.preview && inaccessible ||
+        concealed.some(card => !this.view.flashcards.transitions.has(card.id) && encloses(card.polygon, item.polygon)));
     }
     this.checkReadingViewport(viewport);
   }

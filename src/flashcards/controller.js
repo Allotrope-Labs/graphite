@@ -297,7 +297,7 @@ class FlashcardController {
         const group = this.doc.createElement("div"); group.className = "graphite-flashcard-control";
         const close = this.doc.createElement("button");
         close.className = "graphite-flashcard-close"; close.textContent = "×";
-        close.setAttribute("aria-label", tr("Скрыть ответ", "Hide answer")); close.setAttribute("title", tr("Скрыть ответ", "Hide answer"));
+        close.setAttribute("aria-label", tr("Скрыть ответ", "Hide answer"));
         close.type = "button"; group.appendChild(close);
         close.addEventListener("click", event => { if (event.detail === 0) this.hide(card.id); });
         this.controlsLayer.appendChild(group);

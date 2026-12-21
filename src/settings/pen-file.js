@@ -1,4 +1,5 @@
 const { tr } = require("../../engine/i18n");
+const { get, put } = require('./normalize');
 // UTF-16 offsets refer to the prepared string used for splicing. The exact
 // adapter text is retained separately for the comparison inside process().
 // Only scan new images, after JSON.parse has validated the full grammar.
@@ -43,6 +44,24 @@ function penOnly(paths) {
   return paths.length > 0 && paths.every(path => penKeys.some(key => path === `penSettings.${key}`));
 }
 
+// Only independent shared preferences can be spliced. Device fields never
+// enter this map; missing keys and migrations still need a full save.
+const setupKeys = new Set(['beginnerMode','canvasCursorStyle','menuSide','quickEditEnabled','quickSetupEnabled',
+  'newCanvasMode','onlineContentEnabled','tutorialSheetsAutoUpdate','onboardingState']);
+const setupGroups = new Map([['penDefaults',['width','smoothing']],['appearance',['accent','baseInk']]]);
+function preferenceSpans(text, offset, large) {
+  const spans = new Map();
+  // Traverse in file order so the same pass can adjust offsets after each edit.
+  for (const [key, span] of fields(text, offset)) {
+    if (large && setupKeys.has(key)) spans.set(key, span);
+    const childKeys = key === 'penSettings' ? penKeys : large && setupGroups.get(key);
+    if (childKeys) for (const [child, range] of fields(text, span.from)) {
+      if (childKeys.includes(child)) spans.set(`${key}.${child}`, range);
+    }
+  }
+  return spans;
+}
+
 // Obsidian pretty-prints every coordinate on a separate line. On Windows even
 // a single non-ASCII label can make encoding the entire file block the renderer.
 // Prepare once on load. Keep all tokens (including unknown large integers and
@@ -84,24 +103,26 @@ class PenFile {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(tr("Некорректный файл настроек Graphite", "Invalid Graphite settings file"));
     const large = text.length >= 256 * 1024 && (raw.symbols?.samples?.length || raw.symbols?.debugSamples?.length);
     const prepared = large ? text.slice(0,offset) + compactCalibration(text.slice(offset)) : text;
-    const pen = fields(prepared, offset).get('penSettings');
-    const spans = pen ? fields(prepared, pen.from) : new Map();
+    const spans = preferenceSpans(prepared, offset, large);
     this.image = { text, raw, spans, prepared };
     return raw;
   }
+  canCommit(paths) {
+    return !!this.image && paths.length > 0 && paths.every(path => this.image.spans.has(path));
+  }
   async commit(paths, next) {
-    const base = this.image;
-    const keys = new Set(paths.map(path => path.slice('penSettings.'.length)));
-    if (!base || [...keys].some(key => !base.spans.has(key))) return 'fallback';
+    if (!this.canCommit(paths)) return 'fallback';
+    const base = this.image, keys = new Set(paths);
     const source = base.prepared ?? base.text;
     let text = '', cursor = 0;
-    const spans = new Map(), penSettings = { ...base.raw.penSettings };
+    const spans = new Map(), raw = { ...base.raw };
     for (const [key, {from, to}] of base.spans) {
       text += source.slice(cursor, from);
       const start = text.length;
       if (keys.has(key)) {
-        penSettings[key] = next.penSettings[key];
-        text += JSON.stringify(penSettings[key]);
+        const value = get(next, key);
+        put(raw, key, value);
+        text += JSON.stringify(value);
       } else text += source.slice(from, to);
       spans.set(key, { from:start, to:text.length });
       cursor = to;
@@ -117,7 +138,7 @@ class PenFile {
         submitted = true;
         return text;
       });
-      if (!submitted || result !== text) throw new Error(tr("Не удалось подтвердить запись настроек пера", "Couldn’t confirm that your pen settings were saved."));
+      if (!submitted || result !== text) throw new Error(tr("Не удалось подтвердить запись настроек", "Couldn’t confirm that your settings were saved."));
     } catch (error) {
       if (conflict) return 'retry';
       if (!submitted) throw error;
@@ -131,7 +152,7 @@ class PenFile {
       if (actual === base.text) throw error;
       if (actual !== text) return 'retry';
     }
-    this.image = { text, spans, raw:{ ...base.raw, penSettings } };
+    this.image = { text, spans, raw };
     return 'saved';
   }
 }

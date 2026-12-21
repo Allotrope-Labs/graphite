@@ -251,14 +251,14 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if(before&&panel.animate&&!this.motionQuery.matches){
         const old=before.element;old.classList.add("graphite-settings-category-snapshot");
         const height=Math.max(before.rect?.height||0,panel.getBoundingClientRect?.().height||0),after=panel.getBoundingClientRect?.().height||0;
-        Object.assign(old.style,{position:"absolute",left:"0",top:`${this.work.scrollTop-before.scroll}px`,width:"100%",height:`${height}px`,margin:"0",pointerEvents:"none",zIndex:"2"});
+        Object.assign(old.style,{top:`${this.work.scrollTop-before.scroll}px`,height:`${height}px`});
         this.panelViewport.prepend(old);before.restoreScroll();
         this.categoryTransitionDepth=depth;
-        this.panelViewport.style.overflow="clip";
+        this.panelViewport.classList.add("graphite-height-transition");
         playMenuPageTransition(this,this.panelViewport,[
           {element:old,keyframes:[{opacity:1},{opacity:0}]},
           {element:this.panelViewport,keyframes:[{height:`${before.rect?.height||after}px`},{height:`${after}px`}]}
-        ],()=>{old.remove();this.panelViewport.style.overflow="";this.categoryTransitionDepth=0;});
+        ],()=>{old.remove();this.panelViewport.classList.remove("graphite-height-transition");this.categoryTransitionDepth=0;});
       }
     }
     ensurePanel(id) {
@@ -539,7 +539,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if(!before)return;
       const rect=viewport.getBoundingClientRect(),old=before.snapshot.element,next=this.calibrationPanels[id];
       if(!(before.rect.height>0&&rect.height>0))return;
-      Object.assign(old.style,{position:"absolute",left:"0",top:"0",width:`${before.rect.width}px`,height:`${before.rect.height}px`,margin:"0",transform:"none",translate:"0 0",opacity:"1",zIndex:"0",pointerEvents:"none"});
+      Object.assign(old.style,{width:`${before.rect.width}px`,height:`${before.rect.height}px`,transform:"",translate:"",opacity:""});
       viewport.insertBefore(old,viewport.firstChild);before.snapshot.restoreScroll();
       const direction=id==="recording"?1:-1,maxHeight=`${Math.max(before.rect.height,rect.height)}px`;
       this.calibrationTransitionDepth=depth;
@@ -641,6 +641,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     }
     resetCategory(category) {
       const patch = Object.fromEntries(schema.SETTINGS.filter(item => item.category === category).map(item => [item.id,item.default]));
+      if(category==='appearance')patch.language=null;
       if(category==="ergonomics")patch["symbols.enabled"]=patch["symbols.mode"]!=="off";
       if(category==="calibration"){patch["symbols.packs"]=[];patch["symbols.disabledCategories"]=[];patch["symbols.disabledSymbols"]=[];}
       return this.commit(patch);
@@ -650,7 +651,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         [tr("Сбросить", "Reset"),async () => {
           const defaults = normalizeSettings({});
           const patch = Object.fromEntries(schema.SETTINGS.map(item => [item.id,get(defaults,item.id)]));
-          Object.assign(patch,{penSettings:defaults.penSettings,pieLayout:defaults.pieLayout,alternativeMenus:defaults.alternativeMenus});
+          Object.assign(patch,{language:null,penSettings:defaults.penSettings,pieLayout:defaults.pieLayout,alternativeMenus:defaults.alternativeMenus});
           for (const key of ["mode","enabled","sensitivity","packs","disabledCategories","disabledSymbols","greek","gestureMode","standaloneBullets"]) patch[`symbols.${key}`] = defaults.symbols[key];
           if(await this.commit(patch)&&!this.closed){for(const [path,draft] of this.drafts){draft.base=clone(get(this.store.confirmed,path));draft.value=clone(draft.base);draft.dirty=draft.conflict=false;draft.render();}this.dismissPrompt();this.refresh();}
         }],[tr("Отменить", "Cancel"),() => this.dismissPrompt()]

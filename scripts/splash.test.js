@@ -1,4 +1,5 @@
 const { test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { SplashScreen, SPLASH_EXIT_MS } = require("../src/splash/screen");
 const { SplashInputGate } = require("../src/splash/input-gate");
 const { SPLASH_CATALOG, normalizeCatalog } = require("../src/splash/catalog");

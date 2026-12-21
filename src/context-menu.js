@@ -142,14 +142,13 @@ class ContextMenu {
     if (!(width > 0 && height > 0 && oldHeight > 0)) return;
     const borderX = parseFloat(style.borderLeftWidth) || 0, borderY = parseFloat(style.borderTopWidth) || 0,
       paddingX = parseFloat(style.paddingLeft) || 0, paddingY = parseFloat(style.paddingTop) || 0;
-    Object.assign(old.style, { position: "absolute", left: `${-borderX - paddingX}px`, top: `${-borderY - paddingY}px`, right: "auto", bottom: "auto",
-      width: `${width}px`, height: `${oldHeight}px`, minWidth: "0", minHeight: "0", maxWidth: "none", maxHeight: "none",
-      margin: "0", transform: "none", translate: "0 0", opacity: "1", clipPath: "none", boxShadow: "none", borderColor: "transparent", borderRadius: "0", zIndex: "0", pointerEvents: "none" });
+    Object.assign(old.style, { left: `${-borderX - paddingX}px`, top: `${-borderY - paddingY}px`,
+      width: `${width}px`, height: `${oldHeight}px`, maxHeight: "", transform: "", translate: "", opacity: "", clipPath: "" });
     // Freeze the destination layout while the outer shell grows or shrinks;
     // rows and text slide at their real size rather than being vertically scaled.
     const surfaceHeight = this.surface.getBoundingClientRect().height ?? Math.max(0, height - borderY -
       (parseFloat(style.borderBottomWidth) || 0) - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0));
-    this.surface.style.height = `${surfaceHeight}px`; this.surface.style.flex = "0 0 auto";
+    this.surface.style.height = `${surfaceHeight}px`; this.surface.classList.add("is-transitioning");
     this.viewport.insertBefore(old, this.surface); snapshot.restoreScroll();
     this.pageTransitionDepth = depth;
     const maxHeight = `${Math.max(oldHeight, height)}px`;
@@ -157,7 +156,7 @@ class ContextMenu {
       { element: this.element, keyframes: [{ height: `${oldHeight}px`, maxHeight, top: `${top + (before.top ?? top) - (rect.top ?? top)}px` }, { height: `${height}px`, maxHeight, top: `${top}px` }] },
       { element: this.surface, keyframes: [{ translate: `${direction * 100}% 0` }, { translate: "0% 0" }] },
       { element: old, keyframes: [{ translate: "0% 0", opacity: 1 }, { translate: `${-direction * 24}% 0`, opacity: .65 }] }
-    ], () => { old.remove(); this.surface.style.height = ""; this.surface.style.flex = ""; this.pageTransition = null; this.pageTransitionDepth = 0; });
+    ], () => { old.remove(); this.surface.style.height = ""; this.surface.classList.remove("is-transitioning"); this.pageTransition = null; this.pageTransitionDepth = 0; });
   }
   finishPageTransition() { finishMenuPageTransition(this.element); }
   back() {

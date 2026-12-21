@@ -123,7 +123,7 @@ class StrokeLinkNavigation {
     // layerize the paths above it on each camera move. Paint just the group
     // on the frame clock, preserving the blend of overlapping rectangles.
     const started=win.performance.now(),end=started+PULSE_MS;
-    layer.style.opacity='0';
+    layer.classList.add('is-pulsing');
     const pulse=time=>{
       if(this.highlight!==layer)return;
       this.highlightFrame=null;

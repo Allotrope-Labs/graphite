@@ -1,7 +1,10 @@
 const { tr } = require("../../engine/i18n");
 const {SetupHost}=require('../settings/setup-host');
 const onboarding=require('./pages');
-const {playMenuPageTransition,finishMenuPageTransition,playMenuEntrance,finishMenuEntrance}=require('../menu-motion');
+const {WELCOME}=require('./draft');
+const {showWelcome,playWelcomeTransition}=require('./welcome');
+const {cloneMenuSurface,playMenuPageTransition,finishMenuPageTransition,playMenuEntrance,finishMenuEntrance}=require('../menu-motion');
+const FIRST_WELCOME_DELAY_MS=300;
 
 function illustration(parent,d,cls) {
   const doc=parent.ownerDocument,make=tag=>doc.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -21,14 +24,33 @@ class SetupScreen extends SetupHost {
       this.contentEl.classList.add('is-waiting');this.el('h3',this.contentEl,'',tr("Первая настройка Graphite", "Welcome to Graphite"));
       this.button(this.contentEl,tr("Продолжить настройку", "Continue setup"),()=>coordinator.transfer(view),'graphite-setup-primary');return;
     }
-    const banner=this.banner=this.el('header',this.contentEl,'graphite-splash-banner graphite-setup-banner');
-    const line=this.el('div',banner,'graphite-setup-line');
-    this.el('strong',line,'',`Graphite · ${view.file.basename||view.file.name||view.file.path}`);
-    const button=(parent,label,activate,cls)=>this.button(parent,label,activate,cls,this.persistent);
-    this.recommend=button(line,tr("Продолжить с рекомендациями", "Finish with recommended settings"),()=>this.finish(true),'graphite-recommend');
+    this.recommend=this.button(this.contentEl,tr("Продолжить с рекомендациями", "Finish with recommended settings"),()=>this.finish(true),'graphite-recommend',this.persistent);
     const icon=this.el('span',this.recommend);this.setIcon(icon,'list-checks');this.recommend.prepend(icon);
     this.setIcon(this.el('span',this.recommend),'arrow-right');
-    this.recommend.title=tr("Сохраним ваши изменения и подберём остальные настройки.", "We’ll keep your choices and take care of the rest.")+(!this.draft.replay&&this.plugin.isWindowsNativeAvailable()?tr(" Если вы не выбрали источник давления, включится Windows Native.", " If you haven’t picked a pressure source, we’ll use Windows Native."):'');
+    this.recommend.setAttribute('aria-description',tr("Сохраним ваши изменения и подберём остальные настройки.", "We’ll keep your choices and take care of the rest.")+(!this.draft.replay&&this.plugin.isWindowsNativeAvailable()?tr(" Если вы не выбрали источник давления, включится Windows Native.", " If you haven’t picked a pressure source, we’ll use Windows Native."):''));
+    this.local=this.el('div',this.contentEl,'graphite-setup-status');
+    this.message=this.el('div',this.contentEl,'graphite-setup-status');this.message.setAttribute('role','alert');
+    this.lockCanvas();
+    if(coordinator.delayFirstWelcome && !this.draft.replay && this.draft.step===WELCOME){
+      // Keep the backdrop and input guard mounted, but don't focus a hidden card.
+      this.contentEl.hidden=true;
+      const timer=this.ownerWin.setTimeout(()=>{
+        coordinator.delayFirstWelcome=false;
+        this.contentEl.hidden=false;
+        this.show();
+      },FIRST_WELCOME_DELAY_MS);
+      this.persistent.push({destroy:()=>this.ownerWin.clearTimeout(timer)});
+    }else this.show();
+  }
+  show(){
+    this.render();playMenuEntrance(this,this.contentEl);
+  }
+  buildSteps(){
+    const {view}=this;
+    const button=(parent,label,activate,cls)=>this.button(parent,label,activate,cls,this.persistent);
+    const banner=this.banner=this.el('header',this.contentEl,'graphite-splash-banner graphite-setup-banner');
+    const line=this.line=this.el('div',banner,'graphite-setup-line');
+    this.el('strong',line,'',`Graphite · ${view.file.basename||view.file.name||view.file.path}`);
     const hero=this.el('div',banner,'graphite-setup-hero');
     // All titles contribute to the same track, including when large fonts wrap.
     this.slides=onboarding.pages.map(([title,caption,,path])=>{
@@ -43,21 +65,31 @@ class SetupScreen extends SetupHost {
     this.dots=onboarding.pages.map(([title],i)=>{const dot=button(progress,'',()=>this.navigate(i));dot.setAttribute('aria-label',`${i+1}. ${title}`);return dot;});
     this.stepText=this.el('span',progress);this.stepText.setAttribute('aria-live','polite');
     this.viewport=this.el('div',this.contentEl,'graphite-setup-viewport');
-    this.local=this.el('div',this.contentEl,'graphite-setup-status');
-    this.message=this.el('div',this.contentEl,'graphite-setup-status');this.message.setAttribute('role','alert');
-    const footer=this.el('footer',this.contentEl,'graphite-setup-actions');
-    this.back=button(footer,tr("Назад", "Back"),()=>this.draft.step?this.navigate(this.draft.step-1):this.escape());
+    this.contentEl.append(this.local,this.message);
+    const footer=this.footer=this.el('footer',this.contentEl,'graphite-setup-actions');
+    this.back=button(footer,tr("Назад", "Back"),()=>this.navigate(this.draft.step-1));
     this.reset=this.resetButton(footer,tr("Вернуть заводские значения на всех пяти шагах? Изменения применятся только после завершения настройки.", "Reset all five steps to their defaults? Your changes will take effect when you finish setup."),()=>{
-      this.draft.reset(this.plugin.isWindowsNativeAvailable());this.coordinator.persist();this.render();
+      this.draft.reset(this.plugin.isWindowsNativeAvailable());this.coordinator.persist();
+      // Refresh the existing page, including any unfinished numeric edit.
+      // Rebuilding it would also discard scroll position and the reset focus.
+      for(const entry of this.controls.values())if(entry.editing)entry.cancel();
+      this.updateNext();this.refresh();
       this.announce(tr("Параметры мастера сброшены.", "Setup is back to its defaults."));
     },this.persistent);
     this.next=button(footer,tr("Далее", "Next"),()=>this.retry!=null?this.finish(this.retry):this.draft.step===4?this.finish(false):this.navigate(this.draft.step+1),'graphite-setup-primary');
-    this.render();playMenuEntrance(this,this.contentEl);
+  }
+  updateNext(){
+    this.retry=null;
+    this.next.textContent=this.draft.step===4?tr("Погнали!", "Let’s go!"):tr("Далее", "Next");
   }
   warnLocal(){if(this.local)this.local.textContent=tr("Черновик доступен только до перезапуска Obsidian.", "This draft will be lost when you restart Obsidian.");}
   busy(value){
     this.contentEl.inert=value;this.contentEl.setAttribute('aria-busy',String(value));
-    if(value && this.next){this.settle();this.next.textContent=tr("Сохраняем…", "Saving…");}
+    if(value && this.recommend){
+      this.settle();
+      if(this.welcome)this.announce(tr("Сохраняем…", "Saving…"));
+      else this.next.textContent=tr("Сохраняем…", "Saving…");
+    }
   }
   escape(){this.coordinator.cancel(this.view);}
   valid(){
@@ -69,14 +101,40 @@ class SetupScreen extends SetupHost {
   }
   finish(recommended){if(this.valid())return this.coordinator.finish(this.view,recommended);}
   navigate(step){
-    if(this.draft.step===step || !onboarding.pages[step] || !this.valid())return;
-    const direction=Math.sign(step-this.draft.step);
-    this.draft.step=step;this.draft.visited=Math.max(step,this.draft.visited);this.coordinator.persist();this.render(direction);
-  }
-  render(direction){
+    if(this.draft.step===step || step!==WELCOME && !onboarding.pages[step] || !this.valid())return;
     this.settle();
-    this.clearPage();this.page?.remove();this.retry=null;this.announce('');
-    const {step,visited,replay}=this.draft,[,,build]=onboarding.pages[step];
+    const direction=Math.sign(step-this.draft.step);
+    const crossing=step===WELCOME || this.draft.step===WELCOME;
+    const previous=crossing && !this.motionQuery.matches && this.contentEl.animate?cloneMenuSurface(this.contentEl):null;
+    this.draft.step=step;this.draft.visited=Math.max(step,this.draft.visited);this.coordinator.persist();
+    this.render(true);
+    if(previous)playWelcomeTransition(this,previous);
+    else if(!crossing){
+      // Numbered steps share the banner and navigation. Only animate the new
+      // content, so form fields and preview menus never overlap between steps.
+      const {copy,art}=this.current;
+      playMenuPageTransition(this,this.viewport,[
+        ...[copy,this.page].map(element=>({element,keyframes:[{opacity:0,translate:`${direction*12}px 0`},{opacity:1,translate:'0 0'}]})),
+        {element:art,keyframes:[{opacity:0,translate:`${direction*16}px 0`,rotate:`${direction*4}deg`},{opacity:1,translate:'0 0',rotate:'0deg'}]}
+      ],()=>{});
+    }
+  }
+  render(focus=this.plugin.app.workspace.activeLeaf===this.view.leaf){
+    this.clearPage();this.page?.remove();this.page=null;this.announce('');
+    const {step,visited}=this.draft;
+    const welcome=step===WELCOME;
+    if(!welcome && !this.banner)this.buildSteps();
+    this.contentEl.classList.toggle('is-welcome',welcome);
+    for(const item of [this.banner,this.viewport,this.footer])if(item)item.hidden=welcome;
+    if(welcome){
+      showWelcome(this);this.refresh();
+      this.contentEl.scrollTop=0;
+      if(focus)this.title.focus({preventScroll:true});
+      return;
+    }
+    if(this.recommend.parentNode!==this.line)this.line.appendChild(this.recommend);
+    this.welcome?.remove();this.welcome=this.start=null;
+    const [,,build]=onboarding.pages[step];
     const current=this.current=this.slides[step];
     this.title=current.heading;
     for(const slide of this.slides){
@@ -85,27 +143,19 @@ class SetupScreen extends SetupHost {
     }
     this.stepText.textContent=tr("Шаг {0} из 5", "Step {0} of 5", step+1);
     this.dots.forEach((dot,i)=>{dot.disabled=i>visited;dot.setAttribute('aria-current',i===step?'step':'false');dot.classList.toggle('is-past',i<step);});
-    this.back.disabled=!step&&!replay;this.back.textContent=!step&&replay?tr("Отменить", "Cancel"):tr("Назад", "Back");
-    this.next.textContent=step===4?tr("Погнали!", "Let’s go!"):tr("Далее", "Next");
+    this.updateNext();
     this.page=this.el('div',this.viewport,'graphite-setup-page');this.page.dataset.step=String(step);
     build(this);this.refresh();
-    if(direction || this.plugin.app.workspace.activeLeaf===this.view.leaf)this.title.focus({preventScroll:true});
     this.contentEl.scrollTop=0;
-    // Retire the previous step before animating. Never put an outgoing clone
-    // of its text, preview menus or form fields over the new controls.
-    if(direction){
-      playMenuPageTransition(this,this.viewport,[
-        ...[current.copy,this.page].map(element=>({element,keyframes:[{opacity:0,translate:`${direction*12}px 0`},{opacity:1,translate:'0 0'}]})),
-        {element:current.art,keyframes:[{opacity:0,translate:`${direction*16}px 0`,rotate:`${direction*4}deg`},{opacity:1,translate:'0 0',rotate:'0deg'}]}
-      ],()=>{});
-    }
+    if(focus)this.title.focus({preventScroll:true});
   }
   settle(){
     finishMenuEntrance(this.contentEl);finishMenuPageTransition(this.viewport);
     this.controls.get('menuSide')?.component.finish();
   }
   failure(error,recommended){
-    this.stopFlourish?.();this.refresh();this.retry=recommended;this.next.textContent=tr("Повторить", "Try again");
+    this.stopFlourish?.();this.refresh();
+    if(!this.welcome){this.retry=recommended;this.next.textContent=tr("Повторить", "Try again");}
     this.announce(error.code==='SETTINGS_CONFLICT'?tr("Настройки изменились извне. Проверьте выбор и подтвердите повторно.", "Your settings changed elsewhere. Review your choices and confirm again."):tr("Не удалось сохранить настройки. Ваши изменения остались в черновике.", "Couldn’t save your settings. Your choices are still here in the draft."));
   }
   flourish(){
@@ -121,12 +171,19 @@ class SetupScreen extends SetupHost {
         delay:i===0?50:i===1?490:580+22*(i-2),easing:'ease-out',fill:'both'}));
     if(animations.length)animations.push(stage.animate([{opacity:0,translate:'0 6px'},{opacity:1,translate:'0 0'}],{duration:160,easing:'ease-out'}));
     return new Promise(resolve=>{
-      const stopDrawing=()=>{for(const animation of animations)animation.cancel();};
-      const finish=this.stopFlourish=()=>{
+      const stopDrawing=()=>{for(const animation of animations.splice(0))animation.cancel();};
+      const finish=()=>{
         this.ownerWin.clearTimeout(timer);this.motionQuery.removeEventListener('change',stopDrawing);
         stopDrawing();this.stopFlourish=null;resolve();
       };
-      const timer=this.ownerWin.setTimeout(finish,1400);this.motionQuery.addEventListener('change',stopDrawing);
+      const fade=()=>{
+        stopDrawing();
+        // Fade the opaque backdrop with the signature when returning to a live drawing.
+        const surface=this.draft.replay?this.containerEl:stage;
+        playMenuPageTransition(this,stage,[{element:surface,keyframes:[{opacity:1},{opacity:0}]}],finish);
+      };
+      const timer=this.ownerWin.setTimeout(fade,1200);this.motionQuery.addEventListener('change',stopDrawing);
+      this.stopFlourish=()=>{finishMenuPageTransition(stage);if(this.stopFlourish)finish();};
     });
   }
   leave(){

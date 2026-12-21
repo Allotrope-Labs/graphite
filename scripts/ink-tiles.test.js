@@ -89,6 +89,7 @@ test('bundled worker keeps isolated pressure dots, separate runs and canonical c
 // reset or in a different order, and timeouts do not need a real 10s wait.
 function fixture(){
   const timers=new Set(),frames=new Set(),sent=[],restored=[];
+  const classes=()=>{const names=new Set();return {add:name=>names.add(name),remove:name=>names.delete(name),contains:name=>names.has(name)};};
   const w={devicePixelRatio:1,Blob,URL,getComputedStyle:()=>({stopColor:'#aaaaaa'}),
     requestAnimationFrame(f){frames.add(f);return f;},cancelAnimationFrame(f){frames.delete(f);},
     setTimeout(f){timers.add(f);return f;},clearTimeout(f){timers.delete(f);},
@@ -96,13 +97,16 @@ function fixture(){
   const tick=()=>{const batch=[...frames];frames.clear();for(const fn of batch)fn((view.renderFrames.last||0)+10);};
   const node={strokes:[stroke('a'),stroke('b',600),stroke('c',1100)]},doc={nodes:[node]};
   const ink=new StrokeViewport(doc,()=>2),view={engine:{document:doc},viewportScheduler:{ink},zoom:1,
-    svg:{ownerDocument:{defaultView:w}},nodeGroup:{style:{opacity:'.8'},hasAttribute:()=>false},
+    svg:{ownerDocument:{defaultView:w}},nodeGroup:{style:{opacity:'.8'},classList:classes(),hasAttribute:()=>false},canvasOrigin:{x:0,y:0},
     nodeViewport:{order:new Map([[node,0]]),pinned:[]},renderFrames:new RenderFrames(w),
     inkPaints:{defs:{querySelector:()=>({})},bind(){}},cameraLayout:()=>({box}),syncNodeWindow:b=>restored.push(b)};
   const tiles=new InkTiles(view,'');tiles.bind(ink,'day');tiles.dpr=1;
   function show(){
-    tiles.canvas={style:{display:'block'}};tiles.drawnBox=box;tiles.showing=tiles.deferred=true;
-    tiles.opacity=view.nodeGroup.style.opacity;view.nodeGroup.style.opacity='0';
+    tiles.canvas={style:{},classList:classes()};tiles.ctx={clearRect(){},drawImage(){}};
+    const [tile]=tilesFor(box,1,1);tiles.cache.put(tile,bitmap());tiles.draw(box,[tile],1,1);tiles.deferred=true;
+    expect(tiles.canvas.classList.contains('is-visible')).toBe(true);
+    expect(view.nodeGroup.classList.contains('is-rasterized')).toBe(true);
+    expect(view.nodeGroup.style.opacity).toBe('.8');
   }
   function send(){
     tiles.request(tilesFor({...box,maxX:1536},1,3),[]);
@@ -147,7 +151,8 @@ test('worker timeout restores the current SVG before discarding the underlay',()
   const {tiles,view,send,show,restored,timers}=fixture(),worker=send();show();
   const canvas=tiles.canvas;timers.values().next().value();
   expect(restored).toEqual([box]);expect(view.nodeGroup.style.opacity).toBe('.8');
-  expect(canvas.style.display).toBe('none');expect(tiles.disabled).toBe(true);
+  expect(canvas.classList.contains('is-visible')).toBe(false);expect(tiles.disabled).toBe(true);
+  expect(view.nodeGroup.classList.contains('is-rasterized')).toBe(false);
   expect([worker.stopped,timers.size,tiles.inflight.size]).toEqual([true,0,0]);
 });
 
@@ -161,5 +166,5 @@ test('rapid appends stay above the old bitmap until a later overlapping owner fo
   const earlier={};view.nodeViewport.order.set(earlier,-1);
   ink.add(earlier,stroke('behind'),0,()=>2,true);
   expect(staged.length).toBe(0);expect(timers.size).toBe(0);expect(restored).toEqual([box]);
-  expect(view.nodeGroup.style.opacity).toBe('.8');
+  expect(view.nodeGroup.style.opacity).toBe('.8');expect(view.nodeGroup.classList.contains('is-rasterized')).toBe(false);
 });

@@ -2,12 +2,10 @@ const { tr } = require("../../engine/i18n");
 const {vaultLocalStorage}=require('../settings/storage');
 const {playMenuEntrance,finishMenuEntrance}=require('../menu-motion');
 
-// The views resumed at the end of onboarding already count as open. A real
-// unload (even followed by opening the same file) ends their exemption.
 class QuickSetupTip {
   constructor(app){
     this.storage=vaultLocalStorage(app,'graphite-files:quick-setup-tip:v1');
-    this.resumed=new WeakMap();this.writes=Promise.resolve();this.pending=false;
+    this.writes=Promise.resolve();this.pending=false;
   }
   async initialize(){
     try{this.pending=(await this.storage.read())===true;}catch{/* Optional device-local hint. */}
@@ -18,7 +16,7 @@ class QuickSetupTip {
     this.writes=this.writes.then(()=>this.storage.write(pending||null)).catch(()=>{});
   }
   eligible(view){
-    return this.pending && this.resumed.get(view)!==view.file && view.app.workspace.activeLeaf===view.leaf && !view.inputBlocked();
+    return this.pending && view.app.workspace.activeLeaf===view.leaf && !view.inputBlocked();
   }
   sync(view,button){
     if(!this.eligible(view) || button.cancelTip)return;

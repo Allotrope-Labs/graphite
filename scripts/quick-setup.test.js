@@ -39,27 +39,27 @@ test('a delayed local write cannot restore a dismissed tip after restart',async(
   const restart=new QuickSetupTip(app);await restart.initialize();expect(restart.pending).toBe(false);
 });
 
-test('the next active drawing consumes the saved tip only when the button is visible and usable',async()=>{
-  let stored=true,blocked=false,frame,shown=0,removed=0;
+test('the first active drawing consumes the saved tip only when the button is visible and usable',async()=>{
+  let stored=true,blocked=false,visible=false,frame,shown=0,removed=0;
   const doc=new EventTarget(),leaf={},file={},classes=new Set();
   doc.defaultView={requestAnimationFrame(fn){frame=fn;return 1;},cancelAnimationFrame(){frame=null;}};
   const app={workspace:{activeLeaf:leaf},loadLocalStorage:()=>stored,saveLocalStorage:(key,value)=>{stored=value;}};
   const tip=new QuickSetupTip(app);await tip.initialize();
-  const element={ownerDocument:doc,getClientRects:()=>[{}],classList:{add:s=>classes.add(s),remove:s=>classes.delete(s)}};
+  const element={ownerDocument:doc,getClientRects:()=>visible?[{}]:[],classList:{add:s=>classes.add(s),remove:s=>classes.delete(s)}};
   const button={element},view={app,leaf,file,loadedFile:file,documentLoaded:true,ready:true,quickButton:button,
     inputBlocked:()=>blocked,plugin:{settings:{onboardingState:'completed',quickSetupEnabled:true}},
     hudEl:{createDiv(){shown++;return {setAttribute(){},createEl(){},createSpan(){},remove(){removed++;}};}}};
-  tip.resumed.set(view,file);tip.sync(view,button);expect(frame).toBeUndefined();
-  view.file=view.loadedFile={};app.workspace.activeLeaf={};tip.sync(view,button);expect(frame).toBeUndefined();
+  app.workspace.activeLeaf={};tip.sync(view,button);expect(frame).toBeUndefined();
   app.workspace.activeLeaf=leaf;tip.sync(view,button);doc.hidden=true;frame();
   expect(tip.pending).toBe(true);doc.hidden=false;
+  tip.sync(view,button);frame();expect(tip.pending).toBe(true);visible=true;
   tip.sync(view,button);blocked=true;frame();expect(shown).toBe(0);blocked=false;
   tip.sync(view,button);button.cancelTip();expect(frame).toBeNull();expect(tip.pending).toBe(true);
   tip.sync(view,button);frame();await tip.writes;
   expect(classes.has('is-pointed')).toBe(true);expect(stored).toBeNull();
   doc.dispatchEvent(new Event('keydown'));doc.dispatchEvent(new Event('pointerdown'));
   expect(classes.size).toBe(0);expect(removed).toBe(1);
-  frame=null;tip.sync(view,button);expect(frame).toBeNull();expect(shown).toBe(1);
+  view.file=view.loadedFile={};frame=null;tip.sync(view,button);expect(frame).toBeNull();expect(shown).toBe(1);
 });
 
 test('one pen release plus its synthetic clicks cannot confirm twice, but a fresh tap or key can',()=>{

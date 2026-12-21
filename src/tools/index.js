@@ -162,7 +162,8 @@ class ToolHost {
       exit=tr(" · два нажатия {0}{1}: выход", " · Press {0}{1} twice to exit", singleButton(input)?'':tr("нижней кнопки пера / ", "the lower pen button or "), bindingLabel(input.lower));
     }
     element.textContent = tool ? `${tool.title} · ${message || tool.hint}${exit}` : "";
-    element.setAttribute("title", tool ? tr("{0}. Нажмите, чтобы вернуться к письму.", "{0}. Tap to go back to writing.", tool.title) : "");
+    if (tool) element.setAttribute("aria-description", tr("Нажмите, чтобы вернуться к письму.", "Tap to go back to writing."));
+    else element.removeAttribute("aria-description");
   }
 
   updateBBox() {
@@ -306,7 +307,7 @@ class ToolHost {
       if (preview) {
         for (const run of preview.runs || []) mountSpacingRun(run);
         for (const { layer, parent, before } of preview.placements) parent.insertBefore(layer, before);
-        for (const { layer } of preview.hidden) layer.style.visibility = "hidden";
+        for (const layer of preview.hidden) layer.classList.add("graphite-preview-source");
       }
     }
     if (!preview) {
@@ -338,7 +339,7 @@ class ToolHost {
           // moving/stationary fragments without splitting the real document.
           const paths = rendered.entries?.length === source.strokes.length && spacingPaths(this.view, session, rendered, original);
           for (const layer of paths ? [rendered.debugLayer] : [rendered.nodeLayer,rendered.debugLayer]) {
-            preview.hidden.push({layer,visibility:layer.style.visibility}); layer.style.visibility = "hidden";
+            preview.hidden.push(layer); layer.classList.add("graphite-preview-source");
           }
           const stationary = session.draftNodes.find(node => node.id === source.id);
           for (const [node,moving] of [[stationary,false],[original,true]]) {
@@ -480,7 +481,7 @@ class ToolHost {
       for (const path of paths) parent.insertBefore(path,group);
       group.remove();
     }
-    for (const {layer,visibility} of preview.hidden) layer.style.visibility = visibility || "";
+    for (const layer of preview.hidden) layer.classList.remove("graphite-preview-source");
   }
 
   clearTransformPreview({ rerender = false, camera = null } = {}) {
@@ -613,8 +614,6 @@ class ToolHost {
     if (!this.selectedHighlightIds.length || this.busy || !box) return;
     const size = 28/this.view.zoom, x = box.maxX+10/this.view.zoom, y = box.minY-size-8/this.view.zoom;
     const button = this.svg("g",{role:"button",tabindex:0,"aria-label":tr("Удалить пометку", "Remove mark"),"data-highlight-delete":"true","pointer-events":"all"});
-    button.style?.setProperty("pointer-events","all");
-    button.style?.setProperty("touch-action","none");
     button.appendChild(this.svg("rect",{x,y,width:size,height:size,rx:5/this.view.zoom,
       fill:"var(--graphite-surface, white)",stroke:"var(--graphite-text, #333)","stroke-width":1/this.view.zoom}));
     const text = this.svg("text",{x:x+size/2,y:y+size*.72,"text-anchor":"middle",fill:"var(--graphite-text, #333)","font-size":22/this.view.zoom});

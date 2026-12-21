@@ -17,9 +17,9 @@ const catalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   news: [
-    { id: "release-0.21.0", version: "0.21.0", title: tr("Начало работы", "Getting started"),
+    { id: "release-0.21.1", version: "0.21.1", title: tr("Начало работы", "Getting started"),
       summary: tr("Настройка пера, внешнего вида и стороны меню.", "Set up your pen, choose your colors, and put menus within reach."), icon: "news.release",
-      action: { type: "release", releaseId: "0.21.0" } },
+      action: { type: "release", releaseId: "0.21.1" } },
     { id: "appearance-0.18.7", version: "0.18.7", title: tr("Ваши цвета и почерк", "Your ink, your style"),
       summary: tr("Акцент интерфейса, чернила и параметры пера.", "Pick an accent, choose your ink, and fine-tune your pen."), icon: "news.release",
       action: { type: "settings", category: "appearance" } },
@@ -28,6 +28,11 @@ const catalog = localized(() => ({
       action: { type: "settings", category: "pie" } }
   ],
   releases: {
+    "0.21.1": { title: tr("Начало работы", "Getting started"), version: "0.21.1",
+      intro: tr("При первом запуске приветствие появится после короткой паузы.", "The first welcome screen appears after a short pause."),
+      sections: [{ title: tr("Быстрая настройка", "Quick setup"), items: [
+        tr("На первом готовом холсте подсказка укажет на кнопку над масштабом. Нажмите её, чтобы настроить управление.", "When your first canvas is ready, a hint points to the button above the zoom indicator. Select it to adjust your controls.")
+      ] }] },
     "0.21.0": { title: tr("Начало работы", "Getting started"), version: "0.21.0",
       intro: tr("При первом открытии рисунка в новом хранилище Graphite поможет настроить перо и холст.", "The first time you open a drawing in a new vault, Graphite will help you get your pen and canvas feeling just right."),
       sections: [{ title: tr("Попробуйте на своём рисунке", "Try it on your canvas"), items: [

@@ -76,7 +76,7 @@ class SpacingGuides {
     const angle = ["left", "right"].includes(session.direction) ? 90 : 0;
     if (angle !== this.angle) for (const { rotation } of this.lines) rotation.style.transform = `rotate(${angle}deg)`;
     if (this.angle === null) {
-      this.crosshair.style.opacity = "0";
+      this.crosshair.classList.add("is-settled");
       this.animate(this.crosshair, [{ opacity:1, transform:"scale(1)" }, { opacity:0, transform:"scale(.65)" }], GUIDE_MOTION.settle);
       for (const { reveal } of this.lines) {
         reveal.setAttribute("opacity", 1);

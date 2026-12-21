@@ -42,20 +42,31 @@ function applyUIAccent(element,raw) {
 }
 const documents = new WeakMap();
 function retainDocumentAppearance(doc,owner,raw) {
-  if(!doc?.head)return;
+  const body=doc?.body;if(!body?.style)return;
   let entry=documents.get(doc);
-  if(!entry){const style=doc.createElement("style");style.dataset.graphiteAppearance="true";doc.head.appendChild(style);entry={style,owners:new Map()};documents.set(doc,entry);}
+  if(!entry){entry={owners:new Map()};documents.set(doc,entry);}
   entry.owners.set(owner,raw);
   if(entry.applied&&entry.raw===raw)return;
   entry.applied=true;entry.raw=raw;
   const value=normalizeAppearance(raw),accent=value.accent?.role==="accent"?null:colorCSS(value.accent);
-  const scopes=".graphite-view-content,.graphite-pie-layer,.graphite-settings-modal,.graphite-settings-overlays,.graphite-option-list,.graphite-context-menu,.graphite-color-picker,.graphite-color-picker.graphite-pen-settings-color,.graphite-pen-panel,.graphite-pen-settings-popover,.graphite-pen-type-list,.graphite-alternative-menu,.graphite-tag-picker,.graphite-link-menu,.graphite-menu-exit";
-  const css=`${scopes}{${accent?`--interactive-accent:${accent};--interactive-accent-hover:${accent};--text-accent:${accent};`:""}--graphite-accent-ink:${colorCSS(value.accentInk)};}`;
-  if(entry.style.textContent!==css)entry.style.textContent=css;
+  // Menus can be mounted outside the view. Only publish Graphite variables
+  // here; the host's own accent is overridden inside Graphite surfaces only.
+  if(entry.accent!==accent){
+    entry.accent=accent;
+    if(accent)body.style.setProperty("--graphite-document-accent",accent);
+    else body.style.removeProperty?.("--graphite-document-accent");
+    body.classList.toggle("graphite-custom-accent",!!accent);
+  }
+  const ink=value.accentInk?.role==="accent"&&accent?accent:colorCSS(value.accentInk);
+  if(entry.ink!==ink){entry.ink=ink;body.style.setProperty("--graphite-accent-ink",ink);}
 }
 function releaseDocumentAppearance(doc,owner) {
   const entry=documents.get(doc);if(!entry)return;
   entry.owners.delete(owner);
-  if(!entry.owners.size){entry.style.remove();documents.delete(doc);}else{const [other,value]=[...entry.owners].at(-1);retainDocumentAppearance(doc,other,value);}
+  if(entry.owners.size){const [other,value]=[...entry.owners].at(-1);retainDocumentAppearance(doc,other,value);return;}
+  doc.body.classList.remove("graphite-custom-accent");
+  doc.body.style.removeProperty?.("--graphite-document-accent");
+  doc.body.style.removeProperty?.("--graphite-accent-ink");
+  documents.delete(doc);
 }
 module.exports={APPEARANCE_DEFAULTS,PIE_COLOR_KEYS,PIE_FALLBACKS,normalizeAppearance,pieColor,applyAppearanceCSS,applyUIAccent,retainDocumentAppearance,releaseDocumentAppearance};

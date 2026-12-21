@@ -17,6 +17,7 @@ class OnboardingCoordinator {
       return;
     }
     try {this.saved=await this.storage.read();} catch {this.localError=true;}
+    this.delayFirstWelcome=!this.saved;
   }
   persist(value=this.draft.serialize()) {
     if(this.draft?.replay)return;
@@ -105,10 +106,7 @@ class OnboardingCoordinator {
       view.setupScreen.destroy();view.setupScreen=null;
       if(view.closing || this.plugin.unloading || view.file!==intent.file)continue;
       if(draft.replay)view.restoreSetupFocus();
-      else {
-        this.quickTip.resumed.set(view,intent.file);
-        void view.resumeSetupOpen(intent).catch(error=>console.error('Graphite: deferred open',error));
-      }
+      else void view.resumeSetupOpen(intent).catch(error=>console.error('Graphite: deferred open',error));
     }
     return true;
   }

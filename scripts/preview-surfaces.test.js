@@ -1,4 +1,5 @@
 const { test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { GraphiteEngine } = require("../engine");
 const { createStroke } = require("../engine/geometry");
 const { ContentReservePanel } = require("../src/content-reserves/panel");
@@ -268,10 +269,12 @@ test("reserve preview preserves actual handwriting/base width and combines resto
   const markPath = panel.previewHighlights.children[0];
   expect(markPath.attributes).toMatchObject({ fill: HIGHLIGHT_COLOR, opacity: String(HIGHLIGHT_OPACITY), stroke: "none" });
   expect(markPath.attributes.d).toBe(highlightCoverage(engine.highlights.all, { includeReserves: true }).d);
-  expect(h.view.highlightRenderer.path.style.visibility).toBe("hidden");
+  expect(h.view.highlightRenderer.path.classList.contains("graphite-preview-source")).toBe(true);
+  expect(h.view.highlightRenderer.path.style.visibility).toBe("visible");
   expect(h.view.svg.children.indexOf(h.view.highlightGroup)).toBeLessThan(h.view.svg.children.indexOf(h.view.nodeGroup));
   expect(engine.serialize()).toBe(before); expect(engine.history.undoCount).toBe(history);
   panel.clearPreview(); expect(h.view.highlightRenderer.path.style.visibility).toBe("visible"); expect(h.view.highlightGroup.children).toEqual([h.view.highlightRenderer.path]);
+  expect(h.view.highlightRenderer.path.classList.contains("graphite-preview-source")).toBe(false);
 });
 
 test("reserve preview transforms its full marker footprint once, respects other placements and closed archived answers", () => {

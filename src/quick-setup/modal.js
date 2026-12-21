@@ -14,8 +14,6 @@ class QuickSetup extends SetupHost {
   constructor(view,ui) {
     super(view,ui);
     this.contentEl.setAttribute('aria-label',tr("Быстрая настройка", "Quick setup"));
-    this.locked=[view.scrollEl,view.bottomBar].map(node=>[node,node.inert]);
-    for(const [node] of this.locked)node.inert=true;
     const header=this.el('header',this.contentEl,'graphite-setup-line graphite-quick-header');
     const icon=this.el('span',header);this.setIcon(icon,'sliders-horizontal');
     this.el('h2',header,'',tr("Быстрая настройка", "Quick setup"));
@@ -33,7 +31,7 @@ class QuickSetup extends SetupHost {
       this.previous=store.confirmed;this.refresh();
       this.done.disabled=this.reset.disabled=!!(store.readOnly || store.pending.length);
     });
-    this.cross.focus({preventScroll:true});playMenuEntrance(this,this.contentEl);
+    this.cross.focus({preventScroll:true});this.lockCanvas();playMenuEntrance(this,this.contentEl);
   }
   async applyReset(){
     const value=this.store.confirmed;
@@ -56,7 +54,6 @@ class QuickSetup extends SetupHost {
   close(){
     if(this.closed)return;
     this.view.quickSetup=null;super.destroy();
-    for(const [node,inert] of this.locked)node.inert=inert;
     if(!this.view.closing && this.plugin.app.workspace.activeLeaf===this.view.leaf)this.view.scrollEl.focus({preventScroll:true});
   }
 }

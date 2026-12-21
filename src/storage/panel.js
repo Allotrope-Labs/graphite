@@ -58,7 +58,7 @@ function mountStorage(modal,panel){
   function describe(){
     if(!file)return;
     const s=view.file===file?view.session:null;
-    const parts=file.path.split('/');heading.textContent=parts.pop();heading.title=file.path;
+    const parts=file.path.split('/');heading.textContent=parts.pop();heading.setAttribute('aria-description',file.path);
     meta.textContent=[labels[modeOf(s)],size(file.stat?.size),parts.join('/')].filter(Boolean).join(' · ');
     state.textContent=s?.conflict?tr("Конфликт версий", "Version conflict"):view.lastSaveError?tr("Ошибка записи", "Save failed"):view.saveTask?tr("Сохранение…", "Saving…"):
       view.dirty?tr("Есть изменения", "Unsaved changes"):s?.readOnly||!s?tr("Только чтение", "Read-only"):tr("Сохранено", "Saved");

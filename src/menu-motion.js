@@ -49,11 +49,11 @@ function cloneMenuSurface(element) {
 
 // One timeline owns the slide and shell geometry. Retiring any part retires
 // the whole transition; no visual clone ever owns input or document state.
-function playMenuPageTransition(view, element, effects, cleanup) {
+function playMenuPageTransition(view, element, effects, cleanup, motion = MENU_PAGE_MOTION) {
   finishMenuPageTransition(element);
   if (view.motionQuery?.matches || effects.some(effect => !effect.element.animate)) { cleanup(); return; }
   const doc = element.ownerDocument, win = doc.defaultView, preference = view.motionQuery;
-  const animations = effects.map(effect => effect.element.animate(effect.keyframes, MENU_PAGE_MOTION));
+  const animations = effects.map(effect => effect.element.animate(effect.keyframes, motion));
   let timer;
   const finish = () => {
     if (pages.get(element) !== finish) return;
@@ -72,9 +72,9 @@ function playMenuPageTransition(view, element, effects, cleanup) {
     if (pages.get(element) !== finish) return;
     const running = animations.filter(animation => animation.playState && animation.playState !== "finished");
     if (doc.visibilityState === "hidden" || !running.length) finish();
-    else timer = win.setTimeout(settle, Math.max(16, ...running.map(animation => MENU_PAGE_MOTION.duration - (animation.currentTime || 0))));
+    else timer = win.setTimeout(settle, Math.max(16, ...running.map(animation => motion.duration - (animation.currentTime || 0))));
   };
-  timer = win.setTimeout(settle, MENU_PAGE_MOTION.duration);
+  timer = win.setTimeout(settle, motion.duration);
   return finish;
 }
 
@@ -141,6 +141,16 @@ function finishMenuExits(view, owner) {
   for (const exit of [...(exits.get(view)?.values() || [])]) if (!owner || exit.owner === owner) exit.finish();
 }
 
+// A snapshot may carry the sampled transform and size limits of a live menu.
+// Clear them before applying its already transformed viewport rectangle.
+function positionMenuExit(shell, rect, clipPath, zIndex) {
+  shell.classList.add("graphite-menu-exit", "graphite-fixed-exit");
+  shell.setAttribute("data-graphite-ui", "true");
+  Object.assign(shell.style, { left: `${rect.left}px`, top: `${rect.top}px`, right: "", bottom: "",
+    width: `${rect.width ?? rect.right - rect.left}px`, height: `${rect.height ?? rect.bottom - rect.top}px`,
+    minWidth: "", minHeight: "", maxWidth: "", maxHeight: "", transform: "", transformOrigin: "", translate: "", scale: "", clipPath, zIndex });
+}
+
 // The live menu is retired synchronously. Only an inert screen-space snapshot
 // fades, so the next writing contact never waits for the visual animation.
 function playMenuExit(view, element, { owner = element, popout = false, zIndex = popout ? "10001" : "1003", mount } = {}) {
@@ -154,11 +164,8 @@ function playMenuExit(view, element, { owner = element, popout = false, zIndex =
   // inert snapshots finish independently; ordinary root menus still retarget.
   if (!popout) finishMenuExits(view);
   finishMenuMotion(element);
-  shell.classList.add("graphite-menu-exit"); shell.setAttribute("data-graphite-ui", "true");
-  Object.assign(shell.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, right: "auto", bottom: "auto",
-    width: `${rect.width ?? rect.right - rect.left}px`, height: `${rect.height ?? rect.bottom - rect.top}px`,
-    minWidth: "0", minHeight: "0", maxWidth: "none", maxHeight: "none", margin: "0", boxSizing: "border-box",
-    transform: "none", transformOrigin: "50% 50%", translate: "0 0", scale: "1", opacity, clipPath, zIndex, pointerEvents: "none" });
+  positionMenuExit(shell, rect, clipPath, zIndex);
+  shell.style.opacity = opacity;
   if (popout) shell.style.setProperty("--interactive-accent", style.getPropertyValue("--interactive-accent"));
   (mount || view?.overlayHost || doc.body).appendChild(shell);
   snapshot.restoreScroll();
@@ -186,4 +193,4 @@ function playMenuExit(view, element, { owner = element, popout = false, zIndex =
 }
 
 module.exports = { MENU_MOTION, MENU_POPOUT_MOTION, MENU_EXIT_MOTION, MENU_POPOUT_EXIT_MOTION, MENU_PAGE_MOTION, playMenuEntrance, finishMenuEntrance, playMenuExit, finishMenuExits,
-  cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition, finishMenuMotion };
+  cloneMenuSurface, positionMenuExit, playMenuPageTransition, finishMenuPageTransition, finishMenuMotion };

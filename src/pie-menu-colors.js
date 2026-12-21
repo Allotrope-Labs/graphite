@@ -36,7 +36,7 @@ class PieMenuColors {
     divider.style.stroke = previous;
     const reveal = this.view.doc.createElementNS(SVG_NS, "path");
     for (const [name, value] of Object.entries({ class: "graphite-pie-separator graphite-pie-separator-color-wipe", d: divider.getAttribute("d"), pathLength: 1 })) reveal.setAttribute(name, String(value));
-    Object.assign(reveal.style, { stroke: color, strokeDasharray: "1 1", strokeLinecap: "round", pointerEvents: "none" });
+    reveal.style.stroke = color;
     petal.artwork.insertBefore(reveal, petal.rim);
     const animation = reveal.animate([
       { strokeDashoffset: 1, strokeWidth: 1.8 },

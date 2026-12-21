@@ -4,9 +4,9 @@ const { playMenuPageTransition, finishMenuPageTransition } = require("../menu-mo
 // caller then measures the new content in normal flow, even on reversal.
 function animateHeight(modal,element,before,after,settle) {
   if(modal.motionQuery.matches||!element.animate||before===after){settle();return;}
-  element.style.overflow="clip";
+  element.classList.add("graphite-height-transition");
   playMenuPageTransition(modal,element,[{element,keyframes:[{height:`${before}px`},{height:`${after}px`}]}],()=>{
-    element.style.overflow="";settle();
+    element.classList.remove("graphite-height-transition");settle();
   });
 }
 

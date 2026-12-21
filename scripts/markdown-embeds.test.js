@@ -1,4 +1,5 @@
 const { describe, test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { GraphiteEngine } = require("../engine");
 const { createStroke, bboxOfStrokes } = require("../engine/geometry");
 const { pruneStrokeLinks } = require("../engine/stroke-links");
@@ -323,7 +324,8 @@ describe("Markdown source filename header", () => {
     const title = header({ path: "Notes\\<Заметка & имя>.MD" });
     title.element.width = 300; title.measure.width = 180; title.refresh();
     expect(title.text.textContent).toBe("<Заметка & имя>.md");
-    expect(title.element.title).toBe("Notes\\<Заметка & имя>.MD");
+    expect(title.element.title).toBeFalsy();
+    expect(title.element.attributes["aria-description"]).toBe("Notes\\<Заметка & имя>.MD");
     expect(title.element.attributes["aria-label"]).toBe("Файл: <Заметка & имя>.md");
     expect(title.measure.attributes["aria-hidden"]).toBe("true");
     expect(() => title.destroy()).not.toThrow();

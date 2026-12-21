@@ -15,7 +15,7 @@ function choices(host,path,labels,cls) {
 function hardware(h){
   const buttons=choices(h,'input.profile',[tr("Универсальный", "Universal"),'Huion','Wacom','Surface',tr("Одна кнопка", "One button")],'graphite-profiles');
   buttons.forEach((button,i)=>{
-    button.title=Object.values(PROFILES)[i];button.setAttribute('aria-label',button.title);
+    button.setAttribute('aria-label',Object.values(PROFILES)[i]);
     const icon=h.el('span',button);h.setIcon(icon,['pen-tool','tablet','tablet','monitor','pen-line'][i]);button.prepend(icon);
   });
   h.bindings();h.pressure();h.control('pieMenu.huionFix',h.conditional(v=>v.input.profile==='huion'));
@@ -51,9 +51,14 @@ function online(h){
   function toggle(parent,id,label,desc){
     const setting=settingRow(h.Setting,parent,label,desc,'boolean');setting.settingEl.dataset.setting=id;
     setting.addToggle(t=>{
-      t.toggleEl.querySelector('input')?.setAttribute('aria-label',label);
+      const checkbox=t.toggleEl.querySelector('input');checkbox?.setAttribute('aria-label',label);
       t.onChange(value=>{if(h.store.value[id]!==value)void h.commit({[id]:value});});
-      h.renderers.push(v=>t.setValue(id==='tutorialSheetsAutoUpdate'?v.onlineContentEnabled && v[id]:v[id]));
+      h.renderers.push(v=>{
+        const checked=id==='tutorialSheetsAutoUpdate'?v.onlineContentEnabled && v[id]:v[id];
+        t.setValue(checked);
+        // Obsidian updates the switch styling, but not the native checkbox on reset.
+        if(checkbox)checkbox.checked=checked;
+      });
     });
   }
   toggle(h.page,'onlineContentEnabled',tr("Расширенный онлайн-контент", "Online extras"),tr("Новости Graphite, новые гайды и обновления.", "Get Graphite news, fresh guides, and updates."));

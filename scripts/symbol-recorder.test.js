@@ -1,4 +1,5 @@
 const { test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const fs = require("fs"), vm = require("vm"), path = require("path");
 const { createRequire } = require("module");
 const { normalizeSymbolSettings, cleanSample } = require("../engine/symbol-templates");

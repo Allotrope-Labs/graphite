@@ -1,4 +1,5 @@
 const {test,expect}=require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const {normalizePieLayout,layoutSectors,DEFAULT_LAYOUT}=require("../src/pie-layout");
 const {PressurePieMenu,PIE_GEOMETRY,PIE_DEFAULTS}=require("../src/pie-menu");
 function menu(layout){

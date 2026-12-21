@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.ru.md">Русский</a><br>
-  Private development · v0.21.0 · Obsidian 1.5+ · Built with Bun
+  Private development · v0.21.1 · Obsidian 1.5+ · Built with Bun
 </p>
 
 ---
@@ -68,11 +68,13 @@ links or converting to JSON preserves v7. Older readers need the verified
 ## Project status
 
 Graphite is under active private development. The current plugin version is
-**0.21.0**, with **Obsidian 1.5.0** as the declared minimum version.
+**0.21.1**, with **Obsidian 1.5.0** as the declared minimum version.
 
 - The installed plugin is currently named **Graphite Files**; its ID and folder
   are `graphite-files`. The product and repository are called **Graphite**.
-- Much of the current plugin interface and command names are in Russian.
+- Graphite uses Russian when Obsidian is in Russian and English otherwise.
+  Choose a language under **Appearance → Interface language** to override this
+  for the vault. Reset the setting to follow Obsidian again.
 - The current build targets desktop Obsidian (`isDesktopOnly: true`). Electron
   uses an embedded Chromium worker; macOS and Linux use standard Pointer Events
   for pen input, while Windows can also use Raw Input.
@@ -153,16 +155,17 @@ and offline converter.
 
 ## Getting started
 
-The first drawing in a new vault opens a five-step setup wizard: pen and tablet,
-writing aids and paper, appearance, menu placement, and optional online content.
-Finish with **Погнали!** or choose **Продолжить с рекомендациями** on any step.
+The first drawing in a new vault opens a welcome screen. Choose **Start setup**
+for five steps: pen and tablet, writing aids and paper, appearance, menu placement,
+and optional online content. Select **Let’s go!** at the end, or **Finish with
+recommended settings** on the welcome screen or at any step.
 Recommendations keep your choices and select Windows Native on Windows if you
 haven't picked a pressure source. Online options start off and make no downloads.
 If you close the tab, Graphite saves your progress locally and resumes on the same
 step. Settings take effect when you finish. Existing vaults skip the wizard.
 
-Try **Быстрая настройка** above the zoom indicator while you write. The next
-time you open a drawing, a hint points to this button. Use **Я готов → Уверен?**
+Try **Быстрая настройка** above the zoom indicator while you write. A one-time
+hint points to this button as soon as your first canvas is ready. Use **Я готов → Уверен?**
 to hide it. Under **Гайды и начало работы** in Graphite settings you can bring
 the button back or run setup again. See the [settings guide](docs/SETTINGS.md).
 
@@ -259,8 +262,9 @@ the factory profile, device storage and compatibility details.
 
 ### Make room
 
-Choose **Раздвинуть**, touch the canvas at the spacing boundary, and drag right,
-left, down or up. The preview includes offscreen content, wet ink and compiled
+Choose **Split Tool**, touch the canvas at the spacing boundary, and drag right,
+left, down or up. The instructions appear on the button at the bottom of the
+canvas. Tap it to return to writing. The preview includes offscreen content, wet ink and compiled
 fields. Direction can change during the same gesture; stable axis tracking keeps
 small sideways drift from switching it accidentally. Guides show the original
 boundary and the current displacement.
@@ -296,9 +300,8 @@ Toggling does not change drawing data, Undo, canvas size, zoom or camera positio
 
 Ink fades and the eye's slash draws or erases along its path over **120 ms**.
 Rapid taps reverse the transition, reduced motion settles it immediately, and
-visibility changes reuse existing ink layers. Mouse or hovering-pen tooltips
-appear after 450 ms; keyboard focus shows them immediately, with `Enter`/`Space`
-activation and `Esc` dismissal.
+visibility changes reuse existing ink layers. Press `Enter` or `Space` to activate
+the focused button. Screen readers can announce its state and action.
 
 Hidden comments cannot be erased or directly activate links or menus. Closed
 flashcard answers stay concealed, including when their frame is a comment.

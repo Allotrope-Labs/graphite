@@ -1,6 +1,19 @@
 const {test,expect}=require('bun:test');
-const {SetupDraft,STEPS}=require('../src/onboarding/draft');
+const {SetupDraft,STEPS,WELCOME}=require('../src/onboarding/draft');
 const {migrateSettings}=require('../src/settings/migrations');
+
+test('the welcome page precedes setup, preserves progress on Back and never replaces a saved pen step',()=>{
+  const base=migrateSettings({onboardingState:'required'}),draft=new SetupDraft(base);
+  expect(draft.step).toBe(WELCOME);
+  expect(new SetupDraft(base,{version:1,step:'hardware',visited:'hardware',values:{}}).step).toBe(0);
+  draft.step=0;draft.visited=3;draft.edit({'input.profile':'wacom'});
+  const saved=draft.serialize();
+  expect(new SetupDraft(base,saved).step).toBe(0);
+  expect(new SetupDraft(base,saved,true).step).toBe(WELCOME);
+  draft.step=WELCOME;
+  const resumed=new SetupDraft(base,draft.serialize());
+  expect([resumed.step,resumed.visited,resumed.value.input.profile]).toEqual([WELCOME,3,'wacom']);
+});
 
 test('first run is decided from the raw vault image and only explicit choices enter the draft',()=>{
   expect(migrateSettings(null).onboardingState).toBe('required');

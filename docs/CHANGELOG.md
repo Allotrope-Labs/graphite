@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.21.1] - 2026-12-21
+
+- Show the Quick setup hint once on the first editable canvas, after paper selection if needed.
+- Wait 300 ms before the first welcome. Resume saved drafts and reopen setup immediately.
+
 ## [0.21.0] - 2026-12-20
 
 ### Added

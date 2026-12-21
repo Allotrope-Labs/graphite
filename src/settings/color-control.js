@@ -18,7 +18,7 @@ class SettingsColorControl {
       this.element.classList.add("has-link");
       this.link=modal.writeButton(this.element,"",()=>this.toggleLink(),"graphite-settings-color-link");
       this.inheritLabel=descriptor.inherit==="appearance.accent"?tr("Из акцента интерфейса", "Interface accent"):tr("Из основного режима", "Main page color");
-      this.link.setAttribute("aria-label",tr("Привязать {0}: {1}", "Use the {0} for {1}", this.inheritLabel.toLocaleLowerCase(), descriptor.label));this.link.setAttribute("title",tr("Привязать {0}", "Use the {0}", this.inheritLabel.toLocaleLowerCase()));
+      this.link.setAttribute("aria-label",tr("Привязать {0}: {1}", "Use the {0} for {1}", this.inheritLabel.toLocaleLowerCase(), descriptor.label));
       const icon=modal.el("span",this.link);icon.setAttribute("aria-hidden","true");modal.setIcon?.(icon,"link");
     }
   }

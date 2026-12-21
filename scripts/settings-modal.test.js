@@ -1,4 +1,5 @@
 const { test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { createSettingsModal } = require("../src/settings/modal");
 const { SettingsStore } = require("../src/settings/store");
 const { migrateSettings } = require("../src/settings/migrations");
@@ -46,8 +47,8 @@ async function harness(initial={},category="controls",targetView,legacy=false,op
   const win=new Events();win.setTimeout=setTimeout;win.clearTimeout=clearTimeout;win.performance=performance;win.cancelAnimationFrame=()=>{};
   win.innerWidth=1200;win.innerHeight=900;win.getComputedStyle=element=>({...element.style,getPropertyValue:()=>"#4488cc"});
   const doc=Object.assign(new Events(),{defaultView:win,createElement:tag=>new Element(doc,tag),createElementNS:(ns,tag)=>new Element(doc,tag)});
-  const leaves=targetView?[{view:targetView}]:[],writes=[];let disk=migrateSettings(initial),writeHook;
-  const store=new SettingsStore({initial:disk,read:async()=>clone(disk),write:async value=>{if(writeHook)await writeHook(value);disk=clone(value);writes.push(clone(value));},deviceStorage:{scope:"vault",label:"Общее для этого хранилища"}});
+  const leaves=targetView?[{view:targetView}]:[],writes=[];let disk=migrateSettings(initial,'ru'),writeHook;
+  const store=new SettingsStore({initial:disk,defaultLanguage:'ru',read:async()=>clone(disk),write:async value=>{if(writeHook)await writeHook(value);disk=clone(value);writes.push(clone(value));},deviceStorage:{scope:"vault",label:"Общее для этого хранилища"}});
   const plugin={settingsStore:store,settingsInputGates:new Set(),alternativeActions:require("../src/alternative-actions").createAlternativeActionRegistry(),manifest:{version:"0.18.0"},getActiveGraphiteView:()=>leaves[0]?.view,getPenPressureSource:()=>null,updateSettings:(...args)=>store.update(...args)};
   const app=plugin.app={workspace:{getLeavesOfType:()=>leaves}};
   class Modal{constructor(app){this.app=app;this.containerEl=doc.createElement("div");this.modalEl=this.containerEl.appendChild(doc.createElement("div"));this.contentEl=this.modalEl.appendChild(doc.createElement("div"));}get doc(){return this.containerEl.ownerDocument;}get win(){return this.doc.defaultView;}close(){this.onClose();}}
@@ -111,6 +112,10 @@ test('interface language is last in Appearance and only changes after a successf
     modal.selectCategory('appearance');expect(await language().component.onChange('ru')).toBe(true);
     expect(modal.search.placeholder).toBe('Поиск настроек…');expect(language().input.getAttribute('aria-label')).toBe('Язык интерфейса');
     expect(h.writes.map(write=>write.language)).toEqual(['en','ru']);
+    expect(language().row.classList.contains('is-modified')).toBe(true);
+    language().reset.extraSettingsEl.emit('click');await store.io;
+    expect(h.disk()).not.toHaveProperty('language');expect(store.confirmed.language).toBe('ru');
+    expect(language().row.classList.contains('is-modified')).toBe(false);
   } finally {setLanguage('ru');modal.forceClose();}
 });
 
@@ -1122,7 +1127,8 @@ test("details reversals retain normal content and retire their height effects on
   details.animate=(frames,options)=>{const animation={frames,options,playState:"running",cancel(){this.playState="idle";}};animations.push(animation);return animation;};
   summary.emit("click");expect(details.open).toBe(true);expect(animations[0].frames.map(f=>f.height)).toEqual(["28px","160px"]);
   summary.emit("click");expect(animations[0].playState).toBe("idle");expect(details.open).toBe(true);
-  h.modal.motionQuery.setEnabled(false);expect(details.open).toBe(false);expect(details.style.overflow).toBe("");expect(animations.at(-1).playState).toBe("idle");
+  expect(details.classList.contains("graphite-height-transition")).toBe(true);
+  h.modal.motionQuery.setEnabled(false);expect(details.open).toBe(false);expect(details.classList.contains("graphite-height-transition")).toBe(false);expect(animations.at(-1).playState).toBe("idle");
   expect(h.writes).toHaveLength(0);h.modal.forceClose();expect(summary.listeners.get("click").size).toBe(0);
 });
 
@@ -1156,7 +1162,8 @@ test('storage disclosures reverse at the painted height and retire input before 
   expect(doc.listeners.get('pointerup').size).toBe(listeners);
   painted=42;batch.emit('click');expect(animation.frames.map(f=>f.height)).toEqual(['42px','300px']);
   expect(slot.querySelector('.graphite-menu-snapshot')).toBeNull();
-  modal.motionQuery.setEnabled(false);expect(slot.style.overflow).toBe('');expect(animation.playState).toBe('idle');
+  expect(slot.classList.contains('graphite-height-transition')).toBe(true);
+  modal.motionQuery.setEnabled(false);expect(slot.classList.contains('graphite-height-transition')).toBe(false);expect(animation.playState).toBe('idle');
   escape();expect(slot.hidden).toBe(true);expect(slot.firstChild).toBeNull();
   modal.motionQuery.setEnabled(true);batch.emit('click');modal.forceClose();
   expect(animation.playState).toBe('idle');expect(doc.listeners.get('pointerup').size).toBe(0);
@@ -1352,7 +1359,7 @@ test("picker fade-out releases input immediately, starts at the painted opacity 
   try{
     picker.open();picker.close();const exit=animations.at(-1),shell=exit.element;
     expect(picker.popup).toBeNull();expect(h.modal.overlays.active).toBe(false);expect(h.doc.activeElement).toBe(picker.button);
-    expect(shell.inert).toBe(true);expect(shell.getAttribute("aria-hidden")).toBe("true");expect(shell.style.pointerEvents).toBe("none");expect(exit.frames).toEqual([{opacity:"0.6"},{opacity:0}]);
+    expect(shell.inert).toBe(true);expect(shell.getAttribute("aria-hidden")).toBe("true");expect(shell.classList.contains("graphite-menu-exit")).toBe(true);expect(exit.frames).toEqual([{opacity:"0.6"},{opacity:0}]);
     picker.open();expect(shell.parentNode).toBeNull();expect(exit.playState).toBe("idle");picker.close();const reduced=animations.at(-1).element;
     h.modal.motionQuery.setEnabled(false);expect(reduced.parentNode).toBeNull();expect(timers.size).toBe(0);
     h.modal.motionQuery.setEnabled(true);picker.open();picker.close();const closing=animations.at(-1).element;h.modal.forceClose();expect(closing.parentNode).toBeNull();expect(timers.size).toBe(0);expect(h.modal.motionQuery.listeners.size).toBe(0);

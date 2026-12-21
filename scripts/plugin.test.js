@@ -43,6 +43,7 @@ function harness(saved = {}, options = {}) {
     }
   }
   const obsidian={Plugin,TFolder,Setting,PluginSettingTab:class {},Modal:class {},TextFileView:class {},Notice:class {constructor(message){notices.push(message);}},Platform:options.platform,
+    getLanguage:Object.hasOwn(options,'getLanguage')?options.getLanguage:()=>'ru',
     normalizePath:(value)=>value.replace(/\\/g,"/").replace(/\/+/g,"/")};
   const context={module:{exports:{}},console:options.console || console,performance,setTimeout,clearTimeout,Buffer:options.denyNode?undefined:Buffer,process:options.denyNode?undefined:process,
     crypto,TextEncoder,TextDecoder,Blob,CompressionStream,DecompressionStream,...options.globals,
@@ -65,6 +66,43 @@ function harness(saved = {}, options = {}) {
     getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],getActiveViewOfType:()=>null,onLayoutReady:fn=>layoutReady.push(fn)}};
   return {plugin,files,events,opened,TFolder,settings,context,notices,ready:()=>layoutReady.forEach(fn=>fn()),modalOpens:()=>modalOpens};
 }
+
+test('first launch uses the Obsidian interface locale, including legacy hosts, without skipping setup',async()=>{
+  const {setLanguage}=require('../engine/i18n');
+  const legacy={localStorage:{getItem:key=>key==='language'?'ru':null}};
+  try {
+    for(const [getLanguage,globals,expected] of [
+      [()=>'ru',{},'ru'],[()=>'RU-ru',{},'ru'],[()=>'ru_KZ',{},'ru'],[()=>'en',legacy,'en'],[()=>'fr',legacy,'en'],
+      [()=>'russian',{},'en'],[undefined,legacy,'ru'],[undefined,{document:{documentElement:{lang:'ru'}}},'ru'],
+      [undefined,{navigator:{language:'ru-RU'}},'en'],[()=>{throw Error('host unavailable');},{},'en']
+    ]){
+      const {plugin}=harness({},{getLanguage,globals});await plugin.onload();
+      expect(plugin.settings.language).toBe(expected);
+      expect(plugin.commands.find(command=>command.id==='tool-spacing').name).toBe(expected==='ru'?'Раздвинуть':'Split Tool');
+      expect(plugin.onboardingCoordinator.required).toBe(true);
+      expect(plugin.saved.onboardingState).toBe('required');expect(plugin.saved).not.toHaveProperty('language');
+      plugin.onunload();
+    }
+  } finally {setLanguage('ru');}
+});
+
+test('automatic language follows Obsidian after restart until explicitly selected, even for the same language',async()=>{
+  const {setLanguage}=require('../engine/i18n');
+  const start=async(saved,code)=>{const {plugin}=harness(saved,{getLanguage:()=>code});await plugin.onload();return plugin;};
+  try {
+    const first=await start({language:'bad',recognitionLanguage:'auto'},'ru');
+    expect(first.settings.language).toBe('ru');expect(first.onboardingCoordinator.required).toBe(false);
+    await first.updateSettings({beginnerMode:false});expect(first.saved).not.toHaveProperty('language');
+    const second=await start(first.saved,'ja');expect(second.settings.language).toBe('en');
+    await second.updateSettings({language:'en'});expect(second.saved.language).toBe('en');
+    const manual=await start(second.saved,'ru');expect(manual.settings.language).toBe('en');
+    await manual.updateSettings({language:'ru'});expect(manual.saved.recognitionLanguage).toBe('auto');
+    const russian=await start(manual.saved,'en');expect(russian.settings.language).toBe('ru');
+    await russian.updateSettings({language:null});expect(russian.settings.language).toBe('en');
+    expect(russian.saved).not.toHaveProperty('language');
+    expect((await start(russian.saved,'ru')).settings.language).toBe('ru');
+  } finally {setLanguage('ru');}
+});
 
 test('vault language survives reload and relabels registered commands and the settings tab in place',async()=>{
   const {setLanguage}=require('../engine/i18n');
@@ -573,17 +611,40 @@ test("standalone bullets are opt-in and persist through UI, runtime and reload",
   plugin.onunload();
 });
 
-test("recorded default_templates.json loads separately from personal calibration", async () => {
-  const {plugin}=harness();
-  plugin.manifest={id:"graphite-files",dir:".obsidian/plugins/graphite-files"};
-  const {cleanSample,exportSamples}=require("../engine/symbol-templates");
-  const sample=cleanSample(require("../default_templates.json").templates[0],"recorded");
-  plugin.app.vault.adapter={exists:async()=>true,read:async()=>exportSamples([sample],true)};
-  await plugin.onload();
-  expect(plugin.defaultSymbolTemplates).toHaveLength(1);
-  expect(plugin.defaultSymbolTemplates[0].source).toBe("default");
-  expect(plugin.symbolSettings.samples).toHaveLength(0);
-});
+for (const bundled of [false, true]) {
+  test(`default symbol library is available offline and separate from calibration (${bundled ? "bundle" : "source"})`, async () => {
+    const { cleanSample, exportSamples, importSamples } = require("../engine/symbol-templates");
+    const library = require("../default_templates.json"), dir = ".obsidian/plugins/graphite-files";
+    const defaults = importSamples(JSON.stringify(library), "default");
+    const personal = cleanSample({ ...library.templates[0], id: "personal" });
+    const recorded = cleanSample({ ...library.templates[1], id: "recorded" }, "recorded");
+    // Hand-authored seeds have no persisted IDs; import assigns fresh ones.
+    const geometry = samples => samples.map(({ symbol, strokes, cellSize, source }) => ({ symbol, strokes, cellSize, source }));
+    for (const [file, expected, failed] of [
+      [undefined, defaults, false], ["{", defaults, true], [new Error("read failed"), defaults, true],
+      [exportSamples([recorded], true), [{ ...recorded, source: "default" }], false], [exportSamples([], true), [], false]
+    ]) {
+      const errors = [], reads = [];
+      const { plugin, notices } = harness({ symbols: { version: 2, samples: [personal] } }, {
+        filename: path.resolve(__dirname, bundled ? "../main.js" : "../src/main.js"), denyNode: bundled,
+        console: { ...console, error: (...args) => errors.push(args) }
+      });
+      plugin.manifest = { id: "graphite-files", dir };
+      plugin.app.vault.adapter = { exists: async () => file !== undefined, read: async name => {
+        reads.push(name); if (file instanceof Error) throw file; return file;
+      } };
+      try {
+        await plugin.onload();
+        expect(reads).toEqual(file === undefined ? [] : [`${dir}/default_templates.json`]);
+        expect(geometry(plugin.runtimeSymbolSettings().defaultTemplates)).toEqual(geometry(expected));
+        expect(plugin.symbolSettings.samples).toEqual([personal]);
+        expect(plugin.symbolSettings.debugSamples).toEqual([]);
+        expect(errors).toHaveLength(failed ? 1 : 0);
+        expect(notices.filter(text => text.includes("default_templates.json"))).toHaveLength(failed ? 1 : 0);
+      } finally { plugin.onunload(); }
+    }
+  });
+}
 
 test("bundled plugin uses Pointer Events on non-Windows hosts without loading Node or Electron APIs", async () => {
   const filename = path.resolve(__dirname, "../main.js");
@@ -673,6 +734,7 @@ test.skipIf(process.platform !== "win32")("three-file install compiles its reada
     plugin.manifest = { id: "graphite-files", dir: root };
     plugin.app.vault.adapter = { getFullPath: value => value };
     await plugin.onload();
+    expect(plugin.runtimeSymbolSettings().defaultTemplates).toHaveLength(require("../default_templates.json").templates.length);
     await plugin.updateSettings({ pressureSource: "native" });
     const source = plugin.getPenPressureSource();
     expect(plugin.getPenPressureSource()).toBe(source); expect(source.child).toBeNull();

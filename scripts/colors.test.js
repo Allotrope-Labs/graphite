@@ -20,6 +20,28 @@ class Svg {
   setAttribute(key, value) { this.attrs[key] = value; }
 }
 describe("semantic colors and fixed selections", () => {
+  test("document accents follow remaining Graphite owners without changing Obsidian controls", () => {
+    const { retainDocumentAppearance, releaseDocumentAppearance } = require("../src/appearance");
+    const variables = new Map([["--interactive-accent", "#abc123"]]), classes = new Set();
+    const doc = { body: {
+      style: { setProperty: (key, value) => variables.set(key, value), removeProperty: key => variables.delete(key) },
+      classList: { toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name), remove: name => classes.delete(name) }
+    } };
+    const view = {}, modal = {};
+    retainDocumentAppearance(doc, view, { accent: theme("blue"), accentInk: theme("accent") });
+    expect(variables.get("--graphite-document-accent")).toBe(colorCSS(theme("blue")));
+    expect(variables.get("--graphite-accent-ink")).toBe(colorCSS(theme("blue")));
+    expect(variables.get("--interactive-accent")).toBe("#abc123");
+    retainDocumentAppearance(doc, modal, { accent: theme("accent"), accentInk: "#124578" });
+    expect(classes.has("graphite-custom-accent")).toBe(false);
+    expect(variables.has("--graphite-document-accent")).toBe(false);
+    expect(variables.get("--graphite-accent-ink")).toBe("#124578");
+    releaseDocumentAppearance(doc, modal);
+    expect(classes.has("graphite-custom-accent")).toBe(true);
+    expect(variables.get("--graphite-document-accent")).toBe(colorCSS(theme("blue")));
+    releaseDocumentAppearance(doc, view);
+    expect(classes.size).toBe(0); expect([...variables]).toEqual([["--interactive-accent", "#abc123"]]);
+  });
   test("only whitelisted semantic roles or six-digit colors enter documents", () => {
     expect(THEME_ROLES).toHaveLength(12);
     for (const value of ["red", "var(--color-red)", "url(https://x)", "#ff000080", theme("unknown"), { kind: "css", role: "red" }]) expect(normalizeColor(value)).toBeNull();

@@ -88,7 +88,7 @@ for (const [id,label,min,max,step,unit] of [
   ["clusterYRadius",tr("Вертикальный радиус", "Vertical radius"),8,40,2,tr("px холста", "canvas px")], ["fastTimeGapMs",tr("Быстрая пауза", "Fast writing limit"),100,1000,50,tr("мс", "ms")],
   ["lineTolerancePx",tr("Допуск строки", "Baseline tolerance"),8,32,2,tr("px холста", "canvas px")]])
   setting(id,"vdb",label,tr("Значение для новых документов. Существующий рисунок изменяется только отдельной командой ниже.", "Applies to new drawings. To update this drawing, use the rebuild button below."),FIELD_DEFAULTS[id],{min,max,step,unit,apply:"new-document"});
-setting('language','appearance',tr("Язык интерфейса", "Interface language"),tr("Язык меню, подсказок и команд Graphite.", "Choose the language for Graphite’s menus, hints, and commands."),'ru',{options:{ru:'Русский',en:'English'}});
+setting('language','appearance',tr("Язык интерфейса", "Interface language"),tr("Язык меню, подсказок и команд Graphite.", "Choose the language for Graphite’s menus, hints, and commands."),FACTORY_DEFAULTS.language,{options:{ru:'Русский',en:'English'}});
 return { CATEGORIES, SETTINGS: Object.freeze(descriptors), SETTINGS_BY_ID: new Map(descriptors.map(item => [item.id,item])) };
 });
 module.exports = {

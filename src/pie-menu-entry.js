@@ -44,17 +44,17 @@ class PieMenuEntry {
     this.page = page;
     this.use.setAttribute("href", `#${page.ring.getAttribute("id")}`);
     this.element.setAttribute("data-section", page.section);
-    this.element.style.display = "block";
+    this.element.classList.add("is-visible");
     // Hide only the source's parent: <use> still paints its referenced ring.
     // Badges and the pointer remain in the original, unclipped foreground SVG.
-    page.ring.parentNode.style.opacity = "0";
-    for (const petal of page.petals.values()) petal.revealCircle.style.transform = "scale(1)";
+    page.ring.parentNode.classList.add("graphite-pie-entry-source");
+    for (const petal of page.petals.values()) petal.revealCircle.style.transform = "";
     const timing = { duration: motion.duration, easing: "linear", fill: "both" };
     return [this.element.animate(CLIP_FRAMES, timing), this.artwork.animate(ARTWORK_FRAMES, timing)];
   }
   hide() {
-    this.element.style.display = "none";
-    if (this.page) this.page.ring.parentNode.style.opacity = "";
+    this.element.classList.remove("is-visible");
+    if (this.page) this.page.ring.parentNode.classList.remove("graphite-pie-entry-source");
     this.page = null;
   }
 }

@@ -26,7 +26,7 @@ class FoldPresentation {
   title(item) {
     if (!item.foldCaption) return;
     const name = item.sourceTitle?.fullName || item.embed.target.linkText.split("#")[0].split(/[\\/]/).at(-1).replace(/\.md$/i, "") + ".md";
-    item.foldCaption.textContent = name; item.foldCaption.title = item.result?.path || item.embed.target.linkText;
+    item.foldCaption.textContent = name; item.foldCaption.setAttribute('aria-description', item.result?.path || item.embed.target.linkText);
   }
   capture(item) {
     if (!item?.textBox || item.inaccessible) return null;
@@ -37,7 +37,7 @@ class FoldPresentation {
     const originals = [item.foreign, ...item.foreign.querySelectorAll("*")], copies = [foreign, ...foreign.querySelectorAll("*")];
     const scroll = originals.flatMap((node, i) => copies[i] && (node.scrollTop || node.scrollLeft) ? [{ node: copies[i], top: node.scrollTop, left: node.scrollLeft }] : []);
     foreign.setAttribute("aria-hidden", "true"); foreign.setAttribute("pointer-events", "none");
-    foreign.style.pointerEvents = "none";
+    foreign.classList.add("graphite-markdown-fold-ghost");
     for (const host of foreign.querySelectorAll(".graphite-markdown-embed")) host.inert = true;
     for (const input of foreign.querySelectorAll("input, button, a, [tabindex]")) input.tabIndex = -1;
     return { source, from, foreign, scroll };

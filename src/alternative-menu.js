@@ -167,8 +167,8 @@ class AlternativeActionMenu {
   positionMenu() {
     if (!this.view?.scrollEl || !this.isOpen) return;
     const viewport = this.view.scrollEl.getBoundingClientRect(), anchor = this.element.getBoundingClientRect();
-    this.menuEl.style.left = "30px"; this.menuEl.style.bottom = "0px";
-    this.menuEl.style.top = "auto";
+    this.menuEl.classList.remove("is-positioned");
+    this.menuEl.style.left = this.menuEl.style.top = "";
     this.menuEl.style.maxWidth = `${Math.max(0, viewport.right - viewport.left - 16)}px`;
     const rect = this.menuEl.getBoundingClientRect(), width = rect.width || (this.controls.length ? 272 : 240);
     const height = (rect.height || 144) - this.controls.reduce((sum, control) => sum + (control.extraHeight || 0), 0);
@@ -180,7 +180,8 @@ class AlternativeActionMenu {
     const hintBand = viewport.right - viewport.left < 1000 ? 144 : 76;
     const covered = top + height + reserve > viewport.bottom - hintBand && left + width > viewport.right - 736;
     if (covered !== this.hintCovered) { this.hintCovered = covered; this.view.beginnerHint?.invalidate(); }
-    this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.bottom = "auto"; this.menuEl.style.top = `${top - anchor.top}px`;
+    this.menuEl.classList.add("is-positioned");
+    this.menuEl.style.left = `${left - anchor.left}px`; this.menuEl.style.top = `${top - anchor.top}px`;
     if (this.view.filePicker?.session?.parent === this.menuEl) this.view.filePicker.alignToParent();
     if (this.view.tagPicker?.session?.parent === this.menuEl) this.view.tagPicker.alignToParent();
     if (this.view.embedPicker?.session?.parent === this.menuEl) this.view.embedPicker.alignToParent();

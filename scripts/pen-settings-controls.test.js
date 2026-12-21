@@ -1,4 +1,5 @@
 const { describe, test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { normalizePenSettings, samePenSettings, snapshotPenInk, PenSettingsQueue, PEN_DEFAULTS } = require("../src/pen-settings");
 const { PenSettingsPopover } = require("../src/pen-settings-popover");
 const { PenSmoothingPanel } = require("../src/pen-smoothing-panel");
@@ -314,7 +315,7 @@ describe("settings contact ownership", () => {
     for (const exit of exits.filter(exit => !exit.cancelled)) {
       expect(exit.element.parentNode).toBe(h.doc.body);
       expect(exit.element.inert).toBe(true); expect(exit.element.getAttribute("aria-hidden")).toBe("true");
-      expect(exit.element.style.transformOrigin).toBe("50% 50%");
+      expect(exit.element.classList.contains("graphite-pen-menu-motion")).toBe(true);
       expect(exit.keyframes[0].opacity).toBe(1); expect(exit.keyframes.at(-1).opacity).toBe(0); expect(exit.keyframes.at(-1).transform).toEndWith("scale(0.9)");
     }
     expect(h.host.settingId).toBe("smoothing"); expect(h.writes).toEqual([]);
@@ -336,7 +337,7 @@ describe("settings contact ownership", () => {
     const exit = animations.find(animation => animation.options.duration === 180), shell = exit.element;
     expect(entrance.cancelled).toBe(true); expect(control.destroyed).toBe(false); expect(shell).toBe(element); expect(element.parentNode).toBe(h.doc.body);
     expect(motion.chrome.style.transform).toBe("scale(0.58, 0.47200000000000003)"); expect(motion.chrome.style.opacity).toBe("0.4");
-    expect(exit.keyframes[0].translate).toBe("0px 19.2px"); expect(shell.style.transformOrigin).toBe("50% 50%");
+    expect(exit.keyframes[0].translate).toBe("0px 19.2px"); expect(shell.classList.contains("graphite-pen-menu-motion")).toBe(true);
     expect(h.host.element.inert).toBe(true); expect(h.writes).toEqual([]);
     h.host.destroy(); expect(exit.cancelled).toBe(true); expect(h.timers.size).toBe(0);
   });
@@ -352,7 +353,7 @@ describe("settings contact ownership", () => {
     const exits = animations.filter(animation => animation.options.duration === 180);
     expect(exits).toHaveLength(3); expect(h.host.state).toBe("hidden"); expect(control.pointer).toBeNull();
     expect(control.element.hasPointerCapture(1)).toBe(false); expect(h.writes).toEqual([{ penType: "handwriting" }]);
-    for (const exit of exits) { expect(exit.element.inert).toBe(true); expect(exit.element.style.transformOrigin).toBe("50% 50%"); }
+    for (const exit of exits) { expect(exit.element.inert).toBe(true); expect(exit.element.classList.contains("graphite-pen-menu-motion")).toBe(true); }
     const descendants = element => [element, ...element.children.flatMap(descendants)], ids = descendants(h.doc.body).map(element => element.getAttribute("id")).filter(Boolean);
     expect(new Set(ids).size).toBe(ids.length);
     h.host.destroy(); expect(exits.every(exit => exit.cancelled)).toBe(true); expect(h.doc.body.children).toHaveLength(0);
@@ -493,7 +494,7 @@ describe("preference color target", () => {
       const exit = animations.find(animation => animation.options.duration === 180);
       expect(picker.session).toBeNull(); expect(h.host.state).toBe("hidden"); expect(exit.element).toBe(element);
       expect(element.style.left).toBe(position.left); expect(element.style.top).toBe(position.top);
-      expect(element.style.transformOrigin).toBe("50% 50%");
+      expect(element.classList.contains("graphite-pen-menu-motion")).toBe(true);
       expect(exit.keyframes.at(-1).transform).toBe("translateY(-100%) scale(0.9)"); expect(exit.keyframes.at(-1).opacity).toBe(0);
       if (dismissal === "outside") {
         expect(h.host.handlePointer(h.pointer(h.view.svg, "pointermove"))).toBe(true);

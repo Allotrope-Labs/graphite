@@ -75,7 +75,7 @@ class PieMenuMotion {
   }
   retireTrail(layer) {
     for (const animation of layer.animations) { animation.onfinish = animation.oncancel = null; animation.cancel(); }
-    layer.animations = []; layer.active = false; layer.element.style.display = "none";
+    layer.animations = []; layer.active = false; layer.element.classList.remove("is-visible");
     this.trails = this.trails.filter(trail => trail !== layer);
   }
   clearTrails() { for (const layer of [...this.trails]) this.retireTrail(layer); }
@@ -101,7 +101,7 @@ class PieMenuMotion {
     let layer = this.view.transitionLayers.find(layer => !layer.active);
     if (!layer) { layer = this.trails.find(trail => !trail.base) || this.trails[0]; this.retireTrail(layer); }
     layer.base = complete; layer.active = true; layer.section = page.section;
-    layer.element.setAttribute("data-section", page.section); layer.element.style.display = "";
+    layer.element.setAttribute("data-section", page.section); layer.element.classList.add("is-visible");
     for (const [id, petal] of layer.petals) {
       const source = page.petals.get(id);
       petal.artwork.setAttribute("href", `#${source.artwork.getAttribute("id")}`);

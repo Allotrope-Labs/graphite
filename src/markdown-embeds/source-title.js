@@ -6,7 +6,7 @@ class SourceTitle {
     const name = result.file?.basename || result.path.split(/[\\/]/).at(-1).replace(/\.md$/i, "");
     this.name = name; this.fullName = `${name}.md`;
     this.element = doc.createElementNS(XHTML_NS, "div"); this.element.className = "graphite-markdown-source";
-    this.element.setAttribute("role", "group"); this.refreshLanguage(); this.element.title = result.path;
+    this.element.setAttribute("role", "group"); this.refreshLanguage(); this.element.setAttribute("aria-description", result.path);
     this.text = doc.createElementNS(XHTML_NS, "span"); this.text.className = "graphite-markdown-source-name"; this.text.textContent = name;
     // Measure the complete filename without changing the visible text or
     // reserving space for an extension that does not fit.

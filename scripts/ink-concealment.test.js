@@ -1,4 +1,5 @@
 const { test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { GraphiteEngine } = require("../engine");
 const { createStroke } = require("../engine/geometry");
 const { bounds } = require("../engine/flashcard-geometry");

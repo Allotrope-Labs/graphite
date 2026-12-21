@@ -326,7 +326,7 @@ class FlashcardRenderer {
       // Keep paper behind the fading texture. A translucent card must never
       // expose the answer. Only the card's own reveal/hide owns that aperture.
       const transitioning = this.controller.transitions.has(card.id);
-      style(guard.polygon, "display", this.controller.isOpen(card.id) || (keep.has(card.id) && transitioning) ? "none" : "");
+      guard.polygon.classList.toggle("graphite-card-uncovered", this.controller.isOpen(card.id) || (mounted && transitioning));
       const framePath = this.view.strokePaths.get(card.owner.id);
       const ownerWidth = this.view.strokeWidth(card.owner);
       if (!guard.frame || guard.owner !== card.owner || guard.points !== card.owner.points || guard.path !== framePath || guard.color !== card.owner.color ||
@@ -359,8 +359,8 @@ class FlashcardRenderer {
         if (!item) {
           const group = this.svg("g"), fallback = this.svg("path", { "fill-rule": "evenodd" }), foreign = this.svg("foreignObject"), canvas = this.doc.createElementNS(XHTML_NS, "canvas");
           const host = this.doc.createElement("div"), coverCanvas = this.doc.createElementNS(XHTML_NS, "canvas");
-          host.style.cssText = "position:relative;width:100%;height:100%;contain:strict;pointer-events:none";
-          for (const surface of [coverCanvas, canvas]) { surface.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none"; host.appendChild(surface); }
+          host.className = "graphite-card-canvases";
+          host.append(coverCanvas, canvas);
           foreign.appendChild(host); group.appendChild(fallback); group.appendChild(foreign);
           item = { group, fallback, foreign, canvas, ctx: canvas.getContext?.("2d"), coverCanvas, coverCtx: coverCanvas.getContext?.("2d") }; this.metrics.allocations++;
         }
@@ -437,10 +437,10 @@ class FlashcardRenderer {
       attribute(item.fallback, "d", outline + (item.ctx && item.surfaceReady ? item.fallbackHole : ""));
       style(item.fallback, "clipPath", `polygon(${card.polygon.map(p => `${(p.x - box.minX) / Math.max(.01, box.maxX - box.minX) * 100}% ${(p.y - box.minY) / Math.max(.01, box.maxY - box.minY) * 100}%`).join(",")}) fill-box`);
       attribute(item.fallback, "fill", item.texture.base);
-      style(item.fallback, "display", item.open && (!item.transition || item.surfaceReady) ? "none" : "");
+      item.fallback.classList.toggle("graphite-card-uncovered", item.open && (!item.transition || item.surfaceReady));
       // A pooled/resized surface must never show its previous pixels (or a
       // transparent hole) before its first scheduled paint finishes.
-      style(item.foreign, "visibility", plan.open || !item.surfaceReady ? "hidden" : "");
+      item.foreign.classList.toggle("graphite-card-suspended", plan.open || !item.surfaceReady);
       // A cached coarse texture can restore coverage immediately after resize,
       // history geometry replacement or pool reuse. No palette/particle work is
       // needed, and a suspended view must not wait for a future animation frame.
@@ -506,8 +506,8 @@ class FlashcardRenderer {
     coverage.restore(); item.coverageDirty = false; item.wasRadial = !!radial;
     item.surfaceReady = true; item.coverClosed = !radial;
     attribute(item.fallback, "d", item.outline + item.fallbackHole);
-    style(item.foreign, "visibility", "");
-    style(item.fallback, "display", this.controller.isOpen(card.id) ? "none" : "");
+    item.foreign.classList.toggle("graphite-card-suspended", false);
+    item.fallback.classList.toggle("graphite-card-uncovered", this.controller.isOpen(card.id));
   }
   settle() {
     // Blur must leave a colored, fully closed card before rAF is suspended.
@@ -543,13 +543,13 @@ class FlashcardRenderer {
       const transition = this.controller.transitions.get(card.id), value = transition && progress(transition, now);
       // Fade the entire coverage layer, including the compositor-scroll guard
       // outside its Canvas crop. The frame is a sibling and stays fully visible.
-      style(item.group, "opacity", (transition?.kind === "appear" || transition?.kind === "hide" && !transition.from) ? String(value.eased) : "1");
-      if (!ctx) { item.group.style.opacity = "1"; item.dirty = item.coverageDirty = false; this.controller.finishTransition(card.id); continue; }
+      style(item.group, "opacity", ctx && (transition?.kind === "appear" || transition?.kind === "hide" && !transition.from) ? String(value.eased) : "1");
+      if (!ctx) { item.dirty = item.coverageDirty = false; this.controller.finishTransition(card.id); continue; }
       if (this.controller.isOpen(card.id) && !transition) {
         if (!item.cleared) for (const [context, surface] of [[ctx, canvas], [item.coverCtx, item.coverCanvas]]) {
           context?.setTransform(1, 0, 0, 1, 0, 0); context?.clearRect(0, 0, surface.width, surface.height);
         }
-        style(item.fallback, "display", "none"); style(item.foreign, "visibility", "hidden");
+        item.fallback.classList.toggle("graphite-card-uncovered", true); item.foreign.classList.toggle("graphite-card-suspended", true);
         item.cleared = true; item.surfaceReady = item.coverClosed = false; item.dirty = item.coverageDirty = false; continue;
       }
       if (skipped.has(item)) continue;

@@ -203,8 +203,8 @@ class InkTiles {
         if(box)v.syncNodeWindow(box);
       }
     }
-    this.view.nodeGroup.style.opacity=this.opacity;
-    canvas.style.display='none';
+    v.nodeGroup.classList.remove('is-rasterized');
+    canvas.classList.remove('is-visible');
   }
   afterMotion(){
     this.cancelSettle();
@@ -477,8 +477,8 @@ class InkTiles {
       ctx.drawImage(bitmap,PAD+(l-x)/ratio,PAD+(t-y)/ratio,dw/ratio,dh/ratio,l,t,dw,dh);
     }
     if(!this.showing){
-      this.opacity=v.nodeGroup.style.opacity;v.nodeGroup.style.opacity='0';
-      canvas.style.display='block';this.showing=true;
+      v.nodeGroup.classList.add('is-rasterized');
+      canvas.classList.add('is-visible');this.showing=true;
     }
     this.overlay?.remove();this.overlay=null;
     this.drawnBox=box;this.exact=exact;this.target=null;

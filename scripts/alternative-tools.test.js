@@ -1,4 +1,5 @@
 const { describe, test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const { GraphiteEngine } = require("../engine");
 const { createStroke, bboxOfStrokes } = require("../engine/geometry");
 const { packState, unpackState } = require("../engine/background-state");

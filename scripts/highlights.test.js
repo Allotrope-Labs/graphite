@@ -1,4 +1,5 @@
 const {test,expect} = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const path = require("path");
 const {GraphiteEngine} = require("../engine");
 const {GraphiteDocument} = require("../engine/document");

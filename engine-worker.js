@@ -713,9 +713,12 @@ var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, 
 
 // engine/i18n.js
 var require_i18n = __commonJS((exports2, module2) => {
-  var language = "ru";
+  var language = "en";
+  function isLanguage(value) {
+    return value === "ru" || value === "en";
+  }
   function setLanguage(value) {
-    language = value === "en" ? "en" : "ru";
+    language = isLanguage(value) ? value : "en";
   }
   function getLanguage() {
     return language;
@@ -737,7 +740,7 @@ var require_i18n = __commonJS((exports2, module2) => {
       return cache.get(language);
     };
   }
-  module2.exports = { tr, setLanguage, getLanguage, locale, localized };
+  module2.exports = { tr, isLanguage, setLanguage, getLanguage, locale, localized };
 });
 
 // engine/symbol-vectors.json

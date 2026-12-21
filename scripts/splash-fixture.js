@@ -22,6 +22,7 @@ class Element extends Events {
     };
   }
   appendChild(element) { element.remove(); this.children.push(element); element.parentNode = this; return element; }
+  prepend(...elements) { for (const element of elements.reverse()) { element.remove(); this.children.unshift(element); element.parentNode = this; } }
   replaceChildren(...children) { for (const child of [...this.children]) child.remove(); for (const child of children) this.appendChild(child); }
   empty() { this.replaceChildren(); }
   remove() { if (this.parentNode) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; } }

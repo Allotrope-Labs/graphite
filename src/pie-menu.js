@@ -647,7 +647,7 @@ class PressurePieMenu {
     this.chargeEl.classList.remove("is-complete", "is-paused");
     this.updateChargePosition();
     this.updateRing();
-    this.chargeEl.style.transition = '';
+    this.chargeEl.classList.remove("is-immediate");
     this.chargeEl.classList.add("is-visible");
     this.ensureTick();
   }
@@ -811,7 +811,7 @@ class PressurePieMenu {
     if (this.isCharging) this.onHintChange?.();
     if (!this.chargeEl) return;
     this.cancelComplete();
-    if (immediate) this.chargeEl.style.transition = 'none';
+    if (immediate) this.chargeEl.classList.add("is-immediate");
     this.chargeEl.classList.remove("is-visible", "is-paused", "is-complete");
   }
 
@@ -894,7 +894,7 @@ class PressurePieMenu {
       const detail = createSvgElement(this.doc, "text", { class: "graphite-pie-reset-label graphite-pie-reset-detail", x: position.x, y: position.y + 7 });
       detail.textContent = target.shortLabel; group.appendChild(detail);
       const available = customReset(target, settings, normalizePenSettings(this.getPenDefaults?.()));
-      group.style.display = available ? "" : "none"; group.setAttribute("aria-hidden", String(!available));
+      group.setAttribute("aria-hidden", String(!available));
       page.badgeArtwork.appendChild(group);
       page.resetBadgeEls.set(target.resetId, { target, group, shape, available, wasAvailable: available });
     }
@@ -904,7 +904,6 @@ class PressurePieMenu {
 
   buildTransitionLayer(index) {
     const element = createSvgElement(this.doc, "g", { class: "graphite-pie-trail", "aria-hidden": "true" });
-    element.style.display = "none";
     const page = { element, section: null, slideDistance: OUTER_RADIUS - INNER_RADIUS + 8, petals: new Map(), animations: [] };
     for (const sector of this.sectors("tools")) {
       const sectorSlot = createSvgElement(this.doc, "g"), revealId = `${this.holeId}-trail-${index}-${sector.id}`;
@@ -944,7 +943,7 @@ class PressurePieMenu {
     }
     for (const badge of page.resetBadgeEls.values()) {
       badge.available = customReset(badge.target, settings, normalizePenSettings(this.getPenDefaults?.())); badge.wasAvailable ||= badge.available;
-      badge.group.style.display = badge.available ? "" : "none"; badge.group.setAttribute("aria-hidden", String(!badge.available));
+      badge.group.setAttribute("aria-hidden", String(!badge.available));
     }
   }
 
@@ -1538,7 +1537,7 @@ function createPieLayoutPreview(container,{layout,section="tools",setIcon,motion
     layout:normalizePieLayout(layout),pages:new Map(),transitionLayers:[],sectors:PressurePieMenu.prototype.sectors,refreshPage:PressurePieMenu.prototype.refreshPage};
   renderer.trailLayer=createSvgElement(doc,"g",{class:"graphite-pie-trails"});svg.appendChild(renderer.trailLayer);
   renderer.pageLayer=createSvgElement(doc,"g",{class:"graphite-pie-pages"});svg.appendChild(renderer.pageLayer);
-  for(const name of ["tools","settings"]){const page=PressurePieMenu.prototype.buildPage.call(renderer,name);page.badges.style.display="none";renderer.pages.set(name,page);renderer.pageLayer.appendChild(page.element);}
+  for(const name of ["tools","settings"]){const page=PressurePieMenu.prototype.buildPage.call(renderer,name);renderer.pages.set(name,page);renderer.pageLayer.appendChild(page.element);}
   for(let i=0;i<8;i++){const layer=PressurePieMenu.prototype.buildTransitionLayer.call(renderer,i);renderer.transitionLayers.push(layer);renderer.trailLayer.appendChild(layer.element);}
   const motion=renderer.motion=new PieMenuMotion(renderer);motion.finish();
   if(pointer){const cursor=createPiePointer(doc);cursor.classList.add("is-visible");svg.appendChild(cursor);renderer.pointerEl=cursor;}
@@ -1551,10 +1550,9 @@ function createPieLayoutPreview(container,{layout,section="tools",setIcon,motion
   const update=(layout,index=selected,nextSection=renderer.section)=>{
     const outgoing=renderer.pages.get(renderer.section),changed=renderer.section!==nextSection;renderer.layout=normalizePieLayout(layout);renderer.section=nextSection;element.setAttribute("data-section",nextSection);
     for(const [name,page]of renderer.pages){
-      renderer.refreshPage(page);const active=name===nextSection;page.element.setAttribute("aria-hidden",String(!active));page.element.style.pointerEvents=active?"":"none";
+      renderer.refreshPage(page);const active=name===nextSection;page.element.setAttribute("aria-hidden",String(!active));
       renderer.sectors(name).forEach((sector,i)=>{
         const slot=page.sectorEls.get(sector.id),content=page.contentEls.get(sector.id);
-        slot.style.pointerEvents=active?"":"none";
         slot.setAttribute("role","button");slot.setAttribute("tabindex",active?"0":"-1");slot.removeAttribute("aria-disabled");
         for(const node of [slot,content]){if(sector.reserved)node.setAttribute("data-reserved","true");else node.removeAttribute("data-reserved");}
         for(const [key,value]of [["data-tool",sector.toolId],["data-setting",sector.settingId]]){if(value)slot.setAttribute(key,value);else slot.removeAttribute(key);}
@@ -1572,7 +1570,7 @@ function createPieLayoutPreview(container,{layout,section="tools",setIcon,motion
     // Chromium does not implement inert on SVGElement. Keep the retired SVG
     // inside its inert HTML surface so its old slots cannot receive focus.
     const snapshot=require("./menu-motion").cloneMenuSurface(previous.element),old=snapshot.element;
-    Object.assign(old.style,{position:"absolute",inset:"0",width:"100%",height:"100%",margin:"0",transform:"none",pointerEvents:"none",zIndex:"0"});
+    old.style.transform="";
     element.prepend(old);snapshot.restoreScroll();
     effects.push({element:old,keyframes:[{opacity:1},{opacity:0,offset:.85},{opacity:0}]});
     for(const sector of next){

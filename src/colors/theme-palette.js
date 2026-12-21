@@ -29,7 +29,7 @@ function resolveComputedColor(element, value) { return resolveCSSColor(element,t
 function resolveCSSColor(element, color) {
   const doc = element.ownerDocument, win = doc.defaultView;
   const probe = doc.createElement("span");
-  probe.style.position = "absolute"; probe.style.visibility = "hidden";
+  probe.className = "graphite-color-probe";
   probe.style.color = color;
   element.appendChild(probe);
   const computed = win.getComputedStyle(probe).color; probe.remove();

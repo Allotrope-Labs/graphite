@@ -75,7 +75,10 @@ class ColorFeedback {
     }
     this.layer.appendChild(wave);
     const opacity = wave.style.opacity || this.style(wave)?.opacity || 1;
-    wave.style.opacity = "0";
+    // A copied comment may carry its own opacity. Let the resting CSS state
+    // take over after the fade, without overriding the animated value.
+    wave.style.opacity = "";
+    wave.classList.add("is-fading");
     this.animate(wave, [{ opacity: Number(opacity) }, { opacity: 0 }], WAVE_FADE_MS, () => wave.parentNode?.removeChild(wave));
   }
 

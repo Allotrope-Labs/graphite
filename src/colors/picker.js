@@ -6,7 +6,7 @@ const { WaveEditSession } = require("../alternative-tools/wave-edit-session");
 const { themePalette, resolveColor, themeCSS } = require("./theme-palette");
 const { ColorWheel, parseHex, hsvToRGB, rgbToHex, hexToHSV } = require("./wheel");
 const { colorIcon } = require("./icons");
-const { playMenuEntrance, finishMenuEntrance, finishMenuMotion, MENU_POPOUT_EXIT_MOTION } = require("../menu-motion");
+const { playMenuEntrance, finishMenuEntrance, finishMenuMotion, positionMenuExit, MENU_POPOUT_EXIT_MOTION } = require("../menu-motion");
 const { PenMenuMotion } = require("../pen-menu-motion");
 const CALLOUT_PERCENT = `${Math.round(CALLOUT_OPACITY * 100)}%`;
 const EXIT_MOTION = { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)" };
@@ -155,7 +155,6 @@ class ColorPicker {
     for (const mode of ["theme", "hex"]) {
       const icon = this.el("span", `graphite-color-mode-icon is-${mode}`, null, this.switch);
       icon.setAttribute("aria-hidden", "true"); icon.appendChild(colorIcon(this.doc, mode));
-      icon.title = mode === "theme" ? tr("Цвета темы", "Theme colors") : tr("Точный HEX · не экранная пипетка", "Fixed hex color · This doesn’t sample colors from your screen");
     }
     const work = this.work = this.el("div", "graphite-color-work", null, lower);
     this.roles = this.el("div", "graphite-color-roles", null, work); this.roles.setAttribute("role", "group"); this.roles.setAttribute("aria-label", tr("Цвета темы", "Theme colors"));
@@ -164,6 +163,7 @@ class ColorPicker {
     this.roles.addEventListener("scroll", () => this.updateScrollIndicator());
     this.fields = this.el("div", "graphite-color-fields", null, work);
     const samples = this.el("div", "graphite-color-samples", null, this.fields);
+    if (context.strokeId) samples.classList.add("is-callout");
     this.oldSample = this.el("span", "graphite-color-sample", tr("До", "Before"), samples); this.newSample = this.el("span", "graphite-color-sample", tr("Сейчас", "Now"), samples);
     this.inputs = {};
     for (const [label, names] of [["HEX", ["hex"]], ["RGB", ["r", "g", "b"]], ["HSV", ["h", "s", "v"]]]) {
@@ -224,12 +224,12 @@ class ColorPicker {
     const current = this.draft === undefined ? this.value : this.draft;
     this.readout.textContent = this.mixed && this.draft === undefined ? tr("Разные цвета", "Mixed colors") : `${colorLabel(current)}${current?.kind === "theme" ? tr(" · Связан с темой", " · Follows your theme") : ""}`;
     const hex = resolveColor(this.view.contentEl, this.draft ?? this.value);
-    this.oldSample.style.backgroundColor = themeCSS(this.view.contentEl, this.before) || "var(--text-normal)"; this.newSample.style.backgroundColor = hex;
+    const before = themeCSS(this.view.contentEl, this.before) || "var(--text-normal)";
     if (this.session.strokeId) {
-      this.oldSample.style.backgroundColor = "var(--background-primary)"; this.newSample.style.backgroundColor = "var(--background-primary)";
-      const before = themeCSS(this.view.contentEl, this.before) || "var(--text-normal)";
       this.oldSample.style.backgroundImage = `linear-gradient(color-mix(in srgb, ${before} ${CALLOUT_PERCENT}, transparent), color-mix(in srgb, ${before} ${CALLOUT_PERCENT}, transparent))`;
       this.newSample.style.backgroundImage = `linear-gradient(color-mix(in srgb, ${hex} ${CALLOUT_PERCENT}, transparent), color-mix(in srgb, ${hex} ${CALLOUT_PERCENT}, transparent))`;
+    } else {
+      this.oldSample.style.backgroundColor = before; this.newSample.style.backgroundColor = hex;
     }
     this.fix.hidden = this.value?.kind !== "theme"; this.switch.setAttribute("aria-checked", String(this.mode === "hex"));
     this.resetButton.hidden = !this.value && !this.mixed;
@@ -263,7 +263,7 @@ class ColorPicker {
     if(parent && !this.session.anchor) parent.style.translate='';
     const rect = this.session.anchor || parent?.getBoundingClientRect() || { right: viewport.left + 12, top: viewport.top + 260, bottom: viewport.bottom - 12, width: 0 };
     const compact = viewport.right - viewport.left < (rect.width || 216) + 302;
-    if (parent) parent.style.visibility = compact ? "hidden" : "";
+    parent?.classList.toggle("graphite-covered-parent", compact);
     this.back.hidden = !parent;
     const width = Math.max(0, Math.min(280, viewport.right - viewport.left - 16)), height = 364;
     const preferred = this.session.anchor ? rect.right + 8 + width <= viewport.right - 8 ? rect.right + 8 : rect.left - width - 8 : compact ? rect.left || viewport.left + 8 : rect.right + 6;
@@ -559,12 +559,7 @@ class ColorPicker {
   }
   playExit({ element, rect, opacity, clipPath, picker, popout }) {
     element.inert = true; element.setAttribute("aria-hidden", "true"); element.removeAttribute("role");
-    element.classList.add("graphite-menu-exit"); element.setAttribute("data-graphite-ui", "true");
-    // Bake the viewport rectangle into the shell, including ancestor/anchor
-    // transforms. Logical menus and their width controls can now be destroyed.
-    Object.assign(element.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, right: "auto", bottom: "auto",
-      width: `${rect.width ?? rect.right - rect.left}px`, height: `${rect.height ?? rect.bottom - rect.top}px`,
-      maxWidth: "none", maxHeight: "none", margin: "0", transform: "none", transformOrigin: "50% 50%", translate: "0 0", scale: "1", clipPath, boxSizing: "border-box", zIndex: popout ? "10001" : picker ? "1010" : "1009" });
+    positionMenuExit(element, rect, clipPath, popout ? "10001" : picker ? "1010" : "1009");
     this.doc.body.appendChild(element);
     const motion = popout ? MENU_POPOUT_EXIT_MOTION : { ...EXIT_MOTION, fill: "forwards" };
     const frames = popout ? [{ opacity, transform: "scale(1)" }, { opacity: 0, transform: "scale(.9)" }] : [{ opacity, translate: "0 0" }, { opacity: 0, translate: require('../menu-placement').childMotion(element) }];
@@ -600,7 +595,7 @@ class ColorPicker {
     this.session = null; this.draft = undefined; this.fieldDirty = false; this.fieldPointer = null;
     this.view.beginnerHint?.invalidate();
     this.stopInertia();
-    this.release(); if (parent) { parent.style.visibility = ""; parent.style.translate=''; }
+    this.release(); if (parent) { parent.classList.remove("graphite-covered-parent"); parent.style.translate=''; }
     if (this.drawFrame) this.win.cancelAnimationFrame(this.drawFrame); this.drawFrame = null;
     if (this.previewFrame) this.win.cancelAnimationFrame(this.previewFrame); this.previewFrame = null;
     if (surface) {

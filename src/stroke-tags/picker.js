@@ -191,7 +191,7 @@ class StrokeTagPicker {
         const cross = this.doc.createElement("span"); cross.className = "graphite-tag-chip-cross"; cross.textContent = "×"; cross.setAttribute("aria-hidden", "true");
         chip.append(name, cross); this.chips.set(key, chip);
       }
-      chip.setAttribute('aria-label', item.removeLabel || tr("Снять {0}", "Remove {0}", item.tag)); chip.title = item.removeLabel || tr("Снять {0}", "Remove {0}", item.tag); chip.dataset.removeTag = item.removeKey || item.tag;
+      chip.setAttribute('aria-label', item.removeLabel || tr("Снять {0}", "Remove {0}", item.tag)); chip.dataset.removeTag = item.removeKey || item.tag;
       chip.firstChild.textContent = item.tag + (item.count < item.total ? " ◐" : "");
       if (this.assigned.children[index] !== chip) this.assigned.insertBefore(chip, this.assigned.children[index] || null);
     }
@@ -296,7 +296,7 @@ class StrokeTagPicker {
     this.header.style.height = `${layout.header}px`; this.list.style.height = `${layout.list}px`;
     const compact = rect && width + (rect.width ?? rect.right - rect.left) + 22 > (viewport.width ?? viewport.right - viewport.left);
     if (compact) {
-      this.hiddenParent = parent; this.parentVisibility = parent.style.visibility; parent.style.visibility = "hidden";
+      this.hiddenParent = parent; parent.classList.add("graphite-covered-parent");
     }
     this.assignedViewport.style.height = `${this.assigned.hidden ? 0 : this.assigned.getBoundingClientRect().height}px`;
     this.placementHeight = this.element.getBoundingClientRect().height;
@@ -309,7 +309,7 @@ class StrokeTagPicker {
     if (!this.session || !this.positioned) return;
     const viewport = this.view.scrollEl.getBoundingClientRect(), parent = this.session.parent;
     if (this.placementViewport?.width !== (viewport.width ?? viewport.right - viewport.left) || this.placementViewport?.height !== (viewport.height ?? viewport.bottom - viewport.top)) {
-      if (this.hiddenParent) this.hiddenParent.style.visibility = this.parentVisibility || "";
+      this.hiddenParent?.classList.remove("graphite-covered-parent");
       this.hiddenParent = null; this.positioned = false; this.placementTop = null; this.position(); return;
     }
     if (parent) parent.style.translate = "";
@@ -465,7 +465,7 @@ class StrokeTagPicker {
     this.chips.clear(); this.leavingChips.clear(); this.catalogKeys = null;
     const pointer = this.pointer; this.pointer = null;
     if (pointer?.capture?.hasPointerCapture?.(pointer.id)) pointer.capture.releasePointerCapture(pointer.id);
-    if (this.hiddenParent) { this.hiddenParent.style.visibility = this.parentVisibility || ""; this.hiddenParent = null; }
+    if (this.hiddenParent) { this.hiddenParent.classList.remove("graphite-covered-parent"); this.hiddenParent = null; }
     this.element?.remove(); this.element = null;
     if (session?.parent) session.parent.style.translate = "";
     const menu = this.view.alternativeMenu;

@@ -42,6 +42,28 @@ class SetupHost {
     this.motionChange=()=>this.containerEl.classList.toggle('graphite-no-animations',this.motionQuery.matches);
     this.motionChange();this.motionQuery.addEventListener('change',this.motionChange);
   }
+  lockCanvas(){
+    const {scrollEl,bottomBar}=this.view;
+    if(!scrollEl)return; // First open is deferred until the wizard finishes.
+    // The layer catches pointer input and GraphiteView blocks editor commands.
+    // Keep Tab and assistive tech out too, without propagating inert through
+    // thousands of SVG paths. Embedded controls can also request focus directly.
+    const tabIndex=scrollEl.tabIndex,hidden=scrollEl.getAttribute('aria-hidden'),barInert=bottomBar.inert;
+    const redirect=event=>{
+      const from=event.relatedTarget;
+      if(from && this.overlayHost.contains(from))from.focus({preventScroll:true});
+      else (this.resetDialog?this.resetCancel:this.contentEl).focus({preventScroll:true});
+      if(this.ownerDoc.activeElement===event.target)event.target.blur();
+    };
+    if(scrollEl.contains(this.ownerDoc.activeElement))this.ownerDoc.activeElement.blur();
+    scrollEl.tabIndex=-1;scrollEl.setAttribute('aria-hidden','true');
+    scrollEl.addEventListener('focus',redirect,true);bottomBar.inert=true;
+    this.persistent.push({destroy:()=>{
+      scrollEl.removeEventListener('focus',redirect,true);scrollEl.tabIndex=tabIndex;
+      if(hidden==null)scrollEl.removeAttribute('aria-hidden');else scrollEl.setAttribute('aria-hidden',hidden);
+      bottomBar.inert=barInert;
+    }});
+  }
   el(tag,parent,cls,text) {
     const node=this.ownerDoc.createElement(tag);if(cls)node.className=cls;
     if(text!=null)node.textContent=text;parent.appendChild(node);return node;

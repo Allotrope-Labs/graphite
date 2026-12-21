@@ -1,4 +1,5 @@
 const { describe, test, expect } = require("bun:test");
+require('../engine/i18n').setLanguage('ru');
 const fs = require("fs");
 const vm = require("vm");
 const path = require("path");
@@ -205,7 +206,7 @@ function harness(mode = "free-dots", { initialZoom = false, fileView = false } =
   vm.runInNewContext(fs.readFileSync(sourcePath,"utf8") + "\nmodule.exports.GraphiteView = GraphiteView;module.exports.TestAdapter=FileSystemAdapter;",context);
   // Legacy geometry/recognition fixtures intentionally exercise the 0% bypass.
   // The pen smoothing integration group below tests the real factory default.
-  const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
+  const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,language:'ru',cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
   // Huion gesture cases use the legacy driver map.
   view.input = require('../src/input/input-profile').normalizeInput({lower:'Space', profile:'huion'});
   // Existing coordinate fixtures explicitly use 100%; startup cases exercise
@@ -851,7 +852,7 @@ describe("comment pen and view visibility", () => {
     expect(view.createStrokePath(stroke, true).style.opacity).toBe("0.5");
     const loaded = new (require("../engine").GraphiteEngine)(); loaded.load(view.getViewData()); expect(loaded.getContentStrokes()[0].comment).toBe(true);
     view.selectPen("primary-pen"); expect(view.strokePaths.get(stroke.id).classList.contains("is-comment-hidden")).toBe(true);
-    view.toggleComments(); expect(view.strokePaths.get(stroke.id).style.display).toBe("");
+    view.toggleComments(); expect(view.strokePaths.get(stroke.id).classList.contains("is-comment-hidden")).toBe(false);
     expect(view.strokePaths.get(stroke.id).style.opacity).toBe("0.5"); expect(view.nodeGroup.children).toHaveLength(view.engine.getNodes().length);
   });
   test("all Pie transitions and field-tool exits preserve the specified pen independently from manual visibility", () => {
@@ -927,7 +928,7 @@ describe("comment pen and view visibility", () => {
     view.plugin.commentPreferences = { get: path => path === "B.gph" }; view.refreshCommentVisibility();
     const raw = view.getViewData(); view.file = { path: "B.gph" }; view.setViewData(raw);
     expect(view.commentsVisible).toBe(true); expect(view.nodeGroup.children).toHaveLength(1);
-    expect(view.strokePaths.get("comment").style.display).toBe("");
+    expect(view.strokePaths.get("comment").classList.contains("is-comment-hidden")).toBe(false);
     view.file = { path: "A.gph" }; view.setViewData(raw);
     expect(view.commentsVisible).toBe(false); expect(view.nodeGroup.children).toHaveLength(1);
     expect(view.strokePaths.get("comment").classList.contains("is-comment-hidden")).toBe(true);
@@ -1014,7 +1015,7 @@ describe("comment pen and view visibility", () => {
       expect(view.engine.strokeInteractionFilter(comment)).toBe(view.commentsVisible);
       expect(view.engine.eraseTargetFilter(comment)).toBe(view.commentsVisible);
       expect(glyph.style.opacity).toBe("0.5");
-      expect(control.slash.style.strokeDashoffset).toBe(view.commentsVisible ? "1" : "0");
+      expect(control.button.classList.contains("is-visible")).toBe(view.commentsVisible);
       expect(mixed.commentBatches[0].group.classList.contains("is-comment-hidden")).toBe(!view.commentsVisible);
     }
     expect(rasterizations).toBe(0); expect(mixed.commentDebug.size).toBe(2); expect(text.commentDebug.size).toBe(2);
@@ -1106,20 +1107,21 @@ describe("comment pen and view visibility", () => {
     view.toggleComments(); expect(cards.exposed(answer)).toBeNull(); expect(cards.isOpen(record.id)).toBe(false);
     expect(cards.renderer.guards.get(record.id).frame.style.opacity).toBe("0.5");
   });
-  test("comment tooltip uses delayed mouse/pen hover, immediate focus, hoverable gap and Escape dismissal", () => {
-    const { view, control, add, emit, advance } = setup(); add(); view.renderAll(); const button = control.button;
-    expect(button.getAttribute("title")).toBeNull(); expect(button.disabled).toBeUndefined();
-    emit(button, "pointerenter"); advance(449); expect(control.tooltip).toBeNull(); advance(1);
-    expect(control.tooltip.textContent).toBe("Показать комментарии"); expect(button.getAttribute("aria-describedby")).toBe(control.id);
-    emit(button, "pointerleave"); control.tooltip.onpointerenter(); advance(140); expect(control.tooltip).not.toBeNull();
-    control.tooltip.onpointerleave(); advance(140); expect(control.tooltip).toBeNull();
-    emit(button, "focus"); expect(control.tooltip).not.toBeNull();
-    const escape = { code: "Escape", preventDefault() {}, stopPropagation() {} }; expect(control.keyDown(escape)).toBe(true); expect(control.tooltip).toBeNull();
-    emit(button, "blur"); emit(button, "pointerenter", { pointerType: "pen" }); advance(450); expect(control.tooltip).not.toBeNull();
-    expect(parseFloat(control.tooltip.style.left)).toBeGreaterThanOrEqual(8); expect(parseFloat(control.tooltip.style.top)).toBeGreaterThanOrEqual(8);
-    view.contentEl.getBoundingClientRect = () => ({ left: 500, right: 780, top: 100, bottom: 500 });
-    control.button.getBoundingClientRect = () => ({ left: 680, right: 710, top: 454, bottom: 484 });
-    view.onViewportResize(); expect(parseFloat(control.tooltip.style.left)).toBeGreaterThanOrEqual(508); expect(parseFloat(control.tooltip.style.top)).toBeGreaterThanOrEqual(108);
+  test("comment button describes its action without a popup on hover, focus or hold", () => {
+    const { view, control, add, emit, advance, document: doc } = setup(); add(); view.renderAll(); const button = control.button;
+    const siblings = [...doc.body.children];
+    expect(button.getAttribute('aria-label')).toBe('Комментарии');
+    expect(button.getAttribute('aria-description')).toBe('Показать комментарии');
+    for (const pointerType of ['mouse','pen']) {
+      emit(button,'pointerenter',{pointerType}); advance(600); expect(doc.body.children).toEqual(siblings);
+      emit(button,'focus'); emit(button,'pointerdown',{pointerType,buttons:1}); advance(1000);
+      expect(doc.body.children).toEqual(siblings); expect(button.getAttribute('title')).toBeNull();
+      emit(doc,'pointercancel',{pointerType}); emit(button,'blur'); emit(button,'pointerleave',{pointerType});
+    }
+    expect(control.keyDown({code:'Escape',target:button})).toBe(false);
+    emit(button,'click',{detail:0}); expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.getAttribute('aria-description')).toBe('Скрыть комментарии');
+    control.destroy();
   });
   test("HUD accepts keyboard and taps, rejects drag/cancel/busy/forced activation, and destroys all listeners and timers", () => {
     const { view, control, add, emit, advance, document: doc, timers } = setup(); add(); view.renderAll(); const button = control.button;
@@ -1134,10 +1136,10 @@ describe("comment pen and view visibility", () => {
     press(); emit(doc, "pointercancel", { pointerId: 4 }); emit(doc, "pointerup"); emit(button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(true);
     emit(button, "click", { detail: 0 }); expect(view.commentsVisible).toBe(false);
     view.selectPen("comment-pen"); expect(button.getAttribute("aria-disabled")).toBe("true"); emit(button, "focus");
-    expect(control.tooltip.textContent).toContain("на время работы пером"); emit(button, "click", { detail: 0 }); expect(view.commentVisibility).toBe(false);
+    expect(button.getAttribute('aria-description')).toContain("на время работы пером"); emit(button, "click", { detail: 0 }); expect(view.commentVisibility).toBe(false);
     view.selectPen("primary-pen"); view.drawing = true; emit(button, "click", { detail: 0 }); expect(view.commentsVisible).toBe(false); view.drawing = false;
     const key = { target: button, code: "Space", preventDefault() {}, stopPropagation() {} }; expect(control.keyDown(key)).toBe(true); expect(view.lowerKeyHeld).toBe(false);
-    emit(button, "pointerenter"); control.destroy(); advance(1000); expect(control.tooltip).toBeNull(); expect(button.parentNode).toBeNull(); expect(timers.size).toBe(0);
+    emit(button, "pointerenter"); control.destroy(); advance(1000); expect(button.parentNode).toBeNull(); expect(timers.size).toBe(0);
     expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
   });
@@ -1153,9 +1155,10 @@ describe("comment pen and view visibility", () => {
       view.updateZoomLabel();
       expect(view.zoomEl.getAttribute("aria-label")).toBe(`Масштаб 100%. ${mode === "a4-grid" ? 'Вернуть' : 'Перейти к'} 149%.`);
       view.engine.setCanvas({ mode:mode === "a4-grid" ? "free-dots" : "a4-grid" });view.updateZoomLabel();
-      expect(view.zoomEl.getAttribute("title")).toContain(`${mode === "a4-grid" ? 'Перейти к' : 'Вернуть'} 149%`);
+      expect(view.zoomEl.getAttribute("title")).toBeNull();expect(view.zoomEl.getAttribute("aria-description")).toContain('Ctrl + 0');
+      expect(view.zoomEl.getAttribute("aria-label")).toContain(`${mode === "a4-grid" ? 'Перейти к' : 'Вернуть'} 149%`);
       view.engine.setCanvas({ mode });view.updateZoomLabel();
-      expect(view.zoomEl.getAttribute("title")).toContain(`${mode === "a4-grid" ? 'Вернуть' : 'Перейти к'} 149%`);
+      expect(view.zoomEl.getAttribute("aria-label")).toContain(`${mode === "a4-grid" ? 'Вернуть' : 'Перейти к'} 149%`);
       add(); view.renderAll();
       view.bindZoomControl();
       const button = kind === "comments" ? control.button : view.zoomEl;
@@ -1204,9 +1207,9 @@ describe("comment pen and view visibility", () => {
     emit(doc, "pointerup", { type: "pointerup", pointerType: "pen", target: control.button });
     expect(view.commentsVisible).toBe(true); expect(view.drawing).toBe(false); control.destroy();
   });
-  test("moving a live view to a popout rebinds tooltip, keyboard and pointer cleanup to its new document", () => {
+  test("moving a live view to a popout preserves keyboard and rebinds pointer cleanup to its new document", () => {
     const { view, control, add, emit, document: oldDoc, timers } = setup(); add(); view.renderAll();
-    emit(control.button, "focus"); const oldTooltip = control.tooltip;
+    emit(control.button, "focus");
     const doc = { ...oldDoc, body: new Element(), events: {}, defaultView: { ...oldDoc.defaultView, events: {} } };
     for (const target of [doc, doc.defaultView]) {
       target.addEventListener = (name, fn) => { (target.events[name] ||= new Set()).add(fn); };
@@ -1214,31 +1217,27 @@ describe("comment pen and view visibility", () => {
     }
     doc.createElement = tag => { const el = oldDoc.createElement(tag); el.ownerDocument = doc; return el; };
     doc.body.ownerDocument = doc; control.button.ownerDocument = doc; view.contentEl.ownerDocument = doc;
-    control.sync(); expect(oldTooltip.parentNode).toBeNull(); expect(control.doc).toBe(doc); expect(control.win).toBe(doc.defaultView);
+    control.sync(); expect(control.input.doc).toBe(doc);
     expect(Object.values(oldDoc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(oldDoc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
-    emit(control.button, "focus"); expect(control.tooltip.parentNode).toBe(doc.body);
-    emit(doc, "keydown", { target: control.button, code: "Escape" }); expect(control.tooltip).toBeNull();
+    emit(control.button, "focus"); expect(doc.body.children).toHaveLength(0);
+    expect(control.keyDown({target:control.button,code:'Enter'})).toBe(true);
     emit(control.button, "pointerdown", { buttons: 1 }); emit(doc, "pointerup"); emit(doc, "lostpointercapture");
     emit(control.button, "click", { detail: 1 }); expect(view.commentsVisible).toBe(true);
     control.destroy(); expect(timers.size).toBe(0); expect(Object.values(doc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(doc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
   });
-  for (const palette of ['none', 'spacing', 'closing']) test(`popout adoption rebinds canvas motion, keyboard, cursor and Pie without changing the selected pen (${palette})`, () => {
+  for (const mode of ['none', 'spacing', 'dragging']) test(`popout adoption rebinds canvas motion, keyboard, cursor and Pie without changing the selected pen (${mode})`, () => {
     const { view, control, add, emit, event, tick, document: oldDoc } = setup(); add();
     view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } }; view.selectPen("comment-pen");
     view.canvasInputEvents = []; view.canvasInputDocument = oldDoc;
     view.registerCanvasEvent("document", "pointermove", e => view.onPointerMove(e), { capture: true });
     view.registerCanvasEvent("window", "keydown", e => view.onKeyDown(e), { capture: true });
-    const root = view.spacingMenuHost = oldDoc.body.appendChild(oldDoc.createElement('div'));
-    let oldMenu;
-    if (palette !== 'none') {
-      recordAnimations(oldDoc, 'createElement');
-      view.activateTool('spacing'); oldMenu = view.toolHost.adapter.menu;
-      expect(oldDoc.defaultView.events.resize.has(oldMenu.resize)).toBe(true);
-      if (palette === 'closing') {
-        view.toolHost.deactivate(); expect(root.firstChild.inert).toBe(true);
-      }
+    if (mode !== 'none') view.activateTool('spacing');
+    if (mode === 'dragging') {
+      view.onPointerDown(event(20, 20, 'pointerdown'));
+      view.onPointerMove(event(55, 20)); tick();
+      expect(view.toolHost.busy).toBe(true);
     }
     const doc = { ...oldDoc, body: new Element(), events: {}, defaultView: { ...oldDoc.defaultView, events: {} } };
     for (const target of [doc, doc.defaultView]) {
@@ -1253,18 +1252,14 @@ describe("comment pen and view visibility", () => {
     expect(view.canvasInputDocument).toBe(doc); expect(view.pieMenu.doc).toBe(doc); expect(view.canvasCursor.doc).toBe(doc);
     expect(Object.values(oldDoc.events).every(handlers => handlers.size === 0)).toBe(true);
     expect(Object.values(oldDoc.defaultView.events).every(handlers => handlers.size === 0)).toBe(true);
-    expect(root.parentNode).toBe(doc.body);
-    if (oldMenu) expect(oldMenu.destroyed).toBe(true);
-    if (palette === 'spacing') {
-      const adapter = view.toolHost.adapter;
-      expect(adapter.menu.doc).toBe(doc); expect(adapter.menu.win).toBe(doc.defaultView);
-      expect(doc.defaultView.events.resize.has(adapter.menu.resize)).toBe(true);
-      for (const [type, fn] of adapter.events) expect(doc.events[type].has(fn)).toBe(true);
-      expect(root.children).toEqual([adapter.menu.element]);
+    if (mode !== 'none') {
+      expect(view.toolHost.mode).toBe('spacing'); expect(view.toolHost.busy).toBe(false);
+      expect(view.toolGroup.children).toHaveLength(0); expect(view.getViewData()).toBe(before);
+      view.onPointerDown(event(60, 60, 'pointerdown'));
+      expect(view.toolHost.adapter.guides.root.parentNode).toBe(view.toolGroup);
+      view.abortActiveStroke();
       view.toolHost.deactivate();
-      require('../src/menu-motion').finishMenuExits(view);
     }
-    expect(root.children).toHaveLength(0);
     view.onPointerDown({ ...event(100, 200, "pointerdown"), target: view.svg, pointerType: "pen", buttons: 1 });
     emit(doc, "pointermove", { target: view.svg, pointerId: 1, clientX: 140, clientY: 220, pointerType: "pen", buttons: 1, pressure: .5 }); tick();
     expect(view.activePoints.length).toBeGreaterThan(1); expect(view.activePath.style.opacity).toBe("0.5");
@@ -1380,8 +1375,8 @@ describe("shared root menu exit lifecycle", () => {
     expect(shell.inert).toBe(true); expect(shell.getAttribute("aria-hidden")).toBe("true"); expect(shell.getAttribute("role")).toBeNull();
     expect(shell.getAttribute("data-graphite-ui")).toBe("true"); expect(shell.pointerId).toBeUndefined(); expect(shell.events).toEqual({});
     expect(shell.style.left).toBe("420px"); expect(shell.style.top).toBe("118px"); expect(shell.style.height).toBe("232px");
-    expect(shell.style.transform).toBe("none"); expect(shell.style.translate).toBe("0 0"); expect(shell.style.clipPath).toBe("inset(0px 0px 40% 0px)");
-    expect(shell.style.pointerEvents).toBe("none"); expect(shell.children[0].scrollTop).toBe(73); expect(shell.children[0].scrollLeft).toBe(12);
+    expect(shell.classList.contains("graphite-fixed-exit")).toBe(true); expect(shell.style.transform).toBe(""); expect(shell.style.translate).toBe(""); expect(shell.style.clipPath).toBe("inset(0px 0px 40% 0px)");
+    expect(shell.classList.contains("graphite-menu-exit")).toBe(true); expect(shell.children[0].scrollTop).toBe(73); expect(shell.children[0].scrollLeft).toBe(12);
     expect(shell.children[1].value).toBe("current draft"); expect(shell.children[1].checked).toBe(true); expect(shell.children[1].getAttribute("id")).toBeNull();
     expect(exit.options).toEqual({ duration: 100, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
     expect(exit.keyframes).toEqual([{ opacity: ".46" }, { opacity: 0 }]); expect(element.style.transform).toBe("translateY(-26px)");
@@ -1572,6 +1567,7 @@ describe("context menu page motion", () => {
     expect(outgoing.element.querySelectorAll(".graphite-context-body")[0].scrollTop).toBe(73);
     expect(rootPage.parentNode).toBe(shell.body); expect(rootPage.hidden).toBe(true); expect(document.activeElement).toBe(shell.entries[0].element);
     expect(shell.surface.style.height).toBe("172px"); expect(shell.element.style.transform).toBe("translateY(var(--graphite-width-menu-offset, 0px))");
+    expect(shell.surface.classList.contains("is-transitioning")).toBe(true);
     shell.position(); expect(pageEffects(h)).toHaveLength(3); finish(h);
     expect(shell.pageTransition).toBeNull(); expect(outgoing.element.parentNode).toBeNull(); expect(shell.surface.style.height).toBe(""); expect(shell.element.style.height).toBeUndefined();
     expect(timers.size).toBe(0); expect(h.listeners.size).toBe(0);
@@ -1640,7 +1636,7 @@ describe("context menu page motion", () => {
       if (kind === "cancel") effects[1].oncancel(); else advance(220);
       if (kind === "visible") { expect(effects.every(animation => !animation.cancelled)).toBe(true); expect(timers.size).toBe(1); finish(h); }
       expect(effects.every(animation => animation.cancelled && animation.onfinish === null && animation.oncancel === null)).toBe(true);
-      expect(shell.pageTransition).toBeNull(); expect(shell.surface.style.flex).toBe(""); expect(timers.size).toBe(0); expect(listeners.size).toBe(0); shell.destroy({ animate: false });
+      expect(shell.pageTransition).toBeNull(); expect(shell.surface.classList.contains("is-transitioning")).toBe(false); expect(timers.size).toBe(0); expect(listeners.size).toBe(0); shell.destroy({ animate: false });
     }
   });
   test("wheel, pen scrolling and keyboard navigation settle motion without selecting a row or changing the document", () => {
@@ -2154,7 +2150,7 @@ describe("stroke width control and contextual editing", () => {
         view.scrollEl.clientWidth = width; view.scrollEl.clientHeight = height;
         view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height, width, height }); view.onViewportResize();
         expect(controller.menu === parent).toBe(true); expect(parent.session === session).toBe(true); expect(session.valid).toBe(true); expect(picker.session === editor).toBe(true);
-        expect(parent.element.style.visibility).toBe(width < 600 ? "hidden" : ""); expect(parent.sourceIds).toEqual([a.id, b.id]);
+        expect(parent.element.classList.contains("graphite-covered-parent")).toBe(width < 600); expect(parent.sourceIds).toEqual([a.id, b.id]);
       }
       expect(view.getViewData()).toBe(before); expect(saves()).toBe(saved); expect(view.engine.history.undoCount).toBe(undo);
     }
@@ -2428,7 +2424,7 @@ describe("shared color picker", () => {
     expect(edit.closed).toBe(true); expect(picker.session).toBeNull(); expect(menu.isOpen).toBe(false); expect(picker.exits.size).toBe(2);
     const shells = [...picker.exits.keys()], parent = shells.find(shell => shell !== element);
     expect(element.parentNode).toBe(document.body); expect(element.style.left).toBe("310px"); expect(element.style.top).toBe("80px");
-    expect(element.style.transform).toBe("none"); expect(element.style.height).toBe("580px");
+    expect(element.classList.contains("graphite-fixed-exit")).toBe(true); expect(element.style.transform).toBe(""); expect(element.style.height).toBe("580px");
     expect(parent).not.toBe(menu.menuEl); expect(parent.style.left).toBe("48px"); expect(parent.style.top).toBe("220px"); expect(parent.style.width).toBe("256px");
     expect(parent.children.some(child => child.className === "graphite-width-control")).toBe(true);
     expect(menu.menuEl.children.some(child => child.className === "graphite-width-control")).toBe(false);
@@ -2461,12 +2457,13 @@ describe("shared color picker", () => {
     const { view, picker, menu, event, document, advance } = setup(); recordAnimations(document, "createElement");
     picker.close(false); picker.openInk(view.widthSession, menu.menuEl);
     const computed = document.defaultView.getComputedStyle;
-    document.defaultView.getComputedStyle = element => ({ ...computed(element), visibility: element.style.visibility || "visible" });
+    menu.menuEl.style.visibility = "visible";
+    document.defaultView.getComputedStyle = element => ({ ...computed(element), visibility: element.classList.contains("graphite-covered-parent") ? "hidden" : element.style.visibility || "visible" });
     view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500 }); picker.alignToParent();
-    picker.action("back"); expect(menu.isOpen).toBe(true); expect(view.widthSession.valid).toBe(true); expect(menu.menuEl.style.visibility).toBe("");
-    picker.openInk(view.widthSession, menu.menuEl); expect(picker.exits.size).toBe(0); expect(menu.menuEl.style.visibility).toBe("hidden");
+    picker.action("back"); expect(menu.isOpen).toBe(true); expect(view.widthSession.valid).toBe(true); expect(menu.menuEl.classList.contains("graphite-covered-parent")).toBe(false);
+    picker.openInk(view.widthSession, menu.menuEl); expect(picker.exits.size).toBe(0); expect(menu.menuEl.classList.contains("graphite-covered-parent")).toBe(true);
     picker.pointer(event("pointerdown", view.svg, 320, 490)); picker.pointer(event("pointerup", view.svg, 320, 490));
-    expect(menu.isOpen).toBe(false); expect(menu.menuEl.style.visibility).toBe(""); expect(picker.exits.size).toBe(1); advance(120); expect(picker.exits.size).toBe(0);
+    expect(menu.isOpen).toBe(false); expect(menu.menuEl.classList.contains("graphite-covered-parent")).toBe(false); expect(menu.menuEl.style.visibility).toBe("visible"); expect(picker.exits.size).toBe(1); advance(120); expect(picker.exits.size).toBe(0);
   });
   test("reopening a parent retires the previous chain's visual shells immediately", () => {
     const { view, picker, menu, event, document, timers } = setup({ motion: true });
@@ -2531,8 +2528,8 @@ describe("shared color picker", () => {
     expect(picker.doc.activeElement).toBe(picker.switch); expect(picker.draft).toBe("#aabbcc"); expect(saves()).toBe(0);
     picker.setMode("hex"); expect(picker.inputs.hex.value).toBe("#abc"); expect(a.color).toBeUndefined();
     view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500 }); picker.alignToParent();
-    expect(menu.menuEl.style.visibility).toBe("hidden"); expect(picker.back.hidden).toBe(false);
-    picker.cancel(); picker.action("back"); expect(menu.menuEl.style.visibility).toBe(""); expect(menu.isOpen).toBe(true);
+    expect(menu.menuEl.classList.contains("graphite-covered-parent")).toBe(true); expect(picker.back.hidden).toBe(false);
+    picker.cancel(); picker.action("back"); expect(menu.menuEl.classList.contains("graphite-covered-parent")).toBe(false); expect(menu.isOpen).toBe(true);
     expect(view.widthSession.valid).toBe(true); expect(saves()).toBe(0);
   });
   test("theme notifications coalesce, ignore unchanged colors and never save; native field Undo stays local", () => {
@@ -2621,10 +2618,10 @@ describe("Markdown embeds on the canvas", () => {
     const menu = cards.menu, session = view.embedPicker.session, before = view.getViewData(), undo = view.engine.history.undoCount;
     menu.element.getBoundingClientRect = () => { const left = parseFloat(menu.element.style.left) || 0, top = parseFloat(menu.element.style.top) || 0, width = parseFloat(menu.element.style.width) || 296; return { left, top, right: left + width, bottom: top + 180, width, height: 180 }; };
     const resize = (width, height) => { view.scrollEl.clientWidth = width; view.scrollEl.clientHeight = height; view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height, width, height }); view.onViewportResize(); };
-    resize(240, 220); expect(cards.menu === menu).toBe(true); expect(menu.shell.page).toBe("embed"); expect(view.embedPicker.session === session).toBe(true); expect(menu.element.style.visibility).toBe("hidden");
+    resize(240, 220); expect(cards.menu === menu).toBe(true); expect(menu.shell.page).toBe("embed"); expect(view.embedPicker.session === session).toBe(true); expect(menu.element.classList.contains("graphite-covered-parent")).toBe(true);
     view.embedPicker.close(false); menu.shell.back(); cards.action("reserves", id);
     const panel = view.reservePanel; expect(panel.element.classList.contains("is-short")).toBe(true); expect(panel.scroller(panel.footer)).toBe(panel.element);
-    resize(900, 700); expect(cards.menu === menu).toBe(true); expect(panel.element.classList.contains("is-short")).toBe(false); expect(menu.element.style.visibility).toBe("");
+    resize(900, 700); expect(cards.menu === menu).toBe(true); expect(panel.element.classList.contains("is-short")).toBe(false); expect(menu.element.classList.contains("graphite-covered-parent")).toBe(false);
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo); expect(saves()).toBe(0);
   });
   test("embed and reserve surfaces share one entrance per open and retire animation state on back, reopen, reduced motion and destroy", async () => {
@@ -2850,7 +2847,7 @@ describe("Markdown embeds on the canvas", () => {
     expect([...r.foregroundLayer.children]).toEqual([second.group, first.group]);
     for (const item of [first, second]) {
       expect(item.paper.parentNode).toBe(item.group); expect(item.group.firstChild).toBe(item.paper);
-      expect(item.group.children.at(-1)).toBe(item.frame); expect(item.paper.style.display).toBe("");
+      expect(item.group.children.at(-1)).toBe(item.frame); expect(item.paper.classList.contains("is-recessed")).toBe(false);
       expect(item.paper.style.fill).toBe("var(--background-primary)");
       expect(view.strokePaths.get(item.owner.id).classList.contains("graphite-embed-owner")).toBe(true);
     }
@@ -2882,7 +2879,7 @@ describe("Markdown embeds on the canvas", () => {
         const item = items[index], x = index ? 520 : 150;
         tap(item, x);
         expect([...r.foregroundLayer.children].at(-1)).toBe(item.group); expect(r.reading.id).toBe(item.embed.id); expect(document.activeElement).toBe(item.content);
-        expect(item.group.children.at(-1)).toBe(item.frame); expect(item.group.firstChild).toBe(item.paper); expect(item.paper.style.display).toBe("");
+        expect(item.group.children.at(-1)).toBe(item.frame); expect(item.group.firstChild).toBe(item.paper); expect(item.paper.classList.contains("is-recessed")).toBe(false);
         expect(r.tapItem(pen("pointerdown", view.svg, 320, 160, { pointerType }))).toBe(item);
         r.pointer(pen("pointerdown", view.svg, 320, 160, { pointerType })); expect(r.pointerContact.embedId).toBe(item.embed.id);
         r.pointer(pen("pointermove", view.svg, 320, 130, { pointerType })); r.pointer(pen("pointerup", view.svg, 320, 130, { pointerType }));
@@ -2986,13 +2983,13 @@ describe("Markdown embeds on the canvas", () => {
       expect(item.frame.getAttribute("d")).toBe(geometry(collapsed)); expect(ownerPath.classList.contains("graphite-embed-owner")).toBe(true);
       r.enterReading(embed.id); expect(item.frame.getAttribute("d")).toBe(geometry(expanded)); expect(item.frame.parentNode).toBe(item.group);
       expect(item.foldMotion.element).toBe(item.group); expect(item.group.children.at(-1)).toBe(item.frame);
-      expect(item.frame.style.vectorEffect).toBe("non-scaling-stroke"); expect(item.paper.style.display).toBe("");
+      expect(item.frame.classList.contains("graphite-markdown-frame")).toBe(true); expect(item.paper.classList.contains("is-recessed")).toBe(false);
       expect(item.foldGhost.parentNode).toBe(item.group); item.foldMotion.onfinish(); expect(item.foldGhost).toBeNull();
       expect(item.group.parentNode).toBe(r.foregroundLayer); r.exitReading();
       expect(item.frame.getAttribute("d")).toBe(geometry(collapsed)); expect(item.foldMotion.element).toBe(item.group); expect(item.group.parentNode).toBe(r.foregroundLayer);
-      expect(item.paper.style.display).toBe(""); expect(item.frame.style.vectorEffect).toBe("non-scaling-stroke");
+      expect(item.paper.classList.contains("is-recessed")).toBe(false); expect(item.frame.classList.contains("graphite-markdown-frame")).toBe(true);
       item.foldMotion.onfinish(); expect(item.group.parentNode).toBe(r.layer); expect(item.foldGhost).toBeNull();
-      expect(item.paper.style.display).toBe("none");
+      expect(item.paper.classList.contains("is-recessed")).toBe(true);
       expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(count); expect(animations.some(a => a.options.duration === 240)).toBe(true);
       if (dispose === "unfold") { view.engine.embeds.unfold(embed.id); view.renderAll(); }
       else r[dispose]();
@@ -3044,9 +3041,9 @@ describe("Markdown embeds on the canvas", () => {
     for (const stage of ["collapsed", "expanded"]) {
       r.setFoldPreview({ id: embed.id, stage, collapsed: { x: 500, y: 400, width: 160, height: 50 }, expanded: { x: 450, y: 350, width: 320, height: 240 } });
       expect(item.group.parentNode).toBe(r.foregroundLayer); expect(item.host.getAttribute("aria-hidden")).toBe("true");
-      expect(item.group.style.visibility).toBe("hidden"); expect(item.host.inert).toBe(true);
+      expect(item.group.classList.contains("graphite-embed-concealed")).toBe(true); expect(item.host.inert).toBe(true);
     }
-    view.flashcards.revealed.add(card.id); view.flashcards.transitions.clear(); r.syncVisibility(); expect(item.group.style.visibility).toBe("");
+    view.flashcards.revealed.add(card.id); view.flashcards.transitions.clear(); r.syncVisibility(); expect(item.group.classList.contains("graphite-embed-concealed")).toBe(false);
     r.setFoldPreview(null); expect(item.frame).toBeNull(); expect(item.group.parentNode).toBe(r.layer); expect(view.getViewData()).toBe(before);
   });
   test("double taps collapse expanded embeds independently, including the last page, while keeping the reading session available", async () => {
@@ -3063,7 +3060,7 @@ describe("Markdown embeds on the canvas", () => {
         const item = items[index], x = 220 + 380*index; scroller(item.content); item.content.scrollTop = 140;
         tap(item, x); expect(item.foldOpen).toBe(true); advance(80); tap(item, x);
         expect(item.foldOpen).toBe(false); expect(r.isReading(item)).toBe(false); expect(item.host.inert).toBe(true);
-        expect(item.foldMotion.options.duration).toBe(240); expect(item.group.parentNode).toBe(r.foregroundLayer); expect(item.paper.style.display).toBe("");
+        expect(item.foldMotion.options.duration).toBe(240); expect(item.group.parentNode).toBe(r.foregroundLayer); expect(item.paper.classList.contains("is-recessed")).toBe(false);
         expect(r.reading).toBe(session); expect(r.exitButton).toBe(exit); expect(r.reading.pages.size).toBe(1 - index);
         item.foldMotion.onfinish(); tick(400); r.sync(); expect(item.content.scrollTop).toBe(0); expect(item.group.parentNode).toBe(r.layer);
       }
@@ -3181,7 +3178,7 @@ describe("Markdown embeds on the canvas", () => {
       expect(motion.keyframes[1]).toEqual({ stroke: resolvedAccent }); expect(b.surfaceFocused).toBe(true); expect(a.surfaceFocused).toBe(false);
       expect(animations.every(animation => animation.element === a.frame || animation.element === b.frame)).toBe(true);
       expect(motion.keyframes.every(frame => Object.keys(frame).join() === "stroke")).toBe(true);
-      expect(b.paper.style.display).toBe(""); expect(b.paper.style.fill).toBe("var(--background-primary)");
+      expect(b.paper.classList.contains("is-recessed")).toBe(false); expect(b.paper.style.fill).toBe("var(--background-primary)");
       const accent = b.frame.style.stroke; expect(accent).toContain("var(--interactive-accent)");
       if (reason === "finish") motion.onfinish();
       else if (reason === "next") {
@@ -3250,9 +3247,9 @@ describe("Markdown embeds on the canvas", () => {
     const { view, frame, pen, file, change } = setup(), picker = view.embedPicker, parent = picker.doc.createElement("div");
     parent.getBoundingClientRect = () => ({ left: 20, top: 100, right: 236, bottom: 220, width: 216, height: 120 });
     view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500, width: 340, height: 500 });
-    picker.open(frame.id, parent); expect(parent.style.visibility).toBe("hidden"); expect(picker.backButton.getAttribute("aria-label")).toBe("Назад");
+    picker.open(frame.id, parent); expect(parent.classList.contains("graphite-covered-parent")).toBe(true); expect(picker.backButton.getAttribute("aria-label")).toBe("Назад");
     let swallowed = 0; const outside = type => pen(type, view.svg, 700, 700, { stopImmediatePropagation() { swallowed++; } });
-    picker.handlePointer(outside("pointerdown")); picker.handlePointer(outside("pointerup")); expect(swallowed).toBe(2); expect(picker.session).toBeNull(); expect(parent.style.visibility).toBe(""); expect(view.drawing).toBe(false);
+    picker.handlePointer(outside("pointerdown")); picker.handlePointer(outside("pointerup")); expect(swallowed).toBe(2); expect(picker.session).toBeNull(); expect(parent.classList.contains("graphite-covered-parent")).toBe(false); expect(view.drawing).toBe(false);
     change("# Section\nBlock ^block\n# Other\nEnd");
     view.app.metadataCache.getFileCache = () => ({ blocks: { block: { position: { start: { offset: 10, line: 1 }, end: { offset: 22, line: 1 } } } } });
     picker.open(frame.id); await picker.choose("Source"); picker.input.value = "#^block"; picker.chooseSubtarget(); for (let i = 0; i < 12; i++) await Promise.resolve();
@@ -3312,13 +3309,13 @@ describe("Markdown embeds on the canvas", () => {
     view.scrollEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 340, bottom: 500, width: 340, height: 500 });
     const frameId = `rectangle:${frame.id}`; view.flashcards.openMenu(frameId); const parent = view.flashcards.menu.element;
     parent.getBoundingClientRect = () => ({ left: 20, top: 100, right: 236, bottom: 220, width: 216, height: 120 });
-    view.flashcards.action("embed", frameId); expect(parent.style.visibility).toBe("hidden");
+    view.flashcards.action("embed", frameId); expect(parent.classList.contains("graphite-covered-parent")).toBe(true);
     await picker.choose("Source"); picker.removeTag("__back"); expect(picker.mode).toBe("catalog"); expect(picker.session).not.toBeNull();
-    picker.removeTag("__back"); expect(parent.style.visibility).toBe(""); expect(view.flashcards.menu.element).toBe(parent);
+    picker.removeTag("__back"); expect(parent.classList.contains("graphite-covered-parent")).toBe(false); expect(view.flashcards.menu.element).toBe(parent);
     view.flashcards.action("embed", frameId); view.flashcards.action("embed", frameId); expect(picker.session).toBeNull(); expect(view.flashcards.menu.element).toBe(parent);
     view.flashcards.action("embed", frameId); await picker.choose("Source"); const shell = picker.element;
     picker.handlePointer(pen("pointerdown", picker.confirm)); view.onWindowBlur(); await idle();
-    expect(picker.session).toBeNull(); expect(picker.pointer).toBeNull(); expect(shell.pointerId).toBeNull(); expect(parent.style.visibility).toBe("");
+    expect(picker.session).toBeNull(); expect(picker.pointer).toBeNull(); expect(shell.pointerId).toBeNull(); expect(parent.classList.contains("graphite-covered-parent")).toBe(false);
     expect(view.markdownEmbeds.draft).toBeNull(); expect(saves()).toBe(0); expect(view.engine.embeds.all).toHaveLength(0);
   });
   test("Space leaves note selection for the shared pan gesture and never activates a focused confirmation", async () => {
@@ -3336,7 +3333,7 @@ describe("Markdown embeds on the canvas", () => {
     const page = item.content.firstChild, title = page.firstChild;
     expect(title.className).toBe("graphite-markdown-source"); expect(title.children[0].textContent).toBe("Source");
     expect(title.children[1].textContent).toBe("Source.md"); expect(title.children[1].getAttribute("aria-hidden")).toBe("true");
-    expect(title.title).toBe("Notes/Source.md"); expect(item.content.contains(title)).toBe(true);
+    expect(title.title).toBeFalsy(); expect(title.getAttribute('aria-description')).toBe("Notes/Source.md"); expect(item.content.contains(title)).toBe(true);
     expect(view.nodeGroup.getAttribute("mask")).toContain("graphite-reading"); expect(item.host.inert).toBe(false);
     renderer.pointer(pen("pointerdown", item.content, 10, 100)); renderer.pointer(pen("pointermove", item.content, 10, 60)); renderer.pointer(pen("pointerup", item.content, 10, 60)); expect(item.content.scrollTop).toBe(40);
     const link = item.doc?.createElement("a") || view.svg.ownerDocument.createElement("a"); link.setAttribute("data-href", "Other"); item.content.appendChild(link);
@@ -4383,7 +4380,7 @@ describe("flashcards on the canvas",()=>{
     cards.updateViewport();
     expect(reads).toBe(2);expect(cards.renderer.guards.size).toBe(121);expect(cards.controls.size).toBe(121);
     expect([...cards.renderer.items.keys()]).toEqual([card.id]);
-    for(const [id,guard]of cards.renderer.guards)if(id!==card.id)expect(guard.polygon.style.display).toBe("");
+    for(const [id,guard]of cards.renderer.guards)if(id!==card.id)expect(guard.polygon.classList.contains("graphite-card-uncovered")).toBe(false);
     view.svg.getBoundingClientRect=()=>({left:0,top:-2000,right:800,bottom:-1000});cards.updateViewport();
     expect(cards.renderer.items.has("card-0")).toBe(true);expect(cards.renderer.items.has(card.id)).toBe(false);
   });
@@ -4508,9 +4505,9 @@ describe("flashcards on the canvas",()=>{
     expect(renderer.items.has(card.id)).toBe(false);expect(renderer.pool.length).toBe(1);
     view.svg.getBoundingClientRect=rect;cards.updateViewport();
     expect(renderer.items.get(card.id).canvas).toBe(canvas);expect(renderer.metrics.allocations).toBe(allocations);
-    expect(renderer.items.get(card.id).foreign.style.visibility).toBe("");
+    expect(renderer.items.get(card.id).foreign.classList.contains("graphite-card-suspended")).toBe(false);
     expect(item.surfaceReady).toBe(true);expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);
-    tick();expect(renderer.items.get(card.id).foreign.style.visibility).toBe("");
+    tick();expect(renderer.items.get(card.id).foreign.classList.contains("graphite-card-suspended")).toBe(false);
   });
   test("active texture retention avoids the 24-entry eviction cliff and unrelated ink does not rebuild palettes",()=>{
     const {cards,view,document,tick}=setup(),{createStroke}=require("../engine/geometry");
@@ -4536,9 +4533,9 @@ describe("flashcards on the canvas",()=>{
     answer.color="#e05252";renderer.color=value=>value==="#e05252"?[224,82,82]:[100,100,100];
     view.renderAll();const item=renderer.items.get(card.id),built=renderer.metrics.textureBuilds;
     expect(item.texture.placeholder).toBe(true);expect(item.textureTask).toBeDefined();
-    expect(item.foreign.style.visibility).toBe("hidden");expect(item.fallback.getAttribute("d")).toBe(item.outline);
+    expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(true);expect(item.fallback.getAttribute("d")).toBe(item.outline);
     tick();expect(renderer.metrics.textureBuilds).toBe(built+1);expect(item.texture.placeholder).toBe(true);
-    expect(item.foreign.style.visibility).toBe("");expect(item.coverCtx.calls.some(call=>call[0]==="fillRect")).toBe(true);
+    expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);expect(item.coverCtx.calls.some(call=>call[0]==="fillRect")).toBe(true);
     let frames=1;while(item.textureTask&&frames<40){tick(17);frames++;}
     expect(frames).toBeGreaterThan(2);expect(item.textureTask).toBeNull();expect(item.texture.palette.dominant[0]).toBe("rgb(224,82,82)");
     const cover=renderer.metrics.coveragePaints;tick(34);tick(34);expect(renderer.metrics.coveragePaints).toBe(cover);
@@ -4618,23 +4615,23 @@ describe("flashcards on the canvas",()=>{
     const {cards,card,view,document,tick}=setup(),renderer=cards.renderer;
     renderer.items.clear();renderer.pool.length=0;canvasContexts(document);view.renderAll();
     const item=renderer.items.get(card.id);cards.reveal(card.id);cards.completeReveals();tick(16);
-    expect(item.fallback.style.display).toBe("none");expect(item.foreign.style.visibility).toBe("hidden");
+    expect(item.fallback.classList.contains("graphite-card-uncovered")).toBe(true);expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(true);
     expect(item.canvas.width).toBe(1);expect(item.coverCanvas.width).toBe(1);expect(cards.isOpen(card.id)).toBe(true);
-    cards.hide(card.id,false);expect(item.fallback.style.display).toBe("");expect(item.foreign.style.visibility).toBe("");
+    cards.hide(card.id,false);expect(item.fallback.classList.contains("graphite-card-uncovered")).toBe(false);expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);
     expect(item.coverClosed).toBe(true);
-    tick(16);expect(item.foreign.style.visibility).toBe("");expect(item.coverCanvas.width).toBeGreaterThan(1);
+    tick(16);expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);expect(item.coverCanvas.width).toBeGreaterThan(1);
   });
   test("window blur retains the colored closed cover and closes a revealed card before suspending",()=>{
     const {cards,card,view,document,tick}=setup(),renderer=cards.renderer;
     renderer.items.clear();renderer.pool.length=0;canvasContexts(document);view.renderAll();tick(34);
     const item=renderer.items.get(card.id),texture=item.texture;
     const covered=()=>{
-      expect(item.foreign.style.visibility).toBe("");expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);
+      expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);
       expect(item.coverCtx.calls.filter(call=>call[0]==="drawImage").at(-1)?.[1]).toBe(texture.canvas);
     };
     covered();view.onWindowBlur();expect(cards.suspended).toBe(true);expect(renderer.frame).toBeNull();covered();
     cards.resume();tick(34);cards.reveal(card.id);tick(400);tick(16);
-    expect(item.foreign.style.visibility).toBe("hidden");
+    expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(true);
     view.onWindowBlur();expect(cards.isOpen(card.id)).toBe(false);expect(renderer.frame).toBeNull();covered();
     cards.resume();tick(34);covered();expect(renderer.frame).not.toBeNull();
   });
@@ -4643,7 +4640,7 @@ describe("flashcards on the canvas",()=>{
     view.applyCanvasLayout();renderer.items.clear();renderer.pool.length=0;canvasContexts(document);view.renderAll();tick(34);
     const item=renderer.items.get(card.id),size=[item.canvas.width,item.canvas.height];
     view.engine.setStrokeColor([answer.id],"#e05252");view.renderAll();tick(34);
-    const visible=()=>{expect(item.foreign.style.visibility).toBe("");expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);};
+    const visible=()=>{expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);expect(item.fallback.getAttribute("d")).toBe(item.outline+item.fallbackHole);};
     visible();renderer.invalidate();cards.updateViewport();visible();tick(34);
     for(let i=0;i<4;i++) {view.renderAll();visible();tick(34);}
     for(const action of ["undo","redo"]) {
@@ -4660,14 +4657,14 @@ describe("flashcards on the canvas",()=>{
       const item=renderer.items.get(card.id);item.texture.mask={canvas:{},factor:1};
       cards.reveal(card.id);tick(80);document.hidden=true;cards.onVisibility();
       expect(cards.isOpen(card.id)).toBe(false);expect(cards.suspended).toBe(true);expect(renderer.frame).toBeNull();
-      expect(item.surfaceReady).toBe(true);expect(item.coverClosed).toBe(true);expect(item.foreign.style.visibility).toBe("");
+      expect(item.surfaceReady).toBe(true);expect(item.coverClosed).toBe(true);expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);
       expect(item.coverCtx.calls.filter(call=>call[0]==="drawImage").at(-1)[1]).toBe(item.texture.canvas);
       const resizes=renderer.metrics.resizes;shape.points=shape.points.map(p=>({...p}));view.renderAll();
-      expect(renderer.metrics.resizes).toBe(resizes);expect(item.foreign.style.visibility).toBe("");
+      expect(renderer.metrics.resizes).toBe(resizes);expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);
       shape.points=shape.points.map(p=>({...p,x:p.x+25}));view.renderAll();
-      expect(item.foreign.style.visibility).toBe("");expect(item.surfaceReady).toBe(true);expect(renderer.frame).toBeNull();
+      expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);expect(item.surfaceReady).toBe(true);expect(renderer.frame).toBeNull();
       document.hidden=false;cards.onVisibility();tick(34);
-      expect(cards.suspended).toBe(false);expect(item.foreign.style.visibility).toBe("");
+      expect(cards.suspended).toBe(false);expect(item.foreign.classList.contains("graphite-card-suspended")).toBe(false);
       if(reduced)expect(renderer.frame).toBeNull();else expect(renderer.frame).not.toBeNull();
     }
   });
@@ -4773,13 +4770,13 @@ describe("flashcards on the canvas",()=>{
     const guard=cards.renderer.guards.get(card.id);
     view.setSketchMode(true);
     expect(view.contentEl.classList.contains("is-sketch-mode")).toBe(true);
-    expect(guard.polygon.style.display).toBe("");
+    expect(guard.polygon.classList.contains("graphite-card-uncovered")).toBe(false);
     expect(guard.group.children.indexOf(guard.polygon)).toBeLessThan(guard.group.children.indexOf(item.group));
     expect(item.foreign.classList.contains("graphite-card-texture")).toBe(true);
     cards.reveal(card.id);
-    expect(guard.polygon.style.display).toBe("none");
+    expect(guard.polygon.classList.contains("graphite-card-uncovered")).toBe(true);
     cards.hide(card.id,false);
-    expect(guard.polygon.style.display).toBe("");
+    expect(guard.polygon.classList.contains("graphite-card-uncovered")).toBe(false);
     view.setSketchMode(false); expect(cards.isOpen(card.id)).toBe(false);
   });
   test("closing fades Canvas and scroll fallback together, keeps the frame opaque, and preserves a partial reveal",()=>{
@@ -4790,7 +4787,7 @@ describe("flashcards on the canvas",()=>{
     item.texture.mask={canvas:{},factor:1};
     cards.reveal(card.id);tick(400);expect(cards.transitions.size).toBe(0);
     const before=view.getViewData(),history=view.engine.history.undoCount;
-    cards.hide(card.id);expect(item.group.style.opacity).toBe("0");expect(item.fallback.style.display).toBe("");
+    cards.hide(card.id);expect(item.group.style.opacity).toBe("0");expect(item.fallback.classList.contains("graphite-card-uncovered")).toBe(false);
     expect(item.frame.style.opacity).toBeUndefined();expect(item.frame.parentNode).not.toBe(item.group);
     expect(cards.transitions.get(card.id).duration).toBe(260);
     tick(130);expect(Number(item.group.style.opacity)).toBeCloseTo(.5,5);
@@ -4960,7 +4957,7 @@ describe("flashcards on the canvas",()=>{
     view.svg.getBoundingClientRect=()=>({left:-900,top:0,right:-100,bottom:1000});cards.updateViewport();
     expect(cards.transitions.size).toBe(0);expect(cards.renderer.items.size).toBe(0);
     const guard=cards.renderer.guards.get(card.id);
-    expect(guard.polygon.style.display).toBe("");expect(guard.polygon.attributes.fill).toBeDefined();
+    expect(guard.polygon.classList.contains("graphite-card-uncovered")).toBe(false);expect(guard.polygon.attributes.fill).toBeDefined();
     expect(guard.group.parentNode).toBe(cards.renderer.layer);expect(guard.frame).toBeDefined();
   });
 });
@@ -5083,9 +5080,9 @@ describe("file picker and combined navigation",()=>{
     files.open([a.id], { parent }); expect(files.pickerLayout(view.scrollEl.getBoundingClientRect())).toEqual(layout);
     expect(files.list.style.height).toBe(listHeight); expect([files.element.style.left, files.element.style.top]).toEqual(placement);
     const session = files.session; files.input.value = "other"; files.refresh();
-    width = 240; height = 220; files.alignToParent(); expect(files.session).toBe(session); expect(parent.style.visibility).toBe("hidden");
+    width = 240; height = 220; files.alignToParent(); expect(files.session).toBe(session); expect(parent.classList.contains("graphite-covered-parent")).toBe(true);
     expect(files.element.style.width).toBe("224px"); expect(files.element.style.maxHeight).toBe("204px"); expect(files.input.value).toBe("other");
-    width = 900; height = 700; files.alignToParent(); expect(files.session).toBe(session); expect(parent.style.visibility).toBe("");
+    width = 900; height = 700; files.alignToParent(); expect(files.session).toBe(session); expect(parent.classList.contains("graphite-covered-parent")).toBe(false);
     files.close(false); expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(undo);
   });
   test("replacement launcher toggles only its own destination and switching between file and tag catalogs remains possible",()=>{
@@ -5230,9 +5227,9 @@ describe("file picker and combined navigation",()=>{
   });
   test("narrow file catalog replaces the parent at its location with Back and restores visibility",()=>{
     const {picker,parent}=placementSetup({left:150,top:200,width:340}),box=picker.element.getBoundingClientRect();
-    expect(box.top).toBe(200);expect(box.left).toBe(112);expect(parent.style.visibility).toBe("hidden");
+    expect(box.top).toBe(200);expect(box.left).toBe(112);expect(parent.classList.contains("graphite-covered-parent")).toBe(true);
     expect(picker.navigation.children.some(child=>child.dataset.removeTag==="__back")).toBe(true);
-    picker.removeTag("__back");expect(picker.session).toBeNull();expect(parent.style.visibility).toBe("");
+    picker.removeTag("__back");expect(picker.session).toBeNull();expect(parent.classList.contains("graphite-covered-parent")).toBe(false);
   });
   test("file chips animate the real window height like tags while the catalog stays fixed through growth and delayed shrink",()=>{
     for(const width of [340,900]) {
@@ -5706,7 +5703,7 @@ describe("stroke tag picker and semantic ink",()=>{
       view.scrollEl.getBoundingClientRect=()=>({left:0,right:width,top:0,bottom:600,width,height:600});
       picker.open([a.id],{parent});sizePicker(picker);
       const anchor=picker.element,top=anchor.style.top,translate=parent.style.translate,listHeight=picker.list.style.height;
-      expect(parent.style.visibility==="hidden").toBe(width===340);
+      expect(parent.classList.contains("graphite-covered-parent")).toBe(width===340);
       for(const tag of ["#one","#two","#three"]){picker.apply(tag);advance(250);expect(anchor.style.top).toBe(top);expect(parent.style.translate).toBe(translate);expect(picker.list.style.height).toBe(listHeight);}
       picker.removeTag("#one");advance(100);advance(250);
       expect(anchor.style.top).toBe(top);expect(parent.style.translate).toBe(translate);expect(picker.animations.has(parent)).toBe(false);expect(picker.animations.has(anchor)).toBe(false);
@@ -5840,10 +5837,10 @@ describe("stroke tag picker and semantic ink",()=>{
     const insert=document.body.insertBefore.bind(document.body);
     document.body.insertBefore=(child,next)=>{if(next&&next.parentNode!==document.body)throw Error("Detached insertion anchor");return insert(child,next);};
     view.scrollEl.getBoundingClientRect=()=>({left:0,top:0,right:340,bottom:1000,width:340,height:1000});
-    picker.open([a.id],{parent});expect(parent.style.visibility).toBe("hidden");expect(parent.parentNode===document.body).toBe(true);
+    picker.open([a.id],{parent});expect(parent.classList.contains("graphite-covered-parent")).toBe(true);expect(parent.parentNode===document.body).toBe(true);
     expect(document.body.children.includes(picker.element)).toBe(true);
     expect(()=>picker.close()).not.toThrow();expect(parent.parentNode).toBe(document.body);
-    expect(parent.style.visibility).toBe("");expect(picker.session).toBeNull();
+    expect(parent.classList.contains("graphite-covered-parent")).toBe(false);expect(picker.session).toBeNull();
   });
   test("tag picker shares file top anchoring and moves the pair horizontally without lifting its parent",()=>{
     for(const left of [10,650]) {
@@ -6350,7 +6347,7 @@ describe("stroke link interactions",()=>{
     const animations=recordAnimations(document,'createElementNS');
     nav.navigate(link.id);const first=nav.highlight;
     expect(animations.some(a=>a.element===first)).toBe(false);
-    expect(first.style.opacity).toBe('0');
+    expect(first.classList.contains('is-pulsing')).toBe(true);
     tick(61.1);expect(Number(first.style.opacity)).toBeCloseTo(.5);
     tick(61.1);expect(Number(first.style.opacity)).toBeCloseTo(1);
     tick(408.9);expect(Number(first.style.opacity)).toBeCloseTo(.5);
@@ -6359,7 +6356,7 @@ describe("stroke link interactions",()=>{
     tick(530);expect(nav.highlight).toBeNull();expect(next.parentNode).toBeNull();
     nav.navigate(link.id);nav.cancel();tick(20);expect(nav.highlight).toBeNull();
     view.motionQuery={matches:true};nav.navigate(link.id);tick(30);
-    expect(nav.highlight.style.opacity).toBeUndefined();advance(500);expect(nav.highlight).toBeNull();
+    expect(nav.highlight.classList.contains('is-pulsing')).toBe(false);expect(nav.highlight.style.opacity).toBeUndefined();advance(500);expect(nav.highlight).toBeNull();
   });
   test("new input, blur and reduced motion cancel camera work without a delayed highlight",()=>{
     for(const action of ["ink","blur","reduced"]){
@@ -7781,7 +7778,7 @@ describe("field tool view integration", () => {
       document.rebuildIndexesAndGrid=()=>{rebuilds++;return rebuild();};document.computeNodeCells=(...args)=>{computations++;return compute(...args);};
       view.saveNow=()=>{};view.activateTool("transform");view.onPointerDown(event(50,0,"pointerdown"));
       const preview=view.toolHost.transformPreview,startComputations=computations;
-      expect(preview.temporary).toHaveLength(4);expect(source.nodeLayer.style.visibility).toBe("hidden");
+      expect(preview.temporary).toHaveLength(4);expect(source.nodeLayer.classList.contains("graphite-preview-source")).toBe(true);
       expect(preview.nodes.flatMap(node=>node.strokes.map(stroke=>stroke.id)).sort()).toEqual(["box-ink","inside"]);
       expect(view.nodeGroup.children.indexOf(preview.temporary[0])).toBeLessThan(view.nodeGroup.children.indexOf(source.nodeLayer));
       for(let i=1;i<=10;i++){view.onPointerMove(event(50+i*13,i*.3));tick();}
@@ -7790,7 +7787,7 @@ describe("field tool view integration", () => {
       expect(view.renderedNodes.get("stationary")).toBe(stationary);
       if(finish==="cancel")view.onPointerEnd(event(180,3,"pointercancel"));
       else view.onPointerEnd(event(finish==="identity"?50:180,0,"pointerup"));
-      expect(preview.temporary.every(layer=>!layer.parentNode)).toBe(true);expect(source.nodeLayer.style.visibility).toBe("");
+      expect(preview.temporary.every(layer=>!layer.parentNode)).toBe(true);expect(source.nodeLayer.classList.contains("graphite-preview-source")).toBe(false);
       expect(view.strokePaths.get("stationary-ink")).toBe(pathEntries.find(([id])=>id==="stationary-ink")[1].path);
       expect(view.nodeGroup.children).toHaveLength(finish==="commit"?4:3);
       if(finish==="commit"){
@@ -8278,7 +8275,7 @@ describe("field tool view integration", () => {
       expect([...pie.resetBadgeEls.values()].filter(badge => badge.available).map(badge => badge.target.resetId)).toEqual(expected);
       expect(pie.resetBadgeEls.size).toBe(3); expect(pie.sectorEls.size).toBe(6);
       for (const [id, badge] of pie.resetBadgeEls) {
-        expect(badge.group.style.display).toBe(expected.includes(id) ? "" : "none");
+        expect(badge.group.classList.contains("graphite-pie-reset")).toBe(true);
         expect(badge.group.getAttribute("aria-hidden")).toBe(String(!expected.includes(id)));
         const numbers = path => path.match(/-?\d*\.?\d+(?:e[+-]?\d+)?/gi).map(Number);
         const selector = numbers(pie.sectorEls.get(badge.target.sectorId).firstChild.getAttribute("d"));
@@ -9914,12 +9911,12 @@ describe("field tool view integration", () => {
       Object.defineProperty(pie.menuEl, "offsetWidth", { get() { throw Error("Entry must not flush layout"); } });
       view.onPointerDown(pen(200, 200, "pointerdown")); advance(0); pie.openMenu();
       const page = pie.pages.get("tools"), entry = pie.entryReveal, running = [...pie.motion.animations];
-      expect(running).toHaveLength(3); expect(entry.element.style.display).toBe("block");
+      expect(running).toHaveLength(3); expect(entry.element.classList.contains("is-visible")).toBe(true);
       expect(entry.use.getAttribute("href")).toBe(`#${page.ring.getAttribute("id")}`);
       expect(entry.hole.getAttribute("clip-path")).toBe(`url(#${pie.holeId})`);
       expect(entry.use.getAttribute("clip-path")).toBe(entry.hole.getAttribute("clip-path"));
-      expect(page.ring.parentNode.style.opacity).toBe("0");
-      expect([...page.petals.values()].every(petal => petal.revealCircle.style.transform === "scale(1)")).toBe(true);
+      expect(page.ring.parentNode.classList.contains("graphite-pie-entry-source")).toBe(true);
+      expect([...page.petals.values()].every(petal => petal.revealCircle.style.transform === "" && petal.revealCircle.classList.contains("graphite-pie-reveal-circle"))).toBe(true);
       expect(animations.some(animation => [...page.petals.values()].some(petal => petal.revealCircle === animation.element))).toBe(false);
       const clip = running.find(animation => animation.element === entry.element), artwork = running.find(animation => animation.element === entry.artwork);
       for (let i = 0; i < clip.keyframes.length; i++) {
@@ -9940,10 +9937,11 @@ describe("field tool view integration", () => {
       else {
         pie.toggleSection();
         const trail = pie.motion.trails.find(layer => layer.section === "tools");
+        expect(trail.element.classList.contains("is-visible")).toBe(true);
         expect(Number(trail.petals.get("top").revealCircle.style.transform.slice(6, -1))).toBeCloseTo(sampled.petals.get("top").radial, 5);
         expect(pie.motion.segment.mode).toBe("fan"); expect(pie.motion.animations).toHaveLength(38);
       }
-      expect(entry.element.style.display).toBe("none"); expect(page.ring.parentNode.style.opacity).toBe("");
+      expect(entry.element.classList.contains("is-visible")).toBe(false); expect(page.ring.parentNode.classList.contains("graphite-pie-entry-source")).toBe(false);
       expect(running.every(animation => animation.cancelled)).toBe(true);
       view.abortActiveStroke(); pie.destroy(); expect(timers.size).toBe(0); expect(listeners.size).toBe(0);
       expect(nodes.every(node => menu.contains(node))).toBe(true);
@@ -10894,12 +10892,13 @@ describe("spacing tool", () => {
     view.onKeyDown({code,target,preventDefault(){},stopPropagation(){}});
   };
 
-  test("opens a nonmodal shared palette, anchors a crosshair, previews wet/compiled ink and commits the final release once", async () => {
+  test("anchors a crosshair without a palette, previews wet/compiled ink and commits the final release once", async () => {
     const {view,event,tick,attachSpacingUI,frames}=harness();attachSpacingUI();view.selectPen("accent-pen");
     add(view,"moving",100);add(view,"stationary",10);const wet=createStroke([{x:140,y:80},{x:160,y:90}],{id:"wet"});view.engine.document.addWetStroke(wet);
     view.renderAll();const before=view.getViewData(),grid=view.engine.document.grid.cells,wetPath=view.strokePaths.get("wet"),original=view.renderedNodes.get("moving");
-    let saves=0;view.saveNow=()=>{saves++;};view.activateTool("spacing");const palette=view.toolHost.adapter.menu;
-    expect(palette.element.getAttribute("role")).toBe("dialog");expect(palette.element.parentNode).not.toBeNull();
+    let saves=0;view.saveNow=()=>{saves++;};view.activateTool("spacing");
+    expect(view.toolStatusEl.textContent).toBe('Раздвинуть · Коснитесь границы и потяните в любую сторону · отпускание применяет сдвиг и возвращает письмо');
+    expect(view.toolStatusEl.getAttribute('title')).toBeNull();
     expect(view.toolHost.defersDocumentWork).toBe(true);expect(view.toolHost.mode).toBe("spacing");
     view.onPointerDown(event(60,40,"pointerdown"));
     const guides=view.toolHost.adapter.guides;
@@ -10911,7 +10910,7 @@ describe("spacing tool", () => {
     expect(guides.root.attributes.transform).toBe("translate(60 40) scale(1)");expect(guides.angle).toBe(90);
     expect(guides.lines[1].position.style.transform).toBe("translate(40px, 0px)");
     expect(view.getViewData()).toBe(before);expect(view.engine.document.grid.cells).toBe(grid);expect(view.engine.history.undoCount).toBe(0);
-    view.onPointerEnd(event(115,45,"pointerup"));expect(view.toolHost.mode).toBeNull();expect(palette.element.parentNode).toBeNull();
+    view.onPointerEnd(event(115,45,"pointerup"));expect(view.toolHost.mode).toBeNull();expect(view.toolStatusEl.hidden).toBe(true);
     expect(view.engine.document.getNode("moving").bbox.minX).toBe(155);expect(view.engine.getWetStrokes()[0].bbox.minX).toBe(195);
     expect(view.engine.document.getNode("stationary").bbox.minX).toBe(10);expect(view.engine.history.undoCount).toBe(1);expect(saves).toBe(1);
     expect(view.penId).toBe("accent-pen");expect(view.toolGroup.children).toHaveLength(0);expect(view.svg.hasPointerCapture(1)).toBe(false);expect(frames.size).toBe(0);
@@ -11120,7 +11119,7 @@ describe("spacing tool", () => {
         expect(preview.temporary).toHaveLength(2);expect(preview.temporary.every(g=>g.parentNode===view.debugGroup)).toBe(true);
         if(previous)expect(previous.temporary.every(g=>!g.parentNode)).toBe(true);
         previous=preview;
-        expect(source.nodeLayer.style.visibility).not.toBe('hidden');expect(source.debugLayer.style.visibility).toBe('hidden');
+        expect(source.nodeLayer.classList.contains('graphite-preview-source')).toBe(false);expect(source.debugLayer.classList.contains('graphite-preview-source')).toBe(true);
         for(const [i,s] of strokes.entries()) {
           const moving=(s.points[0].x-70)*dx+(s.points[0].y-70)*dy>0, path=paths.get(s.id);
           expect(source.nodeLayer.children[i]).toBe(path);
@@ -11133,7 +11132,7 @@ describe("spacing tool", () => {
       view.onPointerEnd(event(70,finish==='release'?161.125:70,finish==='cancel'?'pointercancel':'pointerup'));
       expect(host.transformPreview).toBeNull();expect(host.busy).toBe(false);expect(frames.size).toBe(0);
       expect(previous.temporary.every(g=>!g.parentNode)).toBe(true);
-      expect(source.debugLayer.style.visibility).toBe('');
+      expect(source.debugLayer.classList.contains('graphite-preview-source')).toBe(false);
       expect([...paths.values()].every(path=>!path.hasAttribute('transform'))).toBe(true);
       if(finish!=='release') {
         expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
@@ -11205,31 +11204,26 @@ describe("spacing tool", () => {
     }
   });
 
-  test('spacing keeps its live menu and inert exit in the same host and retires both on repeat',()=>{
+  test('repeated Split activation and exit leave the canvas unobstructed',()=>{
     const {view,document,attachSpacingUI,advance}=harness();attachSpacingUI();
-    const root=view.spacingMenuHost=document.body.appendChild(document.createElement('div'));
     const siblings=[...document.body.children];recordAnimations(document,'createElement');
     for(let i=0;i<2;i++){
       view.activateTool('spacing');
-      const menu=view.toolHost.adapter.menu.element;
-      expect([...root.children]).toEqual([menu]);
+      expect([...document.body.children]).toEqual(siblings);
+      expect(view.toolGroup.children).toHaveLength(0);
       view.toolHost.deactivate();
-      expect(menu.parentNode).toBeNull();expect(root.children).toHaveLength(1);
-      expect(root.firstChild.inert).toBe(true);expect([...document.body.children]).toEqual(siblings);
+      expect([...document.body.children]).toEqual(siblings);
     }
-    advance(100);expect(root.children).toHaveLength(0);
+    advance(100);expect([...document.body.children]).toEqual(siblings);
   });
 
-  test('closing a view removes the spacing snapshot and its animation immediately',async()=>{
-    const {view,document,attachSpacingUI}=harness();attachSpacingUI();
-    const root=view.spacingMenuHost=document.body.appendChild(document.createElement('div'));
-    const animations=recordAnimations(document,'createElement');
-    view.activateTool('spacing');view.toolHost.deactivate();
-    expect(root.firstChild.inert).toBe(true);
-    const exit=animations.at(-1);
+  test('closing a view during Split removes the guides and releases pointer capture',async()=>{
+    const {view,event,attachSpacingUI}=harness();attachSpacingUI();
+    view.activateTool('spacing');view.onPointerDown(event(30,40,'pointerdown'));
+    const guides=view.toolHost.adapter.guides.root,svg=view.svg;
+    expect(guides.parentNode).toBe(view.toolGroup);expect(svg.hasPointerCapture(1)).toBe(true);
     await view.onClose();
-    expect(root.parentNode).toBeNull();expect(root.children).toHaveLength(0);
-    expect(exit.cancelled).toBe(true);
+    expect(guides.parentNode).toBeNull();expect(svg.hasPointerCapture(1)).toBe(false);
   });
 
   test('scrolling a split preview mounts stationary neighbours in order without disturbing the moving fragment',()=>{
@@ -11283,8 +11277,8 @@ describe("spacing tool", () => {
       if(reason==='card'||reason==='embed')view.engine[reason==='card'?'flashcards':'embeds'].forStroke=s=>s.id===strokes[0].id;
       view.onPointerMove(event(120*z,70*z));tick();
       expect(view.toolHost.transformPreview.temporary.length,reason).toBe(4);
-      expect(source.nodeLayer.style.visibility).toBe('hidden');
-      view.onPointerEnd(event(120*z,70*z,'pointercancel'));expect(source.nodeLayer.style.visibility).toBe('');
+      expect(source.nodeLayer.classList.contains('graphite-preview-source')).toBe(true);
+      view.onPointerEnd(event(120*z,70*z,'pointercancel'));expect(source.nodeLayer.classList.contains('graphite-preview-source')).toBe(false);
     }
   });
 
@@ -11305,10 +11299,10 @@ describe("spacing tool", () => {
     view.engine.document.addNode({id:"word",kind:"text",strokes:[left,right],bbox:bboxOfStrokes([left,right]),recognizedText:"word",renderMode:"text"});view.renderAll();
     const before=view.getViewData(),nodes=view.engine.document.nodes,source=view.renderedNodes.get("word");view.activateTool("spacing");view.onPointerDown(event(70,40,"pointerdown"));
     view.onPointerMove(event(100,40));tick();const first=view.toolHost.transformPreview;
-    expect(first.temporary).toHaveLength(4);expect(source.nodeLayer.style.visibility).toBe("hidden");expect(view.engine.document.nodes).toBe(nodes);
+    expect(first.temporary).toHaveLength(4);expect(source.nodeLayer.classList.contains("graphite-preview-source")).toBe(true);expect(view.engine.document.nodes).toBe(nodes);
     view.onPointerMove(event(70,80));tick();expect(first.temporary.every(layer=>!layer.parentNode)).toBe(true);
-    expect(source.nodeLayer.style.visibility).toBe("");expect(view.toolHost.transformPreview.nodes[0].recognizedText).toBe("word");
-    view.onPointerEnd(event(70,80,"pointercancel"));expect(source.nodeLayer.style.visibility).toBe("");expect(view.nodeGroup.children).toEqual([source.nodeLayer]);
+    expect(source.nodeLayer.classList.contains("graphite-preview-source")).toBe(false);expect(view.toolHost.transformPreview.nodes[0].recognizedText).toBe("word");
+    view.onPointerEnd(event(70,80,"pointercancel"));expect(source.nodeLayer.classList.contains("graphite-preview-source")).toBe(false);expect(view.nodeGroup.children).toEqual([source.nodeLayer]);
     expect(view.getViewData()).toBe(before);expect(view.engine.history.undoCount).toBe(0);
   });
 
@@ -11339,12 +11333,12 @@ describe("spacing tool", () => {
     const prepared=[computations,renders];overlays.length=0;
     for(let i=0;i<24;i++) {
       const preview=move(i);expect(preview).toBe(previews[i%4]);expect(preview.temporary.every(layer=>layer.parentNode)).toBe(true);
-      expect(source.nodeLayer.style.visibility).toBe("hidden");expect(view.nodeGroup.children).toHaveLength(3);
+      expect(source.nodeLayer.classList.contains("graphite-preview-source")).toBe(true);expect(view.nodeGroup.children).toHaveLength(3);
       expect([computations,renders]).toEqual(prepared);expect(overlays.at(-1)?.movingIds.size).toBe(2);
     }
     expect(overlays).toHaveLength(24);expect(overlays.every(Boolean)).toBe(true);expect(view.getViewData()).toBe(before);
     view.onPointerEnd(event(70,30,"pointercancel"));
-    expect(overlays.at(-1)).toBeNull();expect(source.nodeLayer.style.visibility).toBe("");expect(view.nodeGroup.children).toEqual([source.nodeLayer]);
+    expect(overlays.at(-1)).toBeNull();expect(source.nodeLayer.classList.contains("graphite-preview-source")).toBe(false);expect(view.nodeGroup.children).toEqual([source.nodeLayer]);
     expect(previews.every(preview=>preview.temporary.every(layer=>!layer.parentNode))).toBe(true);
     expect(view.toolHost.transformPreviews).toBeNull();expect(view.engine.history.undoCount).toBe(0);
   });
@@ -11426,19 +11420,18 @@ describe("spacing tool", () => {
     }
   });
 
-  test("palette owns only inside UI contacts and its close button preserves ordinary outside anchor input", () => {
+  test("Split accepts the first upper-left contact without a document-wide pointer interceptor", () => {
     const {view,event,attachSpacingUI,document}=harness();attachSpacingUI();const listeners=new Map();
     document.addEventListener=(name,handler)=>listeners.set(name,handler);document.removeEventListener=(name,handler)=>{if(listeners.get(name)===handler)listeners.delete(name);};
-    add(view,"field",120);view.renderAll();view.activateTool("spacing");const menu=view.toolHost.adapter.menu;let consumed=0;
-    const outside={...event(70,40,"pointerdown"),target:view.svg,stopImmediatePropagation(){consumed++;}};listeners.get("pointerdown")(outside);
-    expect(consumed).toBe(0);expect(menu.pointer).toBeNull();view.onPointerDown(outside);expect(view.toolHost.busy).toBe(true);view.toolHost.cancelGesture();
-    const inside={...event(20,20,"pointerdown"),target:menu.closeButton,stopImmediatePropagation(){consumed++;}};listeners.get("pointerdown")(inside);expect(consumed).toBe(1);
-    listeners.get("pointerup")({...inside,type:"pointerup"});expect(view.toolHost.mode).toBeNull();expect(listeners.size).toBe(0);expect(view.engine.history.undoCount).toBe(0);
+    add(view,"field",120);view.renderAll();view.activateTool("spacing");expect(listeners.has('pointerdown')).toBe(false);
+    view.onPointerDown({...event(20,20,"pointerdown"),target:view.svg});expect(view.toolHost.gesture.start).toMatchObject({x:20,y:20});
+    keyboard(view,'Escape',view.scrollEl);expect(view.toolHost.busy).toBe(false);expect(view.toolHost.mode).toBe('spacing');
+    keyboard(view,'Escape',view.scrollEl);expect(view.toolHost.mode).toBeNull();expect(listeners.size).toBe(0);expect(view.engine.history.undoCount).toBe(0);
   });
 
-  test("palette close-button focus still allows Space and double-Space exit, and idle mode defers background compilation", async () => {
+  test("Split allows Space and double-Space exit, and idle mode defers background compilation", async () => {
     const {view,event,attachSpacingUI}=harness();attachSpacingUI();add(view,"field",120);view.renderAll();
-    view.activateTool("spacing");const target=view.toolHost.adapter.menu.closeButton;target.focus();keyboard(view,"Space",target);view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
+    view.activateTool("spacing");keyboard(view,"Space",view.scrollEl);view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});
     keyboard(view,"Space",view.scrollEl);view.onKeyUp({code:"Space",preventDefault(){},stopPropagation(){}});expect(view.toolHost.mode).toBeNull();
     view.engine.document.addWetStroke(createStroke([{x:100,y:10},{x:110,y:20}],{id:"wet"}));
     view.activateTool("spacing");expect(view.runBackground("settle")).toBeNull();await view.prepareVdbPreview({final:true});expect(view.engine.getWetStrokes()).toHaveLength(1);
@@ -12462,7 +12455,7 @@ describe("paper view layout", () => {
     const {migrateSettings}=require('../src/settings/migrations'),{applyPatch}=require('../src/settings/normalize');
     const blank=harness(null),drawing=harness(),views=[blank.view,drawing.view];
     const {view}=drawing,plugin=view.plugin;
-    plugin.settings=migrateSettings({onboardingState:'completed'});
+    plugin.settings=migrateSettings({onboardingState:'completed',language:'ru'});
     for(const h of [blank,drawing]){
       h.view.plugin=plugin;h.attachSplash();h.document.body=h.document.createElement('body');
       h.document.body.appendChild(h.view.contentEl);
@@ -12488,12 +12481,10 @@ describe("paper view layout", () => {
       for(const v of views){expect(v.contentEl.lang).toBe('en');expect(v.scrollEl.getAttribute('aria-label')).toBe('Graphite canvas');}
       change('ru');expect(support()).toContain('Поддержать');expect(view.toolStatusEl.textContent).toContain('Ножницы');
       expect(view.toolHost.mode).toBe('scissors');expect(view.sketchEl.textContent).toBe('Эскиз вкл.');
-      view.activateTool('spacing');const palette=view.toolHost.adapter.menu;
-      expect(palette.title.textContent).toBe('Раздвинуть');
-      change('en');expect(palette.title.textContent).toBe('Split Tool');
-      expect(palette.element.getAttribute('aria-label')).toBe('Split Tool');
-      expect(view.toolStatusEl.textContent).toContain('Split Tool');
-      change('ru');expect(palette.title.textContent).toBe('Раздвинуть');
+      view.activateTool('spacing');expect(view.toolStatusEl.textContent).toContain('Раздвинуть · Коснитесь границы');
+      change('en');expect(view.toolStatusEl.textContent).toBe('Split Tool · Touch the dividing line and drag in any direction · Release to apply and go back to writing');
+      expect(view.toolStatusEl.getAttribute('aria-description')).toContain('back to writing');
+      change('ru');expect(view.toolStatusEl.textContent).toContain('Раздвинуть · Коснитесь границы');
       view.toolHost.deactivate();
       expect(view.engine.document).toBe(doc);expect(view.engine.serialize()).toBe(ink);
       expect(view.engine.history.undoCount).toBe(undo);expect(view.dirty).toBe(dirty);
@@ -15560,7 +15551,7 @@ describe("canvas zoom", () => {
       for(const target of [second,third,base,second]){view.cycleZoom();expect(view.zoomTarget()).toBeCloseTo(target,10);}
       expect(frames.size).toBe(smooth?1:0);tick(1600);expect(view.zoom).toBeCloseTo(second,10);
       expect(view.zoomEl.getAttribute('aria-label')).toContain(`Перейти к ${third*100}%`);
-      view.requestZoom(second);expect(view.zoomEl.getAttribute('title')).toContain(`Вернуть ${base*100}%`);
+      view.requestZoom(second);expect(view.zoomEl.getAttribute('aria-label')).toContain(`Вернуть ${base*100}%`);
       view.cycleZoom();expect(view.zoomTarget()).toBeCloseTo(base,10);tick(1600);
       view.setZoom(base-.001);expect(view.zoomEl.getAttribute('aria-label')).toContain(`Вернуть точный масштаб ${base*100}%`);
       view.cycleZoom();view.cycleZoom();tick(1600);expect(view.zoom).toBeCloseTo(second,10);

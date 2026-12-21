@@ -2,6 +2,9 @@ const {applyPatch,get,normalizeSettings} = require('../settings/normalize');
 const {vaultLocalStorage} = require('../settings/storage');
 
 const STEPS = ['hardware','basics','appearance','handedness','online'];
+// The welcome page precedes the five numbered steps. Keep v1 step names so
+// an existing draft (including one on the pen page) resumes where it left off.
+const WELCOME = -1;
 const PATHS = ['input.profile','input.lower','input.upper','pieMenu.huionFix','pressureSource',
   'beginnerMode','quickEditEnabled','newCanvasMode','canvasCursorStyle','appearance.accent',
   'appearance.baseInk','penDefaults.width','penDefaults.smoothing','menuSide','onlineContentEnabled','tutorialSheetsAutoUpdate'];
@@ -11,10 +14,10 @@ const KEY = 'graphite-files:onboarding-draft:v1';
 // preferences, including changes made before the first drawing was selected.
 class SetupDraft {
   constructor(base, saved, replay=false) {
-    this.base=base; this.replay=replay; this.values={}; this.step=0; this.visited=0;
+    this.base=base; this.replay=replay; this.values={}; this.step=WELCOME; this.visited=0;
     if(!replay && saved?.version===1) {
-      this.step=Math.max(0,STEPS.indexOf(saved.step));
-      this.visited=Math.max(this.step,STEPS.indexOf(saved.visited));
+      this.step=saved.step==='welcome'?WELCOME:Math.max(0,STEPS.indexOf(saved.step));
+      this.visited=Math.max(0,this.step,STEPS.indexOf(saved.visited));
       this.edit(saved.values || {});
     } else this.edit({});
   }
@@ -54,10 +57,10 @@ class SetupDraft {
     if('input.lower' in patch || 'pieMenu.huionFix' in patch) expected['input.profile']=this.base.input.profile;
     return {patch,expected};
   }
-  serialize() {return {version:1,step:STEPS[this.step],visited:STEPS[this.visited],values:{...this.values}};}
+  serialize() {return {version:1,step:this.step===WELCOME?'welcome':STEPS[this.step],visited:STEPS[this.visited],values:{...this.values}};}
 }
 
 function draftStorage(app) {
   return vaultLocalStorage(app,KEY);
 }
-module.exports={SetupDraft,draftStorage,STEPS};
+module.exports={SetupDraft,draftStorage,STEPS,WELCOME};

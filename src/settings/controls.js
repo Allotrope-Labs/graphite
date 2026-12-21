@@ -15,6 +15,7 @@ function settingRow(Setting,panel,label,description,type) {
 function addControl(modal, panel, descriptor, Setting) {
   const { APPLY_LABELS } = require('./presentation');
   const d=presentation(descriptor),setting=settingRow(Setting,panel,d.label,d.description,d.type);
+  if(d.id==='language')d.default=modal.store.defaultLanguage;
   const label=decorateLabel(setting.nameEl,d);
   const row=setting.settingEl;row.dataset.setting=d.id;
   const controls=setting.controlEl,details=modal.el("details",setting.infoEl,"graphite-setting-details");
@@ -87,11 +88,11 @@ function addControl(modal, panel, descriptor, Setting) {
     number.addEventListener("blur",()=>{if(entry.editing&&valid())save(Number(number.value));});
     number.addEventListener("keydown",event=>{if(event.key==="Enter"&&valid()){event.preventDefault();save(Number(number.value));}});
   }
-  const resetValue=()=>{if(!modal.closed&&!modal.store.readOnly){entry.cancel();save(d.default);}};
-  setting.addExtraButton(button=>{reset=button;button.setIcon("rotate-ccw").setTooltip(tr("Сбросить: {0}", "Reset {0}", d.label)).onClick(resetValue);});
+  const resetValue=()=>{if(!modal.closed&&!modal.store.readOnly){entry.cancel();save(d.id==='language'?null:d.default);}};
+  setting.addExtraButton(button=>{reset=button;button.setIcon("rotate-ccw").onClick(resetValue);});
   reset.extraSettingsEl.classList.add("graphite-settings-reset-value");reset.extraSettingsEl.setAttribute("aria-label",tr("Сбросить: {0}", "Reset {0}", d.label));reset.extraSettingsEl.setAttribute("role","button");entry.reset=reset;
   if(reset.extraSettingsEl.tabIndex<0){reset.extraSettingsEl.tabIndex=0;reset.extraSettingsEl.addEventListener("keydown",event=>{if(!event.defaultPrevented&&(event.key==="Enter"||event.key===" ")){event.preventDefault();resetValue();}});}
-  entry.refresh=()=>{const message=dependency(d,modal.store.value);reason.textContent=message;reason.hidden=!message;row.classList.toggle("is-dependent",!!message);row.classList.toggle("is-failed",modal.failed.has(d.id));row.classList.toggle("is-modified",JSON.stringify(get(modal.store.value,d.id))!==JSON.stringify(d.default));};
+  entry.refresh=()=>{const message=dependency(d,modal.store.value);reason.textContent=message;reason.hidden=!message;row.classList.toggle("is-dependent",!!message);row.classList.toggle("is-failed",modal.failed.has(d.id));row.classList.toggle("is-modified",d.id==='language'?modal.store.languageOverride!=null:JSON.stringify(get(modal.store.value,d.id))!==JSON.stringify(d.default));};
   return entry;
 }
 module.exports={addControl,settingRow};

@@ -46,7 +46,7 @@ class StrokeLinkPreview {
         }
         const row=doc.createElement("a");row.href="#";row.textContent=target.alias?`${target.alias} · ${target.linkText}`:target.linkText;
         const exists=view.app.metadataCache.getFirstLinkpathDest(target.linkText.split("#")[0],view.file?.path||"");
-        row.title=exists?target.linkText:tr("Файл не найден", "File not found");
+        if(!exists)row.setAttribute('aria-description',tr("Файл не найден", "File not found"));
         row.addEventListener("click",event=>{event.preventDefault();void view.app.workspace.openLinkText(target.linkText,view.file?.path||"",event.ctrlKey||event.metaKey);});list.appendChild(row);
         const slot=doc.createElement("div");slot.className="graphite-preview-destination";list.appendChild(slot);
         if(exists&&/^(gph|graphite)$/i.test(exists.extension)) {
@@ -158,7 +158,7 @@ class StrokeLinkPreview {
 
 function listBounds(element,maxHeight) {
   const list=element.querySelector?.(".graphite-preview-files");if(!list)return;
-  list.style.maxHeight=`${maxHeight}px`;list.style.overflow="auto";
+  list.style.maxHeight=`${maxHeight}px`;
 }
 
 module.exports={StrokeLinkPreview,markdownSnippet};

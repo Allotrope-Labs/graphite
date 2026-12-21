@@ -18,7 +18,7 @@ class LayoutReorder {
     }else{
       this.root=doc.createElement("div");this.root.className="graphite-layout-reorder";preview.element.appendChild(this.root);
     }
-    this.root.setAttribute("aria-hidden","true");this.root.style.pointerEvents="none";
+    this.root.setAttribute("aria-hidden","true");
     preview.element.classList.add("is-reordering");
     if(this.pie||dragged)this.hide(source,true);
   }
@@ -84,7 +84,7 @@ class LayoutReorder {
     const starts=new Map([...this.items.values()].map(item=>[item,{point:this.sample(item),base:this.center(item.index)}]));
     for(const item of this.items.values())finishMenuPageTransition(item.node);
     this.preview.exchange(a,b);
-    for(const [item,{point,base}]of starts){const destination=item.index===a?b:item.index===b?a:item.index,next=this.center(destination),start={x:point.x+base.x-next.x,y:point.y+base.y-next.y};item.position=destination;item.offset={x:0,y:0};item.node.style.transform="translate(0px, 0px)";
+    for(const [item,{point,base}]of starts){const destination=item.index===a?b:item.index===b?a:item.index,next=this.center(destination),start={x:point.x+base.x-next.x,y:point.y+base.y-next.y};item.position=destination;item.offset={x:0,y:0};item.node.style.transform="";
       playMenuPageTransition(this.modal,item.node,[{element:item.node,keyframes:[{transform:`translate(${start.x}px, ${start.y}px)`},{transform:"translate(0px, 0px)"}]}],()=>{});
     }
   }

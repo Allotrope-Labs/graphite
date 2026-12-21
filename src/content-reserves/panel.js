@@ -83,7 +83,7 @@ class ContentReservePanel extends PenPanel {
       if (parent) parent.appendChild(highlightLayer);
       else this.view.nodeGroup.parentNode.insertBefore(highlightLayer, this.view.nodeGroup);
       renderHighlightCoverage(highlightLayer, coverage, create);
-      if (original) { this.originalHighlights = { path: original, visibility: original.style.visibility }; original.style.visibility = "hidden"; }
+      if (original) { this.originalHighlights = original; original.classList.add("graphite-preview-source"); }
     }
     layer.appendChild(create("polygon", { points:preview.polygon.map(p=>`${p.x},${p.y}`).join(" "),fill:"none",stroke:"var(--graphite-accent, #8ec07c)","stroke-dasharray":"6 4" }));
     const box = mergeBounds(bounds(preview.polygon), ...inkBounds, restoredCoverage.bounds); this.view.strokeLinks?.navigation.reserve(box);
@@ -91,7 +91,7 @@ class ContentReservePanel extends PenPanel {
   clearPreview() {
     this.previewLayer?.remove(); this.previewLayer = null;
     this.previewHighlights?.remove(); this.previewHighlights = null;
-    if (this.originalHighlights) { this.originalHighlights.path.style.visibility = this.originalHighlights.visibility; this.originalHighlights = null; }
+    this.originalHighlights?.classList.remove("graphite-preview-source"); this.originalHighlights = null;
   }
   action(action) {
     if (action === "back" || action === "close") { this.close(action === "close"); return; }

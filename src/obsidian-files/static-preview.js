@@ -98,7 +98,6 @@ function drawPreview(doc, { label, box, crop, coverage, polygons, holes, callout
   const scale = Math.min(1, (crop ? 320 : 300) / viewWidth, (crop ? 180 : 100) / viewHeight);
   svg.setAttribute("viewBox", `${box.minX - pad} ${box.minY - pad} ${viewWidth} ${viewHeight}`);
   svg.setAttribute("width", String(viewWidth * scale));svg.setAttribute("height", String(viewHeight * scale));
-  if (svg.style) svg.style.overflow = "hidden";
   if (crop) svg.classList.add("is-file-preview");
   const create = (tag, attributes = {}) => { const element = doc.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value)); return element; };
   renderCallouts(svg, callouts, create, { concealed: polygons, box });

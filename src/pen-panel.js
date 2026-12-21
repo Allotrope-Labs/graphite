@@ -43,7 +43,7 @@ class PenPanel {
   }
   position() {
     if (!this.session) return;
-    if (this.hiddenParent) this.hiddenParent.style.visibility = this.parentVisibility || "";
+    this.hiddenParent?.classList.remove("graphite-covered-parent");
     this.hiddenParent = null;
     if (this.session.parent) this.session.parent.style.translate = "";
     const viewport = this.view.scrollEl.getBoundingClientRect(), parent = this.session.parent, rect = parent?.getBoundingClientRect();
@@ -51,7 +51,7 @@ class PenPanel {
     this.element.classList.toggle("is-short", height < 360);
     this.element.style.width = `${width}px`; this.element.style.height = `${height}px`;
     const compact = rect && width + (rect.width || rect.right - rect.left) + 22 > (viewport.width || viewport.right - viewport.left);
-    if (compact && !this.hiddenParent) { this.hiddenParent = parent; this.parentVisibility = parent.style.visibility; parent.style.visibility = "hidden"; }
+    if (compact) { this.hiddenParent = parent; parent.classList.add("graphite-covered-parent"); }
     const left = require('./menu-placement').alignChild(this,rect,width,viewport,compact);
     this.element.style.left = `${left}px`; this.element.style.top = `${Math.max(viewport.top + 8, Math.min(viewport.bottom - height - 8, rect?.top ?? viewport.top + 8))}px`;
     if (!this.positioned) playMenuEntrance(this.view, this.element);
@@ -130,7 +130,7 @@ class PenPanel {
     const element = this.element; this.element = null; this.backButton = null;
     if (session && element?.animate && !this.destroying && !this.view.motionQuery?.matches) {
       element.inert = true; element.setAttribute("aria-hidden", "true"); element.removeAttribute("role"); element.classList.add("graphite-menu-exit");
-      Object.assign(element.style, { left: `${rect.left}px`, top: `${rect.top}px`, transform: "none", translate: "0 0" });
+      Object.assign(element.style, { left: `${rect.left}px`, top: `${rect.top}px`, transform: "", translate: "" });
       const animation = element.animate([{ opacity, translate: "0 0" }, { opacity: 0, translate: require('./menu-placement').childMotion(element) }], { duration: 120, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" });
       let timer;
       const finish = () => {
@@ -146,7 +146,7 @@ class PenPanel {
       };
       timer = this.win.setTimeout(settle, 120);
     } else element?.remove();
-    if (this.hiddenParent) this.hiddenParent.style.visibility = this.parentVisibility || "";
+    this.hiddenParent?.classList.remove("graphite-covered-parent");
     this.hiddenParent = null;
     if (session?.parent) session.parent.style.translate = "";
     if (session?.parent && session.parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = false;

@@ -1,17 +1,18 @@
-const { tr } = require("../../engine/i18n");
+const { tr, isLanguage } = require("../../engine/i18n");
+const { FACTORY_DEFAULTS } = require('../default-preferences');
 const { migrateSettings } = require("./migrations");
 const { applyPatch, get, put, clone } = require("./normalize");
 const { DEVICE_PATHS, deviceValues } = require("./storage");
-const { penOnly } = require('./pen-file');
 /** A single confirmed-state queue owns every write, including legacy callers. */
 class SettingsStore {
-  constructor({ initial, read, write, deviceStorage, penFile, onChange = () => {} }) {
+  constructor({ initial, read, write, deviceStorage, penFile, defaultLanguage = FACTORY_DEFAULTS.language, onChange = () => {} }) {
+    this.defaultLanguage = defaultLanguage;
     this.penFile = penFile;
     this.diskImage = penFile?.image?.raw === initial ? initial : null;
     // Profile and HID opt-in belong to this device. A shared vault image
     // cannot opt another machine in, even when local storage is unavailable.
-    try { this.confirmed = migrateSettings(deviceStorage && initial?.input ? {...initial,input:undefined} : initial); }
-    catch (error) { this.confirmed = migrateSettings({onboardingState:'completed'}); this.readOnly = true; this.loadError = error; }
+    try { this.confirmed = migrateSettings(deviceStorage && initial?.input ? {...initial,input:undefined} : initial, defaultLanguage); }
+    catch (error) { this.confirmed = migrateSettings({onboardingState:'completed'}, defaultLanguage); this.readOnly = true; this.loadError = error; }
     this.read = read; this.write = write;
     this.deviceStorage = deviceStorage; this.onChange = onChange; this.pending = [];
     this.listeners = new Set(); this.running = false; this.revision = 0; this.status = "saved"; this.io = Promise.resolve();
@@ -53,11 +54,19 @@ class SettingsStore {
       catch (error) { this.error = error; this.status = "error"; this.deviceInitializationPending = true; this.notify(); }
     }
   }
-  vaultData(settings) {
+  // The UI always sees a resolved language. Only an explicit choice belongs in
+  // the vault, including a choice that happens to match Obsidian today.
+  get languageOverride() {
+    const pending = this.pending.findLast(item => item.language !== undefined);
+    if (pending) return pending.language;
+    return isLanguage(this.lastDisk.language) ? this.lastDisk.language : null;
+  }
+  vaultData(settings, language = this.lastDisk.language) {
     // Normalized symbol settings are deeply frozen. Avoid another large copy
     // just to detach the branches used by the local hardware overlay.
     const data = clone({...settings,symbols:null});
     data.symbols = settings.symbols;
+    if (!isLanguage(language)) delete data.language;
     const pen = this.lastDisk.penSettings;
     if (pen && typeof pen === 'object' && !Array.isArray(pen)) data.penSettings = {...clone(pen), ...data.penSettings};
     // Retain a last migrated shared fallback, but never copy local device edits
@@ -74,8 +83,8 @@ class SettingsStore {
     if (this.deviceStorage) delete data.input;
     return data;
   }
-  async writeFull(settings) {
-    const data = this.vaultData(settings);
+  async writeFull(settings, language) {
+    const data = this.vaultData(settings, language);
     await this.write(data);
     this.lastDisk = data;
     this.diskImage = null;
@@ -95,6 +104,11 @@ class SettingsStore {
   update(patch, { expected } = {}) {
     if (this.readOnly) return Promise.reject(this.error || new Error(tr("Настройки доступны только для чтения", "Settings are read-only.")));
     patch = {...patch};
+    let language;
+    if (Object.hasOwn(patch, 'language')) {
+      language = isLanguage(patch.language) ? patch.language : null;
+      patch.language = language ?? this.defaultLanguage;
+    }
     if (patch.input) {
       for (const [key,value] of Object.entries(patch.input)) patch[`input.${key}`] = value;
       delete patch.input;
@@ -112,8 +126,9 @@ class SettingsStore {
     }
     const value = this.value, normalized = applyPatch(value,patch), actual = {};
     for (const path of Object.keys(patch || {})) if (JSON.stringify(get(normalized,path)) !== JSON.stringify(get(value,path))) actual[path] = clone(get(normalized,path));
+    if (language !== undefined && language !== this.languageOverride) actual.language = normalized.language;
     if (!Object.keys(actual).length && !this.migrationPending && !this.deviceInitializationPending) return Promise.resolve(this.value);
-    const promise = new Promise((resolve,reject) => this.pending.push({patch:actual,expected:clone(expected),resolve,reject}));
+    const promise = new Promise((resolve,reject) => this.pending.push({patch:actual,language,expected:clone(expected),resolve,reject}));
     this.status = "saving"; this.error = null; this.notify(Object.keys(actual)); void this.flush(); return promise;
   }
   reload() { return this.exclusive(() => this.readLatest()).catch(error => { this.error = error; this.status = "error"; this.notify(); throw error; }); }
@@ -133,7 +148,7 @@ class SettingsStore {
         input.onboardingState = this.confirmed.onboardingState;
       if (this.deviceStorage) input.input=this.confirmed.input;
       if (this.deviceStorage?.scope === "device") for (const path of DEVICE_PATHS) put(input,path,get(this.confirmed,path));
-      external = migrateSettings(input);
+      external = migrateSettings(input, this.defaultLanguage);
     }
     catch (error) { this.diskImage = null; this.readOnly = true; this.error = error; this.status = "error"; this.notify(); throw error; }
     this.confirmed = external; this.lastDisk = clone(raw); this.revision++; this.notify();
@@ -148,21 +163,59 @@ class SettingsStore {
       error.code = 'SETTINGS_CONFLICT'; throw error;
     }
   }
-  async commitPen(item, paths) {
-    if (!this.penFile || !penOnly(paths) || this.migrationPending || this.deviceInitializationPending) return false;
+  async commit(item, paths) {
+    const local = this.deviceStorage?.scope === 'device';
+    const shared = paths.filter(path => local ? !DEVICE_PATHS.includes(path) : !this.deviceStorage || !path.startsWith('input.'));
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (!this.penFile.image || this.penFile.image.raw !== this.diskImage) await this.readLatest();
+      // A cached edit compares the complete file inside adapter.process. All
+      // other writes still reread the vault before checking the caller's base.
+      if (attempt || this.migrationPending || !this.penFile?.canCommit(shared) || this.penFile.image.raw !== this.diskImage)
+        await this.readLatest();
       this.checkExpected(item);
       const next = applyPatch(this.confirmed, item.patch);
-      const result = await this.penFile.commit(paths, next);
-      if (result === 'fallback') return false;
-      if (result === 'retry') { await this.readLatest(); continue; }
-      this.diskImage = this.penFile.image.raw;
-      this.lastDisk = {...this.lastDisk, penSettings:clone(this.diskImage.penSettings)};
+      const hardware = local && (this.deviceInitializationPending || paths.some(path => DEVICE_PATHS.includes(path)));
+      if (hardware && this.deviceReadError) {
+        await this.deviceStorage.read(); this.deviceReadError = false;
+      }
+      if (hardware) {
+        await this.deviceStorage.write({version:1,initialized:true,values:deviceValues(next)});
+        this.deviceInitializationPending = false;
+      }
+      let result;
+      try {
+        if (this.migrationPending || shared.length) {
+          result = !this.migrationPending && this.penFile?.canCommit(shared)
+            ? await this.penFile.commit(shared, next) : 'fallback';
+          if (result === 'fallback') {
+            await this.writeFull(next, item.language); this.migrationPending = false;
+          }
+        }
+      } catch (error) {
+        if (hardware) await this.restoreDevice(error);
+        throw error;
+      }
+      if (result === 'retry') {
+        // Rebase both halves together; the next checkExpected may reject.
+        if (hardware) await this.restoreDevice();
+        continue;
+      }
+      if (result === 'saved') {
+        this.diskImage = this.penFile.image.raw;
+        this.lastDisk = {...this.lastDisk};
+        for (const path of shared) put(this.lastDisk,path,clone(get(this.diskImage,path)));
+      }
       this.confirmed = next; this.pending.shift(); this.revision++;
-      return true;
+      return;
     }
     throw Object.assign(new Error(tr("Настройки продолжают изменяться. Повторите правку.", "Settings are still changing. Please try your edit again.")), {code:'SETTINGS_CONFLICT'});
+  }
+  async restoreDevice(error) {
+    try { await this.deviceStorage.write({version:1,initialized:true,values:deviceValues(this.confirmed)}); }
+    catch (rollback) {
+      this.deviceReadError = true;
+      error ??= new Error(tr('Настройки изменились во время записи', 'Settings changed during save.'));
+      throw new Error(tr("{0}; не удалось восстановить локальные настройки: {1}", "{0}; couldn’t restore local settings: {1}", error.message, rollback.message),{cause:error});
+    }
   }
   async flush() {
     if (this.running) return;
@@ -171,31 +224,7 @@ class SettingsStore {
       while (this.pending.length) {
         const item = this.pending[0], paths = Object.keys(item.patch);
         try {
-          await this.exclusive(async () => {
-            if (await this.commitPen(item, paths)) return;
-            await this.readLatest();
-            this.checkExpected(item);
-            const next = applyPatch(this.confirmed,item.patch);
-            const local = this.deviceStorage?.scope === "device";
-            const hardware = local && (this.deviceInitializationPending || paths.some(path => DEVICE_PATHS.includes(path)));
-            if (hardware && this.deviceReadError) {
-              await this.deviceStorage.read(); this.deviceReadError = false;
-            }
-            if (hardware) { await this.deviceStorage.write({version:1,initialized:true,values:deviceValues(next)}); this.deviceInitializationPending = false; }
-            try {
-              const shared = paths.some(path => local ? !DEVICE_PATHS.includes(path) : !this.deviceStorage || !path.startsWith('input.'));
-              if (this.migrationPending || shared) {
-                await this.writeFull(next); this.migrationPending = false;
-              }
-            } catch (error) {
-              if (hardware) {
-                try { await this.deviceStorage.write({version:1,initialized:true,values:deviceValues(this.confirmed)}); }
-                catch (rollback) { this.deviceReadError = true; error = new Error(tr("{0}; не удалось восстановить локальные настройки: {1}", "{0}; couldn’t restore local settings: {1}", error.message, rollback.message),{cause:error}); }
-              }
-              throw error;
-            }
-            this.confirmed = next; this.pending.shift(); this.revision++;
-          });
+          await this.exclusive(()=>this.commit(item, paths));
           this.status = this.pending.length ? "saving" : "saved"; this.notify(paths); item.resolve(this.value);
         } catch (error) {
           this.pending.shift(); this.error = error; this.status = "error"; this.notify(); item.reject(error);

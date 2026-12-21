@@ -97,7 +97,6 @@ class PenMenuMotion {
     this.stop(); this.element.inert = true; this.element.setAttribute("aria-hidden", "true"); this.phase = "exit";
     const finish = () => { this.hide(); done(); };
     if (!this.element.animate || this.preference?.matches) { finish(); return; }
-    this.element.style.transformOrigin = "50% 50%";
     this.chrome.style.transform = `scale(${state.chromeX}, ${state.chromeY})`; this.chrome.style.opacity = String(state.chromeOpacity);
     this.content.style.transform = transform(state.contentX, state.contentY); this.content.style.opacity = String(state.contentOpacity);
     this.start = state; this.end = { ...state, opacity: 0, scale: state.scale * .9 };

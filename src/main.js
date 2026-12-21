@@ -1,5 +1,5 @@
 const { tr, setLanguage, getLanguage } = require('../engine/i18n');
-const { Modal, Scope, Plugin, PluginSettingTab, Setting, FileView, TextFileView, Notice, TFolder, FileSystemAdapter, normalizePath, setIcon, MarkdownRenderer, Component, Platform, apiVersion } = require("obsidian");
+const { Modal, Scope, Plugin, PluginSettingTab, Setting, FileView, TextFileView, Notice, TFolder, FileSystemAdapter, normalizePath, setIcon, MarkdownRenderer, Component, Platform, apiVersion, getLanguage: getObsidianLanguage } = require("obsidian");
 const { GraphiteEngine } = require("../engine/index.js");
 const { BackgroundEngine } = require("../engine/background.js");
 const { yieldToHost } = require('../engine/cooperative');
@@ -160,13 +160,12 @@ class InputDiagnosticsModal extends Modal {
   }
 
   onOpen() {
+    this.modalEl?.classList.add('graphite-diagnostics-modal');
     this.contentEl.createEl("h2", { text: tr("Диагностика ввода", "Input diagnostics") });
     this.contentEl.createEl("p", { text: this.summary });
     const field = this.contentEl.createEl("textarea");
     field.value = this.report;
     field.readOnly = true;
-    field.style.width = "100%";
-    field.style.height = "300px";
     this.contentEl.createEl("button", { text: tr("Скопировать отчёт", "Copy report") }).addEventListener("click", async () => {
       try {
         await field.ownerDocument.defaultView.navigator.clipboard.writeText(this.report);
@@ -413,9 +412,9 @@ class GraphiteView extends (FileView || TextFileView) {
     const motion = !immediate && !batched && this.commentInViewport(stroke.bbox);
     path.classList.toggle("graphite-comment-batched", batched);
     path.classList.toggle("graphite-comment-motion", motion && comment);
-    path.classList.toggle("is-comment-hidden", !this.isStrokeVisible(stroke));
-    path.style.display = this.isStrokeVisible(stroke) || motion || batched ? "" : "none";
-    if (this.isStrokeVisible(stroke)) path.removeAttribute("aria-hidden"); else path.setAttribute("aria-hidden", "true");
+    const visible = this.isStrokeVisible(stroke);
+    path.classList.toggle("is-comment-hidden", !visible);
+    if (visible) path.removeAttribute("aria-hidden"); else path.setAttribute("aria-hidden", "true");
   }
 
   commentInViewport(box) {
@@ -535,12 +534,6 @@ class GraphiteView extends (FileView || TextFileView) {
         if (!this.inputRouter.pointer(event) && tracksCursor) this.rememberCursorPosition(event);
       }, { capture:true, passive:false });
     }
-    // Swapping a fixed menu for its fading copy directly under body can
-    // relayout the whole SVG. Keep both in one box-free container instead.
-    this.spacingMenuHost = this.canvasInputDocument.createElement('div');
-    this.spacingMenuHost.className = 'graphite-spacing-overlays';
-    this.spacingMenuHost.style.display = 'contents';
-    this.canvasInputDocument.body.appendChild(this.spacingMenuHost);
     // The field fade has its own paint layer below the ink. Share the camera
     // and the paper clip, including the transient pane-sized zoom preview.
     this.debugSvg = createSvgElement("svg", { class: "graphite-debug-surface", "aria-hidden":"true", preserveAspectRatio:"none" });
@@ -824,7 +817,8 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   applyPreferences(settings) {
-    if(this.deferredEditor){this.setupScreen?.motionQuery?.setEnabled(settings.animations!==false);return;}
+    this.setupScreen?.motionQuery?.setEnabled(settings.animations!==false);
+    if(this.deferredEditor)return;
     this.cameraState=null;
     const previous=this.preferences;
     const previousAppearance = JSON.stringify(this.preferences?.appearance?.baseInk ?? null);
@@ -984,7 +978,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.alternativeMenu?.reset();
     this.symbolSuggestion?.reset();
     this.engine.recentGestureStrokes = [];
-    this.commentControl?.position();
   }
 
   handleSketchPointer(event) {
@@ -1107,12 +1100,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.quickSetup?.close();this.quickButton?.cancelTip?.();this.quickButton?.input.bindDocument();
     this.inputDiagnostics?.stop(false);
     this.onWindowBlur();
-    // Spacing has its own document-level pointer handlers and resize observer.
-    const spacing = this.toolHost?.mode === 'spacing';
-    if (spacing) this.toolHost.deactivate();
     // Exit snapshots and their timers belong to the previous window.
     finishMenuExits(this);
-    if (this.spacingMenuHost) doc.body.appendChild(this.spacingMenuHost);
     if (this.plugin?.splashReleaseModal?.ownerView === this) this.plugin.splashReleaseModal.forceClose({ restoreFocus: false });
     if (this.colorThemeFrame != null) this.canvasInputDocument.defaultView.cancelAnimationFrame(this.colorThemeFrame);
     this.colorThemeFrame = null;
@@ -1139,7 +1128,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.beginnerHint = new BeginnerHint(this);
     this.beginnerHint.sync();
     this.createCanvasCursor();
-    if (spacing) this.toolHost.activate('spacing');
     this.requestThemeRefresh();
   }
 
@@ -1188,7 +1176,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.canvasResizeObserver = null;
     this.toolHost?.destroy();
     finishMenuExits(this);
-    this.spacingMenuHost?.remove(); this.spacingMenuHost = null;
     this.canvasCursor?.destroy();
     this.canvasCursor = null;
     this.motionQuery?.destroy?.();
@@ -1363,7 +1350,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.strokeLinks?.menu?.shell.resize(); this.flashcards?.menu?.shell.resize();
     this.colorPicker?.alignToParent();
     if (this.reservePanel?.session && !this.reservePanel.session.parent) this.reservePanel.position();
-    this.commentControl?.position();
   }
 
   setZoom(value, anchor = null, step = null) {
@@ -1410,7 +1396,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.zoomLabelElement = this.zoomEl;
     this.zoomLabelPercent = percent;
     this.zoomEl.textContent = `${percent}%`;
-    this.zoomEl.setAttribute('title', tr("{0} Ctrl + колесо или Ctrl + +/−. Ctrl + 0 — 100%.", "{0} Hold Ctrl and scroll, or use Ctrl + Plus/Minus. Ctrl + 0 resets zoom to 100%.", label));
+    this.zoomEl.setAttribute('aria-description', tr("Ctrl + колесо или Ctrl + +/−. Ctrl + 0 — 100%.", "Hold Ctrl and scroll, or use Ctrl + Plus/Minus. Ctrl + 0 resets zoom to 100%."));
     this.zoomEl.setAttribute('aria-label', label);
   }
 
@@ -2372,7 +2358,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const debugLayer = previous || createSvgElement("g", { class: "graphite-node-debug" });
     if (!prepare && this.deferDebug) { debugLayer.deferred = true; return debugLayer; }
     debugLayer.deferred = false;
-    debugLayer.style.display = interactionNode ? "" : "none";
+    debugLayer.classList.toggle("is-without-interaction", !interactionNode);
     vdbRuns.setSurface(debugLayer,interactionNode?.vdb,color,region || null,createSvgElement);
     if (interactionNode) {
       this.renderBindings(interactionNode, nodeMap, debugLayer, color);
@@ -4427,8 +4413,6 @@ class GraphiteView extends (FileView || TextFileView) {
     const semanticPan=lower&&!textInput&&
        Boolean(smoothingPan||this.widthSession||this.strokeLinks?.menu||this.tagPicker?.session||this.filePicker?.session||this.embedPicker?.session||this.flashcards?.menu||this.flashcards?.controlsLayer.contains(event.target));
     const menuInvocation = semanticPan ? this.alternativeMenu?.scope?.invocation : undefined;
-    const spacingPan=lower&&this.toolHost?.mode==="spacing"&&this.toolHost.adapter.menu.element.contains(event.target);
-    if(spacingPan)this.scrollEl.focus?.({preventScroll:true});
     if(semanticPan){this.embedPicker?.close();this.alternativeMenu?.close();this.strokeLinks?.dismissForPan();this.flashcards?.closeMenu();this.scrollEl.focus?.({preventScroll:true});}
     if(this.filePicker?.keyDown(event))return;
     if(this.tagPicker?.keyDown(event))return;
@@ -4464,7 +4448,7 @@ class GraphiteView extends (FileView || TextFileView) {
       return;
     }
     if (lower) {
-      const target = semanticPan || spacingPan ? this.scrollEl : event.target;
+      const target = semanticPan ? this.scrollEl : event.target;
       if (!this.ready || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || target?.isContentEditable ||
           /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target?.tagName || "") ||
           target?.closest?.(".modal-container, .menu, [role='button'], [contenteditable='true']")) {
@@ -5241,7 +5225,6 @@ class GraphiteView extends (FileView || TextFileView) {
 
   async onUnloadFile(file){
     this.plugin.onboardingCoordinator?.detach(this,file);
-    this.plugin.onboardingCoordinator?.quickTip?.resumed.delete(this);
     this.quickButton?.cancelTip?.();
     this.quickSetup?.close();
     if(this.deferredEditor)return;
@@ -5605,8 +5588,21 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 }
 
+function obsidianLanguage() {
+  let code;
+  try { code = getObsidianLanguage?.(); } catch {}
+  // Before Obsidian 1.8.7 the app exposes its locale through the renderer.
+  if (!code) {
+    try { code = globalThis.localStorage?.getItem('language'); } catch {}
+    code ||= globalThis.document?.documentElement?.lang;
+  }
+  return typeof code === 'string' && /^ru(?:[-_][a-z0-9]{2,8})*$/i.test(code.trim()) ? 'ru' : 'en';
+}
+
 module.exports = class GraphiteFilesPlugin extends Plugin {
   async onload() {
+    const defaultLanguage = obsidianLanguage();
+    setLanguage(defaultLanguage);
     this.apiVersion=apiVersion;
     this.colorEditorMode = "theme";
     this.alternativeActions = createAlternativeActionRegistry();
@@ -5621,12 +5617,12 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       saved = penFile && await adapter.exists(penFile.path) ? await penFile.load() : await this.loadData();
     }
     catch (error) { this.settingsLoadError = error; saved={onboardingState:'completed'}; }
-    setLanguage(saved?.language);
-    this.settingsStore = new SettingsStore({initial:saved,penFile,
+    this.settingsStore = new SettingsStore({initial:saved,penFile,defaultLanguage,
       read:() => this.loadData(),write:data => this.saveData(data),deviceStorage:createDeviceStorage(this.app),
       onChange:(settings,store,paths) => applySettings(this,settings,paths)});
     if (this.settingsLoadError) { this.settingsStore.readOnly = true; this.settingsStore.error = this.settingsLoadError; this.settingsStore.status = "error"; }
     this.settings = this.debugSettings = this.settingsStore.confirmed;
+    setLanguage(this.settings.language);
     this.symbolSettings = this.settings.symbols;
     this.penSettings = this.confirmedPenSettings = this.settings.penSettings;
     this.penSettingsRevision = 0;
@@ -5635,18 +5631,18 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.commentPreferences.rename(oldPath, file.path)));
       this.registerEvent(this.app.vault.on("delete", file => this.commentPreferences.remove(file.path)));
     }
-    this.defaultSymbolTemplates = [];
-    if (directory && this.app.vault.adapter?.read) {
+    let externalTemplates;
+    if (directory && adapter?.read) {
       const file = normalizePath(`${directory}/default_templates.json`);
       try {
-        if (!this.app.vault.adapter.exists || await this.app.vault.adapter.exists(file)) {
-          const text = await this.app.vault.adapter.read(file);
-          // Canonical display vectors live separately, so replacing this file
-          // with pen recordings remains safe even after the next source build.
-          this.defaultSymbolTemplates = importSamples(text, "default");
+        if (!adapter.exists || await adapter.exists(file)) {
+          externalTemplates = importSamples(await adapter.read(file), "default");
         }
       } catch (error) { console.error("Graphite: failed to load default templates", error); new Notice(tr("Не удалось загрузить default_templates.json; используются встроенные эталоны.", "Couldn’t load default_templates.json. Using the built-in symbol templates instead.")); }
     }
+    // Bun bundles the JSON for three-file installs. A valid recorder export,
+    // including an intentionally empty one, replaces only the default library.
+    this.defaultSymbolTemplates = externalTemplates ?? importSamples(JSON.stringify(require("../default_templates.json")), "default");
     await this.settingsStore.initialize();
     const ui={Setting,setIcon,screen:(view,coordinator,owner)=>require('./onboarding/screen').mountScreen(view,coordinator,owner)};
     this.onboardingCoordinator=new (require('./onboarding/coordinator').OnboardingCoordinator)(this,ui);

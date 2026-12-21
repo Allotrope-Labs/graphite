@@ -1,12 +1,10 @@
 const { tr } = require("../../engine/i18n");
-const { ContextMenu } = require("../context-menu");
 const { SpacingGuides } = require("./spacing-guides");
 
 const SPACING_TOOL = Object.freeze({ id: "spacing", get title() { return tr("Раздвинуть", "Split Tool"); }, icon: "between-horizontal-start",
   get hint() { return tr("Коснитесь границы и потяните в любую сторону · отпускание применяет сдвиг и возвращает письмо", "Touch the dividing line and drag in any direction · Release to apply and go back to writing"); } });
 const DEAD_ZONE_PX = 6, AXIS_HYSTERESIS_PX = 16;
 const AXIS_MEMORY_PX = 64, AXIS_MEMORY_BIAS = 0.75;
-const ARROWS = { right: "→", left: "←", down: "↓", up: "↑" };
 
 function spacingAxis(gesture, x, y) {
   const motion = gesture.axisMotion, dx = x - motion.x, dy = y - motion.y, length = Math.hypot(dx, dy);
@@ -27,34 +25,6 @@ function spacingAxis(gesture, x, y) {
 class SpacingTool {
   constructor(host) {
     this.host = host; this.view = host.view; this.defersDocumentWork = true;
-    const menu = this.menu = new ContextMenu(this.view, { label: SPACING_TOOL.title, className: "graphite-spacing-menu",
-      mount: this.view.spacingMenuHost, onClose: () => host.deactivate() });
-    this.help = menu.node("p", "graphite-spacing-help", null, menu.body);
-    this.readout = menu.node("output", "graphite-spacing-readout", null, menu.body);
-    this.readout.setAttribute("aria-live", "polite");
-    this.refreshLanguage();
-    menu.showPage("root", { focus: false });
-    this.events = [];
-    for (const type of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) {
-      const handler = event => {
-        // The palette owns UI contacts only. The very first outside contact is
-        // the spacing anchor, not an outside-click dismissal.
-        if (this.menu.pointer || this.menu.element.contains(event.target)) {
-          if (!this.menu.pointer && event.type === "pointerdown" && this.view.isPanPointer(event)) {
-            this.view.onPointerDown(event); this.menu.consume(event);
-          } else this.menu.handlePointer(event);
-        }
-      };
-      menu.doc.addEventListener(type, handler, true); this.events.push([type, handler]);
-    }
-  }
-
-  refreshLanguage() {
-    this.menu.element.setAttribute("aria-label", SPACING_TOOL.title);
-    this.menu.closeButton.setAttribute("aria-label", tr("Закрыть меню", "Close menu"));
-    this.menu.setPage("root", { title: SPACING_TOOL.title, subtitle: tr("Весь документ · целые штрихи и блоки", "Entire drawing · Moves whole strokes and blocks") });
-    this.help.textContent = tr("Коснитесь холста и потяните влево, вправо, вверх или вниз. Направление можно менять на ходу.", "Touch the canvas and drag left, right, up, or down. You can change direction as you go.");
-    if (!this.host.gesture) this.readout.textContent = tr("Отпустите перо, чтобы применить и вернуться к письму.", "Lift your pen to apply the change and go back to writing.");
   }
 
   pointerDown(event) {
@@ -145,41 +115,22 @@ class SpacingTool {
     this.render(); this.host.resumeRecognition();
   }
 
-  keyDown(event) {
-    if (require('../input/key-bindings').lowerKey(event,this.view.input)) {
-      // A focused close button must not swallow the shared pan gesture.
-      this.view.scrollEl.focus?.({ preventScroll:true }); return false;
-    }
-    if (event.code === "Escape") return false;
-    return this.menu.element.contains(event.target) && this.menu.keyDown(event);
-  }
-
   render() {
     const layer = this.view.toolGroup;
     if (!layer) return;
     const gesture = this.host.gesture;
-    if (this.destroyed || !gesture) {
+    if (!gesture) {
       this.guides?.destroy(); this.guides = null;
       while (layer.firstChild) layer.removeChild(layer.firstChild);
+      return;
     }
-    if (this.destroyed) return;
-    if (!gesture) { this.readout.textContent = tr("Отпустите перо, чтобы применить и вернуться к письму.", "Lift your pen to apply the change and go back to writing."); return; }
     const { start, session } = gesture;
     if (!this.guides) this.guides = new SpacingGuides(this.host, start);
     this.guides.update(session);
-    if (!session.direction) return;
-    this.host.renderTransformPreview(session);
-    const { dx, dy } = session.transform;
-    const distance = Math.abs(dx || dy), count = session.selection.strokeIds.length;
-    const readout = !count ? tr("На этой стороне нет штрихов", "No strokes on this side") : tr("{0} {1} · штрихов: {2}{3}", "{0} {1} · Strokes: {2}{3}", ARROWS[session.direction], Math.round(distance * 10) / 10, count, distance === 0 ? tr(" · граница листа или нулевой сдвиг", " · Page edge reached or no movement") : "");
-    if (this.readout.textContent !== readout) this.readout.textContent = readout;
+    if (session.direction) this.host.renderTransformPreview(session);
   }
 
-  destroy() {
-    this.destroyed = true; this.cancelGesture();
-    for (const [type, handler] of this.events) this.menu.doc.removeEventListener(type, handler, true);
-    this.menu.destroy({ animate: !this.view.closing && this.menu.doc === this.view.svg.ownerDocument });
-  }
+  destroy() { this.cancelGesture(); }
 }
 
 module.exports = { SpacingTool, SPACING_TOOL, DEAD_ZONE_PX, AXIS_HYSTERESIS_PX };

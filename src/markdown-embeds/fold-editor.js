@@ -39,7 +39,7 @@ class FoldEditor {
     this.doc.body.appendChild(this.controls); this.preview(); this.confirm.focus?.({ preventScroll: true }); return true;
   }
   button(text, label, action) {
-    const button = this.doc.createElement("button"); button.type = "button"; button.textContent = text; button.setAttribute("aria-label", label); button.title = label;
+    const button = this.doc.createElement("button"); button.type = "button"; button.textContent = text; button.setAttribute("aria-label", label);
     button.addEventListener("click", event => { if (event.detail === 0 && this.win.performance.now() - (this.lastPointerAt ?? -Infinity) > 500) action(); });
     this.controls.appendChild(button); return button;
   }
@@ -66,7 +66,7 @@ class FoldEditor {
     this.controls.style.top = `${Math.max(pane.top + 6, Math.min(pane.bottom - 150, y))}px`;
     this.back.hidden = s.stage !== "expanded";
     const label = s.stage === "collapsed" ? tr("Подтвердить свёрнутый размер", "Confirm collapsed size") : tr("Сохранить размеры встраивания", "Save embed sizes");
-    this.confirm.setAttribute("aria-label", label); this.confirm.title = label;
+    this.confirm.setAttribute("aria-label", label);
   }
   accept() {
     const s = this.session; if (!s || this.gesture || !this.valid()) { if (s && !this.valid()) this.close(); return false; }

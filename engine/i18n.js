@@ -1,7 +1,8 @@
 // Obsidian loads a separate plugin bundle per vault. Workers receive the same
 // language with their jobs. Keep this module independent of the DOM and host.
-let language = 'ru';
-function setLanguage(value) { language = value === 'en' ? 'en' : 'ru'; }
+let language = 'en';
+function isLanguage(value) { return value === 'ru' || value === 'en'; }
+function setLanguage(value) { language = isLanguage(value) ? value : 'en'; }
 function getLanguage() { return language; }
 function locale() { return language === 'en' ? 'en-US' : 'ru-RU'; }
 
@@ -23,4 +24,4 @@ function localized(build) {
     return cache.get(language);
   };
 }
-module.exports = { tr, setLanguage, getLanguage, locale, localized };
+module.exports = { tr, isLanguage, setLanguage, getLanguage, locale, localized };
