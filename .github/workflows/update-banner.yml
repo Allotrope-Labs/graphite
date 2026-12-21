@@ -1,8 +1,16 @@
 name: Sync funding banner
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/update-banner.yml
+      - resources/funding/**
+      - README.md
+      - README.ru.md
   schedule:
-    - cron: '*/5 * * * *'
+    # The READMEs follow the public images directly. This job mirrors them locally.
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:

@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = 'DM-13-Prod/Graphite-Resources'
 GOALS = [('#Core', 350), ('#Android', 1000), ('#iPad', 1500)]
 ART = 'docs/assets/funding'
-REFERENCES = re.compile(rb'(srcset|src)="docs/assets/funding/([0-9a-f]{16})-(still|loop)\.webp"')
+CURRENT = f'https://raw.githubusercontent.com/{REPO}/main/output/current/'
+REFERENCES = re.compile(rb'(srcset|src)="' + re.escape(CURRENT.encode())
+                        + rb'(still|loop)\.webp\?v=([0-9a-f]{16})"')
 
 
 def download(url, limit):
@@ -78,17 +80,17 @@ def sync(root=ROOT):
     if hashlib.sha256(b''.join(updates.values())).hexdigest() != digest:
         raise ValueError('Funding image pair does not match the snapshot')
 
-    # Validate both languages before touching the working tree. Preserve line endings.
+    # The URL always follows main. Refresh only the cache key after verification.
     previous = set()
     for name in ('README.md', 'README.ru.md'):
         path = root / name
         body = path.read_bytes()
         refs = REFERENCES.findall(body)
-        if [(attr, kind) for attr, _, kind in refs] != [(b'srcset', b'still'), (b'src', b'loop')]:
+        if [(attr, kind) for attr, kind, _ in refs] != [(b'srcset', b'still'), (b'src', b'loop')]:
             raise ValueError(f'Expected one funding picture in {name}')
-        for _, old, kind in refs:
+        for _, kind, old in refs:
             previous.add(root / ART / f'{old.decode()}-{kind.decode()}.webp')
-        updates[path] = REFERENCES.sub(lambda m: m[0].replace(m[2], stamp.encode()), body)
+        updates[path] = REFERENCES.sub(lambda m: m[0].replace(m[3], stamp.encode()), body)
 
     changes = {p: data for p, data in updates.items() if not p.exists() or p.read_bytes() != data}
     if changes:

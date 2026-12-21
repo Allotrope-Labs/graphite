@@ -1,8 +1,8 @@
 # README funding banner
 
-[Graphite-Resources](https://github.com/DM-13-Prod/Graphite-Resources) owns the renderer and the [public snapshot](https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main/data/funding.json). Both Graphite READMEs use local copies of the same animated WebP and reduced-motion still. The installed plugin does not fetch this data.
+[Graphite-Resources](https://github.com/DM-13-Prod/Graphite-Resources) publishes the [public snapshot](https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main/data/funding.json), animation and reduced-motion still together. Both Graphite READMEs point directly to `main/output/current/` in that repository. The next page load can show the new images as soon as GitHub's image cache refreshes, even if scheduled jobs are delayed. The installed plugin does not fetch this data.
 
-[Sync funding banner](../.github/workflows/update-banner.yml) runs on `master` every five minutes (UTC). It detects newly published public totals and imports the matching banner automatically. Use **Actions → Sync funding banner → Run workflow** for an immediate import. GitHub can delay scheduled runs, so check the latest workflow status if an update appears late.
+[Sync funding banner](../.github/workflows/update-banner.yml) keeps a verified copy in `docs/assets/funding/` and refreshes the `?v=` cache keys in both languages. This runs hourly and on changes to the READMEs, importer or workflow on `master`. The query parameter does not pin the images to an old revision.
 
 The [importer](funding/sync_funding.py) resolves `main` once, then downloads only the JSON and two images from that commit. It checks the currency, track order, goals, amounts, content-derived filenames, WebP headers, dimensions and SHA-256 of the pair before changing either README. A change to the goals also requires reviewing both README tables and `GOALS` in the importer. Only changed images and README references are committed. The public repository has no write access to Graphite.
 
