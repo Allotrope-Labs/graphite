@@ -253,7 +253,8 @@ function* unpackStateSteps(packed, previous = null) {
         equalValue(cached.stroke.ink, stroke.ink) && equalValue(cached.stroke.inkDynamics, stroke.inkDynamics) &&
        Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) &&
        JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) &&
-       cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform &&
+        cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.ellipseGrowthBound === stroke.ellipseGrowthBound &&
+        cached.stroke.manualTransform === stroke.manualTransform &&
        cached.stroke.checkboxId === stroke.checkboxId &&
       equalValue(cached.stroke.ellipseExclusions, stroke.ellipseExclusions) &&
       equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) &&

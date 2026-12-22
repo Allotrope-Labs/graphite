@@ -1,4 +1,4 @@
-const { baseStrokeWidth, effectiveStrokeColor } = require("../engine/ink-style");
+const { baseStrokeWidth, assignedStrokeColor, effectiveStrokeColor } = require("../engine/ink-style");
 const { normalizeStrokeWidthModifiers } = require("../engine/stroke-width-modifiers");
 const { strokeIdentityIds } = require("../engine/stroke-identity");
 const { isComment, COMMENT_OPACITY } = require("../engine/comment-ink");
@@ -20,9 +20,10 @@ function widthResolver(raw) {
 }
 
 function previewStrokeColor(stroke, context, { tagged = false, linked = false, override, baseInk } = {}) {
+  if (linked && !assignedStrokeColor(stroke,override)) return "var(--graphite-link-color, var(--link-color, var(--text-accent)))";
   const color = effectiveStrokeColor(stroke, override);
-  return color ? themeCSS(context, color) : tagged ? "var(--tag-color, var(--text-accent))" : linked
-    ? "var(--graphite-link-color, var(--link-color, var(--text-accent)))" : colorCSS(baseInk) || context?.style?.getPropertyValue?.("--graphite-base-ink") || "var(--graphite-base-ink, var(--text-normal))";
+  return color ? themeCSS(context, color) : tagged ? "var(--tag-color, var(--text-accent))" :
+    colorCSS(baseInk) || context?.style?.getPropertyValue?.("--graphite-base-ink") || "var(--graphite-base-ink, var(--text-normal))";
 }
 
 function previewStroke(stroke, width, context, options = {}) {

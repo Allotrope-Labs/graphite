@@ -1,5 +1,6 @@
-const { createId, bboxOfStrokes, unionBBox, rasterizeStroke, pointToBBoxDistanceSq } = require("../geometry");
+const { createId, bboxOfStrokes, unionBBox, rasterizeStroke, pointToBBoxDistanceSq, strokeSeparation } = require("../geometry");
 const { summarizeCluster } = require("../clustering");
+const { isFieldContent } = require("../field-policy");
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const point = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
@@ -35,6 +36,7 @@ function normalizeTopology(raw, strokes) {
     for (const key of ["strokes", "topology", "vdb"]) delete descriptor[key];
     // Null means there is no longer a target. Do not infer a new one on cut.
     if (descriptor.arrowTargetStrokeId != null && !available.has(descriptor.arrowTargetStrokeId)) descriptor.arrowTargetStrokeId = null;
+    if (descriptor.waveTargetStrokeId != null && !available.has(descriptor.waveTargetStrokeId)) delete descriptor.waveTargetStrokeId;
     parts.push({ id: part.id, strokeIds, descriptor });
   }
   const missing = strokes.filter(stroke => !used.has(stroke.id)).map(stroke => stroke.id);
@@ -56,10 +58,43 @@ function topologyOf(node) {
   if (node.topology) return normalizeTopology(node.topology, node.strokes);
   const { strokes, vdb, topology, id, ...descriptor } = node;
   if (node.arrowAttachmentResolved) descriptor.arrowTargetStrokeId = null;
+  if (node.primitive === "wave" && node.strokes[0]?.waveTargetStrokeId)
+    descriptor.waveTargetStrokeId = node.strokes[0].waveTargetStrokeId;
   return { parts: [{ id, strokeIds: strokes.map(stroke => stroke.id), descriptor: copy(descriptor) }], joins: [] };
 }
 
 function partIds(node) { return new Set(node.topology?.parts.map(part => part.id) || [node.id]); }
+
+// Anchor a wave when it first joins ink, before a later addition can steal it.
+// For older fields resolve on a detached topology before editing. A manual
+// paperclip alone must stay cuttable; it does not imply a second, hidden edge.
+function waveTargetStroke(wave, candidates, cellSize, document = null) {
+  const region = require("../alternative-targets").waveRegion(wave, cellSize);
+  const { samePaperRegion } = require("../paper");
+  const { barrierBlocksPair } = require("../clustering");
+  let best, hit = false, distance = Infinity;
+  for (const other of candidates) {
+    if (other.id === wave.id || other.primitive === "wave" || !!other.sketch !== !!wave.sketch || !isFieldContent(other) ||
+        document && (!samePaperRegion(other,wave,document.canvas) || !wave.sketch && barrierBlocksPair(wave,other,document))) continue;
+    const b = other.bbox, r = region?.box;
+    const direct = !!r && b.maxX >= r.minX && b.minX <= r.maxX && b.maxY >= r.minY && b.minY <= r.maxY && region.matches(other);
+    if (hit && !direct) continue;
+    const gap = strokeSeparation(wave, other).distance;
+    if (direct && !hit || gap < distance) { best = other; distance = gap; hit = direct; }
+  }
+  return best || null;
+}
+
+function resolveWaveTargets(strokes, topology, cellSize, document = null) {
+  for (const { id, descriptor, strokeIds } of topology.parts) {
+    if (descriptor.primitive !== "wave" || descriptor.waveTargetStrokeId ||
+        topology.joins.some(join => join.fromPartId === id || join.toPartId === id)) continue;
+    const wave = strokes.find(stroke => stroke.id === strokeIds[0]);
+    if (!wave) continue;
+    descriptor.waveTargetStrokeId = wave.waveTargetStrokeId || waveTargetStroke(wave, strokes, cellSize, document)?.id;
+  }
+  return topology;
+}
 
 function normalizeSeparations(raw) {
   return (Array.isArray(raw) ? raw : []).filter(item => item && Array.isArray(item.leftPartIds) && Array.isArray(item.rightPartIds))
@@ -82,7 +117,7 @@ function canAutoMerge(a, b, separations, newNodeIds = new Set()) {
     item.rightPartIds.some(id => left.has(id)) && item.leftPartIds.some(id => right.has(id)));
 }
 
-function inheritTopology(group) {
+function inheritTopology(group, cellSize, document = null) {
   const protectedNodes = group.filter(node => node.topology || node.autoMergeLocked || node.primitive ||
     node.strokes.some(stroke => stroke.primitive));
   if (!protectedNodes.length) return null;
@@ -125,7 +160,7 @@ function inheritTopology(group) {
       if(part.descriptor.kind==='text')Object.assign(part.descriptor,summarizeCluster(groups[i]));
     });
   }
-  return { parts, joins };
+  return resolveWaveTargets(allStrokes, { parts, joins }, cellSize, document);
 }
 
 function remapNodeReferences(nodes, idMap) {
@@ -202,4 +237,5 @@ function partNode(node, part, strokes) {
 }
 
 module.exports = { copy, normalizeTopology, topologyOf, partIds, splitByPart, normalizeSeparations, canAutoMerge,
+  resolveWaveTargets, waveTargetStroke,
   inheritTopology, remapNodeReferences, remapSplitReferences, topologyCells, pruneTopology, partNode };

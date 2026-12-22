@@ -18,10 +18,11 @@ const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve();
 test("offline catalog preserves mode IDs, ordered actionable news and unavailable community destinations", () => {
   const catalog = normalizeCatalog();
   expect(catalog.choices.map(item => item.id)).toEqual(["a4-grid", "free-dots"]);
-  expect(catalog.news.map(item => item.action.type)).toEqual(["release", "settings", "settings"]);
-  const latest = catalog.releases[catalog.news[0].action.releaseId];
-  expect(latest.version).toBe(require("../manifest.json").version);
-  expect(latest.sections.length).toBeGreaterThan(0);
+  expect(catalog.news.map(item => item.action.type)).toEqual(["release", "release", "external"]);
+  for (const item of catalog.news.slice(0,2)) expect(catalog.releases[item.action.releaseId].intro).toBeTruthy();
+  expect(catalog.news[2].action.href).toBe(catalog.support.href);
+  const version = require("../manifest.json").version;
+  expect(catalog.releases[version].sections.length).toBeGreaterThan(0);
   expect(catalog.community.slice(1).map(item => item.href)).toEqual([null, null]);
   expect(catalog.releases["0.19.5"].sections.length).toBeGreaterThan(0);
   expect(catalog.newsTitle).toBe("Новости Allotrope");
@@ -39,12 +40,170 @@ test("invalid optional entries and empty news cannot prevent paper selection", (
 
 test("news normalization skips unknown actions, deduplicates IDs and caps the explicit valid order", () => {
   const item = (id, action = { type: "settings", category: "pie" }) => ({ id, title: id, action });
-  const catalog = normalizeCatalog({ news: [item("bad", { type: "settings", category: "missing" }), item("a"), item("a"), item("b"), item("c"), item("d")] });
-  expect(catalog.news.map(item => item.id)).toEqual(["a", "b", "c"]);
+  const catalog = normalizeCatalog({ news: [item("bad", { type: "settings", category: "missing" }), item("a"), ...Array.from('abcdefghij',id => item(id))] });
+  expect(catalog.news.map(item => item.id)).toEqual(["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+});
+
+test('live news keeps the canvas controls and keyboard focus, and activates the ninth entry once', () => {
+  const {screen,doc,actions,tap} = harness(), paper = screen.canvasButtons.get('a4-grid');
+  const original = screen.catalog.news[0];
+  screen.newsButton(original.id).focus();
+  const news = [...Array.from('abcdefgh',id=>({...original,id})),original,{...original,id:'last'}];
+  screen.updateNews({...screen.catalog,news});
+  const buttons = screen.element.querySelectorAll('.graphite-splash-news-entry');
+  expect(buttons).toHaveLength(9);
+  expect(doc.activeElement).toBe(buttons[8]);
+  expect(screen.canvasButtons.get('a4-grid')).toBe(paper);
+  tap(buttons[8],'pen'); expect(actions).toHaveLength(1);
+  screen.destroy();
+});
+
+test('cached news remains bilingual and invalid replacements are rejected before publication', () => {
+  const {readNews,catalog} = require('../src/content/news'), raw = require('../resources/data/news.json');
+  const {getLanguage,setLanguage} = require('../engine/i18n'), previous = getLanguage();
+  const record = {id:'example',title:{en:'Hello',ru:'Привет'},action:{type:'release',releaseId:'demo'}};
+  const data = {...raw,news:[record],releases:{demo:{title:record.title,sections:[{title:'Info',items:[record.title]}]}}};
+  try {
+    setLanguage('ru'); const saved = JSON.stringify(readNews(data));
+    setLanguage('en'); const restored = readNews(JSON.parse(saved));
+    expect(catalog(restored).releases.demo.sections[0].items).toEqual(['Hello']);
+    setLanguage('ru'); expect(catalog(restored).news[0].title).toBe('Привет');
+    for (const news of [[],[record,record],[{...record,id:'bad"'}],...[{type:'release',releaseId:'missing'},
+      {type:'unknown'},{type:'external',href:'javascript:void(0)'},{type:'settings',category:'missing'}].map(action=>[{...record,action}])])
+      expect(readNews({...data,news})).toBeNull();
+  } finally { setLanguage(previous); }
+});
+
+test('vault cache survives disabling and ignores stale, invalid and cancelled requests', async () => {
+  const {Resource} = require('../src/content/resource'), {readNews} = require('../src/content/news');
+  const snapshot = require('../resources/data/news.json'), revision = snapshot.revision+1;
+  let saved = {feed:{...snapshot,revision}}, calls=0, finish, signal;
+  const storage = {read:()=>saved,write:v=>{saved=v;}};
+  const resource = new Resource('news',snapshot,readNews,{base:'https://example.pages.dev',storage,
+    request:(_,s)=>{calls++;signal=s;return new Promise(resolve=>{finish=resolve;});}});
+  try {
+    resource.subscribe(()=>{}); await resource.ready; expect(calls).toBe(0);
+    expect(resource.value.revision).toBe(revision);
+    for (const response of [snapshot,{...snapshot,revision:revision+1,news:[]},{...snapshot,revision:revision+1}]) {
+      resource.next=0; resource.setEnabled(true); await resource.refresh();
+      finish(response); await flush();
+    }
+    expect(calls).toBe(3); expect(saved.feed.revision).toBe(revision+1);
+    resource.next=0; void resource.refresh(); await flush(); resource.setEnabled(false);
+    expect(signal.aborted).toBe(true); finish({...snapshot,revision:revision+2}); await flush();
+    expect(saved.feed.revision).toBe(revision+1); expect(resource.value.revision).toBe(revision+1);
+  } finally { resource.close(); }
+});
+
+test('a numbered correction supersedes test totals and a stale CDN cannot restore them', async () => {
+  const {Resource} = require('../src/content/resource'), {readFunding} = require('../src/content/funding');
+  const {origin,fallback} = require('../resources/cdn.json');
+  const corrected = {schemaVersion:1,currency:'USD',revision:1,
+    tracks:['#Core','#Android','#iPad'].map(tag=>({tag,raised:0,goal:350}))};
+  const legacy = {...corrected,revision:0,tracks:corrected.tracks.map(t=>({...t,raised:101}))};
+  const next = structuredClone(corrected); next.revision++; next.tracks[0].raised=12;
+  let saved = {feed:legacy}, primary = legacy;
+  const calls = [];
+  const resource = new Resource('funding',corrected,readFunding,{
+    storage:{read:()=>saved,write:v=>{saved=v;}},
+    request:async url=>{calls.push(url);return url.startsWith(origin) ? primary : next;}
+  });
+  try {
+    await resource.ready;
+    expect(resource.value).toEqual(corrected);
+    resource.setEnabled(true); await flush();
+    expect(calls).toEqual([origin+'/data/funding.json',fallback+'/data/funding.json']);
+    expect(saved.feed).toEqual(next);
+    primary=next; resource.next=0; await resource.refresh();
+    expect(calls.slice(2)).toEqual([origin+'/data/funding.json']);
+  } finally { resource.close(); }
+});
+
+test('opting out during an outage cancels the active CDN without starting another request', async () => {
+  const {Resource} = require('../src/content/resource'), {readNews} = require('../src/content/news');
+  for (const failPrimary of [false,true]) {
+    const signals=[];
+    const resource = new Resource('news',require('../resources/data/news.json'),readNews,{
+      storage:{read:()=>null},request:async (_,signal)=>{
+        signals.push(signal);
+        if (failPrimary && signals.length===1) throw Error('Offline');
+        return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('Cancelled'))));
+      }
+    });
+    try {
+      resource.setEnabled(true); await flush();
+      resource.setEnabled(false); await flush();
+      expect(signals).toHaveLength(failPrimary ? 2 : 1);
+      expect(signals.at(-1).aborted).toBe(true);
+    } finally { resource.close(); }
+  }
+});
+
+test('funding keeps bundled progress over a zero cache and updates the open widget after an outage', async () => {
+  const {Resource} = require('../src/content/resource'), {readFunding} = require('../src/content/funding');
+  const {draw} = require('../src/onboarding/funding'), {parent} = fixture();
+  const snapshot = {schemaVersion:1,currency:'USD',revision:0,
+    tracks:['#Core','#Android','#iPad'].map(tag=>({tag,raised:101,goal:350}))};
+  const zeros = {...snapshot,tracks:snapshot.tracks.map(t=>({...t,raised:0}))};
+  const latest = structuredClone(snapshot);
+  latest.tracks[0].raised = latest.tracks[0].goal;
+  latest.revision = snapshot.revision+1;
+  let saved = {checked:Date.now(),feed:zeros}, calls = 0;
+  const resource = new Resource('funding',snapshot,readFunding,{
+    base:'https://example.pages.dev',
+    storage:{read:()=>saved,write:v=>{saved=v;}},
+    request:async()=>{ if (++calls===1) throw Error('Offline'); return latest; }
+  });
+  try {
+    await resource.ready;
+    expect(calls).toBe(0);
+    resource.setEnabled(true); await flush();
+    expect(calls).toBe(1);
+    expect(resource.next-Date.now()).toBeWithin(59000,60001);
+    expect(resource.value.tracks).toEqual(snapshot.tracks);
+    resource.subscribe(feed=>draw(parent,feed));
+    expect(parent.getAttribute('aria-label')).toContain('#Core $101 / $350 (28%)');
+    await resource.refresh(); expect(calls).toBe(1);
+    resource.next=0; await resource.refresh();
+    expect(parent.getAttribute('aria-label')).toContain('#Core $350 / $350 (100%)');
+    expect(saved.feed).toEqual(latest);
+    expect(resource.next-Date.now()).toBeWithin(899000,900001);
+  } finally { resource.close(); }
+});
+
+test('funding follows the Welcome anchors, respects legacy increases and detaches on file change', () => {
+  const {FundingWidget} = require('../src/onboarding/funding');
+  const {readFunding,progress} = require('../src/content/funding');
+  const {newer} = require('../src/content/resource');
+  const feed = readFunding({schemaVersion:1,currency:'USD',tracks:['#Core','#Android','#iPad'].map(tag=>({tag,raised:0,goal:100}))});
+  const updated = structuredClone(feed); updated.tracks[0].raised=75;
+  expect(newer(updated,feed)).toBe(true); expect(newer(feed,updated)).toBe(false);
+  expect(progress({raised:120,goal:100}).percent).toBe(100);
+  const nodes = new Map([
+    ['node_mxyjvzhn_8gr_o8b1on','stroke_mxyjvzhk_8gq_9qc2z7',6067,6067],
+    ['node_mxyjxzn6_8hv_g1uno2','stroke_mxyjxzmy_8hu_uxzxzg',6092,6178],
+    ['node_mxyk2p2t_8zg_wy05b1','stroke_mxyk2p2l_8zf_j2txfi',6499,6499]
+  ].map(([key,id,minY,maxY])=>[key,{strokes:[{id}],bbox:{minX:0,maxX:640,minY,maxY}}]));
+  const doc={canvas:{mode:'a4-grid',widthPx:640,marginPx:64},getNode:key=>nodes.get(key)};
+  let listener; const {parent}=fixture(), widget=new FundingWidget(parent,{subscribe(fn){listener=fn;fn(feed);return ()=>{listener=null;};}});
+  widget.sync(doc); listener(updated);
+  expect(widget.group.getAttribute('aria-label')).toContain('75%');
+  const note=widget.group.querySelector('.graphite-funding-note'), links=note.querySelectorAll('a');
+  expect(links).toHaveLength(1);
+  expect(links[0].textContent).toBe('Toss a coin');
+  expect(links[0].getAttribute('href')).toBe(SPLASH_CATALOG.support.href);
+  links[0].click(); expect(parent.ownerDocument.opened).toEqual([SPLASH_CATALOG.support.href]);
+  expect(note.textContent).toContain('high-frequency pen performance to mobile devices');
+  expect(note.textContent.trim()).toEndWith('Every contribution matters. Thank you for staying with us. ::)');
+  const [x,y,scale]=widget.group.getAttribute('transform').match(/[\d.]+/g).map(Number);
+  expect(scale).toBeGreaterThan(.9); expect(x+270*scale).toBeLessThan(288);
+  expect(y).toBeGreaterThan(6178); expect(y+320*scale).toBeLessThan(6499);
+  widget.sync({canvas:doc.canvas}); expect(listener).toBeNull(); expect(parent.children).toHaveLength(0);
 });
 
 test("compact news executes its catalog action and keeps versions only in the catalog", () => {
-  const h = harness();
+  const settings = {id:'appearance', title:'Appearance', version:'0.18.7', action:{type:'settings',category:'appearance'}};
+  const h = harness({catalog:{...SPLASH_CATALOG,news:[SPLASH_CATALOG.news[0],settings]}});
   const buttons = h.screen.element.querySelectorAll(".graphite-splash-news-entry");
   buttons[1].click(); expect(h.actions[0]).toEqual({ action: { type: "settings", category: "appearance" }, source: buttons[1] });
   expect(buttons[1].textContent).not.toContain("0.18.7");

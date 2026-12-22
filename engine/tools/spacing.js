@@ -4,7 +4,7 @@ const { isComment } = require("../comment-ink");
 const { visualInk, StrokeSpatialIndex } = require("../stroke-selection");
 const { strokeIdentityIds } = require("../stroke-identity");
 const { containsStroke } = require("./geometry");
-const { partNode, splitByPart } = require("./field-topology");
+const { partNode, splitByPart, topologyOf, resolveWaveTargets } = require("./field-topology");
 const { equalValue } = require('../cooperative');
 
 const DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y", 1], up: ["y", -1] });
@@ -82,6 +82,12 @@ class SpacingSession {
     // Ordinary text may split at the spacing boundary. Attached annotations
     // follow their nearest ordinary member instead of being stranded behind it.
     for (const node of this.sourceNodes) {
+      if (node.topology && !node.topology.joins.length && node.strokes.some(s => s.primitive === "wave")) {
+        for (const part of resolveWaveTargets(node.strokes, topologyOf(node), this.document.cellSize, this.document).parts) {
+          const target = part.descriptor.waveTargetStrokeId;
+          if (target) join(groupByStroke.get(part.strokeIds[0]), groupByStroke.get(target));
+        }
+      }
       const ordinary = node.strokes.filter(stroke => !isComment(stroke));
       if (!ordinary.length) continue;
       for (const stroke of node.strokes.filter(isComment)) {

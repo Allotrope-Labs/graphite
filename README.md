@@ -175,7 +175,7 @@ Some drivers deliver no new browser event when the tip stays still and pressure 
 | Access | What 0.21.1 does |
 | --- | --- |
 | Account, telemetry, advertising, cloud | None required; no analytics or ad client. |
-| Network | No plugin backend. Online preferences are stored for future use. Opening a website, GitHub or Lava.top hands the URL to the browser. Rendered Markdown, sync and BRAT have their own network behaviour. |
+| Network | Online extras are off by default. With permission, Graphite checks public news and funding JSON on Cloudflare Pages, using GitHub Raw as a fallback, and caches it locally. No drawing data is sent. External links open in the browser. Rendered Markdown, sync and BRAT have their own network behaviour. |
 | Vault | Reads drawings for indexing, renders linked notes, saves drawings, updates references and keeps recovery copies under the vault configuration directory. |
 | Local filesystem | The built-in desktop adapter can read vault files by absolute path for indexing and storage. Device settings can live in app-local storage. Windows compilation may use `%TEMP%`. |
 | Clipboard and downloads | User-initiated copying and export. Review reports before sharing. |

@@ -61,8 +61,8 @@ function online(h){
       });
     });
   }
-  toggle(h.page,'onlineContentEnabled',tr("Расширенный онлайн-контент", "Online extras"),tr("Новости Graphite, новые гайды и обновления.", "Get Graphite news, fresh guides, and updates."));
-  h.recommendation(h.page,tr("Пока оставьте выключенным: материалы доступны офлайн, а загрузка обновлений появится позже.", "We recommend leaving this off for now. Everything’s available offline, and downloadable updates are coming later."));
+  toggle(h.page,'onlineContentEnabled',tr("Расширенный онлайн-контент", "Online extras"),tr("Обновлять новости и суммы сборов через Cloudflare Pages, при сбое — через GitHub Raw.", "Update news and funding totals via Cloudflare Pages, with GitHub Raw as a fallback."));
+  h.recommendation(h.page,tr("Офлайн доступны встроенные данные и последние сохранённые обновления.", "Bundled content and the last saved updates are available offline."));
   toggle(h.conditional(v=>v.onlineContentEnabled),'tutorialSheetsAutoUpdate',tr("Автообновление обучающих листов", "Update tutorial pages automatically"),tr("Получать новые версии Welcome-листа и встроенных уроков.", "Get the latest welcome page and built-in lessons."));
 }
 const pages=localized(()=>[
@@ -70,6 +70,6 @@ const pages=localized(()=>[
   [tr("Первые штрихи", "Your first strokes"),tr("Настроим основные возможности для комфортного начала работы.", "Let’s get the basics feeling right before you put pen to paper."),basics,'M28 7h54l15 15v46H28zM82 7v15h15M10 54Q29 74 48 35C64 0 43 65 61 46S64 56 83 43Q97 34 117 42'],
   [tr("Сделайте Graphite своим", "Make Graphite yours"),tr("Выберите курсор, цвет и характер штриха.", "Choose your cursor, pick your ink, and find a stroke that feels like you."),appearance,'M8 26Q20 4 48 16T111 8M8 45Q20 23 48 35T111 27M8 64Q20 42 48 54T111 46'],
   [tr("Вы левша или правша?", "Left-handed or right-handed?"),tr("Выберите удобное расположение меню.", "Let’s keep your menus where you can see them."),handedness,'M4 48Q23 14 20 38T35 35M44 8h32v48H44zM84 22h31v46H84zM52 21h15M52 32h11M92 34h14M92 46h9'],
-  [tr("Будьте впереди планеты!", "Stay ahead of the curve!"),tr("Сохраним ваш выбор на будущее. Пока все материалы работают офлайн.", "We’ll remember what you choose here. For now, everything works offline."),online,'M91 39a30 30 0 1 1-60 0 30 30 0 1 1 60 0M29 39C-45 100 168 5 92 22M103 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z']
+  [tr("Будьте впереди планеты!", "Stay ahead of the curve!"),tr("Выберите, разрешить ли обновления через интернет для этого хранилища.", "Choose whether to allow online updates for this vault."),online,'M91 39a30 30 0 1 1-60 0 30 30 0 1 1 60 0M29 39C-45 100 168 5 92 22M103 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z']
 ]);
 module.exports={get pages(){return pages();}};

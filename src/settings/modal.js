@@ -753,7 +753,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       if (this.plugin.settingsModal === this) this.plugin.settingsModal = null;
       this.contentEl.empty();
       const after=this.afterClose;this.afterClose=null;after?.();
-      const source=this.options.returnFocus;
+      let source=this.options.returnFocus;
+      if(source?.dataset?.newsId && !source.isConnected)source=this.targetView?.splashScreen?.newsButton(source.dataset.newsId);
       if(source?.isConnected&&!source.closest("[hidden], [inert]"))source.focus({preventScroll:true});
     }
   };

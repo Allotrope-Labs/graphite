@@ -3,9 +3,6 @@ const { ELLIPSE_SEGMENTS } = require("../engine/ellipse-growth");
 const { MENU_MOTION } = require("./menu-motion");
 const { strokePathData } = require("./stroke-path");
 
-// Budget from the beginning of the contact commit, including recognition
-// and DOM updates. Leave time for input cleanup, style, paint and compositing.
-const START_BUDGET_MS = 1000 / 60 - 5;
 const MAX_ACTIVE = 4;
 
 // The fit keeps the rotation and sample order. Interpolating these four
@@ -29,7 +26,7 @@ class EllipseMotion {
 
   // Only pen-up and accepted recognition results can start a fit. Loading,
   // history, viewport changes and detached tool previews are ordinary paints.
-  render(paint, contact = null, started = this.clock.now()) {
+  render(paint, contact = null) {
     this.fitting = true;
     this.contact = contact;
     try {
@@ -38,7 +35,7 @@ class EllipseMotion {
         if (animation.effect.target !== this.view.strokePaths.get(id)) this.stop(id);
       }
       for (const item of this.pending) {
-        if (this.active.size >= MAX_ACTIVE || this.clock.now() - started >= START_BUDGET_MS) break;
+        if (this.active.size >= MAX_ACTIVE) break;
         if (item.path === this.view.strokePaths.get(item.id)) this.play(item);
       }
     } finally {
@@ -64,7 +61,7 @@ class EllipseMotion {
       if (from === prior.to) from = currentEllipse(prior);
       this.stop(id);
     }
-    if (!this.fitting || !from || from.rotation !== to.rotation || stroke.manualTransform || stroke.preserveInk ||
+    if (!this.fitting || !from || from.rotation !== to.rotation ||
         motionQuery?.matches || preferences?.animations === false || !path.animate || this.pending.length >= MAX_ACTIVE ||
         stroke.points.length !== ELLIPSE_SEGMENTS + 1 ||
         to.rx < from.rx || to.ry < from.ry || Math.max(to.rx - from.rx, to.ry - from.ry) * zoom < .25) return;

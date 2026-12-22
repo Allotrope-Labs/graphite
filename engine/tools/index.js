@@ -1,7 +1,7 @@
 const { tr } = require("../i18n");
 const { createId, computeBBox } = require("../geometry");
 const { summarizeCluster } = require("../clustering");
-const { topologyOf, partIds, remapNodeReferences, partNode, splitByPart } = require("./field-topology");
+const { topologyOf, partIds, remapNodeReferences, partNode, splitByPart, resolveWaveTargets } = require("./field-topology");
 const { pathsCross, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode, distanceToPath } = require("./geometry");
 const { FieldResolver } = require("./field-resolver");
 const { legacyArrowTarget } = require("../arrow-fields");
@@ -41,22 +41,22 @@ function components(parts, joins) {
 
 // These edges participate only in connectivity. They must not create VDB cells,
 // draw a tether or count as extra paperclips removed by the scissors gesture.
-function arrowEdges(node, topology, parts, cellSize) {
-  const arrows = parts.filter(part => part.descriptor.arrowAttachmentResolved && part.descriptor.arrowTargetStrokeId !== null);
-  if (!arrows.length) return [];
+function attachmentEdges(node, topology, parts, cellSize) {
+  const attached = parts.filter(({ descriptor: d }) => d.waveTargetStrokeId || d.arrowAttachmentResolved && d.arrowTargetStrokeId !== null);
+  if (!attached.length) return [];
   const owner = new Map(), edges = [];
   for (const part of parts) for (const id of part.strokeIds) owner.set(id, part.id);
   let originalGroups;
-  for (const part of arrows) {
+  for (const part of attached) {
     const descriptor = part.descriptor;
-    if (descriptor.arrowTargetStrokeId === undefined) {
+    if (descriptor.arrowAttachmentResolved && descriptor.arrowTargetStrokeId === undefined) {
       originalGroups ||= components(topology.parts, topology.joins);
       const connected = originalGroups.find(ids => ids.has(part.id));
       const excluded = new Set(topology.parts.filter(p => connected.has(p.id)).flatMap(p => p.strokeIds));
       const arrow = node.strokes.find(stroke => stroke.id === part.strokeIds[0]);
       descriptor.arrowTargetStrokeId = legacyArrowTarget(arrow, node.strokes, excluded, cellSize);
     }
-    const target = owner.get(descriptor.arrowTargetStrokeId);
+    const target = owner.get(descriptor.waveTargetStrokeId || descriptor.arrowTargetStrokeId);
     if (target && target !== part.id) edges.push({ fromPartId: part.id, toPartId: target });
   }
   return edges;
@@ -312,7 +312,8 @@ class FieldTools {
     const dependents = document._content?.valid(document) ? document.content.dependents(remapped.keys()) :
       require('../content-index').ContentIndex.dependents(document.nodes,remapped.keys());
     const fields = document.canUpdateFields(nodes) ? new Set([...nodes,...dependents].map(node=>node.id)) : null;
-    const before = document.captureHistoryState({fields}), topologies = nodes.map(topologyOf);
+    const before = document.captureHistoryState({fields});
+    const topologies = nodes.map(node => resolveWaveTargets(node.strokes, topologyOf(node), document.cellSize, document));
     const topology = { parts: topologies.flatMap(item => item.parts), joins: topologies.flatMap(item => item.joins) };
     // nearest() measures center to center, one cell more than the empty gap.
     const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 6;
@@ -408,7 +409,8 @@ class FieldTools {
         rightPartIds: item.rightPartIds.flatMap(id => remapping.has(id) ? remapping.get(id).map(part => part.id) : [id]) }));
       // A path around a gesture endpoint must not re-connect newly separated
       // parts through a third part of the same composite field.
-      const attachments = arrowEdges(node, topology, parts, document.cellSize);
+      resolveWaveTargets(node.strokes, topology, document.cellSize, document);
+      const attachments = attachmentEdges(node, topology, parts, document.cellSize);
       const edges = retainCompatibleJoins(parts, attachments.concat(joins), newSeparations);
       const compatibleJoins = edges.filter(edge => edge.kind);
       removedJoins += joins.length - compatibleJoins.length;

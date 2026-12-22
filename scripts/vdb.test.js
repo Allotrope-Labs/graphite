@@ -316,6 +316,37 @@ test("cutting an added paperclip keeps the original arrow and tail ink together 
   }
 });
 
+test("a wave stays with its original VDB field when another field is paperclipped and cut", () => {
+  for (const liveFields of [false, true]) {
+    const engine = new GraphiteEngine({ ...fieldOptions, liveFields, geometrySnap:false });
+    const anchor = mark("anchor", [[92,68],[100,78]]);
+    const wave = mark("wave", Array.from({length:101}, (_,i) =>
+      [80+i, 96+7*Math.sin(i*6*Math.PI/100)]), { primitive:"wave", barrier:false, preserveInk:false });
+    addField(engine,"anchor",[anchor]);
+    addField(engine,"wave",[wave],{kind:"shape",primitive:"wave"});
+    engine.document.mergeContentNodesByFieldOverlap();
+    expect(ownerOf(engine,"wave")).toBe(ownerOf(engine,"anchor"));
+    expect(ownerOf(engine,"wave").topology.parts.find(part => part.strokeIds.includes(wave.id)).descriptor.waveTargetStrokeId).toBe("anchor");
+    addField(engine,"other",[mark("other",[[250,68],[258,78]])]);
+    const joined = engine.tools.mergeFields([ownerOf(engine,"wave").id,"other"]);
+    const wavePart = joined.topology.parts.find(part => part.strokeIds.includes(wave.id));
+    expect(wavePart.descriptor.waveTargetStrokeId).toBe("anchor");
+    const loaded = new GraphiteEngine({ ...fieldOptions, liveFields, geometrySnap:false });
+    loaded.load(engine.serialize());
+    const [join] = ownerOf(loaded,"wave").topology.joins;
+    const x = (join.a.x+join.b.x)/2, y = (join.a.y+join.b.y)/2;
+    expect(loaded.tools.separateFields([{x:x-35,y},{x:x+35,y}]).removedJoins).toBe(1);
+    expect(ownerOf(loaded,"wave")).toBe(ownerOf(loaded,"anchor"));
+    expect(ownerOf(loaded,"wave")).not.toBe(ownerOf(loaded,"other"));
+    expect(loaded.undo()).toBe("scissors");
+    expect(ownerOf(loaded,"wave")).toBe(ownerOf(loaded,"other"));
+    expect(loaded.redo()).toBe("scissors");
+    const reopened = new GraphiteEngine({ ...fieldOptions, liveFields, geometrySnap:false });
+    reopened.load(loaded.serialize());
+    expect(ownerOf(reopened,"wave")).toBe(ownerOf(reopened,"anchor"));
+  }
+});
+
 test("when scissors split the ink part, an arrow follows the actual stroke hit by its tail", () => {
   const engine = new GraphiteEngine(fieldOptions);
   addField(engine,"word",[mark("left",[[56,80],[56,120]]),mark("right",[[78,80],[78,120]])]);

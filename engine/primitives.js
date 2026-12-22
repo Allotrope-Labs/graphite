@@ -1026,13 +1026,43 @@ function intervalCoverage(intervals, length) {
   return covered / length;
 }
 
+// A capital D has one straight wall and a bowl. Reducing the outline to four
+// vertices loses the curvature, especially at the relaxed checkbox tolerance.
+// Compare horizontal spans on the actual segments, independent of pen speed,
+// drawing direction, and where the pen crossed the seam.
+function hasLetterBowl(points, box) {
+  const w=box.maxX-box.minX,h=box.maxY-box.minY;
+  if(w<=0 || h<=0 || w>1.4*h || w<.32*h || points.length<5)return false;
+  const first=points[0],last=points.at(-1);
+  if(Math.hypot(first.x-last.x,first.y-last.y)>.32*h)return false;
+  const spans=[];
+  for(const t of [.07,.28,.5,.72,.93]){
+    const y=box.minY+h*t;
+    let left=Infinity,right=-Infinity,prev=last;
+    for(const p of points){
+      if((prev.y<y)!==(p.y<y)){
+        const x=prev.x+(p.x-prev.x)*(y-prev.y)/(p.y-prev.y);
+        left=Math.min(left,x);right=Math.max(right,x);
+      }
+      prev=p;
+    }
+    if(right<=left)return false;
+    spans.push({left,width:right-left});
+  }
+  const [top,upper,middle,lower,bottom]=spans;
+  if(Math.abs(top.left-bottom.left)>.32*w || middle.width<.72*w)return false;
+  return spans.every(({left},i)=>Math.abs(left-top.left-(bottom.left-top.left)*i/4)<.09*w) &&
+    upper.width-top.width>.075*w && lower.width-bottom.width>.075*w &&
+    middle.width-(top.width+bottom.width)/2>.15*w;
+}
+
 // Match the ink to four sides, allowing a small gap or overdraw at the seam.
 // Closure distance alone cannot distinguish an unfinished box from an oval.
 function fitRectangleSides(points, tolerance = 1, { minSideCoverage = .65, minCoverage = .87, minLengthRatio = .85,
   axisTolerance = Math.PI * .21 * tolerance } = {}) {
   const bbox = computeBBox(points);
   const size = Math.min(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
-  if (size <= 0) return null;
+  if (size <= 0 || hasLetterBowl(points,bbox)) return null;
   const vertices = simplifyPoints(points, Math.max(1, size * 0.035));
   // Reduce tiny bends and the pen-down/pen-up seam before measuring the four
   // actual sides. The sides need not lie on the extrema of the bounding box.
@@ -1153,6 +1183,7 @@ function detectShape(stroke, options = {}) {
   const closed = Math.hypot(rawLast.x - rawFirst.x, rawLast.y - rawFirst.y) <= closureTolerance;
   if (closed) {
     if (!primitiveEnabled("rectangle",options)) return null;
+    if (hasLetterBowl(stroke.points,rawBBox)) return null;
     const vertices = rectangleVertices(stroke.points, rawBBox);
     const axisTolerance = PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * presetFactor(options.rectanglePreset) * Math.PI / 180;
     if (!vertices || vertices.some((vertex, index) =>
@@ -1466,7 +1497,7 @@ function detectEllipse(stroke, options = {}) {
   if (!closed && (turns <= 1 || backtrack > Math.PI * 0.06 || !ellipseOverlapFits(local, errors, boost))) {
     return null;
   }
-  if (rectangleVertices(points, computeBBox(points)) || fitRectangleSides(points)) {
+  if (hasLetterBowl(points,stroke.bbox || computeBBox(points)) || rectangleVertices(points, computeBBox(points)) || fitRectangleSides(points)) {
     return null;
   }
   // Count straight runs in ellipse-normalized coordinates. A sampled polygon
@@ -1639,6 +1670,7 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     : PRIMITIVE_DEFAULTS.ellipseClearancePx;
   const candidates = new Set();
   const content = new Set(strokes.filter((stroke) => stroke && Array.isArray(stroke.points) &&
+    !(options.ellipseStroke?.manualTransform && stroke.manualTransform) &&
     !(options.ellipseId && stroke.ellipseExclusions?.includes(options.ellipseId))));
   const ink = new Map([...content].map(stroke => [stroke, require("./stroke-selection").visualInk(stroke)]));
   const enclosure = options.enclosurePoints;

@@ -110,6 +110,7 @@ function transformStroke(stroke, transform) {
   delete result.recognitionPending;
   delete result.pendingPrimitive;
   delete result.writingPending;
+  delete result.ellipseGrowthBound;
   if (Number.isFinite(stroke.length)) result.length = stroke.length * scale;
   result.bbox = computeBBox(result.points);
   for (const key of ["ellipse", "ellipseBase"]) if (stroke[key]) result[key] = ellipse(stroke[key]);

@@ -29,6 +29,7 @@ setting("scratchSensitivity","controls",tr("Чувствительность р�
 setting('beginnerMode','controls',tr("Режим новичка", "Beginner mode"),tr("Контекстные подсказки на холсте.", "Show tips for what you’re doing on the canvas."),true);
 setting('menuSide','controls',tr("Сторона новых меню", "Menu side"),tr("Расположение индикаторов и меню штрихов.", "Choose where stroke indicators and menus appear."),'right',{options:{left:tr("Слева", "Left"),right:tr("Справа", "Right")}});
 setting('quickSetupEnabled','guides',tr("Включить быстрые настройки", "Show Quick setup"),tr("Кнопка над индикатором масштаба.", "Show a button above the zoom indicator."),false);
+setting('onlineContentEnabled','guides',tr('Расширенный онлайн-контент','Online extras'),tr('Обновлять новости и суммы сборов через Cloudflare Pages, при сбое — через GitHub Raw.','Update news and funding totals via Cloudflare Pages, with GitHub Raw as a fallback.'),false);
 setting('canvasCursorStyle','appearance',tr("Курсор холста", "Canvas cursor"),tr("Вид указателя при письме и перемещении.", "Choose a pointer for writing and panning."),'crosshair',
   {options:{crosshair:tr("Перекрестие", "Crosshair"),'hollow-dot':tr("Полая точка", "Hollow dot"),'filled-dot':tr("Заполненная точка", "Solid dot"),none:tr("Без курсора", "Hidden")}});
 setting("smoothScroll","controls",tr("Плавная прокрутка", "Smooth scrolling"),tr("Инерционная прокрутка колёсиком.", "Let the canvas glide when you scroll with the mouse wheel."),true);

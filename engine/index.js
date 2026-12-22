@@ -17,7 +17,7 @@ const { normalizeCanvas, magnetizeStroke } = require("./paper");
 const { SymbolMatcher, recognizeSymbolStrokes, symbolReplacement } = require("./symbols");
 const { numericRetracing } = require("./ink-guard");
 const { FieldTools } = require("./tools");
-const { writingContext, markWriting, uncertainPrimitive } = require("./writing-flow");
+const { writingContext, markWriting, uncertainPrimitive, crossbarPeers } = require("./writing-flow");
 const { inheritWaveColor } = require("./alternative-targets");
 const { StrokeLinks, pruneStrokeLinks, pruneLinkSteps } = require("./stroke-links");
 const { FileLinks } = require("./file-links");
@@ -480,8 +480,10 @@ class GraphiteEngine {
   *adaptEllipseSteps(beforeEdit, prepareOnly = false, document = this.document) {
     if (document.captureInk) return 0;
     const index = yield* document.contentSteps();
-    const ellipses = index.primitives('ellipse').filter(stroke =>
-      stroke.ellipse && !stroke.preserveInk && !stroke.manualTransform);
+    const ownedEllipses = new Set([...index.owner.keys(), ...document.wetStrokes].filter(stroke => stroke.ellipseGrowthBound)
+      .map(stroke => stroke.ellipseId).filter(Boolean));
+    const ellipses = index.primitives('ellipse').filter(stroke => stroke.ellipse &&
+      (!stroke.preserveInk && !stroke.manualTransform || ownedEllipses.has(stroke.id)));
     if (!ellipses.length) return 0;
     const {saved,wet} = yield* document.ellipseGroupSteps(), grown = new Set(), changes=[];
     const widths = document === this.document ? this.widths : new StrokeWidthModifiers({ document });
@@ -836,11 +838,11 @@ class GraphiteEngine {
   bindStrokeToEllipse(stroke, meta) {
     if (this.document.captureInk || stroke.manualTransform) return;
     const index = this.document.content;
-    const ellipses = index.primitives('ellipse').filter(item => item.id !== stroke.id &&
-      item.ellipse && !item.preserveInk && !item.manualTransform);
+    const ellipses = index.primitives('ellipse').filter(item => item.id !== stroke.id && item.ellipse);
     if (!ellipses.length) return;
     if (meta.ellipseId && ellipses.some(item => item.id === meta.ellipseId)) {
       stroke.ellipseId = meta.ellipseId;
+      stroke.ellipseGrowthBound = true;
       return;
     }
     // A merged path with pen lifts can contain unrelated, distant ink.
@@ -849,6 +851,7 @@ class GraphiteEngine {
       .sort((a, b) => a.ellipse.rx * a.ellipse.ry - b.ellipse.rx * b.ellipse.ry);
     if (inside.length) {
       stroke.ellipseId = inside[0].id;
+      stroke.ellipseGrowthBound = true;
       return;
     }
     // Separate letters can start outside the boundary. Inherit the enclosure
@@ -857,7 +860,7 @@ class GraphiteEngine {
       { ...this.options, canvas: this.document.canvas });
     const peer = flow.peers.filter(item => !item.manualTransform && ellipses.some(ellipse => ellipse.id === item.ellipseId))
       .sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (peer) stroke.ellipseId = peer.ellipseId;
+    if (peer) { stroke.ellipseId = peer.ellipseId; stroke.ellipseGrowthBound = true; }
   }
 
   addStroke(rawPoints, meta = {}) {
@@ -1011,8 +1014,10 @@ class GraphiteEngine {
     const startedAt = Number.isFinite(meta.startedAt) ? meta.startedAt : stroke.createdAt;
     stroke.startedAt = startedAt;
     if(meta.writingText)stroke.writingText=true;
-    const flow=writingContext(stroke,this.document.content.query(stroke.bbox,8*this.options.cellSize),{...this.options,canvas:this.document.canvas,
-      symbolPair:(a,b)=>this.symbolMatcher?.isSymbolPair(a,b)});
+    const nearby=d.content.query(stroke.bbox,8*this.options.cellSize);
+    const writingOptions={...this.options,canvas:d.canvas,symbolPair:(a,b)=>this.symbolMatcher?.isSymbolPair(a,b)};
+    const crossbars=crossbarPeers(stroke,nearby,writingOptions);
+    const flow=crossbars.length ? {text:true,peers:crossbars} : writingContext(stroke,nearby,writingOptions);
     const keepWriting=()=>{
       for(const peer of flow.peers)if(!peer.writingText && d.content.owner.has(peer)){
         if(live)retainField(d.content.owner.get(peer));else promote();
@@ -1025,6 +1030,21 @@ class GraphiteEngine {
       record("stroke");
       return stroke;
     };
+    if(crossbars.length){
+      // A preview may already have assembled the first two sides. Restore
+      // their individual pen paths in this same contact/undo transaction.
+      const fitted=crossbars.filter(peer=>peer.primitive);
+      if(fitted.length){
+        promote();
+        d.removeStrokes(fitted.map(s=>s.id),null,{preserveLinks:true});
+        for(const peer of fitted)for(const source of peer.originalStrokes){
+          d.addWetStroke({...source,writingText:true,...(peer.ellipseId?{ellipseId:peer.ellipseId}:{})});
+        }
+        if(live)require('./cooperative').drain(require('./live-fields').publishLegacy(d));
+        this.lastStrokeChange.nodesChanged=true;
+      }
+      return keepWriting();
+    }
     if((flow.text&&flow.peers.some(peer=>peer.writingText))||stroke.writingText)return keepWriting();
     let curvesRejected = false;
     if(deferLines&&!flow.text){

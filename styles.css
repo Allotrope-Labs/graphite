@@ -908,6 +908,26 @@
   user-select: none;
 }
 
+.graphite-funding {
+  color: var(--graphite-base-ink, var(--text-normal));
+  --funding-paper: var(--background-primary);
+  --funding-muted: color-mix(in srgb, var(--graphite-base-ink, var(--text-normal)) 36%, transparent);
+  --funding-gold: var(--graphite-ui-accent, var(--interactive-accent));
+}
+.graphite-funding-note {
+  font: 14px "Segoe Print", "Bradley Hand", "Segoe UI", sans-serif;
+  letter-spacing: normal;
+  text-anchor: start;
+}
+.graphite-funding-note > tspan:nth-child(-n+2) { font-weight: 700; }
+.graphite-funding-note .graphite-funding-link {
+  color: var(--link-color, var(--text-accent));
+  fill: currentColor;
+  text-decoration: underline;
+  pointer-events: visiblePainted;
+  cursor: pointer;
+}
+.graphite-funding-link:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
 .graphite-svg.is-pie {
   cursor: none;
 }
@@ -1013,9 +1033,9 @@
 .graphite-ink-palette .graphite-stroke {
   --graphite-paint: var(--graphite-paint-base);
 }
-.graphite-ink-palette .graphite-stroke-link { --graphite-paint: var(--graphite-paint-link); }
 .graphite-ink-palette .graphite-stroke-tag { --graphite-paint: var(--graphite-paint-tag); }
 .graphite-ink-palette .graphite-own-color { --graphite-paint: var(--graphite-paint-own); }
+.graphite-ink-palette .graphite-stroke-link:where(:not(.graphite-assigned-color)) { --graphite-paint: var(--graphite-paint-link); }
 .graphite-svg .graphite-ink-palette .graphite-erase-target { --graphite-paint: var(--graphite-paint-erase); }
 .graphite-ink-palette .graphite-recognized-text:not(.graphite-sketch-ink) { fill: var(--graphite-paint-text); }
 /* Markdown paper, frame and HTML share one pass. Card frames are ordinary
@@ -1039,9 +1059,7 @@
 .graphite-link-preview {
   --graphite-link-color: var(--link-color, var(--text-accent, var(--color-yellow, #e7b44c)));
 }
-.graphite-stroke.graphite-stroke-link,
 .graphite-stroke.graphite-link-gesture { stroke: var(--graphite-link-color); }
-.graphite-stroke.graphite-stroke-link.graphite-symbol-filled { fill: var(--graphite-link-color); }
 .graphite-stroke.graphite-link-pending { opacity: .6; }
 .graphite-link-highlight.is-pulsing { opacity: 0; }
 .graphite-link-highlight rect { fill: var(--graphite-selection, var(--interactive-accent)); fill-opacity: .22; stroke: none; }
@@ -1728,7 +1746,6 @@
 }
 
 .graphite-stroke.graphite-symbol-filled { fill: var(--graphite-stroke-color, var(--graphite-base-ink, var(--text-normal))); }
-.graphite-stroke.graphite-stroke-link.graphite-symbol-filled { fill: var(--graphite-link-color); }
 .graphite-stroke.graphite-stroke-tag { stroke: var(--tag-color, var(--text-accent)); }
 .graphite-stroke.graphite-stroke-tag.graphite-symbol-filled { fill: var(--tag-color, var(--text-accent)); }
 .graphite-tag-backdrops { isolation: isolate; }
@@ -2137,7 +2154,7 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
 .graphite-stroke.graphite-ink-outline.graphite-stroke-active {
   fill: var(--interactive-accent);
 }
-.graphite-stroke.graphite-ink-outline:is(.graphite-stroke-link, .graphite-link-gesture) {
+.graphite-stroke.graphite-ink-outline.graphite-link-gesture {
   fill: var(--graphite-link-color);
 }
 .graphite-stroke.graphite-ink-outline.graphite-stroke-tag {
@@ -2146,6 +2163,9 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
 .graphite-stroke.graphite-ink-outline.graphite-own-color {
   fill: var(--graphite-stroke-color);
 }
+/* Match the palette order on unmounted previews and standalone SVG paths. */
+.graphite-stroke.graphite-stroke-link:not(.graphite-ink-outline, .graphite-assigned-color) { stroke: var(--graphite-link-color); }
+.graphite-stroke.graphite-stroke-link:is(.graphite-ink-outline, .graphite-symbol-filled):where(:not(.graphite-assigned-color)) { fill: var(--graphite-link-color); }
 /* Erase feedback takes precedence over links, tags and custom ink colours. */
 .graphite-svg .graphite-stroke:not(.graphite-ink-outline):is(.graphite-erase-active, .graphite-erase-target) {
   stroke: var(--color-red, #ea6962);

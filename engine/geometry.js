@@ -175,6 +175,7 @@ function normalizeStroke(raw, owned = false, immutable = owned) {
   if (!stroke.primitive && !stroke.writingText && raw.writingPending === true) stroke.writingPending = true;
   if (raw.manualTransform === true) stroke.manualTransform = true;
   if (typeof raw.ellipseId === "string" && raw.ellipseId) stroke.ellipseId = raw.ellipseId;
+  if (raw.ellipseGrowthBound === true) stroke.ellipseGrowthBound = true;
   if (Array.isArray(raw.ellipseExclusions)) {
     const ids = [...new Set(raw.ellipseExclusions.filter(id => typeof id === "string" && id))];
     if (ids.length) stroke.ellipseExclusions = ids;

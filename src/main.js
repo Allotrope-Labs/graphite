@@ -19,7 +19,7 @@ const { InkOutlinePath, prepareStrokePath, handwritingStroke, inkPaintedBounds, 
 const { InkPaints } = require("./ink-paints");
 const { RenderFrames, readCamera, cameraLayout } = require('./render-frames');
 const { createInkTiles } = require('./ink-tiles');
-const { baseStrokeWidth, effectiveStrokeColor } = require("../engine/ink-style");
+const { baseStrokeWidth, assignedStrokeColor, effectiveStrokeColor } = require("../engine/ink-style");
 const { HighlightRenderer } = require("./highlights/renderer");
 const { highlightSnapshot } = require("../engine/highlights");
 const { compoundPath: eraseRegionPathData } = require("../engine/highlight-geometry");
@@ -65,6 +65,10 @@ const { COMMENT_OPACITY, isComment } = require("../engine/comment-ink");
 const { CommentControl } = require("./comments/control");
 const { HudButtonInput } = require("./hud-button-input");
 const { SplashScreen } = require("./splash/screen");
+const { Resource } = require('./content/resource');
+const { readFunding } = require('./content/funding');
+const { readNews, catalog: newsCatalog } = require('./content/news');
+const { FundingWidget } = require('./onboarding/funding');
 const { SplashInputGate } = require("./splash/input-gate");
 const { supportSessionFor } = require("./splash/support-feedback");
 const { CommentPreferences } = require("./comments/preferences");
@@ -545,6 +549,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.activeGroup = createSvgElement("g", { class: "graphite-active-group" });
     this.toolGroup = createSvgElement("g", { class: "graphite-tool-layer", "aria-hidden": "true" });
     this.zoomGroup.append(this.highlightGroup, this.nodeGroup, this.wetGroup, this.activeGroup, this.toolGroup);
+    if (this.plugin.funding) this.fundingWidget = new FundingWidget(this.zoomGroup, this.plugin.funding);
     this.inkPaints = new InkPaints(this, createSvgElement);
     this.canvasLayer.append(this.debugSvg, this.svg);
     this.inkTiles = createInkTiles(this);
@@ -802,6 +807,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.commentControl?.sync();this.symbolSuggestion?.updateLabel();
     this.alternativeMenu?.refreshLabels();
     this.markdownEmbeds?.refreshLanguage();
+    this.fundingWidget?.refreshLanguage();
     this.toolHost?.status();this.toolHost?.adapter?.refreshLanguage?.();
     this.updateZoomLabel();
     this.quickButton?.destroy();
@@ -1148,6 +1154,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.releaseCameraLayer();
     if (this.plugin?.splashReleaseModal?.ownerView === this) this.plugin.splashReleaseModal.forceClose({ restoreFocus: false });
     this.splashScreen?.destroy(); this.splashScreen = null;
+    this.fundingWidget?.clear(); this.fundingWidget = null;
     this.splashInputGate?.destroy(); this.splashInputGate = null;
     releaseDocumentAppearance(this.appearanceDocument,this);this.appearanceDocument=null;
     this.settingsAction?.remove(); this.settingsAction = null;
@@ -1200,6 +1207,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.splashScreen?.destroy();
     this.splashInputGate?.destroy();
     this.splashScreen = new SplashScreen(this.contentEl, {
+      catalog: this.plugin.news ? newsCatalog(this.plugin.news.value) : undefined,
       setIcon, motionQuery: this.motionQuery,
       supportSession: supportSessionFor(this.app),
       onAction: (action, source) => this.runSplashAction(action, source),
@@ -1216,6 +1224,11 @@ class GraphiteView extends (FileView || TextFileView) {
       onDismiss: () => this.dismissSplash(),
       onUnblock: () => { this.syncQuickSetup(); this.beginnerHint?.invalidate(); if (!this.closing && !this.modalInputBlocked() && this.app.workspace.activeLeaf === this.leaf) this.scrollEl?.focus({ preventScroll: true }); }
     });
+  }
+
+  refreshSplashCatalog() {
+    if (!this.splashScreen || this.closing) return;
+    this.splashScreen.updateNews(newsCatalog(this.plugin.news.value));
   }
 
   dismissSplash() {
@@ -1874,8 +1887,10 @@ class GraphiteView extends (FileView || TextFileView) {
 
   styleStrokeColor(path, stroke) {
     const preview = this.colorPicker?.colorFor(stroke);
-    const color = effectiveStrokeColor(stroke, preview);
+    const assigned = assignedStrokeColor(stroke, preview);
+    const color = assigned || effectiveStrokeColor(stroke, null);
     if (!color && !path.classList.contains("graphite-own-color")) return;
+    path.classList.toggle('graphite-assigned-color', !!assigned);
     path.classList.toggle("graphite-own-color", !!color);
     if (color) {
       const css = themeCSS(this.contentEl, color);
@@ -2901,6 +2916,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   onPointerDown(event, cursorTracked = false) {
+    if (event.target?.closest?.('.graphite-funding-link')) return;
     if (event.pointerType==='touch') return this.routeInput(event);
     if (!cursorTracked) this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
@@ -4284,7 +4300,6 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   finishStroke(event = null) {
-    const commitStarted = performance.now();
     const eraseState = this.activeEraseState;
     const erasePoints = this.activeErasePoints;
     this.activeEraseState = null;
@@ -4367,7 +4382,7 @@ class GraphiteView extends (FileView || TextFileView) {
         this.ellipseMotion.render(() => {
           if(adopt)this.finishingPath={stroke,path,builder,painted};
           try { this.syncStrokeChange(); } finally { this.finishingPath=null; }
-        }, stroke, commitStarted);
+        }, stroke);
         this.markDirty(this.engine.lastStrokeChange?.field);
       }
     }
@@ -4773,7 +4788,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   applyRecognitionPreview(result) {
-    const started = performance.now(),change={};
+    const change={};
     if(!this.engine.applyBackgroundResult(result, "preview",change))return;
     this.ellipseMotion.render(() => {
       if(change.next && this.viewportScheduler?.document===this.engine.document &&
@@ -4782,7 +4797,7 @@ class GraphiteView extends (FileView || TextFileView) {
         this.syncRecognitionFields(change);
       else if (this.engine.getNodes().length) this.renderAll();
       else { this.syncWetPaths(); this.renderWetVdbPreview(); }
-    }, null, started);
+    });
     this.markDirty(change.next);
   }
 
@@ -4988,6 +5003,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   markDirty(fieldChange) {
+    this.fundingWidget?.sync(this.engine.document);
     if(!fieldChange)require('../engine/field-revisions').invalidateFields(this.engine.document);
     if (this.engine.hasContent()) this.engine.document.canvasModeStored = true;
     this.dirty = true;
@@ -5162,6 +5178,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   applyLoadedDocument(prepared) {
+    this.fundingWidget?.sync(this.engine.document);
     this.commentVisibility = this.plugin?.commentPreferences?.get(this.file?.path) ?? this.commentVisibility;
     this.commentMotionViewport = null;
     this.commentControl?.reset(); this.lastCommentVisibility = this.commentsVisible;
@@ -5515,6 +5532,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   clear() {
+    this.fundingWidget?.clear();
     this.plugin.onboardingCoordinator?.detach(this);
     this.quickSetup?.close();this.quickButton?.destroy();
     if(this.deferredEditor)return;
@@ -5684,9 +5702,16 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     // including an intentionally empty one, replaces only the default library.
     this.defaultSymbolTemplates = externalTemplates ?? importSamples(JSON.stringify(require("../default_templates.json")), "default");
     await this.settingsStore.initialize();
+    this.funding = new Resource('funding', require('../resources/data/funding.json'), readFunding, {app:this.app});
+    this.funding.setEnabled(this.settings.onlineContentEnabled);
     const ui={Setting,setIcon,screen:(view,coordinator,owner)=>require('./onboarding/screen').mountScreen(view,coordinator,owner)};
     this.onboardingCoordinator=new (require('./onboarding/coordinator').OnboardingCoordinator)(this,ui);
     await this.onboardingCoordinator.initialize();
+    this.news = new Resource('news', require('../resources/data/news.json'), readNews, {app:this.app});
+    this.news.subscribe(() => {
+      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.refreshSplashCatalog?.();
+    });
+    this.news.setEnabled(this.settings.onlineContentEnabled);
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.onboardingCoordinator.syncWindows()));
     this.migration=new (require('./storage/migration').Migration)(this);
     if(FileView&&typeof window!=='undefined'&&window.Worker){
@@ -6066,6 +6091,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if (this.penSaveMessage) this.showPenSaveStatus('');
     this.splashReleaseModal?.forceClose({ restoreFocus: false });
     this.unloading = true; this.settingsModal?.forceClose();
+    this.funding?.close();
+    this.news?.close();
     this.onboardingCoordinator?.destroy();
     for(const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)){view?.quickSetup?.close();view?.quickButton?.destroy();}
     // Native ownership must end even if another component's cleanup throws.

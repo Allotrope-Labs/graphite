@@ -3,7 +3,7 @@ const schema = require("../settings/schema");
 
 // Ordered, offline release content. Updating this catalog never changes document
 // state; action execution belongs to the owning GraphiteView.
-const catalog = localized(() => ({
+const baseCatalog = localized(() => ({
   brand: "Graphite",
   title: tr("Новый лист", "A fresh page"),
   description: tr("Выберите пространство для первой мысли.", "Where would you like to put that first idea?"),
@@ -15,17 +15,6 @@ const catalog = localized(() => ({
   choices: [
     { id: "a4-grid", title: tr("Тетрадный лист", "Notebook page"), summary: tr("Лист с сеткой", "Grid paper"), icon: "canvas.notebook" },
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
-  ],
-  news: [
-    { id: "release-0.21.1", version: "0.21.1", title: tr("Начало работы", "Getting started"),
-      summary: tr("Настройка пера, внешнего вида и стороны меню.", "Set up your pen, choose your colors, and put menus within reach."), icon: "news.release",
-      action: { type: "release", releaseId: "0.21.1" } },
-    { id: "appearance-0.18.7", version: "0.18.7", title: tr("Ваши цвета и почерк", "Your ink, your style"),
-      summary: tr("Акцент интерфейса, чернила и параметры пера.", "Pick an accent, choose your ink, and fine-tune your pen."), icon: "news.release",
-      action: { type: "settings", category: "appearance" } },
-    { id: "pie-0.18.5", version: "0.18.5", title: tr("Pie-menu под рукой", "Pie menu at your fingertips"),
-      summary: tr("Настройте раскладку и проверьте её на тестовом поле.", "Arrange your tools, then take the new layout for a spin on the test pad."), icon: "news.release",
-      action: { type: "settings", category: "pie" } }
   ],
   releases: {
     "0.21.1": { title: tr("Начало работы", "Getting started"), version: "0.21.1",
@@ -96,12 +85,26 @@ const catalog = localized(() => ({
 }));
 
 const text = value => typeof value === "string" ? value.trim() : "";
+// Select translations only when building a screen, never when caching a feed.
+function catalogFor(feed) {
+  const base = baseCatalog(), releases = { ...base.releases };
+  const translate = value => typeof value === 'string' ? value : tr(value?.ru || value?.en, value?.en || value?.ru);
+  for (const [id, entry] of Object.entries(feed.releases || {})) {
+    releases[id] = { title: translate(entry.title), version: entry.version, intro: translate(entry.intro),
+      sections: (entry.sections || []).map(section => ({ title: translate(section.title), items: section.items.map(translate) })) };
+  }
+  const news = feed.news.map(item => ({ ...item, title: translate(item.title), summary: translate(item.summary) }));
+  return { ...base, news, releases };
+}
+const catalog = localized(() => catalogFor(require('../../resources/data/news.json')));
+
 function externalHref(value) {
+  if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return null;
   try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password ? url.href : null; }
   catch { return null; }
 }
 function normalizeAction(action, releases) {
-  if (action?.type === "release" && Object.hasOwn(releases, action.releaseId)) return { type: "release", releaseId: action.releaseId };
+  if (action?.type === "release" && typeof action.releaseId === 'string' && Object.hasOwn(releases, action.releaseId)) return { type: "release", releaseId: action.releaseId };
   if (action?.type === "settings" && schema.CATEGORIES.some(category => category.id === action.category)) return { type: "settings", category: action.category };
   const href = action?.type === "external" && externalHref(action.href);
   return href ? { type: "external", href } : null;
@@ -130,7 +133,7 @@ function normalizeCatalog(raw = catalog()) {
     if (!id || !title || !action || seen.has(id)) return [];
     seen.add(id);
     return [{ id, title, summary: text(item.summary), version: text(item.version), icon: text(item.icon) || "news.release", action }];
-  }).slice(0, 3);
+  }).slice(0, 9);
   result.community = (Array.isArray(raw.community) ? raw.community : []).filter(item => text(item?.id) && text(item?.label)).map(item => ({
     id: text(item.id), label: text(item.label), icon: text(item.icon),
     href: item.status === "coming-soon" ? null : externalHref(item.href)
@@ -142,4 +145,5 @@ function normalizeCatalog(raw = catalog()) {
   return result;
 }
 
-module.exports = { get SPLASH_CATALOG() { return catalog(); }, normalizeCatalog, externalHref };
+module.exports = { get SPLASH_CATALOG() { return catalog(); }, get builtinReleases() { return baseCatalog().releases; },
+  catalogFor, normalizeCatalog, normalizeAction, externalHref };

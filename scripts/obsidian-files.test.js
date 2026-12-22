@@ -286,10 +286,12 @@ test("static styles keep saved base width, modifier factors, semantic colors and
   const comment = stroke("comment", 130, { comment: true });
   const tagged = stroke("tagged", 170), linked = stroke("linked", 210), ordinary = stroke("ordinary", 250);
   const data = { version: 5, wetStrokes: [standard, handwriting, accent, comment, tagged, linked, ordinary], strokeWidthModifiers: [{ id: "width", strokeIds: ["base"], increase: 50 }],
-    strokeTags: [{ id: "tags", strokeIds: ["tagged", "base"], tags: ["#x"] }], fileLinks: [{ id: "files", sourceStrokeIds: ["linked", "base"], targets: [{ id: "target", linkText: "Note" }] }] };
+    strokeTags: [{ id: "tags", strokeIds: ["tagged", "base"], tags: ["#x"] }], fileLinks: [{ id: "files", sourceStrokeIds: ["linked", "base", "accent"], targets: [{ id: "target", linkText: "Note" }] }] };
   const before = structuredClone(data), ids = ["base", "hand", "accent", "comment", "tagged", "linked", "ordinary"];
   const paths = staticPreview(doc, data, ids, { commentsVisible: true, baseInk: "#6688aa" }).children;
-  expect(paths[0].attributes).toMatchObject({ "stroke-width": "4.875", stroke: "#224466" });
+  expect(paths[0].attributes).toMatchObject({ "stroke-width": "4.875", stroke: paths[5].attributes.stroke });
+  const unlinked = staticPreview(doc, { ...data, fileLinks: [] }, ["base"]).children[0];
+  expect(unlinked.attributes.stroke).toBe("#224466");
   expect(paths[1].attributes).toMatchObject({ d: prepareStrokePath(handwriting, 4).d, fill: "#335577", stroke: "none", "fill-rule": "nonzero" });
   expect(paths[2].attributes).toMatchObject({ stroke: "#ff2222", "stroke-width": "2.5" });
   expect(paths[3].attributes).toMatchObject({ stroke: "var(--text-muted, var(--text-normal))", opacity: "0.5" });

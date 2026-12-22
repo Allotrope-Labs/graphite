@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "revision": 2,
+  "news": [
+    {
+      "id": "graphite-launch",
+      "title": { "ru": "Мы наконец в релизе!", "en": "Graphite is finally here!" },
+      "action": { "type": "release", "releaseId": "launch" }
+    },
+    {
+      "id": "allotrope-community",
+      "title": { "ru": "Присоединяйтесь к нашим сообществам!", "en": "Join our communities!" },
+      "action": { "type": "release", "releaseId": "community" }
+    },
+    {
+      "id": "funding-launch",
+      "title": { "ru": "Мы открыли сборы!", "en": "Fundraising is now open!" },
+      "action": { "type": "external", "href": "https://app.lava.top/allotrope?tabId=about" }
+    }
+  ],
+  "releases": {
+    "launch": {
+      "version": "Allotrope",
+      "title": { "ru": "Мы наконец в релизе!", "en": "Graphite is finally here!" },
+      "intro": {
+        "ru": "Спасибо всем, кто тестировал Graphite и делился идеями! Выберите тетрадный лист или свободный холст, чтобы начать писать.",
+        "en": "Thank you to everyone who tested Graphite and shared ideas! Choose a notebook page or a freeform canvas to start writing."
+      }
+    },
+    "community": {
+      "version": "Allotrope",
+      "title": { "ru": "Присоединяйтесь к нашим сообществам!", "en": "Join our communities!" },
+      "intro": {
+        "ru": "Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Ссылки на сообщества ищите внизу стартового экрана.",
+        "en": "Share your notes, ask questions and suggest ideas for Graphite. Look for community links at the bottom of the start screen."
+      }
+    }
+  }
+}

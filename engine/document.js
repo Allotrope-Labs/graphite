@@ -1218,6 +1218,10 @@ class GraphiteDocument {
         const cells = node.strokes.length === 1 ? occupiedById.get(node.id) :
           this.computeNodeCells({ strokes: [stroke], bbox: stroke.bbox }, { applyBlocking: false, wetCluster: true });
         for (const owner of markOwners(this, stroke, cells, node)) {
+          if (stroke.primitive === 'wave') {
+            const anchor = require('./tools/field-topology').waveTargetStroke(stroke,fieldContentStrokes(owner),this.cellSize,this);
+            if (anchor) stroke.waveTargetStrokeId=anchor.id;
+          }
           const target = markIndex.position(owner);
           if (find(target) !== i && union(target, i)) continue marks;
         }
@@ -1312,7 +1316,7 @@ class GraphiteDocument {
         }
       };
 
-      const topology = inheritTopology(group);
+      const topology = inheritTopology(group, this.cellSize, this);
       if (topology) {
         for (const part of topology.parts) {
           const target = arrowTargets.get(part.strokeIds[0]);

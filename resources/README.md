@@ -1,6 +1,6 @@
 # README funding banner
 
-[Graphite-Resources](https://github.com/DM-13-Prod/Graphite-Resources) publishes the [public snapshot](https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main/data/funding.json), animation and reduced-motion still together. Both Graphite READMEs point directly to `main/output/current/` in that repository. The next page load can show the new images as soon as GitHub's image cache refreshes, even if scheduled jobs are delayed. The installed plugin does not fetch this data.
+[Graphite-Resources](https://github.com/DM-13-Prod/Graphite-Resources) publishes the public snapshots in `data/`. Graphite reads `funding.json` and `news.json` from Cloudflare Pages, falling back to the same files on GitHub Raw (`main`) if a check fails. The installed plugin compares revisions across bundled and cached snapshots, so a newer correction can lower a total even offline.
 
 [Sync funding banner](../.github/workflows/update-banner.yml) keeps a verified copy in `docs/assets/funding/` and refreshes the `?v=` cache keys in both languages. This runs hourly and on changes to the READMEs, importer or workflow on `master`. The query parameter does not pin the images to an old revision.
 

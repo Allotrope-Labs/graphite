@@ -37,8 +37,11 @@ function baseStrokeColor(stroke) { return stroke?.ink?.version === INK_VERSION ?
 
 // An explicit null preview removes the assignment and reveals the saved base.
 // Never write base color into stroke.color: that field is also a legacy edit scope.
+function assignedStrokeColor(stroke, override) {
+  return normalizeColor(override === undefined ? stroke?.color : override);
+}
 function effectiveStrokeColor(stroke, override = undefined) {
-  return normalizeColor(override === undefined ? stroke?.color : override) || baseStrokeColor(stroke) || (stroke?.comment === true ? COMMENT_COLOR : null);
+  return assignedStrokeColor(stroke, override) || baseStrokeColor(stroke) || (stroke?.comment === true ? COMMENT_COLOR : null);
 }
 
 function isHandwriting(stroke) {
@@ -66,5 +69,5 @@ function inheritCanonicalInk(result, sources) {
 }
 
 module.exports = { INK_VERSION, BASE_STROKE_WIDTH, PEN_WIDTH_MIN, PEN_WIDTH_MAX, PEN_WIDTH_STEP,
-  normalizeInk, normalizeInkDynamics, baseStrokeWidth, baseStrokeColor, effectiveStrokeColor,
+  normalizeInk, normalizeInkDynamics, baseStrokeWidth, baseStrokeColor, assignedStrokeColor, effectiveStrokeColor,
   isHandwriting, inheritCanonicalInk };

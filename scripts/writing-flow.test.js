@@ -105,6 +105,53 @@ test("small standalone corners wait, settle as geometry, and do not advance ordi
   expect(engine.getWetStrokes().find(s=>s.id==="line").primitive).toBe("line");
 });
 
+test('F and T keep their pen paths even when a preview has already fitted the corner',()=>{
+  const stem=[[0,0],[1,80]],cap=[[0,0],[52,1]],bar=[[0,39],[40,41]];
+  for(const paths of [[stem,cap,bar],[cap,stem,bar],[[[0,80],[0,0],[52,1]],bar],
+    [stem,[[-14,1],[38,0]]],[[[38,0],[-14,1]],stem]]){
+    for(const liveFields of [true,false])for(const pause of [true,false])for(const height of [36,80]){
+      const e=new GraphiteEngine({...options,liveFields,scratchErase:true,arrowGestures:true});
+      const raw=paths.map(p=>points(p,height/80));
+      for(const [i,path] of raw.entries()){
+        e.addStroke(path,{id:`part${i}`,startedAt:900+i*550,createdAt:1000+i*550});
+        if(pause)e.preparePrimitiveStrokes({writingOnly:true,symbols:false});
+      }
+      e.preparePrimitiveStrokes();e.compileWetStrokes();
+      const loaded=new GraphiteEngine(e.options);loaded.load(e.serialize());
+      for(const model of [e,loaded]){
+        const result=model.getContentStrokes();
+        expect(result).toHaveLength(paths.length);
+        expect(result.every(s=>s.writingText&&!s.primitive)).toBe(true);
+        for(const [i,path] of raw.entries())expect(result.find(s=>s.id===`part${i}`).points).toEqual(require('../engine/geometry').createStroke(path).points);
+      }
+    }
+  }
+});
+
+test('settling each individual side of a live box never drops the retained field',()=>{
+  const e=new GraphiteEngine({...options,liveFields:true});
+  const sides=[[[0,0],[0,36]],[[0,0],[26,0]],[[0,36],[26,36]],[[26,0],[26,36]]];
+  for(const [i,side] of sides.entries()){
+    e.addStroke(ink(side),{id:`side${i}`,createdAt:1000+i*550});
+    e.preparePrimitiveStrokes({writingOnly:true,symbols:false});
+    expect(e.getContentStrokes().map(s=>s.primitive)).toEqual([[undefined,'angle','open-rectangle','checkbox'][i]]);
+  }
+  expect(e.getContentStrokes()[0].originalStrokes).toHaveLength(4);
+});
+
+test('a D with a straight stem and a curved bowl stays ink at checkbox and rectangle sizes',()=>{
+  const outline=[[0,0],[0,80],[21,80],[42,74],[54,60],[58,40],[54,20],[42,6],[21,0],[0,0]];
+  for(const height of [24,40,60,96])for(const path of [outline,outline.slice().reverse()]){
+    const e=new GraphiteEngine({...options,liveFields:true,rectanglePreset:'soft'});
+    const raw=points(path,height/80),s=e.addStroke(raw,{id:'D'});
+    expect(s.primitive).toBeUndefined();
+    e.preparePrimitiveStrokes();
+    const loaded=new GraphiteEngine(e.options);loaded.load(e.serialize());
+    expect(loaded.getContentStrokes()[0].primitive).toBeUndefined();
+    expect(loaded.getContentStrokes()[0].points).toEqual(require('../engine/geometry').createStroke(raw).points);
+  }
+});
+
 test("writing flow protects G/P/O, straight stems and crossbars through previews, compile, history and reload",()=>{
   const shapes=[[[0,0],[30,0],[30,40]],[[0,40],[0,0],[30,0],[30,40]],
     Array.from({length:65},(_,i)=>[15+15*Math.cos(i*Math.PI/32),20+20*Math.sin(i*Math.PI/32)])];

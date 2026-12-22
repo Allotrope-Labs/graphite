@@ -91,17 +91,8 @@ class SplashScreen {
       const headingId = `${titleId}-news`;
       this.el("h3", news, "graphite-splash-news-heading", catalog.newsTitle).id = headingId;
       news.setAttribute("aria-labelledby", headingId);
-      const feed = this.el("div", news, "graphite-splash-news-feed"); feed.dataset.splashGroup = "news";
-      for (const item of catalog.news) {
-        const button = item.action.type === "external" ? this.link(feed, "graphite-splash-row graphite-splash-news-entry", item.action.href, item.title)
-          : this.el("button", feed, "graphite-splash-row graphite-splash-news-entry");
-        if (item.action.type !== "external") { button.type = "button"; this.control(button, () => this.activate(item.action, button)); }
-        button.dataset.newsId = item.id;
-        this.icon(button, item.icon);
-        const copy = this.el("span", button, "graphite-splash-row-copy");
-        this.el("span", copy, "graphite-splash-row-title", item.title);
-        this.icon(button, item.action.type === "external" ? "action.external" : "action.details").classList.add("graphite-splash-row-trailing");
-      }
+      this.feed = this.el("div", news, "graphite-splash-news-feed"); this.feed.dataset.splashGroup = "news";
+      this.buildNews();
     } else content.classList.add("has-no-news");
     const footer = this.el("footer", this.element, "graphite-splash-footer");
     const social = this.el("div", footer, "graphite-splash-social");
@@ -132,10 +123,48 @@ class SplashScreen {
       }
     }
   }
+  buildNews() {
+    for (const item of this.catalog.news) {
+      const external = item.action.type === 'external', cls = 'graphite-splash-row graphite-splash-news-entry';
+      const button = external ? this.link(this.feed, cls, item.action.href, item.title) : this.el('button', this.feed, cls);
+      if (!external) { button.type = 'button'; this.control(button, () => this.activate(item.action, button)); }
+      button.dataset.newsId = item.id;
+      this.icon(button, item.icon);
+      const copy = this.el('span', button, 'graphite-splash-row-copy');
+      this.el('span', copy, 'graphite-splash-row-title', item.title);
+      this.icon(button, external ? 'action.external' : 'action.details').classList.add('graphite-splash-row-trailing');
+    }
+  }
+  input({element,action}) {
+    return new HudButtonInput(element, {enabled: () => this.visible && !this.destroyed, activate: action});
+  }
+  newsButton(id) {
+    return this.controls.find(({element}) => element.dataset.newsId === id)?.element || this.feed?.children[0];
+  }
+  updateNews(catalog) {
+    if (this.destroyed || !this.feed) return;
+    if (this.pending) { this.nextCatalog = catalog; return; }
+    const active = this.element.ownerDocument.activeElement;
+    const focus = this.feed.contains(active) && active.dataset.newsId;
+    this.catalog = normalizeCatalog(catalog);
+    this.inputs = this.inputs.filter(input => {
+      if (!this.feed.contains(input.button)) return true;
+      input.destroy(); return false;
+    });
+    this.controls = this.controls.filter(({element}) => !this.feed.contains(element));
+    this.feed.replaceChildren();
+    const start = this.controls.length;
+    this.buildNews();
+    if (this.visible) this.inputs.push(...this.controls.slice(start).map(c => this.input(c)));
+    if (focus) this.newsButton(focus)?.focus({preventScroll:true});
+  }
   activate(action, source) {
     if (!this.visible || this.destroyed || this.pending) return;
     this.pending = true;
-    try { return Promise.resolve(this.onAction(action, source)).catch(error => this.onError(error)).finally(() => { this.pending = false; }); }
+    try { return Promise.resolve(this.onAction(action, source)).catch(error => this.onError(error)).finally(() => {
+      this.pending = false;
+      if (this.nextCatalog) { this.updateNews(this.nextCatalog); this.nextCatalog = null; }
+    }); }
     catch (error) { this.pending = false; this.onError(error); }
   }
   keyDown(event) {
@@ -170,9 +199,7 @@ class SplashScreen {
     if (visible) {
       this.clearHideTimer(); this.leaving = false; this.hideFocus = false;
       this.element.hidden = false; this.element.classList.remove("is-hidden", "is-leaving");
-      this.inputs = this.controls.map(({ element, action }) => new HudButtonInput(element, {
-        enabled: () => this.visible && !this.destroyed, activate: action
-      }));
+      this.inputs = this.controls.map(control => this.input(control));
       this.supportFeedback?.syncSession(); this.enter();
       this.onStateChange();
     } else {

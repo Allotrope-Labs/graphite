@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "currency": "USD",
+  "revision": 3,
+  "tracks": [
+    {
+      "tag": "#Core",
+      "raised": 0,
+      "goal": 350
+    },
+    {
+      "tag": "#Android",
+      "raised": 0,
+      "goal": 1000
+    },
+    {
+      "tag": "#iPad",
+      "raised": 0,
+      "goal": 1500
+    }
+  ]
+}

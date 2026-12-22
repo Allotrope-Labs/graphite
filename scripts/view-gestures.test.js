@@ -6225,12 +6225,28 @@ describe("stroke link interactions",()=>{
     expect(links.hover).not.toBe(old);expect(links.hover?.id).toBe(link.id);
     links.reset();
   });
+  test('the donation link leaves primary activation to the browser instead of starting ink',()=>{
+    const {view,event}=harness();
+    const target={closest:selector=>selector==='.graphite-funding-link'?target:null};
+    for(const pointerType of ['mouse','touch','pen']){
+      const down={...event(200,200,'pointerdown'),target,pointerType,preventDefault(){throw Error('Native navigation cancelled');}};
+      view.onPointerDown(down);
+      expect(view.drawing).toBeFalsy();
+    }
+  });
   test("semantic source styling updates cached wet and compiled paths and unlink restores the original color",()=>{
     for(const compiled of [false,true]){
       const {view,a,b}=setup();a.color="#e05252";if(compiled)view.engine.compileWetStrokes();view.renderAll();
       const path=view.strokePaths.get(a.id),link=view.engine.links.create([a.id],[b.id]);view.renderAll();
       expect(view.strokePaths.get(a.id)).toBe(path);expect(path.classList.contains("graphite-stroke-link")).toBe(true);
       expect(view.strokePaths.get(b.id).classList.contains("graphite-stroke-link")).toBe(false);expect(a.color).toBe("#e05252");
+      expect(path.classList.contains('graphite-assigned-color')).toBe(true);
+      const picker=view.colorPicker;
+      view.colorPicker={colorFor:()=>null};view.styleStrokeColor(path,a);
+      expect(path.classList.contains('graphite-assigned-color')).toBe(false);
+      expect(path.classList.contains('graphite-stroke-link')).toBe(true);
+      view.colorPicker=picker;view.styleStrokeColor(path,a);
+      expect(path.classList.contains('graphite-assigned-color')).toBe(true);
       view.engine.links.remove(link.id);view.renderAll();expect(path.classList.contains("graphite-stroke-link")).toBe(false);
       expect(path.style["--graphite-stroke-color"]).toBe("#e05252");
     }
@@ -11497,6 +11513,19 @@ describe("gesture view feedback", () => {
     }
   });
 
+  test("preserved and manually transformed ellipses animate when new ink expands them",()=>{
+    const {view,stroke,grow,animations}=growingLoop();
+    stroke.manualTransform = true;
+    stroke.preserveInk = true;
+    view.renderAll();
+    const before = { ...stroke.ellipse };
+    grow(420);
+    const ellipse = view.engine.getContentStrokes().find(item => item.id === stroke.id);
+    expect(ellipse.ellipse.rx).toBeGreaterThan(before.rx);
+    expect(animations).toHaveLength(1);
+    expect(animations[0].keyframes[0].d).toBe(`path("${view.pathData(require("../engine/primitives").sampleEllipse(before))}")`);
+  });
+
   test("an ellipse drawn across existing ink fits that ink on pen-up in both paper modes",()=>{
     const {ellipseContainsStroke,sampleEllipse}=require("../engine/primitives");
     for(const mode of ["free-dots","a4-grid"])for(const compiled of [false,true]){
@@ -11554,18 +11583,18 @@ describe("gesture view feedback", () => {
     expect(view.getViewData()).toBe(committed);
   });
 
-  test("ellipse fit is immediate when motion is disabled or pen-up is near the 60 Hz deadline",()=>{
+  test("ellipse fit animates after slow pen-up work but respects motion preferences",()=>{
     for(const reason of ["preference","system","slow input","slow paint"]){
       const {view,stroke,grow,animations,advance,tick}=growingLoop(), old=stroke.ellipse;
       if(reason==="preference")view.motionQuery.setEnabled(false);
       if(reason==="system")view.motionQuery.setWindow({matchMedia:()=>({matches:true})});
       const add=view.engine.addStroke.bind(view.engine),sync=view.syncStrokeChange.bind(view);
-      if(reason==="slow input")view.engine.addStroke=(...args)=>{advance(12);return add(...args);};
-      if(reason==="slow paint")view.syncStrokeChange=()=>{sync();advance(12);};
+      if(reason==="slow input")view.engine.addStroke=(...args)=>{advance(20);return add(...args);};
+      if(reason==="slow paint")view.syncStrokeChange=()=>{sync();advance(20);};
       grow(420);tick();view.renderAll();
       expect(stroke.ellipse.rx).toBeGreaterThan(old.rx);
       expect(view.strokePaths.get(stroke.id).attributes.d).toBe(view.pathData(stroke.points));
-      expect(animations,reason).toHaveLength(0);
+      expect(animations,reason).toHaveLength(reason==="preference"||reason==="system"?0:1);
     }
   });
 

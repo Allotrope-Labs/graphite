@@ -1005,8 +1005,11 @@ var require_ink_style = __commonJS((exports2, module2) => {
   function baseStrokeColor(stroke) {
     return stroke?.ink?.version === INK_VERSION ? normalizeColor(stroke.ink.color) : null;
   }
+  function assignedStrokeColor(stroke, override) {
+    return normalizeColor(override === undefined ? stroke?.color : override);
+  }
   function effectiveStrokeColor(stroke, override = undefined) {
-    return normalizeColor(override === undefined ? stroke?.color : override) || baseStrokeColor(stroke) || (stroke?.comment === true ? COMMENT_COLOR : null);
+    return assignedStrokeColor(stroke, override) || baseStrokeColor(stroke) || (stroke?.comment === true ? COMMENT_COLOR : null);
   }
   function isHandwriting(stroke) {
     return stroke?.ink?.version === 1 && stroke.ink.penType === "handwriting" && !stroke.primitive && !stroke.symbol && !stroke.arrow && !stroke.ellipse && !stroke.wave;
@@ -1046,6 +1049,7 @@ var require_ink_style = __commonJS((exports2, module2) => {
     normalizeInkDynamics,
     baseStrokeWidth,
     baseStrokeColor,
+    assignedStrokeColor,
     effectiveStrokeColor,
     isHandwriting,
     inheritCanonicalInk
@@ -2438,6 +2442,7 @@ var require_geometry = __commonJS((exports2, module2) => {
     delete result.recognitionPending;
     delete result.pendingPrimitive;
     delete result.writingPending;
+    delete result.ellipseGrowthBound;
     if (Number.isFinite(stroke.length))
       result.length = stroke.length * scale;
     result.bbox = computeBBox(result.points);
@@ -3452,6 +3457,34 @@ var require_primitives = __commonJS((exports2, module2) => {
     }
     return covered / length;
   }
+  function hasLetterBowl(points, box) {
+    const w = box.maxX - box.minX, h = box.maxY - box.minY;
+    if (w <= 0 || h <= 0 || w > 1.4 * h || w < 0.32 * h || points.length < 5)
+      return false;
+    const first = points[0], last = points.at(-1);
+    if (Math.hypot(first.x - last.x, first.y - last.y) > 0.32 * h)
+      return false;
+    const spans = [];
+    for (const t of [0.07, 0.28, 0.5, 0.72, 0.93]) {
+      const y = box.minY + h * t;
+      let left = Infinity, right = -Infinity, prev = last;
+      for (const p of points) {
+        if (prev.y < y !== p.y < y) {
+          const x = prev.x + (p.x - prev.x) * (y - prev.y) / (p.y - prev.y);
+          left = Math.min(left, x);
+          right = Math.max(right, x);
+        }
+        prev = p;
+      }
+      if (right <= left)
+        return false;
+      spans.push({ left, width: right - left });
+    }
+    const [top, upper, middle, lower, bottom] = spans;
+    if (Math.abs(top.left - bottom.left) > 0.32 * w || middle.width < 0.72 * w)
+      return false;
+    return spans.every(({ left }, i) => Math.abs(left - top.left - (bottom.left - top.left) * i / 4) < 0.09 * w) && upper.width - top.width > 0.075 * w && lower.width - bottom.width > 0.075 * w && middle.width - (top.width + bottom.width) / 2 > 0.15 * w;
+  }
   function fitRectangleSides(points, tolerance = 1, {
     minSideCoverage = 0.65,
     minCoverage = 0.87,
@@ -3460,7 +3493,7 @@ var require_primitives = __commonJS((exports2, module2) => {
   } = {}) {
     const bbox = computeBBox(points);
     const size = Math.min(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
-    if (size <= 0)
+    if (size <= 0 || hasLetterBowl(points, bbox))
       return null;
     const vertices = simplifyPoints(points, Math.max(1, size * 0.035));
     while (vertices.length > 4) {
@@ -3589,6 +3622,8 @@ var require_primitives = __commonJS((exports2, module2) => {
     const closed = Math.hypot(rawLast.x - rawFirst.x, rawLast.y - rawFirst.y) <= closureTolerance;
     if (closed) {
       if (!primitiveEnabled("rectangle", options))
+        return null;
+      if (hasLetterBowl(stroke.points, rawBBox))
         return null;
       const vertices2 = rectangleVertices(stroke.points, rawBBox);
       const axisTolerance2 = PRIMITIVE_DEFAULTS.shapeAngleToleranceDeg * presetFactor(options.rectanglePreset) * Math.PI / 180;
@@ -3889,7 +3924,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     if (!closed && (turns <= 1 || backtrack > Math.PI * 0.06 || !ellipseOverlapFits(local, errors, boost))) {
       return null;
     }
-    if (rectangleVertices(points, computeBBox(points)) || fitRectangleSides(points)) {
+    if (hasLetterBowl(points, stroke.bbox || computeBBox(points)) || rectangleVertices(points, computeBBox(points)) || fitRectangleSides(points)) {
       return null;
     }
     const normalized = points.map((point) => ellipseLocalPoint(ellipse, point));
@@ -4029,7 +4064,7 @@ var require_primitives = __commonJS((exports2, module2) => {
     const maxScale = Number.isFinite(options.maxExpansionScale) ? Math.max(1, options.maxExpansionScale) : PRIMITIVE_DEFAULTS.ellipseMaxExpansionScale;
     const clearance = Number.isFinite(options.clearancePx) ? Math.max(0, options.clearancePx) : PRIMITIVE_DEFAULTS.ellipseClearancePx;
     const candidates = new Set;
-    const content = new Set(strokes.filter((stroke) => stroke && Array.isArray(stroke.points) && !(options.ellipseId && stroke.ellipseExclusions?.includes(options.ellipseId))));
+    const content = new Set(strokes.filter((stroke) => stroke && Array.isArray(stroke.points) && !(options.ellipseStroke?.manualTransform && stroke.manualTransform) && !(options.ellipseId && stroke.ellipseExclusions?.includes(options.ellipseId))));
     const ink = new Map([...content].map((stroke) => [stroke, require_stroke_selection().visualInk(stroke)]));
     const enclosure = options.enclosurePoints;
     const cache = enclosureMeasurements(options.coverageCache, base, enclosure);
@@ -4950,262 +4985,6 @@ var require_clustering = __commonJS((exports2, module2) => {
   };
 });
 
-// engine/tools/field-topology.js
-var require_field_topology = __commonJS((exports2, module2) => {
-  var { createId, bboxOfStrokes, unionBBox, rasterizeStroke, pointToBBoxDistanceSq } = require_geometry2();
-  var { summarizeCluster } = require_clustering();
-  var copy = (value) => JSON.parse(JSON.stringify(value));
-  var point = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
-  function splitByPart(strokes, parts) {
-    const buckets = parts.map(() => []), owners = new Map;
-    for (let i = 0;i < parts.length; i++)
-      for (const id of parts[i].strokeIds) {
-        const prior = owners.get(id);
-        if (prior === undefined)
-          owners.set(id, i);
-        else if (prior !== i)
-          return parts.map((part) => {
-            const ids = new Set(part.strokeIds);
-            return strokes.filter((stroke) => ids.has(stroke.id));
-          });
-      }
-    for (const stroke of strokes) {
-      const i = owners.get(stroke.id);
-      if (i !== undefined)
-        buckets[i].push(stroke);
-    }
-    return buckets;
-  }
-  function normalizeTopology(raw, strokes) {
-    if (!raw || !Array.isArray(raw.parts))
-      return null;
-    const available = new Set(strokes.map((stroke) => stroke.id)), used = new Set, ids = new Set;
-    const parts = [];
-    for (const part of raw.parts) {
-      if (!part || typeof part.id !== "string" || ids.has(part.id))
-        continue;
-      const strokeIds = (Array.isArray(part.strokeIds) ? part.strokeIds : []).filter((id) => available.has(id) && !used.has(id));
-      if (!strokeIds.length)
-        continue;
-      ids.add(part.id);
-      strokeIds.forEach((id) => used.add(id));
-      const descriptor = part.descriptor && typeof part.descriptor === "object" ? copy(part.descriptor) : {};
-      for (const key of ["strokes", "topology", "vdb"])
-        delete descriptor[key];
-      if (descriptor.arrowTargetStrokeId != null && !available.has(descriptor.arrowTargetStrokeId))
-        descriptor.arrowTargetStrokeId = null;
-      parts.push({ id: part.id, strokeIds, descriptor });
-    }
-    const missing = strokes.filter((stroke) => !used.has(stroke.id)).map((stroke) => stroke.id);
-    if (missing.length)
-      parts.push({ id: createId("part"), strokeIds: missing, descriptor: { kind: "drawing" } });
-    const partIds2 = new Set(parts.map((part) => part.id)), joins = [], joinIds = new Set;
-    for (const join of Array.isArray(raw.joins) ? raw.joins : []) {
-      if (!join || !partIds2.has(join.fromPartId) || !partIds2.has(join.toPartId) || join.fromPartId === join.toPartId || !["bridge", "tether"].includes(join.kind) || !point(join.a) || !point(join.b))
-        continue;
-      const id = typeof join.id === "string" ? join.id : createId("join");
-      if (joinIds.has(id))
-        continue;
-      joinIds.add(id);
-      joins.push({
-        id,
-        kind: join.kind,
-        fromPartId: join.fromPartId,
-        toPartId: join.toPartId,
-        a: { x: join.a.x, y: join.a.y },
-        b: { x: join.b.x, y: join.b.y }
-      });
-    }
-    return { parts, joins };
-  }
-  function topologyOf(node) {
-    if (node.topology)
-      return normalizeTopology(node.topology, node.strokes);
-    const { strokes, vdb, topology, id, ...descriptor } = node;
-    if (node.arrowAttachmentResolved)
-      descriptor.arrowTargetStrokeId = null;
-    return { parts: [{ id, strokeIds: strokes.map((stroke) => stroke.id), descriptor: copy(descriptor) }], joins: [] };
-  }
-  function partIds(node) {
-    return new Set(node.topology?.parts.map((part) => part.id) || [node.id]);
-  }
-  function normalizeSeparations(raw) {
-    return (Array.isArray(raw) ? raw : []).filter((item) => item && Array.isArray(item.leftPartIds) && Array.isArray(item.rightPartIds)).map((item) => ({
-      id: typeof item.id === "string" ? item.id : createId("separation"),
-      leftPartIds: [...new Set(item.leftPartIds.filter((id) => typeof id === "string"))],
-      rightPartIds: [...new Set(item.rightPartIds.filter((id) => typeof id === "string"))]
-    })).filter((item) => item.leftPartIds.length && item.rightPartIds.length);
-  }
-  function canAutoMerge(a, b, separations, newNodeIds = new Set) {
-    a = Array.isArray(a) ? a : [a];
-    b = Array.isArray(b) ? b : [b];
-    if (a.some((node) => node.autoMergeLocked) && b.some((node) => !newNodeIds.has(node.id)) || b.some((node) => node.autoMergeLocked) && a.some((node) => !newNodeIds.has(node.id)))
-      return false;
-    const left = new Set(a.flatMap((node) => [...partIds(node)]));
-    const right = new Set(b.flatMap((node) => [...partIds(node)]));
-    return !separations.some((item) => item.leftPartIds.some((id) => left.has(id)) && item.rightPartIds.some((id) => right.has(id)) || item.rightPartIds.some((id) => left.has(id)) && item.leftPartIds.some((id) => right.has(id)));
-  }
-  function inheritTopology(group) {
-    const protectedNodes = group.filter((node) => node.topology || node.autoMergeLocked || node.primitive || node.strokes.some((stroke) => stroke.primitive));
-    if (!protectedNodes.length)
-      return null;
-    const topologies = protectedNodes.map(topologyOf);
-    const parts = topologies.flatMap((t) => t.parts), joins = topologies.flatMap((t) => t.joins);
-    const allStrokes = group.flatMap((node) => node.strokes);
-    const byId = new Map(allStrokes.map((stroke) => [stroke.id, stroke]));
-    const boxes = new Map, changed = new Set;
-    const unique = allStrokes.length === byId.size;
-    const bounds = (part) => {
-      if (!boxes.has(part)) {
-        const ids = new Set(part.strokeIds);
-        boxes.set(part, bboxOfStrokes(unique ? part.strokeIds.map((id) => byId.get(id)) : allStrokes.filter((s) => ids.has(s.id))));
-      }
-      return boxes.get(part);
-    };
-    for (const node of group.filter((node2) => !protectedNodes.includes(node2))) {
-      const contentParts = parts.filter((part) => !part.descriptor.primitive && !!byId.get(part.strokeIds[0])?.sketch === !!node.strokes[0]?.sketch);
-      if (!contentParts.length) {
-        parts.push(...topologyOf(node).parts);
-        continue;
-      }
-      for (const stroke of node.strokes) {
-        const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
-        let best = contentParts[0], distance = Infinity;
-        for (const part of contentParts) {
-          const bbox = bounds(part);
-          const next = pointToBBoxDistanceSq(center.x, center.y, bbox);
-          if (next < distance) {
-            best = part;
-            distance = next;
-          }
-        }
-        if (unique)
-          boxes.set(best, unionBBox(bounds(best), stroke.bbox));
-        else
-          boxes.delete(best);
-        best.strokeIds.push(stroke.id);
-        changed.add(best);
-      }
-    }
-    if (changed.size) {
-      const updates = [...changed], groups = splitByPart(allStrokes, updates);
-      updates.forEach((part, i) => {
-        for (const key of ["recognizedText", "recognition", "renderMode"])
-          delete part.descriptor[key];
-        if (part.descriptor.kind === "text")
-          Object.assign(part.descriptor, summarizeCluster(groups[i]));
-      });
-    }
-    return { parts, joins };
-  }
-  function remapNodeReferences(nodes, idMap) {
-    const remap = (node) => {
-      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
-        if (idMap.has(node[key])) {
-          node[key] = idMap.get(node[key]);
-          if (key === "targetNodeId")
-            node.targetLineId = null;
-        }
-      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
-        if (Array.isArray(node[key])) {
-          node[key] = [...new Set(node[key].map((id) => idMap.get(id) || id).filter((id) => id !== node.id))];
-        }
-    };
-    for (const node of nodes) {
-      remap(node);
-      if (node.topology)
-        node.topology = { ...node.topology, parts: node.topology.parts.map((part) => {
-          const descriptor = { ...part.descriptor };
-          remap(descriptor);
-          return { ...part, descriptor };
-        }) };
-    }
-  }
-  function topologyCells(document, node, options) {
-    const cells = new Set;
-    const groups = splitByPart(node.strokes, node.topology.parts);
-    for (const [i, part] of node.topology.parts.entries()) {
-      const strokes = groups[i];
-      const descriptor = { ...part.descriptor, strokes, bbox: bboxOfStrokes(strokes) };
-      for (const key of document.computeNodeCells(descriptor, options, part))
-        cells.add(key);
-    }
-    for (const join of node.topology.joins)
-      if (join.kind === "bridge") {
-        for (const key of rasterizeStroke([join.a, join.b], document.cellSize))
-          cells.add(key);
-      }
-    return cells;
-  }
-  function remapSplitReferences(document, splits) {
-    const nodes = new Map(document.nodes.map((node) => [node.id, node]));
-    const update = (node) => {
-      let result = node;
-      const assign = (key, value) => {
-        if (result === node)
-          result = { ...node };
-        result[key] = value;
-      };
-      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
-        if (node[key]?.some((id) => splits.has(id))) {
-          assign(key, [...new Set(node[key].flatMap((id) => splits.get(id) || [id]).filter((id) => id !== node.id))]);
-        }
-      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
-        if (splits.has(node[key])) {
-          const point2 = { x: (node.bbox.minX + node.bbox.maxX) / 2, y: (node.bbox.minY + node.bbox.maxY) / 2 };
-          const candidates = splits.get(node[key]).map((id) => nodes.get(id)).filter((item) => item && item.id !== node.id);
-          candidates.sort((a, b) => pointToBBoxDistanceSq(point2.x, point2.y, a.bbox) - pointToBBoxDistanceSq(point2.x, point2.y, b.bbox));
-          assign(key, candidates[0]?.id || null);
-          if (key === "targetNodeId")
-            assign("targetLineId", null);
-        }
-      if (node.topology) {
-        const parts = node.topology.parts.map((part) => {
-          const descriptor = update(part.descriptor);
-          return descriptor === part.descriptor ? part : { ...part, descriptor };
-        });
-        if (parts.some((part, i) => part !== node.topology.parts[i]))
-          assign("topology", { ...node.topology, parts });
-      }
-      return result;
-    };
-    document.nodes = document.nodes.map(update);
-    document.contentReserves = document.contentReserves.map((reserve) => {
-      const next = reserve.nodes.map(update);
-      return next.some((node, i) => node !== reserve.nodes[i]) ? { ...reserve, nodes: next } : reserve;
-    });
-  }
-  function pruneTopology(node) {
-    if (!node.topology)
-      return;
-    node.topology = normalizeTopology(node.topology, node.strokes);
-  }
-  function partNode(node, part, strokes) {
-    return {
-      ...copy(part.descriptor || {}),
-      id: part.id,
-      strokes,
-      bbox: bboxOfStrokes(strokes),
-      createdAt: node.createdAt
-    };
-  }
-  module2.exports = {
-    copy,
-    normalizeTopology,
-    topologyOf,
-    partIds,
-    splitByPart,
-    normalizeSeparations,
-    canAutoMerge,
-    inheritTopology,
-    remapNodeReferences,
-    remapSplitReferences,
-    topologyCells,
-    pruneTopology,
-    partNode
-  };
-});
-
 // engine/alternative-targets.js
 var require_alternative_targets = __commonJS((exports2, module2) => {
   var { computeBBox } = require_geometry2();
@@ -5419,6 +5198,301 @@ var require_alternative_targets = __commonJS((exports2, module2) => {
     return true;
   }
   module2.exports = { rectangleHasTargets, rectangleTargets, alternativeTargets, ellipseHasTargets, waveRegion, waveHasTargets, waveTargets, inheritWaveColor, WAVE_INTERACTION_CELLS };
+});
+
+// engine/tools/field-topology.js
+var require_field_topology = __commonJS((exports2, module2) => {
+  var { createId, bboxOfStrokes, unionBBox, rasterizeStroke, pointToBBoxDistanceSq, strokeSeparation } = require_geometry2();
+  var { summarizeCluster } = require_clustering();
+  var { isFieldContent } = require_field_policy();
+  var copy = (value) => JSON.parse(JSON.stringify(value));
+  var point = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+  function splitByPart(strokes, parts) {
+    const buckets = parts.map(() => []), owners = new Map;
+    for (let i = 0;i < parts.length; i++)
+      for (const id of parts[i].strokeIds) {
+        const prior = owners.get(id);
+        if (prior === undefined)
+          owners.set(id, i);
+        else if (prior !== i)
+          return parts.map((part) => {
+            const ids = new Set(part.strokeIds);
+            return strokes.filter((stroke) => ids.has(stroke.id));
+          });
+      }
+    for (const stroke of strokes) {
+      const i = owners.get(stroke.id);
+      if (i !== undefined)
+        buckets[i].push(stroke);
+    }
+    return buckets;
+  }
+  function normalizeTopology(raw, strokes) {
+    if (!raw || !Array.isArray(raw.parts))
+      return null;
+    const available = new Set(strokes.map((stroke) => stroke.id)), used = new Set, ids = new Set;
+    const parts = [];
+    for (const part of raw.parts) {
+      if (!part || typeof part.id !== "string" || ids.has(part.id))
+        continue;
+      const strokeIds = (Array.isArray(part.strokeIds) ? part.strokeIds : []).filter((id) => available.has(id) && !used.has(id));
+      if (!strokeIds.length)
+        continue;
+      ids.add(part.id);
+      strokeIds.forEach((id) => used.add(id));
+      const descriptor = part.descriptor && typeof part.descriptor === "object" ? copy(part.descriptor) : {};
+      for (const key of ["strokes", "topology", "vdb"])
+        delete descriptor[key];
+      if (descriptor.arrowTargetStrokeId != null && !available.has(descriptor.arrowTargetStrokeId))
+        descriptor.arrowTargetStrokeId = null;
+      if (descriptor.waveTargetStrokeId != null && !available.has(descriptor.waveTargetStrokeId))
+        delete descriptor.waveTargetStrokeId;
+      parts.push({ id: part.id, strokeIds, descriptor });
+    }
+    const missing = strokes.filter((stroke) => !used.has(stroke.id)).map((stroke) => stroke.id);
+    if (missing.length)
+      parts.push({ id: createId("part"), strokeIds: missing, descriptor: { kind: "drawing" } });
+    const partIds2 = new Set(parts.map((part) => part.id)), joins = [], joinIds = new Set;
+    for (const join of Array.isArray(raw.joins) ? raw.joins : []) {
+      if (!join || !partIds2.has(join.fromPartId) || !partIds2.has(join.toPartId) || join.fromPartId === join.toPartId || !["bridge", "tether"].includes(join.kind) || !point(join.a) || !point(join.b))
+        continue;
+      const id = typeof join.id === "string" ? join.id : createId("join");
+      if (joinIds.has(id))
+        continue;
+      joinIds.add(id);
+      joins.push({
+        id,
+        kind: join.kind,
+        fromPartId: join.fromPartId,
+        toPartId: join.toPartId,
+        a: { x: join.a.x, y: join.a.y },
+        b: { x: join.b.x, y: join.b.y }
+      });
+    }
+    return { parts, joins };
+  }
+  function topologyOf(node) {
+    if (node.topology)
+      return normalizeTopology(node.topology, node.strokes);
+    const { strokes, vdb, topology, id, ...descriptor } = node;
+    if (node.arrowAttachmentResolved)
+      descriptor.arrowTargetStrokeId = null;
+    if (node.primitive === "wave" && node.strokes[0]?.waveTargetStrokeId)
+      descriptor.waveTargetStrokeId = node.strokes[0].waveTargetStrokeId;
+    return { parts: [{ id, strokeIds: strokes.map((stroke) => stroke.id), descriptor: copy(descriptor) }], joins: [] };
+  }
+  function partIds(node) {
+    return new Set(node.topology?.parts.map((part) => part.id) || [node.id]);
+  }
+  function waveTargetStroke(wave, candidates, cellSize, document = null) {
+    const region = require_alternative_targets().waveRegion(wave, cellSize);
+    const { samePaperRegion } = require_paper();
+    const { barrierBlocksPair } = require_clustering();
+    let best, hit = false, distance = Infinity;
+    for (const other of candidates) {
+      if (other.id === wave.id || other.primitive === "wave" || !!other.sketch !== !!wave.sketch || !isFieldContent(other) || document && (!samePaperRegion(other, wave, document.canvas) || !wave.sketch && barrierBlocksPair(wave, other, document)))
+        continue;
+      const b = other.bbox, r = region?.box;
+      const direct = !!r && b.maxX >= r.minX && b.minX <= r.maxX && b.maxY >= r.minY && b.minY <= r.maxY && region.matches(other);
+      if (hit && !direct)
+        continue;
+      const gap = strokeSeparation(wave, other).distance;
+      if (direct && !hit || gap < distance) {
+        best = other;
+        distance = gap;
+        hit = direct;
+      }
+    }
+    return best || null;
+  }
+  function resolveWaveTargets(strokes, topology, cellSize, document = null) {
+    for (const { id, descriptor, strokeIds } of topology.parts) {
+      if (descriptor.primitive !== "wave" || descriptor.waveTargetStrokeId || topology.joins.some((join) => join.fromPartId === id || join.toPartId === id))
+        continue;
+      const wave = strokes.find((stroke) => stroke.id === strokeIds[0]);
+      if (!wave)
+        continue;
+      descriptor.waveTargetStrokeId = wave.waveTargetStrokeId || waveTargetStroke(wave, strokes, cellSize, document)?.id;
+    }
+    return topology;
+  }
+  function normalizeSeparations(raw) {
+    return (Array.isArray(raw) ? raw : []).filter((item) => item && Array.isArray(item.leftPartIds) && Array.isArray(item.rightPartIds)).map((item) => ({
+      id: typeof item.id === "string" ? item.id : createId("separation"),
+      leftPartIds: [...new Set(item.leftPartIds.filter((id) => typeof id === "string"))],
+      rightPartIds: [...new Set(item.rightPartIds.filter((id) => typeof id === "string"))]
+    })).filter((item) => item.leftPartIds.length && item.rightPartIds.length);
+  }
+  function canAutoMerge(a, b, separations, newNodeIds = new Set) {
+    a = Array.isArray(a) ? a : [a];
+    b = Array.isArray(b) ? b : [b];
+    if (a.some((node) => node.autoMergeLocked) && b.some((node) => !newNodeIds.has(node.id)) || b.some((node) => node.autoMergeLocked) && a.some((node) => !newNodeIds.has(node.id)))
+      return false;
+    const left = new Set(a.flatMap((node) => [...partIds(node)]));
+    const right = new Set(b.flatMap((node) => [...partIds(node)]));
+    return !separations.some((item) => item.leftPartIds.some((id) => left.has(id)) && item.rightPartIds.some((id) => right.has(id)) || item.rightPartIds.some((id) => left.has(id)) && item.leftPartIds.some((id) => right.has(id)));
+  }
+  function inheritTopology(group, cellSize, document = null) {
+    const protectedNodes = group.filter((node) => node.topology || node.autoMergeLocked || node.primitive || node.strokes.some((stroke) => stroke.primitive));
+    if (!protectedNodes.length)
+      return null;
+    const topologies = protectedNodes.map(topologyOf);
+    const parts = topologies.flatMap((t) => t.parts), joins = topologies.flatMap((t) => t.joins);
+    const allStrokes = group.flatMap((node) => node.strokes);
+    const byId = new Map(allStrokes.map((stroke) => [stroke.id, stroke]));
+    const boxes = new Map, changed = new Set;
+    const unique = allStrokes.length === byId.size;
+    const bounds = (part) => {
+      if (!boxes.has(part)) {
+        const ids = new Set(part.strokeIds);
+        boxes.set(part, bboxOfStrokes(unique ? part.strokeIds.map((id) => byId.get(id)) : allStrokes.filter((s) => ids.has(s.id))));
+      }
+      return boxes.get(part);
+    };
+    for (const node of group.filter((node2) => !protectedNodes.includes(node2))) {
+      const contentParts = parts.filter((part) => !part.descriptor.primitive && !!byId.get(part.strokeIds[0])?.sketch === !!node.strokes[0]?.sketch);
+      if (!contentParts.length) {
+        parts.push(...topologyOf(node).parts);
+        continue;
+      }
+      for (const stroke of node.strokes) {
+        const center = { x: (stroke.bbox.minX + stroke.bbox.maxX) / 2, y: (stroke.bbox.minY + stroke.bbox.maxY) / 2 };
+        let best = contentParts[0], distance = Infinity;
+        for (const part of contentParts) {
+          const bbox = bounds(part);
+          const next = pointToBBoxDistanceSq(center.x, center.y, bbox);
+          if (next < distance) {
+            best = part;
+            distance = next;
+          }
+        }
+        if (unique)
+          boxes.set(best, unionBBox(bounds(best), stroke.bbox));
+        else
+          boxes.delete(best);
+        best.strokeIds.push(stroke.id);
+        changed.add(best);
+      }
+    }
+    if (changed.size) {
+      const updates = [...changed], groups = splitByPart(allStrokes, updates);
+      updates.forEach((part, i) => {
+        for (const key of ["recognizedText", "recognition", "renderMode"])
+          delete part.descriptor[key];
+        if (part.descriptor.kind === "text")
+          Object.assign(part.descriptor, summarizeCluster(groups[i]));
+      });
+    }
+    return resolveWaveTargets(allStrokes, { parts, joins }, cellSize, document);
+  }
+  function remapNodeReferences(nodes, idMap) {
+    const remap = (node) => {
+      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
+        if (idMap.has(node[key])) {
+          node[key] = idMap.get(node[key]);
+          if (key === "targetNodeId")
+            node.targetLineId = null;
+        }
+      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
+        if (Array.isArray(node[key])) {
+          node[key] = [...new Set(node[key].map((id) => idMap.get(id) || id).filter((id) => id !== node.id))];
+        }
+    };
+    for (const node of nodes) {
+      remap(node);
+      if (node.topology)
+        node.topology = { ...node.topology, parts: node.topology.parts.map((part) => {
+          const descriptor = { ...part.descriptor };
+          remap(descriptor);
+          return { ...part, descriptor };
+        }) };
+    }
+  }
+  function topologyCells(document, node, options) {
+    const cells = new Set;
+    const groups = splitByPart(node.strokes, node.topology.parts);
+    for (const [i, part] of node.topology.parts.entries()) {
+      const strokes = groups[i];
+      const descriptor = { ...part.descriptor, strokes, bbox: bboxOfStrokes(strokes) };
+      for (const key of document.computeNodeCells(descriptor, options, part))
+        cells.add(key);
+    }
+    for (const join of node.topology.joins)
+      if (join.kind === "bridge") {
+        for (const key of rasterizeStroke([join.a, join.b], document.cellSize))
+          cells.add(key);
+      }
+    return cells;
+  }
+  function remapSplitReferences(document, splits) {
+    const nodes = new Map(document.nodes.map((node) => [node.id, node]));
+    const update = (node) => {
+      let result = node;
+      const assign = (key, value) => {
+        if (result === node)
+          result = { ...node };
+        result[key] = value;
+      };
+      for (const key of ["groupedNodeIds", "enclosedNodeIds"])
+        if (node[key]?.some((id) => splits.has(id))) {
+          assign(key, [...new Set(node[key].flatMap((id) => splits.get(id) || [id]).filter((id) => id !== node.id))]);
+        }
+      for (const key of ["targetNodeId", "fromNodeId", "toNodeId"])
+        if (splits.has(node[key])) {
+          const point2 = { x: (node.bbox.minX + node.bbox.maxX) / 2, y: (node.bbox.minY + node.bbox.maxY) / 2 };
+          const candidates = splits.get(node[key]).map((id) => nodes.get(id)).filter((item) => item && item.id !== node.id);
+          candidates.sort((a, b) => pointToBBoxDistanceSq(point2.x, point2.y, a.bbox) - pointToBBoxDistanceSq(point2.x, point2.y, b.bbox));
+          assign(key, candidates[0]?.id || null);
+          if (key === "targetNodeId")
+            assign("targetLineId", null);
+        }
+      if (node.topology) {
+        const parts = node.topology.parts.map((part) => {
+          const descriptor = update(part.descriptor);
+          return descriptor === part.descriptor ? part : { ...part, descriptor };
+        });
+        if (parts.some((part, i) => part !== node.topology.parts[i]))
+          assign("topology", { ...node.topology, parts });
+      }
+      return result;
+    };
+    document.nodes = document.nodes.map(update);
+    document.contentReserves = document.contentReserves.map((reserve) => {
+      const next = reserve.nodes.map(update);
+      return next.some((node, i) => node !== reserve.nodes[i]) ? { ...reserve, nodes: next } : reserve;
+    });
+  }
+  function pruneTopology(node) {
+    if (!node.topology)
+      return;
+    node.topology = normalizeTopology(node.topology, node.strokes);
+  }
+  function partNode(node, part, strokes) {
+    return {
+      ...copy(part.descriptor || {}),
+      id: part.id,
+      strokes,
+      bbox: bboxOfStrokes(strokes),
+      createdAt: node.createdAt
+    };
+  }
+  module2.exports = {
+    copy,
+    normalizeTopology,
+    topologyOf,
+    partIds,
+    splitByPart,
+    normalizeSeparations,
+    canAutoMerge,
+    resolveWaveTargets,
+    waveTargetStroke,
+    inheritTopology,
+    remapNodeReferences,
+    remapSplitReferences,
+    topologyCells,
+    pruneTopology,
+    partNode
+  };
 });
 
 // engine/field-policy.js
@@ -5686,6 +5760,8 @@ var require_geometry2 = __commonJS((exports2, module2) => {
       stroke.manualTransform = true;
     if (typeof raw.ellipseId === "string" && raw.ellipseId)
       stroke.ellipseId = raw.ellipseId;
+    if (raw.ellipseGrowthBound === true)
+      stroke.ellipseGrowthBound = true;
     if (Array.isArray(raw.ellipseExclusions)) {
       const ids = [...new Set(raw.ellipseExclusions.filter((id) => typeof id === "string" && id))];
       if (ids.length)
@@ -12051,6 +12127,11 @@ var require_document = __commonJS((exports2, module2) => {
                 yield* markIndex.spatialSteps();
               const cells = node.strokes.length === 1 ? occupiedById.get(node.id) : this.computeNodeCells({ strokes: [stroke], bbox: stroke.bbox }, { applyBlocking: false, wetCluster: true });
               for (const owner of markOwners(this, stroke, cells, node)) {
+                if (stroke.primitive === "wave") {
+                  const anchor = require_field_topology().waveTargetStroke(stroke, fieldContentStrokes(owner), this.cellSize, this);
+                  if (anchor)
+                    stroke.waveTargetStrokeId = anchor.id;
+                }
                 const target = markIndex.position(owner);
                 if (find(target) !== i && union(target, i))
                   continue marks;
@@ -12127,7 +12208,7 @@ var require_document = __commonJS((exports2, module2) => {
             boundary: cellPairs(extractBoundary(dilateCellSet(cells, mergedPadding)))
           }
         };
-        const topology = inheritTopology(group);
+        const topology = inheritTopology(group, this.cellSize, this);
         if (topology) {
           for (const part of topology.parts) {
             const target = arrowTargets.get(part.strokeIds[0]);
@@ -15801,7 +15882,10 @@ var require_symbols = __commonJS((exports2, module2) => {
       createdAt: strokes.at(-1).createdAt,
       points,
       bbox: computeBBox(points),
-      ...strokes[0].ellipseId && strokes.every((stroke) => stroke.ellipseId === strokes[0].ellipseId) ? { ellipseId: strokes[0].ellipseId } : {},
+      ...strokes[0].ellipseId && strokes.every((stroke) => stroke.ellipseId === strokes[0].ellipseId) ? {
+        ellipseId: strokes[0].ellipseId,
+        ...strokes.every((stroke) => stroke.ellipseGrowthBound) ? { ellipseGrowthBound: true } : {}
+      } : {},
       ...strokes[0].color ? { color: strokes[0].color } : {},
       ...isComment(strokes[0]) ? { comment: true } : {},
       primitive: "symbol",
@@ -16373,7 +16457,7 @@ var require_spacing = __commonJS((exports2, module2) => {
   var { visualInk, StrokeSpatialIndex } = require_stroke_selection();
   var { strokeIdentityIds } = require_stroke_identity();
   var { containsStroke } = require_geometry();
-  var { partNode, splitByPart } = require_field_topology();
+  var { partNode, splitByPart, topologyOf, resolveWaveTargets } = require_field_topology();
   var { equalValue } = require_cooperative();
   var DIRECTIONS = Object.freeze({ right: ["x", 1], left: ["x", -1], down: ["y", 1], up: ["y", -1] });
   function sideMeasure(strokes, axis, boundary) {
@@ -16468,6 +16552,13 @@ var require_spacing = __commonJS((exports2, module2) => {
         }
       });
       for (const node of this.sourceNodes) {
+        if (node.topology && !node.topology.joins.length && node.strokes.some((s) => s.primitive === "wave")) {
+          for (const part of resolveWaveTargets(node.strokes, topologyOf(node), this.document.cellSize, this.document).parts) {
+            const target = part.descriptor.waveTargetStrokeId;
+            if (target)
+              join(groupByStroke.get(part.strokeIds[0]), groupByStroke.get(target));
+          }
+        }
         const ordinary = node.strokes.filter((stroke) => !isComment(stroke));
         if (!ordinary.length)
           continue;
@@ -16652,7 +16743,7 @@ var require_tools = __commonJS((exports2, module2) => {
   var { tr } = require_i18n();
   var { createId, computeBBox } = require_geometry2();
   var { summarizeCluster } = require_clustering();
-  var { topologyOf, partIds, remapNodeReferences, partNode, splitByPart } = require_field_topology();
+  var { topologyOf, partIds, remapNodeReferences, partNode, splitByPart, resolveWaveTargets } = require_field_topology();
   var { pathsCross, strokeSide, sideOfPath, gestureCrossesField, transformStroke, refreshNode, distanceToPath } = require_geometry();
   var { FieldResolver } = require_field_resolver();
   var { legacyArrowTarget } = require_arrow_fields();
@@ -16693,25 +16784,25 @@ var require_tools = __commonJS((exports2, module2) => {
     }
     return result;
   }
-  function arrowEdges(node, topology, parts, cellSize) {
-    const arrows = parts.filter((part) => part.descriptor.arrowAttachmentResolved && part.descriptor.arrowTargetStrokeId !== null);
-    if (!arrows.length)
+  function attachmentEdges(node, topology, parts, cellSize) {
+    const attached = parts.filter(({ descriptor: d }) => d.waveTargetStrokeId || d.arrowAttachmentResolved && d.arrowTargetStrokeId !== null);
+    if (!attached.length)
       return [];
     const owner = new Map, edges = [];
     for (const part of parts)
       for (const id of part.strokeIds)
         owner.set(id, part.id);
     let originalGroups;
-    for (const part of arrows) {
+    for (const part of attached) {
       const descriptor = part.descriptor;
-      if (descriptor.arrowTargetStrokeId === undefined) {
+      if (descriptor.arrowAttachmentResolved && descriptor.arrowTargetStrokeId === undefined) {
         originalGroups ||= components(topology.parts, topology.joins);
         const connected = originalGroups.find((ids) => ids.has(part.id));
         const excluded = new Set(topology.parts.filter((p) => connected.has(p.id)).flatMap((p) => p.strokeIds));
         const arrow = node.strokes.find((stroke) => stroke.id === part.strokeIds[0]);
         descriptor.arrowTargetStrokeId = legacyArrowTarget(arrow, node.strokes, excluded, cellSize);
       }
-      const target = owner.get(descriptor.arrowTargetStrokeId);
+      const target = owner.get(descriptor.waveTargetStrokeId || descriptor.arrowTargetStrokeId);
       if (target && target !== part.id)
         edges.push({ fromPartId: part.id, toPartId: target });
     }
@@ -16994,7 +17085,8 @@ var require_tools = __commonJS((exports2, module2) => {
       const remapped = new Map(nodes.slice(1).map((node) => [node.id, nodes[0].id]));
       const dependents = document._content?.valid(document) ? document.content.dependents(remapped.keys()) : require_content_index().ContentIndex.dependents(document.nodes, remapped.keys());
       const fields = document.canUpdateFields(nodes) ? new Set([...nodes, ...dependents].map((node) => node.id)) : null;
-      const before = document.captureHistoryState({ fields }), topologies = nodes.map(topologyOf);
+      const before = document.captureHistoryState({ fields });
+      const topologies = nodes.map((node) => resolveWaveTargets(node.strokes, topologyOf(node), document.cellSize, document));
       const topology = { parts: topologies.flatMap((item) => item.parts), joins: topologies.flatMap((item) => item.joins) };
       const threshold = Number.isFinite(options.bridgeMaxGapCells) ? Math.max(0, options.bridgeMaxGapCells) : 6;
       for (let i = 1;i < nodes.length; i++) {
@@ -17126,7 +17218,8 @@ var require_tools = __commonJS((exports2, module2) => {
           leftPartIds: item.leftPartIds.flatMap((id) => remapping.has(id) ? remapping.get(id).map((part) => part.id) : [id]),
           rightPartIds: item.rightPartIds.flatMap((id) => remapping.has(id) ? remapping.get(id).map((part) => part.id) : [id])
         }));
-        const attachments = arrowEdges(node, topology, parts, document.cellSize);
+        resolveWaveTargets(node.strokes, topology, document.cellSize, document);
+        const attachments = attachmentEdges(node, topology, parts, document.cellSize);
         const edges = retainCompatibleJoins(parts, attachments.concat(joins), newSeparations);
         const compatibleJoins = edges.filter((edge) => edge.kind);
         removedJoins += joins.length - compatibleJoins.length;
@@ -17170,6 +17263,52 @@ var require_writing_flow = __commonJS((exports2, module2) => {
   function endpointsMeet(a, b) {
     const radius = Math.max(4, Math.min(12, Math.min(extent(a), extent(b)) * 0.3));
     return [a.points[0], a.points.at(-1)].some((p) => [b.points[0], b.points.at(-1)].some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= radius));
+  }
+  function crossbarPeers(stroke, nearby, options) {
+    const cell = options.cellSize || 32;
+    if (extent(stroke) > 8 * cell || extent(stroke) < cell * 0.3)
+      return [];
+    const recent = nearby.filter((s) => s.id !== stroke.id && s.createdAt <= start(stroke) && start(stroke) - s.createdAt <= FLOW_GAP_MS && !s.manualTransform && !s.preserveInk && (!s.primitive || (s.primitive === "line" || s.primitive === "angle") && s.originalStrokes?.length) && sameInkKind(stroke, s) && samePaperRegion(stroke, s, options.canvas)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 2);
+    if (!recent.length)
+      return [];
+    const { simplifyPoints } = require_primitives();
+    const lines = [];
+    for (const item of [stroke, ...recent]) {
+      if (extent(item) > 8 * cell)
+        return [];
+      for (const source of item.originalStrokes || [item]) {
+        const p = source.points;
+        if (!source.bbox || p.some((q) => q.move))
+          return [];
+        const sample = p.length <= 96 ? p : Array.from({ length: 96 }, (_, i) => p[Math.round(i * (p.length - 1) / 95)]);
+        const vertices = simplifyPoints(sample, Math.max(1.5, extent(source) * 0.09));
+        if (vertices.length < 2 || lines.length + vertices.length - 1 > 3)
+          return [];
+        for (let i = 1;i < vertices.length; i++) {
+          const a = vertices[i - 1], b = vertices[i], dx = Math.abs(a.x - b.x), dy = Math.abs(a.y - b.y);
+          if (Math.min(dx, dy) > 0.3 * Math.max(dx, dy))
+            return [];
+          lines.push(dx > dy ? { left: Math.min(a.x, b.x), right: Math.max(a.x, b.x), y: (a.y + b.y) / 2, width: dx } : { top: a.y < b.y ? a : b, bottom: a.y < b.y ? b : a, height: dy });
+        }
+      }
+      if (item === stroke)
+        continue;
+      const stem = lines.find((l) => l.height), bars = lines.filter((l) => l.width).sort((a, b) => a.y - b.y);
+      if (!stem || bars.length !== lines.length - 1 || stem.height < 0.65 * cell || bars.some((b) => b.width < 0.22 * stem.height || b.width > 1.45 * stem.height))
+        continue;
+      const { top, bottom, height } = stem, [cap, mid] = bars;
+      if (!cap || Math.abs(cap.y - top.y) > 0.17 * height)
+        continue;
+      const peers = recent.slice(0, recent.indexOf(item) + 1);
+      if (!mid && Math.min(top.x - cap.left, cap.right - top.x) >= 0.18 * cap.width)
+        return peers;
+      if (!mid || Math.abs(cap.left - top.x) > 0.22 * height)
+        continue;
+      const t = (mid.y - top.y) / height, x = top.x + t * (bottom.x - top.x);
+      if (t >= 0.25 && t <= 0.75 && Math.abs(mid.left - x) <= 0.22 * height && mid.right > x + 0.16 * height)
+        return peers;
+    }
+    return [];
   }
   function writingContext(stroke, content, options = {}) {
     const cell = options.cellSize || 32, a = stroke.bbox, size = extent(stroke), height = a.maxY - a.minY;
@@ -17234,7 +17373,7 @@ var require_writing_flow = __commonJS((exports2, module2) => {
   function uncertainPrimitive(stroke, options = {}) {
     return extent(stroke) < (options.cellSize || 32) * 4;
   }
-  module2.exports = { WRITING_SETTLE_MS, writingContext, markWriting, uncertainPrimitive };
+  module2.exports = { WRITING_SETTLE_MS, writingContext, markWriting, uncertainPrimitive, crossbarPeers };
 });
 
 // engine/field-cells.js
@@ -17633,7 +17772,7 @@ var require_live_fields = __commonJS((exports2, module2) => {
       index.indexReferences(node, index.references, true);
     }
     const all = group.concat(incoming), strokes = all.flatMap((n) => n.strokes);
-    const topology = inheritTopology(all);
+    const topology = inheritTopology(all, d.cellSize, d);
     const merged = {
       id: primary.id,
       kind: all.some((n) => n.kind === "text") ? "text" : "drawing",
@@ -17684,6 +17823,11 @@ var require_live_fields = __commonJS((exports2, module2) => {
       stroke.recognitionPending = true;
     const adjacent = isFieldContent(stroke) ? neighbours(d, stroke, index) : [];
     const group = joinedFields(adjacent, index, d.separations), target = group[0], multiple = group.length > 1;
+    if (stroke.primitive === "wave" && target) {
+      const anchor = require_field_topology().waveTargetStroke(stroke, fieldContentStrokes(target), d.cellSize, d);
+      if (anchor)
+        stroke.waveTargetStrokeId = anchor.id;
+    }
     const composite = target && (target.topology || target.autoMergeLocked || target.primitive || stroke.primitive || target.strokes.some((s) => s.primitive || !!s.sketch !== !!stroke.sketch));
     const incoming = (multiple || composite) && descriptor(d, stroke);
     const complex = target && (d.contentReserves.some((r) => multiple ? require_content_index().ContentIndex.dependents(r.nodes || [], group.map((n) => n.id)).size : r.nodes?.some((n) => hasLineTarget(n, target.id))) || (multiple || composite) && (!d.canUpdateFields(group) || !canAutoMerge(group, incoming, d.separations, new Set([incoming.id])) || multiple && group.some((n) => n.strokes.some((s) => index.direct.get(s.id)?.length !== 1)))) || stroke.primitive === "arrow" || d.wetStrokes.at(-1) !== stroke;
@@ -17718,7 +17862,7 @@ var require_live_fields = __commonJS((exports2, module2) => {
       d.nodes.push(node);
       d.nodeIndex.set(node.id, node);
     } else if (!removed) {
-      const topology = composite && inheritTopology([node, incoming]);
+      const topology = composite && inheritTopology([node, incoming], d.cellSize, d);
       if ((!composite || node.topology && !stroke.primitive) && d.smoothingCells <= 8 && d.blockingMaxGapCells <= 48 && (!index.byPrimitive.has("ellipse") || d.canExtendPastEllipses(node, stroke)))
         delta = extendField(d, node, stroke, raster, topology);
       const kind = node.kind === "text" || !stroke.primitive ? "text" : "drawing";
@@ -17865,19 +18009,19 @@ var require_live_fields = __commonJS((exports2, module2) => {
     let structural = false;
     for (const node of originals) {
       const rest = remaining.get(node.id);
-      if (!node.strokes.some((s) => owners.has(s.id))) {
+      if (!node.strokes.some((s) => pending.has(s))) {
         if (rest)
           next.push(rest);
         continue;
       }
       const raw = [], fitted = [];
       for (const s of node.strokes) {
-        const result = owners.has(s.id) ? replacements.get(s.id) : s;
+        const result = pending.has(s) ? replacements.get(s.id) : s;
         if (!result) {
           structural = true;
           continue;
         }
-        if (result.primitive && owners.has(s.id)) {
+        if (result.primitive && pending.has(s)) {
           fitted.push(result);
           structural = true;
         } else
@@ -17934,7 +18078,7 @@ var require_engine = __commonJS((exports2, module2) => {
   var { SymbolMatcher, recognizeSymbolStrokes, symbolReplacement } = require_symbols();
   var { numericRetracing } = require_ink_guard();
   var { FieldTools } = require_tools();
-  var { writingContext, markWriting, uncertainPrimitive } = require_writing_flow();
+  var { writingContext, markWriting, uncertainPrimitive, crossbarPeers } = require_writing_flow();
   var { inheritWaveColor } = require_alternative_targets();
   var { StrokeLinks, pruneStrokeLinks, pruneLinkSteps } = require_stroke_links();
   var { FileLinks } = require_file_links();
@@ -18399,7 +18543,8 @@ var require_engine = __commonJS((exports2, module2) => {
       if (document.captureInk)
         return 0;
       const index = yield* document.contentSteps();
-      const ellipses = index.primitives("ellipse").filter((stroke) => stroke.ellipse && !stroke.preserveInk && !stroke.manualTransform);
+      const ownedEllipses = new Set([...index.owner.keys(), ...document.wetStrokes].filter((stroke) => stroke.ellipseGrowthBound).map((stroke) => stroke.ellipseId).filter(Boolean));
+      const ellipses = index.primitives("ellipse").filter((stroke) => stroke.ellipse && (!stroke.preserveInk && !stroke.manualTransform || ownedEllipses.has(stroke.id)));
       if (!ellipses.length)
         return 0;
       const { saved, wet } = yield* document.ellipseGroupSteps(), grown = new Set, changes = [];
@@ -18788,11 +18933,12 @@ var require_engine = __commonJS((exports2, module2) => {
       if (this.document.captureInk || stroke.manualTransform)
         return;
       const index = this.document.content;
-      const ellipses = index.primitives("ellipse").filter((item) => item.id !== stroke.id && item.ellipse && !item.preserveInk && !item.manualTransform);
+      const ellipses = index.primitives("ellipse").filter((item) => item.id !== stroke.id && item.ellipse);
       if (!ellipses.length)
         return;
       if (meta.ellipseId && ellipses.some((item) => item.id === meta.ellipseId)) {
         stroke.ellipseId = meta.ellipseId;
+        stroke.ellipseGrowthBound = true;
         return;
       }
       if (stroke.points.some((point, index2) => index2 > 0 && point.move))
@@ -18800,12 +18946,15 @@ var require_engine = __commonJS((exports2, module2) => {
       const inside = ellipses.filter((item) => ellipseContainsPoint(item.ellipse, stroke.points[0])).sort((a, b) => a.ellipse.rx * a.ellipse.ry - b.ellipse.rx * b.ellipse.ry);
       if (inside.length) {
         stroke.ellipseId = inside[0].id;
+        stroke.ellipseGrowthBound = true;
         return;
       }
       const flow = writingContext(stroke, index.query(stroke.bbox, 8 * this.options.cellSize).map((item) => item.ellipseId && item.primitive === "wave" ? { ...item, primitive: undefined } : item), { ...this.options, canvas: this.document.canvas });
       const peer = flow.peers.filter((item) => !item.manualTransform && ellipses.some((ellipse) => ellipse.id === item.ellipseId)).sort((a, b) => b.createdAt - a.createdAt)[0];
-      if (peer)
+      if (peer) {
         stroke.ellipseId = peer.ellipseId;
+        stroke.ellipseGrowthBound = true;
+      }
     }
     addStroke(rawPoints, meta = {}) {
       this.applyPendingRecognition();
@@ -18981,11 +19130,10 @@ var require_engine = __commonJS((exports2, module2) => {
       stroke.startedAt = startedAt;
       if (meta.writingText)
         stroke.writingText = true;
-      const flow = writingContext(stroke, this.document.content.query(stroke.bbox, 8 * this.options.cellSize), {
-        ...this.options,
-        canvas: this.document.canvas,
-        symbolPair: (a, b) => this.symbolMatcher?.isSymbolPair(a, b)
-      });
+      const nearby = d.content.query(stroke.bbox, 8 * this.options.cellSize);
+      const writingOptions = { ...this.options, canvas: d.canvas, symbolPair: (a, b) => this.symbolMatcher?.isSymbolPair(a, b) };
+      const crossbars = crossbarPeers(stroke, nearby, writingOptions);
+      const flow = crossbars.length ? { text: true, peers: crossbars } : writingContext(stroke, nearby, writingOptions);
       const keepWriting = () => {
         for (const peer of flow.peers)
           if (!peer.writingText && d.content.owner.has(peer)) {
@@ -19005,6 +19153,21 @@ var require_engine = __commonJS((exports2, module2) => {
         record("stroke");
         return stroke;
       };
+      if (crossbars.length) {
+        const fitted = crossbars.filter((peer) => peer.primitive);
+        if (fitted.length) {
+          promote();
+          d.removeStrokes(fitted.map((s) => s.id), null, { preserveLinks: true });
+          for (const peer of fitted)
+            for (const source of peer.originalStrokes) {
+              d.addWetStroke({ ...source, writingText: true, ...peer.ellipseId ? { ellipseId: peer.ellipseId } : {} });
+            }
+          if (live)
+            require_cooperative().drain(require_live_fields().publishLegacy(d));
+          this.lastStrokeChange.nodesChanged = true;
+        }
+        return keepWriting();
+      }
       if (flow.text && flow.peers.some((peer) => peer.writingText) || stroke.writingText)
         return keepWriting();
       let curvesRejected = false;
@@ -19885,7 +20048,7 @@ var require_background_state = __commonJS((exports2, module2) => {
         byId.set(stroke.id, { ...metadata2, points: points2 });
         continue;
       }
-      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.recognitionPending === stroke.recognitionPending && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && cached.stroke.comment === stroke.comment && cached.stroke.sketch === stroke.sketch && equalValue(cached.stroke.ink, stroke.ink) && equalValue(cached.stroke.inkDynamics, stroke.inkDynamics) && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.manualTransform === stroke.manualTransform && cached.stroke.checkboxId === stroke.checkboxId && equalValue(cached.stroke.ellipseExclusions, stroke.ellipseExclusions) && equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) && equalValue(cached.stroke.originalStrokes, stroke.originalStrokes) && equalValue(cached.stroke.checkbox, stroke.checkbox) && equalValue(cached.stroke.symbol, stroke.symbol) && equalValue(cached.stroke.arrow, stroke.arrow)) {
+      if (cached && cached.version === versions.get(stroke.id) && cached.points === cached.stroke.points && cached.stroke.primitive === stroke.primitive && cached.stroke.barrier === stroke.barrier && cached.stroke.primitiveDraft === stroke.primitiveDraft && cached.stroke.pendingPrimitive === stroke.pendingPrimitive && cached.stroke.recognitionPending === stroke.recognitionPending && cached.stroke.writingText === stroke.writingText && cached.stroke.writingPending === stroke.writingPending && cached.stroke.preserveInk === stroke.preserveInk && sameColor(cached.stroke.color, stroke.color) && cached.stroke.comment === stroke.comment && cached.stroke.sketch === stroke.sketch && equalValue(cached.stroke.ink, stroke.ink) && equalValue(cached.stroke.inkDynamics, stroke.inkDynamics) && Boolean(cached.stroke.callout) === Boolean(stroke.callout) && sameColor(cached.stroke.callout?.color, stroke.callout?.color) && JSON.stringify(cached.stroke.originIds) === JSON.stringify(stroke.originIds) && cached.stroke.ellipseId === stroke.ellipseId && cached.stroke.ellipseGrowthBound === stroke.ellipseGrowthBound && cached.stroke.manualTransform === stroke.manualTransform && cached.stroke.checkboxId === stroke.checkboxId && equalValue(cached.stroke.ellipseExclusions, stroke.ellipseExclusions) && equalValue(cached.stroke.primitiveSources, stroke.primitiveSources) && equalValue(cached.stroke.originalStrokes, stroke.originalStrokes) && equalValue(cached.stroke.checkbox, stroke.checkbox) && equalValue(cached.stroke.symbol, stroke.symbol) && equalValue(cached.stroke.arrow, stroke.arrow)) {
         byId.set(stroke.id, cached.stroke);
         continue;
       }
@@ -21972,7 +22135,8 @@ var require_compact = __commonJS((exports2, module2) => {
     "inkDynamics",
     "writingText",
     "manualTransform",
-    "ellipseExclusions"
+    "ellipseExclusions",
+    "ellipseGrowthBound"
   ]);
   function eligible(s) {
     const { ink, inkDynamics: d } = s;

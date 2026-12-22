@@ -7,7 +7,7 @@ const {baseStrokeWidth}=require('../ink-style');
 // Unknown geometry and unfinished recognition must survive a Compact save
 // verbatim, including fields introduced by a newer editor.
 const ordinary=new Set(['id','points','bbox','createdAt','startedAt','originIds','color','ink','inkDynamics',
-  'writingText','manualTransform','ellipseExclusions']);
+  'writingText','manualTransform','ellipseExclusions','ellipseGrowthBound']);
 function eligible(s){
   const {ink,inkDynamics:d}=s;
   return Object.keys(s).every(k=>ordinary.has(k))&&(!s.originIds||Array.isArray(s.originIds))&&

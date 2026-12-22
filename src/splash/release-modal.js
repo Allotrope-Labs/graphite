@@ -90,7 +90,8 @@ function createReleaseModal(Modal, setIcon) {
       this.motionEl?.removeEventListener("animationend", this.animationHandler);
       this.closeInput?.destroy(); this.contentEl.empty();
       const after = this.afterClose; this.afterClose = null; after?.();
-      if (this.restoreSource && this.source?.isConnected && !this.source.closest("[hidden], [inert]")) this.source.focus({ preventScroll: true });
+      const source = this.source?.isConnected ? this.source : this.ownerView?.splashScreen?.newsButton(this.source?.dataset?.newsId);
+      if (this.restoreSource && source?.isConnected && !source.closest("[hidden], [inert]")) source.focus({ preventScroll: true });
     }
   };
 }

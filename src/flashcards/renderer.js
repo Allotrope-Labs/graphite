@@ -2,13 +2,13 @@ const { tr } = require("../../engine/i18n");
 const { bounds, overlaps, clipSegment, contains } = require("../../engine/flashcard-geometry");
 const { visualInk } = require("../../engine/stroke-selection");
 const { resolvesStroke } = require("../../engine/stroke-identity");
-const { baseStrokeWidth, effectiveStrokeColor, PEN_WIDTH_MAX } = require("../../engine/ink-style");
+const { baseStrokeWidth, assignedStrokeColor, effectiveStrokeColor, PEN_WIDTH_MAX } = require("../../engine/ink-style");
 const { STROKE_WIDTH_MAX } = require("../../engine/stroke-width-modifiers");
 const { sourceIndex, resolveAnchor } = require("../../engine/highlight-anchors");
 const { fragmentPolygons, polygonsBounds, compoundPath, HIGHLIGHT_COLOR, HIGHLIGHT_OPACITY } = require("../../engine/highlight-geometry");
 const { highlightPolygons } = require("../highlights/renderer");
 const { prepareStrokePath, inkPaintedBounds, handwritingStroke } = require("../ink-outline");
-const { resolveColor } = require("../colors/theme-palette");
+const { resolveColor, resolveCSSColor } = require("../colors/theme-palette");
 const { hash, particlesInRect, MAX_PARTICLES, ParticleCache } = require("./dust");
 const { progress, createRevealMask, revealContour, maskOpacity, dustMaskRadius, createMaskJob } = require("./reveal");
 const SVG_NS = "http://www.w3.org/2000/svg", XHTML_NS = "http://www.w3.org/1999/xhtml";
@@ -61,6 +61,8 @@ class FlashcardRenderer {
   strokeWidth(stroke) { return this.view.strokeWidth?.(stroke) ?? this.view.engine.widths?.width(stroke) ?? baseStrokeWidth(stroke); }
   strokeColor(stroke, computed) {
     if (computed && computed !== "none") return solidPaint(computed);
+    if (this.view.linkVisualIds?.has(stroke.id) && this.view.contentEl && !assignedStrokeColor(stroke))
+      return this.snapshot().linkColor ??= resolveCSSColor(this.view.contentEl, "var(--graphite-link-color, var(--link-color, var(--text-accent)))");
     const value = effectiveStrokeColor(stroke);
     return value && typeof value !== "string" && this.view.contentEl ? resolveColor(this.view.contentEl, value) : value;
   }
@@ -69,11 +71,12 @@ class FlashcardRenderer {
     // Re-sample a remounted element, without keeping an evicted SVG subtree
     // alive for the lifetime of the drawing. Unmounted ink uses model colors.
     const key = path || stroke, previous = styles.get(key);
-    if (!previous || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
+    const linked = this.view.linkVisualIds?.has(stroke.id);
+    if (!previous || previous.linked !== linked || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
       const style = this.style(path);
       // Palette weights describe settled ink, never an intermediate CSS fade.
       const outline = handwritingStroke(stroke);
-      styles.set(key, { ink: stroke.ink, color: stroke.color, width, stroke: this.strokeColor(stroke, outline ? style?.fill : style?.stroke),
+      styles.set(key, { ink: stroke.ink, color: stroke.color, width, linked, stroke: this.strokeColor(stroke, outline ? style?.fill : style?.stroke),
         strokeWidth: outline ? width : parseFloat(style?.strokeWidth) || width,
         opacity: stroke.comment === true ? .5 : 1 });
     }

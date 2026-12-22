@@ -12,6 +12,50 @@ function endpointsMeet(a,b) {
     .some(q=>Math.hypot(p.x-q.x,p.y-q.y)<=radius));
 }
 
+// A T meets the interior of its cap. An F meets the interior of its stem.
+// Check those junctions on pen coordinates, before snapping can move the
+// junction to an endpoint. Two sides meeting at a corner are still ambiguous.
+function crossbarPeers(stroke, nearby, options) {
+  const cell=options.cellSize||32;
+  if(extent(stroke)>8*cell || extent(stroke)<cell*.3)return [];
+  const recent=nearby.filter(s=>s.id!==stroke.id && s.createdAt<=start(stroke) &&
+    start(stroke)-s.createdAt<=FLOW_GAP_MS && !s.manualTransform && !s.preserveInk &&
+    (!s.primitive || (s.primitive==='line'||s.primitive==='angle') && s.originalStrokes?.length) &&
+    sameInkKind(stroke,s) && samePaperRegion(stroke,s,options.canvas))
+    .sort((a,b)=>b.createdAt-a.createdAt).slice(0,2);
+  if(!recent.length)return [];
+  const {simplifyPoints}=require('./primitives');
+  const lines=[];
+  for(const item of [stroke,...recent]){
+    if(extent(item)>8*cell)return [];
+    for(const source of item.originalStrokes || [item]){
+      const p=source.points;
+      if(!source.bbox || p.some(q=>q.move))return [];
+      const sample=p.length<=96?p:Array.from({length:96},(_,i)=>p[Math.round(i*(p.length-1)/95)]);
+      const vertices=simplifyPoints(sample,Math.max(1.5,extent(source)*.09));
+      if(vertices.length<2 || lines.length+vertices.length-1>3)return [];
+      for(let i=1;i<vertices.length;i++){
+        const a=vertices[i-1],b=vertices[i],dx=Math.abs(a.x-b.x),dy=Math.abs(a.y-b.y);
+        if(Math.min(dx,dy)>.3*Math.max(dx,dy))return [];
+        lines.push(dx>dy ? {left:Math.min(a.x,b.x),right:Math.max(a.x,b.x),y:(a.y+b.y)/2,width:dx} :
+          {top:a.y<b.y?a:b,bottom:a.y<b.y?b:a,height:dy});
+      }
+    }
+    if(item===stroke)continue;
+    const stem=lines.find(l=>l.height),bars=lines.filter(l=>l.width).sort((a,b)=>a.y-b.y);
+    if(!stem || bars.length!==lines.length-1 || stem.height<.65*cell ||
+      bars.some(b=>b.width<.22*stem.height || b.width>1.45*stem.height))continue;
+    const {top,bottom,height}=stem,[cap,mid]=bars;
+    if(!cap || Math.abs(cap.y-top.y)>.17*height)continue;
+    const peers=recent.slice(0,recent.indexOf(item)+1);
+    if(!mid && Math.min(top.x-cap.left,cap.right-top.x)>=.18*cap.width)return peers;
+    if(!mid || Math.abs(cap.left-top.x)>.22*height)continue;
+    const t=(mid.y-top.y)/height,x=top.x+t*(bottom.x-top.x);
+    if(t>=.25 && t<=.75 && Math.abs(mid.left-x)<=.22*height && mid.right>x+.16*height)return peers;
+  }
+  return [];
+}
+
 // Infer a writing run from actual spatial progression, not merely fast input.
 // Endpoint-connected box sides and isolated diagram strokes are not words.
 function writingContext(stroke, content, options = {}) {
@@ -85,4 +129,4 @@ function uncertainPrimitive(stroke, options = {}) {
   return extent(stroke)<(options.cellSize||32)*4;
 }
 
-module.exports={WRITING_SETTLE_MS,writingContext,markWriting,uncertainPrimitive};
+module.exports={WRITING_SETTLE_MS,writingContext,markWriting,uncertainPrimitive,crossbarPeers};

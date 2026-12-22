@@ -38,7 +38,8 @@ function symbolReplacement(strokes, match, box, cellSize) {
     startedAt: stroke.startedAt ?? stroke.createdAt - Math.max(0, (stroke.points.at(-1)?.t || 0) - (stroke.points[0]?.t || 0)),
     points: stroke.points.map(point => ({ ...point })) }));
   return require("./ink-style").inheritCanonicalInk({ id: strokes[0].id, originIds:originIds(strokes), createdAt: strokes.at(-1).createdAt, points, bbox: computeBBox(points),
-    ...(strokes[0].ellipseId&&strokes.every(stroke=>stroke.ellipseId===strokes[0].ellipseId)?{ellipseId:strokes[0].ellipseId}:{}),
+    ...(strokes[0].ellipseId&&strokes.every(stroke=>stroke.ellipseId===strokes[0].ellipseId)?{ellipseId:strokes[0].ellipseId,
+      ...(strokes.every(stroke=>stroke.ellipseGrowthBound)?{ellipseGrowthBound:true}:{})}:{}),
     ...(strokes[0].color ? { color: strokes[0].color } : {}),
     ...(isComment(strokes[0]) ? { comment: true } : {}),
     primitive: "symbol", symbol: { value: match.symbol, paths, originalStrokes: originals,

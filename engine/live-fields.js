@@ -133,7 +133,7 @@ function joinFields(d,index,group,incoming,retain) {
     index.indexReferences(node,index.references,true);
   }
   const all=group.concat(incoming),strokes=all.flatMap(n=>n.strokes);
-  const topology=inheritTopology(all);
+  const topology=inheritTopology(all,d.cellSize,d);
   const merged={id:primary.id,kind:all.some(n=>n.kind==='text')?'text':'drawing',strokes,
     bbox:bboxOfStrokes(strokes),createdAt:Math.min(...all.map(n=>n.createdAt??Date.now())),
     ...summarizeCluster(strokes,d.mergeOptions)};
@@ -175,6 +175,10 @@ function publish(d,stroke,retain=()=>{},promote=()=>{}) {
     stroke.recognitionPending=true;
   const adjacent=isFieldContent(stroke)?neighbours(d,stroke,index):[];
   const group=joinedFields(adjacent,index,d.separations),target=group[0],multiple=group.length>1;
+  if(stroke.primitive==='wave' && target){
+    const anchor=require('./tools/field-topology').waveTargetStroke(stroke,fieldContentStrokes(target),d.cellSize,d);
+    if(anchor)stroke.waveTargetStrokeId=anchor.id;
+  }
   // A protected owner may absorb fresh handwriting. Use the same part
   // selection as the batch merge, without re-clustering unrelated fields.
   const composite=target && (target.topology || target.autoMergeLocked || target.primitive ||
@@ -210,7 +214,7 @@ function publish(d,stroke,retain=()=>{},promote=()=>{}) {
   let delta;
   if(created){d.nodes.push(node);d.nodeIndex.set(node.id,node);}
   else if(!removed){
-    const topology=composite && inheritTopology([node,incoming]);
+    const topology=composite && inheritTopology([node,incoming],d.cellSize,d);
     if((!composite || node.topology && !stroke.primitive) && d.smoothingCells<=8 && d.blockingMaxGapCells<=48 &&
         (!index.byPrimitive.has('ellipse') || d.canExtendPastEllipses(node,stroke)))
       delta=extendField(d,node,stroke,raster,topology);
@@ -317,12 +321,15 @@ function* recognizeFields(engine,options) {
   let structural=false;
   for(const node of originals){
     const rest=remaining.get(node.id);
-    if(!node.strokes.some(s=>owners.has(s.id))){if(rest)next.push(rest);continue;}
+    // An assembly can finish in a retained shape, taking the incoming ID.
+    // Only the actual pending objects were detached for replay. Treating the
+    // updated shape as pending too would discard it along with the donor.
+    if(!node.strokes.some(s=>pending.has(s))){if(rest)next.push(rest);continue;}
     const raw=[],fitted=[];
     for(const s of node.strokes){
-      const result=owners.has(s.id)?replacements.get(s.id):s;
+      const result=pending.has(s)?replacements.get(s.id):s;
       if(!result){structural=true;continue;}
-      if(result.primitive && owners.has(s.id)){fitted.push(result);structural=true;}
+      if(result.primitive && pending.has(s)){fitted.push(result);structural=true;}
       else raw.push(result);
     }
     if(raw.length){

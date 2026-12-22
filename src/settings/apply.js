@@ -25,6 +25,10 @@ function applySettings(plugin, settings, paths) {
     ["viewportMode","smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia","quickEditEnabled"].some(key=>previous[key]!==settings[key]);
   let previewsChanged = JSON.stringify(previous?.appearance?.baseInk ?? null) !== JSON.stringify(settings.appearance?.baseInk ?? null);
   plugin.settings = settings; plugin.debugSettings = settings;
+  if (previous?.onlineContentEnabled !== settings.onlineContentEnabled) {
+    plugin.funding?.setEnabled(settings.onlineContentEnabled);
+    plugin.news?.setEnabled(settings.onlineContentEnabled);
+  }
   plugin.savedData = settings; plugin.symbolSettings = settings.symbols;
   plugin.confirmedPenSettings = settings.penSettings;
   const penChanged = !previous || !samePenSettings(settings.penSettings,previous.penSettings) || !samePenSettings(settings.penDefaults,previous.penDefaults);
