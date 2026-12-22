@@ -140,3 +140,28 @@ test('camera stamps are consumed once; visible paths and pins beat the budget, r
   expect(v.strokePaths.has('s0')).toBe(false);expect(v.strokePaths.has('s699')).toBe(false);
   scheduler.cancelWindowWork();
 });
+
+test('a tile miss cannot consume the SVG continuation or its eviction wake-up',()=>{
+  const {InkTiles,tilesFor}=require('../src/ink-tiles'),{RenderFrames}=require('../src/render-frames');
+  const v=scene(),scheduler=v.viewportScheduler,ink=scheduler.ink;
+  scheduler.mode='auto';v.viewportDiagnostics=false;ink.camera=null;
+  const frames=v.renderFrames=new RenderFrames(v.svg.ownerDocument.defaultView);
+  frames.period=4;
+  const box={minX:8000,minY:0,maxX:8400,maxY:100};
+  v.flashcards.layout=()=>({box,scroll:{},left:0,top:0});
+  const tiles=v.inkTiles=new InkTiles(v,'');tiles.bind(ink,'day');
+  // The camera has already requested a bitmap, but no worker reply arrives
+  // while the visible vectors, overscan and removals are being scheduled.
+  tiles.lastBox=box;tiles.dpr=1;tiles.dense=tiles.waiting=true;
+  tiles.inflight.set(1,{tile:tilesFor(box,1,4)[0]});
+  try{
+    v.flashcards.requestViewport();frames.flush(10);
+    expect(v.strokePaths.has('s0')).toBe(true);expect(v.strokePaths.has('s450')).toBe(true);
+    expect(frames.pending()).toBe(true);
+    for(let t=18;t<100&&frames.pending();t+=8)frames.flush(t);
+    const deadline=scheduler.wakeAt;expect(Number.isFinite(deadline)).toBe(true);
+    scheduler.cancelWindowWork();v.flashcards.requestViewport();frames.flush(deadline+10);
+    expect(v.strokePaths.has('s0')).toBe(false);expect(ink.budget.expiry.size).toBe(0);
+    expect(v.strokePaths.has('s450')).toBe(true);expect(frames.pending()).toBe(false);
+  }finally{scheduler.cancelWindowWork();tiles.reset();frames.dispose();}
+});

@@ -15,6 +15,7 @@ class SplashInputGate {
   get blocked() { return this.screen.blocksInput || this.contacts.size > 0; }
   consume(event) { event.preventDefault?.(); event.stopImmediatePropagation?.(); event.stopPropagation?.(); return true; }
   handle(event) {
+    if (!this.blocked && !this.tail) return false;
     if(this.parent.classList.contains('has-graphite-setup'))return false;
     const target = event.target, inPane = this.parent.contains(target), inScreen = this.screen.element.contains(target);
     if (event.type?.startsWith("key")) {
@@ -53,8 +54,12 @@ class SplashInputGate {
   }
   bind(remove = false) {
     const method = remove ? "removeEventListener" : "addEventListener";
+    // Only pointer contacts can start on the shield and finish outside the
+    // pane. Keep cancelable scrolling events off the host window.
+    for (const type of ["wheel", "touchstart", "touchmove", "touchend", "gesturestart", "gesturechange"])
+      this.parent[method](type, this.listen, { capture: true, passive: false });
     for (const type of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "pointerover", "pointerout", "lostpointercapture",
-      "click", "auxclick", "dblclick", "contextmenu", "wheel", "touchstart", "touchmove", "touchend", "gesturestart", "gesturechange", "dragstart", "keydown", "keypress", "keyup"])
+      "click", "auxclick", "dblclick", "contextmenu", "dragstart", "keydown", "keypress", "keyup"])
       this.win[method](type, this.listen, { capture: true, passive: false });
     this.win[method]("blur", this.blur, true);
     this.doc[method]("visibilitychange", this.visibility);

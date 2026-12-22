@@ -17,7 +17,6 @@ class PenPanel {
       event.preventDefault(); event.stopImmediatePropagation?.(); this.stopInertia();
       const scroll = this.scroller(event.target); if (scroll) scroll.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? scroll.clientHeight : 1);
     };
-    this.doc.addEventListener("wheel", this.wheel, { capture: true, passive: false });
   }
   create(parent, label) {
     finishMenuMotion(parent);
@@ -25,6 +24,7 @@ class PenPanel {
     this.session = { parent, document: this.view.engine.document }; this.composing = false; this.positioned = false;
     this.view.beginnerHint?.invalidate();
     this.element = this.doc.createElement("div"); this.element.className = "graphite-pen-panel";
+    this.element.addEventListener("wheel", this.wheel, { capture: true, passive: false });
     this.element.setAttribute("role", "dialog"); this.element.setAttribute("aria-label", label); this.element.setAttribute("data-graphite-ui", "true"); this.element.tabIndex = -1;
     this.doc.body.appendChild(this.element);
     this.navigation = this.node("div", "graphite-picker-heading");
@@ -158,7 +158,6 @@ class PenPanel {
   destroy() {
     this.destroying = true; this.close(); this.clearExits(); this.motionPreference?.removeEventListener?.("change", this.onMotion);
     for (const [type, handler] of this.events) this.doc.removeEventListener(type, handler, true);
-    this.doc.removeEventListener("wheel", this.wheel, true);
   }
 }
 module.exports = { PenPanel };

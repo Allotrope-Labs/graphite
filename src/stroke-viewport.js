@@ -1,9 +1,9 @@
 const {StrokeSpatialIndex}=require('../engine/stroke-selection');
 const {inkPaintedBounds}=require('./ink-outline');
 const {NodeViewport}=require('./node-viewport');
+const {validViewport}=require('./render-frames');
 const modes=new Set(['full','nodes','strokes-shadow','strokes','auto']);
 const touches=(a,b,p=0)=>a.minX<=b.maxX+p&&a.maxX>=b.minX-p&&a.minY<=b.maxY+p&&a.maxY>=b.minY-p;
-const valid=b=>b&&[b.minX,b.minY,b.maxX,b.maxY].every(Number.isFinite)&&b.maxX>b.minX&&b.maxY>b.minY;
 const same=(a,b)=>a===b||!!a&&!!b&&a.length===b.length&&a.every((x,i)=>x===b[i]);
 const distance=(box,b)=>Math.max(0,box.minX-b.maxX,b.minX-box.maxX,box.minY-b.maxY,b.minY-box.maxY);
 
@@ -72,7 +72,7 @@ const specialInk=s=>!!(s.comment||s.sketch||s.callout||s.icon||s.iconPaths||s.pa
 function paintBox(stroke,width){
   const b=inkPaintedBounds(stroke,width),p=4.012;
   const box={minX:b.minX-p,minY:b.minY-p,maxX:b.maxX+p,maxY:b.maxY+p};
-  if(!valid(box))throw Error('Invalid ink bounds');
+  if(!validViewport(box))throw Error('Invalid ink bounds');
   return box;
 }
 
@@ -132,7 +132,7 @@ class StrokeViewport {
       this.points<=residentLimit.points && this.characters<=residentLimit.characters;
   }
   query(view,box,extra,mode,now=performance.now(),budget=null){
-    if(!valid(box)||!(view.zoom>0))return this.lastPlan;
+    if(!validViewport(box)||!(view.zoom>0))return this.lastPlan;
     const zoom=view.zoom,margin=160/zoom,keep=256/zoom;
     const active=new Set(this.index.query(box,margin));
     let points=0,weight=0;
@@ -256,6 +256,19 @@ class ViewportScheduler {
     this.currentBudget=null;
     const all=this.document.nodes;
     if(!this.nodes)return {nodes:all,groups:null};
+    // A display:none pane has no destination. Keep its last window on a
+    // camera notification; on a model replacement retire stale DOM instead.
+    // Neither case should fall through to the full-document fallback.
+    if(!validViewport(box)){
+      this.cancelWindowWork();
+      view.cameraStamp=undefined;
+      if(cameraOnly)return null;
+      if(this.ink){
+        this.ink.previous.clear();this.ink.budget?.expiry.clear();
+        this.ink.camera=this.ink.lastPlan=null;
+      }
+      return {nodes:[],groups:null};
+    }
     // A pinned selection can cause syncNodeWindow to reorder its working set.
     if(this.resident())return {nodes:all.slice(),groups:null};
     const stamp=view.cameraStamp??view.cameraTime?.()??performance.now();

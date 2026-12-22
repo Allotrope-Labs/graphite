@@ -39,7 +39,6 @@ class StrokeTagPicker {
         scroll.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? scroll.clientHeight : 1);
       }
     };
-    this.doc.addEventListener("wheel", this.wheel, { capture: true, passive: false });
   }
   fromEllipse(shape) {
     const sourceIds = ellipseSelection(this.view, shape);
@@ -65,6 +64,7 @@ class StrokeTagPicker {
     this.view.beginnerHint?.invalidate();
     if (ellipseId || parent && parent === this.view.alternativeMenu?.menuEl) this.view.alternativeMenu.pinned = true;
     const el = this.element = this.doc.createElement("div"); el.className = this.pickerClass();
+    el.addEventListener("wheel", this.wheel, { capture: true, passive: false });
     el.setAttribute("role", "dialog"); el.setAttribute("aria-label", tr("Теги выбранных штрихов", "Tag selected strokes"));
     el.setAttribute("data-graphite-ui", "true");
     el.tabIndex = -1;
@@ -485,7 +485,6 @@ class StrokeTagPicker {
   destroy() {
     this.destroying = true; this.motionPreference?.removeEventListener?.("change", this.motionChanged);
     this.close(); for (const [type, handler] of this.events) this.doc.removeEventListener(type, handler, true);
-    this.doc.removeEventListener("wheel", this.wheel, true);
   }
 }
 module.exports = { StrokeTagPicker, ellipseSelection };

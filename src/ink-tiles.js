@@ -117,9 +117,7 @@ class InkTiles {
     if(previous&&ink&&previous.document===ink.document&&theme===this.theme&&this.cache.items.size){
       // Full render after erasure, editing or history: retain only tiles for
       // which the same geometry and style inputs occur in the same order.
-      this.hide(false);previous.invalidate=null;
-      this.preparing=null;this.queue.clear();
-      for(const job of this.inflight.values())job.cancelled=true;
+      this.suspend();previous.invalidate=null;
       for(const [k,{tile}] of this.cache.items){
         const records=this.records(ink,tile);
         if(!tile.tokens||records.length!==tile.tokens.length||records.some((r,i)=>this.token(r)!==tile.tokens[i]))this.cache.remove(k);
@@ -157,17 +155,35 @@ class InkTiles {
     this.exact=false;this.target=null;
     this.afterMotion();return true;
   }
+  invalidateTheme(theme){
+    this.theme=theme;
+    // The worker and path tokens are still valid. Only the packed colors
+    // and completed bitmaps belong to the old palette.
+    this.discardTiles();
+  }
+  suspend(){
+    // A hidden pane needs neither a replacement SVG window nor a speculative
+    // strip. Keep completed tiles and the worker available for the next pan.
+    this.hide(false);
+    this.preparing=null;this.queue.clear();this.lastBox=null;
+    for(const job of this.inflight.values())job.cancelled=true;
+    if(this.frame)this.view.renderFrames.cancel(this.frame);
+    this.frame=null;
+  }
   invalidate(box,append,changed){
     // Relocation can edit interior samples in place, leaving both their
     // array identity and the painted bounds unchanged. Retire Path2D too.
     if(changed)this.tokens.delete(changed);
+    if(!box)this.tokens=new WeakMap();
+    this.discardTiles(box,append);
+  }
+  discardTiles(box,append){
     if(!append||!this.stage(append))this.hide();
     this.cache.invalidate(box);
     if(!box)this.base=null;
     if(this.preparing&&(!box||overlaps(this.preparing.tile.box,box)))this.preparing=null;
     for(const job of this.inflight.values())if(!box||overlaps(job.tile.box,box))job.cancelled=true;
     this.queue.clear();
-    if(!box)this.tokens=new WeakMap();
   }
   reset(restore=true){
     this.releaseZoom();
@@ -386,6 +402,10 @@ class InkTiles {
     const waiting=this.waiting&&box&&last&&!moved&&box.maxX===last.maxX&&box.maxY===last.maxY&&
       this.dpr===(this.win.devicePixelRatio||1)&&(this.queue.size||this.preparing||this.inflight.size);
     if(waiting&&!this.view.zoomPreview&&!this.view.drawing){
+      // A stationary frame can be the scheduler's only chance to finish a
+      // partial SVG window or retire its old paths. Tile replies don't retry it.
+      const budget=this.view.viewportScheduler.currentBudget;
+      if(budget?.deferred||budget?.expiry.size)return false;
       // Keep a complete SVG window stable until it really needs new ink.
       return this.ink.index.query(box).every(r=>this.view.strokePaths.has(r.stroke.id));
     }

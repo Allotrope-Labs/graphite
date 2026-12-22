@@ -231,7 +231,7 @@ test("splash blocks wheel, canvas keys, HUD and the complete first mouse/right/p
     let gate; const h = harness({ onStateChange: () => gate?.sync() }), canvas = h.parent.appendChild(h.doc.createElement("div"));
     gate = new SplashInputGate(h.parent, h.screen, { targets: () => [canvas], onDismiss: () => h.screen.update({ visible: false }) });
     expect(canvas.inert).toBe(true); expect(gate.veil.hidden).toBe(false);
-    expect(h.win.emit("wheel", { target: gate.veil, deltaY: 40 }).defaultPrevented).toBe(true);
+    expect(h.parent.emit("wheel", { target: gate.veil, deltaY: 40 }).defaultPrevented).toBe(true);
     expect(h.win.emit("keydown", { target: h.doc.body, key: " ", code: "Space" }).defaultPrevented).toBe(true);
     expect(h.win.emit("keydown", { target: h.doc.body, key: "Tab" }).defaultPrevented).toBeUndefined();
     const source = h.screen.canvasButtons.get("a4-grid");
@@ -243,6 +243,7 @@ test("splash blocks wheel, canvas keys, HUD and the complete first mouse/right/p
     expect(h.win.emit("pointermove", { ...pointer, clientX: 80 }).defaultPrevented).toBe(true);
     expect(h.win.emit("pointerup", { ...pointer, buttons: 0 }).defaultPrevented).toBe(true);
     expect(gate.blocked).toBe(false); expect(canvas.inert).toBeUndefined(); expect(gate.veil.hidden).toBe(true);
+    expect(h.parent.emit("wheel", { target: canvas, deltaY: 40 }).defaultPrevented).toBeUndefined();
     expect(h.win.emit(button === 2 ? "contextmenu" : "click", pointer).defaultPrevented).toBe(true);
     expect(h.win.emit("pointerdown", { ...pointer, target: canvas }).defaultPrevented).toBeUndefined();
     expect(h.actions).toHaveLength(0); gate.destroy(); h.screen.destroy();
@@ -261,8 +262,10 @@ test("input gate stays local to its pane, leaves modals usable and releases the 
   const next = fixture(), adopt = el => { el.ownerDocument = next.doc; for (const child of el.children) adopt(child); };
   adopt(h.parent); gate.syncDocument(); h.screen.syncDocument();
   expect(h.win.listenerCount()).toBe(0); expect(h.doc.listenerCount()).toBe(0);
-  expect(next.win.emit("wheel", { target: gate.veil }).defaultPrevented).toBe(true);
+  expect(next.win.listeners.get("wheel")?.size || 0).toBe(0);
+  expect(h.parent.emit("wheel", { target: gate.veil }).defaultPrevented).toBe(true);
   gate.destroy(); h.screen.destroy(); expect(next.win.listenerCount()).toBe(0); expect(next.doc.listenerCount()).toBe(0);
+  expect(h.parent.listenerCount()).toBe(0);
 });
 
 test("element blur cannot release a dismissing contact; actual window blur or hidden document does", () => {

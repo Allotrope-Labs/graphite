@@ -389,6 +389,20 @@ test("flashcard caches invalidate for saved ink, handwriting dynamics, highlight
   }
 });
 
+test("flashcard textures survive SVG window eviction but distinguish missing paths and changed paints", () => {
+  const { renderer, view, add, texture } = textureFixture({ raster: true });
+  const stroke = add("remounted-answer", 20);
+  renderer.style = element => element?.style;
+  const mount = fill => view.strokePaths.set(stroke.id, {style:{fill}});
+  const missing = texture();
+  mount("#d05040"); const mounted = texture(); expect(mounted).not.toBe(missing);
+  const first = view.strokePaths.get(stroke.id);
+  view.strokePaths.clear(); mount("#d05040");
+  expect(texture()).toBe(mounted); expect(mounted.signature).not.toContain(first);
+  mount("#22aa44"); const recolored = texture();
+  expect(recolored).not.toBe(mounted); expect(recolored.palette.dominant[0]).toBe("rgb(34,170,68)");
+});
+
 test("flashcard highlighter sampling uses visible active coverage once before handwriting", () => {
   const { highlightsPath } = require("../src/highlights/renderer"), { HIGHLIGHT_COLOR } = require("../engine/highlight-geometry");
   const { renderer, view, engine, add, texture, paths, prepareStrokePath } = textureFixture({ raster: true }), stroke = add("over-highlight", 20);

@@ -2310,7 +2310,7 @@ describe("shared color picker", () => {
     picker.pointer(event("pointermove", row, 30, 140)); picker.pointer(event("pointerup", row, 30, 140));
     const released = picker.roles.scrollTop; tick(16);
     expect(picker.roles.scrollTop).toBeGreaterThan(released); expect(saves()).toBe(0);
-    picker.onWheel({ target: row, deltaY: 1, deltaMode: 1, preventDefault() {}, stopImmediatePropagation() {} });
+    picker.element.events.wheel({ target: row, deltaY: 1, deltaMode: 1, preventDefault() {}, stopImmediatePropagation() {} });
     expect(picker.scrollFrame).toBeNull(); expect(picker.scrollTrack.hidden).toBe(false);
     expect([view.scrollEl.scrollLeft, view.scrollEl.scrollTop]).toEqual(camera); expect(view.engine.history.undoCount).toBe(0);
   });
@@ -2535,7 +2535,7 @@ describe("shared color picker", () => {
   test("theme notifications coalesce, ignore unchanged colors and never save; native field Undo stays local", () => {
     const { view, picker, tick, saves } = setup();
     const before = view.getViewData(), count = view.engine.history.undoCount; let renders = 0;
-    const render = view.renderAll.bind(view); view.renderAll = () => { renders++; render(); };
+    const refresh = picker.refreshTheme.bind(picker); picker.refreshTheme = () => { renders++; refresh(); };
     view.requestThemeRefresh(); view.requestThemeRefresh(); tick(); expect(renders).toBe(1);
     view.requestThemeRefresh(); tick(); expect(renders).toBe(1);
     expect(view.getViewData()).toBe(before); expect(saves()).toBe(0); expect(view.engine.history.undoCount).toBe(count);
@@ -12856,6 +12856,79 @@ function zoomHarness(mode = "a4-grid") {
   return result;
 }
 
+describe("virtualized panes and theme changes", () => {
+  function sheet(mode = "auto") {
+    const h = zoomHarness(), {view, document: doc} = h, cards = h.attachFlashcards();
+    const scroll = view.scrollEl, d = view.engine.document;
+    view.viewportMode = mode; view.setSurfaceHeight(18000);
+    scroll.getBoundingClientRect = () => ({left:40, top:60, right:40 + scroll.clientWidth, bottom:60 + scroll.clientHeight});
+    let red = "#ff0000";
+    doc.defaultView.getComputedStyle = () => ({color:"#222222", getPropertyValue: key => key === "--color-red" ? red : "#222222"});
+    for (let i = 0; i < 280; i++) {
+      const y = 60 * i + 40;
+      const strokes = [100, 200].map(x => d.createStroke([{x,y}, {x:x+12,y:y+10}], {id:`s${i}-${x}`}));
+      strokes[0].color = {kind:"theme",role:"red"};
+      d.addNode({id:`n${i}`, kind:"drawing", bbox:{minX:100, minY:y, maxX:212, maxY:y+10}, strokes});
+    }
+    d.rebuildIndexesAndGrid(); view.renderAll(); h.tick();
+    return {...h, cards, scroll, theme(value) { red = value; view.requestThemeRefresh(); h.tick(); }};
+  }
+
+  for (const mode of ["auto", "nodes", "strokes"]) test(`${mode}: empty pane keeps its window on blur and never expands on a hidden reload`, () => {
+    const {view, scroll, cards, tick, frames} = sheet(mode);
+    const size = view.renderedNodes.size, first = view.strokePaths.get("s0-100");
+    expect(size).toBeLessThan(40); expect(first).toBeDefined();
+    scroll.clientWidth = 0; view.onWindowBlur(); view.onViewportResize(); tick();
+    expect(view.renderedNodes.size).toBe(size); expect(view.strokePaths.get("s0-100")).toBe(first);
+    scroll.clientHeight = 0; view.renderAll(); cards.requestViewport(); tick();
+    expect(view.renderedNodes.size).toBeLessThan(40); expect(view.strokePaths.size).toBeLessThan(80);
+    expect(frames.size).toBe(0);
+    scroll.scrollTop = 6000; scroll.clientWidth = 800; scroll.clientHeight = 600;
+    view.onViewportResize(); tick();
+    expect(view.strokePaths.has("s100-100")).toBe(true); expect(view.strokePaths.has("s0-100")).toBe(false);
+    expect(view.renderedNodes.size).toBeLessThan(50); expect(view.pathCache.size).toBe(view.strokePaths.size);
+  });
+
+  test("hidden theme notifications wait for a usable pane and apply only the latest palette", () => {
+    const {view, scroll, cards, theme, tick, frames} = sheet();
+    const scheduler = view.viewportScheduler, path = view.strokePaths.get("s0-100"), rev = cards.renderer.themeRevision;
+    scroll.clientHeight = 0; view.onViewportResize(); view.onWindowBlur();
+    for (const color of ["", "#dd3355", ""]) theme(color);
+    expect(cards.renderer.themeRevision).toBe(rev); expect(frames.size).toBe(0);
+    expect(view.strokePaths.size).toBeLessThan(80);
+    scroll.clientHeight = 600; view.onViewportResize(); tick(); tick();
+    expect(cards.renderer.themeRevision).toBe(rev+1); expect(view.viewportScheduler === scheduler).toBe(true);
+    expect(view.strokePaths.get("s0-100")).toBe(path);
+    expect(path.style["--graphite-stroke-color"]).toBe("var(--text-normal)");
+    expect(cards.suspended).toBe(true); expect(frames.size).toBe(0);
+  });
+
+  test("visible theme changes recolor mounted ink without rebuilding geometry or losing a pinned stroke", () => {
+    const {view, cards, theme} = sheet();
+    const scheduler = view.viewportScheduler, path = view.strokePaths.get("s0-100"), d = path.getAttribute("d");
+    const release = scheduler.ink.pin("selection", ["s270-100"]); cards.updateViewport();
+    const pinned = view.strokePaths.get("s270-100"); expect(pinned).toBeDefined();
+    for (const color of ["", "#2222ff", "", "#dd3355"]) {
+      theme(color);
+      expect(view.viewportScheduler === scheduler).toBe(true);
+      expect(view.strokePaths.get("s270-100")).toBe(pinned); expect(view.strokePaths.get("s0-100")).toBe(path);
+      expect(path.getAttribute("d")).toBe(d);
+      for (const el of [path, pinned]) expect(el.style["--graphite-stroke-color"]).toBe(color ? "var(--color-red, var(--text-normal))" : "var(--text-normal)");
+    }
+    release(); cards.updateViewport(); expect(view.strokePaths.has("s270-100")).toBe(false);
+  });
+
+  test("wheel over an open shape menu belongs to that menu, not the canvas", () => {
+    const {view, attachAlternative, event, tick} = zoomHarness(), menu = attachAlternative();
+    menu.isOpen = true; view.smoothScroll = true; view.setSurfaceHeight(6000);
+    let prevented = false, stopped = false;
+    view.onWheel({...event(100,100,"wheel"), target:menu.menuEl.createDiv(), deltaY:120,
+      preventDefault(){prevented=true;}, stopImmediatePropagation(){stopped=true;}, stopPropagation(){}});
+    tick(1000);
+    expect([prevented, stopped, view.scrollEl.scrollTop]).toEqual([true, true, 0]);
+  });
+});
+
 describe('offline input replay',()=>{
   const {replay}=require('./input-replay');
   const start=()=>{
@@ -15780,6 +15853,37 @@ describe("canvas zoom", () => {
       view.abortActiveStroke(); expect(frames.size).toBe(0);
     }
   });
+
+  for (const smooth of [true, false]) for (const split of [false, true]) {
+    test(`${smooth ? "smooth" : "native"} wheel after blur loads distant ink and restores the first page in ${split ? "a neighboring" : "the active"} pane`, () => {
+      const {view, event, tick, frames, attachFlashcards, document} = zoomHarness();
+      const cards = attachFlashcards(), {RenderFrames} = require("../src/render-frames");
+      view.renderFrames = new RenderFrames(document.defaultView);
+      view.smoothScroll = smooth; view.viewportMode = "strokes"; view.setSurfaceHeight(6000);
+      for (const [id, y] of [["first", 100], ["distant", 2500]])
+        view.engine.addStroke([{x:100,y}, {x:160,y:y+10}], {id, preserveInk:true});
+      view.engine.compileWetStrokes(); view.renderAll();
+      const mounted = id => view.nodeGroup.contains(view.strokePaths.get(id));
+      expect(mounted("first")).toBe(true); expect(mounted("distant")).toBe(false);
+      if (split) view.app.workspace.activeLeaf = {};
+      const active = view.app.workspace.activeLeaf;
+      view.onWindowBlur();
+      const wheel = deltaY => {
+        let prevented = false;
+        view.onWheel({...event(440,300,"wheel"), deltaY, preventDefault(){prevented=true;}, stopPropagation(){}});
+        if (!prevented) { view.scrollEl.scrollTop += deltaY; view.onCameraScroll(); }
+        tick(1200);
+      };
+      wheel(2400);
+      expect(view.scrollEl.scrollTop).toBe(2400);
+      expect(mounted("distant")).toBe(true); expect(mounted("first")).toBe(false);
+      wheel(-2400);
+      expect(view.scrollEl.scrollTop).toBe(0);
+      expect(mounted("first")).toBe(true); expect(mounted("distant")).toBe(false);
+      expect(view.app.workspace.activeLeaf).toBe(active);
+      expect(cards.suspended).toBe(true); expect(frames.size).toBe(0);
+    });
+  }
 
   test("wheel scrolling eases across fractional pixels, handles all delta units and supports horizontal motion", () => {
     for (const mode of ["a4-grid","free-dots"]) for (const deltaMode of [0,1,2]) {

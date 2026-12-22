@@ -147,6 +147,32 @@ test('invalidated and terminated worker replies are closed instead of displayed'
   expect(worker.stopped).toBe(true);
 });
 
+test('a theme change restores SVG, retires old pixels and accepts no stale worker replies',()=>{
+  const {ink,tiles,send,sent,show,restored,timers}=fixture(),worker=send();show();
+  const token=tiles.token(ink.records.get('a')),previous=tiles.cache.items.values().next().value.bitmap;
+  tiles.invalidateTheme('night');
+  expect(restored).toEqual([box]);expect(previous.closed).toBe(1);expect(tiles.base).toBeNull();
+  expect(tiles.queue.size).toBe(0);expect(tiles.theme).toBe('night');
+  for(const {id} of sent){
+    const image=bitmap();worker.onmessage({data:{id,bitmap:image}});expect(image.closed).toBe(1);
+  }
+  expect(tiles.token(ink.records.get('a'))).toBe(token);expect(tiles.worker).toBe(worker);
+  expect([timers.size,tiles.inflight.size,tiles.cache.items.size]).toEqual([0,0,0]);tiles.reset();
+});
+
+test('a hidden pane stops packing tiles and resumes from the existing cache',()=>{
+  const {tiles,frames,sent,show,restored,timers,view}=fixture();show();
+  const [here,next]=tilesFor({...box,maxX:1024},1,2);
+  tiles.request([here,next],[]);
+  expect(frames.size).toBe(1);expect(tiles.queue.size).toBe(1);
+  tiles.suspend();
+  expect([frames.size,timers.size,tiles.queue.size,restored.length,sent.length]).toEqual([0,0,0,0,0]);
+  expect(tiles.cache.items.has(here.key)).toBe(true);
+  tiles.request([here,next],[]);
+  expect([...tiles.queue.keys()]).toEqual([next.key]);expect(view.renderFrames.pending()).toBe(true);
+  tiles.reset();expect(frames.size).toBe(0);
+});
+
 test('worker timeout restores the current SVG before discarding the underlay',()=>{
   const {tiles,view,send,show,restored,timers}=fixture(),worker=send();show();
   const canvas=tiles.canvas;timers.values().next().value();

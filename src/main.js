@@ -652,11 +652,6 @@ class GraphiteView extends (FileView || TextFileView) {
       if (this.widthSession && this.isPanPointer(event)) this.handleAlternativePointer(event);
       else this.alternativeMenu?.handlePointer(event);
     }, { capture: true });
-    this.registerCanvasEvent("document", "wheel", event => {
-      if (this.alternativeMenu?.isOpen && this.alternativeMenu.menuEl.contains(event.target)) {
-        event.preventDefault(); event.stopImmediatePropagation?.();
-      }
-    }, { capture: true, passive: false });
     this.registerCanvasEvent("document","pointerdown",event=>{
       if(this.strokeLinks?.menu&&this.isPanPointer(event))this.handleAlternativePointer(event);
       else this.strokeLinks?.menuPointer(event);
@@ -703,7 +698,10 @@ class GraphiteView extends (FileView || TextFileView) {
     this.registerCanvasEvent("window", "blur", () => this.onWindowBlur());
     this.registerCanvasEvent('document','visibilitychange',()=>{
       if (this.canvasInputDocument.hidden) this.onWindowBlur();
-      else this.syncQuickSetup();
+      else {
+        if (this.themeRefreshPending) this.requestThemeRefresh();
+        this.syncQuickSetup();
+      }
     });
     this.registerCanvasEvent("window", "focus", () => this.flashcards?.resume());
     this.registerCanvasEvent("window", "resize", () => { this.smoothingPanel?.reset(); this.onViewportResize(); });
@@ -1320,9 +1318,10 @@ class GraphiteView extends (FileView || TextFileView) {
     const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     const dpr=this.scrollEl.ownerDocument?.defaultView?.devicePixelRatio||1;
+    if (width && height && this.themeRefreshPending) this.requestThemeRefresh();
     if (this.viewportSize?.width === width && this.viewportSize?.height === height && this.viewportDpr===dpr) return;
     this.viewportDpr=dpr;
-    this.inkTiles?.hide();
+    this.inkTiles?.hide(!!width && !!height);
     this.touch.reset();
     this.hardwareEraser?.cancel();
     this.flushPanScroll();
@@ -1344,6 +1343,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.flashcards?.requestViewport();
     this.stopSmoothNavigation();
     this.stopPanInertia();
+    if (!width || !height) return;
     this.updateHorizontalBounds();
     this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x,
       this.scrollEl.scrollTop - this.cameraOffset.y);
@@ -1522,8 +1522,13 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   onWheel(event) {
-    this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
+    // The shape menu lives inside scrollEl. Handle it in this capture phase
+    // instead of making wheel dispatch blocking across the entire workspace.
+    if (this.alternativeMenu?.isOpen && this.alternativeMenu.menuEl.contains(event.target)) {
+      event.preventDefault(); event.stopImmediatePropagation?.(); return;
+    }
+    this.rememberCursorPosition(event);
     if (this.inputBlocked(true)) return;
     if (this.hardwareEraser.active) { event.preventDefault();return; }
     this.touch.interrupt();
@@ -1545,7 +1550,9 @@ class GraphiteView extends (FileView || TextFileView) {
       return;
     }
     this.stopSmoothZoom({panning:true});
-    if (!this.smoothScroll || !this.canAnimateNavigation()) {
+    // A wheel event over a neighboring pane need not activate it. Only
+    // intercept native scrolling if the animation can actually run there.
+    if (!this.smoothScroll || !this.navigationActive()) {
       this.stopWheelScroll();
       const speed = this.preferences?.scrollSpeed || 1;
       if (speed !== 1) { event.preventDefault(); this.panBy(-(event.deltaX || 0)*unit*speed,-delta*speed); }
@@ -1881,18 +1888,47 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   requestThemeRefresh() {
-    if (this.colorThemeFrame != null) return;
+    if (this.colorThemeFrame != null || this.closing) return;
     const win = this.contentEl.ownerDocument.defaultView;
     this.colorThemeFrame = win.requestAnimationFrame(() => {
-      this.colorThemeFrame = null; if (!this.ready) return;
+      this.colorThemeFrame = null; if (!this.ready || this.closing) return;
+      // CSS notifications are workspace-wide. Sample the final palette in
+      // the pane's own document once it has a layout again, without polling.
+      this.themeRefreshPending = this.contentEl.ownerDocument.hidden || !this.scrollEl.clientWidth || !this.scrollEl.clientHeight;
+      if (this.themeRefreshPending) return;
       invalidateThemeColors(); const key = themeKey(this.contentEl);
       if (key === this.colorThemeKey) return;
       this.colorThemeKey = key;
       this.colorPicker?.refreshTheme();
       if (this.smoothingPanel?.colorPicker !== this.colorPicker) this.smoothingPanel?.colorPicker?.refreshTheme();
       this.strokeLinks?.hideHover();
-      this.flashcards?.renderer.invalidateTheme(); this.renderAll();
+      this.refreshThemeInk();
     });
+  }
+
+  refreshThemeInk() {
+    // Theme roles can appear or disappear, changing their CSS fallback. Keep
+    // the camera, pinned strokes, spatial indexes and ordinary path geometry.
+    this.inkTiles?.invalidateTheme(this.colorThemeKey);
+    const layered = new Set();
+    for (const [id, rendered] of this.renderedNodes) {
+      if (rendered.showText || rendered.commentBatches.length) {
+        const node = this.engine.document.nodeIndex.get(id);
+        if (node) layered.add(node);
+      } else {
+        for (const {path, stroke} of rendered.entries) this.styleStrokeColor(path, stroke);
+      }
+    }
+    this.refreshMountedFields(layered);
+    for (const stroke of this.engine.getWetStrokes()) {
+      const path = this.strokePaths.get(stroke.id);
+      if (path) this.styleStrokeColor(path, stroke);
+    }
+    if (this.activePath && this.activeInk) this.styleStrokeColor(this.activePath, this.activeInk);
+    if (this.calloutLayer) this.syncCallouts(this.toolHost?.livePreview);
+    if (this.toolHost?.mode) this.toolHost.render();
+    if (this.engine.document.markdownEmbeds.length) this.markdownEmbeds?.sync();
+    this.flashcards?.renderer.invalidateTheme();
   }
 
   refreshColors() {
@@ -2584,7 +2620,11 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     const {same}=require('./stroke-viewport');
     let nodes=d.nodes,groups=null;
-    if(window)try{({nodes,groups}=this.viewportScheduler.plan(this,box,extra,!full&&!changed&&!extra.length));}
+    if(window)try{
+      const plan=this.viewportScheduler.plan(this,box,extra,!full&&!changed&&!extra.length);
+      if(!plan)return;
+      ({nodes,groups}=plan);
+    }
     catch(error){
       this.inkTiles?.reset(false);
       console.warn('Graphite: viewport fallback',error);this.nodeViewport=this.viewportScheduler=null;

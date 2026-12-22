@@ -35,7 +35,6 @@ class ColorPicker {
       list.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? list.clientHeight : 1);
       this.updateScrollIndicator();
     };
-    this.doc.addEventListener("wheel", this.onWheel, { capture: true, passive: false });
   }
   el(tag, cls, text, parent) { const el = this.doc.createElement(tag); if (cls) el.className = cls; if (text) el.textContent = text; parent?.appendChild(el); return el; }
   button(text, action, parent, cls = "graphite-alternative-slot") {
@@ -136,6 +135,7 @@ class ColorPicker {
   }
   createSurface(context) {
     const element = this.element = this.el("div", "graphite-color-picker");
+    element.addEventListener("wheel", this.onWheel, { capture: true, passive: false });
     element.tabIndex = -1;
     const label = context.label || (context.strokeId ? tr("Заливка", "Fill") : tr("Цвет штрихов", "Stroke color"));
     element.setAttribute("role", "dialog"); element.setAttribute("aria-label", label); element.setAttribute("data-graphite-ui", "true");
@@ -628,7 +628,6 @@ class ColorPicker {
     this.motionPreference?.removeEventListener?.("change", this.onMotion);
     for (const name of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"]) this.doc.removeEventListener(name, this.onPointer, true);
     this.win.removeEventListener("blur", this.onBlur);
-    this.doc.removeEventListener("wheel", this.onWheel, true);
   }
   releasePreferenceSurface() {
     const surface = this.preferenceSurface; if (!surface) return;

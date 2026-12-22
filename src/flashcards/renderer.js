@@ -55,7 +55,7 @@ class FlashcardRenderer {
   snapshot() {
     if (this.content) return this.content;
     const engine = this.view.engine;
-    return this.content = { index:engine.document.content, visible:new Set(), styles:new Map(),
+    return this.content = { index:engine.document.content, visible:new Set(), styles:new WeakMap(),
       nodes: engine.getNodes().filter(node => node.renderMode === "text") };
   }
   strokeWidth(stroke) { return this.view.strokeWidth?.(stroke) ?? this.view.engine.widths?.width(stroke) ?? baseStrokeWidth(stroke); }
@@ -66,16 +66,18 @@ class FlashcardRenderer {
   }
   inkStyle(stroke) {
     const styles = this.snapshot().styles, path = this.view.strokePaths.get(stroke.id), width = this.strokeWidth(stroke);
-    const previous = styles.get(stroke);
-    if (!previous || previous.path !== path || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
+    // Re-sample a remounted element, without keeping an evicted SVG subtree
+    // alive for the lifetime of the drawing. Unmounted ink uses model colors.
+    const key = path || stroke, previous = styles.get(key);
+    if (!previous || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
       const style = this.style(path);
       // Palette weights describe settled ink, never an intermediate CSS fade.
       const outline = handwritingStroke(stroke);
-      styles.set(stroke, { path, ink: stroke.ink, color: stroke.color, width, stroke: this.strokeColor(stroke, outline ? style?.fill : style?.stroke),
+      styles.set(key, { ink: stroke.ink, color: stroke.color, width, stroke: this.strokeColor(stroke, outline ? style?.fill : style?.stroke),
         strokeWidth: outline ? width : parseFloat(style?.strokeWidth) || width,
         opacity: stroke.comment === true ? .5 : 1 });
     }
-    return styles.get(stroke);
+    return styles.get(key);
   }
   candidates(card) {
     const snapshot = this.snapshot(), box=bounds(card.basePolygon);
@@ -125,19 +127,21 @@ class FlashcardRenderer {
   *signature(card, candidates) {
     const signature = [card.owner.points, card.owner.color, card.owner.ink, card.owner.inkDynamics,
       this.themeRevision, this.view.colorThemeKey, this.view.engine.document.highlightRevision];
-    // A full render rebuilds strokePaths in stages. A palette sampled before
-    // compiled paths exist must never be reused after the final paths attach.
+    // Distinguish incomplete renders from mounted ink, but compare sampled
+    // paints rather than DOM identity across trips through the same window.
     let work = 0;
     for (const stroke of candidates) {
       if (++work % 64 === 0) yield;
       const path = this.view.strokePaths.get(stroke.id), style = this.inkStyle(stroke);
-      signature.push(path, stroke, stroke.points, stroke.color, stroke.ink, stroke.inkDynamics, stroke.symbol, stroke.arrow,
+      signature.push(!!path, stroke, stroke.points, stroke.color, stroke.ink, stroke.inkDynamics, stroke.symbol, stroke.arrow,
         this.snapshot().visible.has(stroke), style?.stroke, style?.strokeWidth, style?.opacity);
     }
     const box = bounds(card.basePolygon);
     for (const entry of this.highlightCoverage()) if (overlaps(entry.box, box)) signature.push(entry.mark, entry.flags);
-    for (const node of this.snapshot().nodes) if (overlaps(node.bbox, card.box))
-      signature.push(node, this.view.renderedNodes.get(node.id)?.nodeLayer, solidPaint(this.style(this.view.renderedNodes.get(node.id)?.nodeLayer?.firstChild)?.fill));
+    for (const node of this.snapshot().nodes) if (overlaps(node.bbox, card.box)) {
+      const layer = this.view.renderedNodes.get(node.id)?.nodeLayer;
+      signature.push(node, !!layer, node.recognizedText, this.view.nodeHasLinkedInk(node), solidPaint(this.style(layer?.firstChild)?.fill));
+    }
     return signature;
   }
   texture(card) {
@@ -602,12 +606,18 @@ class FlashcardRenderer {
     this.prepareIdle();
   }
   schedule() {
-    if (this.frame !== null || !this.view.ready || this.controller.suspended || this.doc.hidden) return;
-    if (!this.controller.viewportPending && ![...this.items.values()].some(item => item.textureTask || item.dirty || this.controller.transitions.has(item.card.id) || item.ctx && !this.controller.isOpen(item.card.id) && !this.view.motionQuery?.matches)) return;
+    if (this.frame !== null || !this.view.ready || this.view.closing || this.doc.hidden) return;
+    // The ink window shares this frame. A visible pane can scroll without
+    // regaining focus, even while its flashcard animations are suspended.
+    if (!this.controller.viewportPending) {
+      if (this.controller.suspended) return;
+      if (![...this.items.values()].some(item => item.textureTask || item.dirty || this.controller.transitions.has(item.card.id) || item.ctx && !this.controller.isOpen(item.card.id) && !this.view.motionQuery?.matches)) return;
+    }
     const draw = now => {
       try {
         if (this.controller.viewportPending) this.controller.updateViewport(false,null,this.view.cameraLayout?.());
-        this.paint(now, true);
+        if (this.controller.suspended) this.settle();
+        else this.paint(now, true);
       } finally { this.frame = null; }
       this.schedule();
     };

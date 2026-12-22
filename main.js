@@ -24217,7 +24217,6 @@ var require_picker = __commonJS((exports2, module2) => {
         list.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? list.clientHeight : 1);
         this.updateScrollIndicator();
       };
-      this.doc.addEventListener("wheel", this.onWheel, { capture: true, passive: false });
     }
     el(tag, cls, text, parent) {
       const el = this.doc.createElement(tag);
@@ -24388,6 +24387,7 @@ var require_picker = __commonJS((exports2, module2) => {
     }
     createSurface(context) {
       const element = this.element = this.el("div", "graphite-color-picker");
+      element.addEventListener("wheel", this.onWheel, { capture: true, passive: false });
       element.tabIndex = -1;
       const label = context.label || (context.strokeId ? tr("Заливка", "Fill") : tr("Цвет штрихов", "Stroke color"));
       element.setAttribute("role", "dialog");
@@ -25282,7 +25282,6 @@ var require_picker = __commonJS((exports2, module2) => {
       for (const name of ["pointerdown", "pointermove", "pointerrawupdate", "pointerup", "pointercancel", "lostpointercapture"])
         this.doc.removeEventListener(name, this.onPointer, true);
       this.win.removeEventListener("blur", this.onBlur);
-      this.doc.removeEventListener("wheel", this.onWheel, true);
     }
     releasePreferenceSurface() {
       const surface = this.preferenceSurface;
@@ -29167,6 +29166,9 @@ var require_render_frames = __commonJS((exports2, module2) => {
     }
     return state;
   }
+  function validViewport(box) {
+    return box && box.maxX > box.minX && box.maxY > box.minY && Number.isFinite(box.minX) && Number.isFinite(box.minY) && Number.isFinite(box.maxX) && Number.isFinite(box.maxY);
+  }
   function cameraLayout(view) {
     const { cameraState: state, zoomPreview: preview } = view;
     if (view.panInertia?.animation || !preview && !state?.scroll)
@@ -29184,7 +29186,7 @@ var require_render_frames = __commonJS((exports2, module2) => {
       maxY: o.y + ((scroll.bottom ?? scroll.top + view.scrollEl.clientHeight) - top) / zoom
     } };
   }
-  module2.exports = { RenderFrames, readCamera, cameraLayout };
+  module2.exports = { RenderFrames, readCamera, cameraLayout, validViewport };
 });
 
 // src/ink-tiles.js
@@ -29325,12 +29327,8 @@ var require_ink_tiles = __commonJS((exports2, module2) => {
         return;
       const previous = this.ink;
       if (previous && ink && previous.document === ink.document && theme === this.theme && this.cache.items.size) {
-        this.hide(false);
+        this.suspend();
         previous.invalidate = null;
-        this.preparing = null;
-        this.queue.clear();
-        for (const job of this.inflight.values())
-          job.cancelled = true;
         for (const [k, { tile }] of this.cache.items) {
           const records = this.records(ink, tile);
           if (!tile.tokens || records.length !== tile.tokens.length || records.some((r, i) => this.token(r) !== tile.tokens[i]))
@@ -29394,9 +29392,29 @@ var require_ink_tiles = __commonJS((exports2, module2) => {
       this.afterMotion();
       return true;
     }
+    invalidateTheme(theme) {
+      this.theme = theme;
+      this.discardTiles();
+    }
+    suspend() {
+      this.hide(false);
+      this.preparing = null;
+      this.queue.clear();
+      this.lastBox = null;
+      for (const job of this.inflight.values())
+        job.cancelled = true;
+      if (this.frame)
+        this.view.renderFrames.cancel(this.frame);
+      this.frame = null;
+    }
     invalidate(box, append, changed) {
       if (changed)
         this.tokens.delete(changed);
+      if (!box)
+        this.tokens = new WeakMap;
+      this.discardTiles(box, append);
+    }
+    discardTiles(box, append) {
       if (!append || !this.stage(append))
         this.hide();
       this.cache.invalidate(box);
@@ -29408,8 +29426,6 @@ var require_ink_tiles = __commonJS((exports2, module2) => {
         if (!box || overlaps(job.tile.box, box))
           job.cancelled = true;
       this.queue.clear();
-      if (!box)
-        this.tokens = new WeakMap;
     }
     reset(restore = true) {
       this.releaseZoom();
@@ -29721,6 +29737,9 @@ var require_ink_tiles = __commonJS((exports2, module2) => {
       const moved = last && (box.minX !== last.minX || box.minY !== last.minY);
       const waiting = this.waiting && box && last && !moved && box.maxX === last.maxX && box.maxY === last.maxY && this.dpr === (this.win.devicePixelRatio || 1) && (this.queue.size || this.preparing || this.inflight.size);
       if (waiting && !this.view.zoomPreview && !this.view.drawing) {
+        const budget = this.view.viewportScheduler.currentBudget;
+        if (budget?.deferred || budget?.expiry.size)
+          return false;
         return this.ink.index.query(box).every((r) => this.view.strokePaths.has(r.stroke.id));
       }
       if (!this.covers(box))
@@ -39516,7 +39535,6 @@ var require_picker2 = __commonJS((exports2, module2) => {
           scroll.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? scroll.clientHeight : 1);
         }
       };
-      this.doc.addEventListener("wheel", this.wheel, { capture: true, passive: false });
     }
     fromEllipse(shape) {
       const sourceIds = ellipseSelection(this.view, shape);
@@ -39558,6 +39576,7 @@ var require_picker2 = __commonJS((exports2, module2) => {
         this.view.alternativeMenu.pinned = true;
       const el = this.element = this.doc.createElement("div");
       el.className = this.pickerClass();
+      el.addEventListener("wheel", this.wheel, { capture: true, passive: false });
       el.setAttribute("role", "dialog");
       el.setAttribute("aria-label", tr("Теги выбранных штрихов", "Tag selected strokes"));
       el.setAttribute("data-graphite-ui", "true");
@@ -40269,7 +40288,6 @@ var require_picker2 = __commonJS((exports2, module2) => {
       this.close();
       for (const [type, handler] of this.events)
         this.doc.removeEventListener(type, handler, true);
-      this.doc.removeEventListener("wheel", this.wheel, true);
     }
   }
   module2.exports = { StrokeTagPicker, ellipseSelection };
@@ -41312,7 +41330,7 @@ var require_renderer3 = __commonJS((exports2, module2) => {
       return this.content = {
         index: engine.document.content,
         visible: new Set,
-        styles: new Map,
+        styles: new WeakMap,
         nodes: engine.getNodes().filter((node) => node.renderMode === "text")
       };
     }
@@ -41327,12 +41345,11 @@ var require_renderer3 = __commonJS((exports2, module2) => {
     }
     inkStyle(stroke) {
       const styles = this.snapshot().styles, path = this.view.strokePaths.get(stroke.id), width = this.strokeWidth(stroke);
-      const previous = styles.get(stroke);
-      if (!previous || previous.path !== path || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
+      const key = path || stroke, previous = styles.get(key);
+      if (!previous || previous.ink !== stroke.ink || previous.color !== stroke.color || previous.width !== width) {
         const style2 = this.style(path);
         const outline = handwritingStroke(stroke);
-        styles.set(stroke, {
-          path,
+        styles.set(key, {
           ink: stroke.ink,
           color: stroke.color,
           width,
@@ -41341,7 +41358,7 @@ var require_renderer3 = __commonJS((exports2, module2) => {
           opacity: stroke.comment === true ? 0.5 : 1
         });
       }
-      return styles.get(stroke);
+      return styles.get(key);
     }
     candidates(card) {
       const snapshot = this.snapshot(), box = bounds(card.basePolygon);
@@ -41415,15 +41432,17 @@ var require_renderer3 = __commonJS((exports2, module2) => {
         if (++work % 64 === 0)
           yield;
         const path = this.view.strokePaths.get(stroke.id), style2 = this.inkStyle(stroke);
-        signature.push(path, stroke, stroke.points, stroke.color, stroke.ink, stroke.inkDynamics, stroke.symbol, stroke.arrow, this.snapshot().visible.has(stroke), style2?.stroke, style2?.strokeWidth, style2?.opacity);
+        signature.push(!!path, stroke, stroke.points, stroke.color, stroke.ink, stroke.inkDynamics, stroke.symbol, stroke.arrow, this.snapshot().visible.has(stroke), style2?.stroke, style2?.strokeWidth, style2?.opacity);
       }
       const box = bounds(card.basePolygon);
       for (const entry of this.highlightCoverage())
         if (overlaps(entry.box, box))
           signature.push(entry.mark, entry.flags);
       for (const node of this.snapshot().nodes)
-        if (overlaps(node.bbox, card.box))
-          signature.push(node, this.view.renderedNodes.get(node.id)?.nodeLayer, solidPaint(this.style(this.view.renderedNodes.get(node.id)?.nodeLayer?.firstChild)?.fill));
+        if (overlaps(node.bbox, card.box)) {
+          const layer = this.view.renderedNodes.get(node.id)?.nodeLayer;
+          signature.push(node, !!layer, node.recognizedText, this.view.nodeHasLinkedInk(node), solidPaint(this.style(layer?.firstChild)?.fill));
+        }
       return signature;
     }
     texture(card) {
@@ -42040,15 +42059,22 @@ var require_renderer3 = __commonJS((exports2, module2) => {
       this.prepareIdle();
     }
     schedule() {
-      if (this.frame !== null || !this.view.ready || this.controller.suspended || this.doc.hidden)
+      if (this.frame !== null || !this.view.ready || this.view.closing || this.doc.hidden)
         return;
-      if (!this.controller.viewportPending && ![...this.items.values()].some((item) => item.textureTask || item.dirty || this.controller.transitions.has(item.card.id) || item.ctx && !this.controller.isOpen(item.card.id) && !this.view.motionQuery?.matches))
-        return;
+      if (!this.controller.viewportPending) {
+        if (this.controller.suspended)
+          return;
+        if (![...this.items.values()].some((item) => item.textureTask || item.dirty || this.controller.transitions.has(item.card.id) || item.ctx && !this.controller.isOpen(item.card.id) && !this.view.motionQuery?.matches))
+          return;
+      }
       const draw = (now) => {
         try {
           if (this.controller.viewportPending)
             this.controller.updateViewport(false, null, this.view.cameraLayout?.());
-          this.paint(now, true);
+          if (this.controller.suspended)
+            this.settle();
+          else
+            this.paint(now, true);
         } finally {
           this.frame = null;
         }
@@ -42113,6 +42139,7 @@ var require_controller2 = __commonJS((exports2, module2) => {
   var { rectanglePolygon, bounds, contains, encloses, overlaps, fragments, transformPolygon, orderCards } = require_flashcard_geometry();
   var { visualInk, distanceToInk } = require_stroke_selection();
   var { FlashcardRenderer } = require_renderer3();
+  var { validViewport } = require_render_frames();
   var { revealRadius, progress, dustMaskRadius } = require_reveal();
   var { ContextMenu } = require_context_menu();
   var { finishMenuExits } = require_menu_motion();
@@ -42631,8 +42658,11 @@ var require_controller2 = __commonJS((exports2, module2) => {
     updateViewport(refresh = false, changedNodes = null, camera = null) {
       const cameraChanged = this.viewportPending;
       this.viewportPending = false;
-      const layout = camera || this.layout(), visible = new Set(this.cards.filter((card) => this.isVisible(card, layout.box)).map((card) => card.id));
-      const tiles = this.view.inkTiles;
+      const layout = camera || this.layout(), hasArea = validViewport(layout.box);
+      const visible = new Set(hasArea ? this.cards.filter((card) => this.isVisible(card, layout.box)).map((card) => card.id) : []);
+      const tiles = hasArea && !this.doc.hidden ? this.view.inkTiles : null;
+      if (!tiles)
+        this.view.inkTiles?.suspend();
       if (!tiles?.viewport(layout.box, cameraChanged, changedNodes || refresh)) {
         this.view.syncNodeWindow?.(layout.box, false, [], changedNodes);
         if (tiles?.ink && !tiles.dense)
@@ -46479,7 +46509,6 @@ var require_pen_panel = __commonJS((exports2, module2) => {
         if (scroll)
           scroll.scrollTop += event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? scroll.clientHeight : 1);
       };
-      this.doc.addEventListener("wheel", this.wheel, { capture: true, passive: false });
     }
     create(parent, label) {
       finishMenuMotion(parent);
@@ -46493,6 +46522,7 @@ var require_pen_panel = __commonJS((exports2, module2) => {
       this.view.beginnerHint?.invalidate();
       this.element = this.doc.createElement("div");
       this.element.className = "graphite-pen-panel";
+      this.element.addEventListener("wheel", this.wheel, { capture: true, passive: false });
       this.element.setAttribute("role", "dialog");
       this.element.setAttribute("aria-label", label);
       this.element.setAttribute("data-graphite-ui", "true");
@@ -46765,7 +46795,6 @@ var require_pen_panel = __commonJS((exports2, module2) => {
       this.motionPreference?.removeEventListener?.("change", this.onMotion);
       for (const [type, handler] of this.events)
         this.doc.removeEventListener(type, handler, true);
-      this.doc.removeEventListener("wheel", this.wheel, true);
     }
   }
   module2.exports = { PenPanel };
@@ -48196,6 +48225,8 @@ var require_input_gate = __commonJS((exports2, module2) => {
       return true;
     }
     handle(event) {
+      if (!this.blocked && !this.tail)
+        return false;
       if (this.parent.classList.contains("has-graphite-setup"))
         return false;
       const target = event.target, inPane = this.parent.contains(target), inScreen = this.screen.element.contains(target);
@@ -48268,6 +48299,8 @@ var require_input_gate = __commonJS((exports2, module2) => {
     }
     bind(remove = false) {
       const method = remove ? "removeEventListener" : "addEventListener";
+      for (const type of ["wheel", "touchstart", "touchmove", "touchend", "gesturestart", "gesturechange"])
+        this.parent[method](type, this.listen, { capture: true, passive: false });
       for (const type of [
         "pointerdown",
         "pointermove",
@@ -48281,12 +48314,6 @@ var require_input_gate = __commonJS((exports2, module2) => {
         "auxclick",
         "dblclick",
         "contextmenu",
-        "wheel",
-        "touchstart",
-        "touchmove",
-        "touchend",
-        "gesturestart",
-        "gesturechange",
         "dragstart",
         "keydown",
         "keypress",
@@ -50443,9 +50470,9 @@ var require_stroke_viewport = __commonJS((exports2, module2) => {
   var { StrokeSpatialIndex } = require_stroke_selection();
   var { inkPaintedBounds } = require_ink_outline();
   var { NodeViewport } = require_node_viewport();
+  var { validViewport } = require_render_frames();
   var modes = new Set(["full", "nodes", "strokes-shadow", "strokes", "auto"]);
   var touches = (a, b, p = 0) => a.minX <= b.maxX + p && a.maxX >= b.minX - p && a.minY <= b.maxY + p && a.maxY >= b.minY - p;
-  var valid = (b) => b && [b.minX, b.minY, b.maxX, b.maxY].every(Number.isFinite) && b.maxX > b.minX && b.maxY > b.minY;
   var same = (a, b) => a === b || !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
   var distance = (box, b) => Math.max(0, box.minX - b.maxX, b.minX - box.maxX, box.minY - b.maxY, b.minY - box.maxY);
 
@@ -50527,7 +50554,7 @@ var require_stroke_viewport = __commonJS((exports2, module2) => {
   function paintBox(stroke, width) {
     const b = inkPaintedBounds(stroke, width), p = 4.012;
     const box = { minX: b.minX - p, minY: b.minY - p, maxX: b.maxX + p, maxY: b.maxY + p };
-    if (!valid(box))
+    if (!validViewport(box))
       throw Error("Invalid ink bounds");
     return box;
   }
@@ -50628,7 +50655,7 @@ var require_stroke_viewport = __commonJS((exports2, module2) => {
       return this.document.nodes.length <= residentLimit.nodes && this.records.size <= residentLimit.paths && this.points <= residentLimit.points && this.characters <= residentLimit.characters;
     }
     query(view, box, extra, mode, now = performance.now(), budget = null) {
-      if (!valid(box) || !(view.zoom > 0))
+      if (!validViewport(box) || !(view.zoom > 0))
         return this.lastPlan;
       const zoom = view.zoom, margin = 160 / zoom, keep = 256 / zoom;
       const active = new Set(this.index.query(box, margin));
@@ -50808,6 +50835,18 @@ var require_stroke_viewport = __commonJS((exports2, module2) => {
       const all = this.document.nodes;
       if (!this.nodes)
         return { nodes: all, groups: null };
+      if (!validViewport(box)) {
+        this.cancelWindowWork();
+        view.cameraStamp = undefined;
+        if (cameraOnly)
+          return null;
+        if (this.ink) {
+          this.ink.previous.clear();
+          this.ink.budget?.expiry.clear();
+          this.ink.camera = this.ink.lastPlan = null;
+        }
+        return { nodes: [], groups: null };
+      }
       if (this.resident())
         return { nodes: all.slice(), groups: null };
       const stamp = view.cameraStamp ?? view.cameraTime?.() ?? performance.now();
@@ -60212,12 +60251,6 @@ class GraphiteView extends (FileView || TextFileView) {
       else
         this.alternativeMenu?.handlePointer(event);
     }, { capture: true });
-    this.registerCanvasEvent("document", "wheel", (event) => {
-      if (this.alternativeMenu?.isOpen && this.alternativeMenu.menuEl.contains(event.target)) {
-        event.preventDefault();
-        event.stopImmediatePropagation?.();
-      }
-    }, { capture: true, passive: false });
     this.registerCanvasEvent("document", "pointerdown", (event) => {
       if (this.strokeLinks?.menu && this.isPanPointer(event))
         this.handleAlternativePointer(event);
@@ -60273,8 +60306,11 @@ class GraphiteView extends (FileView || TextFileView) {
     this.registerCanvasEvent("document", "visibilitychange", () => {
       if (this.canvasInputDocument.hidden)
         this.onWindowBlur();
-      else
+      else {
+        if (this.themeRefreshPending)
+          this.requestThemeRefresh();
         this.syncQuickSetup();
+      }
     });
     this.registerCanvasEvent("window", "focus", () => this.flashcards?.resume());
     this.registerCanvasEvent("window", "resize", () => {
@@ -60982,10 +61018,12 @@ class GraphiteView extends (FileView || TextFileView) {
     const width = this.scrollEl.offsetWidth ?? this.scrollEl.clientWidth;
     const height = this.scrollEl.offsetHeight ?? this.scrollEl.clientHeight;
     const dpr = this.scrollEl.ownerDocument?.defaultView?.devicePixelRatio || 1;
+    if (width && height && this.themeRefreshPending)
+      this.requestThemeRefresh();
     if (this.viewportSize?.width === width && this.viewportSize?.height === height && this.viewportDpr === dpr)
       return;
     this.viewportDpr = dpr;
-    this.inkTiles?.hide();
+    this.inkTiles?.hide(!!width && !!height);
     this.touch.reset();
     this.hardwareEraser?.cancel();
     this.flushPanScroll();
@@ -61009,6 +61047,8 @@ class GraphiteView extends (FileView || TextFileView) {
     this.flashcards?.requestViewport();
     this.stopSmoothNavigation();
     this.stopPanInertia();
+    if (!width || !height)
+      return;
     this.updateHorizontalBounds();
     this.setCameraScroll(this.scrollEl.scrollLeft - this.cameraOffset.x, this.scrollEl.scrollTop - this.cameraOffset.y);
     this.strokeLinks?.menu?.shell.resize();
@@ -61199,9 +61239,14 @@ class GraphiteView extends (FileView || TextFileView) {
     this.toolHost?.render();
   }
   onWheel(event) {
-    this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event))
       return;
+    if (this.alternativeMenu?.isOpen && this.alternativeMenu.menuEl.contains(event.target)) {
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
+      return;
+    }
+    this.rememberCursorPosition(event);
     if (this.inputBlocked(true))
       return;
     if (this.hardwareEraser.active) {
@@ -61236,7 +61281,7 @@ class GraphiteView extends (FileView || TextFileView) {
       return;
     }
     this.stopSmoothZoom({ panning: true });
-    if (!this.smoothScroll || !this.canAnimateNavigation()) {
+    if (!this.smoothScroll || !this.navigationActive()) {
       this.stopWheelScroll();
       const speed = this.preferences?.scrollSpeed || 1;
       if (speed !== 1) {
@@ -61613,12 +61658,15 @@ class GraphiteView extends (FileView || TextFileView) {
     }
   }
   requestThemeRefresh() {
-    if (this.colorThemeFrame != null)
+    if (this.colorThemeFrame != null || this.closing)
       return;
     const win = this.contentEl.ownerDocument.defaultView;
     this.colorThemeFrame = win.requestAnimationFrame(() => {
       this.colorThemeFrame = null;
-      if (!this.ready)
+      if (!this.ready || this.closing)
+        return;
+      this.themeRefreshPending = this.contentEl.ownerDocument.hidden || !this.scrollEl.clientWidth || !this.scrollEl.clientHeight;
+      if (this.themeRefreshPending)
         return;
       invalidateThemeColors();
       const key = themeKey(this.contentEl);
@@ -61629,9 +61677,37 @@ class GraphiteView extends (FileView || TextFileView) {
       if (this.smoothingPanel?.colorPicker !== this.colorPicker)
         this.smoothingPanel?.colorPicker?.refreshTheme();
       this.strokeLinks?.hideHover();
-      this.flashcards?.renderer.invalidateTheme();
-      this.renderAll();
+      this.refreshThemeInk();
     });
+  }
+  refreshThemeInk() {
+    this.inkTiles?.invalidateTheme(this.colorThemeKey);
+    const layered = new Set;
+    for (const [id, rendered] of this.renderedNodes) {
+      if (rendered.showText || rendered.commentBatches.length) {
+        const node = this.engine.document.nodeIndex.get(id);
+        if (node)
+          layered.add(node);
+      } else {
+        for (const { path, stroke } of rendered.entries)
+          this.styleStrokeColor(path, stroke);
+      }
+    }
+    this.refreshMountedFields(layered);
+    for (const stroke of this.engine.getWetStrokes()) {
+      const path = this.strokePaths.get(stroke.id);
+      if (path)
+        this.styleStrokeColor(path, stroke);
+    }
+    if (this.activePath && this.activeInk)
+      this.styleStrokeColor(this.activePath, this.activeInk);
+    if (this.calloutLayer)
+      this.syncCallouts(this.toolHost?.livePreview);
+    if (this.toolHost?.mode)
+      this.toolHost.render();
+    if (this.engine.document.markdownEmbeds.length)
+      this.markdownEmbeds?.sync();
+    this.flashcards?.renderer.invalidateTheme();
   }
   refreshColors() {
     this.inkTiles?.invalidate();
@@ -62368,7 +62444,10 @@ class GraphiteView extends (FileView || TextFileView) {
     let nodes = d.nodes, groups = null;
     if (window2)
       try {
-        ({ nodes, groups } = this.viewportScheduler.plan(this, box, extra, !full && !changed && !extra.length));
+        const plan = this.viewportScheduler.plan(this, box, extra, !full && !changed && !extra.length);
+        if (!plan)
+          return;
+        ({ nodes, groups } = plan);
       } catch (error) {
         this.inkTiles?.reset(false);
         console.warn("Graphite: viewport fallback", error);

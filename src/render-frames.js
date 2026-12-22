@@ -67,6 +67,11 @@ function readCamera(view){
   return state;
 }
 
+function validViewport(box){
+  return box && box.maxX>box.minX && box.maxY>box.minY &&
+    Number.isFinite(box.minX) && Number.isFinite(box.minY) && Number.isFinite(box.maxX) && Number.isFinite(box.maxY);
+}
+
 function cameraLayout(view){
   const state=view.cameraState,preview=view.zoomPreview;
   if(view.panInertia?.animation||(!preview&&!state?.scroll))return null;
@@ -80,4 +85,4 @@ function cameraLayout(view){
     maxY:o.y+((scroll.bottom??scroll.top+view.scrollEl.clientHeight)-top)/zoom}};
 }
 
-module.exports={RenderFrames,readCamera,cameraLayout};
+module.exports={RenderFrames,readCamera,cameraLayout,validViewport};

@@ -2,6 +2,7 @@ const { tr } = require("../../engine/i18n");
 const { rectanglePolygon, bounds, contains, encloses, overlaps, fragments, transformPolygon, orderCards } = require("../../engine/flashcard-geometry");
 const { visualInk, distanceToInk } = require("../../engine/stroke-selection");
 const { FlashcardRenderer } = require("./renderer");
+const { validViewport } = require("../render-frames");
 const { revealRadius, progress, dustMaskRadius } = require("./reveal");
 const { ContextMenu } = require("../context-menu");
 const { finishMenuExits } = require("../menu-motion");
@@ -346,8 +347,10 @@ class FlashcardController {
     this.viewportPending = false;
     // Read geometry once before controls/guards write styles. Re-reading after
     // each card forces synchronous layout, especially for offscreen documents.
-    const layout = camera || this.layout(), visible = new Set(this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id));
-    const tiles=this.view.inkTiles;
+    const layout = camera || this.layout(), hasArea = validViewport(layout.box);
+    const visible = new Set(hasArea ? this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id) : []);
+    const tiles=hasArea && !this.doc.hidden ? this.view.inkTiles : null;
+    if (!tiles) this.view.inkTiles?.suspend();
     if(!tiles?.viewport(layout.box,cameraChanged,changedNodes||refresh)){
       this.view.syncNodeWindow?.(layout.box, false, [], changedNodes);
       if(tiles?.ink&&!tiles.dense)tiles.update(layout.box,false);
