@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](../../README.ru.md) · [Private reporting](../SECURITY.md) · [Build](../../scripts/build.js)
 
-This maintainer disclosure covers the desktop source in this checkout, including [unreleased changes](../CHANGELOG.md#unreleased). It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID remains `graphite-files`.
+This maintainer disclosure covers [Graphite 0.22.0](../RELEASE-0.22.0.md) for desktop. It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID remains `graphite-files`.
 
 ## What runs when
 
@@ -84,7 +84,7 @@ One install bundle is not one running worker. [Bun's build script](../../scripts
 
 ### Diagnostics: what a report contains
 
-In 0.21.1 the palette still labels these commands **Debug: Test pen buttons** and **Debug: Record a detailed input trace**. They require an open drawing. Repeat the command to stop early or wait 15 seconds. The trace uses document/window listeners for input and blur; keyboard capture is filtered to mapped controls. Expect timestamps, pointer IDs, coordinates, pressure, button states, gesture ownership, capture state, profile, zoom, user agent and version data. Native devices receive session-local numbers in the trace. Stopping removes listeners, timers and native subscriptions. The copy button writes the report to the OS clipboard; there is no automatic upload. Review it before sharing. The separate built-in symbol recorder is a development command, not required for ordinary calibration.
+The palette labels these commands **Debug: Test pen buttons (15 seconds)** and **Debug: Record a detailed input trace (15 seconds)**. They require an open drawing. Repeat the command to stop early or wait 15 seconds. The trace uses document/window listeners for input and blur; keyboard capture is filtered to mapped controls. Expect timestamps, pointer IDs, coordinates, pressure, button states, gesture ownership, capture state, profile, zoom, user agent and version data. Native devices receive session-local numbers in the trace. Stopping removes listeners, timers and native subscriptions. The copy button writes the report to the OS clipboard; there is no automatic upload. Review it before sharing. The separate built-in symbol recorder is a development command, not required for ordinary calibration.
 
 ## Private Obsidian interfaces
 
@@ -106,7 +106,7 @@ bun run build
 bun run test
 bun scripts/runtime-smoke.js
 python -m unittest discover -s tools
-python scripts/release.py --ref 0.21.1 --output ../empty-release-directory
+python scripts/release.py --ref 0.22.0 --output ../empty-release-directory
 ```
 
 Both `bun run build` and `bun run build:release` use local assets. The explicit maintainer command `bun run sync:content` refreshes bundled news and funding only. The [tutorial v1 baseline](../../resources/README.md#welcome-tutorial) stays fixed. The [three-file install test](../../scripts/plugin.test.js) checks offline installation, continuation and the opt-in request list with a simulated outage. The [settings tests](../../scripts/settings-modal.test.js) cover shared funding data and subscription cleanup in About.

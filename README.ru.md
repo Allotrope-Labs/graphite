@@ -12,7 +12,7 @@
 
 Пишите от руки в Obsidian, перемещайте слова как абзацы и связывайте штрихи с фрагментами заметок.
 
-[English](README.md) · [Руководство](docs/GUIDE.ru.md) · [Релизы](https://github.com/DM-13-Prod/graphite/releases) · **0.21.1** · Obsidian Desktop 1.5.0+
+[English](README.md) · [Руководство](docs/GUIDE.ru.md) · [Релизы](https://github.com/DM-13-Prod/graphite/releases) · **[0.22.0](docs/RELEASE-0.22.0.md#по-русски)** · Obsidian Desktop 1.5.0+
 
 ## Старый способ / решение Graphite
 

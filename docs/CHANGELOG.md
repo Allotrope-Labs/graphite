@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## [0.22.0] - 2026-12-23
 
+- [Release notes and installation](RELEASE-0.22.0.md). Pan and zoom large drawings and follow ink links more smoothly. Graphite reuses prepared strokes and avoids rebuilding Markdown frames during camera movement.
 - Try the built-in tutorial after choosing paper. Continue an existing copy, skip with a second click, or install it later from **Guides & setup**. Replacing the tutorial requires separate confirmation.
 - **Network settings** now follows **Guides & setup**. Optional updates to news, funding totals and the handwritten Hall of Fame are off by default. **Finish with recommended settings** enables them after setup is saved. Turning them off stops checks and keeps the last saved data. Hall of Fame updates never rewrite the tutorial. [How to stay offline](GUIDE.md#optional-network-access).
 - Open **About** at the bottom of Graphite settings to see the installed version, the same funding chart as in Welcome, a support link, licences and third-party notices. The page works offline without installing the tutorial.

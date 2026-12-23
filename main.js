@@ -47782,6 +47782,16 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "0.22.0": {
+        title: tr("Туториал и навигация", "Tutorial and navigation"),
+        version: "0.22.0",
+        intro: tr("На больших листах прокрутка, масштабирование и переходы по ссылкам стали плавнее.", "Scrolling, zooming and following ink links are smoother on large drawings."),
+        sections: [{ title: tr("Что попробовать", "What to try"), items: [
+          tr("Откройте «Гайды и начало работы», чтобы добавить встроенный туториал Welcome. Он работает без интернета.", "Add the built-in Welcome tutorial under Guides & setup. It works offline."),
+          tr("В «Сетевых настройках» можно включить обновления новостей, сумм сборов и Зала славы.", "Choose whether to update news, funding totals and the Hall of Fame under Network settings."),
+          tr("В разделе «О плагине» доступны диаграмма сборов и лицензии.", "Open About to see funding progress and read the licences.")
+        ] }]
+      },
       "0.21.1": {
         title: tr("Начало работы", "Getting started"),
         version: "0.21.1",

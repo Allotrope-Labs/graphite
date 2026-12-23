@@ -12,7 +12,7 @@
 
 Write by hand in Obsidian, move a word like a paragraph and link the ink to a passage in your notes.
 
-[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/DM-13-Prod/graphite/releases) · **0.21.1** · Obsidian Desktop 1.5.0+
+[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/DM-13-Prod/graphite/releases) · **[0.22.0](docs/RELEASE-0.22.0.md)** · Obsidian Desktop 1.5.0+
 
 ## The old way / The Graphite solution
 
