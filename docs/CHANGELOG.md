@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.1] - 2026-12-23
+
+- The plugin ID, package name and installation folder are now `graphite`. [Upgrade instructions](RELEASE-1.0.1.md#upgrading) cover preserving settings and custom hotkeys.
+- Import device preferences, setup drafts, hints and cached feeds from the previous ID in the same vault.
+
 ## [1.0.0] - 2026-12-23
 
 **First public release** for Obsidian Desktop. [Install via BRAT or download the plugin ZIP](RELEASE-1.0.0.md).

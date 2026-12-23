@@ -68,7 +68,7 @@ async function fetchSnapshot(url, parse, current, signal, request = download) {
 // One instance per feed and vault, shared across all open leaves. A drawing
 // never supplies the origin, request parameters or a storage key.
 class Resource {
-  constructor(name, snapshot, parse, {app, base = origin, request = download, validate, storage = vaultLocalStorage(app, `graphite-files:${name}:v1`)} = {}) {
+  constructor(name, snapshot, parse, {app, base = origin, request = download, validate, storage = vaultLocalStorage(app, `graphite:${name}:v1`)} = {}) {
     this.parse = parse;
     this.value = parse(snapshot);
     if(validate)this.parse=async(raw,signal,current)=>{

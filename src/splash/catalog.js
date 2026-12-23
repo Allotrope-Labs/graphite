@@ -18,6 +18,12 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.0.1": { title: tr("Новый идентификатор плагина", "New plugin ID"), version: "1.0.1",
+      intro: tr("Теперь идентификатор плагина и имя папки — graphite.", "The plugin ID and installation folder are now both graphite."),
+      sections: [{ title: tr("После обновления", "After updating"), items: [
+        tr("Сохраните data.json и проверьте свои горячие клавиши в Obsidian.", "Keep data.json and check your custom hotkeys in Obsidian."),
+        tr("Переименовывать рисунки не нужно.", "Your drawings keep their existing filenames.")
+      ] }] },
     "1.0.0": { title: tr("Первый публичный релиз Graphite", "Graphite’s first public release"), version: "1.0.0",
       intro: tr("Обведите написанное слово эллипсом и свяжите его с заметкой, заголовком или блоком.", "Circle a handwritten word with an ellipse and link it to a note, heading or block."),
       sections: [{ title: tr("Что попробовать", "What to try"), items: [

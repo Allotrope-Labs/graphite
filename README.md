@@ -12,7 +12,7 @@
 
 Write by hand in Obsidian, move a word like a paragraph and link the ink to a passage in your notes.
 
-[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.0](docs/RELEASE-1.0.0.md)** · Obsidian Desktop 1.5.0+
+[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.1](docs/RELEASE-1.0.1.md)** · Obsidian Desktop 1.5.0+
 
 **[Install via BRAT](#install-in-30-seconds)** · [Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
@@ -78,7 +78,9 @@ Double-tap the frame and choose **Embed → Make collapsible**. Confirm both siz
 4. Enable **Graphite** under Community Plugins.
 5. Right-click a folder in the file explorer and choose **New Graphite file**.
 
-For manual installation, close Obsidian and extract the [plugin ZIP](https://github.com/Allotrope-Labs/graphite/releases/latest) into `.obsidian/plugins/`. Alternatively place `main.js`, `manifest.json` and `styles.css` together in `graphite-files/` under that directory. Keep `data.json` when updating.
+For manual installation, close Obsidian and extract the [plugin ZIP](https://github.com/Allotrope-Labs/graphite/releases/latest) into `.obsidian/plugins/`. Alternatively place `main.js`, `manifest.json` and `styles.css` together in `.obsidian/plugins/graphite/`. Keep `data.json` when updating.
+
+**Already installed 1.0.0 or a beta?** [Migrate your existing installation](docs/RELEASE-1.0.1.md#upgrading) before enabling the new plugin ID.
 
 ## Support the Project
 

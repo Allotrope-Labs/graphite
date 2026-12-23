@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](../../README.ru.md) · [Private reporting](../SECURITY.md) · [Build](../../scripts/build.js)
 
-This maintainer disclosure covers [Graphite 1.0.0](../RELEASE-1.0.0.md) for desktop. It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID remains `graphite-files`.
+This maintainer disclosure covers [Graphite 1.0.1](../RELEASE-1.0.1.md) for desktop. It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID is `graphite`.
 
 ## What runs when
 
@@ -33,7 +33,7 @@ The [resource loader](../../src/content/resource.js) makes HTTPS GET requests to
 
 **Timing and failure.** With access enabled, all three feeds are checked at every plugin startup regardless of cache age. News and funding are then checked every 6 hours and the Hall of Fame every 24 hours. An unsuccessful request or an invalid, older or conflicting revision triggers the fallback for that feed only. Each attempt has a 15-second timeout. If both sources fail, Graphite retries that feed once after 60 seconds, then returns to the normal interval. Disabling access cancels pending requests and timers without clearing the cache.
 
-**Local copies.** On startup, each feed uses the newest valid bundled or saved revision, even when access is off. The [vault-local cache](../../src/settings/storage.js) uses `graphite-files:<feed>:v1` for `news`, `funding` and `founders`. If persistence fails, the update remains in memory. Opening another view or **About** does not start a second check. The artwork, licences and notices are embedded in `main.js`.
+**Local copies.** On startup, each feed uses the newest valid bundled or saved revision, even when access is off. The [vault-local cache](../../src/settings/storage.js) uses `graphite:<feed>:v1` for `news`, `funding` and `founders`. Missing keys can be imported from the previous ID in the same vault. If persistence fails, the update remains in memory. Opening another view or **About** does not start a second check. The artwork, licences and notices are embedded in `main.js`.
 
 **Other traffic.** Support links in the start screen, About and the manifest are voluntary. A browser handles external destinations after activation. BRAT, sync clients, other plugins and assets loaded by Obsidian's Markdown renderer have separate network policies.
 

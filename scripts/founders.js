@@ -15,10 +15,11 @@ async function init(dir){
   const {bytes}=await encodeDocument(tree,{profile:'compact',preserveGeometry:true,verify:true});
   fs.mkdirSync(dir);
   fs.writeFileSync(join(dir,authorName),bytes,{flag:'wx'});
-  const config=join(dir,'.obsidian'),plugin=join(config,'plugins','graphite-files');
+  const id=require('../manifest.json').id;
+  const config=join(dir,'.obsidian'),plugin=join(config,'plugins',id);
   fs.mkdirSync(plugin,{recursive:true});
   for(const name of ['main.js','manifest.json','styles.css'])fs.copyFileSync(join(root,name),join(plugin,name),fs.constants.COPYFILE_EXCL);
-  fs.writeFileSync(join(config,'community-plugins.json'),JSON.stringify(['graphite-files']),{flag:'wx'});
+  fs.writeFileSync(join(config,'community-plugins.json'),JSON.stringify([id]),{flag:'wx'});
   fs.writeFileSync(join(plugin,'data.json'),JSON.stringify({onboardingState:'completed',tutorialOffer:'done',onlineContentEnabled:false,language:'ru'}),{flag:'wx'});
   console.log(dir,authorName,await sha(bytes));
 }

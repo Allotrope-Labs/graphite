@@ -13,7 +13,7 @@ for(const name of ['offline','minimal'])test(`${name}: isolated build, load with
   expect(bundle).not.toContain('fetch(url,');
   expect(JSON.parse(readFileSync(resolve(dir,'manifest.json'))).fundingUrl!=null).toBe(flags.fundingInterface);
   const commands=[],ready=[],requests=[];
-  const deviceKey='graphite-files:device-prefs:v1';
+  const deviceKey='graphite:device-prefs:v1';
   const local=new Map([[deviceKey,{initialized:true,version:1,values:{pressureSource:'native',input:{nativeDiagnostics:true}}}]]);
   class Plugin {
     loadData(){return this.saved??{onlineContentEnabled:true,tutorialOffer:'pending',nativeGraph:true,nativeSearch:true};}

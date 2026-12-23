@@ -3,7 +3,7 @@ require('../engine/i18n').setLanguage('ru');
 const { SettingsStore } = require("../src/settings/store");
 const { migrateSettings } = require("../src/settings/migrations");
 const { SCHEMA_VERSION, applyPatch, clone } = require("../src/settings/normalize");
-const { createDeviceStorage, rootKey, LOCAL_KEY } = require("../src/settings/storage");
+const { createDeviceStorage, rootKey, LOCAL_KEY, vaultLocalStorage } = require("../src/settings/storage");
 
 describe('interface language',()=>{
   const {setLanguage,locale,tr}=require('../engine/i18n');
@@ -536,9 +536,29 @@ describe("compatible device storage",()=>{
   });
   test("keys hash absolute public roots and relative roots never become a local scope",()=>{
     const first=app(require("path").resolve("vault-a")),second=app(require("path").resolve("vault-b"));
-    expect(rootKey(first)).toMatch(/^graphite-files:device-prefs:v1:[a-f0-9]{64}$/);expect(rootKey(first)).not.toBe(rootKey(second));
+    expect(rootKey(first)).toMatch(/^graphite:device-prefs:v1:[a-f0-9]{64}$/);expect(rootKey(first)).not.toBe(rootKey(second));
     expect(rootKey(app("relative/vault"))).toBeNull();expect(createDeviceStorage(app("relative/vault"),host()).scope).toBe("vault");
     expect(createDeviceStorage({vault:{getName:()=>"Same name"}},host()).label).toBe("Общее для этого хранилища");
+  });
+  test('the ID change imports device preferences once and never revives cleared drafts',async()=>{
+    const prefs={version:1,initialized:true,values:{pressureSource:'pointer'}},draft={version:1,step:'hardware'};
+    const saved=new Map([['graphite-files:device-prefs:v1',prefs],['graphite-files:onboarding-draft:v1',draft]]);
+    const instance={loadLocalStorage:key=>saved.get(key),saveLocalStorage:(key,value)=>saved.set(key,value)};
+    const device=createDeviceStorage(instance);
+    expect(await device.read()).toEqual(prefs);expect(saved.get('graphite:device-prefs:v1')).toEqual(prefs);
+    await device.write({...prefs,values:{pressureSource:'auto'}});
+    expect((await device.read()).values.pressureSource).toBe('auto');
+    const open=()=>vaultLocalStorage(instance,'graphite:onboarding-draft:v1');
+    expect(await open().read()).toEqual(draft);expect(saved.get('graphite:onboarding-draft:v1')).toEqual(draft);
+    await open().write(null);expect(await open().read()).toBeNull();
+  });
+  test('legacy path-scoped preferences stay isolated by vault after the ID change',()=>{
+    const first=app(require('path').resolve('first')),second=app(require('path').resolve('second')),storage=host();
+    const previous={version:1,initialized:true,values:{input:{upper:'F13'}}};
+    storage.values.set(rootKey(first).replace('graphite:', 'graphite-files:'),JSON.stringify(previous));
+    expect(createDeviceStorage(second,storage).read()).toBeNull();
+    expect(createDeviceStorage(first,storage).read()).toEqual(previous);
+    expect(JSON.parse(storage.values.get(rootKey(first)))).toEqual(previous);
   });
   test("both public host methods are required; initialized reset values supersede fallback",async()=>{
     const instance=app(require("path").resolve("vault")),storage=host(),previous={version:1,initialized:true,values:{pressureSource:"native"}};

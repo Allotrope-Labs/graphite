@@ -23,7 +23,7 @@ async function build(name='full',check=false) {
   const flags=profile(name),outdir=name==='full'?root:resolve(root,'dist',name);
   const manifest={...require('../manifest.json')},pkg=require('../package.json');
   if(`bun@${Bun.version}`!==pkg.packageManager)throw Error(`Use ${pkg.packageManager} to build Graphite`);
-  if(manifest.version!==pkg.version||!/^\d+\.\d+\.\d+$/.test(pkg.version)||manifest.id!=='graphite-files'||
+  if(manifest.version!==pkg.version||!/^\d+\.\d+\.\d+$/.test(pkg.version)||manifest.id!=='graphite'||pkg.name!==manifest.id||
      manifest.isDesktopOnly!==true||manifest.minAppVersion!=='1.5.0'||pkg.license!=='AGPL-3.0-only')throw Error('Review release metadata');
   if(!flags.fundingInterface)delete manifest.fundingUrl;
   // Obsidian's installer does not fetch separate notice files. Preserve their

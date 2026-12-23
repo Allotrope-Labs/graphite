@@ -1,7 +1,9 @@
 const { tr } = require("../../engine/i18n");
 const { STORED_SETTINGS } = require("./schema");
 const { get, put } = require("./normalize");
-const LOCAL_KEY = "graphite-files:device-prefs:v1";
+const LOCAL_KEY = "graphite:device-prefs:v1";
+// Through 1.0.0 the path-based adapter used the old ID in both key segments.
+const legacyKey = key => key.replaceAll('graphite:', 'graphite-files:');
 const DEVICE_PATHS = STORED_SETTINGS.filter(item => item.scope === "device").map(item => item.id);
 function deviceValues(settings) {
   const result = {};
@@ -26,18 +28,33 @@ function rootKey(app) {
 // Small, vault-local UI state. Never fall back to a shared key across vaults.
 function vaultLocalStorage(app,name) {
   if(app?.loadLocalStorage && app?.saveLocalStorage)return {
-    read:()=>app.loadLocalStorage(name),
+    async read(){
+      const current=await app.loadLocalStorage(name);
+      if(current!=null)return current;
+      const previous=await app.loadLocalStorage(legacyKey(name));
+      if(previous!=null)await this.write(previous);
+      return previous;
+    },
     async write(value){
       await app.saveLocalStorage(name,value);
       if(value && JSON.stringify(await app.loadLocalStorage(name))!==JSON.stringify(value))throw new Error(name);
+      // A dismissed hint or completed draft must not reappear on restart.
+      if(value==null && await app.loadLocalStorage(legacyKey(name))!=null)await app.saveLocalStorage(legacyKey(name),null);
     }
   };
   const root=rootKey(app),key=`${name}:${root}`;
   return {
-    read:()=>root && JSON.parse(globalThis.localStorage.getItem(key)),
+    read(){
+      if(!root)return null;
+      const current=globalThis.localStorage.getItem(key);
+      if(current!=null)return JSON.parse(current);
+      const previous=JSON.parse(globalThis.localStorage.getItem(legacyKey(key)));
+      if(previous!=null)this.write(previous);
+      return previous;
+    },
     write(value){
       if(!root)throw new Error(name);
-      if(value==null)globalThis.localStorage.removeItem(key);
+      if(value==null){globalThis.localStorage.removeItem(key);globalThis.localStorage.removeItem(legacyKey(key));}
       else globalThis.localStorage.setItem(key,JSON.stringify(value));
     }
   };
@@ -53,7 +70,13 @@ function createDeviceStorage(app, host = globalThis) {
       throw new Error(tr("Некорректные или неподдерживаемые локальные настройки Graphite", "The local Graphite settings are invalid or unsupported."));
     return value;
   };
-  const fallback = local ? { read: () => validate(JSON.parse(local.getItem(key) || "null")),
+  const fallback = local ? { read(){
+      const current=local.getItem(key);
+      if(current!=null)return validate(JSON.parse(current));
+      const previous=validate(JSON.parse(local.getItem(legacyKey(key))));
+      if(previous!=null)this.write(previous);
+      return previous;
+    },
     write: value => local.setItem(key,JSON.stringify(value)) } : null;
   if (typeof app?.loadLocalStorage === "function" && typeof app?.saveLocalStorage === "function") {
     const write=async value=>{
@@ -67,7 +90,7 @@ function createDeviceStorage(app, host = globalThis) {
       async read() {
         const current = await app.loadLocalStorage(LOCAL_KEY);
         if (current != null) return validate(current);
-        const previous = fallback?.read();
+        const previous = validate(await app.loadLocalStorage(legacyKey(LOCAL_KEY))) ?? fallback?.read();
         if (previous != null) { await write(previous); return previous; }
         return null;
       }, write };

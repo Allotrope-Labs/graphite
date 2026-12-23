@@ -12,7 +12,7 @@
 
 Пишите от руки в Obsidian, перемещайте слова как абзацы и связывайте штрихи с фрагментами заметок.
 
-[English](README.md) · [Руководство](docs/GUIDE.ru.md) · [Релизы](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.0](docs/RELEASE-1.0.0.md#по-русски)** · Obsidian Desktop 1.5.0+
+[English](README.md) · [Руководство](docs/GUIDE.ru.md) · [Релизы](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.1](docs/RELEASE-1.0.1.md#по-русски)** · Obsidian Desktop 1.5.0+
 
 **[Установка через BRAT](#install-in-30-seconds)** · [Скачать трейлер Pulse Links (65 с, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
@@ -78,7 +78,9 @@
 4. Включите **Graphite** в разделе сторонних плагинов.
 5. Щёлкните правой кнопкой по папке и выберите **Создать файл Graphite**.
 
-Для ручной установки закройте Obsidian и распакуйте [архив плагина](https://github.com/Allotrope-Labs/graphite/releases/latest) в `.obsidian/plugins/` или положите `main.js`, `manifest.json` и `styles.css` в подпапку `graphite-files/`. При обновлении сохраните `data.json`.
+Для ручной установки закройте Obsidian и распакуйте [архив плагина](https://github.com/Allotrope-Labs/graphite/releases/latest) в `.obsidian/plugins/` или положите `main.js`, `manifest.json` и `styles.css` в `.obsidian/plugins/graphite/`. При обновлении сохраните `data.json`.
+
+**Уже установлена 1.0.0 или бета?** Перед включением плагина с новым ID [перенесите установленную копию](docs/RELEASE-1.0.1.md#по-русски).
 
 ## Поддержать проект
 

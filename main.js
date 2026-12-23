@@ -45375,6 +45375,15 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "1.0.1": {
+        title: tr("Новый идентификатор плагина", "New plugin ID"),
+        version: "1.0.1",
+        intro: tr("Теперь идентификатор плагина и имя папки — graphite.", "The plugin ID and installation folder are now both graphite."),
+        sections: [{ title: tr("После обновления", "After updating"), items: [
+          tr("Сохраните data.json и проверьте свои горячие клавиши в Obsidian.", "Keep data.json and check your custom hotkeys in Obsidian."),
+          tr("Переименовывать рисунки не нужно.", "Your drawings keep their existing filenames.")
+        ] }]
+      },
       "1.0.0": {
         title: tr("Первый публичный релиз Graphite", "Graphite’s first public release"),
         version: "1.0.0",
@@ -46495,7 +46504,8 @@ var require_storage = __commonJS((exports2, module2) => {
   var { tr } = require_i18n();
   var { STORED_SETTINGS } = require_schema();
   var { get, put } = require_normalize();
-  var LOCAL_KEY = "graphite-files:device-prefs:v1";
+  var LOCAL_KEY = "graphite:device-prefs:v1";
+  var legacyKey = (key) => key.replaceAll("graphite:", "graphite-files:");
   var DEVICE_PATHS = STORED_SETTINGS.filter((item) => item.scope === "device").map((item) => item.id);
   function deviceValues(settings) {
     const result = {};
@@ -46524,22 +46534,43 @@ var require_storage = __commonJS((exports2, module2) => {
   function vaultLocalStorage(app, name) {
     if (app?.loadLocalStorage && app?.saveLocalStorage)
       return {
-        read: () => app.loadLocalStorage(name),
+        async read() {
+          const current = await app.loadLocalStorage(name);
+          if (current != null)
+            return current;
+          const previous = await app.loadLocalStorage(legacyKey(name));
+          if (previous != null)
+            await this.write(previous);
+          return previous;
+        },
         async write(value) {
           await app.saveLocalStorage(name, value);
           if (value && JSON.stringify(await app.loadLocalStorage(name)) !== JSON.stringify(value))
             throw new Error(name);
+          if (value == null && await app.loadLocalStorage(legacyKey(name)) != null)
+            await app.saveLocalStorage(legacyKey(name), null);
         }
       };
     const root = rootKey(app), key = `${name}:${root}`;
     return {
-      read: () => root && JSON.parse(globalThis.localStorage.getItem(key)),
+      read() {
+        if (!root)
+          return null;
+        const current = globalThis.localStorage.getItem(key);
+        if (current != null)
+          return JSON.parse(current);
+        const previous = JSON.parse(globalThis.localStorage.getItem(legacyKey(key)));
+        if (previous != null)
+          this.write(previous);
+        return previous;
+      },
       write(value) {
         if (!root)
           throw new Error(name);
-        if (value == null)
+        if (value == null) {
           globalThis.localStorage.removeItem(key);
-        else
+          globalThis.localStorage.removeItem(legacyKey(key));
+        } else
           globalThis.localStorage.setItem(key, JSON.stringify(value));
       }
     };
@@ -46560,7 +46591,15 @@ var require_storage = __commonJS((exports2, module2) => {
       return value;
     };
     const fallback = local ? {
-      read: () => validate(JSON.parse(local.getItem(key) || "null")),
+      read() {
+        const current = local.getItem(key);
+        if (current != null)
+          return validate(JSON.parse(current));
+        const previous = validate(JSON.parse(local.getItem(legacyKey(key))));
+        if (previous != null)
+          this.write(previous);
+        return previous;
+      },
       write: (value) => local.setItem(key, JSON.stringify(value))
     } : null;
     if (typeof app?.loadLocalStorage === "function" && typeof app?.saveLocalStorage === "function") {
@@ -46578,7 +46617,7 @@ var require_storage = __commonJS((exports2, module2) => {
           const current = await app.loadLocalStorage(LOCAL_KEY);
           if (current != null)
             return validate(current);
-          const previous = fallback?.read();
+          const previous = validate(await app.loadLocalStorage(legacyKey(LOCAL_KEY))) ?? fallback?.read();
           if (previous != null) {
             await write(previous);
             return previous;
@@ -54843,7 +54882,7 @@ var require_resource = __commonJS((exports2, module2) => {
   }
 
   class Resource {
-    constructor(name, snapshot, parse, { app, base = origin, request = download, validate, storage = vaultLocalStorage(app, `graphite-files:${name}:v1`) } = {}) {
+    constructor(name, snapshot, parse, { app, base = origin, request = download, validate, storage = vaultLocalStorage(app, `graphite:${name}:v1`) } = {}) {
       this.parse = parse;
       this.value = parse(snapshot);
       if (validate)
@@ -55314,7 +55353,7 @@ var require_draft = __commonJS((exports2, module2) => {
     PATHS.push("pressureSource");
   if (features.networkSettings)
     PATHS.push("onlineContentEnabled", "tutorialSheetsAutoUpdate");
-  var KEY = "graphite-files:onboarding-draft:v1";
+  var KEY = "graphite:onboarding-draft:v1";
 
   class SetupDraft {
     constructor(base, saved, replay = false) {
@@ -55758,7 +55797,7 @@ var require_tip = __commonJS((exports2, module2) => {
 
   class QuickSetupTip {
     constructor(app) {
-      this.storage = vaultLocalStorage(app, "graphite-files:quick-setup-tip:v1");
+      this.storage = vaultLocalStorage(app, "graphite:quick-setup-tip:v1");
       this.writes = Promise.resolve();
       this.pending = false;
     }

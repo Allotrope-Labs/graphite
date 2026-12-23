@@ -4,7 +4,7 @@ const {playMenuEntrance,finishMenuEntrance}=require('../menu-motion');
 
 class QuickSetupTip {
   constructor(app){
-    this.storage=vaultLocalStorage(app,'graphite-files:quick-setup-tip:v1');
+    this.storage=vaultLocalStorage(app,'graphite:quick-setup-tip:v1');
     this.writes=Promise.resolve();this.pending=false;
   }
   async initialize(){

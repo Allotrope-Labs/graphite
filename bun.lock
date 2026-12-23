@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "graphite-files",
+      "name": "graphite",
       "devDependencies": {
         "eslint": "9",
         "eslint-plugin-obsidianmd": "0.6.0",

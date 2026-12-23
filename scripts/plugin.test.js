@@ -163,14 +163,14 @@ test('vault language survives reload and relabels registered commands and the se
   const {plugin,settings}=harness({recognitionLanguage:'auto',commentVisibility:{'Заметки/Рисунок.gph':true}});
   // Obsidian may namespace and return the very object it receives.
   plugin.addCommand=command=>{
-    command.id=`graphite-files:${command.id}`;command.name=`Graphite: ${command.name}`;
+    command.id=`graphite:${command.id}`;command.name=`Graphite: ${command.name}`;
     plugin.commands.push(command);return command;
   };
   try {
     await plugin.onload();
     const original=plugin.commands.map(({id,name})=>[id,name]);
-    const scissors=plugin.commands.find(command=>command.id==='graphite-files:tool-scissors');
-    const split=plugin.commands.find(command=>command.id==='graphite-files:tool-spacing'),callback=split.checkCallback;
+    const scissors=plugin.commands.find(command=>command.id==='graphite:tool-scissors');
+    const split=plugin.commands.find(command=>command.id==='graphite:tool-spacing'),callback=split.checkCallback;
     plugin.tab.containerEl={empty(){},isConnected:true};plugin.tab.display();
     expect(scissors.name).toBe('Graphite: Ножницы');expect(split.name).toBe('Graphite: Раздвинуть');
     await plugin.updateSettings({language:'en'});
@@ -698,7 +698,7 @@ test("standalone bullets are opt-in and persist through UI, runtime and reload",
 for (const bundled of [false, true]) {
   test(`default symbol library is available offline and separate from calibration (${bundled ? "bundle" : "source"})`, async () => {
     const { cleanSample, exportSamples, importSamples } = require("../engine/symbol-templates");
-    const library = require("../default_templates.json"), dir = ".obsidian/plugins/graphite-files";
+    const library = require("../default_templates.json"), dir = ".obsidian/plugins/graphite";
     const defaults = importSamples(JSON.stringify(library), "default");
     const personal = cleanSample({ ...library.templates[0], id: "personal" });
     const recorded = cleanSample({ ...library.templates[1], id: "recorded" }, "recorded");
@@ -713,7 +713,7 @@ for (const bundled of [false, true]) {
         filename: path.resolve(__dirname, bundled ? "../main.js" : "../src/main.js"), denyNode: bundled,
         console: { ...console, error: (...args) => errors.push(args) }
       });
-      plugin.manifest = { id: "graphite-files", dir };
+      plugin.manifest = { id: "graphite", dir };
       plugin.app.vault.adapter = { exists: async () => file !== undefined, read: async name => {
         reads.push(name); if (file instanceof Error) throw file; return file;
       } };
@@ -816,7 +816,7 @@ test.skipIf(process.platform !== "win32")("three-file install compiles its reada
     for (const file of ["main.js", "manifest.json", "styles.css"]) fs.copyFileSync(path.join(__dirname, "..", file), path.join(root, file));
     expect(fs.readdirSync(root).sort()).toEqual(["main.js", "manifest.json", "styles.css"]);
     ({ plugin } = harness({}, { filename: path.join(root, "main.js"), platform: { isDesktopApp: true, isWin: true } }));
-    plugin.manifest = { id: "graphite-files", dir: root };
+    plugin.manifest = { id: "graphite", dir: root };
     plugin.app.vault.adapter = { getFullPath: value => value };
     await plugin.onload();
     expect(plugin.runtimeSymbolSettings().defaultTemplates).toHaveLength(require("../default_templates.json").templates.length);

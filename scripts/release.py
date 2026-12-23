@@ -83,7 +83,15 @@ def package(ref, output):
             raise ValueError(f"Unsupported tracked entry: {name}")
         objects[name] = oid
     objects = export_objects(commit, objects)
-    prefix = "graphite-files/"
+    # Historical tags must still produce their original installation directory.
+    manifest = json.loads(git("show", f"{commit}:manifest.json"))
+    version = manifest["version"]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("Invalid release version")
+    plugin_id = "graphite-files" if tuple(map(int, version.split('.'))) <= (1, 0, 0) else "graphite"
+    if manifest["id"] != plugin_id:
+        raise ValueError("Unexpected plugin identity")
+    prefix = plugin_id + "/"
     tutorial = prefix + "resources/data/Welcome to Graphite!.graphite"
     # Suppress Windows checkout conversion for this command only; repository and
     # user Git configuration stay untouched. Archives must contain commit bytes.
@@ -129,11 +137,10 @@ def package(ref, output):
         if banner not in read("main.js"):
             raise ValueError("Tutorial differs from the copy embedded in main.js")
 
-    manifest = json.loads(read("manifest.json"))
-    version = manifest["version"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or json.loads(read("package.json"))["version"] != version:
-        raise ValueError("Manifest/package versions must match and use major.minor.patch")
-    if manifest["id"] != "graphite-files" or manifest.get("isDesktopOnly") is not True or not re.fullmatch(r"\d+\.\d+\.\d+", manifest.get('minAppVersion', '')):
+    package_info = json.loads(read("package.json"))
+    if package_info["version"] != version or package_info["name"] != plugin_id:
+        raise ValueError("Manifest and package identity must match")
+    if manifest.get("isDesktopOnly") is not True or not re.fullmatch(r"\d+\.\d+\.\d+", manifest.get('minAppVersion', '')):
         raise ValueError("Unexpected plugin identity or platform declaration")
     for name in NOTICE_FILES:
         notice = read(name).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").rstrip()

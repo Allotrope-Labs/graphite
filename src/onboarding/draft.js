@@ -12,7 +12,7 @@ const PATHS = ['input.profile','input.lower','input.upper','pieMenu.huionFix',
   'appearance.baseInk','penDefaults.width','penDefaults.smoothing','menuSide'];
 if(features.nativePenPressure)PATHS.push('pressureSource');
 if(features.networkSettings)PATHS.push('onlineContentEnabled','tutorialSheetsAutoUpdate');
-const KEY = 'graphite-files:onboarding-draft:v1';
+const KEY = 'graphite:onboarding-draft:v1';
 
 // Only explicit choices belong in the local draft. Unedited values follow confirmed
 // preferences, including changes made before the first drawing was selected.
