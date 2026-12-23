@@ -962,20 +962,6 @@
   --funding-muted: color-mix(in srgb, var(--graphite-base-ink, var(--text-normal)) 36%, transparent);
   --funding-gold: var(--graphite-ui-accent, var(--interactive-accent));
 }
-.graphite-funding-note {
-  font: 14px "Segoe Print", "Bradley Hand", "Segoe UI", sans-serif;
-  letter-spacing: normal;
-  text-anchor: start;
-}
-.graphite-funding-note > tspan:nth-child(-n+2) { font-weight: 700; }
-.graphite-funding-note .graphite-funding-link {
-  color: var(--link-color, var(--text-accent));
-  fill: currentColor;
-  text-decoration: underline;
-  pointer-events: visiblePainted;
-  cursor: pointer;
-}
-.graphite-funding-link:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
 .graphite-svg.is-pie {
   cursor: none;
 }

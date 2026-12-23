@@ -16,6 +16,11 @@ RUNTIME_FILES = (
     "main.js", "manifest.json", "styles.css", "engine-worker.js", "default_templates.json",
 )
 NOTICE_FILES = ("docs/THIRD_PARTY_NOTICES.md", "DETEXIFY-ODbL.txt", "FEATHER-LICENSE.txt")
+FULL_FEATURES = {
+    'nativePenPressure', 'onlineNews', 'fundingInterface', 'remoteFounders', 'networkSettings',
+    'breadcrumbsCompatibility', 'developerTools', 'nativeGraph', 'nativeSearch', 'nativeBacklinks',
+    'nativeTags', 'interactiveTutorial',
+}
 INSTALL_FILES = RUNTIME_FILES + NOTICE_FILES + (
     "LICENSE",
     "engine/recognition-subset.json",
@@ -48,6 +53,17 @@ def verify_zip(path, expected):
         for name, data in expected.items():
             if archive.read(name) != data:
                 raise ValueError(f"ZIP content differs from the commit: {name}")
+
+
+def verify_profile(bundle, required):
+    marker = re.search(rb'^// Graphite profile: ([a-z]+) (\{[^\n]+\})$', bundle, re.MULTILINE)
+    if not marker:
+        if required:
+            raise ValueError('Missing Graphite build profile')
+        return  # Tags predating build profiles.
+    features = json.loads(marker[2])
+    if marker[1] != b'full' or features.keys() != FULL_FEATURES or not all(value is True for value in features.values()):
+        raise ValueError('Only a full build can be packaged as the main Graphite release')
 
 
 def package(ref, output):
@@ -102,6 +118,8 @@ def package(ref, output):
     def read(name):
         return files[prefix + name]
 
+    verify_profile(read('main.js'), required=prefix + 'src/features.js' in files)
+
     # Older release tags have neither the drawing nor the bundle banner.
     declaration = b'const GRAPHITE_TUTORIAL_BASE64 = "'
     if tutorial in files or declaration in read("main.js"):
@@ -115,7 +133,7 @@ def package(ref, output):
     version = manifest["version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", version) or json.loads(read("package.json"))["version"] != version:
         raise ValueError("Manifest/package versions must match and use major.minor.patch")
-    if manifest["id"] != "graphite-files" or manifest.get("isDesktopOnly") is not True:
+    if manifest["id"] != "graphite-files" or manifest.get("isDesktopOnly") is not True or not re.fullmatch(r"\d+\.\d+\.\d+", manifest.get('minAppVersion', '')):
         raise ValueError("Unexpected plugin identity or platform declaration")
     for name in NOTICE_FILES:
         notice = read(name).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").rstrip()

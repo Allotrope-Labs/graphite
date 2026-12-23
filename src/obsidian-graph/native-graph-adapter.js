@@ -3,8 +3,9 @@ const { buildGraph, localGraph, removeOrphans, drawing } = require("./graph-data
 const { NodeDecorator } = require("./node-decorator");
 
 class NativeGraphAdapter {
-  constructor(app, index, tagBridge) {
-    this.app = app; this.index = index; this.tagBridge = tagBridge;
+  constructor(app, index, matchers, linksFor) {
+    this.linksFor = linksFor;
+    this.app = app; this.index = index; this.matchers = matchers;
     this.restore = []; this.engines = new Map(); this.watchers = new Map(); this.events = []; this.closed = false;
     this.status = tr("Ожидание Graph", "Waiting for Graph view");
   }
@@ -30,7 +31,6 @@ class NativeGraphAdapter {
     if (this.closed) return;
     for (const type of ["graph", "localgraph"]) for (const leaf of this.app.workspace.getLeavesOfType(type)) {
       this.watch(leaf.view);
-      if (leaf.isDeferred) void leaf.loadIfDeferred?.().then(() => { if (!this.closed) this.watch(leaf.view); });
     }
     for (const instance of this.app.plugins?.plugins?.["graph-banner"]?.graphViews || []) this.watch(instance.leaf?.view);
   }
@@ -61,7 +61,7 @@ class NativeGraphAdapter {
     this.engines.set(engine, { view, renderer, decorator, restore });
     this.wrap(engine, "setQuery", original => function(...args) {
       // setQuery starts its asynchronous matcher queue immediately. Attach its
-      // query prototype before the first queued drawing is matched.
+      // query instances before the first queued drawing is matched.
       const result = original.apply(this, args);
       adapter.prepareQueries(this); return result;
     }, restore);
@@ -86,7 +86,7 @@ class NativeGraphAdapter {
     this.status = tr("Нативный Graph подключён", "Connected to Obsidian’s Graph view"); return true;
   }
   prepareQueries(engine) {
-    for (const { query } of engine.searchQueries || []) this.tagBridge?.attachMatcher(query);
+    if (!this.closed) this.matchers?.sync(engine, (engine.searchQueries || []).map(item=>item.query));
   }
   render(engine) {
     const { options, renderer, searchQueries: queries, fileFilter = {} } = engine;
@@ -111,7 +111,7 @@ class NativeGraphAdapter {
     const local = engine.view.getViewType?.() === "localgraph";
     if (local && !options.localFile) { renderer.setData({ nodes: {} }); return 0; }
     if (local) engine.progression = 0;
-    let data = buildGraph(this.app.metadataCache, options, match, engine.progression);
+    let data = buildGraph(this.app.metadataCache, options, match, engine.progression, this.linksFor, this.index.entries?.keys());
     const count = data.numLinks;
     if (options.localFile) data = localGraph(data, options);
     if (!options.showOrphans) removeOrphans(data);
@@ -138,6 +138,7 @@ class NativeGraphAdapter {
   }
   release(engine) {
     const state = this.engines.get(engine);if (!state) return;
+    this.matchers?.sync(engine,[]);
     state.decorator.close();for (const restore of state.restore.reverse()) restore();this.engines.delete(engine);
   }
   close() {

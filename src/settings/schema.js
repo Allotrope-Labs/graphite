@@ -3,16 +3,18 @@ const { FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { RECOGNITION_DEFAULTS } = require("../../engine/recognition-options");
 const { DEFAULT_SYMBOL_MODE } = require("../../engine/symbol-templates");
 const { FACTORY_DEFAULTS } = require("../default-preferences");
+const features=require('../features');
 const schema = localized(() => {
 const CATEGORIES = Object.freeze([
   ["controls",tr("Управление", "Controls"),"sliders-horizontal"], ["appearance",tr("Внешний вид", "Appearance"),"palette"], ["pie",tr("Pie-Menu", "Pie menu"),"pie-chart"],
   ["alternative",tr("Меню фигур", "Shape menus"),"shapes"],
   ["ergonomics",tr("Распознавание", "Recognition"),"wand-2"], ["calibration",tr("Калибровка", "Calibration"),"scan-line",true],
-  ["system",tr("Оборудование", "Hardware"),"cpu"], ["vdb",tr("Поля и VDB", "Fields & VDB"),"grid"], ["storage",tr("Хранение и перенос", "Storage & transfer"),"hard-drive"],
+  ["system",tr("Оборудование", "Hardware"),"cpu"], ["vdb",tr("Поля и VDB", "Fields & VDB"),"grid"],
+  ['advanced',tr('Дополнительно','Advanced'),'settings-2'], ["storage",tr("Хранение и перенос", "Storage & transfer"),"hard-drive"],
   ["guides",tr("Гайды и начало работы", "Guides & setup"),"book-open"],
   ["network",tr("Сетевые настройки", "Network settings"),"globe"],
   ["about",tr("О плагине", "About"),"info"]
-].map(([id,label,icon,beta=false]) => Object.freeze({id,label,icon,beta})));
+].filter(([id])=>id!=='network'||features.networkSettings).map(([id,label,icon,beta=false]) => Object.freeze({id,label,icon,beta})));
 /** @typedef {{id:string,category:string,label:string,description:string,default:*,type:string,
  * scope:string,apply:string,min?:number,max?:number,step?:number,unit?:string,options?:Object,beta?:boolean}} SettingDescriptor */
 const descriptors = [];
@@ -22,6 +24,8 @@ function setting(id, category, label, description, value, extra = {}) {
     type: typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : "select",
     scope: "vault", apply: "presentation", ...extra }));
 }
+for(const [id,group,label,description] of require('./integrations').integrationOptions())
+  setting(id,'advanced',label,description,true,{apply:group==='startup'?'startup':'presentation'});
 setting('newDocumentFormat','storage',tr("Формат новых конспектов", "Format for new drawings"),tr("Существующие документы сохраняют свой формат.", "Existing drawings keep their current format."),FACTORY_DEFAULTS.newDocumentFormat,{apply:'new-document',options:require('../storage/formats').names});
 setting('viewportMode','storage',tr("Отрисовка холста", "Canvas rendering"),tr("Выбор видимых штрихов.", "Choose which strokes to draw on screen."),'auto',{options:{auto:tr("Автоматически", "Automatic"),full:tr("Весь документ", "Entire drawing"),nodes:tr("По полям", "By field"),strokes:tr("По штрихам", "By stroke"),'strokes-shadow':tr("Проверка границ", "Check boundaries")}});
 setting('showRecoveryNotice','storage',tr("Уведомления о резервных копиях", "Backup reminders"),tr("При запуске показывать количество копий, которые нужно проверить.", "At startup, show how many backups need your attention."),FACTORY_DEFAULTS.showRecoveryNotice,{apply:'startup'});
@@ -92,10 +96,20 @@ for (const [id,label,min,max,step,unit] of [
   ["lineTolerancePx",tr("Допуск строки", "Baseline tolerance"),8,32,2,tr("px холста", "canvas px")]])
   setting(id,"vdb",label,tr("Значение для новых документов. Существующий рисунок изменяется только отдельной командой ниже.", "Applies to new drawings. To update this drawing, use the rebuild button below."),FIELD_DEFAULTS[id],{min,max,step,unit,apply:"new-document"});
 setting('language','appearance',tr("Язык интерфейса", "Interface language"),tr("Язык меню, подсказок и команд Graphite.", "Choose the language for Graphite’s menus, hints, and commands."),FACTORY_DEFAULTS.language,{options:{ru:'Русский',en:'English'}});
-return { CATEGORIES, SETTINGS: Object.freeze(descriptors), SETTINGS_BY_ID: new Map(descriptors.map(item => [item.id,item])) };
+// Device storage and validation must retain preferences for the full build.
+// Only visible settings participate in search, controls and resets.
+const SETTINGS = Object.freeze(descriptors.filter(({id,category})=>{
+  if(category==='network')return features.networkSettings;
+  if(id==='pressureSource')return features.nativePenPressure;
+  if(id==='input.nativeDiagnostics')return features.nativePenPressure && features.developerTools;
+  if(id==='isolatedMatchers')return features.nativeSearch || features.nativeGraph;
+  return category!=='advanced' || features[id]!==false;
+}));
+return { CATEGORIES, STORED_SETTINGS:Object.freeze(descriptors), SETTINGS, SETTINGS_BY_ID: new Map(SETTINGS.map(item => [item.id,item])) };
 });
 module.exports = {
   get CATEGORIES() { return schema().CATEGORIES; },
+  get STORED_SETTINGS() { return schema().STORED_SETTINGS; },
   get SETTINGS() { return schema().SETTINGS; },
   get SETTINGS_BY_ID() { return schema().SETTINGS_BY_ID; }
 };

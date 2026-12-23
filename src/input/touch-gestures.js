@@ -132,7 +132,7 @@ class TouchGestures {
     this.frame=null;
     const c=this.camera,v=this.view;
     if (!c) return;
-    if (!v.ready || v.closing || v.inputBlocked() || v.app && v.app.workspace.activeLeaf!==v.leaf) { this.reset();return; }
+    if (!v.ready || v.closing || v.inputBlocked() || v.app && !require('../active-view').isActive(v)) { this.reset();return; }
     if (!v.zoomPreview) v.beginZoomPreview({x:c.origin.x,y:c.origin.y},false);
     const screen=v.zoomPreview.screen;
     let distance=0;

@@ -4,19 +4,21 @@
 
 ## Installed plugin
 
-The plugin bundles `news.json`, `funding.json` and `founders.json`. It keeps a separate local cache and revision for each feed in each vault. A newer correction can lower a funding total. Welcome and **About** share the same funding snapshot. The chart, support artwork and licence texts require no image or document downloads.
+The plugin bundles `news.json`, `funding.json` and `founders.json`. It keeps a separate local cache and revision for each feed in each vault. A newer correction can lower a funding total. The funding chart in **About**, support artwork and licence texts require no image or document downloads.
 
-**Network settings → Allow network access** is off by default. **Finish with recommended settings** enables it. Once enabled, the plugin checks each feed at startup and every 15 minutes via Cloudflare Pages, with GitHub Raw as a fallback. Disabling access stops checks and preserves the cache. See [endpoints, validation and retries](../docs/reviewer-notes/README.md#optional-network-access).
+**Network settings → Allow network access** is off by default and recommendations preserve your choice. When enabled, the plugin checks all feeds at every startup, then news and funding every 6 hours and the Hall of Fame every 24 hours. It uses Cloudflare Pages, with GitHub Raw as a fallback. Disabling access stops checks and preserves the cache. See [endpoints, validation and retries](../docs/reviewer-notes/README.md#optional-network-access).
 
 ## Welcome tutorial
 
 `data/Welcome to Graphite!.graphite` is the Compact GRPH source for the tutorial embedded in `main.js`. Its `graphiteTutorial` marker (`id: graphite.welcome`, `version: 1`) is independent of the GRPH format, document schema and JSON revisions. The [public copy](https://github.com/DM-13-Prod/Graphite-Resources/tree/main/data) is a manual backup, never an update source. Only the three JSON feeds belong in the Pages deployment.
 
-The [packer](../scripts/pack-tutorial.js) takes an unmarked Compact drawing, preserves its geometry, compares the decoded trees apart from the marker, and refuses to overwrite an existing asset. Review the drawing and all embedded data before distribution. The source archive includes this asset; the installed plugin decodes it on explicit installation or confirmed replacement.
+The [packer](../scripts/pack-tutorial.js) takes an unmarked Compact drawing, preserves its geometry and compares the decoded trees apart from the marker. It checks the Hall of Fame ink relative to the divider, so a longer closing letter can move the entire block without changing the feed. Review the drawing and all embedded data before distribution. The source archive includes this asset; the installed plugin decodes it on explicit installation or confirmed replacement.
+
+By default the packer refuses to overwrite an asset. To update both distribution copies, use `bun scripts/pack-tutorial.js <drawing> --replace <previous-asset-sha256> <Graphite-Resources-root>`. Both existing copies must match the supplied hash. Run `bun run build` afterwards to embed the new sheet.
 
 ## README funding banner
 
-The READMEs reference WebP images on GitHub Raw. A Markdown viewer may fetch these images independently of Graphite’s network setting. The installed widgets use JSON data and local SVG paths instead.
+The READMEs reference WebP images on GitHub Raw. A Markdown viewer may fetch these images independently of Graphite’s network setting. The chart in **About** uses JSON data and local SVG paths instead.
 
 [Sync funding banner](../.github/workflows/update-banner.yml) keeps a verified copy in `docs/assets/funding/` and refreshes the `?v=` cache keys in both languages. This runs hourly and on changes to the READMEs, importer or workflow on `master`. The query parameter does not pin the images to an old revision.
 

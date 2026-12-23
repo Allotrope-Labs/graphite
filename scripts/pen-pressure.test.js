@@ -32,6 +32,28 @@ function harness(options = {}) {
   } };
 }
 
+test('native source ignores background reports, follows popouts and resumes after a pause', () => {
+  const {source, children, send, packet, advance} = harness();
+  let focused=null;
+  const session=()=>{
+    const win=new EventTarget();win.document={hasFocus:()=>focused===win};return win;
+  };
+  const a=session(), b=session(), samples=[];
+  const releaseA=source.retain(a), releaseB=source.retain(b);
+  source.subscribe(s=>{if(s)samples.push(s);});
+  expect(children).toHaveLength(0);
+  focused=a;a.dispatchEvent(new Event('focus'));send(packet());
+  focused=null;a.dispatchEvent(new Event('blur'));send(packet());
+  expect(samples).toHaveLength(1);
+  focused=b;b.dispatchEvent(new Event('focus'));advance(200);
+  expect(children).toHaveLength(1);expect(children[0].killed).toBeFalsy();
+  focused=null;b.dispatchEvent(new Event('blur'));advance(151);
+  expect(children[0].killed).toBe(true);
+  focused=b;b.dispatchEvent(new Event('focus'));expect(children).toHaveLength(2);
+  releaseA();releaseB();expect(children[1].killed).toBe(true);
+  b.dispatchEvent(new Event('focus'));expect(children).toHaveLength(2);
+});
+
 test("native pressure reads fragmented JSON Lines and normalizes the HID logical range", () => {
   const { source, children, calls, send, packet } = harness(), samples = [];
   const release = source.retain(), unsubscribe = source.subscribe(sample => samples.push(sample));

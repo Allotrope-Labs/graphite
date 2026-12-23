@@ -9,11 +9,11 @@ function mountInputCheck(modal, group) {
   const actions = modal.el('div', group, 'graphite-input-check-actions');
   modal.button(actions, tr("Проверить перо", "Test pen"), () => start('pen'));
   modal.button(actions, tr("Проверить сенсорный экран", "Test touchscreen"), () => start('touch'));
-  modal.button(actions, tr("Записать события", "Record input"), () => {
+  if(require('../features').developerTools)modal.button(actions, tr("Записать события", "Record input"), () => {
     modal.afterClose = () => modal.plugin.inputDiagnosticCommand(true);
     modal.close();
   });
-  modal.el('p', group, 'graphite-settings-help', tr("Проверки проходят в тестовом поле. Запись закроет настройки и соберёт события на активном холсте за 15 секунд.", "Try your pen or touchscreen on the test pad. Recording closes settings and captures 15 seconds of input on the active canvas."));
+  if(require('../features').developerTools)modal.el('p', group, 'graphite-settings-help', tr("Проверки проходят в тестовом поле. Запись закроет настройки и соберёт события на активном холсте за 15 секунд.", "Try your pen or touchscreen on the test pad. Recording closes settings and captures 15 seconds of input on the active canvas."));
   const pad = modal.el('div', group, 'graphite-input-check-pad');
   pad.tabIndex = 0;
   pad.setAttribute('role', 'group');
@@ -29,7 +29,7 @@ function mountInputCheck(modal, group) {
   };
   const show = () => {
     const native = modal.plugin.penPressureSource?.status || (modal.plugin.isWindowsNativeAvailable?.() ? tr("выключен", "off") : tr("недоступен", "unavailable"));
-    const text = `${capabilities.summary(input)} · Windows Native: ${native}`;
+    const text = capabilities.summary(input) + (require('../features').nativePenPressure ? ` · Windows Native: ${native}` : '');
     if (output.textContent !== text) output.textContent = text;
   };
   function start(kind) {

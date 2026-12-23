@@ -328,7 +328,7 @@ class StrokeLinkController {
     menu?.element.remove();
     // Blur resets every inactive pane, even if no menu was ever opened.
     // Focusing that pane here triggers another active-leaf-change.
-    if(menu && this.view.app?.workspace?.activeLeaf===this.view.leaf && !this.view.closing)
+    if(menu && require('../active-view').isActive(this.view) && !this.view.closing)
       this.view.scrollEl.focus?.({preventScroll:true});
   }
   menuPointer(event) {

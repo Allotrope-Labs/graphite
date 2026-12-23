@@ -25,6 +25,8 @@ function applySettings(plugin, settings, paths) {
     ["viewportMode","smoothZoom","smoothScroll","animations","showHints","showVdb","pressureSource","zoomSpeed","scrollSpeed","panSpeed","panInertia","quickEditEnabled"].some(key=>previous[key]!==settings[key]);
   let previewsChanged = JSON.stringify(previous?.appearance?.baseInk ?? null) !== JSON.stringify(settings.appearance?.baseInk ?? null);
   plugin.settings = settings; plugin.debugSettings = settings;
+  if(plugin.integrationsReady && ['nativeGraph','nativeBacklinks','nativeSearch','isolatedMatchers','breadcrumbsCompatibility'].some(key=>previous?.[key]!==settings[key]))
+    require('../integrations').syncIntegrations(plugin,previous);
   if (previous?.onlineContentEnabled !== settings.onlineContentEnabled) {
     plugin.funding?.setEnabled(settings.onlineContentEnabled);
     plugin.news?.setEnabled(settings.onlineContentEnabled);

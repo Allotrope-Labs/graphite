@@ -47,7 +47,7 @@ function mountGuides(modal,group){
   const row=new modal.Setting(group).setName(replaySearch.label);
   const valid=()=>!!(view?.file && view.documentLoaded && view.loadedFile===view.file && view.engine.document===document &&
     !view.closing && !view.session?.readOnly && !view.session?.conflict && !view.storageBusy && !modal.store.readOnly &&
-    plugin.app.workspace.activeLeaf===view.leaf && !plugin.onboardingCoordinator?.ownerView);
+    require('../active-view').isActive(view,plugin.app.workspace) && !plugin.onboardingCoordinator?.ownerView);
   modal.startSetup=modal.button(row.controlEl,tr("Начать", "Start"),()=>{
     if(!valid())return refresh();
     modal.afterClose=async()=>{
@@ -56,7 +56,7 @@ function mountGuides(modal,group){
     };
     modal.close();
   });
-  const refreshTutorial=mountTutorial(modal,group);
+  const refreshTutorial=require('../features').interactiveTutorial?mountTutorial(modal,group):()=>{};
   const refresh=()=>{
     refreshTutorial();
     modal.startSetup.disabled=!valid();

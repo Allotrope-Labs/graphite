@@ -16,7 +16,7 @@ class ReadingScroll {
   active(session) {
     const { renderer } = this, { view } = renderer;
     return !renderer.closed && renderer.reading === session && !renderer.doc.hidden &&
-      (!view.app?.workspace || view.app.workspace.activeLeaf === view.leaf) && this.canAnimate();
+      (!view.app?.workspace || require('../active-view').isActive(view)) && this.canAnimate();
   }
   stop({ reset = false } = {}) {
     if (this.frame !== null) this.win.cancelAnimationFrame(this.frame);

@@ -1,5 +1,5 @@
 const {widgetDocument}=require('./tutorial-asset');
-const {RULE,founderStrokes}=require('../content/founders');
+const {RULE,dividerY,founderStrokes}=require('../content/founders');
 const baseline=require('../../resources/data/founders.json');
 const {StrokeSpatialIndex,visualInk}=require('../../engine/stroke-selection');
 const {prepareStrokePath}=require('../ink-outline');
@@ -11,8 +11,7 @@ const {equalTree}=require('../../engine/storage/primitives');
 const TITLE='stroke_mxyk3f8f_8zx_fkpbtq';
 function origin(doc){
   if(!widgetDocument(doc))return null;
-  const rule=doc.content.find(RULE)?.bbox;
-  return rule&&rule.minX<=12&&rule.maxX>=560&&rule.maxY-rule.minY<=1?rule.maxY:null;
+  return dividerY(doc.content.find(RULE));
 }
 const near=(a,b)=>Math.abs(a-b)<.002;
 function matches(s,original,dy,width){

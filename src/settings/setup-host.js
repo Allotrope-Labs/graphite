@@ -135,11 +135,11 @@ class SetupHost {
     this.el('span',line,'',text);return line;
   }
   pressure() {
+    if(!require('../features').nativePenPressure)return;
     if(this.plugin.isWindowsNativeAvailable()){
       const pressure=this.control('pressureSource');
       pressure.row.querySelector('.setting-item-description').textContent='';
-      this.recommendation(pressure.row.querySelector('.setting-item-info'),this.draft&&!this.draft.replay?
-        tr("С рекомендациями включим Windows Native для точного нажима, если вы не выбрали другой источник.", "If you finish with recommended settings, we’ll use Windows Native for more precise pressure readings unless you’ve picked another source."):
+      this.recommendation(pressure.row.querySelector('.setting-item-info'),
         tr("Для точного нажима рекомендуем Windows Native.", "For more precise pressure readings, we recommend Windows Native."));
     }else this.el('p',this.page,'setting-item-description',tr("Источник давления — Pointer Events. Windows Native доступен только в Windows.", "Your pen uses Pointer Events. Windows Native is only available on Windows."));
   }

@@ -63,7 +63,8 @@ function historyLinks(state) {
 
 class ReferenceUpdater {
   constructor(app, index, views) { this.app = app; this.index = index; this.views = views; this.restore = []; this.jobs = new Map(); this.events = []; this.closed = false; }
-  start() {
+  start(options = {}) {
+    this.localLinks = options.local ?? false;
     const registry = this.app.metadataCache?.linkUpdaters || this.app.fileManager?.linkUpdaters;
     if (!registry) { this.status = tr("Обновление ссылок недоступно в этой версии Obsidian", "This version of Obsidian can’t update Graphite links"); return false; }
     for (const extension of ["gph", "graphite"]) {
@@ -119,22 +120,12 @@ class ReferenceUpdater {
         });
       }
     }
-    if (!cache.linkUpdaters && typeof cache.getBacklinksForFile === "function") {
-      const original = cache.getBacklinksForFile, updater = this;
-      const wrapped = cache.getBacklinksForFile = function(file) {
-        const result = original.call(this, file);
-        for (const entry of updater.index.entries.values()) for (const ref of entry.cache.links || []) {
-          if (this.getFirstLinkpathDest(ref.link.split("#")[0], entry.path) === file) result.add(entry.path, ref);
-        }
-        return result;
-      };
-      this.restore.push(() => { if (cache.getBacklinksForFile === wrapped) cache.getBacklinksForFile = original; });
-    }
+    this.configureLinks(options);
     const refresh = () => {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => {
         if (this.closed) return;
-        for (const entry of this.index.entries.values()) {
+        if (!this.localLinks) for (const entry of this.index.entries.values()) {
           if (cache.queueFileForLinkResolution) cache.queueFileForLinkResolution(entry.file);
           else cache.resolveLinks?.(entry.path);
         }
@@ -143,6 +134,38 @@ class ReferenceUpdater {
     };
     for (const name of ["create", "delete", "rename"]) this.events.push(this.app.vault.on(name, refresh));
     this.status = tr("Файловые references подключены", "File references connected"); return true;
+  }
+  configureLinks({backlinks=true, local=false}) {
+    if (this.closed) return;
+    const cache = this.app.metadataCache;
+    if (!backlinks) {
+      this.restoreBacklinks?.(); this.restoreBacklinks = null;
+    } else if (!this.restoreBacklinks && !cache.linkUpdaters && typeof cache.getBacklinksForFile === 'function') {
+      const original = cache.getBacklinksForFile, updater = this;
+      const own = Object.getOwnPropertyDescriptor(cache, 'getBacklinksForFile');
+      const wrapped = cache.getBacklinksForFile = function(file) {
+        const result = original.call(this, file);
+        if (updater.closed || updater.restoreBacklinks !== restore) return result;
+        for (const entry of updater.index.entries.values()) for (const ref of entry.cache.links || []) {
+          if (this.getFirstLinkpathDest(ref.link.split('#')[0], entry.path) === file) result.add(entry.path, ref);
+        }
+        return result;
+      };
+      const restore = this.restoreBacklinks = () => {
+        if (cache.getBacklinksForFile !== wrapped) return;
+        if (own) Object.defineProperty(cache,'getBacklinksForFile',own); else delete cache.getBacklinksForFile;
+      };
+    }
+    if (this.localLinks === local) return;
+    if (this.localLinks === false) this.clearLinks();
+    this.localLinks = local;
+    if (!local) for (const entry of this.index.entries.values()) this.changed(entry.file,entry);
+  }
+  clearLinks() {
+    const cache = this.app.metadataCache;
+    for (const {path} of this.index.entries.values()) {
+      delete cache.resolvedLinks?.[path]; delete cache.unresolvedLinks?.[path];
+    }
   }
   iterateReferences(extension, callback, includeHistory = false) {
     const live = this.views().filter(view => view.file?.extension === extension && editable(view)), paths = new Set(live.map(view => view.file.path));
@@ -174,14 +197,14 @@ class ReferenceUpdater {
       }
     }, true);
   }
-  changed(file, entry) {
+  changed(file, entry, path=file.path) {
     const cache = this.app.metadataCache;
-    if (this.closed || !isGraphite(file)) return;
+    if (this.closed || this.localLinks || !/\.(gph|graphite)$/i.test(path)) return;
     if (entry) {
       if (cache.queueFileForLinkResolution) cache.queueFileForLinkResolution(file);
       else { cache.resolveLinks?.(file.path); cache.trigger("resolve", file); cache.trigger("resolved"); }
     }
-    else { delete cache.resolvedLinks?.[file.path]; delete cache.unresolvedLinks?.[file.path]; }
+    else { delete cache.resolvedLinks?.[path]; delete cache.unresolvedLinks?.[path]; }
   }
   async applyUpdates(file, updates) {
     const changes = updates.flatMap(({ reference, change }) => {
@@ -260,10 +283,12 @@ class ReferenceUpdater {
     }
   }
   close() {
+    if (this.closed) return;
     this.closed = true; clearTimeout(this.timer);
+    this.restoreBacklinks?.(); this.restoreBacklinks = null;
     for (const event of this.events) this.app.vault.offref(event);
     for (const restore of this.restore.reverse()) restore(); this.restore = [];
-    for (const entry of this.index.entries.values()) { delete this.app.metadataCache.resolvedLinks[entry.path]; delete this.app.metadataCache.unresolvedLinks[entry.path]; }
+    if (this.localLinks === false) this.clearLinks();
   }
 }
 module.exports = { ReferenceUpdater, updateJSON };

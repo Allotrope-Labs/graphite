@@ -1,32 +1,5 @@
 const {tr} = require('../../engine/i18n');
 const {progress} = require('../content/funding');
-const {widgetDocument} = require('./tutorial-asset');
-const splash = require('../splash/catalog');
-
-// Persistent ink anchors in the published Welcome drawing, independent of its
-// name, vault path, camera and trailing blank paper. Never edit the drawing.
-const ANCHORS = [
-  ['node_mxyjvzhn_8gr_o8b1on','stroke_mxyjvzhk_8gq_9qc2z7'],
-  ['node_mxyjxzn6_8hv_g1uno2','stroke_mxyjxzmy_8hu_uxzxzg'],
-  ['node_mxyk2p2t_8zg_wy05b1','stroke_mxyk2p2l_8zf_j2txfi']
-];
-function slot(doc) {
-  if (!widgetDocument(doc)) return null;
-  const [top,title,bottom] = ANCHORS.map(([id,stroke]) => {
-    const node = doc.getNode?.(id);
-    return node?.strokes.some(s => s.id === stroke) ? node.bbox : null;
-  });
-  if (!top || !title || !bottom || title.minY < top.maxY) return null;
-  // The heading spans both columns. The following section (founders) starts
-  // below the lower rule. Leave the right half of the writing area free.
-  const width = (doc.canvas.widthPx - doc.canvas.marginPx) / 2;
-  const available = bottom.minY - title.maxY;
-  const scale = Math.min(1, (available - 24) / 320, (width - 24) / 270);
-  if (!(scale >= .5) || top.minX > 12 || bottom.minX > 12 || Math.min(top.maxX,bottom.maxX) < width) return null;
-  const y=title.maxY+(available-320*scale)/2;
-  return {top:y,bottom:y+320*scale,transform:`translate(${(width-270*scale)/2} ${y}) scale(${scale})`};
-}
-function placement(doc){return slot(doc)?.transform??null;}
 
 // Pen lettering traced from the widget sketch. Paths keep the same handwriting
 // at every zoom, including machines without a handwriting font installed.
@@ -78,36 +51,6 @@ function knot(parent,x,y,complete) {
   path(g,'M2 -10C-11 -12 -14 5 -5 9C6 14 15 0 8 -7Q5 -10 0 -10',1.8);
   path(g,'M-9 1 -2 -8 -7 6 3 -8 -3 8 7 -5 2 8 8 1',2.45,complete?'var(--funding-gold)':'var(--funding-muted)');
 }
-// Hard line breaks keep the note aligned with the diagram at every zoom.
-const accent = text => ({text,attrs:{fill:'var(--funding-gold)'}});
-const thanks = text => ({text,attrs:{fill:'var(--color-yellow, var(--funding-gold))','font-weight':700}});
-const note = [
-  ['Graphite is 100% free and', 'licensed under AGPL-3.0-only.'],
-  [['To bring native ',accent('high-frequency')], [accent('pen performance'),' to mobile devices,'],
-    'I need dedicated testing hardware', 'and focused dev-sprint time.'],
-  [[{text:'Toss a coin',link:true},' and add a platform'], 'tag to your donation comment',
-    ['to ',accent('help accelerate'),' the feature'], 'you care about.'],
-  [thanks('Every contribution matters.'), thanks('Thank you for staying with us. ::)')]
-];
-function drawNote(parent) {
-  const text = add(parent,'text',{class:'graphite-funding-note',fill:'currentColor',lang:'en'});
-  let y = 20;
-  for (const lines of note) {
-    for (const line of lines) {
-      const row = add(text,'tspan',{x:295,y});
-      const parts = Array.isArray(line) ? line : [line];
-      parts.forEach((part,i) => {
-        const span = part.link === true ? add(row,'a',{
-          href:splash.SPLASH_CATALOG.support.href,target:'_blank',rel:'noopener noreferrer',
-          class:'graphite-funding-link','data-graphite-ui':'true',tabindex:0
-        }) : add(row,'tspan',part.attrs || {});
-        span.textContent = (part.text ?? part) + (i === parts.length-1 ? ' ' : '');
-      });
-      y += 23;
-    }
-    y += 9;
-  }
-}
 function drawChart(parent,feed) {
   const rows = feed.tracks.map(progress), unlocked = rows.every(t => t.fraction === 1);
   const label = feed.tracks.map((t,i) => `${t.tag} ${rows[i].amount} (${rows[i].percent}%)`).join(' · ');
@@ -135,42 +78,4 @@ function drawChart(parent,feed) {
   knot(parent,135,247,unlocked); badge(parent,3,205,247,100,-2);
   knot(parent,134,304,unlocked); badge(parent,4,201,302,94,1);
 }
-function draw(parent,feed) {
-  drawChart(parent,feed);
-  drawNote(parent);
-}
-
-class FundingWidget {
-  constructor(layer,resource,virtual=false) { this.layer=layer; this.resource=resource; this.virtual=virtual; }
-  sync(doc) {
-    this.slot=slot(doc);
-    if (!this.slot) return this.clear();
-    this.paint(this.box,this.zoom);
-  }
-  paint(box,zoom=1) {
-    this.box=box;this.zoom=zoom;
-    if(!this.slot)return;
-    const {top,bottom,transform}=this.slot;
-    // Keep the lettering out of the zoomed SVG until the section approaches.
-    // Reuse it across reversals, but never redraw detached paths on feed updates.
-    const margin=256/zoom;
-    if(this.virtual&&(!box||box.maxY<=box.minY||box.maxY+margin<top||box.minY-margin>bottom)){
-      if(this.unsubscribe){this.unsubscribe();this.unsubscribe=null;this.group.remove();}
-      return;
-    }
-    if (!this.group) {
-      this.group = add(this.layer,'g',{class:'graphite-funding',role:'group',fill:'none','stroke-linecap':'round','stroke-linejoin':'round','pointer-events':'none'});
-    }
-    if(!this.unsubscribe){
-      this.layer.prepend(this.group);
-      this.unsubscribe = this.resource.subscribe(feed => {
-        if(this.feed!==feed)draw(this.group,feed);
-        this.feed=feed;
-      });
-    }
-    if (this.group.getAttribute('transform') !== transform) this.group.setAttribute('transform',transform);
-  }
-  refreshLanguage() { if (this.unsubscribe) draw(this.group,this.resource.value); else this.feed=null; }
-  clear() { this.unsubscribe?.(); this.unsubscribe=null; this.group?.remove(); this.group=this.feed=this.slot=null; }
-}
-module.exports = {FundingWidget,placement,draw,drawChart};
+module.exports = {drawChart};

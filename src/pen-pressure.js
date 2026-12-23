@@ -17,7 +17,7 @@ class PenPressureInput {
     this.fallbackTimer = null;
     this.pendingMove = null;
     this.nativeSource = nativeSource;
-    this.releaseNative = nativeSource?.retain();
+    this.releaseNative = nativeSource?.retain(win);
     this.unsubscribeNative = null;
   }
 
@@ -49,7 +49,7 @@ class PenPressureInput {
   setNativeSource(source) {
     if (source === this.nativeSource) return;
     this.stop(); this.releaseNative?.(); this.nativeSource = source;
-    this.releaseNative = source?.retain();
+    this.releaseNative = source?.retain(this.win);
   }
 
   update(event) {

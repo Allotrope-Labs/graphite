@@ -54,7 +54,7 @@ class QuickSetup extends SetupHost {
   close(){
     if(this.closed)return;
     this.view.quickSetup=null;super.destroy();
-    if(!this.view.closing && this.plugin.app.workspace.activeLeaf===this.view.leaf)this.view.scrollEl.focus({preventScroll:true});
+    if(!this.view.closing && require('../active-view').isActive(this.view,this.plugin.app.workspace))this.view.scrollEl.focus({preventScroll:true});
   }
 }
 module.exports={QuickSetup,resetPatch};

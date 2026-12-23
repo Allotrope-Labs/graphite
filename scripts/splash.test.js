@@ -18,15 +18,17 @@ const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve();
 test('founders: author-only export, independent cache, virtual ink, local edits and real Split Down',async()=>{
   const {GraphiteEngine}=require('../engine'),{createStroke}=require('../engine/geometry');
   const {readDocument}=require('../engine/storage/reader'),{NAME}=require('../src/onboarding/tutorial-asset');
-  const {pack}=require('./founders'),{readFounders,founderStrokes,RULE}=require('../src/content/founders');
+  const {pack,templateIds}=require('./founders'),{readFounders,founderStrokes,RULE,dividerY}=require('../src/content/founders');
   const {FoundersLayer,origin}=require('../src/onboarding/founders'),{Resource}=require('../src/content/resource');
   const snapshot=require('../resources/data/founders.json');
   const tree=await readDocument(require('fs').readFileSync(require('path').join(__dirname,'../resources/data',NAME)));
-  const author=structuredClone(tree),ids=new Set(tree.nodes.flatMap(n=>n.strokes.map(s=>s.id)));
+  const author=structuredClone(tree),ids=new Set(templateIds(tree).original);
+  const top=dividerY(tree.nodes.flatMap(n=>n.strokes).find(s=>s.id===RULE));
+  expect(top).toBeGreaterThan(0);
   expect(()=>require('./founders').project(author,ids)).toThrow();
   delete author.graphiteTutorial;author.graphiteFoundersAuthor=1;
   const stroke=(id,x,y)=>createStroke([{x,y},{x:x+23,y:y+14}],{id});
-  author.wetStrokes.push(stroke('private-upper',45,5500),stroke('first-name',51,6690),stroke('second-name',323,6690),stroke('later',70,7700));
+  author.wetStrokes.push(stroke('private-upper',45,top-20),stroke('first-name',51,top+191),stroke('second-name',323,top+191),stroke('later',70,top+1201));
   const next=await pack(author,ids,2),decoded=await founderStrokes(next);
   expect(decoded.length).toBe(52);expect(decoded.some(s=>s.id==='private-upper'||s.id===RULE||s.id==='first-name')).toBe(false);
   const bad={...next,revision:3,grph:'R1JQSA=='};
@@ -34,7 +36,8 @@ test('founders: author-only export, independent cache, virtual ink, local edits 
   const r=new Resource('founders',snapshot,readFounders,{validate:founderStrokes,storage:{read:()=>saved,write:v=>{saved=v;}},
     request:async url=>{calls.push(url);return calls.length===1?bad:next;}});
   const engine=new GraphiteEngine();engine.load({verifiedGraphiteTree:tree});
-  const d=engine.document,box={minX:0,maxX:640,minY:6500,maxY:6930};
+  const d=engine.document,box={minX:0,maxX:640,minY:top+1,maxY:top+431};
+  expect(origin(d)).toBeCloseTo(top,3);
   const view={zoom:1,zoomGroup:fixture().parent,strokePaths:new Map(),strokeWidth:s=>engine.widths.width(s),flashcards:{viewport:()=>box}};
   const layer=new FoundersLayer(view,r);
   try{
@@ -43,14 +46,14 @@ test('founders: author-only export, independent cache, virtual ink, local edits 
     r.enabled=true;await r.refresh();await layer.ready;
     expect(calls).toHaveLength(2);expect(saved.feed).toEqual(next);expect(layer.plan.hidden.size).toBe(0);
     expect(layer.paths.size).toBe(2);expect(engine.serialize()===before).toBe(true);
-    layer.paint({...box,minY:7500,maxY:7900});expect(layer.paths.size).toBe(1);
+    layer.paint({...box,minY:top+1000,maxY:top+1400});expect(layer.paths.size).toBe(1);
     layer.paint(box);const path=[...layer.paths.values()][0],start=origin(d);
-    const split=engine.tools.beginSpacing({x:100,y:6505});split.update({direction:'down',distance:96});
+    const split=engine.tools.beginSpacing({x:100,y:top+6});split.update({direction:'down',distance:96});
     layer.preview(split);expect(path.getAttribute('transform')).toBe(`translate(0 ${start+96})`);
     expect(split.commit()).toBe(true);layer.preview(null);layer.sync(engine.document);
     expect(origin(engine.document)).toBe(start);expect(layer.paths.size).toBe(2);
     expect([...layer.plan.items].every(item=>Math.abs(item.dy-start-96)<.002)).toBe(true);
-    engine.document.addWetStroke(stroke('local',55,6788));layer.sync(engine.document);
+    engine.document.addWetStroke(stroke('local',55,top+289));layer.sync(engine.document);
     expect(layer.paths.size).toBe(1);expect(engine.document.content.find('local')).toBeTruthy();
     layer.sync({extraData:{}});expect(layer.paths.size).toBe(0);expect(r.listeners.size).toBe(0);
   }finally{layer.clear();r.close();}
@@ -69,7 +72,11 @@ test('founders: only the reviewed revision can be written, and identical ink is 
   try{
     fs.copyFileSync(path.join(__dirname,'../resources/data/founders.json'),out);
     const baseline=fs.readFileSync(out,'utf8');
-    tree.wetStrokes.push(require('../engine/geometry').createStroke([{x:45,y:7000},{x:58,y:7005}],{id:'author-local-id'}));
+    fs.writeFileSync(file,JSON.stringify(tree));
+    expect((await prepareExport(dir,out,template)).summary.changed).toBe(false);
+    const {RULE,dividerY}=require('../src/content/founders');
+    const y=dividerY(tree.nodes.flatMap(n=>n.strokes).find(s=>s.id===RULE))+500;
+    tree.wetStrokes.push(require('../engine/geometry').createStroke([{x:45,y},{x:58,y:y+5}],{id:'author-local-id'}));
     const sheet=JSON.stringify(tree);fs.writeFileSync(file,sheet);
     const review=await prepareExport(dir,out,template);
     expect(review.summary).toMatchObject({changed:true,revision:2,strokes:50});
@@ -89,9 +96,9 @@ test('founders: only the reviewed revision can be written, and identical ink is 
 test("offline catalog preserves mode IDs, ordered actionable news and unavailable community destinations", () => {
   const catalog = normalizeCatalog();
   expect(catalog.choices.map(item => item.id)).toEqual(["a4-grid", "free-dots"]);
-  expect(catalog.news.map(item => item.action.type)).toEqual(["release", "release", "external"]);
-  for (const item of catalog.news.slice(0,2)) expect(catalog.releases[item.action.releaseId].intro).toBeTruthy();
-  expect(catalog.news[2].action.href).toBe(catalog.support.href);
+  expect(catalog.news.map(item => item.action.type)).toEqual(["release", "release", "release"]);
+  for (const item of catalog.news) expect(catalog.releases[item.action.releaseId].intro).toBeTruthy();
+  expect(catalog.releases[catalog.news[2].action.releaseId].intro).toContain('котика-мага');
   const version = require("../manifest.json").version;
   expect(catalog.releases[version].sections.length).toBeGreaterThan(0);
   expect(catalog.community.slice(1).map(item => item.href)).toEqual([null, null]);
@@ -166,6 +173,26 @@ test('vault cache survives disabling and ignores stale, invalid and cancelled re
   } finally { resource.close(); }
 });
 
+test('each feed checks on startup even with a fresh cache, then waits for its own interval',async()=>{
+  const {Resource}=require('../src/content/resource');
+  for(const [name,hours] of [['news',6],['funding',6],['founders',24]]){
+    const saved={revision:2},interval=hours*3600000;
+    let calls=0;
+    const resource=new Resource(name,{revision:1},raw=>raw,{
+      storage:{read:()=>({feed:saved,checked:Date.now()}),write:()=>{}},
+      request:async()=>{calls++;return saved;}
+    });
+    try{
+      resource.enabled=true;
+      await resource.refresh();
+      expect(resource.value).toBe(saved);
+      expect(calls).toBe(1);
+      expect(resource.next-Date.now()).toBeWithin(interval-1000,interval+1);
+      await resource.refresh();expect(calls).toBe(1);
+    }finally{resource.close();}
+  }
+});
+
 test('a numbered correction supersedes test totals and a stale CDN cannot restore them', async () => {
   const {Resource} = require('../src/content/resource'), {readFunding} = require('../src/content/funding');
   const {origin,fallback} = require('../resources/cdn.json');
@@ -210,9 +237,9 @@ test('opting out during an outage cancels the active CDN without starting anothe
   }
 });
 
-test('funding keeps bundled progress over a zero cache and updates the open widget after an outage', async () => {
+test('funding keeps bundled progress over a zero cache and updates the About chart after an outage', async () => {
   const {Resource} = require('../src/content/resource'), {readFunding} = require('../src/content/funding');
-  const {draw} = require('../src/onboarding/funding'), {parent} = fixture();
+  const {drawChart} = require('../src/settings/funding-chart'), {parent} = fixture();
   const snapshot = {schemaVersion:1,currency:'USD',revision:0,
     tracks:['#Core','#Android','#iPad'].map(tag=>({tag,raised:101,goal:350}))};
   const zeros = {...snapshot,tracks:snapshot.tracks.map(t=>({...t,raised:0}))};
@@ -232,55 +259,23 @@ test('funding keeps bundled progress over a zero cache and updates the open widg
     expect(calls).toBe(1);
     expect(resource.next-Date.now()).toBeWithin(59000,60001);
     expect(resource.value.tracks).toEqual(snapshot.tracks);
-    resource.subscribe(feed=>draw(parent,feed));
+    resource.subscribe(feed=>drawChart(parent,feed));
     expect(parent.getAttribute('aria-label')).toContain('#Core $101 / $350 (28%)');
     await resource.refresh(); expect(calls).toBe(1);
     resource.next=0; await resource.refresh();
     expect(parent.getAttribute('aria-label')).toContain('#Core $350 / $350 (100%)');
     expect(saved.feed).toEqual(latest);
-    expect(resource.next-Date.now()).toBeWithin(899000,900001);
+    expect(resource.next-Date.now()).toBeWithin(6*3600000-1000,6*3600000+1);
   } finally { resource.close(); }
 });
 
-test('funding follows the Welcome anchors, respects legacy increases and detaches on file change', () => {
-  const {FundingWidget} = require('../src/onboarding/funding');
+test('funding respects legacy increases and caps progress at the goal', () => {
   const {readFunding,progress} = require('../src/content/funding');
   const {newer} = require('../src/content/resource');
   const feed = readFunding({schemaVersion:1,currency:'USD',tracks:['#Core','#Android','#iPad'].map(tag=>({tag,raised:0,goal:100}))});
   const updated = structuredClone(feed); updated.tracks[0].raised=75;
   expect(newer(updated,feed)).toBe(true); expect(newer(feed,updated)).toBe(false);
   expect(progress({raised:120,goal:100}).percent).toBe(100);
-  const nodes = new Map([
-    ['node_mxyjvzhn_8gr_o8b1on','stroke_mxyjvzhk_8gq_9qc2z7',6067,6067],
-    ['node_mxyjxzn6_8hv_g1uno2','stroke_mxyjxzmy_8hu_uxzxzg',6092,6178],
-    ['node_mxyk2p2t_8zg_wy05b1','stroke_mxyk2p2l_8zf_j2txfi',6499,6499]
-  ].map(([key,id,minY,maxY])=>[key,{strokes:[{id}],bbox:{minX:0,maxX:640,minY,maxY}}]));
-  const doc={canvas:{mode:'a4-grid',widthPx:640,marginPx:64},getNode:key=>nodes.get(key)};
-  let listener; const {parent}=fixture(), widget=new FundingWidget(parent,{subscribe(fn){listener=fn;fn(feed);return ()=>{listener=null;};}});
-  widget.sync(doc); expect(listener).toBeUndefined(); expect(parent.children).toHaveLength(0);
-  doc.extraData={graphiteTutorial:require('../src/onboarding/tutorial-asset').TUTORIAL};
-  widget.sync(doc); listener(updated);
-  expect(widget.group.getAttribute('aria-label')).toContain('75%');
-  const note=widget.group.querySelector('.graphite-funding-note'), links=note.querySelectorAll('a');
-  expect(links).toHaveLength(1);
-  expect(links[0].textContent).toBe('Toss a coin');
-  expect(links[0].getAttribute('href')).toBe(SPLASH_CATALOG.support.href);
-  links[0].click(); expect(parent.ownerDocument.opened).toEqual([SPLASH_CATALOG.support.href]);
-  expect(note.textContent).toContain('high-frequency pen performance to mobile devices');
-  expect(note.textContent.trim()).toEndWith('Every contribution matters. Thank you for staying with us. ::)');
-  const [x,y,scale]=widget.group.getAttribute('transform').match(/[\d.]+/g).map(Number);
-  expect(scale).toBeGreaterThan(.9); expect(x+270*scale).toBeLessThan(288);
-  expect(y).toBeGreaterThan(6178); expect(y+320*scale).toBeLessThan(6499);
-  widget.sync({canvas:doc.canvas}); expect(listener).toBeNull(); expect(parent.children).toHaveLength(0);
-  let latest=feed;
-  const virtual=new FundingWidget(parent,{subscribe(fn){listener=fn;fn(latest);return ()=>{listener=null;};}},true);
-  const near={minY:6100,maxY:6600},far={minY:0,maxY:600};
-  virtual.sync(doc);virtual.paint(far);expect(listener).toBeNull();
-  virtual.paint(near);const group=virtual.group;expect(group.parentNode).toBe(parent);
-  virtual.paint(far);expect(listener).toBeNull();expect(parent.children).toHaveLength(0);
-  latest=updated;virtual.paint(near);expect(virtual.group).toBe(group);
-  expect(group.getAttribute('aria-label')).toContain('75%');
-  virtual.clear();virtual.paint(near);expect(listener).toBeNull();expect(parent.children).toHaveLength(0);
 });
 
 test("compact news executes its catalog action and keeps versions only in the catalog", () => {

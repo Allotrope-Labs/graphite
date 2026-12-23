@@ -2,7 +2,25 @@ const { test, expect } = require("bun:test");
 const { buildGraph, localGraph, removeOrphans } = require("../src/obsidian-graph/graph-data");
 const { NodeDecorator } = require("../src/obsidian-graph/node-decorator");
 const { NativeGraphAdapter } = require("../src/obsidian-graph/native-graph-adapter");
-const { GraphCompatibility } = require("../src/obsidian-graph/compatibility");
+test('deferred indexing cancels on unload, and toggles release only owned adapters',()=>{
+  const {scheduleIntegrations,syncIntegrations}=require('../src/integrations');
+  let ready,scans=0;
+  const events=new Set(),bus={on(){const ref={};events.add(ref);return ref;},offref(ref){events.delete(ref);}};
+  const registry={search(){},backlink(){},graph(){}},original={...registry};
+  const app={workspace:{...bus,onLayoutReady:fn=>ready=fn,getLeavesOfType:()=>[]},viewRegistry:{viewByType:registry},
+    metadataCache:{...bus,...cache(),trigger(){},linkUpdaters:{},getFileCache(){}},vault:{...bus,getFiles(){scans++;return [];}}};
+  const settings=require('../src/settings/migrations').migrateSettings({}),plugin={app,settings};
+  const cancelled={app,settings};scheduleIntegrations(cancelled);cancelled.unloading=true;cancelled.tagIndex.close();ready();expect(scans).toBe(0);
+  scheduleIntegrations(plugin);expect(events.size).toBe(0);ready();ready();expect(scans).toBe(1);
+  const graph=plugin.graphAdapter,rename=app.metadataCache.linkUpdaters.gph;expect(registry.graph).not.toBe(original.graph);
+  plugin.settings={...settings,nativeSearch:false,nativeBacklinks:false};syncIntegrations(plugin,settings);
+  expect(registry.search).toBe(original.search);expect(registry.backlink).toBe(original.backlink);expect(plugin.graphAdapter).toBe(graph);
+  expect(app.metadataCache.linkUpdaters.gph).toBe(rename);expect(plugin.referenceUpdater.localLinks).toBe(true);
+  const prev=plugin.settings;plugin.settings=settings;syncIntegrations(plugin,prev);expect(registry.search).not.toBe(original.search);
+  expect(app.metadataCache.linkUpdaters.gph).toBe(rename);expect(plugin.referenceUpdater.localLinks).toBe(false);
+  for(const key of ['graphAdapter','backlinksAdapter','searchAdapter','matchers','referenceUpdater','tagBridge','tagIndex'])plugin[key].close();
+  expect(events.size).toBe(0);expect(registry).toEqual(original);expect(scans).toBe(1);
+});
 function cache() {
   const paths = ["Source.md", "Drawing.gph", "Other.graphite", "Target.md", "Attachment.pdf", "Orphan.gph"];
   return { vault: { getFiles: () => paths.map(path => ({ path })), getAbstractFileByPath: () => ({ stat: { ctime: 1, mtime: 1 } }) },
@@ -38,15 +56,14 @@ test("destroyed graph renderers release native wrappers immediately", () => {
   expect(renderer.destroy()).toBe("destroyed");expect(engine.render).toBe(original);expect(renderer.destroy).toBe(destroy);
   expect(adapter.engines.size).toBe(0);expect(adapter.restore).toEqual([]);adapter.close();
 });
-test("legacy Breadcrumbs loading sees its Markdown-only count while per-file links remain intact", async () => {
-  const links = { "Source.md": { "Drawing.gph": 1 }, "Drawing.gph": { "Source.md": 1 } };
-  let finish;
-  const app = { metadataCache: { resolvedLinks: links }, plugins: { manifests: { breadcrumbs: { version: "3.6.11" } },
-    loadPlugin: async () => { expect(Object.keys(app.metadataCache.resolvedLinks)).toEqual(["Source.md"]);
-      expect(app.metadataCache.resolvedLinks["Drawing.gph"]).toBe(links["Drawing.gph"]);
-      app.metadataCache.resolvedLinks["Other.graphite"] = {};await new Promise(resolve => { finish = resolve; });throw new Error("loader failed"); } } };
-  const original = app.plugins.loadPlugin, compatibility = new GraphCompatibility(app).start();
-  const loading = app.plugins.loadPlugin("breadcrumbs");finish();await expect(loading).rejects.toThrow("loader failed");
-  expect(app.metadataCache.resolvedLinks).toBe(links);expect(Object.keys(links)).toHaveLength(3);
-  compatibility.close();expect(app.plugins.loadPlugin).toBe(original);
+test('legacy Breadcrumbs uses local drawing edges with no loader or cache replacement',()=>{
+  const {needsLocalLinks}=require('../src/obsidian-graph/legacy-breadcrumbs');
+  const {drawingLinks}=require('../src/obsidian-graph/drawing-links');
+  const app={plugins:Object.freeze({manifests:{breadcrumbs:{version:'3.6.11'}}})};
+  expect(needsLocalLinks(app)).toBe(true);app.plugins.manifests.breadcrumbs.version='4.0';expect(needsLocalLinks(app)).toBe(false);
+  const c=cache(), links=c.resolvedLinks=Object.freeze({'Source.md':{'Drawing.gph':1}});
+  c.getFirstLinkpathDest=name=>name==='Target'?{path:'Target.md'}:null;
+  const index=new Map([['Drawing.gph',{cache:{links:[{link:'Target#Heading'},{link:'Missing'}]}}]]);
+  const graph=buildGraph(c,{},undefined,0,path=>drawingLinks(c,index,path));
+  expect(graph.nodes['Drawing.gph'].links).toEqual({'Target.md':true,Missing:true});expect(c.resolvedLinks).toBe(links);
 });

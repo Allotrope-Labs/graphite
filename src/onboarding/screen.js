@@ -28,8 +28,13 @@ class SetupScreen extends SetupHost {
     this.recommend=this.button(this.recommendGroup,tr("Продолжить с рекомендациями", "Finish with recommended settings"),()=>this.finish(true),'graphite-recommend',this.persistent);
     const icon=this.el('span',this.recommend);this.setIcon(icon,'list-checks');this.recommend.prepend(icon);
     this.setIcon(this.el('span',this.recommend),'arrow-right');
-    this.recommendNote=this.el('small',this.recommendGroup,'graphite-recommend-note',tr("Включим доступ к сети для новостей, сборов и Зала славы.", "Enables network access for news, funding and the Hall of Fame."));
-    this.recommend.setAttribute('aria-description',tr("Сохраним ваш выбор и включим доступ к сети для новостей, сборов и Зала славы.", "We’ll keep your choices and enable network access for news, funding and the Hall of Fame.")+(!this.draft.replay&&this.plugin.isWindowsNativeAvailable()?tr(" Если вы не выбрали источник давления, включится Windows Native.", " If you haven’t picked a pressure source, we’ll use Windows Native."):''));
+    const advice=!require('../features').networkSettings ? (this.plugin.isWindowsNativeAvailable()
+      ? tr('Рекомендуем Windows Native. Включайте по желанию.','We recommend Windows Native. It’s optional.')
+      : tr('Настройки можно изменить позже.','You can change your settings later.')) : this.plugin.isWindowsNativeAvailable()
+      ? tr('Рекомендуем доступ к сети и Windows Native. Включайте их по желанию.', 'We recommend network access and Windows Native. Both are optional.')
+      : tr('Рекомендуем доступ к сети для обновлений. Включайте его по желанию.', 'We recommend network access for updates. It’s optional.');
+    this.recommendNote=this.el('small',this.recommendGroup,'graphite-recommend-note',advice);
+    this.recommend.setAttribute('aria-description',advice);
     this.local=this.el('div',this.contentEl,'graphite-setup-status');
     this.message=this.el('div',this.contentEl,'graphite-setup-status');this.message.setAttribute('role','alert');
     this.lockCanvas();
@@ -70,7 +75,7 @@ class SetupScreen extends SetupHost {
     this.contentEl.append(this.local,this.message);
     const footer=this.footer=this.el('footer',this.contentEl,'graphite-setup-actions');
     this.back=button(footer,tr("Назад", "Back"),()=>this.navigate(this.draft.step-1));
-    this.reset=this.resetButton(footer,tr("Вернуть заводские значения на всех пяти шагах? Изменения применятся только после завершения настройки.", "Reset all five steps to their defaults? Your changes will take effect when you finish setup."),()=>{
+    this.reset=this.resetButton(footer,tr("Вернуть заводские значения на всех шагах? Изменения применятся только после завершения настройки.", "Reset all steps to their defaults? Your changes will take effect when you finish setup."),()=>{
       this.draft.reset(this.plugin.isWindowsNativeAvailable());this.coordinator.persist();
       // Refresh the existing page, including any unfinished numeric edit.
       // Rebuilding it would also discard scroll position and the reset focus.
@@ -78,11 +83,11 @@ class SetupScreen extends SetupHost {
       this.updateNext();this.refresh();
       this.announce(tr("Параметры мастера сброшены.", "Setup is back to its defaults."));
     },this.persistent);
-    this.next=button(footer,tr("Далее", "Next"),()=>this.retry!=null?this.finish(this.retry):this.draft.step===4?this.finish(false):this.navigate(this.draft.step+1),'graphite-setup-primary');
+    this.next=button(footer,tr("Далее", "Next"),()=>this.retry!=null?this.finish(this.retry):this.draft.step===onboarding.pages.length-1?this.finish(false):this.navigate(this.draft.step+1),'graphite-setup-primary');
   }
   updateNext(){
     this.retry=null;
-    this.next.textContent=this.draft.step===4?tr("Погнали!", "Let’s go!"):tr("Далее", "Next");
+    this.next.textContent=this.draft.step===onboarding.pages.length-1?tr("Погнали!", "Let’s go!"):tr("Далее", "Next");
   }
   warnLocal(){if(this.local)this.local.textContent=tr("Черновик доступен только до перезапуска Obsidian.", "This draft will be lost when you restart Obsidian.");}
   busy(value){
@@ -121,7 +126,7 @@ class SetupScreen extends SetupHost {
       ],()=>{});
     }
   }
-  render(focus=this.plugin.app.workspace.activeLeaf===this.view.leaf){
+  render(focus=require('../active-view').isActive(this.view,this.plugin.app.workspace)){
     this.clearPage();this.page?.remove();this.page=null;this.announce('');
     const {step,visited}=this.draft;
     const welcome=step===WELCOME;
@@ -143,7 +148,7 @@ class SetupScreen extends SetupHost {
       slide.slide.setAttribute('aria-hidden',String(slide!==current));
       slide.slide.classList.toggle('is-active',slide===current);
     }
-    this.stepText.textContent=tr("Шаг {0} из 5", "Step {0} of 5", step+1);
+    this.stepText.textContent=tr("Шаг {0} из {1}", "Step {0} of {1}", step+1,onboarding.pages.length);
     this.dots.forEach((dot,i)=>{dot.disabled=i>visited;dot.setAttribute('aria-current',i===step?'step':'false');dot.classList.toggle('is-past',i<step);});
     this.updateNext();
     this.page=this.el('div',this.viewport,'graphite-setup-page');this.page.dataset.step=String(step);

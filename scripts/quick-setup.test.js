@@ -43,7 +43,7 @@ test('the first active drawing consumes the saved tip only when the button is vi
   let stored=true,blocked=false,visible=false,frame,shown=0,removed=0;
   const doc=new EventTarget(),leaf={},file={},classes=new Set();
   doc.defaultView={requestAnimationFrame(fn){frame=fn;return 1;},cancelAnimationFrame(){frame=null;}};
-  const app={workspace:{activeLeaf:leaf},loadLocalStorage:()=>stored,saveLocalStorage:(key,value)=>{stored=value;}};
+  const app={workspace:{activeLeaf:leaf,getMostRecentLeaf(){return this.activeLeaf;}},loadLocalStorage:()=>stored,saveLocalStorage:(key,value)=>{stored=value;}};
   const tip=new QuickSetupTip(app);await tip.initialize();
   const element={ownerDocument:doc,getClientRects:()=>visible?[{}]:[],classList:{add:s=>classes.add(s),remove:s=>classes.delete(s)}};
   const button={element},view={app,leaf,file,loadedFile:file,documentLoaded:true,ready:true,quickButton:button,

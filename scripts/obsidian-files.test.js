@@ -56,6 +56,30 @@ test("open rename invalidates background work, waits for save, and rebases split
   engine.undo();expect(engine.files.selection(["a", "b"])[0].linkText).toBe("New");engine.redo();
   expect(engine.files.selection(["a"])[0].linkText).toBe("New");
 });
+test('switching backlink modes keeps a queued rename and restores the legacy cache method', async () => {
+  const source={path:'Drawing.gph',extension:'gph'},target={path:'Old.md'};
+  let disk=JSON.stringify(raw('Old'));
+  const entry={...tagProjection(JSON.parse(disk)),file:source,path:source.path};
+  const cache=Object.assign(Object.create({getBacklinksForFile:()=>new Set()}),{
+    resolvedLinks:{[source.path]:{'Old.md':1}},getFirstLinkpathDest:()=>target,
+    queueFileForLinkResolution(file){this.queued=file;}
+  });
+  const vault={on(){},offref(){},async process(file,update){disk=update(disk);}};
+  const fileManager={linkUpdaters:{}},index={entries:new Map([[source.path,entry]]),read:async()=>{}};
+  const updater=new ReferenceUpdater({vault,metadataCache:cache,fileManager},index,()=>[]);
+  updater.start();
+  expect(cache.getBacklinksForFile(target).has(source.path)).toBe(true);
+  const pending=fileManager.linkUpdaters.gph.applyUpdates(source,[{reference:entry.cache.links[0],change:'[[New]]'}]);
+  updater.configureLinks({backlinks:false,local:true});
+  expect(Object.hasOwn(cache,'getBacklinksForFile')).toBe(false);
+  expect(cache.resolvedLinks).toEqual({});
+  await pending;
+  expect(JSON.parse(disk).fileLinks[0].targets[0].linkText).toBe('New');
+  updater.configureLinks({backlinks:true,local:false});
+  expect(cache.queued).toBe(source);
+  updater.close();
+  expect(Object.hasOwn(cache,'getBacklinksForFile')).toBe(false);
+});
 test('a tab reused during a pending save cannot receive the previous drawing’s rename', async () => {
   const source = {path:'Original.gph', extension:'gph'}, copy = {path:'Copy.gph', extension:'gph'};
   const engine = new GraphiteEngine();

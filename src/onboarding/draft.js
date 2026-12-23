@@ -1,13 +1,17 @@
 const {applyPatch,get,normalizeSettings} = require('../settings/normalize');
 const {vaultLocalStorage} = require('../settings/storage');
 
-const STEPS = ['hardware','basics','appearance','handedness','online'];
+const features=require('../features');
+const STEPS = ['hardware','basics','appearance','handedness'];
+if(features.networkSettings)STEPS.push('online');
 // The welcome page precedes the five numbered steps. Keep v1 step names so
 // an existing draft (including one on the pen page) resumes where it left off.
 const WELCOME = -1;
-const PATHS = ['input.profile','input.lower','input.upper','pieMenu.huionFix','pressureSource',
+const PATHS = ['input.profile','input.lower','input.upper','pieMenu.huionFix',
   'beginnerMode','quickEditEnabled','newCanvasMode','canvasCursorStyle','appearance.accent',
-  'appearance.baseInk','penDefaults.width','penDefaults.smoothing','menuSide','onlineContentEnabled','tutorialSheetsAutoUpdate'];
+  'appearance.baseInk','penDefaults.width','penDefaults.smoothing','menuSide'];
+if(features.nativePenPressure)PATHS.push('pressureSource');
+if(features.networkSettings)PATHS.push('onlineContentEnabled','tutorialSheetsAutoUpdate');
 const KEY = 'graphite-files:onboarding-draft:v1';
 
 // Only explicit choices belong in the local draft. Unedited values follow confirmed
@@ -36,17 +40,17 @@ class SetupDraft {
     }
     this.edit({});
   }
-  patch(recommended=false, windows=false) {
+  patch() {
     const patch={...this.values}, profile=patch['input.profile'] ?? this.base.input.profile;
     if(profile!=='huion') delete patch['pieMenu.huionFix'];
     else if(!this.replay || this.base.input.profile!=='huion') patch['pieMenu.huionFix'] ??= true;
-    if(recommended && windows && !this.replay) patch.pressureSource ??= 'native';
-    if(recommended) patch.onlineContentEnabled=true;
+    // Recommendations are hints. Unedited permissions stay out of the patch,
+    // including when another window changes them while setup is open.
     return patch;
   }
-  commit(recommended,windows) {
-    const patch=this.patch(recommended,windows);
-    if(!this.replay) Object.assign(patch,{onboardingState:'completed',tutorialOffer:'waiting',quickSetupEnabled:true});
+  commit() {
+    const patch=this.patch();
+    if(!this.replay) Object.assign(patch,{onboardingState:'completed',tutorialOffer:features.interactiveTutorial?'waiting':'done',quickSetupEnabled:true});
     const expected={};
     for(const path of Object.keys(patch)) {
       expected[path]=get(this.base,path);

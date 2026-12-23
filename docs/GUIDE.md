@@ -8,8 +8,7 @@ The first drawing in a new vault opens a welcome screen. Choose **Start setup**
 for five steps: pen and tablet, writing aids and paper, appearance, menu placement,
 and optional online content. Select **Let’s go!** at the end, or **Finish with
 recommended settings** on the welcome screen or at any step.
-Recommendations [enable network updates](#optional-network-access). On Windows,
-they also select Windows Native if you haven't picked a pressure source.
+Recommendations are tips. [Network updates](#optional-network-access) and Windows Native require your own selection. See [PowerShell and background input](../README.md#reviewer-notes).
 If you close the tab, Graphite saves your progress locally and resumes on the same
 step. Settings take effect when you finish. Existing vaults skip the wizard.
 
@@ -37,8 +36,7 @@ to hide it. **Guides & setup** lets you bring it back or run setup again.
 ### Optional network access
 
 **To stay offline**, leave **Allow network access** off (the default) on step five
-and choose **Let’s go!**. **Finish with recommended settings** turns updates on
-from any step, even if you previously turned them off. The change takes effect
+and finish with either button. Repeating setup keeps your last choice unless you change it. The change takes effect
 after a successful save. To change it later, go to **Network settings → Allow
 network access** near the bottom of Graphite settings.
 
@@ -47,10 +45,11 @@ One switch controls three independent updates for this vault:
 | File | Where you see it |
 | --- | --- |
 | `news.json` | News and release details on the start screen. |
-| `funding.json` | The same funding chart in Welcome and **About**. |
+| `funding.json` | The funding chart in **About**. |
 | `founders.json` | Handwritten Hall of Fame updates below the last divider in Welcome. The layer never writes to your drawing. |
 
-While enabled, Graphite checks at plugin startup and every 15 minutes, even with
+While enabled, Graphite checks all three files at every plugin startup. It then checks
+news and funding totals every 6 hours and the Hall of Fame every 24 hours, even with
 no drawings open. It tries Cloudflare Pages first, then GitHub Raw if needed.
 Turning access off cancels the checks. Each section keeps showing the latest valid
 data available on this device, including the copy bundled with the plugin.

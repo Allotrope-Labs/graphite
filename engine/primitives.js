@@ -1712,10 +1712,10 @@ function expandEllipseToStrokes(ellipse, strokes, options = {}) {
     // most of that individual stroke falls just outside. The original-loop
     // scale limit below still rejects distant tails and long connectors.
     const visual = ink.get(stroke);
-    if (measure(visual).touches ??= (ellipseTouchesStroke(base, visual, 1 + 1e-8) || enclosureBox &&
+    if ((measure(visual).touches ??= (ellipseTouchesStroke(base, visual, 1 + 1e-8) || enclosureBox &&
       visual.bbox.minX <= enclosureBox.maxX && visual.bbox.maxX >= enclosureBox.minX &&
       visual.bbox.minY <= enclosureBox.maxY && visual.bbox.maxY >= enclosureBox.minY &&
-      visual.points.some(point => require("./tools/geometry").pointInPolygon(point, enclosure)) || false)) {
+      visual.points.some(point => require("./tools/geometry").pointInPolygon(point, enclosure)) || false))) {
       candidates.add(stroke);
     }
   }

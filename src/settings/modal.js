@@ -2,8 +2,8 @@ const { tr } = require("../../engine/i18n");
 const schema = require("./schema");
 const { clone, get, put, normalizeSettings } = require("./normalize");
 const { applyAppearanceCSS, applyUIAccent, retainDocumentAppearance, releaseDocumentAppearance } = require("../appearance");
-const { normalizePieLayout, DEFAULT_LAYOUT } = require("../pie-layout");
-const { normalizeAlternativeMenus, DEFAULT_ALTERNATIVE_MENUS } = require("../alternative-layout");
+const { normalizePieLayout } = require("../pie-layout");
+const { normalizeAlternativeMenus } = require("../alternative-layout");
 const { FIELD_DEFAULTS } = require("../../engine/field-profile");
 const { MotionPreference } = require("../motion-preference");
 const { presentation, bindingSearch } = require("./presentation");
@@ -165,6 +165,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
     announce(text) { if(this.live)this.live.textContent=text; }
     groupControls(panel,category) {
       for(const [id,label]of require('./presentation').GROUPS[category]||[]){
+        if((category==='advanced'||category==='system')&&!schema.SETTINGS.some(item=>item.category===category&&presentation(item).group===id))continue;
         if(category==="appearance"&&id==="pie-alternative")continue;
         const dependent=category==="ergonomics"&&!["automatic","gestures"].includes(id);
         const wrapper=dependent?this.el("div",panel,"graphite-settings-dependent-group"):null;
@@ -190,7 +191,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
               this.disposables.push(this.bindingControl);
             } else if(d.id!=='input.upper')this.addControl(fields,d);
           }
-          if(category==='network')this.tutorialUpdates=require('./network').mountTutorialUpdates(this,fields);
+          if(category==='network'&&require('../features').interactiveTutorial)this.tutorialUpdates=require('./network').mountTutorialUpdates(this,fields);
         }
         if(category==='appearance'&&id==='paper')this.mountPaper(group);
         if(category==='controls' && id==='touch') this.touchGroup=group;
@@ -284,7 +285,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       } else if(id!=="calibration")this.groupControls(panel,id);
       if (id === "alternative") this.mountAlternative(panel);
       if (id === "calibration") this.mountCalibration(panel);
-      if (id === "system") this.mountHardware(panel);
+      if (id === "system" && require('../features').nativePenPressure) this.mountHardware(panel);
       if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
       if (id === "vdb") this.mountVdb(panel);
       if(id!=="alternative"&&id!=='guides')this.writeButton(panel,tr("Сбросить параметры раздела", "Reset this section"),() => this.resetCategory(id),"graphite-settings-reset is-quiet");
@@ -412,9 +413,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       const entries = schema.SETTINGS.filter(item=>item.id!=='input.lower'&&item.id!=='input.upper').map(presentation).concat([
         bindingSearch(this.store.value.input),
         require('./guides').replaySearch,
-        require('./guides').tutorialSearch,
-        require('./network').tutorialUpdates,
-        {id:'support',category:'about',label:tr('Поддержать Allotrope','Support Allotrope'),description:'About Lava.top',keywords:tr('о плагине сборы пожертвования','funding donations')},
+        ...(require('../features').interactiveTutorial?[require('./guides').tutorialSearch]:[]),
+        ...(require('../features').interactiveTutorial&&require('../features').networkSettings?[require('./network').tutorialUpdates]:[]),
+        ...(require('../features').fundingInterface?[{id:'support',category:'about',label:tr('Поддержать Allotrope','Support Allotrope'),description:'About Lava.top',keywords:tr('о плагине сборы пожертвования','funding donations')}]:[]),
         {id:'licenses',category:'about',label:tr('Лицензии и сторонние компоненты','Licenses and third-party notices'),description:'About Graphite AGPL Detexify ODbL Feather MIT Hershey $P+'},
         ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:tr("Раскладка Pie 6 / 8", "Pie menu layout · 6 or 8 sectors"),description:tr("слоты страницы переставить", "slots pages rearrange move tools scissors paperclip split tool spacing highlighter whisper ink comment pen")},
@@ -591,7 +592,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         this.ownerWin.clearTimeout(this.reconnectTimer);retry();
       });
       this.updateHardwareStatus();
-      this.button(panel,tr("Диагностика ввода (15 секунд)", "Run input diagnostics (15 seconds)"),() => {
+      if(require('../features').developerTools)this.button(panel,tr("Диагностика ввода (15 секунд)", "Run input diagnostics (15 seconds)"),() => {
         const command = this.plugin.inputDiagnosticCommand;this.afterClose=command;this.close();
       });
     }

@@ -207,6 +207,14 @@ function harness(mode = "free-dots", { initialZoom = false, fileView = false } =
   // Legacy geometry/recognition fixtures intentionally exercise the 0% bypass.
   // The pen smoothing integration group below tests the real factory default.
   const view = new context.module.exports.GraphiteView({}, {penSettings:{smoothing:0},debugSettings:{...ENGINE_DEFAULTS,language:'ru',cellSize:16,smoothingCells:0,blockingMaxGapCells:0,scratchErase:true}});
+  // Individual scenarios replace their mock app and switch its active pane.
+  let host=view.app;
+  Object.defineProperty(view,'app',{configurable:true,get:()=>host,set(app){
+    host=app;
+    if(app?.workspace)app.workspace.getActiveViewOfType??=function(Type){
+      return this.activeLeaf===view.leaf && view instanceof Type ? view : null;
+    };
+  }});
   // Huion gesture cases use the legacy driver map.
   view.input = require('../src/input/input-profile').normalizeInput({lower:'Space', profile:'huion'});
   // Existing coordinate fixtures explicitly use 100%; startup cases exercise
@@ -6256,15 +6264,6 @@ describe("stroke link interactions",()=>{
     ink('new',[[570,540],[582,540]]);links.sync();
     expect(links.hover).not.toBe(old);expect(links.hover?.id).toBe(link.id);
     links.reset();
-  });
-  test('the donation link leaves primary activation to the browser instead of starting ink',()=>{
-    const {view,event}=harness();
-    const target={closest:selector=>selector==='.graphite-funding-link'?target:null};
-    for(const pointerType of ['mouse','touch','pen']){
-      const down={...event(200,200,'pointerdown'),target,pointerType,preventDefault(){throw Error('Native navigation cancelled');}};
-      view.onPointerDown(down);
-      expect(view.drawing).toBeFalsy();
-    }
   });
   test("semantic source styling updates cached wet and compiled paths and unlink restores the original color",()=>{
     for(const compiled of [false,true]){
@@ -13064,7 +13063,8 @@ describe('offline input replay',()=>{
   });
   test('detailed diagnostics replays one stroke through capture transfer, rapid moves and a rejected palm',()=>{
     const h=start(),v=h.view,docListeners=new Map();let now=0,report;
-    const win={performance:{now:()=>now},navigator:{userAgent:'Test Obsidian/1.8.0'},
+    v.plugin.apiVersion='1.8.0';v.plugin.diagnosticPlatform='windows';
+    const win={performance:{now:()=>now},navigator:{get userAgent(){throw Error('Use host API');}},
       addEventListener(){},removeEventListener(){},setTimeout:()=>1,clearTimeout(){}};
     v.svg.ownerDocument={defaultView:win,addEventListener:(type,fn)=>docListeners.set(type,fn),removeEventListener:type=>docListeners.delete(type)};
     v.input=require('../src/input/input-profile').normalizeInput({profile:'surface',lower:'F13'});
@@ -14638,6 +14638,7 @@ describe("canvas navigation", () => {
   test("opt-in pen diagnostics captures event and capture state, filters other views and removes listeners", () => {
     const {captureInputDiagnostics}=require("../src/input-diagnostics");
     const {view}=harness(),listeners=new Map(),timers=new Map(),reports=[];
+    view.app={workspace:{getActiveViewOfType:()=>view}};
     let now=0;
     const document={addEventListener:(type,handler,capture)=>{expect(capture).toBe(true);listeners.set(type,handler);},
       removeEventListener:(type,handler,capture)=>{expect(capture).toBe(true);expect(listeners.get(type)).toBe(handler);listeners.delete(type);}};
@@ -14657,7 +14658,7 @@ describe("canvas navigation", () => {
     send("pointerrawupdate",{buttons:0}); // Button transitions must not be throttled.
     trace.stop();trace.stop();
     expect(listeners.size).toBe(0);expect(timers.size).toBe(0);expect(reports).toHaveLength(1);
-    const report=reports[0];expect(report.userAgent).toBe("Windows test");expect(report.events).toHaveLength(4);
+    const report=reports[0];expect(report).not.toHaveProperty('userAgent');expect(report.events).toHaveLength(4);
     expect(report.events[0]).toMatchObject({type:"pointerdown",target:"canvas-child",button:2,panPointerId:null});
     expect(report.events[1]).toMatchObject({type:"pointerrawupdate",pointerId:7,panPointerId:7,panTarget:"svg",svgCapture:true,scrollTop:800});
     expect(report.events[2].target).toBe("outside");expect(report.events[3].buttons).toBe(0);

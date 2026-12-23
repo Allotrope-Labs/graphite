@@ -25,7 +25,7 @@ async function occupied(vault,path){
     await vault.adapter?.exists?.(path,false));
 }
 async function findTarget(vault){
-  const files=vault.getFiles().filter(f=>slot.test(f.path));
+  const files=(vault.getRoot?.().children ?? vault.getFiles()).filter(f=>!f.children&&slot.test(f.path));
   const index=f=>Number(slot.exec(f.path)[1]||0);
   files.sort((a,b)=>index(a)-index(b));
   for(const file of files){

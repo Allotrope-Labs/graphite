@@ -29,7 +29,7 @@ function view(id,file){return {id,file,contentEl:{ownerDocument:{}},closing:fals
 async function openWelcome(saved=null){
   const {coordinator,plugin}=setup(),{doc,parent,advance}=fixture();
   const target={plugin,leaf:{},contentEl:parent,file:{path:'A.graphite'}};
-  plugin.app.workspace={activeLeaf:target.leaf};plugin.settings=plugin.settingsStore.confirmed;
+  plugin.app.workspace={getActiveViewOfType:()=>target};plugin.settings=plugin.settingsStore.confirmed;
   coordinator.ui={screen:mountScreen,setIcon(){},Setting:createSettingFixture(doc)};
   coordinator.storage.read=async()=>saved;
   await coordinator.initialize();coordinator.defer(target,target.file);
@@ -66,7 +66,7 @@ test('a saved draft on the welcome page resumes immediately with its existing ch
   coordinator.destroy();
 });
 
-test('welcome has no network switch and explains that recommendations enable updates',async()=>{
+test('welcome recommends network access without enabling it',async()=>{
   const {coordinator,target,advance}=await openWelcome();advance(300);
   expect(target.setupScreen.welcome.querySelector('.graphite-welcome-network')).toBeFalsy();
   expect(/(?:сети|network access)/i.test(target.setupScreen.recommendNote.textContent)).toBe(true);
@@ -77,12 +77,16 @@ test('welcome has no network switch and explains that recommendations enable upd
   expect(target.setupScreen.page.querySelectorAll('.setting-item-name').map(node=>node.textContent)
     .some(text=>text==='Разрешить доступ к сети'||text==='Allow network access')).toBe(true);
   expect(target.setupScreen.page.querySelectorAll('.checkbox-container')).toHaveLength(2);
+  const page=target.setupScreen.page;
+  expect(page.querySelector('.graphite-setup-advice').textContent).toMatch(/новости проекта|project news/i);
+  expect(page.querySelector('.setting-item-description').textContent).not.toMatch(/сборов|funding/i);
+  expect(page.querySelector('.graphite-setting-help').textContent).toContain('funding.json');
   expect(target.setupScreen.page.querySelectorAll('.graphite-development-label')).toHaveLength(1);
   coordinator.destroy();
 });
 
 function tutorialHarness(disk={onboardingState:'completed',tutorialOffer:'waiting'}){
-  const {plugin}=setup({completed:true}),workspace=plugin.app.workspace={};
+  const {plugin}=setup({completed:true}),workspace=plugin.app.workspace={getActiveViewOfType(){return this.activeLeaf.view;}};
   const store=plugin.settingsStore=new SettingsStore({initial:disk,read:async()=>disk,write:async data=>{disk=data;},onChange:value=>{plugin.settings=value;}});
   plugin.updateSettings=(...args)=>store.update(...args);
   plugin.settings=store.confirmed;
@@ -193,8 +197,8 @@ for(const recommended of [false,true])test(`completion waits for card exit and f
   const finished=coordinator.finish(target,recommended);
   await leaving.promise;
   expect(plugin.settingsStore.confirmed.onboardingState).toBe('completed');
-  expect(plugin.settingsStore.confirmed.pressureSource).toBe(recommended?'native':'pointer');
-  expect(plugin.settingsStore.confirmed.onlineContentEnabled).toBe(recommended);
+  expect(plugin.settingsStore.confirmed.pressureSource).toBe('pointer');
+  expect(plugin.settingsStore.confirmed.onlineContentEnabled).toBe(false);
   expect(coordinator.required).toBe(true);expect(target.resumed).toBeUndefined();expect(flourishing).toBe(false);
   left.resolve();await drawing.promise;
   expect(target.resumed).toBeUndefined();expect(screen.closed).toBeFalsy();
@@ -261,7 +265,7 @@ for(const fileView of [true,false])test(`${fileView?'FileView':'TextFileView'} d
   const {coordinator}=setup(),v=makeView({fileView}),vault=fakeVault();
   const engine=new GraphiteEngine();engine.setCanvas({mode:'free-dots'});
   const raw=engine.serialize(),file=v.file=await vault.create('setup.graphite',raw);
-  v.app={vault,workspace:{activeLeaf:v.leaf}};v.plugin.onboardingCoordinator=coordinator;
+  v.app={vault,workspace:{getActiveViewOfType:()=>v}};v.plugin.onboardingCoordinator=coordinator;
   v.documentLoaded=false;v.contentEl.empty=()=>{};
   let mounts=0,opening;v.mountEditor=()=>{mounts++;v.deferredEditor=false;};
   const resume=v.resumeSetupOpen.bind(v);v.resumeSetupOpen=intent=>opening=resume(intent);

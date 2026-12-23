@@ -1,5 +1,6 @@
 const { tr, localized } = require("../../engine/i18n");
 const schema = require("../settings/schema");
+const features = require('../features');
 
 // Ordered, offline release content. Updating this catalog never changes document
 // state; action execution belongs to the owning GraphiteView.
@@ -20,10 +21,11 @@ const baseCatalog = localized(() => ({
     "0.22.0": { title: tr("Туториал и навигация", "Tutorial and navigation"), version: "0.22.0",
       intro: tr("На больших листах прокрутка, масштабирование и переходы по ссылкам стали плавнее.", "Scrolling, zooming and following ink links are smoother on large drawings."),
       sections: [{ title: tr("Что попробовать", "What to try"), items: [
-        tr("Откройте «Гайды и начало работы», чтобы добавить встроенный туториал Welcome. Он работает без интернета.", "Add the built-in Welcome tutorial under Guides & setup. It works offline."),
-        tr("В «Сетевых настройках» можно включить обновления новостей, сумм сборов и Зала славы.", "Choose whether to update news, funding totals and the Hall of Fame under Network settings."),
-        tr("В разделе «О плагине» доступны диаграмма сборов и лицензии.", "Open About to see funding progress and read the licences.")
-      ] }] },
+        features.interactiveTutorial && tr("Откройте «Гайды и начало работы», чтобы добавить встроенный туториал Welcome. Он работает без интернета.", "Add the built-in Welcome tutorial under Guides & setup. It works offline."),
+        features.networkSettings && tr("В «Сетевых настройках» можно включить обновления новостей, сумм сборов и Зала славы.", "Choose whether to update news, funding totals and the Hall of Fame under Network settings."),
+        features.fundingInterface ? tr("В разделе «О плагине» доступны диаграмма сборов и лицензии.", "Open About to see funding progress and read the licences.")
+          : tr("В разделе «О плагине» доступны лицензии.", "Open About to read the licences.")
+      ].filter(Boolean) }] },
     "0.21.1": { title: tr("Начало работы", "Getting started"), version: "0.21.1",
       intro: tr("При первом запуске приветствие появится после короткой паузы.", "The first welcome screen appears after a short pause."),
       sections: [{ title: tr("Быстрая настройка", "Quick setup"), items: [
@@ -88,7 +90,7 @@ const baseCatalog = localized(() => ({
     { id: "discord", label: "Discord", icon: "brand.discord", href: null, status: "coming-soon" },
     { id: "telegram", label: "Telegram", icon: "brand.telegram", href: null, status: "coming-soon" }
   ],
-  support: { label: "Lava top", icon: "support", wordmark: ["Lava", "top"], href: "https://app.lava.top/allotrope?tabId=about" }
+  support: features.fundingInterface ? require('./support-link') : null
 }));
 
 const text = value => typeof value === "string" ? value.trim() : "";

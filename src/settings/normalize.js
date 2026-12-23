@@ -1,4 +1,4 @@
-const { SETTINGS } = require("./schema");
+const { STORED_SETTINGS } = require("./schema");
 const { normalizeInput } = require('../input/input-profile');
 const { normalizePenSettings } = require("../pen-settings");
 const { normalizeSymbolSettings } = require("../../engine/symbol-templates");
@@ -22,7 +22,7 @@ function put(object,path,value) {
 function normalizeSettings(raw = {}, previous) {
   if(!previous||!normalizedSettings.has(previous))previous=undefined;
   const result = { ...FACTORY_DEFAULTS, ...raw };
-  for (const descriptor of SETTINGS) {
+  for (const descriptor of STORED_SETTINGS) {
     const value = get(raw,descriptor.id), fallback = descriptor.default;
     const normalized = descriptor.type === "color" ? normalizeColor(value) || fallback
       : descriptor.type === "boolean" ? typeof value === "boolean" ? value : fallback
@@ -47,7 +47,7 @@ function normalizeSettings(raw = {}, previous) {
   result.settingsVersion = SCHEMA_VERSION;
   // Installation metadata is deliberately outside SETTINGS (including factory resets).
   result.onboardingState = raw.onboardingState === 'required' ? 'required' : 'completed';
-  result.tutorialOffer = ['waiting','pending'].includes(raw.tutorialOffer) ? raw.tutorialOffer : 'done';
+  result.tutorialOffer = require('../features').interactiveTutorial && ['waiting','pending'].includes(raw.tutorialOffer) ? raw.tutorialOffer : 'done';
   for (const key of ['onlineContentEnabled','tutorialSheetsAutoUpdate']) result[key] = raw[key] === true;
   result.legacyFieldDefaults = previous?.legacyFieldDefaults || normalizeFieldState(raw.legacyFieldDefaults || raw);
   for(const key of ["pieMenu","pieLayout","alternativeMenus","penSettings","penDefaults","appearance","symbols","commentVisibility","legacyFieldDefaults"])freezeSettings(result[key]);

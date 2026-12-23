@@ -33,6 +33,8 @@ class NativePenPressureSource {
     this.sequences = new Map();
     this.statusListeners = new Set();
     this.users = 0;
+    this.windows = new Map();
+    this.pauseTimer = null;
     this.child = null;
     this.closed = false;
     this.status = "idle";
@@ -41,15 +43,50 @@ class NativePenPressureSource {
     this.receivedPressure = false;
   }
 
-  retain() {
+  focused() {
+    for (const win of this.windows.keys()) {
+      if (!win?.closed && win?.document?.hasFocus?.() !== false) return true;
+    }
+    return false;
+  }
+
+  syncFocus() {
+    if (this.pauseTimer !== null) this.clearTimeout(this.pauseTimer);
+    this.pauseTimer = null;
+    if (this.closed || !this.users) return;
+    if (this.focused()) { this.queueStart(); return; }
+    // Ignore samples immediately, but tolerate a handoff to another popout.
+    if (this.child || this.pendingStart) this.pauseTimer = this.setTimeout(() => {
+      this.pauseTimer = null;
+      if (!this.focused() && this.status !== 'unavailable') this.stop();
+    }, 150);
+  }
+
+  retain(win = this.hostWindow) {
     if (this.closed) return () => {};
     this.users++;
-    this.queueStart();
+    let entry = this.windows.get(win);
+    if (!entry) {
+      const sync = () => this.syncFocus();
+      entry = { count: 0, remove: () => {
+        win?.removeEventListener?.('focus', sync);
+        win?.removeEventListener?.('blur', sync);
+      } };
+      this.windows.set(win, entry);
+      if (win?.document?.hasFocus) {
+        win.addEventListener('focus', sync);
+        win.addEventListener('blur', sync);
+      }
+    }
+    entry.count++;
+    this.syncFocus();
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      if (!this.closed && --this.users === 0) this.stop();
+      if (this.closed) return;
+      if (!--entry.count) { entry.remove(); this.windows.delete(win); }
+      if (--this.users === 0) this.stop(); else this.syncFocus();
     };
   }
 
@@ -97,7 +134,7 @@ class NativePenPressureSource {
       task.cancel = this.scheduleStart(() => {
         if (this.pendingStart !== task) return;
         this.pendingStart = null;
-        this.start();
+        if (this.focused()) this.start(); else this.stop();
       });
     } catch (error) {
       this.stop("unavailable", error?.message || String(error));
@@ -178,6 +215,7 @@ class NativePenPressureSource {
       if (Number.isInteger(packet.devices)) this.deviceCount=packet.devices;
       this.notifyStatus();this.emit(null, "reset"); return;
     }
+    if (this.users && !this.focused()) return;
     if ((packet?.type !== "pressure" && packet?.type !== 'buttons') || typeof packet.device !== "string" || !packet.device ||
         !Number.isFinite(packet.time)) return;
     const age = this.now() - packet.time;
@@ -240,6 +278,9 @@ class NativePenPressureSource {
   }
 
   stop(status = "idle", error = null) {
+    if (this.pauseTimer !== null) this.clearTimeout(this.pauseTimer);
+    this.pauseTimer = null;
+    this.receivedPressure = false;
     this.sequences.clear();
     const task = this.pendingStart;
     this.pendingStart = null;
@@ -267,6 +308,8 @@ class NativePenPressureSource {
     if (this.closed) return;
     this.closed = true;
     this.users = 0;
+    for (const entry of this.windows.values()) entry.remove();
+    this.windows.clear();
     try { this.stop(); }
     finally {
       this.listeners.clear();

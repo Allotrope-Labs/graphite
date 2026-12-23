@@ -4,10 +4,10 @@ const node = (type = "") => ({ type, links: {} });
 
 // Isolated equivalent of native graph assembly. File classification is the only
 // intentional difference: Graphite is a document even with attachments hidden.
-function buildGraph(cache, options, match = () => true, progression = 0) {
+function buildGraph(cache, options, match = () => true, progression = 0, linksFor, drawingPaths) {
   const nodes = {}, vault = cache.vault, tags = new Map();
   if (options.showTags) for (const tag of Object.keys(cache.getTags?.() || {})) tags.set(tag.toLowerCase(), tag);
-  const paths = [...new Set([...(cache.getCachedFiles?.() || []), ...(vault.getFiles?.() || []).filter(file => drawing(file.path)).map(file => file.path)])];
+  const paths = [...new Set([...(cache.getCachedFiles?.() || []), ...(drawingPaths ?? (vault.getFiles?.() || []).filter(file => drawing(file.path)).map(file => file.path))])];
   if (progression) paths.sort((a, b) => {
     const time = path => { const stat = vault.getAbstractFileByPath(path)?.stat; return stat ? Math.min(stat.ctime, stat.mtime) : Infinity; };
     return time(a) - time(b);
@@ -28,11 +28,12 @@ function buildGraph(cache, options, match = () => true, progression = 0) {
       } else if (numLinks === progression) last = path;
       numLinks++;
     };
-    for (const target of Object.keys(cache.resolvedLinks?.[path] || {})) {
+    const links = linksFor?.(path);
+    for (const target of links?.resolved ?? Object.keys(cache.resolvedLinks?.[path] || {})) {
       const targetType = attachment(target) ? "attachment" : "";
       if (!targetType || options.showAttachments) edge(target, targetType);
     }
-    if (!options.hideUnresolved) for (const target of Object.keys(cache.unresolvedLinks?.[path] || {})) edge(target, "unresolved");
+    if (!options.hideUnresolved) for (const target of links?.unresolved ?? Object.keys(cache.unresolvedLinks?.[path] || {})) edge(target, "unresolved");
     if (options.showTags) {
       const metadata = cache.getCache(path), values = (metadata?.tags || []).map(item => item.tag);
       const front = metadata?.frontmatter?.tags;

@@ -13,7 +13,7 @@ const { FoldPresentation } = require("./fold-presentation");
 const { EmbedSurface } = require("./surface");
 const { StackTransition } = require("./stack-transition");
 const { rectPolygon } = require("../../engine/markdown-fold");
-const SVG_NS = "http://www.w3.org/2000/svg", XHTML_NS = "http://www.w3.org/1999/xhtml";
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const TAP_MAX_MS = 250, DOUBLE_TAP_MS = 350, TAP_DRIFT_PX = 5, DOUBLE_TAP_PX = 20;
 let serial = 0;
 
@@ -721,7 +721,7 @@ class MarkdownEmbedRenderer {
     const navigation = this.canvasPointer, item = this.items.get(navigation.embedId);
     this.inputEvents.add(event); event.preventDefault(); event.stopImmediatePropagation?.();
     if (event.pointerId !== navigation.id || navigation.document !== this.view.engine.document || !item ||
-      navigation.signature !== this.tapSignature(item) || this.doc.hidden || this.view.app.workspace.activeLeaf !== this.view.leaf) {
+          navigation.signature !== this.tapSignature(item) || this.doc.hidden || !require('../active-view').isActive(this.view)) {
       navigation.cancelled = true;
       if (this.view.panState?.pointerId === navigation.id) this.view.stopPanning();
     }

@@ -208,7 +208,7 @@ class VaultTagIndex {
     if (this.activeProjection?.path===path) this.activeProjection.cancel();
     this.revisions.set(path, (this.revisions.get(path) || 0) + 1);
     this.cachedCatalog = null;
-    if (this.entries.delete(path)) this.onChange(file, null);
+    if (this.entries.delete(path)) this.onChange(file, null, path);
   }
   get(path) { return this.entries.get(path); }
   catalog() {

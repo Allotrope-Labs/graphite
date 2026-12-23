@@ -502,7 +502,7 @@ class InkTiles {
     // Tutorial widgets and the destination pulse belong below compiled ink.
     // Use its SVG stack slot throughout the trip, including before the pulse.
     const navigation=v.strokeLinks?.navigation;
-    const inStack=!!(v.fundingWidget||v.foundersLayer||navigation?.motion||navigation?.highlight);
+    const inStack=!!(v.foundersLayer||navigation?.motion||navigation?.highlight);
     if(this.canvas&&!!this.foreign!==inStack){
       this.canvas.parentNode?.remove();this.canvas.width=this.canvas.height=1;
       this.canvas=this.ctx=this.foreign=null;this.showing=false;

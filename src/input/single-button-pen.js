@@ -17,7 +17,7 @@ class SingleButtonPen {
   }
   available() {
     const v=this.view;
-    return v.ready && !v.closing && !v.inputBlocked() && v.app.workspace.activeLeaf===v.leaf &&
+    return v.ready && !v.closing && !v.inputBlocked() && require('../active-view').isActive(v) &&
       !v.drawing && !v.panState && !v.pieMenu?.isOpen && !v.engine.document.captureInk && !v.markdownEmbeds?.reading &&
       !v.smoothingPanel?.pinned && !v.upperButton.press && !v.colorPicker?.session && !v.flashcards?.busy && !v.widthSession &&
       !v.tagPicker?.session && !v.filePicker?.session && !v.embedPicker?.session && !v.strokeLinks?.menu && !v.flashcards?.menu;

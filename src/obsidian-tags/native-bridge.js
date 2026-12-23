@@ -1,9 +1,7 @@
-const { isGraphite } = require("./vault-index");
-
 // Private Obsidian integration lives only here. Capability checks are deliberate:
 // extension registration alone does not make JSON drawings Markdown search inputs.
 class NativeTagBridge {
-  constructor(app, index) { this.app = app; this.index = index; this.restore = []; this.views = new WeakSet(); this.prototypes = new WeakSet(); this.closed = false; }
+  constructor(app, index) { this.app = app; this.index = index; this.restore = []; this.closed = false; }
   wrap(object, name, make) {
     const original = object?.[name];
     if (typeof original !== "function") return false;
@@ -31,49 +29,7 @@ class NativeTagBridge {
       }
       return result;
     });
-    this.wrap(this.app.viewRegistry?.viewByType, "search", original => function(...args) {
-      const view = original.apply(this, args); if (!bridge.closed) bridge.attach(view); return view;
-    });
-    for (const leaf of this.app.workspace.getLeavesOfType("search")) {
-      this.attach(leaf.view);
-      if (!leaf.view?.startSearch) void leaf.loadIfDeferred?.().then(() => { if (!bridge.closed) bridge.attach(leaf.view); });
-    }
-    this.layoutEvent = this.app.workspace.on("layout-change", () => {
-      for (const leaf of this.app.workspace.getLeavesOfType("search")) this.attach(leaf.view);
-    });
     return true;
-  }
-  attach(view) {
-    if (!view?.startSearch || !view.dom?.addResult || this.views.has(view)) return;
-    this.views.add(view);
-    const bridge = this;
-    this.wrap(view, "startSearch", original => function(...args) {
-      const result = original.apply(this, args);
-      if (!bridge.closed) bridge.attachMatcher(this.searchQuery);
-      return result;
-    });
-    this.wrap(view.dom, "addResult", original => function(file, result, content, ...args) {
-      const entry = !bridge.closed && isGraphite(file) && bridge.index.get(file.path);
-      return original.call(this, file, result, entry ? entry.text : content, ...args);
-    });
-    this.attachMatcher(view.searchQuery);
-    if (view.searchQuery) view.startSearch();
-  }
-  attachMatcher(query) {
-    if (!query || typeof query.match !== "function" || typeof query._match !== "function") return;
-    const prototype = Object.getPrototypeOf(query);
-    if (this.prototypes.has(prototype)) return;
-    this.prototypes.add(prototype);
-    const bridge = this;
-    this.wrap(prototype, "match", original => function(file, content) {
-      const entry = !bridge.closed && this.app === bridge.app && isGraphite(file) && bridge.index.get(file.path);
-      if (!entry) return original.call(this, file, content);
-      // A local input facade selects the native Markdown matcher branch. The real
-      // TFile is never mutated and remains the result, queue and navigation owner.
-      const input = Object.create(file);
-      Object.defineProperty(input, "extension", { value: "md" });
-      return original.call(this, input, entry.text);
-    });
   }
   changed(file, entry) {
     if (this.closed) return;
@@ -85,11 +41,9 @@ class NativeTagBridge {
   close() {
     this.closed = true;
     clearTimeout(this.finishedTimer); this.finishedTimer = null;
-    if (this.layoutEvent) this.app.workspace.offref(this.layoutEvent);
     for (const restore of this.restore.reverse()) restore();
     this.restore = [];
     this.app.metadataCache?.trigger("finished");
-    for (const leaf of this.app.workspace.getLeavesOfType("search")) leaf.view?.startSearch?.();
   }
 }
 

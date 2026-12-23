@@ -11,7 +11,7 @@ const { prepareStrokePath, inkPaintedBounds, handwritingStroke } = require("../i
 const { resolveColor, resolveCSSColor } = require("../colors/theme-palette");
 const { hash, particlesInRect, MAX_PARTICLES, ParticleCache } = require("./dust");
 const { progress, createRevealMask, revealContour, maskOpacity, dustMaskRadius, createMaskJob } = require("./reveal");
-const SVG_NS = "http://www.w3.org/2000/svg", XHTML_NS = "http://www.w3.org/1999/xhtml";
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const MAX_CACHE = 24, MAX_PIXELS = 4 * 1024 * 1024, MAX_POOL_PIXELS = 512 * 1024;
 
 function pathPolygon(ctx, polygon) {
@@ -501,7 +501,7 @@ class FlashcardRenderer {
       const aperture = transition.from || transition, radius = transition.from ? aperture.radius : aperture.radius * value.eased;
       if (radius > 0) {
         if (!texture.mask && texture.maskJob) {
-          while (!texture.maskJob.step(512)) {}
+          while (!texture.maskJob.step(512)) { /* Drain the synchronous fallback. */ }
           texture.mask = texture.maskJob.result; texture.maskJob = null;
         }
         texture.mask ||= createRevealMask(this.doc, card.id, texture.contour);

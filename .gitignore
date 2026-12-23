@@ -1,5 +1,6 @@
 ﻿# Dependencies and native build intermediates
 node_modules/
+/dist/
 native/pen-pressure-helper/*.exe
 __pycache__/
 

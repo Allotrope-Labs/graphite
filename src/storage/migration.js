@@ -6,10 +6,16 @@ const {coordinatorFor}=require('./session');
 const {readBytes,isBinary,currentFile}=require('./source');
 const {modeOf}=require('./formats');
 
+let normalizePath=path=>path;
+function setPathNormalizer(fn){normalizePath=fn;}
 function safePath(value){
   const path=String(value||'').trim().replace(/\\/g,'/');
   check(path&&path.split('/').every(s=>s&&!s.startsWith('.')&&!/[\x00-\x1f:*?"<>|]|[. ]$/.test(s)),tr("Укажите путь внутри хранилища", "Enter a path inside your vault."));
-  return path;
+  // Obsidian also folds uncommon spaces. Never silently redirect a validated
+  // source or a restore destination to another file after normalization.
+  const normalized=normalizePath(path);
+  check(normalized===path,tr('Проверьте пробелы в пути','Check the spaces in this path.'));
+  return normalized;
 }
 function drawing(path){return /\.(graphite|gph)$/i.test(path);}
 const identity=path=>path.normalize('NFC').toLowerCase();
@@ -20,8 +26,21 @@ function adopt(session,mode,hash,cache=null){
   session.profile=mode==='json'?undefined:mode==='compact'?'compact':'exact';
   session.hash=hash;session.cache=cache;session.verifiedText=null;session.stats=null;
 }
-function freeName(vault,path){
-  const names=new Set(vault.getFiles().map(f=>identity(f.path)));
+function occupiedNames(vault,path){
+  const parts=path.split('/');parts.pop();
+  let folder=vault.getRoot?.();
+  if(!folder?.children)return new Set(vault.getFiles().map(f=>identity(f.path)));
+  for(const part of parts){
+    const matches=folder.children.filter(f=>identity(f.name)===identity(part));
+    if(!matches.length)return new Set();
+    // Case-sensitive vaults may have multiple spellings of the same folder.
+    if(matches.length>1)return new Set(vault.getFiles().map(f=>identity(f.path)));
+    folder=matches[0];
+    check(folder.children,tr('Путь занят файлом','A file occupies the folder path.'),'CONFLICT');
+  }
+  return new Set(folder.children.map(f=>identity(f.path)));
+}
+function freeName(vault,path,names=occupiedNames(vault,path)){
   const ext=path.match(/\.[^./]+$/)?.[0]||'',base=path.slice(0,path.length-ext.length);
   for(let i=1;;i++){
     const candidate=i===1?path:`${base} ${i}${ext}`;
@@ -78,7 +97,7 @@ class Migration {
     check(actions.includes(to),tr("Неверное направление", "Invalid conversion target"));
     if(to==='export')destination=safePath(destination||'');
     const batch={id:`${Date.now()}-${crypto.randomUUID()}`,to,destination,entries:[],sequence:0};
-    const seen=new Set();
+    const seen=new Set(),occupied=to==='export'?new Set(this.vault.getFiles().map(f=>identity(f.path))):null;
     for(const file of files){
       signal?.throwIfAborted();
       try{
@@ -90,7 +109,7 @@ class Migration {
           if(existing){
             check(await sha(await readBytes(this.vault,existing,signal))===entry.after,tr("Выходное имя занято", "The destination filename is already in use."),'CONFLICT');
             entry.status='skipped';
-          }else check(freeName(this.vault,entry.target)===entry.target,tr("Выходное имя занято", "The destination filename is already in use."),'CONFLICT');
+          }else check(freeName(this.vault,entry.target,occupied)===entry.target,tr("Выходное имя занято", "The destination filename is already in use."),'CONFLICT');
         }
         batch.entries.push(entry);
       }catch(error){signal?.throwIfAborted();batch.entries.push({path:file.path,status:error.code==='CONFLICT'?'conflict':'failed',error:error.message});}
@@ -105,7 +124,7 @@ class Migration {
     check(await a.read(path)===value,tr("Не удалось проверить журнал переноса", "Couldn’t verify the transfer log."),'IO');
   }
   async batches(){
-    const a=this.vault.adapter;if(!a?.list||!await a.exists(this.history.root))return [];
+    const a=this.vault.adapter;if(!this.history.root||!a?.list||!await a.exists(this.history.root))return [];
     const seen=new Map();
     for(const path of (await a.list(this.history.root)).files){
       if(!/\.batch[01]$/.test(path))continue;
@@ -252,4 +271,4 @@ class Migration {
     return createCopy(this.vault,path,utf8(stringify(await readDocument(raw),true)));
   }
 }
-module.exports={Migration,createCopy,safePath,freeName};
+module.exports={Migration,createCopy,safePath,freeName,setPathNormalizer};

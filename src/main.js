@@ -25,7 +25,7 @@ const { highlightSnapshot } = require("../engine/highlights");
 const { compoundPath: eraseRegionPathData } = require("../engine/highlight-geometry");
 const { activateEraseGesture } = require("../engine/erase-gesture");
 const { sourceIndex, resolveAnchor } = require("../engine/highlight-anchors");
-const { PressurePieMenu, normalizePieSettings, PIE_SECTORS, pieSectorForPen, PIE_RELEASE_GRACE_MS, PIE_RELEASE_HOLD_MS } = require("./pie-menu");
+const { PressurePieMenu, PIE_SECTORS, pieSectorForPen, PIE_RELEASE_GRACE_MS, PIE_RELEASE_HOLD_MS } = require("./pie-menu");
 const { BeginnerHint } = require('./beginner-hint');
 const { createPenPressureSource } = require("./native-pen-pressure");
 const { createAlternativeActionRegistry } = require("./alternative-actions");
@@ -34,7 +34,6 @@ const { ColorFeedback } = require("./alternative-tools/color-feedback");
 const { AlternativeActionMenu } = require("./alternative-menu");
 const { AlternativeButtonGesture } = require("./alternative-button");
 const { SymbolSuggestionIndicator } = require("./symbol-suggestion");
-const { captureInputDiagnostics } = require("./input-diagnostics");
 const { normalizeInput, singleButton } = require('./input/input-profile');
 const { lowerKey, mapped, reserved } = require('./input/key-bindings');
 const { ButtonSources, KEY, BARREL } = require('./input/button-sources');
@@ -42,12 +41,8 @@ const { ToolHost, TOOL_DEFINITIONS } = require("./tools");
 const { UpperButton } = require("./upper-button");
 const { renderJoins } = require("./tools/overlay");
 const { StrokeLinkController } = require("./stroke-links/controller");
-const { VaultTagIndex } = require("./obsidian-tags/vault-index");
-const { NativeTagBridge } = require("./obsidian-tags/native-bridge");
-const { ReferenceUpdater } = require("./obsidian-files/reference-updater");
-const { BacklinksAdapter } = require("./obsidian-files/backlinks-adapter");
-const { GraphCompatibility } = require("./obsidian-graph/compatibility");
-const { NativeGraphAdapter } = require("./obsidian-graph/native-graph-adapter");
+const features = require('./features');
+const {isActive}=require('./active-view');
 const { StrokeTagPicker } = require("./stroke-tags/picker");
 const { StrokeFilePicker } = require("./stroke-files/picker");
 const { FlashcardController } = require("./flashcards/controller");
@@ -65,14 +60,11 @@ const { COMMENT_OPACITY, isComment } = require("../engine/comment-ink");
 const { CommentControl } = require("./comments/control");
 const { HudButtonInput } = require("./hud-button-input");
 const { SplashScreen } = require("./splash/screen");
-const { Resource } = require('./content/resource');
-const { readFunding } = require('./content/funding');
-const { readNews, catalog: newsCatalog } = require('./content/news');
-const { FundingWidget } = require('./onboarding/funding');
+const { catalogFor: newsCatalog } = require('./splash/catalog');
 const { SplashInputGate } = require("./splash/input-gate");
 const { supportSessionFor } = require("./splash/support-feedback");
 const { CommentPreferences } = require("./comments/preferences");
-const { normalizeSymbolSettings, missingCalibration, importSamples } = require("../engine/symbol-templates");
+const { missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { SettingsStore } = require("./settings/store");
 const { createDeviceStorage } = require("./settings/storage");
 const { applySettings } = require("./settings/apply");
@@ -154,34 +146,6 @@ function panContactDot(points, zoom, elapsed) {
     if (length > PAN_CONTACT_DOT_PX) return false;
   }
   return true;
-}
-
-class InputDiagnosticsModal extends Modal {
-  constructor(app, report) {
-    super(app);
-    this.report = JSON.stringify(report, null, 2);
-    this.summary = `${report.summary} · Windows Native: ${report.nativeStatus}${report.overflow?tr(" · Достигнут предел записи", " · Recording limit reached"):''}`;
-  }
-
-  onOpen() {
-    this.modalEl?.classList.add('graphite-diagnostics-modal');
-    this.contentEl.createEl("h2", { text: tr("Диагностика ввода", "Input diagnostics") });
-    this.contentEl.createEl("p", { text: this.summary });
-    const field = this.contentEl.createEl("textarea");
-    field.value = this.report;
-    field.readOnly = true;
-    this.contentEl.createEl("button", { text: tr("Скопировать отчёт", "Copy report") }).addEventListener("click", async () => {
-      try {
-        await field.ownerDocument.defaultView.navigator.clipboard.writeText(this.report);
-        new Notice(tr("Отчёт скопирован.", "Report copied."));
-      } catch (error) {
-        field.focus(); field.select();
-        new Notice(tr("Нажмите Ctrl+C, чтобы скопировать выделенный отчёт.", "Press Ctrl+C to copy the selected report."));
-      }
-    });
-  }
-
-  onClose() { this.contentEl.empty(); }
 }
 
 class GraphiteView extends (FileView || TextFileView) {
@@ -807,7 +771,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.commentControl?.sync();this.symbolSuggestion?.updateLabel();
     this.alternativeMenu?.refreshLabels();
     this.markdownEmbeds?.refreshLanguage();
-    this.fundingWidget?.refreshLanguage();
     this.toolHost?.status();this.toolHost?.adapter?.refreshLanguage?.();
     this.updateZoomLabel();
     this.quickButton?.destroy();
@@ -1156,7 +1119,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.releaseCameraLayer();
     if (this.plugin?.splashReleaseModal?.ownerView === this) this.plugin.splashReleaseModal.forceClose({ restoreFocus: false });
     this.splashScreen?.destroy(); this.splashScreen = null;
-    this.fundingWidget?.clear(); this.fundingWidget = null;
     this.foundersLayer?.clear(); this.foundersLayer=null;
     this.splashInputGate?.destroy(); this.splashInputGate = null;
     releaseDocumentAppearance(this.appearanceDocument,this);this.appearanceDocument=null;
@@ -1212,7 +1174,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.splashScreen = new SplashScreen(this.contentEl, {
       catalog: this.plugin.news ? newsCatalog(this.plugin.news.value) : undefined,
       setIcon, motionQuery: this.motionQuery,
-      supportSession: supportSessionFor(this.app),
+      supportSession: features.fundingInterface ? supportSessionFor(this.app) : undefined,
       onAction: (action, source) => this.runSplashAction(action, source),
       onHideFocus: () => { if (!this.closing && !this.modalInputBlocked()) this.scrollEl?.focus({ preventScroll: true }); },
       onStateChange: () => { this.splashInputGate?.sync(); this.beginnerHint?.invalidate(); this.syncQuickSetup(); },
@@ -1222,15 +1184,15 @@ class GraphiteView extends (FileView || TextFileView) {
     this.canvasButtons = this.splashScreen.canvasButtons;
     this.splashInputGate = new SplashInputGate(this.contentEl, this.splashScreen, {
       targets: () => [this.scrollEl, this.bottomBar],
-      isActive: () => this.app.workspace.activeLeaf === this.leaf,
+      isActive: () => isActive(this),
       canDismiss: () => !this.modalInputBlocked() && this.plugin.settings?.tutorialOffer!=='waiting',
       onDismiss: () => this.dismissSplash(),
-      onUnblock: () => { this.syncQuickSetup(); this.beginnerHint?.invalidate(); if (!this.closing && !this.modalInputBlocked() && this.app.workspace.activeLeaf === this.leaf) this.scrollEl?.focus({ preventScroll: true }); }
+      onUnblock: () => { this.syncQuickSetup(); this.beginnerHint?.invalidate(); if (!this.closing && !this.modalInputBlocked() && isActive(this)) this.scrollEl?.focus({ preventScroll: true }); }
     });
   }
 
   refreshSplashCatalog() {
-    if (!this.splashScreen || this.closing) return;
+    if (!this.splashScreen || this.closing || !this.plugin.news) return;
     this.splashScreen.updateNews(newsCatalog(this.plugin.news.value));
   }
 
@@ -1611,7 +1573,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   navigationActive() {
-    return this.ready && this.canAnimateNavigation() && (!this.app || this.app.workspace.activeLeaf === this.leaf);
+    return this.ready && this.canAnimateNavigation() && (!this.app || isActive(this));
   }
 
   zoomTarget() {
@@ -2897,9 +2859,8 @@ class GraphiteView extends (FileView || TextFileView) {
 
   restoreSetupFocus() {
     this.foundersLayer?.sync(this.engine.document);
-    if(!this.setupScreen&&!this.tutorialOffer)this.fundingWidget?.sync(this.engine.document);
     this.updateHint();this.syncQuickSetup();
-    if(!this.tutorialOffer&&this.app.workspace.activeLeaf===this.leaf)(this.splashScreen?.visible?this.hintEl?.querySelector('button'):this.scrollEl)?.focus({preventScroll:true});
+    if(!this.tutorialOffer&&isActive(this))(this.splashScreen?.visible?this.hintEl?.querySelector('button'):this.scrollEl)?.focus({preventScroll:true});
   }
 
   updateHint() {
@@ -2926,7 +2887,6 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   onPointerDown(event, cursorTracked = false) {
-    if (event.target?.closest?.('.graphite-funding-link')) return;
     if (event.pointerType==='touch') return this.routeInput(event);
     if (!cursorTracked) this.rememberCursorPosition(event);
     if (this.splashInputGate?.handle(event)) return;
@@ -3861,14 +3821,13 @@ class GraphiteView extends (FileView || TextFileView) {
       points.push({ offset:elapsed / duration, x, y });
       keyframes.push({ offset:elapsed / duration, translate:`${offset.x + left - x}px ${offset.y + top - y}px` });
     }
-    if (this.nodeViewport || this.debugWindow || this.fundingWidget || this.foundersLayer?.plan) {
+    if (this.nodeViewport || this.debugWindow || this.foundersLayer?.plan) {
       const box = this.flashcards.viewport(), end = points.at(-1);
       const dx = (end.x-left)/this.zoom, dy = (end.y-top)/this.zoom;
       if(this.viewportScheduler?.ink&&(Math.abs(dx)>3*(box.maxX-box.minX)||Math.abs(dy)>3*(box.maxY-box.minY)))return false;
       const sweep={minX:box.minX+Math.min(0,dx),minY:box.minY+Math.min(0,dy),
         maxX:box.maxX+Math.max(0,dx),maxY:box.maxY+Math.max(0,dy)};
       this.syncNodeWindow(sweep);
-      this.fundingWidget?.paint(sweep,this.zoom);
       this.foundersLayer?.paint(sweep);
     }
     let animation;
@@ -3913,7 +3872,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.panInertiaFrame = null;
       const time = Number.isFinite(timestamp) ? timestamp : performance.now();
       if (!this.ready || this.drawing || this.panState ||
-          (this.app && this.app.workspace.activeLeaf !== this.leaf)) { this.stopPanInertia(); return; }
+          (this.app && !isActive(this))) { this.stopPanInertia(); return; }
       const elapsed = Math.max(0, time - now);
       const decay = Math.exp(-elapsed / PAN_INERTIA_DECAY_MS);
       const distance = PAN_INERTIA_DECAY_MS * (1 - decay);
@@ -4415,7 +4374,7 @@ class GraphiteView extends (FileView || TextFileView) {
   onKeyDown(event) {
     if (this.splashInputGate?.handle(event)) return;
     if (this.inputBlocked()) return;
-    if (this.app.workspace.activeLeaf !== this.leaf) {
+    if (!isActive(this)) {
       if (this.pieMenu?.pendingRelease?.passive) this.pieMenu.cancel();
       this.resetLowerTaps();
       return;
@@ -4612,7 +4571,7 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     // Tablet drivers can send a separate Space char after its cancelled keydown.
     // It belongs to the pan gesture, not the newly focused canvas's page scroll.
-    if (!this.lowerKeyHeld || this.app.workspace.activeLeaf !== this.leaf || !mapped(event,this.input.lower) ||
+    if (!this.lowerKeyHeld || !isActive(this) || !mapped(event,this.input.lower) ||
       event.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "")) return;
     event.preventDefault(); event.stopPropagation();
   }
@@ -4644,7 +4603,7 @@ class GraphiteView extends (FileView || TextFileView) {
     event.preventDefault();
     event.stopPropagation();
     if (this.alternativeButton.press?.source === "key") {
-      const active = this.app.workspace.activeLeaf === this.leaf;
+      const active = isActive(this);
       if (this.nativeBarrel?.down) this.nativeBarrel.suppressed = true;
       const result = active ? this.releaseAlternativePress("key") : null;
       if (!active) this.alternativeButton.cancel();
@@ -5019,7 +4978,6 @@ class GraphiteView extends (FileView || TextFileView) {
 
   markDirty(fieldChange) {
     this.foundersLayer?.sync(this.engine.document);
-    if(!this.setupScreen&&!this.tutorialOffer)this.fundingWidget?.sync(this.engine.document);
     if(!fieldChange)require('../engine/field-revisions').invalidateFields(this.engine.document);
     if (this.engine.hasContent()) this.engine.document.canvasModeStored = true;
     this.dirty = true;
@@ -5193,21 +5151,19 @@ class GraphiteView extends (FileView || TextFileView) {
     this.engine.configureRecognition(settings);
   }
 
-  bindTutorialWidgets() {
+  bindFoundersLayer() {
+    if(!features.remoteFounders)return;
     const doc=this.engine.document;
     if(!require('./onboarding/tutorial-asset').widgetDocument(doc)){
-      this.fundingWidget?.clear();this.fundingWidget=null;
       this.foundersLayer?.clear();this.foundersLayer=null;
       return;
     }
-    if(this.plugin?.funding)this.fundingWidget??=new FundingWidget(this.zoomGroup,this.plugin.funding,true);
     if(this.plugin?.founders)this.foundersLayer??=new (require('./onboarding/founders').FoundersLayer)(this,this.plugin.founders);
-    if(!this.setupScreen&&!this.tutorialOffer)this.fundingWidget?.sync(doc);
     this.foundersLayer?.sync(doc);
   }
 
   applyLoadedDocument(prepared) {
-    this.bindTutorialWidgets();
+    this.bindFoundersLayer();
     this.commentVisibility = this.plugin?.commentPreferences?.get(this.file?.path) ?? this.commentVisibility;
     this.commentMotionViewport = null;
     this.commentControl?.reset(); this.lastCommentVisibility = this.commentsVisible;
@@ -5562,7 +5518,6 @@ class GraphiteView extends (FileView || TextFileView) {
 
   clear() {
     this.plugin.onboardingCoordinator?.detach(this);
-    this.fundingWidget?.clear();
     this.foundersLayer?.clear();
     this.quickSetup?.close();this.quickButton?.destroy();
     if(this.deferredEditor)return;
@@ -5692,10 +5647,12 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     const defaultLanguage = obsidianLanguage();
     setLanguage(defaultLanguage);
     this.apiVersion=apiVersion;
+    this.diagnosticPlatform=Platform?.isWin?'windows':Platform?.isMacOS?'macos':Platform?.isLinux?'linux':'unknown';
     this.colorEditorMode = "theme";
     this.alternativeActions = createAlternativeActionRegistry();
     this.settingsInputGates = new Set();
-    const directory = this.manifest?.dir || (this.manifest?.id ? `${this.app.vault.configDir || ".obsidian"}/plugins/${this.manifest.id}` : "");
+    const directory = this.pluginVaultDirectory();
+    require('./storage/migration').setPathNormalizer(normalizePath);
     const adapter = this.app.vault.adapter;
     let saved, penFile;
     try {
@@ -5732,18 +5689,11 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     // including an intentionally empty one, replaces only the default library.
     this.defaultSymbolTemplates = externalTemplates ?? importSamples(JSON.stringify(require("../default_templates.json")), "default");
     await this.settingsStore.initialize();
-    this.tutorialFiles=new (require('./onboarding/tutorial-files').TutorialFiles)(this);
-    this.funding = new Resource('funding', require('../resources/data/funding.json'), readFunding, {app:this.app});
-    this.funding.setEnabled(this.settings.onlineContentEnabled);
-    this.startFounders();
+    if(features.interactiveTutorial)this.tutorialFiles=new (require('./onboarding/tutorial-files').TutorialFiles)(this);
+    require('./content/feeds').startFeeds(this);
     const ui={Setting,setIcon,screen:(view,coordinator,owner)=>require('./onboarding/screen').mountScreen(view,coordinator,owner)};
     this.onboardingCoordinator=new (require('./onboarding/coordinator').OnboardingCoordinator)(this,ui);
     await this.onboardingCoordinator.initialize();
-    this.news = new Resource('news', require('../resources/data/news.json'), readNews, {app:this.app});
-    this.news.subscribe(() => {
-      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.refreshSplashCatalog?.();
-    });
-    this.news.setEnabled(this.settings.onlineContentEnabled);
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.onboardingCoordinator.syncWindows()));
     this.migration=new (require('./storage/migration').Migration)(this);
     if(FileView&&typeof window!=='undefined'&&window.Worker){
@@ -5753,6 +5703,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.storageCapabilities=Promise.all([require('../engine/storage/jobs').probe().then(()=>true,()=>false),this.storageCodec.probe()]);
     }
     if(this.app.vault.adapter?.list)this.app.workspace.onLayoutReady?.(()=>{
+      if(this.unloading)return;
       void this.migration.history.reconcile().then(pending=>{
         if(this.settings.showRecoveryNotice && pending.length && !this.unloading)
           new Notice(tr("Graphite · Копий для проверки — {0}. Откройте «Хранение и перенос» → «Восстановление».", "Graphite · {0} {0:backup needs|backups need} your attention. Go to Storage & transfer → Recovery.", pending.length),12000);
@@ -5761,7 +5712,6 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     this.registerView(VIEW_TYPE, (leaf) => new GraphiteView(leaf, this));
     this.registerExtensions(EXTENSIONS, VIEW_TYPE);
     if (this.app.vault.getFiles && this.app.metadataCache) {
-      this.graphCompatibility = new GraphCompatibility(this.app).start();
       const adapter = this.app.vault.adapter;
       // Custom adapters may transform their bytes. Only Obsidian's built-in
       // desktop adapter exposes the same bytes through the local filesystem.
@@ -5769,16 +5719,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         ? { adapter, fs: require('fs').promises, createWorker:()=>require('../engine/background').createWorker(
           require('path').join(this.getPluginDirectory(),'engine-worker.js')) } : null;
       this.migration.queue.local=local;
-      this.tagIndex = new VaultTagIndex(this.app, (file, entry) => {
-        this.tagBridge?.changed(file, entry); this.referenceUpdater?.changed(file, entry); this.graphAdapter?.refresh();this.backlinksAdapter?.refresh();
-      }, local);
-      this.tagBridge = new NativeTagBridge(this.app, this.tagIndex);
-      this.tagBridge.start();
-      this.referenceUpdater = new ReferenceUpdater(this.app, this.tagIndex, () => this.app.workspace.getLeavesOfType(VIEW_TYPE).map(leaf => leaf.view));
-      this.referenceUpdater.start();
-      await this.tagIndex.start();
-      this.graphAdapter = new NativeGraphAdapter(this.app, this.tagIndex, this.tagBridge).start();
-      this.backlinksAdapter = new BacklinksAdapter(this.app, this.tagIndex, this.commentPreferences, () => this.settings.appearance?.baseInk).start();
+      require('./integrations').scheduleIntegrations(this,local);
     }
     this.settingsTab=new GraphiteSettingsTab(this.app, this);
     this.addSettingTab(this.settingsTab);
@@ -5787,13 +5728,6 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         .onClick(() => this.createGraphiteFile(file)));
     }));
     this.registerCommands();
-    this.app.workspace.onLayoutReady?.(() => {});
-  }
-
-  startFounders() {
-    const {readFounders,founderStrokes}=require('./content/founders');
-    this.founders=new Resource('founders',require('../resources/data/founders.json'),readFounders,{app:this.app,validate:founderStrokes});
-    this.founders.setEnabled(this.settings.onlineContentEnabled);
   }
 
   registerCommands() {
@@ -5819,7 +5753,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     }
     for (const [id, name, debug] of [
       ["calibrate-symbols", tr("Калибровка символов", "Calibrate symbols"), false],
-      ["record-default-symbols", tr("Отладка: записать встроенную базу символов", "Debug: Record the built-in symbol library"), true]
+      ...(features.developerTools ? [["record-default-symbols", tr("Отладка: записать встроенную базу символов", "Debug: Record the built-in symbol library"), true]] : [])
     ]) register({ id, name, checkCallback: checking => {
       if (!this.symbolSettings.enabled) return false;
       if (!checking) void this.openSymbolRecorder({ debug });
@@ -5857,40 +5791,26 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         return true;
       }
     });
-    this.inputDiagnosticCommand = (detailed=false) => {
-        const view = this.getActiveGraphiteView();
-        if (!view) { new Notice(tr("Откройте файл .gph или .graphite.", "Open a .gph or .graphite file first.")); return; }
-        if (view.inputDiagnostics) { view.inputDiagnostics.stop(); return; }
-        view.inputDiagnostics = captureInputDiagnostics(view, (report) => {
-          view.inputDiagnostics = null;
-          if (report) new InputDiagnosticsModal(this.app, report).open();
-        },{detailed});
-        new Notice(detailed ? tr("Запись ввода: повторите жест на холсте. Отчёт откроется через 15 секунд.", "Recording input. Repeat the gesture on the canvas. Your report will open in 15 seconds.") : tr("Диагностика пера: нажмите кнопки в воздухе, затем коснитесь холста и проведите линию. Отчёт откроется через 15 секунд.", "Pen diagnostics: Press the buttons while hovering, then touch the canvas and draw a line. Your report will open in 15 seconds."));
-      };
-    register({
-      id: "diagnose-pen-input", name: tr("Отладка: диагностика кнопки пера (15 секунд)", "Debug: Test pen buttons (15 seconds)"),
-      callback: () => this.inputDiagnosticCommand()
-    });
-    register({ id:'trace-input',name:tr("Отладка: подробная трассировка ввода (15 секунд)", "Debug: Record a detailed input trace (15 seconds)"),callback:()=>this.inputDiagnosticCommand(true) });
+    const canvasCommand=action=>checking=>{
+      const view=this.getActiveGraphiteView();
+      if(!view?.ready || view.closing || view.engine.document.captureInk)return false;
+      if(!checking)void Promise.resolve(action(view)).catch(error=>console.error('Graphite: canvas command',error));
+      return true;
+    };
+    if(features.developerTools)require('./developer-tools').registerDiagnostics(this,register,canvasCommand,Modal,Notice);
     register({
       id: "restore-symbol-ink", name: tr("Вернуть исходную рукопись символов", "Restore handwritten symbols"),
-      callback: async () => {
-        const view = this.getActiveGraphiteView();
-        if (!view) return;
+      checkCallback: canvasCommand(async view => {
         view.abortActiveStroke(); view.pauseRecognition();
         const count = view.engine.restoreSymbols();
         if (count) { view.renderAll(); view.markDirty(); await view.saveNow(); }
         new Notice(tr("Восстановлено символов: {0}", "Restored {0} handwritten {0:symbol|symbols}", count));
-      }
+      })
     });
     register({
       id: "recognize-arrows",
       name: tr("Распознать стрелки на текущем холсте", "Recognize arrows on this canvas"),
-      callback: () => {
-        const view = this.getActiveGraphiteView();
-        if (view) return view.reprocessArrows();
-        new Notice(tr("Откройте файл .gph или .graphite.", "Open a .gph or .graphite file first."));
-      }
+      checkCallback: canvasCommand(view=>view.reprocessArrows())
     });
   }
 
@@ -5960,7 +5880,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     const request = this.settingsOpening = {category,storageAction};
     const workspace = this.app.workspace, views = () => workspace.getLeavesOfType(VIEW_TYPE).map(leaf => leaf.view);
     const target = () => {
-      const leaf = options.mainWindow ? workspace.getMostRecentLeaf?.(workspace.rootSplit) : options.targetView?.leaf || workspace.activeLeaf;
+      const leaf = options.mainWindow ? workspace.getMostRecentLeaf?.(workspace.rootSplit) : options.targetView?.leaf || workspace.getActiveViewOfType(GraphiteView)?.leaf || workspace.getMostRecentLeaf?.();
       const doc = (options.mainWindow ? workspace.rootSplit?.doc : null) || leaf?.view?.containerEl?.ownerDocument || this.getActiveGraphiteView()?.svg?.ownerDocument || globalThis.document;
       const view = options.targetView || views().find(view => view === leaf?.view) || this.getActiveGraphiteView();
       return {doc,view:view?.svg?.ownerDocument === doc && view?.documentLoaded!==false && !view?.setupScreen && !view?.tutorialOffer && !view?.quickSetup ? view : null};
@@ -5998,7 +5918,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   isWindowsNativeAvailable() {
-    return Boolean(Platform?.isDesktopApp && Platform?.isWin && !Platform?.isMobileApp &&
+    return Boolean(features.nativePenPressure && Platform?.isDesktopApp && Platform?.isWin && !Platform?.isMobileApp &&
       !Platform?.isIosApp && !Platform?.isAndroidApp);
   }
 
@@ -6091,13 +6011,14 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     }
   }
 
+  pluginVaultDirectory() {
+    const {configDir}=this.app.vault;
+    return this.manifest?.dir || (configDir && this.manifest?.id ? normalizePath(`${configDir}/plugins/${this.manifest.id}`) : '');
+  }
+
   getPluginDirectory() {
     const adapter = this.app.vault.adapter;
-    let dir = this.manifest && this.manifest.dir ? this.manifest.dir : "";
-    if (!dir && this.manifest && this.manifest.id) {
-      const configDir = this.app.vault.configDir || ".obsidian";
-      dir = `${configDir}/plugins/${this.manifest.id}`;
-    }
+    const dir = this.pluginVaultDirectory();
     if (!dir) {
       return "";
     }
@@ -6107,7 +6028,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
         if (nodePath.isAbsolute(dir)) {
           return dir;
         }
-      } catch (error) {
+      } catch {
         return dir;
       }
       return adapter.getFullPath(dir);
@@ -6115,7 +6036,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if (adapter && typeof adapter.basePath === "string") {
       try {
         return require("path").join(adapter.basePath, dir);
-      } catch (error) {
+      } catch {
         return `${adapter.basePath}/${dir}`;
       }
     }
@@ -6127,23 +6048,28 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   onunload() {
+    this.unloading=true;
+    const cleanup=(key,action)=>{
+      try { action(); } catch(error) { console.error(`Graphite Files: failed to close ${key}`,error); }
+    };
+    cleanup('penPressureSource',()=>this.penPressureSource?.close());
     clearTimeout(this.penSaveTimer); this.penSaveTimer = null;
-    if (this.penSaveMessage) this.showPenSaveStatus('');
-    this.splashReleaseModal?.forceClose({ restoreFocus: false });
-    this.unloading = true; this.settingsModal?.forceClose();
-    this.funding?.close();
-    this.news?.close();
-    this.founders?.close();
-    this.onboardingCoordinator?.destroy();
-    for(const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)){view?.quickSetup?.close();view?.quickButton?.destroy();}
-    // Native ownership must end even if another component's cleanup throws.
-    if(this.migration){this.migration.queue.codec=null;this.migration.queue.local=null;}
-    for (const key of ["storageCodec", "penPressureSource", "graphCompatibility", "backlinksAdapter", "graphAdapter",
-      "referenceUpdater", "tagIndex", "tagBridge", "symbolRecorder", "pieSettingsModal"]) {
-      try { this[key]?.close(); }
-      catch (error) { console.error(`Graphite Files: failed to close ${key}`, error); }
+    if (this.penSaveMessage) cleanup('penSaveStatus',()=>this.showPenSaveStatus(''));
+    cleanup('splashReleaseModal',()=>this.splashReleaseModal?.forceClose({restoreFocus:false}));
+    cleanup('settingsModal',()=>this.settingsModal?.forceClose());
+    for (const key of ['funding','news','founders']) cleanup(key,()=>this[key]?.close());
+    cleanup('onboardingCoordinator',()=>this.onboardingCoordinator?.destroy());
+    for(const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)){
+      cleanup('inputDiagnostics',()=>view?.inputDiagnostics?.stop(false));
+      cleanup('quickSetup',()=>view?.quickSetup?.close());
+      cleanup('quickButton',()=>view?.quickButton?.destroy());
     }
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.smoothingPanel?.reset();
+    if(this.migration){this.migration.queue.codec=null;this.migration.queue.local=null;}
+    for (const key of ["storageCodec", "diagnosticModal", "searchAdapter", "backlinksAdapter", "graphAdapter", "matchers",
+      "referenceUpdater", "tagIndex", "tagBridge", "symbolRecorder", "pieSettingsModal"]) {
+      cleanup(key,()=>this[key]?.close());
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) cleanup('smoothingPanel',()=>leaf.view?.smoothingPanel?.reset());
     if (this.debugApplyTimer) {
       clearTimeout(this.debugApplyTimer);
       this.debugApplyTimer = null;

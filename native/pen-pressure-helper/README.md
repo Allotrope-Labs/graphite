@@ -24,9 +24,10 @@ or Linux pen tests.
 
 In Graphite settings, **Оборудование → Давление пера** selects Pointer Events
 (the default), Automatic or Windows native. Automatic also uses Pointer Events.
-Selecting **Windows Native** enables Raw Input pressure. On Windows, accepting
-first-run recommendations also selects it unless you chose another source.
-Skipping recommendations leaves the factory default in place. Source
+Selecting **Windows Native** enables Raw Input pressure. Recommendations leave the source unchanged.
+Only focused consumer windows request startup. Raw Input can deliver background reports while registered;
+the JS bridge rejects samples without focus and stops the process after 150 ms without a focused consumer.
+Refocusing schedules a fresh compilation if stopped. Switching quickly between consumer windows reuses the process. Source
 changes wait for idle input. The window shows the selected and last actual source, helper status,
 and a reconnect action. If native input is unavailable, Pointer Events remain active.
 

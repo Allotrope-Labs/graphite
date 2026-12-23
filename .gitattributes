@@ -1,4 +1,7 @@
 # Keep local vault state out of source archives.
+/.opencode/** export-ignore
+/dist/** export-ignore
+/graphite-frame-*.json export-ignore
 /data.json export-ignore
 /graphite-recovery export-ignore
 /graphite-recovery/** export-ignore
@@ -8,3 +11,7 @@
 *.bak export-ignore
 *.json.gz export-ignore
 /scripts/recognition-heldout.json.gz -export-ignore
+
+# Compare generated files byte for byte, including on Windows checkouts.
+/main.js text eol=lf
+/engine-worker.js text eol=lf

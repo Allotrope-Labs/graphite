@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 2,
+  "revision": 3,
   "news": [
     {
       "id": "graphite-launch",
@@ -13,9 +13,9 @@
       "action": { "type": "release", "releaseId": "community" }
     },
     {
-      "id": "funding-launch",
-      "title": { "ru": "Мы открыли сборы!", "en": "Fundraising is now open!" },
-      "action": { "type": "external", "href": "https://app.lava.top/allotrope?tabId=about" }
+      "id": "wizard-cat",
+      "title": { "ru": "Нарисуете котика-мага лучше меня?", "en": "Can you draw a better wizard cat than mine?" },
+      "action": { "type": "release", "releaseId": "wizard-cat" }
     }
   ],
   "releases": {
@@ -33,6 +33,14 @@
       "intro": {
         "ru": "Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Ссылки на сообщества ищите внизу стартового экрана.",
         "en": "Share your notes, ask questions and suggest ideas for Graphite. Look for community links at the bottom of the start screen."
+      }
+    },
+    "wizard-cat": {
+      "version": "Allotrope",
+      "title": { "ru": "Конкурс на лучшего котика-мага", "en": "The Great Wizard Cat Contest" },
+      "intro": {
+        "ru": "В конце туториала Welcome я нарисовал котика-мага. Моя попытка слева от черты, а справа я оставил место для вашего котика. Попробуете меня обыграть? ::) Когда откроются наши сообщества в Discord и Telegram, покажите там обоих котиков рядом. Очень хочу увидеть, кто у вас получится!",
+        "en": "I drew a wizard cat at the end of the Welcome tutorial. Mine’s on the left of the line. I saved the right side for yours. Think you can beat me? ::) Once our Discord and Telegram communities open, share a picture of the two cats side by side. I’d love to meet yours!"
       }
     }
   }

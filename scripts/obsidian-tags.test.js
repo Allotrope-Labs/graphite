@@ -181,10 +181,15 @@ test("native bridge scopes matcher inputs, keeps real result files and restores 
   const app = { metadataCache: cache, viewRegistry: { viewByType: { search: () => view } }, workspace: {
     getLeavesOfType: () => [{ view }], on: () => ({}), offref() {} } };
   const original = Query.prototype.match, bridge = new NativeTagBridge(app, index);
-  bridge.start(); view.startSearch(); const result = view.searchQuery.match(real, "JSON");
+  const matchers=new (require('../src/obsidian-tags/query-matchers').QueryMatchers)(app,index);
+  const search=new (require('../src/obsidian-tags/native-search').NativeSearch)(app,index,matchers);
+  bridge.start();search.start(); view.startSearch(); const result = view.searchQuery.match(real, "JSON");
+  expect(Query.prototype.match).toBe(original);expect(new Query(app).match(real,'JSON').text).toBe('JSON');
+  const first=view.searchQuery;view.startSearch();expect(first.match).toBe(original);
   expect(real.extension).toBe("gph"); expect(result.file.path).toBe(real.path); expect(result.text).toBe("#work"); expect(result.cache).toEqual(entry.cache);
   view.dom.addResult(real, {}, "JSON"); expect(output[0]).toBe(real); expect(output[2]).toBe("#work");
   expect(view.searchQuery.match(markdown, "markdown").text).toBe("markdown");
+  search.close();expect(matchers.bindings.size).toBe(0);expect(cache.getCache(real.path)).toEqual(entry.cache);
   bridge.close(); expect(Query.prototype.match).toBe(original); expect(cache.getCache(real.path)).toEqual({ original: true });
 });
 

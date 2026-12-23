@@ -53,7 +53,7 @@ class InputRouter {
   }
   pointer(e) {
     const v=this.view, id=e.pointerId, type=e.type;
-    if (!v.ready || v.app.workspace.activeLeaf!==v.leaf) return false;
+    if (!v.ready || !require('../active-view').isActive(v)) return false;
     if (e.pointerType==='touch') {
       if (!v.touch.owns(id) && (type!=='pointerdown' || !this.canvas(e))) return false;
       if (type==='pointerout') return false;

@@ -10,7 +10,7 @@ Include the affected commit or plugin version, Obsidian version, OS, selected in
 
 ## Network and privacy
 
-Graphite works offline. **Network settings → Allow network access** is off by default for each vault. **Finish with recommended settings** enables it. To keep it off in setup, leave the switch off on step five and choose **Let’s go!**.
+Graphite works offline. **Network settings → Allow network access** is off by default for each vault. Both completion buttons respect the saved or explicitly edited choice, even on replay.
 
 When enabled, Graphite checks public news, funding totals and Hall of Fame ink. The hosts see the requesting IP address. The checks send no drawings, notes, vault paths or credentials. Turning access off cancels checks and retains the local cache. Links you open in the browser, remote resources in rendered Markdown, BRAT and sync operate independently.
 

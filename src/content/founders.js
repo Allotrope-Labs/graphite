@@ -4,6 +4,12 @@ const {normalizeInk,normalizeInkDynamics}=require('../../engine/ink-style');
 const {computeBBox}=require('../../engine/geometry');
 
 const RULE='stroke_mxyk2p2l_8zf_j2txfi';
+// Positions in founders.json are relative to the rule in each individual sheet.
+function dividerY(rule){
+  if(rule?.id!==RULE)return null;
+  const b=require('../../engine/stroke-selection').visualInk(rule).bbox;
+  return b.minX<=12&&b.maxX>=560&&b.maxY-b.minY<=1?b.maxY:null;
+}
 const LIMIT=2*1024*1024;
 const limits={file:1500000,metadata:4*1024*1024,decoded:12*1024*1024,points:150000};
 const cache=new WeakMap();
@@ -44,4 +50,4 @@ function founderStrokes(feed,signal){
   if(!cache.has(feed))cache.set(feed,decode(feed,signal));
   return cache.get(feed);
 }
-module.exports={RULE,LIMIT,limits,readFounders,founderStrokes};
+module.exports={RULE,dividerY,LIMIT,limits,readFounders,founderStrokes};

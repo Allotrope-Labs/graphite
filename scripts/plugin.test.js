@@ -14,7 +14,7 @@ function harness(saved = {}, options = {}) {
     constructor() {this.commands=[];this.cleanups=[];}
     async loadData() {return this.saved || saved;}
     saveData(data) {this.saved=data;}
-    registerView() {}
+    registerView(type,create) {this.createView=create;}
     registerExtensions() {}
     addSettingTab(tab) {this.tab=tab;}
     addCommand(command) {this.commands.push(command);}
@@ -62,7 +62,7 @@ function harness(saved = {}, options = {}) {
   },getFiles:()=>[...files.values()].filter(file=>file.path),createFolder:async path=>files.set(path,new TFolder(path)),
     createBinary:(path,data)=>plugin.app.vault.create(path,data.slice(0)),
     readBinary:async file=>typeof file.data==='string'?new TextEncoder().encode(file.data).buffer:file.data.slice(0)
-  },workspace:{on:(name,callback)=>{events.set(name,callback);return {};},
+  },workspace:{getMostRecentLeaf(){return this.activeLeaf;},on:(name,callback)=>{events.set(name,callback);return {};},
     getLeaf:()=>({openFile:async(file)=>opened.push(file)}),getLeavesOfType:()=>[],getActiveViewOfType:()=>null,onLayoutReady:fn=>layoutReady.push(fn)}};
   return {plugin,files,events,opened,TFolder,settings,context,notices,ready:()=>layoutReady.forEach(fn=>fn()),modalOpens:()=>modalOpens};
 }
@@ -86,14 +86,21 @@ test('three-file install: offline setup, installation and Continue use only the 
     expect(plugin.saved.tutorialOffer).toBe('waiting');
     expect(plugin.funding.value.revision).toBe(3);
     expect(plugin.funding.value.tracks.map(t=>[t.tag,t.raised,t.goal])).toEqual([['#Core',0,350],['#Android',0,1000],['#iPad',0,1500]]);
-    expect(plugin.news.value.revision).toBe(2);
-    expect(plugin.news.value.news.map(n=>n.id)).toEqual(['graphite-launch','allotrope-community','funding-launch']);
+    expect(plugin.news.value.revision).toBe(3);
+    expect(plugin.news.value.news.map(n=>n.id)).toEqual(['graphite-launch','allotrope-community','wizard-cat']);
     await plugin.updateSettings({tutorialSheetsAutoUpdate:true});
     await plugin.funding.refresh();await plugin.news.refresh();
     const offer=await plugin.tutorialFiles.offer();expect(files.size).toBe(0);
     await offer.accept();expect(opened).toHaveLength(1);
     const installed=files.get(NAME);
     expect(Buffer.compare(Buffer.from(installed.data),fs.readFileSync(path.resolve(__dirname,'../resources/data',NAME)))).toBe(0);
+    const view=plugin.createView({});
+    const tree=await require('../engine/storage/reader').readDocument(new Uint8Array(installed.data));
+    view.engine.load({verifiedGraphiteTree:tree});
+    view.bindFoundersLayer();
+    expect(plugin.founders.listeners.size).toBe(1);
+    expect(plugin.funding.listeners.size).toBe(0);
+    view.foundersLayer.clear();
     const resume=await plugin.tutorialFiles.offer();expect(resume.existing).toBe(true);await resume.accept();
     expect(opened[1]).toBe(installed);expect(files.size).toBe(1);expect(calls).toEqual([]);
     expect(plugin.funding.timer).toBeUndefined();expect(plugin.news.timer).toBeUndefined();
@@ -102,6 +109,9 @@ test('three-file install: offline setup, installation and Continue use only the 
     const recommendedCommit=recommendation.commit(true,false);
     expect(calls).toHaveLength(0);
     await plugin.updateSettings(recommendedCommit.patch,{expected:recommendedCommit.expected});
+    expect(plugin.settingsStore.confirmed.onlineContentEnabled).toBe(false);
+    expect(calls).toEqual([]);
+    await plugin.updateSettings({onlineContentEnabled:true});
     expect(plugin.settingsStore.confirmed.onlineContentEnabled).toBe(true);
     for(let i=0;i<50&&(plugin.news.controller||plugin.funding.controller||plugin.founders.controller);i++)await Bun.sleep(1);
     expect(plugin.founders.failed).toBe(false);
@@ -230,7 +240,7 @@ test("file explorer menu creates and opens a Graphite document in the selected f
 
 test("the full plugin lifecycle, indexing and file commands work without any community plugins", async () => {
   for (const bundled of [false, true]) {
-    const { plugin, files } = harness({}, bundled ? { filename:path.resolve(__dirname,"../main.js") } : {});
+    const { plugin, files, ready } = harness({}, bundled ? { filename:path.resolve(__dirname,"../main.js") } : {});
     const file = { path:"Drawing.graphite", extension:"graphite", data:JSON.stringify({...new (require('../engine/document').GraphiteDocument)().serializationData(),
       wetStrokes:[{id:"source",points:[{x:0,y:0},{x:12,y:12}]}],nodes:[],
       fileLinks:[{id:"link",sourceStrokeIds:["source"],targets:[{id:"target",linkText:"Target"}]}]}) };
@@ -241,6 +251,7 @@ test("the full plugin lifecycle, indexing and file commands work without any com
       getCache:()=>null,getFileCache:()=>null,isUserIgnored:()=>false,trigger(){},on:()=>({}),offref(){}};
     // No app.plugins, no view factories and no core graph/search/backlink leaves.
     await plugin.onload();
+    expect(plugin.tagIndex.get(file.path)).toBeUndefined();ready();await plugin.tagIndex.ready;
     expect(plugin.tagIndex.get(file.path).valid).toBe(true);
     expect(cache.getFileCache(file).links[0].link).toBe("Target");
     const references = [];
@@ -254,6 +265,20 @@ test("the full plugin lifecycle, indexing and file commands work without any com
     expect(cache.getFileCache(file)).toBeNull();
     expect(cache.linkUpdaters.graphite).toBeUndefined();
   }
+});
+
+test('diagnostic and editing commands only run in a ready writable drawing',async()=>{
+  const {plugin}=harness();await plugin.onload();let calls=0;
+  const view={ready:true,engine:{document:{}},reprocessArrows:()=>calls++};
+  for(const id of ['diagnose-pen-input','trace-input','restore-symbol-ink','recognize-arrows']){
+    const command=plugin.commands.find(c=>c.id===id);
+    plugin.app.workspace.getActiveViewOfType=()=>null;expect(command.checkCallback(false)).toBe(false);
+    plugin.app.workspace.getActiveViewOfType=()=>view;
+    view.storageBusy=true;expect(command.checkCallback(true)).toBe(false);
+    view.storageBusy=false;expect(command.checkCallback(true)).toBe(true);expect(calls).toBe(0);
+    if(id==='recognize-arrows')expect(command.checkCallback(false)).toBe(true);
+  }
+  expect(calls).toBe(1);plugin.onunload();
 });
 
 test("field tools register independent commands with active-view availability and no unlock command", async () => {
@@ -751,14 +776,15 @@ test("Windows plugin load never launches the helper and unload cancels queued st
   source.launch = () => { launches++; throw new Error("Cancelled launch must not execute"); };
   source.scheduleStart = callback => { queued = callback; return () => {}; };
   source.retain(); expect(source.status).toBe("queued"); expect(launches).toBe(0);
-  plugin.graphCompatibility = { close() { throw new Error("Unrelated cleanup failed"); } };
+  plugin.searchAdapter = { close() { throw new Error("Unrelated cleanup failed"); } };
+  plugin.settingsModal = { forceClose() { throw new Error('Modal already detached'); } };
   let settingsClosed = false;
   plugin.pieSettingsModal = { close() { settingsClosed = true; } };
   plugin.onunload();
   queued();
   expect(source.closed).toBe(true); expect(launches).toBe(0); expect(source.child).toBeNull();
   expect(source.shutdownHandlers).toHaveLength(0); expect(source.pendingStart).toBeNull();
-  expect(settingsClosed).toBe(true); expect(errors).toHaveLength(1);
+  expect(settingsClosed).toBe(true); expect(errors).toHaveLength(2);
   expect(plugin.cleanups).toHaveLength(1); expect(() => plugin.cleanups[0]()).not.toThrow();
 });
 

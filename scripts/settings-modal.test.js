@@ -907,9 +907,12 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   const h=await harness({density:"compact"},"appearance");
   expect(h.modal.controls.has("density")).toBe(false);expect(h.modal.controls.has("showVdb")).toBe(false);
   h.modal.selectCategory("vdb");expect(h.modal.controls.get("showVdb").descriptor.category).toBe("vdb");
-  expect(h.modal.navButtons.slice(-5).map(button=>button.textContent)).toEqual([
-    'Поля и VDB','Хранение и перенос','Гайды и начало работы','Сетевые настройки','О плагине'
+  expect(h.modal.navButtons.slice(-6).map(button=>button.textContent)).toEqual([
+    'Поля и VDB','Дополнительно','Хранение и перенос','Гайды и начало работы','Сетевые настройки','О плагине'
   ]);
+  h.modal.selectCategory('advanced');
+  for(const key of ['nativeGraph','nativeBacklinks','nativeSearch','deferIntegrations','breadcrumbsCompatibility','isolatedMatchers'])expect(h.modal.controls.has(key)).toBe(true);
+  await h.modal.commit({nativeSearch:false});expect(h.store.confirmed.nativeSearch).toBe(false);expect(h.store.confirmed.nativeGraph).toBe(true);
   h.modal.selectCategory("controls");const entry=h.modal.controls.get("zoomSpeed"),children=entry.number.parentNode.children;
   expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();
   await h.modal.commit({zoomSpeed:1.5});expect(h.store.confirmed.density).toBe("compact");h.modal.forceClose();

@@ -2,7 +2,7 @@
 const {Plugin,Modal,Notice}=require('obsidian');
 const {resolve}=require('node:path');
 const {authorName,prepareExport}=require('../founders-export');
-const {RULE}=require('../../src/content/founders');
+const {RULE,dividerY}=require('../../src/content/founders');
 const {prepareStrokePath}=require('../../src/ink-outline');
 const {colorCSS}=require('../../engine/color-values');
 const {planPublication,checkPages}=require('./publish');
@@ -25,7 +25,7 @@ function renderInk(parent,strokes){
 function message(error){
   const reason=error.message;
   if(reason.startsWith('A stroke crosses'))return 'Штрих пересекает разделитель. Исправь его и повтори проверку.';
-  if(/divider/i.test(reason))return 'Проверь горизонтальную черту под виджетом: она должна оставаться ниже туториала.';
+  if(/divider/i.test(reason))return 'Проверь горизонтальную черту перед Залом славы: она должна оставаться ниже туториала.';
   if(/empty section/.test(reason))return 'Под чертой нет штрихов для экспорта.';
   if(/changed during export/.test(reason))return 'Лист или founders.json изменился. Открой предпросмотр заново.';
   if(/Invalid founders ink|Unexpected founders block/.test(reason))return 'Проверь границы листа, размер блока и лимиты штрихов в инструкции.';
@@ -142,7 +142,7 @@ class Preview extends Modal {
           if(await checkPages(feed,this.controller.signal)){
             if(!this.closed){
               this.titleEl.setText(`Опубликовано · ревизия ${feed.revision}`);
-              status.setText(`${prefix}снимок на Cloudflare совпадает. Graphite проверяет обновления каждые 15 минут.`);
+              status.setText(`${prefix}снимок на Cloudflare совпадает. При разрешённом доступе к сети Graphite проверяет Зал славы при запуске и каждые 24 часа.`);
             }
             return;
           }
@@ -186,12 +186,12 @@ module.exports=class FoundersAuthor extends Plugin {
     const v=leaf.view;
     if(!authorReady(v))throw Error('Дождись открытия авторского листа в Graphite и повтори переход.');
     if(v.drawing||v.toolHost?.busy||v.storageBusy)throw Error('Сначала заверши редактирование.');
-    const rule=v.engine.document.content.find(RULE);
-    if(!rule)throw Error('Не найден разделитель под виджетом.');
+    const y=dividerY(v.engine.document.content.find(RULE));
+    if(y==null)throw Error('Не найден разделитель перед Залом славы.');
     v.stopSmoothNavigation();v.stopPanInertia();
     const box=v.flashcards.viewport(),scroll=v.scrollEl;
     const left=scroll.scrollLeft-v.cameraOffset.x+(v.surfaceWidth-box.minX-box.maxX)*v.zoom/2;
-    const top=scroll.scrollTop-v.cameraOffset.y+(rule.bbox.maxY-box.minY)*v.zoom-32;
+    const top=scroll.scrollTop-v.cameraOffset.y+(y-box.minY)*v.zoom-32;
     v.setCameraScroll(left,top);scroll.focus({preventScroll:true});
   }
   onunload(){this.preview?.close();}

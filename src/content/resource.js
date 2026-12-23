@@ -1,6 +1,6 @@
 const {origin, fallback} = require('../../resources/cdn.json');
 const {vaultLocalStorage} = require('../settings/storage');
-const INTERVAL = 15 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
 const FIRST_RETRY = 60 * 1000;
 const REQUEST_TIMEOUT = 15 * 1000;
 
@@ -81,6 +81,7 @@ class Resource {
     this.listeners = new Set();
     this.request = request;
     this.storage = storage;
+    this.interval = (name === 'founders' ? 24 : 6) * HOUR;
     this.next = 0;
     this.failed = false;
     try { this.url = resourceUrl(base, name); } catch { this.url = null; }
@@ -125,7 +126,7 @@ class Resource {
     if (!this.enabled || !this.url || this.controller) return;
     if (Date.now() < this.next) return this.schedule();
     const controller = this.controller = new AbortController();
-    let delay = INTERVAL;
+    let delay = this.interval;
     try {
       const feed = await fetchSnapshot(this.url, this.parse, this.value, controller.signal, this.request);
       if (controller !== this.controller) return;

@@ -9,9 +9,9 @@ function captureInputDiagnostics(view, onComplete, {detailed=false,limit=detaile
   let stopped = false, timer, overflow=false;
   const append = item => { if(events.length<limit) events.push(item); else overflow=true; };
   const native=input.nativeDiagnostics ? view.plugin?.getPenPressureSource?.(true) : null;
-  const release=native?.retain(), devices=new Map();
+  const release=native?.retain(window), devices=new Map();
   const detach=native?.subscribeReports?.((packet,reason)=>{
-    if (stopped || overflow || view.app.workspace.activeLeaf!==view.leaf || !document.hasFocus() || view.inputBlocked()) return;
+    if (stopped || overflow || !require('./active-view').isActive(view) || !document.hasFocus() || view.inputBlocked()) return;
     if (!packet) { devices.clear();append({type:'hid-reset',reason,t:window.performance.now()-started});return; }
     if (!devices.has(packet.device)) devices.set(packet.device,devices.size+1);
     append({...packet,device:devices.get(packet.device),type:'hid',t:window.performance.now()-started});
@@ -23,17 +23,17 @@ function captureInputDiagnostics(view, onComplete, {detailed=false,limit=detaile
   // SVG tip-down/up. Keep one row per event and refresh its outcome at the
   // owning handler, synchronously (several events can share a single task).
   const begin = event => {
-    if (!stopped && !overflow && view.app?.workspace.activeLeaf===view.leaf)
+    if (!stopped && !overflow && require('./active-view').isActive(view))
       rows.set(event,{t:window.performance.now()-started,ownerBefore:owner(view)});
   };
   const record = (event,decision,reason) => {
     if (stopped || overflow || rows.get(event)?.type) return;
     if (event.type==='blur' && event.target!==window) return;
-    if (event.type!=='blur' && (view.app?.workspace.activeLeaf!==view.leaf || view.inputBlocked())) return;
+    if (event.type!=='blur' && (!require('./active-view').isActive(view) || view.inputBlocked())) return;
     const keyboard = event.type === "keydown" || event.type === "keyup";
     const lowerKey = keyboard && mapped(event,input.lower);
     const upperKey = keyboard && mapped(event,input.upper);
-    if (keyboard && (!(lowerKey || upperKey) || reserved(event) || view.app?.workspace.activeLeaf !== view.leaf)) return;
+    if (keyboard && (!(lowerKey || upperKey) || reserved(event) || !require('./active-view').isActive(view))) return;
     const scope = targetName(event.target);
     const pointerId = event.pointerId ?? null;
     const active = pointerId !== null && (pointerId === view.activePointerId || pointerId === view.panState?.pointerId || capabilities.active.has(pointerId));
@@ -105,8 +105,8 @@ function captureInputDiagnostics(view, onComplete, {detailed=false,limit=detaile
     window.removeEventListener("blur", record, true);
     const nativeStatus=native?.status || (input.nativeDiagnostics?'unavailable':'off');
     detach?.();release?.();
-    onComplete(report ? { version:4, detailed, userAgent:window.navigator.userAgent,
-      graphite:view.plugin?.manifest?.version,obsidian:view.plugin?.apiVersion || window.navigator.userAgent.match(/Obsidian\/([\d.]+)/i)?.[1],
+    onComplete(report ? { version:4, detailed, platform:view.plugin?.diagnosticPlatform,
+      graphite:view.plugin?.manifest?.version,obsidian:view.plugin?.apiVersion,
       electron:globalThis.process?.versions?.electron, chromium:globalThis.process?.versions?.chrome,
       input,profile:input.profile,lower:input.lower,upper:input.upper,pressureSource:view.pressureMode,huionFix:view.huionFix,
       devicePixelRatio:window.devicePixelRatio,zoom:view.zoom,nativeStatus,capabilities:capabilities.result,summary:capabilities.summary(input),

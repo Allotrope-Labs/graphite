@@ -35,7 +35,7 @@ class UpperButton {
 
   available() {
     const view = this.view;
-    return !view.closing && view.app.workspace.activeLeaf === view.leaf && view.canUseUpperButton() &&
+    return !view.closing && require('./active-view').isActive(view) && view.canUseUpperButton() &&
       !view.smoothingPanel?.pinned && !view.tagPicker?.session && !view.filePicker?.session &&
       !view.embedPicker?.session && !view.strokeLinks?.menu && !view.flashcards?.menu;
   }
@@ -144,7 +144,7 @@ class UpperButton {
     if (!held && !native && !this.press) return false;
     const canvas = (target === view.scrollEl || view.svg.contains(target)) && !target?.closest?.("[data-graphite-ui]");
     if (native && !held) {
-      if (this.penId !== null || !canvas || view.app.workspace.activeLeaf !== view.leaf || view.inputBlocked()) return false;
+      if (this.penId !== null || !canvas || !require('./active-view').isActive(view) || view.inputBlocked()) return false;
       this.penId = pointerId;
       if (this.sources.press(BARREL) && !this.keyHeld && !tip && !otherButton) this.begin(event);
     }

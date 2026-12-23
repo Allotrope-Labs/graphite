@@ -66,6 +66,10 @@ class SettingsStore {
     // just to detach the branches used by the local hardware overlay.
     const data = clone({...settings,symbols:null});
     data.symbols = settings.symbols;
+    // A build without the tutorial ignores an outstanding offer at runtime.
+    // Saving unrelated preferences must not dismiss it for the full build.
+    if (!require('../features').interactiveTutorial && ['waiting','pending'].includes(this.lastDisk.tutorialOffer))
+      data.tutorialOffer = this.lastDisk.tutorialOffer;
     if (!isLanguage(language)) delete data.language;
     const pen = this.lastDisk.penSettings;
     if (pen && typeof pen === 'object' && !Array.isArray(pen)) data.penSettings = {...clone(pen), ...data.penSettings};

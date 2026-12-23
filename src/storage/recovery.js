@@ -7,14 +7,14 @@ const protectedKinds=new Set(['migration','rollback','unsaved','web-upgrade']);
 class RecoveryStore {
   constructor(vault){
     this.vault=vault;this.adapter=vault.adapter;
-    this.root=`${vault.configDir||'.obsidian'}/graphite-recovery`;
+    this.root=vault.configDir ? `${vault.configDir}/graphite-recovery` : null;
   }
   async init(){
     const a=this.adapter;
-    check(a?.writeBinary&&a.readBinary&&a.write&&a.read&&a.exists&&a.mkdir,tr("Резервирование недоступно", "Backups are unavailable."),'IO');
+    check(this.root&&a?.writeBinary&&a.readBinary&&a.write&&a.read&&a.exists&&a.mkdir,tr("Резервирование недоступно", "Backups are unavailable."),'IO');
     if(!await a.exists(this.root))try{await a.mkdir(this.root);}catch(e){if(!await a.exists(this.root))throw e;}
   }
-  path(id,ext){check(idPattern.test(id),tr("Неизвестная копия", "Unknown backup"));return `${this.root}/${id}.${ext}`;}
+  path(id,ext){check(this.root&&idPattern.test(id),tr("Неизвестная копия", "Unknown backup"));return `${this.root}/${id}.${ext}`;}
   async record(info,status){
     const entry={...info,status},raw=JSON.stringify(entry),a=this.adapter;
     // Separate immutable prepared record and completion receipt. A crash
@@ -35,7 +35,7 @@ class RecoveryStore {
     check(data.length===entry.size&&await imageHash(data)===entry.before,tr("Повреждена резервная копия", "The backup is damaged."),'HASH');return data;
   }
   async list(){
-    const a=this.adapter;if(!a?.list||!await a.exists(this.root))return [];
+    const a=this.adapter;if(!this.root||!a?.list||!await a.exists(this.root))return [];
     const paths=new Set((await a.list(this.root)).files),entries=[];
     for(const path of paths){
       if(!path.endsWith('.json'))continue;

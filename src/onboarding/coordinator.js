@@ -9,7 +9,7 @@ class OnboardingCoordinator {
     Object.assign(this,{plugin,ui,storage});
     this.store=plugin.settingsStore;
     this.quickTip=new QuickSetupTip(plugin.app);
-    this.tutorial=new TutorialOffer(this);
+    if(require('../features').interactiveTutorial)this.tutorial=new TutorialOffer(this);
     this.required=!this.store.readOnly && this.store.confirmed.onboardingState==='required';
     this.pendingViews=new Map();this.writes=Promise.resolve();
   }
@@ -41,7 +41,6 @@ class OnboardingCoordinator {
   }
   mount(view) {
     view.setupScreen?.destroy();
-    view.fundingWidget?.clear();
     view.foundersLayer?.clear();
     view.setupScreen=this.ui.screen(view,this,view===this.ownerView);
     view.setupScreen.busy(!!this.commitPromise);
@@ -65,7 +64,7 @@ class OnboardingCoordinator {
     this.mount(view);view.syncQuickSetup();
   }
   detach(view,file) {
-    this.tutorial.detach(view,file);
+    this.tutorial?.detach(view,file);
     const intent=this.pendingViews.get(view);
     if(!intent || file && intent.file!==file)return;
     this.pendingViews.delete(view);view.setupScreen?.destroy();view.setupScreen=null;
@@ -81,7 +80,7 @@ class OnboardingCoordinator {
   finish(view,recommended) {
     if(this.commitPromise || view!==this.ownerView || !this.draft)return this.commitPromise;
     const draft=this.draft;
-    const {patch,expected}=draft.commit(recommended,this.plugin.isWindowsNativeAvailable());
+    const {patch,expected}=draft.commit();
     this.commitPromise=Promise.resolve().then(async()=>{
       try {await this.plugin.updateSettings(patch,{expected});}
       catch(error){
@@ -116,7 +115,7 @@ class OnboardingCoordinator {
     return true;
   }
   destroy() {
-    this.tutorial.destroy();
+    this.tutorial?.destroy();
     this.ownerView=null;
     for(const view of this.pendingViews.keys())this.detach(view);
     this.draft=null;

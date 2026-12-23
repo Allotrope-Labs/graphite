@@ -139,6 +139,19 @@ test('JSON tree export, import, repeat, collisions, local snapshot and damaged r
   source.data=utf8('{bad');expect((await m.exportRaw(source,'damaged.bak')).data).toEqual(source.data);
   for(const path of ['../test.gph','/name','C:\\name','Notes/../x','.obsidian/foo','Notes/name.'])expect(()=>safePath(path)).toThrow();
 });
+test('name checks use folder children, compare NFC and case, and protect custom config roots',async()=>{
+  const {freeName}=require('../src/storage/migration');
+  const {vault,m}=setup();
+  vault.getRoot=()=>({children:[{name:'Notes',children:[{path:'Notes/CAFÉ.gph'},{path:'Notes/Café 2.gph'}]}]});
+  vault.getFiles=()=>{throw Error('unexpected vault scan');};
+  expect(freeName(vault,'Notes/cafe\u0301.gph')).toBe('Notes/cafe\u0301 3.gph');
+  expect(m.history.root).toBe('.custom-config/graphite-recovery');
+  const unconfigured=fakeVault();delete unconfigured.configDir;
+  const missing=setup(unconfigured).m;
+  await expect(missing.history.init()).rejects.toThrow();expect(unconfigured.recovery.size).toBe(0);
+  unconfigured.adapter.exists=()=>{throw Error('missing config root');};
+  expect(await missing.batches()).toEqual([]);
+});
 test('recovery reconciles before, after and third states and preserves protected copies beyond budget',async()=>{
   const {vault,m}=setup(),history=m.history;
   for(const state of ['old','new','other']){

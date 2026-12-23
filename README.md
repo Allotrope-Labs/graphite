@@ -87,7 +87,7 @@ Graphite is 100% free and licensed under AGPL-3.0-only. To bring native high-fre
   <img src="https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main/output/current/loop.webp?v=5da16a2b548ed00e" alt="Funding progress for Graphite Core, Android and iPad tracks" width="100%">
 </picture>
 
-Support is voluntary. All features are free. The Welcome tutorial and **About** in Graphite settings show the same funding totals, even offline. The plugin draws the chart locally; it never downloads the banner above. Lava.top opens only when you follow a support link.
+Support is voluntary. All features are free. You can see funding totals under **About** in Graphite settings, even offline. The plugin draws the chart locally; it never downloads the banner above. Lava.top opens only when you follow a support link.
 
 | Tag | Track and goal | What it accelerates |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ P.S. Once all three tracks reach 100%, they merge to unlock the next allotropes:
 
 ## First three minutes
 
-**To start offline**, leave **Allow network access** off on step five and select **Let’s go!**. **Finish with recommended settings** turns on updates for news, funding totals and the Hall of Fame, even if you turned them off on step five. You can [change this for the vault](docs/GUIDE.md#optional-network-access) at any time.
+**Network access is off by default.** Both completion buttons respect your choice, including when you repeat setup. Only turn on [network updates for this vault](docs/GUIDE.md#optional-network-access) if you want them.
 
 Finish setup and choose your paper. **Let’s do it!** adds the built-in `Welcome to Graphite!.graphite` tutorial to the vault root and opens it offline. **Continue** opens your existing tutorial with your edits intact. To skip it, select **I’m good → I’m pretty sure**. You can [add it later](docs/GUIDE.md#getting-started) under **Guides & setup**.
 
@@ -113,7 +113,7 @@ Finish setup and choose your paper. **Let’s do it!** adds the built-in `Welcom
 4. Circle ink with an ellipse, choose **Link to note/file**, and select a note, heading, block or HTTP(S) URL. File links appear in the native Graph/backlinks integration; a website opens only when you explicitly activate it.
 5. To embed a note, heading or block, select the frame and use **Embed**. The source `.md` remains untouched; existing enclosed ink is reserved; new annotations remain editable.
 
-**Input:** Pointer Events is the factory default. On Windows, accepting first-run recommendations selects Windows Native if you have not already chosen a source. See [what runs locally](#reviewer-notes) before choosing it.
+**Input:** Pointer Events is the default. Recommendations never select Windows Native for you. See [what runs locally](#reviewer-notes) before choosing it.
 
 <a name="storage-and-recovery"></a>
 
@@ -179,7 +179,7 @@ Some drivers deliver no new browser event when the tip stays still and pressure 
 | Access | What Graphite does |
 | --- | --- |
 | Account, telemetry, advertising, cloud | None required; no analytics or ad client. |
-| Optional updates | **Network settings → Allow network access** is off by default. Once enabled and saved, Graphite checks `news.json`, `funding.json` and `founders.json` at plugin startup and every 15 minutes, even with no drawing open. Turning it off cancels checks and keeps the local cache. |
+| Optional updates | **Network settings → Allow network access** is off by default. When enabled, Graphite checks all three files at every plugin startup, then `news.json` and `funding.json` every 6 hours and `founders.json` every 24 hours, even with no drawing open. Turning it off cancels checks and keeps the local cache. |
 | Requests and privacy | [Cloudflare Pages and the GitHub Raw fallback](docs/reviewer-notes/README.md#optional-network-access) receive ordinary HTTPS request metadata, including your IP address. Graphite sends no drawings, notes, vault paths or credentials. Hall of Fame updates appear as a separate layer without replacing the tutorial. |
 | External content | Following a link opens the browser. Obsidian may load remote images in embedded Markdown. BRAT, sync and other plugins manage their own network access. |
 | Vault | Reads drawings for indexing, renders linked notes, saves drawings, updates references and keeps recovery copies under the vault configuration directory. |
@@ -188,13 +188,13 @@ Some drivers deliver no new browser event when the tip stays still and pressure 
 | Diagnostics | Optional 15-second local traces include coordinates, pressure, mapped buttons and environment details. Native diagnostics are a separate permission. |
 | About | The installed version, artwork, licences and third-party notices are available offline. Opening **About** makes no extra requests. [Lava.top](https://app.lava.top/allotrope?tabId=about) and GitHub are external links. |
 
-**Windows process boundary.** Pointer Events and Automatic do not require PowerShell. On Windows, choosing Native directly or accepting recommendations with no other source selected enables it. A consuming drawing or Pie test pad schedules startup. An explicitly authorised, active HID trace can independently request the helper, even in Pointer Events mode. Enabling diagnostics alone does not start it.
+**Windows process boundary.** Choosing Windows Native lets a drawing or Pie test pad request a hidden local PowerShell process for stationary pressure readings. An explicitly authorised, active HID trace can independently request the helper, even in Pointer Events mode. Enabling diagnostics alone does not start it. When all consuming windows lose focus, Graphite drops samples and stops the helper after a 150 ms handoff interval. Refocusing a consuming window can restart it and recompile the code.
 
 System Windows PowerShell compiles `Lifetime.cs` and `Program.cs` from `main.js` with `Add-Type`, without downloads, elevation or a bundled executable. Raw Input can receive digitizer reports **while Obsidian is unfocused**. The helper does not transmit coordinates. Failure or a missing ready signal after five seconds leaves Pointer Events available. An owner watcher, a kill-on-close Job Object and stdin EOF bound process lifetime.
 
-**Host integration.** Graphite wraps parts of the Graph, backlink and tag-search interfaces and temporarily changes link enumeration while Breadcrumbs 3.6.x loads. These private interfaces can change. Adapters check capabilities and undo their hooks on unload; a missing feature may leave search, previews or graph nodes incomplete.
+**Host integration.** In **Advanced** you can switch Graph, Search and Backlinks on or off independently. Indexing starts after workspace layout by default. Search and graph filters adapt individual queries. When Breadcrumbs 3.6.x is installed, its optional compatibility mode resolves drawing edges locally; other plugins may miss those edges. Graphite checks private interfaces and removes its wrappers on unload. Host changes can affect results and previews.
 
-**[Full source-level disclosure and verification steps](docs/reviewer-notes/README.md)** · [Report a concern](docs/SECURITY.md)
+**[Full source-level disclosure and verification steps](docs/reviewer-notes/README.md)** · [Build profiles: full, offline and minimal](docs/reviewer-notes/README.md#build-profiles) · [Report a concern](docs/SECURITY.md)
 
 ## Third-party components
 
@@ -216,4 +216,4 @@ Read [CONTRIBUTING.md](docs/CONTRIBUTING.md), [CLA.md](docs/CLA.md), [AUTHORS.md
 
 ---
 
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/noti-light.svg"><img src="docs/assets/noti.svg" alt="Noti, the Graphite cat mascot" width="180"></picture><br><em>Check out this cool kitty!</em><br><strong>Crafted with obsession by Allotrope.</strong><br><a href="docs/AUTHORS.md">Authors</a> · <a href="LICENSE">AGPL-3.0-only</a> · <a href="docs/SECURITY.md">Security</a> · <a href="https://app.lava.top/allotrope?tabId=about">Lava.top</a></p>
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/noti-light.svg"><img src="docs/assets/noti.svg" alt="Noti, the Graphite cat mascot" width="180"></picture><br><em>Check out this cool kitty!</em><br><strong>Crafted with obsession by Allotrope.</strong><br><a href="docs/AUTHORS.md">Authors</a> · <a href="LICENSE">AGPL-3.0-only</a> · <a href="docs/SECURITY.md">Security</a></p>

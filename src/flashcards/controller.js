@@ -292,7 +292,7 @@ class FlashcardController {
   }
   cancelContact() { this.contact = null; this.frameTap = null; }
   syncControls(layout = this.layout(), visible = new Set(this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id))) {
-    const { scroll, left, top, box: viewport } = layout;
+    const { scroll, left, top } = layout;
     const ids = new Set(this.cards.map(card => card.id));
     for (const [id, control] of this.controls) if (!ids.has(id)) { control.motion?.cancel(); this.observer?.unobserve(control.sentinel); control.group.remove(); control.sentinel.remove(); this.controls.delete(id); }
     for (const card of this.cards) {
@@ -352,7 +352,6 @@ class FlashcardController {
     // each card forces synchronous layout, especially for offscreen documents.
     const layout = camera || this.layout(), hasArea = validViewport(layout.box);
     if(!this.view.panInertia?.animation){
-      this.view.fundingWidget?.paint(layout.box,this.view.zoom);
       if(this.view.foundersLayer?.plan)this.view.foundersLayer.paint(layout.box);
     }
     const visible = new Set(hasArea ? this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id) : []);
@@ -423,7 +422,7 @@ class FlashcardController {
     if (!preserveContact) { this.menuContact?.releasePointer(); this.menuContact = null; }
     this.menu = null;
     this.view.beginnerHint?.invalidate();
-    if (shell && this.view.app?.workspace?.activeLeaf === this.view.leaf && !this.view.closing)
+    if (shell && require('../active-view').isActive(this.view) && !this.view.closing)
       this.view.scrollEl.focus?.({ preventScroll: true });
   }
   refreshMenuActions() {

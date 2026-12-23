@@ -107,7 +107,7 @@ class SplashScreen {
         element.setAttribute("aria-disabled", "true"); element.setAttribute("aria-label", `${item.label} — ${catalog.comingSoon}`);
       }
     }
-    if (catalog.support) {
+    if (require('../features').fundingInterface && catalog.support) {
       const link = this.link(footer, "graphite-splash-support", catalog.support.href, `${catalog.supportLabel} · ${catalog.support.label}`,
         event => this.supportFeedback.activate(event));
       const label = this.el("span", link, "graphite-splash-support-label");

@@ -16,7 +16,7 @@ class QuickSetupTip {
     this.writes=this.writes.then(()=>this.storage.write(pending||null)).catch(()=>{});
   }
   eligible(view){
-    return this.pending && view.app.workspace.activeLeaf===view.leaf && !view.inputBlocked();
+    return this.pending && require('../active-view').isActive(view) && !view.inputBlocked();
   }
   sync(view,button){
     if(!this.eligible(view) || button.cancelTip)return;

@@ -79,7 +79,7 @@ class StrokeLinkNavigation {
     const step=time=>{
       this.frame=null;
       if(this.motion!==motion||!v.ready||v.engine.document!==motion.document||!v.engine.links.get(id)||
-        (v.app&&v.app.workspace.activeLeaf!==v.leaf)) {this.cancel();return;}
+        (v.app&&!require('../active-view').isActive(v))) {this.cancel();return;}
       const elapsed=Math.max(0,(Number.isFinite(time)?time:win.performance.now())-motion.started),p=Math.min(1,elapsed/duration);
       const ease=p*p*p*(p*(p*6-15)+10);
       // A scroll event can grow the canvas between frames. Keep the path fixed

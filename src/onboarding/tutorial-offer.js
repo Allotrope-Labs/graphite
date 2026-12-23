@@ -18,7 +18,7 @@ class TutorialOffer {
       return;
     }
     if(!view.ready||view.closing||!view.documentLoaded||!view.file||view.loadedFile!==view.file||
-        view.leaf!==plugin.app.workspace.activeLeaf||view.setupScreen||view.quickSetup||view.storageBusy||
+        !require('../active-view').isActive(view,plugin.app.workspace)||view.setupScreen||view.quickSetup||view.storageBusy||
         view.splashScreen?.blocksInput||view.splashInputGate?.blocked||plugin.settingsInputGates?.has(view.contentEl.ownerDocument))return;
     // Older drawings can have ink but no explicit paper choice. Like the
     // chooser, treat those pages as ready without changing their metadata.
@@ -30,7 +30,7 @@ class TutorialOffer {
       if(old!==view)old.syncQuickSetup();
     }
     this.screen=view.tutorialOffer=new OfferScreen(view,this);
-    view.quickButton?.cancelTip?.();view.fundingWidget?.clear();view.beginnerHint?.invalidate();
+    view.quickButton?.cancelTip?.();view.beginnerHint?.invalidate();
     view.foundersLayer?.clear();
     this.screen.load();
   }
@@ -48,7 +48,7 @@ class TutorialOffer {
     return this.plugin.tutorialFiles.offer();
   }
   choose(screen,accept){
-    if(this.closed||this.decision||this.screen!==screen||this.plugin.unloading||screen.view.leaf!==this.plugin.app.workspace.activeLeaf)return;
+    if(this.closed||this.decision||this.screen!==screen||this.plugin.unloading||!require('../active-view').isActive(screen.view,this.plugin.app.workspace))return;
     screen.busy(true);
     this.decision=Promise.resolve().then(async()=>{
       if(accept)await screen.plan.accept();
@@ -62,7 +62,7 @@ class TutorialOffer {
         const {view}=this.screen;
         this.detach(view);view.restoreSetupFocus();
       }
-      const active=this.plugin.app.workspace.activeLeaf?.view;
+      const active=this.plugin.app.workspace.getActiveViewOfType?.(screen.view.constructor);
       if(active!==screen.view||screen.closed)active?.syncQuickSetup?.();
     });
     return this.decision;
@@ -70,7 +70,6 @@ class TutorialOffer {
   detach(view,file){
     if(this.screen?.view!==view||file&&this.screen.file!==file)return;
     this.screen.destroy();this.screen=view.tutorialOffer=null;
-    if(!view.closing&&view.documentLoaded&&view.loadedFile===view.file)view.fundingWidget?.sync(view.engine.document);
     if(!view.closing&&view.documentLoaded&&view.loadedFile===view.file)view.foundersLayer?.sync(view.engine.document);
   }
   destroy(){this.closed=true;if(this.screen)this.detach(this.screen.view);}

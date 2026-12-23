@@ -83,7 +83,7 @@ class FoldEditor {
   pointer(event) {
     if (!this.session) return false;
     if (this.events.has(event)) return true; this.events.add(event);
-    if (this.view.app.workspace.activeLeaf !== this.view.leaf || this.doc.hidden || !this.valid()) { this.close(); return false; }
+    if (!require('../active-view').isActive(this.view) || this.doc.hidden || !this.valid()) { this.close(); return false; }
     const canvas = this.view.svg.contains(event.target) || this.view.scrollEl.contains(event.target), control = this.controls.contains(event.target), g = this.gesture;
     if (!canvas && !control && !g) return false;
     event.preventDefault(); event.stopImmediatePropagation?.();

@@ -8,7 +8,7 @@ function isTutorial(metadata){
 }
 
 // Pre-marker Welcome drawings have the same ink in the opening, middle and
-// funding sections. This fingerprint grants display only, never replacement.
+// closing sections. This fingerprint grants display only, never replacement.
 const legacyInk=[
   ['node_mxyfl9p5_1f_kv6pn2','stroke_mxyfl9p4_1e_31emm1'],
   ['node_mxyi3gxy_52j_5auvpi','stroke_mxyi3gxp_52i_5cwlpu'],

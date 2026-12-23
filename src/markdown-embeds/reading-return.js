@@ -20,7 +20,7 @@ class ReadingReturn {
     const step = time => {
       this.frame = null;
       const r = this.renderer, v = r.view;
-      if (r.closed || r.doc.hidden || !r.scroll.canAnimate() || v.app?.workspace && v.app.workspace.activeLeaf !== v.leaf) { this.finish(); return; }
+      if (r.closed || r.doc.hidden || !r.scroll.canAnimate() || v.app?.workspace && !require('../active-view').isActive(v)) { this.finish(); return; }
       for (const [item, entry] of this.pages) {
         const t = Math.max(0, Math.min(1, (time - entry.started) / DURATION_MS)), eased = 1 - (1 - t) ** 3;
         for (const p of entry.positions) if (item.content.contains(p.element)) {

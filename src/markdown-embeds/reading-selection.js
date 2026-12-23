@@ -11,7 +11,7 @@ class ReadingSelection {
     const r = this.renderer, v = r.view;
     return !r.closed && !this.doc.hidden && r.reading === session && r.isReading(item) && r.items.get(item.embed.id) === item &&
       v.engine.document === document && r.tapSignature(item) === signature && item.host.getAttribute("aria-hidden") !== "true" &&
-      (!v.app?.workspace || v.app.workspace.activeLeaf === v.leaf);
+      (!v.app?.workspace || require('../active-view').isActive(v));
   }
   cancelHold() {
     if (this.timer !== null) this.win.clearTimeout(this.timer);

@@ -150,7 +150,7 @@ test('worker uses the SVG link paint unless the stroke has an assigned color',()
 
 test('tutorial preview occupies the compiled ink slot and omits replaced founders',()=>{
   const {tiles,view,ink,node}=fixture(),order=[],attrs={};
-  view.fundingWidget={unsubscribe(){}};view.foundersLayer={plan:{hidden:new Set(['b'])}};
+  view.foundersLayer={plan:{hidden:new Set(['b'])}};
   view.zoomGroup={insertBefore:(el,before)=>order.push([el,before])};
   view.svg.ownerDocument.createElementNS=()=>({setAttribute(k,v){attrs[k]=v;},appendChild(c){c.parentNode=this;},remove(){order.pop();}});
   view.svg.ownerDocument.createElement=()=>({style:{},setAttribute(){},addEventListener(){},classList:view.nodeGroup.classList,

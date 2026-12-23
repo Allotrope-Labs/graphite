@@ -2,7 +2,7 @@ const {utf8,text,bytes,exact}=require('../../../engine/storage/primitives');
 function fakeVault(){
   const files=new Map(),recovery=new Map(),writes=[],folders=new Map();
   const vault={
-    writes,files,recovery,
+    writes,files,recovery,configDir:'.custom-config',
     adapter:{exists:async path=>recovery.has(path),mkdir:async path=>recovery.set(path,null),
       writeBinary:async(path,b)=>recovery.set(path,b.slice(0)),readBinary:async path=>recovery.get(path).slice(0),
       read:async path=>recovery.get(path),write:async(path,value)=>recovery.set(path,value),remove:async path=>recovery.delete(path),

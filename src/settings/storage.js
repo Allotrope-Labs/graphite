@@ -1,8 +1,8 @@
 const { tr } = require("../../engine/i18n");
-const { SETTINGS } = require("./schema");
+const { STORED_SETTINGS } = require("./schema");
 const { get, put } = require("./normalize");
 const LOCAL_KEY = "graphite-files:device-prefs:v1";
-const DEVICE_PATHS = SETTINGS.filter(item => item.scope === "device").map(item => item.id);
+const DEVICE_PATHS = STORED_SETTINGS.filter(item => item.scope === "device").map(item => item.id);
 function deviceValues(settings) {
   const result = {};
   for (const path of DEVICE_PATHS) put(result,path,get(settings,path));
