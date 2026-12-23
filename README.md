@@ -12,7 +12,7 @@
 
 Write by hand in Obsidian, move a word like a paragraph and link the ink to a passage in your notes.
 
-[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.1](docs/RELEASE-1.0.1.md)** · Obsidian Desktop 1.5.0+
+[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.2](docs/RELEASE-1.0.2.md)** · Obsidian Desktop 1.5.0+
 
 **[Install via BRAT](#install-in-30-seconds)** · [Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
@@ -206,7 +206,7 @@ Some drivers deliver no new browser event when the tip stays still and pressure 
 | Local filesystem | The built-in desktop adapter can read vault files by absolute path for indexing and storage. Device settings can live in app-local storage. Windows compilation may use `%TEMP%`. |
 | Clipboard and downloads | User-initiated copying and export. Review reports before sharing. |
 | Diagnostics | Optional 15-second local traces include coordinates, pressure, mapped buttons and environment details. Native diagnostics are a separate permission. |
-| About | The installed version, artwork, licences and third-party notices are available offline. Opening **About** makes no extra requests. [Lava.top](https://app.lava.top/allotrope?tabId=about) and GitHub are external links. |
+| About | The installed version, artwork, licences and third-party notices are available offline. Opening **About** makes no extra requests. [Lava.top](https://app.lava.top/allotrope?tabId=about), GitHub, Discord and Telegram are external links. |
 
 **Windows process boundary.** Choosing Windows Native lets a drawing or Pie test pad request a hidden local PowerShell process for stationary pressure readings. An explicitly authorised, active HID trace can independently request the helper, even in Pointer Events mode. Enabling diagnostics alone does not start it. When all consuming windows lose focus, Graphite drops samples and stops the helper after a 150 ms handoff interval. Refocusing a consuming window can restart it and recompile the code.
 

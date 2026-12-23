@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.2] - 2026-12-23
+
+- [Discord and Telegram](RELEASE-1.0.2.md) are now available on the start screen, in **About**, and in the community and wizard cat stories. Links open only when selected.
+
 ## [1.0.1] - 2026-12-23
 
 - The plugin ID, package name and installation folder are now `graphite`. [Upgrade instructions](RELEASE-1.0.1.md#upgrading) cover preserving settings and custom hotkeys.

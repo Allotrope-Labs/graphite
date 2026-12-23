@@ -52,6 +52,7 @@ export function mountAbout(modal,panel) {
   }
   const footer = modal.el('footer',body,'graphite-about-credits');
   modal.el('span',footer,'',tr('Автор Graphite, CubePen и Noti — Allotrope','Graphite, CubePen and Noti by Allotrope'));
-  const github = catalog.community.find(item => item.id === 'github');
-  link(modal,footer,github.href,tr('Исходный код на GitHub','Source on GitHub'));
+  for (const item of catalog.community) {
+    if (item.href) link(modal,footer,item.href,item.id === 'github' ? tr('Исходный код на GitHub','Source on GitHub') : item.label);
+  }
 }

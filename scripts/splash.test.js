@@ -93,7 +93,8 @@ test('founders: only the reviewed revision can be written, and identical ink is 
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 },15000);
 
-test("offline catalog preserves mode IDs, ordered actionable news and unavailable community destinations", () => {
+const communityUrls = ['https://discord.gg/YRmB8wxTX', 'https://t.me/AllotropeLabs'];
+test("offline catalog preserves mode IDs, ordered actionable news and community destinations", () => {
   const catalog = normalizeCatalog();
   expect(catalog.choices.map(item => item.id)).toEqual(["a4-grid", "free-dots"]);
   expect(catalog.news.map(item => item.action.type)).toEqual(["release", "release", "release"]);
@@ -101,7 +102,7 @@ test("offline catalog preserves mode IDs, ordered actionable news and unavailabl
   expect(catalog.releases[catalog.news[2].action.releaseId].intro).toContain('котика-мага');
   const version = require("../manifest.json").version;
   expect(catalog.releases[version].sections.length).toBeGreaterThan(0);
-  expect(catalog.community.slice(1).map(item => item.href)).toEqual([null, null]);
+  expect(catalog.community.slice(1).map(item => item.href)).toEqual(communityUrls);
   expect(catalog.releases["0.19.5"].sections.length).toBeGreaterThan(0);
   expect(catalog.newsTitle).toBe("Новости Allotrope");
 });
@@ -289,10 +290,22 @@ test("compact news executes its catalog action and keeps versions only in the ca
     expect(button.querySelector(".graphite-splash-version")).toBeNull();
     expect(button.querySelector(".graphite-splash-row-summary")).toBeNull();
   }
-  for (const item of h.screen.element.querySelectorAll(".is-unavailable")) {
-    expect(item.tagName).toBe("SPAN"); expect(item.getAttribute("href")).toBeNull(); expect(item.getAttribute("aria-label")).toContain("Скоро");
-  }
   h.screen.destroy();
+});
+
+test('Discord and Telegram open only on activation, once per pen, mouse or keyboard action',()=>{
+  for(const type of ['pen','mouse','keyboard']){
+    const h=harness();
+    const links=Array.from(h.screen.element.querySelectorAll('.graphite-splash-social-link')).slice(1);
+    expect(links.map(link=>link.dataset.communityId)).toEqual(['discord','telegram']);
+    expect(h.doc.opened).toEqual([]);
+    for(const link of links){
+      expect(link.tagName).toBe('A');expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(link.querySelector('.graphite-splash-soon')).toBeNull();
+      if(type==='keyboard')link.click();else h.tap(link,type);
+    }
+    expect(h.doc.opened).toEqual(communityUrls);h.screen.destroy();
+  }
 });
 
 test("mouse, keyboard and pen activate paper and release buttons once and ignore pen click copies", async () => {
@@ -541,7 +554,7 @@ test("unknown host icons fall back to semantic outlines; dot canvas and brand ic
   expect(splashIcon(h.parent, "brand.discord").classList.contains("graphite-splash-brand-icon")).toBe(true);
 });
 
-function releaseHarness() {
+function releaseHarness(id='0.19.5') {
   const h = fixture(), source = h.parent.appendChild(h.doc.createElement("button")); let closed = 0;
   const motion = new (require("../src/motion-preference").MotionPreference)(h.win);
   class Modal {
@@ -551,10 +564,18 @@ function releaseHarness() {
     }
     close() { this.onClose(); this.containerEl.remove(); }
   }
-  const Release = createReleaseModal(Modal), modal = new Release({}, { release: normalizeCatalog().releases["0.19.5"], source, motionQuery: motion, onClose: () => closed++ });
+  const Release = createReleaseModal(Modal), modal = new Release({}, { release: normalizeCatalog().releases[id], source, motionQuery: motion, onClose: () => closed++ });
   modal.onOpen();
   return { ...h, modal, motion, source, closed: () => closed };
 }
+
+test('community and wizard cat stories offer both destinations without adding them to unrelated news',()=>{
+  for(const id of ['community','wizard-cat','launch']){
+    const {modal}=releaseHarness(id);
+    expect(Array.from(modal.contentEl.querySelectorAll('a'),a=>a.getAttribute('href'))).toEqual(id==='launch'?[]:communityUrls);
+    modal.forceClose();
+  }
+});
 
 test("release modal fades before releasing ownership and source focus, then frees its handlers", () => {
   const h = releaseHarness(), { modal, source } = h;

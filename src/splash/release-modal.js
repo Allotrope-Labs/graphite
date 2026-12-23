@@ -55,6 +55,15 @@ function createReleaseModal(Modal, setIcon) {
         const list = el("ul", this.contentEl);
         for (const text of section.items) el("li", list, text);
       }
+      if (this.release.community?.length) {
+        const links = el('p', this.contentEl, null, 'graphite-splash-social');
+        for (const {href, label} of this.release.community) {
+          const link = el('a', links, label, 'external-link');
+          link.setAttribute('href', href);
+          link.setAttribute('target', '_blank');
+          link.setAttribute('rel', 'noopener noreferrer');
+        }
+      }
       close.focus();
     }
     close() {

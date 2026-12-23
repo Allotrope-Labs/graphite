@@ -18,6 +18,11 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.0.2": { title: tr("Сообщества Allotrope", "Allotrope communities"), version: "1.0.2",
+      intro: tr("Присоединяйтесь к нам в Discord и Telegram!", "Join us on Discord and Telegram!"),
+      sections: [{ title: tr("Где найти ссылки", "Where to find the links"), items: [
+        tr("На стартовом экране и в настройках Graphite → «О плагине».", "On the start screen and in Graphite settings → About.")
+      ] }] },
     "1.0.1": { title: tr("Новый идентификатор плагина", "New plugin ID"), version: "1.0.1",
       intro: tr("Теперь идентификатор плагина и имя папки — graphite.", "The plugin ID and installation folder are now both graphite."),
       sections: [{ title: tr("После обновления", "After updating"), items: [
@@ -90,7 +95,7 @@ const baseCatalog = localized(() => ({
         ] },
         { title: tr("Новости с действием", "From news to pen in hand"), items: [
           tr("Открывайте встроенные заметки о релизах или переходите прямо к нужным настройкам.", "Read the release notes here or jump straight to the settings you want to try."),
-          tr("Ссылки Discord и Telegram появятся здесь, когда сообщества будут готовы.", "Discord and Telegram links will appear here once the communities are ready.")
+          tr("Ссылки на Discord и Telegram находятся внизу стартового экрана.", "Find Discord and Telegram at the bottom of the start screen.")
         ] },
         { title: tr("Начинайте как удобно", "Start your way"), items: [
           tr("Тетрадный лист и свободный холст выбираются одним нажатием мыши, клавиатуры или пера.", "Choose a notebook page or a freeform canvas with a click, a keystroke, or a tap of your pen."),
@@ -100,8 +105,8 @@ const baseCatalog = localized(() => ({
   },
   community: [
     { id: "github", label: "GitHub", icon: "brand.github", href: "https://github.com/Allotrope-Labs/graphite" },
-    { id: "discord", label: "Discord", icon: "brand.discord", href: null, status: "coming-soon" },
-    { id: "telegram", label: "Telegram", icon: "brand.telegram", href: null, status: "coming-soon" }
+    { id: "discord", label: "Discord", icon: "brand.discord", href: "https://discord.gg/YRmB8wxTX" },
+    { id: "telegram", label: "Telegram", icon: "brand.telegram", href: "https://t.me/AllotropeLabs" }
   ],
   support: features.fundingInterface ? require('./support-link') : null
 }));
@@ -160,6 +165,11 @@ function normalizeCatalog(raw = catalog()) {
     id: text(item.id), label: text(item.label), icon: text(item.icon),
     href: item.status === "coming-soon" ? null : externalHref(item.href)
   }));
+  // News supplies localized text, never the destinations of the community links.
+  const links = result.community.filter(item => item.href && (item.id === 'discord' || item.id === 'telegram'));
+  for (const id of ['community', 'wizard-cat', '1.0.2']) {
+    if (result.releases[id]) result.releases[id].community = links;
+  }
   result.support = raw.support && externalHref(raw.support.href) ? {
     label: text(raw.support.label) || result.supportLabel, icon: text(raw.support.icon) || "support", href: externalHref(raw.support.href),
     wordmark: Array.isArray(raw.support.wordmark) && raw.support.wordmark.length === 2 && raw.support.wordmark.every(part => text(part)) ? raw.support.wordmark.map(text) : null

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 3,
+  "revision": 4,
   "news": [
     {
       "id": "graphite-launch",
@@ -31,16 +31,16 @@
       "version": "Allotrope",
       "title": { "ru": "Присоединяйтесь к нашим сообществам!", "en": "Join our communities!" },
       "intro": {
-        "ru": "Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Ссылки на сообщества ищите внизу стартового экрана.",
-        "en": "Share your notes, ask questions and suggest ideas for Graphite. Look for community links at the bottom of the start screen."
+        "ru": "Мы в Discord и Telegram! Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Начиная с версии 1.0.2 ссылки доступны внизу стартового экрана и в разделе «О плагине».",
+        "en": "Join us on Discord and Telegram! Share your notes, ask questions and suggest ideas for Graphite. Starting with version 1.0.2, you’ll find the links at the bottom of the start screen and in About."
       }
     },
     "wizard-cat": {
       "version": "Allotrope",
       "title": { "ru": "Конкурс на лучшего котика-мага", "en": "The Great Wizard Cat Contest" },
       "intro": {
-        "ru": "В конце туториала Welcome я нарисовал котика-мага. Моя попытка слева от черты, а справа я оставил место для вашего котика. Попробуете меня обыграть? ::) Когда откроются наши сообщества в Discord и Telegram, покажите там обоих котиков рядом. Очень хочу увидеть, кто у вас получится!",
-        "en": "I drew a wizard cat at the end of the Welcome tutorial. Mine’s on the left of the line. I saved the right side for yours. Think you can beat me? ::) Once our Discord and Telegram communities open, share a picture of the two cats side by side. I’d love to meet yours!"
+        "ru": "В конце туториала Welcome я нарисовал котика-мага. Моя попытка слева от черты, а справа я оставил место для вашего котика. Попробуете меня обыграть? ::) Покажите обоих котиков рядом в Discord или Telegram. Очень хочу увидеть, кто у вас получится!",
+        "en": "I drew a wizard cat at the end of the Welcome tutorial. Mine’s on the left of the line. I saved the right side for yours. Think you can beat me? ::) Share a picture of the two cats side by side on Discord or Telegram. I’d love to meet yours!"
       }
     }
   }

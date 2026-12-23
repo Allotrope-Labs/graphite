@@ -97,6 +97,9 @@ test('About follows Network, shares the offline funding feed and releases it on 
     expect(panel.querySelector('img').alt).toBe('Allotrope');
     expect(panel.querySelectorAll('img').every(img=>img.src.startsWith('data:image/svg+xml'))).toBe(true);
     expect(panel.querySelector('.graphite-about-support').href).toBe(require('../manifest.json').fundingUrl);
+    expect(panel.querySelector('.graphite-about-credits').querySelectorAll('a').map(a=>a.href)).toEqual([
+      'https://github.com/Allotrope-Labs/graphite','https://discord.gg/YRmB8wxTX','https://t.me/AllotropeLabs'
+    ]);
     expect(panel.textContent).toContain(plugin.manifest.version);
     expect(chart.getAttribute('aria-label')).toContain('#Android');
     const updated=clone(resource.value);updated.revision++;updated.tracks[0].raised=updated.tracks[0].goal/2;

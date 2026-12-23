@@ -63,8 +63,8 @@ and marked **In development**. You can [replace the tutorial manually](#try-the-
 Open **About** just below **Network settings** to see the installed version,
 funding progress and licences. Expand a licence or **Third-party notices** to
 read it offline. You don’t need to install Welcome or enable updates. Opening
-the page makes no extra requests. The support button and source link open
-Lava.top and GitHub in your browser when you select them.
+the page makes no extra requests. Lava.top, GitHub, Discord and Telegram open
+only when you select their links.
 
 ### On the canvas
 

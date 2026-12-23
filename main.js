@@ -45309,7 +45309,7 @@ var require_support_link = __commonJS((exports2, module2) => {
 var require_news = __commonJS((exports2, module2) => {
   module2.exports = {
     schemaVersion: 1,
-    revision: 3,
+    revision: 4,
     news: [
       {
         id: "graphite-launch",
@@ -45340,16 +45340,16 @@ var require_news = __commonJS((exports2, module2) => {
         version: "Allotrope",
         title: { ru: "Присоединяйтесь к нашим сообществам!", en: "Join our communities!" },
         intro: {
-          ru: "Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Ссылки на сообщества ищите внизу стартового экрана.",
-          en: "Share your notes, ask questions and suggest ideas for Graphite. Look for community links at the bottom of the start screen."
+          ru: "Мы в Discord и Telegram! Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Начиная с версии 1.0.2 ссылки доступны внизу стартового экрана и в разделе «О плагине».",
+          en: "Join us on Discord and Telegram! Share your notes, ask questions and suggest ideas for Graphite. Starting with version 1.0.2, you’ll find the links at the bottom of the start screen and in About."
         }
       },
       "wizard-cat": {
         version: "Allotrope",
         title: { ru: "Конкурс на лучшего котика-мага", en: "The Great Wizard Cat Contest" },
         intro: {
-          ru: "В конце туториала Welcome я нарисовал котика-мага. Моя попытка слева от черты, а справа я оставил место для вашего котика. Попробуете меня обыграть? ::) Когда откроются наши сообщества в Discord и Telegram, покажите там обоих котиков рядом. Очень хочу увидеть, кто у вас получится!",
-          en: "I drew a wizard cat at the end of the Welcome tutorial. Mine’s on the left of the line. I saved the right side for yours. Think you can beat me? ::) Once our Discord and Telegram communities open, share a picture of the two cats side by side. I’d love to meet yours!"
+          ru: "В конце туториала Welcome я нарисовал котика-мага. Моя попытка слева от черты, а справа я оставил место для вашего котика. Попробуете меня обыграть? ::) Покажите обоих котиков рядом в Discord или Telegram. Очень хочу увидеть, кто у вас получится!",
+          en: "I drew a wizard cat at the end of the Welcome tutorial. Mine’s on the left of the line. I saved the right side for yours. Think you can beat me? ::) Share a picture of the two cats side by side on Discord or Telegram. I’d love to meet yours!"
         }
       }
     }
@@ -45375,6 +45375,14 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "1.0.2": {
+        title: tr("Сообщества Allotrope", "Allotrope communities"),
+        version: "1.0.2",
+        intro: tr("Присоединяйтесь к нам в Discord и Telegram!", "Join us on Discord and Telegram!"),
+        sections: [{ title: tr("Где найти ссылки", "Where to find the links"), items: [
+          tr("На стартовом экране и в настройках Graphite → «О плагине».", "On the start screen and in Graphite settings → About.")
+        ] }]
+      },
       "1.0.1": {
         title: tr("Новый идентификатор плагина", "New plugin ID"),
         version: "1.0.1",
@@ -45472,7 +45480,7 @@ var require_catalog2 = __commonJS((exports2, module2) => {
           ] },
           { title: tr("Новости с действием", "From news to pen in hand"), items: [
             tr("Открывайте встроенные заметки о релизах или переходите прямо к нужным настройкам.", "Read the release notes here or jump straight to the settings you want to try."),
-            tr("Ссылки Discord и Telegram появятся здесь, когда сообщества будут готовы.", "Discord and Telegram links will appear here once the communities are ready.")
+            tr("Ссылки на Discord и Telegram находятся внизу стартового экрана.", "Find Discord and Telegram at the bottom of the start screen.")
           ] },
           { title: tr("Начинайте как удобно", "Start your way"), items: [
             tr("Тетрадный лист и свободный холст выбираются одним нажатием мыши, клавиатуры или пера.", "Choose a notebook page or a freeform canvas with a click, a keystroke, or a tap of your pen."),
@@ -45483,8 +45491,8 @@ var require_catalog2 = __commonJS((exports2, module2) => {
     },
     community: [
       { id: "github", label: "GitHub", icon: "brand.github", href: "https://github.com/Allotrope-Labs/graphite" },
-      { id: "discord", label: "Discord", icon: "brand.discord", href: null, status: "coming-soon" },
-      { id: "telegram", label: "Telegram", icon: "brand.telegram", href: null, status: "coming-soon" }
+      { id: "discord", label: "Discord", icon: "brand.discord", href: "https://discord.gg/YRmB8wxTX" },
+      { id: "telegram", label: "Telegram", icon: "brand.telegram", href: "https://t.me/AllotropeLabs" }
     ],
     support: features.fundingInterface ? require_support_link() : null
   }));
@@ -45557,6 +45565,11 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       icon: text(item.icon),
       href: item.status === "coming-soon" ? null : externalHref(item.href)
     }));
+    const links = result.community.filter((item) => item.href && (item.id === "discord" || item.id === "telegram"));
+    for (const id of ["community", "wizard-cat", "1.0.2"]) {
+      if (result.releases[id])
+        result.releases[id].community = links;
+    }
     result.support = raw.support && externalHref(raw.support.href) ? {
       label: text(raw.support.label) || result.supportLabel,
       icon: text(raw.support.icon) || "support",
@@ -50704,6 +50717,15 @@ var require_release_modal = __commonJS((exports2, module2) => {
           const list = el("ul", this.contentEl);
           for (const text of section.items)
             el("li", list, text);
+        }
+        if (this.release.community?.length) {
+          const links = el("p", this.contentEl, null, "graphite-splash-social");
+          for (const { href, label } of this.release.community) {
+            const link = el("a", links, label, "external-link");
+            link.setAttribute("href", href);
+            link.setAttribute("target", "_blank");
+            link.setAttribute("rel", "noopener noreferrer");
+          }
         }
         close.focus();
       }
@@ -59509,8 +59531,10 @@ function mountAbout(modal, panel) {
   }
   const footer = modal.el("footer", body, "graphite-about-credits");
   modal.el("span", footer, "", tr3("Автор Graphite, CubePen и Noti — Allotrope", "Graphite, CubePen and Noti by Allotrope"));
-  const github = catalog.community.find((item) => item.id === "github");
-  link(modal, footer, github.href, tr3("Исходный код на GitHub", "Source on GitHub"));
+  for (const item of catalog.community) {
+    if (item.href)
+      link(modal, footer, item.href, item.id === "github" ? tr3("Исходный код на GitHub", "Source on GitHub") : item.label);
+  }
 }
 var tr3, splash;
 var init_about = __esm(() => {
