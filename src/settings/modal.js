@@ -268,6 +268,12 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       panel.hidden = id !== this.category;
       this.panels.set(id,panel);
       const category=schema.CATEGORIES.find(item => item.id === id);
+      if (id === 'about') {
+        panel.setAttribute('aria-label',category.label);
+        require('./about').mountAbout(this,panel);
+        animateDetails(this,panel);
+        return panel;
+      }
       const heading=this.el("h3",panel,"",category.label);
       panel.setAttribute("aria-label",decorateLabel(heading,category));
       if (id === "pie") {
@@ -408,6 +414,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         require('./guides').replaySearch,
         require('./guides').tutorialSearch,
         require('./network').tutorialUpdates,
+        {id:'support',category:'about',label:tr('Поддержать Allotrope','Support Allotrope'),description:'About Lava.top',keywords:tr('о плагине сборы пожертвования','funding donations')},
+        {id:'licenses',category:'about',label:tr('Лицензии и сторонние компоненты','Licenses and third-party notices'),description:'About Graphite AGPL Detexify ODbL Feather MIT Hershey $P+'},
         ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:tr("Раскладка Pie 6 / 8", "Pie menu layout · 6 or 8 sectors"),description:tr("слоты страницы переставить", "slots pages rearrange move tools scissors paperclip split tool spacing highlighter whisper ink comment pen")},
         {id:"recording",category:"calibration",label:tr("Запись символов", "Record symbols"),description:tr("образцы импорт экспорт JSON следующий недостающий пример", "samples import export JSON next missing example")},
@@ -424,6 +432,10 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         const label=`${category.label} → ${item.label}`;
         const button=this.button(this.results,label,() => {
           this.selectCategory(item.category); this.results.hidden = true;
+          if(item.category==='about'){
+            const target=this.panels.get('about').querySelector(item.id==='support'?'.graphite-about-support':'summary');
+            target.scrollIntoView?.({block:'center'});target.focus();return;
+          }
           if(item.category==='storage'&&this.storagePanel){
             this.storagePanel.show(item.storageAction);
             if(item.storageAction)return;

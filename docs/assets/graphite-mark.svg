@@ -17,7 +17,7 @@
       <path d="M206 356c94 27 200 121 294 148l294 -148c-94 -27 -200 -121 -294 -148Z"/>
       <path d="M206 306c94 27 200 121 294 148l294 -148c-94 -27 -200 -121 -294 -148Z"/>
     </g>
-    <g id="nib" fill="#fabd2f" transform="translate(500 286) rotate(14) scale(.91)">
+    <g id="nib" fill="#fbf1c7" transform="translate(500 286) rotate(14) scale(.91)">
       <path stroke="#1d2021" stroke-width="54" stroke-linejoin="round" d="M0-283Q32-172 99-109Q48-68 44-34L-44 34V-19Q-44-65-99-109Q-32-172 0-283Z"/>
       <path d="M0-283Q32-172 99-109Q48-68 44-34L-44 34V-19Q-44-65-99-109Q-32-172 0-283Z"/>
       <path fill="#1d2021" d="M0-283 10-124H-10Z"/>

@@ -337,6 +337,34 @@
 .graphite-settings-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); flex: 1; min-height: 0; }
 .graphite-settings-work { padding: 16px 24px 24px; overflow: auto; overscroll-behavior: contain; min-width: 0; }
 .graphite-settings-panel h3 { margin: 0 0 16px; }
+.graphite-about { max-width: 680px; margin: 0 auto; padding: 8px 0; overflow-wrap: anywhere; }
+.graphite-about img { display: block; height: auto; max-width: 100%; }
+.graphite-about img.graphite-about-light, .theme-light .graphite-about img.graphite-about-dark { display: none; }
+.theme-light .graphite-about img.graphite-about-light { display: block; }
+.graphite-about-brand { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.graphite-about-wordmark { width: 320px; filter: invert(1); }
+.theme-light .graphite-about-wordmark { filter: none; }
+.graphite-about-mark { width: 88px; border-radius: 20%; }
+.graphite-about-brand h3 { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 0; font-size: calc(var(--font-ui-large) * 1.25); }
+.graphite-about-brand .graphite-settings-version { font-size: var(--font-ui-medium); }
+.graphite-about-funding { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 20px 24px; margin: 28px auto; }
+.graphite-about-funding .graphite-funding { flex: 0 1 320px; width: 320px; max-width: 100%; height: auto; }
+.graphite-about-callout { flex: 1 1 230px; min-width: 0; max-width: 335px; line-height: 1.55; }
+.graphite-about-callout p { margin: 0; }
+.graphite-about-support { display: block; margin: 18px auto; border-radius: var(--radius-m); }
+.graphite-about-support img { width: 100%; aspect-ratio: 520 / 124; }
+.graphite-about-support:hover { filter: brightness(1.08); }
+.graphite-about-support:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 4px; }
+.graphite-about-hint, .graphite-about-credits { color: var(--text-muted); font-size: var(--font-ui-small); }
+.graphite-about-legal h4 { margin: 0 0 12px; font-size: var(--font-ui-medium); }
+.graphite-about-legal details { border-top: 1px solid var(--background-modifier-border); }
+.graphite-about-legal summary { cursor: pointer; padding: 12px 0; }
+.graphite-about-text {
+  max-height: min(40vh, 360px); overflow: auto; white-space: pre-wrap; user-select: text;
+  padding: 16px; margin-bottom: 12px; border-radius: var(--radius-m); background: var(--background-secondary);
+  font-size: var(--font-ui-small); line-height: 1.55;
+}
+.graphite-about-credits { border-top: 1px solid var(--background-modifier-border); padding-top: 16px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 .graphite-settings-panel-viewport { position: relative; isolation: isolate; }
 .graphite-settings-panel { position: relative; z-index: 1; display: flow-root; background: var(--background-primary); transform: translateZ(0); will-change: transform; }
 .graphite-settings-panel-viewport.graphite-settings-category-snapshot { position: absolute; left: 0; width: 100%; margin: 0; z-index: 2; overflow: clip; background: var(--background-primary); }

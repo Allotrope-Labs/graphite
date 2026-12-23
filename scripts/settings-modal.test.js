@@ -80,6 +80,43 @@ async function appearanceHarness(initial={}) {
   return {...h,frames,flush:async()=>{for(let i=0;i<16;i++)await Promise.resolve();while(h.store.pending.length)await h.store.io;for(let i=0;i<8;i++)await Promise.resolve();}};
 }
 
+test('About follows Network, shares the offline funding feed and releases it on translation and close',async()=>{
+  const {Resource}=require('../src/content/resource'),{readFunding}=require('../src/content/funding');
+  const {setLanguage}=require('../engine/i18n');
+  const {modal,plugin,doc,writes,store}=await harness({},'network');
+  const snapshot=require('../resources/data/funding.json');
+  let requests=0;
+  const resource=plugin.funding=new Resource('funding',snapshot,readFunding,{storage:{read:async()=>null},request:()=>{requests++;}});
+  try {
+    expect(modal.navButtons.slice(-3).map(button=>button.dataset.category)).toEqual(['guides','network','about']);
+    expect(modal.panels.has('about')).toBe(false);
+    modal.nav.emit('keydown',{key:'End'});
+    const panel=modal.panels.get('about'),chart=panel.querySelector('.graphite-funding');
+    expect(modal.category).toBe('about');expect(panel.getAttribute('aria-label')).toBe('О плагине');
+    expect(panel.querySelector('[data-settings-write]')).toBeNull();
+    expect(panel.querySelector('img').alt).toBe('Allotrope');
+    expect(panel.querySelectorAll('img').every(img=>img.src.startsWith('data:image/svg+xml'))).toBe(true);
+    expect(panel.querySelector('.graphite-about-support').href).toBe(require('../manifest.json').fundingUrl);
+    expect(panel.textContent).toContain(plugin.manifest.version);
+    expect(chart.getAttribute('aria-label')).toContain('#Android');
+    const updated=clone(resource.value);updated.revision++;updated.tracks[0].raised=updated.tracks[0].goal/2;
+    resource.publish(updated);expect(chart.getAttribute('aria-label')).toContain('(50%)');
+    modal.selectCategory('network');modal.search.value='AGPL';modal.searchSettings();modal.results.querySelector('button').emit('click');
+    expect(doc.activeElement).toBe(panel.querySelector('summary'));
+    expect(resource.listeners.size).toBe(1);
+    for(const text of ['GNU AFFERO GENERAL PUBLIC LICENSE','Radu-Daniel Vatavu','Hershey','ODbL','Cole Bemis'])expect(panel.textContent).toContain(text);
+    plugin.settings=store.confirmed;store.onChange=settings=>require('../src/settings/apply').applySettings(plugin,settings);
+    expect(writes).toHaveLength(0);
+    await plugin.updateSettings({language:'en'});
+    const translated=modal.panels.get('about');
+    expect(translated.getAttribute('aria-label')).toBe('About');
+    expect(translated.querySelector('.graphite-funding').getAttribute('aria-label')).toContain('(50%)');
+    expect(translated.querySelector('.graphite-about-support').getAttribute('aria-label')).toContain('Support Allotrope');
+    expect(resource.listeners.size).toBe(1);expect(requests).toBe(0);
+  } finally {modal.forceClose();setLanguage('ru');}
+  expect(resource.listeners.size).toBe(0);
+});
+
 test('Network has the only online switch and a disabled tutorial placeholder; Guides requires a separate confirmation',async()=>{
   const {modal,plugin,click,doc,writes}=await harness({tutorialSheetsAutoUpdate:true},'network');
   const panel=modal.panels.get('network');
@@ -855,7 +892,7 @@ test("category icons share one moving indicator, respect live motion preferences
   const animations=[];modal.navIndicator.animate=(frames,options)=>{const animation={frames,options,cancelled:false,cancel(){this.cancelled=true;}};animations.push(animation);return animation;};
   modal.moveNavIndicator(true);modal.selectCategory("appearance");
   expect(modal.nav.querySelectorAll(".graphite-settings-nav-indicator")).toHaveLength(1);
-  expect(modal.nav.querySelectorAll(".graphite-settings-nav-icon")).toHaveLength(11);
+  expect(modal.nav.querySelectorAll(".graphite-settings-nav-icon")).toHaveLength(modal.navButtons.length);
   expect(animations).toHaveLength(1);expect(animations[0].frames.map(frame=>frame.transform)).toEqual(["translateY(12px)","translateY(56px)"]);
   modal.refresh();modal.moveNavIndicator(true);expect(animations[0].cancelled).toBe(false);
   const media=new Events();media.matches=false;win.matchMedia=()=>media;modal.motionQuery.setWindow(win);
@@ -870,10 +907,9 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   const h=await harness({density:"compact"},"appearance");
   expect(h.modal.controls.has("density")).toBe(false);expect(h.modal.controls.has("showVdb")).toBe(false);
   h.modal.selectCategory("vdb");expect(h.modal.controls.get("showVdb").descriptor.category).toBe("vdb");
-  expect(h.modal.navButtons.at(-4).textContent).toBe("Поля и VDB");
-  expect(h.modal.navButtons.at(-3).textContent).toBe("Хранение и перенос");
-  expect(h.modal.navButtons.at(-2).textContent).toBe("Сетевые настройки");
-  expect(h.modal.navButtons.at(-1).textContent).toBe("Гайды и начало работы");
+  expect(h.modal.navButtons.slice(-5).map(button=>button.textContent)).toEqual([
+    'Поля и VDB','Хранение и перенос','Гайды и начало работы','Сетевые настройки','О плагине'
+  ]);
   h.modal.selectCategory("controls");const entry=h.modal.controls.get("zoomSpeed"),children=entry.number.parentNode.children;
   expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();
   await h.modal.commit({zoomSpeed:1.5});expect(h.store.confirmed.density).toBe("compact");h.modal.forceClose();

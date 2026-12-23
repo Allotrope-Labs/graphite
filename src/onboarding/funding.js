@@ -108,7 +108,7 @@ function drawNote(parent) {
     y += 9;
   }
 }
-function draw(parent,feed) {
+function drawChart(parent,feed) {
   const rows = feed.tracks.map(progress), unlocked = rows.every(t => t.fraction === 1);
   const label = feed.tracks.map((t,i) => `${t.tag} ${rows[i].amount} (${rows[i].percent}%)`).join(' · ');
   parent.setAttribute('aria-label',label + ' · #Graphene & #Carbyne: ' + (unlocked ? tr('цели достигнуты','unlocked') : tr('нужны все три цели','all three goals required')));
@@ -134,6 +134,9 @@ function draw(parent,feed) {
   });
   knot(parent,135,247,unlocked); badge(parent,3,205,247,100,-2);
   knot(parent,134,304,unlocked); badge(parent,4,201,302,94,1);
+}
+function draw(parent,feed) {
+  drawChart(parent,feed);
   drawNote(parent);
 }
 
@@ -170,4 +173,4 @@ class FundingWidget {
   refreshLanguage() { if (this.unsubscribe) draw(this.group,this.resource.value); else this.feed=null; }
   clear() { this.unsubscribe?.(); this.unsubscribe=null; this.group?.remove(); this.group=this.feed=this.slot=null; }
 }
-module.exports = {FundingWidget,placement,draw};
+module.exports = {FundingWidget,placement,draw,drawChart};

@@ -9,8 +9,9 @@ const CATEGORIES = Object.freeze([
   ["alternative",tr("Меню фигур", "Shape menus"),"shapes"],
   ["ergonomics",tr("Распознавание", "Recognition"),"wand-2"], ["calibration",tr("Калибровка", "Calibration"),"scan-line",true],
   ["system",tr("Оборудование", "Hardware"),"cpu"], ["vdb",tr("Поля и VDB", "Fields & VDB"),"grid"], ["storage",tr("Хранение и перенос", "Storage & transfer"),"hard-drive"],
+  ["guides",tr("Гайды и начало работы", "Guides & setup"),"book-open"],
   ["network",tr("Сетевые настройки", "Network settings"),"globe"],
-  ["guides",tr("Гайды и начало работы", "Guides & setup"),"book-open"]
+  ["about",tr("О плагине", "About"),"info"]
 ].map(([id,label,icon,beta=false]) => Object.freeze({id,label,icon,beta})));
 /** @typedef {{id:string,category:string,label:string,description:string,default:*,type:string,
  * scope:string,apply:string,min?:number,max?:number,step?:number,unit?:string,options?:Object,beta?:boolean}} SettingDescriptor */
