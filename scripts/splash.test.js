@@ -56,6 +56,36 @@ test('founders: author-only export, independent cache, virtual ink, local edits 
   }finally{layer.clear();r.close();}
 },15000);
 
+test('founders: only the reviewed revision can be written, and identical ink is a no-op',async()=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const {authorName,templateIds,prepareExport}=require('./founders-export');
+  const {readDocument}=require('../engine/storage/reader'),{NAME}=require('../src/onboarding/tutorial-asset');
+  const {founderStrokes}=require('../src/content/founders');
+  const tree=await readDocument(fs.readFileSync(path.join(__dirname,'../resources/data',NAME)));
+  const template=templateIds(tree);
+  delete tree.graphiteTutorial;tree.graphiteFoundersAuthor=1;
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'graphite-founders-'));
+  const file=path.join(dir,authorName),out=path.join(dir,'founders.json');
+  try{
+    fs.copyFileSync(path.join(__dirname,'../resources/data/founders.json'),out);
+    const baseline=fs.readFileSync(out,'utf8');
+    tree.wetStrokes.push(require('../engine/geometry').createStroke([{x:45,y:7000},{x:58,y:7005}],{id:'author-local-id'}));
+    const sheet=JSON.stringify(tree);fs.writeFileSync(file,sheet);
+    const review=await prepareExport(dir,out,template);
+    expect(review.summary).toMatchObject({changed:true,revision:2,strokes:50});
+    expect(fs.readFileSync(out,'utf8')).toBe(baseline);
+    fs.appendFileSync(file,' ');expect(review.write).toThrow('Author sheet changed');
+    fs.writeFileSync(file,sheet);fs.appendFileSync(out,' ');
+    expect(review.write).toThrow('Snapshot changed');expect(fs.existsSync(out+'.tmp')).toBe(false);
+    expect(fs.readFileSync(out,'utf8')).toBe(baseline+' ');
+    const accepted=await prepareExport(dir,out,template);expect(accepted.write()).toBe(true);
+    const next=JSON.parse(fs.readFileSync(out,'utf8'));expect(next.revision).toBe(2);
+    expect(await founderStrokes(next)).toEqual(accepted.strokes);
+    expect((await prepareExport(dir,out,template)).write()).toBe(false);
+    expect(fs.readFileSync(file,'utf8')===sheet).toBe(true);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+},15000);
+
 test("offline catalog preserves mode IDs, ordered actionable news and unavailable community destinations", () => {
   const catalog = normalizeCatalog();
   expect(catalog.choices.map(item => item.id)).toEqual(["a4-grid", "free-dots"]);

@@ -1,0 +1,9 @@
+{
+  "id": "graphite-founders-author",
+  "name": "Зал славы Graphite",
+  "version": "1.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Авторский лист, предпросмотр, экспорт, публикация в GitHub и проверка Cloudflare Pages.",
+  "author": "Allotrope",
+  "isDesktopOnly": true
+}

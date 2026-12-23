@@ -1,0 +1,8 @@
+.modal.graphite-author { width: min(760px, 94vw); }
+.graphite-author .modal-content { display: flex; flex-direction: column; gap: 12px; }
+.graphite-author .ga-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.graphite-author .ga-actions button:last-child { margin-left: auto; }
+.graphite-author .ga-meta { color: var(--text-muted); font-size: var(--font-ui-small); overflow-wrap: anywhere; }
+.graphite-author .ga-paper { overflow: auto; max-height: 53vh; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); }
+.graphite-author .ga-paper svg { display: block; width: 100%; height: auto; }
+.graphite-author .ga-error { color: var(--text-error); }
