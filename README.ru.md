@@ -16,6 +16,8 @@
 
 **[Установка через BRAT](#install-in-30-seconds)** · [Скачать трейлер Pulse Links (65 с, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
+[Дорожная карта](#дорожная-карта) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
+
 ## Старый способ / решение Graphite
 
 | Старый способ | Решение Graphite |
@@ -101,6 +103,20 @@ Graphite полностью бесплатен и распространяетс
 <p align="center"><a href="https://app.lava.top/allotrope?tabId=about"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/support-allotrope-light.svg"><img src="docs/assets/support-allotrope.svg" width="335" alt="Поддержать Allotrope на Lava.top"></picture></a></p>
 
 P.S. Когда все три направления достигнут 100%, они объединятся и откроют следующие аллотропы: **Graphene и Carbyne**.
+
+## Дорожная карта
+
+Работа уже идёт. Поддержка **#Core** ускоряет разработку всех девяти направлений. Сборы **#Android** и **#iPad** дополнительно финансируют перенос и тестирование Graphite на этих платформах.
+
+1. **Оптимизация предпросмотра** рисунков Graphite.
+2. **Версия для Android** с поддержкой планшетов и стилусов.
+3. **Версия для iPad** с поддержкой Apple Pencil.
+4. **Более плавные анимации** меню, инструментов и переходов.
+5. **Инструменты для черчения** и расширенные возможности создания и редактирования таблиц от руки.
+6. **Встраивание рисунков** `.gph` прямо в заметки Markdown (`.md`).
+7. **Экспорт** рисунков в SVG, PDF и PNG.
+8. **Импорт** заметок и рисунков из Goodnotes, Nebo, Excalidraw и других приложений для заметок.
+9. **Распознавание и удобство работы** — улучшим алгоритмы распознавания и упростим повседневные действия.
 
 ## Первые три минуты
 

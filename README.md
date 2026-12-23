@@ -16,6 +16,8 @@ Write by hand in Obsidian, move a word like a paragraph and link the ink to a pa
 
 **[Install via BRAT](#install-in-30-seconds)** · [Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
+[Roadmap](#roadmap) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
+
 ## The old way / The Graphite solution
 
 | The old way | The Graphite solution |
@@ -104,6 +106,20 @@ Leave the comment empty for general support: 100% goes to the current leading tr
 <p align="center"><a href="https://app.lava.top/allotrope?tabId=about"><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/support-allotrope-light.svg"><img src="docs/assets/support-allotrope.svg" width="335" alt="Support Allotrope on Lava.top"></picture></a></p>
 
 P.S. Once all three tracks reach 100%, they merge to unlock the next allotropes: **Graphene & Carbyne**.
+
+## Roadmap
+
+Work on these features is already underway. Support for **#Core** helps us move faster across the roadmap. The **#Android** and **#iPad** tracks also fund development and testing on those devices.
+
+1. **Faster previews** for Graphite drawings.
+2. **Android** — bring Graphite to Android tablets.
+3. **iPad** — bring Graphite to iPadOS with Apple Pencil support.
+4. **Smoother interface animations** for menus, tools and transitions.
+5. **Drafting and handwritten tables** — precision drawing tools and more ways to create and edit tables by hand.
+6. **Graphite drawings in Markdown** — embed `.gph` files directly in `.md` notes.
+7. **Export** drawings as SVG, PDF and PNG.
+8. **Import** notes and drawings from Goodnotes, Nebo, Excalidraw and other note-taking apps.
+9. **Better recognition and everyday usability** — improve recognition algorithms and make common tasks easier.
 
 ## First three minutes
 
