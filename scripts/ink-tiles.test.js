@@ -116,6 +116,85 @@ function fixture(){
   return {view,ink,node,tiles,sent,send,timers,frames,show,restored};
 }
 
+test('closed cards and links keep complete tiles; missing coverage, reveals and edits restore SVG',()=>{
+  const {tiles,view,ink,node,show,restored}=fixture();
+  node.strokes[0].sketch=true;ink.relocate([node.strokes[0]],()=>2);
+  const card={id:'frame',owner:node.strokes[0],box},layer={parentNode:view.zoomGroup={}},group={parentNode:layer};
+  const polygon={parentNode:group,classList:{contains:()=>false}},guard={group,polygon,owner:card.owner};
+  const renderer={layer,guards:new Map([[card.id,guard]])};
+  view.engine.document.flashcards=[{}];view.flashcards={cards:[card],ownerIds:new Set(['a']),renderer};
+  view.linkVisualIds=new Set(['b']);
+  expect(tiles.records(ink,{box:{...box,maxX:1536}}).map(r=>r.stroke.id)).toEqual(['b','c']);
+  show();expect(tiles.viewport(box,true,false)).toBe(true);
+  group.parentNode=null;
+  expect(tiles.viewport(box,true,false)).toBe(false);expect(restored).toEqual([box]);group.parentNode=layer;
+  const cards=view.flashcards;
+  for(const block of [{sketchMode:true},{sketchFadeUntil:Infinity},{flashcards:{cards:[]}},
+      {flashcards:{...cards,transitions:new Map([['frame',{}]])}},{flashcards:{...cards,revealed:new Set(['frame'])}},
+      {flashcards:{...cards,renderer:{layer,guards:new Map()}}},{flashcards:{...cards,cards:[{...card,transform:{dy:2}}]}}]){
+    const old={...view};Object.assign(view,block);show();expect(tiles.viewport(box,true,false)).toBe(false);
+    for(const key of Object.keys(block))view[key]=old[key];
+  }
+  node.strokes[0].comment=true;ink.relocate([node.strokes[0]],()=>2);
+  show();expect(tiles.viewport(box,true,false)).toBe(false);tiles.reset();
+});
+
+test('worker uses the SVG link paint unless the stroke has an assigned color',()=>{
+  const {tiles,view,node,send,sent}=fixture();
+  view.linkVisualIds=new Set(['a','b']);node.strokes[1].color='#bb3311';
+  view.inkPaints.linkStop={};
+  tiles.win.getComputedStyle=stop=>({stopColor:stop===view.inkPaints.linkStop?'rgb(20, 45, 99)':'#222222'});
+  send();expect(sent.map(job=>job.items[0].color)).toEqual(['rgb(20, 45, 99)','#bb3311']);
+  tiles.invalidateTheme('night');expect(tiles.linkColor).toBeNull();tiles.reset();
+});
+
+test('tutorial preview occupies the compiled ink slot and omits replaced founders',()=>{
+  const {tiles,view,ink,node}=fixture(),order=[],attrs={};
+  view.fundingWidget={unsubscribe(){}};view.foundersLayer={plan:{hidden:new Set(['b'])}};
+  view.zoomGroup={insertBefore:(el,before)=>order.push([el,before])};
+  view.svg.ownerDocument.createElementNS=()=>({setAttribute(k,v){attrs[k]=v;},appendChild(c){c.parentNode=this;},remove(){order.pop();}});
+  view.svg.ownerDocument.createElement=()=>({style:{},setAttribute(){},addEventListener(){},classList:view.nodeGroup.classList,
+    getContext:()=>({clearRect(){},drawImage(){}})});
+  expect(tiles.records(ink,{box:{...box,maxX:1536}}).map(r=>r.stroke)).toEqual([node.strokes[0],node.strokes[2]]);
+  const [tile]=tilesFor(box,1,1);tiles.cache.put(tile,bitmap());view.zoom=2;
+  tiles.draw(box,[tile],2,1);expect(tiles.viewport(box,true,false)).toBe(true);
+  expect(order).toEqual([[tiles.canvas.parentNode,view.nodeGroup]]);expect(attrs.transform).toBe('translate(0 0) scale(0.5)');
+  tiles.reset();expect(order).toHaveLength(0);
+});
+
+test('slow link motion uses complete tiles and places the destination pulse below them',()=>{
+  const {tiles,view,ink,node}=fixture(),order=[view.nodeGroup];
+  const {StrokeLinkNavigation}=require('../src/stroke-links/navigation');
+  const svg=()=>({setAttribute(){},appendChild(){},classList:view.nodeGroup.classList,remove(){order.splice(order.indexOf(this),1);}});
+  view.svg.ownerDocument.createElementNS=svg;
+  view.svg.ownerDocument.createElement=()=>({style:{},setAttribute(){},addEventListener(){},classList:view.nodeGroup.classList,
+    getContext:()=>({clearRect(){},drawImage(){}})});
+  view.nodeGroup.parentNode=view.zoomGroup={insertBefore:(el,before)=>order.splice(order.indexOf(before),0,el)};
+  const navigation=new StrokeLinkNavigation(view,svg);
+  view.strokeLinks={navigation};navigation.motion={};view.motionQuery={matches:true};
+  view.engine.widths={bounds:()=>box};view.inkTiles=tiles;
+  ink.load={paths:800};tiles.lastBox={...box,minY:1,maxY:513};
+  const [tile]=tilesFor(box,1,1);tiles.cache.put(tile,bitmap());
+  expect(tiles.viewport(box,true,false)).toBe(true);expect(tiles.foreign).toBeTruthy();
+  navigation.showHighlight([node.strokes[0]]);
+  expect(order).toEqual([navigation.highlight,tiles.foreign,view.nodeGroup]);
+  const release=ink.pin('tool',['a']);
+  expect(tiles.viewport(box,true,false)).toBe(false);expect(tiles.showing).toBe(false);
+  release();tiles.reset();
+});
+
+test('a pause on sparse trailing paper prefetches even a slow reverse wheel gesture',()=>{
+  const {tiles,ink,view,node,show}=fixture();
+  view.engine.document.canvas={mode:'a4-grid'};view.surfaceWidth=512;
+  for(let i=3;i<1300;i++)ink.add(node,stroke('row'+i),i,()=>2);
+  ink.fine=true;ink.load={paths:0,points:0,weight:0};
+  tiles.plan({...box,minY:512,maxY:1024},false);
+  expect(tiles.queue.has(tilesFor(box,1,1)[0].key)).toBe(true);
+  expect(tiles.showing).toBeFalsy();
+  show();tiles.hide(false);view.wheelScroll={};tiles.lastBox={...box,minY:2,maxY:514};
+  expect(tiles.viewport(box,true,false)).toBe(true);expect(tiles.showing).toBe(true);tiles.reset();
+});
+
 test('in-place relocation retires geometry even when bounds and array identity are unchanged',()=>{
   const {ink,tiles,node}=fixture(),a=node.strokes[0],r=ink.records.get('a'),token=tiles.token(r),before=r.box;
   const [first,second]=tilesFor({...box,maxX:1024},1,2),x=bitmap(),y=bitmap();

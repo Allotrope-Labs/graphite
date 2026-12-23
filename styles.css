@@ -27,6 +27,20 @@
   padding: 12px; background: var(--background-secondary); overscroll-behavior: contain; contain: layout paint;
 }
 .graphite-setup-layer.is-quick { background: rgb(0 0 0 / 28%); }
+.graphite-setup-layer.is-tutorial { background: rgb(0 0 0 / 34%); }
+.graphite-setup-layer.is-tutorial .graphite-setup-card {
+  width: min(540px, 100%); height: auto; max-height: 100%; padding: var(--setup-pad);
+  box-shadow: var(--shadow-l); gap: 14px; text-align: start; border-radius: 16px;
+}
+.graphite-tutorial-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; color: var(--graphite-ui-accent); background: color-mix(in srgb, currentColor 12%, transparent); }
+.graphite-tutorial-icon svg { width: 25px; height: 25px; }
+.is-tutorial .graphite-setup-card h2 { font-size: clamp(23px, 6cqw, 30px); font-weight: 650; letter-spacing: -.025em; line-height: 1.15; color: var(--text-normal); text-wrap: balance; margin: 0; outline: none; }
+.is-tutorial .graphite-setup-card p { margin: 0; font-size: var(--font-ui-medium); line-height: 1.5; }
+.is-tutorial .graphite-setup-card .graphite-tutorial-return { color: var(--text-muted); font-size: var(--font-ui-small); }
+.graphite-tutorial-path { font-weight: 550; }
+.graphite-tutorial-actions { display: flex; align-items: stretch; justify-content: space-between; gap: 12px; margin-top: 6px; }
+.graphite-setup-card.graphite-settings .graphite-tutorial-actions button { white-space: normal; min-height: 44px; flex: 1; padding: 10px; }
+.graphite-setup-card.graphite-settings .graphite-tutorial-actions .graphite-setup-primary { background: var(--graphite-ui-accent, var(--interactive-accent)); }
 .graphite-setup-layer.is-wizard {
   --setup-ink: var(--graphite-ui-accent, var(--interactive-accent));
   --setup-dots: var(--background-modifier-border);
@@ -96,6 +110,9 @@
 .graphite-welcome-copy p { margin: 0; }
 .graphite-welcome-copy p + p { margin-top: .65em; color: var(--text-normal); }
 .graphite-welcome-wink { color: var(--setup-ink); font-weight: 650; white-space: nowrap; }
+.graphite-recommend-wrap { display: grid; justify-items: center; gap: 2px; min-width: 0; }
+.graphite-recommend-note { max-width: 44ch; color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.35; text-align: center; }
+.graphite-development-label { display: inline-block; margin-inline-start: 8px; padding: 2px 7px; border-radius: 6px; background: var(--background-modifier-hover); color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .graphite-welcome-actions { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; margin-top: clamp(24px, 5cqh, 42px); }
 .graphite-setup-card .graphite-welcome-actions .graphite-setup-primary {
   display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: auto;
@@ -119,6 +136,8 @@
 .graphite-setup-line, .graphite-setup-actions, .graphite-setup-confirm-actions { display: flex; align-items: center; gap: 12px; }
 .graphite-setup-line { justify-content: space-between; min-width: 0; }
 .graphite-setup-line strong { font-size: var(--font-ui-small); color: var(--text-muted); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graphite-setup-line .graphite-recommend-wrap { flex: 0 1 auto; justify-items: end; max-width: min(58%, 420px); }
+.graphite-setup-line .graphite-recommend-note { text-align: right; }
 .graphite-setup-card :is(.graphite-setup-banner,.graphite-welcome-actions) .graphite-recommend {
   flex: none; display: inline-flex; gap: 8px; align-items: center; min-height: 36px; padding: 7px 0;
   color: var(--text-normal); background: transparent; border: none; text-align: start;
@@ -827,8 +846,9 @@
 }
 
 .graphite-ink-preview.is-visible { display: block; }
-/* Keep the original inline values intact while a preview replaces the SVG. */
-.graphite-node-group.is-rasterized { opacity: 0 !important; }
+/* Opacity alone leaves Chromium repainting the old paths behind a moving
+   preview. Keep their geometry available for the return to vector ink. */
+.graphite-node-group.is-rasterized { visibility: hidden !important; opacity: 0 !important; }
 .graphite-preview-source, .graphite-covered-parent { visibility: hidden !important; }
 .graphite-color-feedback > .is-fading { opacity: 0; }
 .graphite-card-uncovered { display: none; }
@@ -2699,3 +2719,5 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
   .graphite-storage-form .setting-item-info { flex: auto; }
   .graphite-storage-form { padding-inline-start: 10px; }
 }
+.graphite-stroke.graphite-founders-replaced { visibility: hidden; }
+.graphite-founders, .graphite-founders * { pointer-events: none; }

@@ -73,6 +73,9 @@ class FlashcardController {
       const polygon = transform ? transformPolygon(basePolygon, transform) : basePolygon;
       return { ...card, polygon, box: bounds(polygon), transform };
       }));
+      const previous = this.ownerIds;
+      this.ownerIds = new Set(this.cards.map(card => card.owner.id));
+      if (this.ownerIds.size !== (previous?.size || 0) || this.cards.some(card => !previous?.has(card.owner.id))) this.view.inkTiles?.invalidate();
       this.inkOverlaps = null;
       this.topology = new Map(this.cards.map(card => [card.id, this.cards.filter(parent => parent !== card &&
         parent.box.minX <= card.box.minX && parent.box.minY <= card.box.minY && parent.box.maxX >= card.box.maxX && parent.box.maxY >= card.box.maxY &&
@@ -348,12 +351,16 @@ class FlashcardController {
     // Read geometry once before controls/guards write styles. Re-reading after
     // each card forces synchronous layout, especially for offscreen documents.
     const layout = camera || this.layout(), hasArea = validViewport(layout.box);
+    if(!this.view.panInertia?.animation){
+      this.view.fundingWidget?.paint(layout.box,this.view.zoom);
+      if(this.view.foundersLayer?.plan)this.view.foundersLayer.paint(layout.box);
+    }
     const visible = new Set(hasArea ? this.cards.filter(card => this.isVisible(card, layout.box)).map(card => card.id) : []);
     const tiles=hasArea && !this.doc.hidden ? this.view.inkTiles : null;
     if (!tiles) this.view.inkTiles?.suspend();
-    if(!tiles?.viewport(layout.box,cameraChanged,changedNodes||refresh)){
+    const covered = tiles?.viewport(layout.box,cameraChanged,changedNodes||refresh);
+    if(!covered){
       this.view.syncNodeWindow?.(layout.box, false, [], changedNodes);
-      if(tiles?.ink&&!tiles.dense)tiles.update(layout.box,false);
     }
     let changed = false;
     for (const card of this.cards) if (!visible.has(card.id)) this.transitions.delete(card.id);
@@ -367,7 +374,9 @@ class FlashcardController {
     if (this.menu && !visible.has(this.menu.id) && !this.rectangle(this.menu.id)?.rectangleOnly) this.closeMenu();
     if (this.menu?.id && this.rectangle(this.menu.id)?.rectangleOnly && !this.isVisible(this.rectangle(this.menu.id), layout.box)) this.closeMenu();
     this.syncControls(layout, visible); this.renderer.sync(refresh, layout.box, visible);
-    if (cameraChanged) this.view.markdownEmbeds?.sync(undefined,layout.box);
+    // The first prefetch must see the newly installed opaque card guards.
+    if (!covered && tiles?.ink && (!tiles.dense || refresh)) tiles.update(layout.box, false);
+    if (cameraChanged) this.view.markdownEmbeds?.sync(undefined,layout.box,true,!refresh && !changedNodes);
     else this.view.markdownEmbeds?.syncVisibility(true,layout.box);
   }
   requestViewport() {

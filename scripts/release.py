@@ -1,6 +1,7 @@
 """Package a committed Graphite release without reading local settings or caches."""
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -67,6 +68,7 @@ def package(ref, output):
         objects[name] = oid
     objects = export_objects(commit, objects)
     prefix = "graphite-files/"
+    tutorial = prefix + "resources/data/Welcome to Graphite!.graphite"
     # Suppress Windows checkout conversion for this command only; repository and
     # user Git configuration stay untouched. Archives must contain commit bytes.
     backup_bytes = git("-c", "core.autocrlf=false", "archive", "--format=zip", f"--prefix={prefix}", commit)
@@ -90,7 +92,7 @@ def package(ref, output):
             raise ValueError(f"Unexpected archive path: {name}")
         if (basename.lower() == "data.json" or basename.startswith("personal-")
                 or (basename.lower().endswith(".json.gz") and name != prefix + "scripts/recognition-heldout.json.gz")
-                or PurePosixPath(name).suffix.lower() in {".graphite", ".gph", ".bak"}):
+                or (PurePosixPath(name).suffix.lower() in {".graphite", ".gph", ".bak"} and name != tutorial)):
             raise ValueError(f"Local file in release: {name}")
         if (PurePosixPath(name).suffix.lower() in {".exe", ".dll", ".wasm", ".bin", ".map", ".pyc", ".log"}
                 or basename in {"--no-filename", ".{0,100}pressure.{0,140}"}
@@ -99,6 +101,15 @@ def package(ref, output):
 
     def read(name):
         return files[prefix + name]
+
+    # Older release tags have neither the drawing nor the bundle banner.
+    declaration = b'const GRAPHITE_TUTORIAL_BASE64 = "'
+    if tutorial in files or declaration in read("main.js"):
+        if tutorial not in files:
+            raise ValueError("Source archive is missing the bundled tutorial")
+        banner = declaration + base64.b64encode(files[tutorial]) + b'";'
+        if banner not in read("main.js"):
+            raise ValueError("Tutorial differs from the copy embedded in main.js")
 
     manifest = json.loads(read("manifest.json"))
     version = manifest["version"]

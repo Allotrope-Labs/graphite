@@ -15,6 +15,47 @@ function harness(options = {}) {
 }
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 
+test('founders: author-only export, independent cache, virtual ink, local edits and real Split Down',async()=>{
+  const {GraphiteEngine}=require('../engine'),{createStroke}=require('../engine/geometry');
+  const {readDocument}=require('../engine/storage/reader'),{NAME}=require('../src/onboarding/tutorial-asset');
+  const {pack}=require('./founders'),{readFounders,founderStrokes,RULE}=require('../src/content/founders');
+  const {FoundersLayer,origin}=require('../src/onboarding/founders'),{Resource}=require('../src/content/resource');
+  const snapshot=require('../resources/data/founders.json');
+  const tree=await readDocument(require('fs').readFileSync(require('path').join(__dirname,'../resources/data',NAME)));
+  const author=structuredClone(tree),ids=new Set(tree.nodes.flatMap(n=>n.strokes.map(s=>s.id)));
+  expect(()=>require('./founders').project(author,ids)).toThrow();
+  delete author.graphiteTutorial;author.graphiteFoundersAuthor=1;
+  const stroke=(id,x,y)=>createStroke([{x,y},{x:x+23,y:y+14}],{id});
+  author.wetStrokes.push(stroke('private-upper',45,5500),stroke('first-name',51,6690),stroke('second-name',323,6690),stroke('later',70,7700));
+  const next=await pack(author,ids,2),decoded=await founderStrokes(next);
+  expect(decoded.length).toBe(52);expect(decoded.some(s=>s.id==='private-upper'||s.id===RULE||s.id==='first-name')).toBe(false);
+  const bad={...next,revision:3,grph:'R1JQSA=='};
+  let saved={feed:bad};const calls=[];
+  const r=new Resource('founders',snapshot,readFounders,{validate:founderStrokes,storage:{read:()=>saved,write:v=>{saved=v;}},
+    request:async url=>{calls.push(url);return calls.length===1?bad:next;}});
+  const engine=new GraphiteEngine();engine.load({verifiedGraphiteTree:tree});
+  const d=engine.document,box={minX:0,maxX:640,minY:6500,maxY:6930};
+  const view={zoom:1,zoomGroup:fixture().parent,strokePaths:new Map(),strokeWidth:s=>engine.widths.width(s),flashcards:{viewport:()=>box}};
+  const layer=new FoundersLayer(view,r);
+  try{
+    await r.ready;expect(r.value.revision).toBe(1);expect(calls).toHaveLength(0);
+    const before=engine.serialize();layer.sync(d);expect(layer.paths.size).toBe(0);
+    r.enabled=true;await r.refresh();await layer.ready;
+    expect(calls).toHaveLength(2);expect(saved.feed).toEqual(next);expect(layer.plan.hidden.size).toBe(0);
+    expect(layer.paths.size).toBe(2);expect(engine.serialize()===before).toBe(true);
+    layer.paint({...box,minY:7500,maxY:7900});expect(layer.paths.size).toBe(1);
+    layer.paint(box);const path=[...layer.paths.values()][0],start=origin(d);
+    const split=engine.tools.beginSpacing({x:100,y:6505});split.update({direction:'down',distance:96});
+    layer.preview(split);expect(path.getAttribute('transform')).toBe(`translate(0 ${start+96})`);
+    expect(split.commit()).toBe(true);layer.preview(null);layer.sync(engine.document);
+    expect(origin(engine.document)).toBe(start);expect(layer.paths.size).toBe(2);
+    expect([...layer.plan.items].every(item=>Math.abs(item.dy-start-96)<.002)).toBe(true);
+    engine.document.addWetStroke(stroke('local',55,6788));layer.sync(engine.document);
+    expect(layer.paths.size).toBe(1);expect(engine.document.content.find('local')).toBeTruthy();
+    layer.sync({extraData:{}});expect(layer.paths.size).toBe(0);expect(r.listeners.size).toBe(0);
+  }finally{layer.clear();r.close();}
+},15000);
+
 test("offline catalog preserves mode IDs, ordered actionable news and unavailable community destinations", () => {
   const catalog = normalizeCatalog();
   expect(catalog.choices.map(item => item.id)).toEqual(["a4-grid", "free-dots"]);
@@ -186,6 +227,8 @@ test('funding follows the Welcome anchors, respects legacy increases and detache
   ].map(([key,id,minY,maxY])=>[key,{strokes:[{id}],bbox:{minX:0,maxX:640,minY,maxY}}]));
   const doc={canvas:{mode:'a4-grid',widthPx:640,marginPx:64},getNode:key=>nodes.get(key)};
   let listener; const {parent}=fixture(), widget=new FundingWidget(parent,{subscribe(fn){listener=fn;fn(feed);return ()=>{listener=null;};}});
+  widget.sync(doc); expect(listener).toBeUndefined(); expect(parent.children).toHaveLength(0);
+  doc.extraData={graphiteTutorial:require('../src/onboarding/tutorial-asset').TUTORIAL};
   widget.sync(doc); listener(updated);
   expect(widget.group.getAttribute('aria-label')).toContain('75%');
   const note=widget.group.querySelector('.graphite-funding-note'), links=note.querySelectorAll('a');
@@ -199,6 +242,15 @@ test('funding follows the Welcome anchors, respects legacy increases and detache
   expect(scale).toBeGreaterThan(.9); expect(x+270*scale).toBeLessThan(288);
   expect(y).toBeGreaterThan(6178); expect(y+320*scale).toBeLessThan(6499);
   widget.sync({canvas:doc.canvas}); expect(listener).toBeNull(); expect(parent.children).toHaveLength(0);
+  let latest=feed;
+  const virtual=new FundingWidget(parent,{subscribe(fn){listener=fn;fn(latest);return ()=>{listener=null;};}},true);
+  const near={minY:6100,maxY:6600},far={minY:0,maxY:600};
+  virtual.sync(doc);virtual.paint(far);expect(listener).toBeNull();
+  virtual.paint(near);const group=virtual.group;expect(group.parentNode).toBe(parent);
+  virtual.paint(far);expect(listener).toBeNull();expect(parent.children).toHaveLength(0);
+  latest=updated;virtual.paint(near);expect(virtual.group).toBe(group);
+  expect(group.getAttribute('aria-label')).toContain('75%');
+  virtual.clear();virtual.paint(near);expect(listener).toBeNull();expect(parent.children).toHaveLength(0);
 });
 
 test("compact news executes its catalog action and keeps versions only in the catalog", () => {

@@ -3,6 +3,7 @@
 /graphite-recovery export-ignore
 /graphite-recovery/** export-ignore
 *.graphite export-ignore
+"/resources/data/Welcome to Graphite!.graphite" binary -export-ignore
 *.gph export-ignore
 *.bak export-ignore
 *.json.gz export-ignore

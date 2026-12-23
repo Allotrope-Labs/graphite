@@ -80,6 +80,26 @@ async function appearanceHarness(initial={}) {
   return {...h,frames,flush:async()=>{for(let i=0;i<16;i++)await Promise.resolve();while(h.store.pending.length)await h.store.io;for(let i=0;i<8;i++)await Promise.resolve();}};
 }
 
+test('Network has the only online switch and a disabled tutorial placeholder; Guides requires a separate confirmation',async()=>{
+  const {modal,plugin,click,doc,writes}=await harness({tutorialSheetsAutoUpdate:true},'network');
+  const panel=modal.panels.get('network');
+  expect(panel.contains(modal.controls.get('onlineContentEnabled').row)).toBe(true);
+  expect(panel.contains(modal.tutorialUpdates)).toBe(true);
+  expect(modal.tutorialUpdates.textContent).toContain('В разработке');
+  expect(modal.controls.has('tutorialSheetsAutoUpdate')).toBe(false);
+  modal.selectCategory('guides');
+  const guides=modal.panels.get('guides');
+  expect(guides.contains(modal.controls.get('onlineContentEnabled').row)).toBe(false);
+  let confirmed=0;
+  plugin.tutorialFiles={settingsAction:async()=>({existing:true,path:'Welcome to Graphite! (1).graphite',confirm:async()=>{confirmed++;}})};
+  await click(guides,'Выбрать…');
+  expect(modal.prompt.textContent).toContain('Welcome to Graphite! (1).graphite');
+  expect(doc.activeElement.textContent).toBe('Отменить');
+  await click(modal.prompt,'Отменить');expect(confirmed).toBe(0);
+  await click(guides,'Выбрать…');await click(modal.prompt,'Перезаписать');
+  expect(confirmed).toBe(1);expect(writes).toHaveLength(0);modal.forceClose();
+});
+
 test('interface language is last in Appearance and only changes after a successful vault write',async()=>{
   const {getLanguage,setLanguage}=require('../engine/i18n'),{applySettings}=require('../src/settings/apply');
   const h=await harness({},'appearance'),{modal,plugin,store}=h,gate=deferred();
@@ -835,7 +855,7 @@ test("category icons share one moving indicator, respect live motion preferences
   const animations=[];modal.navIndicator.animate=(frames,options)=>{const animation={frames,options,cancelled:false,cancel(){this.cancelled=true;}};animations.push(animation);return animation;};
   modal.moveNavIndicator(true);modal.selectCategory("appearance");
   expect(modal.nav.querySelectorAll(".graphite-settings-nav-indicator")).toHaveLength(1);
-  expect(modal.nav.querySelectorAll(".graphite-settings-nav-icon")).toHaveLength(10);
+  expect(modal.nav.querySelectorAll(".graphite-settings-nav-icon")).toHaveLength(11);
   expect(animations).toHaveLength(1);expect(animations[0].frames.map(frame=>frame.transform)).toEqual(["translateY(12px)","translateY(56px)"]);
   modal.refresh();modal.moveNavIndicator(true);expect(animations[0].cancelled).toBe(false);
   const media=new Events();media.matches=false;win.matchMedia=()=>media;modal.motionQuery.setWindow(win);
@@ -850,8 +870,9 @@ test("removed density stays legacy data, VDB visibility belongs to VDB and numer
   const h=await harness({density:"compact"},"appearance");
   expect(h.modal.controls.has("density")).toBe(false);expect(h.modal.controls.has("showVdb")).toBe(false);
   h.modal.selectCategory("vdb");expect(h.modal.controls.get("showVdb").descriptor.category).toBe("vdb");
-  expect(h.modal.navButtons.at(-3).textContent).toBe("Поля и VDB");
-  expect(h.modal.navButtons.at(-2).textContent).toBe("Хранение и перенос");
+  expect(h.modal.navButtons.at(-4).textContent).toBe("Поля и VDB");
+  expect(h.modal.navButtons.at(-3).textContent).toBe("Хранение и перенос");
+  expect(h.modal.navButtons.at(-2).textContent).toBe("Сетевые настройки");
   expect(h.modal.navButtons.at(-1).textContent).toBe("Гайды и начало работы");
   h.modal.selectCategory("controls");const entry=h.modal.controls.get("zoomSpeed"),children=entry.number.parentNode.children;
   expect(children.indexOf(entry.reset.extraSettingsEl)).toBeGreaterThan(children.indexOf(entry.number));expect(entry.row.querySelector(".graphite-settings-unit")).toBeNull();

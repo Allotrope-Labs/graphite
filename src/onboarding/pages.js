@@ -2,7 +2,6 @@ const { tr, localized } = require("../../engine/i18n");
 const {PROFILES}=require('../input/input-profile');
 const {segmented}=require('../settings/option-picker');
 const {AppearanceInkPreview}=require('../settings/appearance-preview');
-const {settingRow}=require('../settings/controls');
 const schema=require('../settings/schema');
 
 function choices(host,path,labels,cls) {
@@ -48,22 +47,9 @@ function handedness(h){
   h.el('p',h.page,'setting-item-description',tr("Выберите сторону, с которой рука не закрывает меню. У края листа Graphite найдёт свободное место. Положение Pie-menu и кнопок холста останется прежним.", "Pick the side where your hand won’t cover the menu. Near the edge of the page, Graphite will find room for it. The pie menu and canvas buttons stay put."));
 }
 function online(h){
-  function toggle(parent,id,label,desc){
-    const setting=settingRow(h.Setting,parent,label,desc,'boolean');setting.settingEl.dataset.setting=id;
-    setting.addToggle(t=>{
-      const checkbox=t.toggleEl.querySelector('input');checkbox?.setAttribute('aria-label',label);
-      t.onChange(value=>{if(h.store.value[id]!==value)void h.commit({[id]:value});});
-      h.renderers.push(v=>{
-        const checked=id==='tutorialSheetsAutoUpdate'?v.onlineContentEnabled && v[id]:v[id];
-        t.setValue(checked);
-        // Obsidian updates the switch styling, but not the native checkbox on reset.
-        if(checkbox)checkbox.checked=checked;
-      });
-    });
-  }
-  toggle(h.page,'onlineContentEnabled',tr("Расширенный онлайн-контент", "Online extras"),tr("Обновлять новости и суммы сборов через Cloudflare Pages, при сбое — через GitHub Raw.", "Update news and funding totals via Cloudflare Pages, with GitHub Raw as a fallback."));
-  h.recommendation(h.page,tr("Офлайн доступны встроенные данные и последние сохранённые обновления.", "Bundled content and the last saved updates are available offline."));
-  toggle(h.conditional(v=>v.onlineContentEnabled),'tutorialSheetsAutoUpdate',tr("Автообновление обучающих листов", "Update tutorial pages automatically"),tr("Получать новые версии Welcome-листа и встроенных уроков.", "Get the latest welcome page and built-in lessons."));
+  h.control('onlineContentEnabled');
+  h.recommendation(h.page,tr('Рекомендуем разрешить доступ к сети для обновления новостей, сумм сборов и Зала славы. Офлайн доступны встроенные данные и последние сохранённые обновления.','We recommend allowing network access for news, funding totals and the Hall of Fame. Offline, you’ll see bundled data or the last saved updates.'));
+  require('../settings/network').mountTutorialUpdates(h,h.page);
 }
 const pages=localized(()=>[
   [tr("Настроим ваше перо", "Let’s set up your pen"),tr("Выберите устройство, назначьте кнопки и настройте нажим.", "Pick your device, assign the buttons, and fine-tune the pressure."),hardware,'M32 65l5-17L82 5q5-4 12 3t3 10L52 61z M37 48l15 13M60 32l6-6m0 12 6-6M29 67C-5 78 16 49 20 54S5 64 4 53'],

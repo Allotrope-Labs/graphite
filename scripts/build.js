@@ -1,6 +1,7 @@
 const { readFileSync } = require("fs");
 const { resolve } = require("path");
 const { SPLASH_ASSET_FILES } = require("../src/splash/assets");
+const { NAME, isTutorial } = require('../src/onboarding/tutorial-asset');
 
 function splashAssetSource(root) {
   const assets = Object.fromEntries(Object.entries(SPLASH_ASSET_FILES).map(([key, { path, mime }]) =>
@@ -26,6 +27,13 @@ async function build() {
   if (notices.includes("*/")) throw new Error("Third-party notices cannot contain a JavaScript comment terminator");
   const noticeBanner = `/*!\n${notices}\n*/\n`;
   const splashBanner = splashAssetSource(root);
+  const tutorial = readFileSync(resolve(root, 'resources/data', NAME));
+  const {readFounders,founderStrokes}=require('../src/content/founders');
+  await founderStrokes(readFounders(require('../resources/data/founders.json')));
+  const opened = await require('../engine/storage/reader').openDocument(tutorial);
+  if (opened.format !== 'grph' || opened.profile !== 'compact' || !isTutorial(await opened.materialize()))
+    throw new Error('Invalid bundled tutorial');
+  const tutorialBanner = `const GRAPHITE_TUTORIAL_BASE64 = "${tutorial.toString('base64')}";\n`;
   const tiles = await Bun.build({entrypoints:[resolve(root,'src/ink-tile-worker.js')],target:'browser',format:'iife'});
   if (!tiles.success) throw new AggregateError(tiles.logs,'Cannot bundle the ink tile worker');
   const tileBanner = `const GRAPHITE_TILE_WORKER_SOURCE = ${JSON.stringify(await tiles.outputs[0].text())};\n`;
@@ -37,7 +45,7 @@ async function build() {
   for (const config of [
     { entrypoints: [resolve(root, "engine/worker.js")], naming: "engine-worker.js", banner: noticeBanner },
     { entrypoints: [resolve(root, "src/main.js")], naming: "main.js", external: ["obsidian"],
-      banner: noticeBanner + splashBanner + tileBanner + sourceBanner("GRAPHITE_PEN_PRESSURE_LIFETIME_SOURCE", lifetime) + sourceBanner("GRAPHITE_PEN_PRESSURE_SOURCE", source) }
+      banner: noticeBanner + splashBanner + tutorialBanner + tileBanner + sourceBanner("GRAPHITE_PEN_PRESSURE_LIFETIME_SOURCE", lifetime) + sourceBanner("GRAPHITE_PEN_PRESSURE_SOURCE", source) }
   ]) {
     if (config.naming === "main.js") config.banner +=
       `const GRAPHITE_ENGINE_WORKER_SOURCE = ${JSON.stringify(readFileSync(resolve(root,"engine-worker.js"),"utf8"))};\n`;

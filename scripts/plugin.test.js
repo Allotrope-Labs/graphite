@@ -67,6 +67,50 @@ function harness(saved = {}, options = {}) {
   return {plugin,files,events,opened,TFolder,settings,context,notices,ready:()=>layoutReady.forEach(fn=>fn()),modalOpens:()=>modalOpens};
 }
 
+test('three-file install: offline setup, installation and Continue use only the bundled asset; opt-in requests just the three JSON feeds',async()=>{
+  const {NAME}=require('../src/onboarding/tutorial-asset');
+  const {origin,fallback}=require('../resources/cdn.json');
+  const calls=[];
+  const globals={URL,AbortController,atob,structuredClone,fetch:async url=>{
+    calls.push(url);
+    if(url.startsWith(origin))throw Error('Simulated outage');
+    return Response.json(url.endsWith('/founders.json')?require('../resources/data/founders.json'):url.endsWith('/news.json')?require('../resources/data/news.json'):require('../resources/data/funding.json'));
+  }};
+  const {plugin,files,opened}=harness({},{filename:path.resolve(__dirname,'../main.js'),denyNode:true,globals});
+  await plugin.onload();
+  try{
+    const {SetupDraft}=require('../src/onboarding/draft'),draft=new SetupDraft(plugin.settingsStore.confirmed);
+    draft.edit({onlineContentEnabled:false});
+    const {patch,expected}=draft.commit(false,false);
+    await plugin.updateSettings(patch,{expected});
+    expect(plugin.saved.tutorialOffer).toBe('waiting');
+    expect(plugin.funding.value.revision).toBe(3);
+    expect(plugin.funding.value.tracks.map(t=>[t.tag,t.raised,t.goal])).toEqual([['#Core',0,350],['#Android',0,1000],['#iPad',0,1500]]);
+    expect(plugin.news.value.revision).toBe(2);
+    expect(plugin.news.value.news.map(n=>n.id)).toEqual(['graphite-launch','allotrope-community','funding-launch']);
+    await plugin.updateSettings({tutorialSheetsAutoUpdate:true});
+    await plugin.funding.refresh();await plugin.news.refresh();
+    const offer=await plugin.tutorialFiles.offer();expect(files.size).toBe(0);
+    await offer.accept();expect(opened).toHaveLength(1);
+    const installed=files.get(NAME);
+    expect(Buffer.compare(Buffer.from(installed.data),fs.readFileSync(path.resolve(__dirname,'../resources/data',NAME)))).toBe(0);
+    const resume=await plugin.tutorialFiles.offer();expect(resume.existing).toBe(true);await resume.accept();
+    expect(opened[1]).toBe(installed);expect(files.size).toBe(1);expect(calls).toEqual([]);
+    expect(plugin.funding.timer).toBeUndefined();expect(plugin.news.timer).toBeUndefined();
+    expect(plugin.founders.enabled).toBe(false);expect(calls).toEqual([]);
+    const recommendation=new SetupDraft(plugin.settingsStore.confirmed);
+    const recommendedCommit=recommendation.commit(true,false);
+    expect(calls).toHaveLength(0);
+    await plugin.updateSettings(recommendedCommit.patch,{expected:recommendedCommit.expected});
+    expect(plugin.settingsStore.confirmed.onlineContentEnabled).toBe(true);
+    for(let i=0;i<50&&(plugin.news.controller||plugin.funding.controller||plugin.founders.controller);i++)await Bun.sleep(1);
+    expect(plugin.founders.failed).toBe(false);
+    expect(calls.sort()).toEqual([origin,fallback].flatMap(host=>['news','funding','founders'].map(feed=>`${host}/data/${feed}.json`)).sort());
+    await plugin.updateSettings({onlineContentEnabled:false});
+    await plugin.funding.refresh();await plugin.news.refresh();await plugin.founders.refresh();expect(calls).toHaveLength(6);
+  }finally{plugin.onunload();}
+});
+
 test('first launch uses the Obsidian interface locale, including legacy hosts, without skipping setup',async()=>{
   const {setLanguage}=require('../engine/i18n');
   const legacy={localStorage:{getItem:key=>key==='language'?'ru':null}};
@@ -362,6 +406,21 @@ test("Huion Fix defaults off, persists independently and updates every open view
     const loaded = harness({ pieMenu: { huionFix } }); await loaded.plugin.onload();
     expect(loaded.plugin.debugSettings.pieMenu.huionFix).toBe(false); loaded.plugin.onunload();
   }
+});
+
+test('opening views shares immutable symbol samples and calibration replaces the snapshot',async()=>{
+  const {GraphiteEngine}=require('../engine'),{DEFAULT_TEMPLATES}=require('../engine/symbol-catalog');
+  const sample=require('../engine/symbol-templates').cleanSample(DEFAULT_TEMPLATES.templates[0]);
+  const {plugin}=harness({settingsVersion:2,symbols:{version:2,enabled:false,mode:'off',samples:[sample]}});
+  await plugin.onload();
+  try{
+    const open=()=>new GraphiteEngine({symbols:plugin.runtimeSymbolSettings()}).options.symbols;
+    const first=open(),second=open();
+    expect(first.samples).toHaveLength(1);expect(Object.isFrozen(first.samples[0])).toBe(true);
+    expect(second.samples).toBe(first.samples);expect(second.defaultTemplates).toBe(first.defaultTemplates);
+    await plugin.updateSymbolSettings({samples:[]});
+    expect(open().samples).toHaveLength(0);expect(first.samples).toHaveLength(1);
+  }finally{plugin.onunload();}
 });
 
 test("only an explicit calibration command with an empty personal database opens initial recording", async () => {

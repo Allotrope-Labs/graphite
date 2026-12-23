@@ -37,7 +37,7 @@ function showWelcome(h){
   const actions=h.el('div',welcome,'graphite-welcome-actions');
   h.start=h.button(actions,tr('Начать настройку','Start setup'),()=>h.navigate(0),'graphite-setup-primary');
   h.setIcon(h.el('span',h.start),'arrow-right');
-  actions.appendChild(h.recommend);
+  actions.appendChild(h.recommendGroup);
   if(h.draft.replay){
     const cancel=h.button(welcome,'',()=>h.escape(),'graphite-welcome-close is-quiet');
     cancel.setAttribute('aria-label',tr('Отменить настройку','Cancel setup'));h.setIcon(cancel,'x');

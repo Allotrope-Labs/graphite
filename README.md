@@ -103,6 +103,8 @@ P.S. Once all three tracks reach 100%, they merge to unlock the next allotropes:
 
 ## First three minutes
 
+Finish setup and choose your paper. **Let’s do it!** adds the built-in `Welcome to Graphite!.graphite` tutorial to the vault root and opens it offline. **Continue** opens your existing tutorial with your edits intact. To skip it, select **I’m good → I’m pretty sure**. You can [add it later](docs/GUIDE.md#getting-started) under **Guides & setup**.
+
 1. Write a word or a small diagram with a pen or mouse. A pause lets the field engine compile nearby strokes into an editable field.
 2. Use **Transform** to move it, **Scissors** to split it, or **Paperclip** to connect it to another field. The actions use ordinary selection gestures; a lasso is not needed.
 3. Hold the pen tip still and press to open the Pie Menu. Hold `F9` and move to pan, use `Ctrl` + wheel to zoom, and press `Esc` to cancel.
@@ -175,7 +177,7 @@ Some drivers deliver no new browser event when the tip stays still and pressure 
 | Access | What 0.21.1 does |
 | --- | --- |
 | Account, telemetry, advertising, cloud | None required; no analytics or ad client. |
-| Network | Online extras are off by default. With permission, Graphite checks public news and funding JSON on Cloudflare Pages, using GitHub Raw as a fallback, and caches it locally. No drawing data is sent. External links open in the browser. Rendered Markdown, sync and BRAT have their own network behaviour. |
+| Network | **Network settings → Allow network access** is off by default. Setup step five lets the user choose; **Finish with recommended settings** enables updates after setup is saved. If enabled, Graphite checks `news.json`, `funding.json` and `founders.json` at startup and every 15 minutes via Cloudflare Pages, falling back to GitHub Raw. It caches all three locally. The handwritten Hall of Fame appears as a separate layer. Graphite never uploads your drawings or downloads a replacement tutorial. External links open in the browser. Rendered Markdown, sync and BRAT have their own network behaviour. |
 | Vault | Reads drawings for indexing, renders linked notes, saves drawings, updates references and keeps recovery copies under the vault configuration directory. |
 | Local filesystem | The built-in desktop adapter can read vault files by absolute path for indexing and storage. Device settings can live in app-local storage. Windows compilation may use `%TEMP%`. |
 | Clipboard and downloads | User-initiated copying and export. Review reports before sharing. |

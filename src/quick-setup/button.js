@@ -5,7 +5,8 @@ const {playMenuPageTransition,finishMenuPageTransition}=require('../menu-motion'
 function available(view) {
   return !!(view.ready && !view.closing && view.file && view.file===view.loadedFile && view.documentLoaded &&
     view.plugin.settings.onboardingState==='completed' && view.plugin.settings.quickSetupEnabled && !view.plugin.unloading &&
-    !view.session?.readOnly && !view.session?.conflict && !view.storageBusy && !view.setupScreen && !view.plugin.settingsStore?.readOnly &&
+    view.plugin.settings.tutorialOffer!=='pending' && view.plugin.settings.tutorialOffer!=='waiting' &&
+    !view.session?.readOnly && !view.session?.conflict && !view.storageBusy && !view.setupScreen && !view.tutorialOffer && !view.plugin.settingsStore?.readOnly &&
     !view.plugin.settingsInputGates?.has(view.svg?.ownerDocument) &&
     !view.splashScreen?.blocksInput && !view.splashInputGate?.blocked);
 }

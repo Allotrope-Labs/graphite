@@ -90,7 +90,7 @@ class MarkdownEmbedRenderer {
     host.addEventListener("focusin", () => { if (!this.hasContact) this.focusReading(item, { keyboard: false }); });
     this.items.set(embed.id, item); if (this.reading) this.readingObserver?.observe(foreign); return item;
   }
-  sync(preview = this.preview, cameraBox = null, geometryChanged = true) {
+  sync(preview = this.preview, cameraBox = null, geometryChanged = true, cameraOnly = false) {
     if (this.closed) return;
     const previousPreview = this.preview;
     this.preview = preview;
@@ -105,6 +105,7 @@ class MarkdownEmbedRenderer {
     }
     const document = this.view.engine.document, viewport = readingViewport || cameraBox || this.viewport(), keep = new Set();
     const records = this.draft ? document.markdownEmbeds.filter(embed => !embed.ownerStrokeIds.some(id => this.draft.ownerStrokeIds.includes(id))).concat(this.draft) : document.markdownEmbeds;
+    const scrolling = cameraOnly && !this.pendingRefresh && !this.pendingResolution && !this.reading && !this.draft && !this.foldPreview && !preview && !previousPreview;
     for (const embed of records) {
       const owner = this.view.engine.embeds.owner(embed), basePolygon = rectanglePolygon(owner); if (!basePolygon) continue;
       if (this.view.isStrokeVisible?.(owner) === false) continue;
@@ -116,6 +117,12 @@ class MarkdownEmbedRenderer {
       if (!readingAnchor && !overlaps(bounds(fold ? rectPolygon(fold.open ? fold.expanded : fold.collapsed) : polygon), viewport)) continue;
       if (defer && this.items.has(embed.id)) { keep.add(embed.id); continue; }
       keep.add(embed.id); const item = this.items.get(embed.id) || this.create(embed, owner), previous = item.embed;
+      // Scrolling only changes viewport membership. Keep the existing HTML,
+      // caption and SVG frame; still update masks, arrivals and departures.
+      if (scrolling && item.document === document && item.revision === this.revision && item.source === this.view.file?.path &&
+          previous === embed && item.owner === owner && !item.foldMotion && !item.foldGeometry?.preview &&
+          !!fold === !!item.foldGeometry && (!fold || item.frameOwnerPath === this.view.strokePaths.get(owner.id)) &&
+          item.basePolygon?.every((p, i) => p.x === basePolygon[i].x && p.y === basePolygon[i].y)) continue;
       item.owner = owner; item.embed = embed; item.polygon = polygon; item.basePolygon = basePolygon;
       // Small saved frames get a moderately wider logical page, not a hidden
       // viewport. This is independent of canvas zoom and keeps larger notes at
@@ -188,7 +195,15 @@ class MarkdownEmbedRenderer {
     if (this.hasContact && !fresh) { this.pendingResolution = true; return; }
     for (const entry of item ? [item] : this.items.values()) {
       const box = entry.textBox; if (!box) continue;
-      this.surface.sync(entry);
+      // A zoom changes the non-scaling frame width, not the paper polygon,
+      // its paint or the owner path. place() handles those on model updates.
+      if (!item && entry.frame) {
+        if (entry.frameOwnerPath !== this.view.strokePaths.get(entry.owner.id) || this.isReading(entry)) this.surface.sync(entry);
+        else if (entry.surfaceZoom !== this.view.zoom) {
+          this.stack.sync(entry);
+          this.surface.updateZoom(entry);
+        }
+      }
       // Chromium can magnify foreignObject's composited HTML at its old raster
       // scale. CSS zoom paints glyphs at the projected screen size; the inverse
       // SVG scale preserves the saved logical layout, scroll units and geometry.

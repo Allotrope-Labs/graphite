@@ -6,6 +6,7 @@ const {makeView}=require('./view-fixture');
 const {fakeVault}=require('./fixtures/storage/vault');
 const {GraphiteEngine}=require('../engine');
 const {SettingsStore}=require('../src/settings/store');
+const {createSettingFixture}=require('./settings-control-fixture');
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 function setup({fail=false,completed=false}={}){
   let disk=completed?{onboardingState:'completed'}:{};const events=[];
@@ -29,7 +30,7 @@ async function openWelcome(saved=null){
   const {coordinator,plugin}=setup(),{doc,parent,advance}=fixture();
   const target={plugin,leaf:{},contentEl:parent,file:{path:'A.graphite'}};
   plugin.app.workspace={activeLeaf:target.leaf};plugin.settings=plugin.settingsStore.confirmed;
-  coordinator.ui={screen:mountScreen,setIcon(){}};
+  coordinator.ui={screen:mountScreen,setIcon(){},Setting:createSettingFixture(doc)};
   coordinator.storage.read=async()=>saved;
   await coordinator.initialize();coordinator.defer(target,target.file);
   return {coordinator,target,doc,advance};
@@ -65,6 +66,99 @@ test('a saved draft on the welcome page resumes immediately with its existing ch
   coordinator.destroy();
 });
 
+test('welcome has no network switch and explains that recommendations enable updates',async()=>{
+  const {coordinator,target,advance}=await openWelcome();advance(300);
+  expect(target.setupScreen.welcome.querySelector('.graphite-welcome-network')).toBeFalsy();
+  expect(/(?:сети|network access)/i.test(target.setupScreen.recommendNote.textContent)).toBe(true);
+  expect(coordinator.store.confirmed.onlineContentEnabled).toBe(false);
+  expect(target.setupScreen.draft.commit(false,true).patch).not.toHaveProperty('onlineContentEnabled');
+  target.setupScreen.contentEl.append=(...nodes)=>nodes.forEach(node=>target.setupScreen.contentEl.appendChild(node));
+  target.setupScreen.draft.step=4;target.setupScreen.render(false);
+  expect(target.setupScreen.page.querySelectorAll('.setting-item-name').map(node=>node.textContent)
+    .some(text=>text==='Разрешить доступ к сети'||text==='Allow network access')).toBe(true);
+  expect(target.setupScreen.page.querySelectorAll('.checkbox-container')).toHaveLength(2);
+  expect(target.setupScreen.page.querySelectorAll('.graphite-development-label')).toHaveLength(1);
+  coordinator.destroy();
+});
+
+function tutorialHarness(disk={onboardingState:'completed',tutorialOffer:'waiting'}){
+  const {plugin}=setup({completed:true}),workspace=plugin.app.workspace={};
+  const store=plugin.settingsStore=new SettingsStore({initial:disk,read:async()=>disk,write:async data=>{disk=data;},onChange:value=>{plugin.settings=value;}});
+  plugin.updateSettings=(...args)=>store.update(...args);
+  plugin.settings=store.confirmed;
+  const coordinator=plugin.onboardingCoordinator=new OnboardingCoordinator(plugin,{setIcon(){}},{});
+  let opens=0;
+  plugin.tutorialFiles={offer:async()=>({path:'Welcome to Graphite!.graphite',existing:false,accept:async()=>{opens++;}})};
+  function pane(id,initialized){
+    const {doc,parent}=fixture();
+    const v=view(id,{path:id+'.graphite'});v.leaf={view:v};workspace.activeLeaf=v.leaf;
+    Object.assign(v,{ready:true,plugin,app:plugin.app,documentLoaded:true,loadedFile:v.file,engine:{document:{canvasModeStored:initialized}},
+      contentEl:parent,scrollEl:doc.createElement('div'),bottomBar:doc.createElement('div'),syncQuickSetup:()=>coordinator.tutorial.sync(v)});
+    v.syncQuickSetup();return v;
+  }
+  return {plugin,coordinator,store,pane,disk:()=>disk,opens:()=>opens};
+}
+
+test('offer waits for paper and splash exit, follows the active drawing, and survives restart until a deliberate second decline',async()=>{
+  const h=tutorialHarness(),v=h.pane('blank',false);
+  expect(v.tutorialOffer).toBeUndefined();
+  v.splashScreen={blocksInput:true};v.engine.document.canvasModeStored=true;v.syncQuickSetup();
+  expect(v.tutorialOffer).toBeUndefined();v.splashScreen.blocksInput=false;v.syncQuickSetup();
+  const card=v.tutorialOffer;await card.ready;
+  expect(h.disk().tutorialOffer).toBe('pending');expect(v.bottomBar.inert).toBe(true);
+  expect(require('../src/quick-setup/button').available(v)).toBe(false);
+  expect(card.containerEl.emit('keydown',{key:'Escape'}).defaultPrevented).toBe(true);
+  card.containerEl.click();card.no.click();expect(card.armed).toBe(true);
+  expect(h.disk().tutorialOffer).toBe('pending');expect(h.opens()).toBe(0);
+  const other=h.pane('other',false);await other.tutorialOffer.ready;
+  expect(card.closed).toBe(true);expect(v.tutorialOffer).toBeNull();expect(other.tutorialOffer.armed).toBeFalsy();
+  h.coordinator.destroy();expect(other.tutorialOffer).toBeNull();
+  const resumed=tutorialHarness(h.disk()),active=resumed.pane('next',false),screen=active.tutorialOffer;
+  await screen.ready;screen.no.click();expect(active.tutorialOffer).toBe(screen);
+  screen.no.click();await resumed.coordinator.tutorial.decision;
+  expect(active.tutorialOffer).toBeNull();expect(resumed.disk().tutorialOffer).toBe('done');expect(resumed.opens()).toBe(0);
+  expect(resumed.pane('later',true).tutorialOffer).toBeUndefined();resumed.coordinator.destroy();
+});
+
+test('an older inked page needs no paper prompt; failed promotion and opening never cause a second installation',async()=>{
+  const h=tutorialHarness(),vault=h.plugin.app.vault=fakeVault();
+  const {NAME}=require('../src/onboarding/tutorial-asset');
+  const data=await Bun.file(require('path').resolve(__dirname,'../resources/data',NAME)).bytes();
+  const {TutorialFiles}=require('../src/onboarding/tutorial-files');
+  h.plugin.tutorialFiles=new TutorialFiles(h.plugin,()=>data);
+  const workspace=h.plugin.app.workspace;
+  workspace.getLeavesOfType=()=>[];
+  workspace.getLeaf=()=>({openFile:async()=>{throw Error('tab closed');}});
+  const write=h.store.write;h.store.write=async()=>{throw Error('disk full');};
+  const v=h.pane('legacy',false);v.engine.hasContent=()=>true;v.syncQuickSetup();
+  const screen=v.tutorialOffer;
+  try{
+    await screen.ready;
+    expect(h.disk().tutorialOffer).toBe('waiting');expect(screen.plan.existing).toBe(false);
+    h.store.write=write;screen.yes.click();await h.coordinator.tutorial.decision;await screen.ready;
+    expect(screen.plan.existing).toBe(true);expect(h.disk().tutorialOffer).toBe('pending');
+    const file=vault.files.get(NAME);expect(file.data).toEqual(data);
+    let opened;workspace.getLeaf=()=>({openFile:async next=>{opened=next;}});
+    screen.yes.click();await h.coordinator.tutorial.decision;
+    expect(opened).toBe(file);expect(vault.files.size).toBe(1);expect(vault.writes).toEqual([]);
+    expect(h.disk().tutorialOffer).toBe('done');expect(v.engine.document.canvasModeStored).toBe(false);
+  }finally{h.coordinator.destroy();}
+});
+
+test('a failed open or settings write leaves the offer recoverable; one action per click sequence',async()=>{
+  const h=tutorialHarness(),v=h.pane('existing',true),screen=v.tutorialOffer;
+  await screen.ready;let count=0;
+  screen.plan.accept=async()=>{count++;throw Error('open failed');};
+  screen.yes.click();screen.yes.click();await h.coordinator.tutorial.decision;await screen.ready;
+  expect(count).toBe(1);expect(screen.message.textContent).toContain('open failed');expect(h.disk().tutorialOffer).toBe('pending');
+  const write=h.store.write;h.store.write=async()=>{throw Error('disk full');};
+  screen.no.click();screen.no.click();await h.coordinator.tutorial.decision;await screen.ready;
+  expect(screen.closed).toBeFalsy();expect(h.disk().tutorialOffer).toBe('pending');
+  h.store.write=write;screen.yes.click();await h.coordinator.tutorial.decision;
+  expect(h.opens()).toBe(1);expect(h.disk().tutorialOffer).toBe('done');expect(screen.closed).toBe(true);
+  h.coordinator.destroy();
+});
+
 test('pending views share one owner, transfer and release only current files',async()=>{
   const {coordinator,events}=setup(),file={path:'A.graphite'},a=view('a',file),b=view('b',file);
   expect(coordinator.defer(a,file)).toBe(true);expect(coordinator.defer(b,file)).toBe(true);
@@ -74,6 +168,7 @@ test('pending views share one owner, transfer and release only current files',as
   coordinator.draft.edit({beginnerMode:false});
   expect(await coordinator.finish(b,false)).toBe(true);
   expect(coordinator.required).toBe(false);expect(a.documentLoaded).toBe(true);expect(b.documentLoaded).toBe(true);
+  expect(coordinator.store.confirmed.tutorialOffer).toBe('waiting');
   expect(stale.resumed).toBeUndefined();
 });
 
@@ -99,6 +194,7 @@ for(const recommended of [false,true])test(`completion waits for card exit and f
   await leaving.promise;
   expect(plugin.settingsStore.confirmed.onboardingState).toBe('completed');
   expect(plugin.settingsStore.confirmed.pressureSource).toBe(recommended?'native':'pointer');
+  expect(plugin.settingsStore.confirmed.onlineContentEnabled).toBe(recommended);
   expect(coordinator.required).toBe(true);expect(target.resumed).toBeUndefined();expect(flourishing).toBe(false);
   left.resolve();await drawing.promise;
   expect(target.resumed).toBeUndefined();expect(screen.closed).toBeFalsy();
@@ -126,6 +222,7 @@ test('finishing a replay keeps the loaded document and does not queue another ti
   expect(events.filter(([event])=>['leave','flourish'].includes(event))).toEqual([['leave','a'],['flourish','a']]);
   expect(target.engine.document).toBe(document);expect(target.resumed).toBeUndefined();expect(target.focused).toBe(true);
   expect(plugin.settingsStore.confirmed.menuSide).toBe('left');expect(plugin.settingsStore.confirmed.quickSetupEnabled).toBe(false);
+  expect(plugin.settingsStore.confirmed.tutorialOffer).toBe('done');
   expect(coordinator.quickTip.pending).toBe(false);
 });
 

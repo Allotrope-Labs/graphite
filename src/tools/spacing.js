@@ -127,7 +127,10 @@ class SpacingTool {
     const { start, session } = gesture;
     if (!this.guides) this.guides = new SpacingGuides(this.host, start);
     this.guides.update(session);
-    if (session.direction) this.host.renderTransformPreview(session);
+    if (session.direction) {
+      this.host.renderTransformPreview(session);
+      this.view.foundersLayer?.preview(session);
+    }
   }
 
   destroy() { this.cancelGesture(); }

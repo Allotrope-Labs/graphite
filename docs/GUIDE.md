@@ -8,15 +8,45 @@ The first drawing in a new vault opens a welcome screen. Choose **Start setup**
 for five steps: pen and tablet, writing aids and paper, appearance, menu placement,
 and optional online content. Select **Let’s go!** at the end, or **Finish with
 recommended settings** on the welcome screen or at any step.
-Recommendations keep your choices and select Windows Native on Windows if you
-haven't picked a pressure source. Online options start off and make no downloads.
+Recommendations keep your choices, select Windows Native on Windows if you
+haven't picked a pressure source, and enable network access for fresh news and
+funding totals. Use step five to choose network access yourself.
 If you close the tab, Graphite saves your progress locally and resumes on the same
 step. Settings take effect when you finish. Existing vaults skip the wizard.
 
-Try **Быстрая настройка** above the zoom indicator while you write. A one-time
-hint points to this button as soon as your first canvas is ready. Use **Я готов → Уверен?**
-to hide it. Under **Гайды и начало работы** in Graphite settings you can bring
-the button back or run setup again. See the [settings guide](SETTINGS.md).
+### Try the tutorial
+
+After setup, choose your paper if prompted. The tutorial offer waits for your
+answer, even if you switch tabs or restart Obsidian. `Esc` and clicks outside
+the card leave it open.
+
+- **Let’s do it!** adds `Welcome to Graphite!.graphite` to the vault root and
+  opens it in a new tab. If the name is taken, Graphite tries `Welcome to Graphite! (1).graphite`, then `(2)` and so on.
+- **Continue** opens a recognised tutorial, including a numbered copy, with your edits intact.
+- **I’m good → I’m pretty sure** skips the tutorial. Running setup again doesn’t repeat the offer.
+
+To install it later or start over, go to **Guides & setup → Add or overwrite
+the tutorial file → Review…**. Check the filename. To replace an installed
+tutorial, close its tabs and confirm **Overwrite**. This replaces your edits
+with the bundled page. Graphite keeps a [recovery copy](format/README.md#drawing-recovery).
+A matching name alone never authorises replacement.
+
+Try **Quick setup** above the zoom indicator while you write. A one-time hint
+points to this button when the canvas is ready. Use **I’m ready → Ready to hide it?**
+to hide it. **Guides & setup** lets you bring it back or run setup again.
+
+### Optional network access
+
+Step five and **Network settings → Allow network access** let you choose whether
+to enable updates. **Finish with recommended settings** on the welcome screen or
+any setup step enables updates for news, funding totals and the Hall of Fame. Requests begin
+only after the settings are saved. Finishing with **Let’s go!** keeps your choice
+from step five. With network access enabled, Graphite checks all three feeds
+at startup and every 15 minutes, using Cloudflare Pages first and GitHub
+Raw as a fallback. Turning it off stops requests and keeps the cached data.
+The Hall of Fame is a separate layer below the last divider and never writes to the sheet.
+The tutorial is built into Graphite and works offline. **Update tutorial pages
+automatically** is disabled and marked **In development**.
 
 ### On the canvas
 

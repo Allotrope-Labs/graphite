@@ -141,6 +141,82 @@ test('camera stamps are consumed once; visible paths and pins beat the budget, r
   scheduler.cancelWindowWork();
 });
 
+test('smooth navigation reuses complete overscan only until a pin, edit or camera boundary',()=>{
+  const v=scene(),scheduler=v.viewportScheduler,ink=scheduler.ink;
+  scheduler.mode='auto';v.viewportDiagnostics=false;v.wheelScroll={};
+  v.renderFrames={period:16,time:0};v.flashcards.requestViewport=()=>{};
+  const box={minX:0,maxX:400,minY:0,maxY:100};
+  function move(x){
+    v.cameraStamp=v.renderFrames.time+=16;
+    box.minX=x;box.maxX=x+400;v.syncNodeWindow(box);
+    for(const r of ink.index.query(box))expect(v.strokePaths.has(r.stroke.id)).toBe(true);
+    return ink.lastPlan;
+  }
+  try{
+    const first=move(0);expect(move(20)===first).toBe(true);
+    const unpin=ink.pin('selection',['s699']);move(25);expect(v.strokePaths.has('s699')).toBe(true);unpin();
+    const next=move(30);expect(move(45)===next).toBe(true);
+    ink.relocate([ink.records.get('s1').stroke],s=>v.strokeWidth(s));
+    const edited=move(46);expect(edited?.fine).toBe(true);expect(edited===next).toBe(false);
+    expect(move(130)===edited).toBe(false);
+    for(const x of [180,6900,6950,7000,7030,250,10])move(x);
+    v.renderFrames.time+=600;move(10);expect(v.strokePaths.has('s699')).toBe(false);
+  }finally{scheduler.cancelWindowWork();}
+});
+
+test('idle slots fill compact sparse sheets incrementally and stop on input, hiding or replacement',()=>{
+  const v=scene(),scheduler=v.viewportScheduler,ink=scheduler.ink;
+  const jobs=new Set(),win={requestIdleCallback(fn){jobs.add(fn);return fn;},cancelIdleCallback(fn){jobs.delete(fn);}};
+  const idle=()=>{const fn=jobs.values().next().value;jobs.delete(fn);fn({timeRemaining:()=>5});};
+  scheduler.mode='auto';v.viewportDiagnostics=false;v.renderFrames={win,period:8};
+  v.scrollEl.clientWidth=400;v.scrollEl.clientHeight=100;
+  const initial=v.strokePaths.size,first=v.strokePaths.get('s0');
+  try{
+    scheduler.warmWhenIdle(v);v.wheelScroll={};idle();expect(v.strokePaths.size).toBe(initial);
+    v.wheelScroll=null;scheduler.warmWhenIdle(v);v.scrollEl.clientHeight=0;idle();
+    expect(jobs.size).toBe(0);expect(v.strokePaths.size).toBe(initial);
+    v.scrollEl.clientHeight=100;scheduler.warmWhenIdle(v);idle();
+    expect(v.strokePaths.size).toBeGreaterThan(initial);expect(v.strokePaths.size).toBeLessThanOrEqual(initial+16);
+    scheduler.cancelWindowWork();expect(jobs.size).toBe(0);
+    scheduler.warmWhenIdle(v);for(let n=0;n<100&&jobs.size;n++)idle();
+    expect(ink.resident).toBe(true);expect(v.strokePaths.size).toBe(700);expect(jobs.size).toBe(0);
+    const last=v.strokePaths.get('s699');v.syncNodeWindow({minX:12200,minY:0,maxX:12600,maxY:100});
+    expect(v.strokePaths.get('s699')===last).toBe(true);expect(v.strokePaths.get('s0')===first).toBe(true);
+    expect(v.pathCache.size).toBe(v.strokePaths.size);
+    ink.characters=4000001;expect(scheduler.resident()).toBe(false);scheduler.warmWhenIdle(v);expect(jobs.size).toBe(0);
+  }finally{scheduler.cancelWindowWork();}
+});
+
+test('a fragmented free canvas warms comments as ordinary SVG without losing visibility or rebuilding on return',()=>{
+  const v=makeView(),d=v.engine.document,jobs=new Set();
+  for(let i=0;i<207;i++){
+    const x=i*36,stroke=d.createStroke([{x,y:10},{x:x+14,y:20}],{id:`mixed${i}`});
+    if(i===206)stroke.comment=true;
+    d.addNode({id:`group${i}`,kind:'drawing',bbox:{minX:x,minY:10,maxX:x+14,maxY:20},strokes:[stroke]});
+  }
+  d.rebuildIndexesAndGrid();v.viewportMode='auto';v.viewportDiagnostics=false;v.zoom=1;
+  v.scrollEl.clientWidth=400;v.scrollEl.clientHeight=100;v.commentVisibility=false;
+  const box={minX:0,maxX:400,minY:0,maxY:100};
+  v.flashcards.layout=()=>({box,scroll:{},left:0,top:0});
+  v.renderFrames={period:8,win:{requestIdleCallback(fn){jobs.add(fn);return fn;},cancelIdleCallback(fn){jobs.delete(fn);}}};
+  v.renderAll();const scheduler=v.viewportScheduler;
+  try{
+    expect(scheduler.ink.special).toBe(1);expect(v.strokePaths.size).toBeLessThan(207);
+    for(let n=0;n<40&&jobs.size;n++){
+      const fn=jobs.values().next().value;jobs.delete(fn);fn({timeRemaining:()=>5});
+    }
+    expect(scheduler.resident()).toBe(true);expect(v.strokePaths.size).toBe(207);
+    const p=v.strokePaths.get('mixed206');expect(p.classList.contains('is-comment-hidden')).toBe(true);
+    v.syncNodeWindow({...box,minX:7200,maxX:7600});v.syncNodeWindow(box);
+    expect(v.strokePaths.get('mixed206')===p).toBe(true);expect(v.pathCache.size).toBe(207);
+    v.commentVisibility=true;v.refreshCommentVisibility();expect(p.classList.contains('is-comment-hidden')).toBe(false);
+    expect(jobs.size).toBe(0);
+    const node=d.nodes[0];
+    for(let i=207;i<1202;i++)scheduler.ink.add(node,d.createStroke([{x:i,y:0}],{id:`added${i}`}),i,()=>2);
+    expect(scheduler.resident()).toBe(false);
+  }finally{scheduler.cancelWindowWork();}
+});
+
 test('a tile miss cannot consume the SVG continuation or its eviction wake-up',()=>{
   const {InkTiles,tilesFor}=require('../src/ink-tiles'),{RenderFrames}=require('../src/render-frames');
   const v=scene(),scheduler=v.viewportScheduler,ink=scheduler.ink;

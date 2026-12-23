@@ -9,6 +9,7 @@ const CATEGORIES = Object.freeze([
   ["alternative",tr("Меню фигур", "Shape menus"),"shapes"],
   ["ergonomics",tr("Распознавание", "Recognition"),"wand-2"], ["calibration",tr("Калибровка", "Calibration"),"scan-line",true],
   ["system",tr("Оборудование", "Hardware"),"cpu"], ["vdb",tr("Поля и VDB", "Fields & VDB"),"grid"], ["storage",tr("Хранение и перенос", "Storage & transfer"),"hard-drive"],
+  ["network",tr("Сетевые настройки", "Network settings"),"globe"],
   ["guides",tr("Гайды и начало работы", "Guides & setup"),"book-open"]
 ].map(([id,label,icon,beta=false]) => Object.freeze({id,label,icon,beta})));
 /** @typedef {{id:string,category:string,label:string,description:string,default:*,type:string,
@@ -29,7 +30,7 @@ setting("scratchSensitivity","controls",tr("Чувствительность р�
 setting('beginnerMode','controls',tr("Режим новичка", "Beginner mode"),tr("Контекстные подсказки на холсте.", "Show tips for what you’re doing on the canvas."),true);
 setting('menuSide','controls',tr("Сторона новых меню", "Menu side"),tr("Расположение индикаторов и меню штрихов.", "Choose where stroke indicators and menus appear."),'right',{options:{left:tr("Слева", "Left"),right:tr("Справа", "Right")}});
 setting('quickSetupEnabled','guides',tr("Включить быстрые настройки", "Show Quick setup"),tr("Кнопка над индикатором масштаба.", "Show a button above the zoom indicator."),false);
-setting('onlineContentEnabled','guides',tr('Расширенный онлайн-контент','Online extras'),tr('Обновлять новости и суммы сборов через Cloudflare Pages, при сбое — через GitHub Raw.','Update news and funding totals via Cloudflare Pages, with GitHub Raw as a fallback.'),false);
+setting('onlineContentEnabled','network',tr('Разрешить доступ к сети','Allow network access'),tr('Обновлять новости, суммы сборов и Зал славы через Cloudflare Pages, при сбое — через GitHub Raw.','Update news, funding totals and the Hall of Fame via Cloudflare Pages, with GitHub Raw as a fallback.'),false);
 setting('canvasCursorStyle','appearance',tr("Курсор холста", "Canvas cursor"),tr("Вид указателя при письме и перемещении.", "Choose a pointer for writing and panning."),'crosshair',
   {options:{crosshair:tr("Перекрестие", "Crosshair"),'hollow-dot':tr("Полая точка", "Hollow dot"),'filled-dot':tr("Заполненная точка", "Solid dot"),none:tr("Без курсора", "Hidden")}});
 setting("smoothScroll","controls",tr("Плавная прокрутка", "Smooth scrolling"),tr("Инерционная прокрутка колёсиком.", "Let the canvas glide when you scroll with the mouse wheel."),true);

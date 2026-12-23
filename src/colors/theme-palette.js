@@ -50,7 +50,7 @@ function themePalette(element) {
 function themeKey(element) {
   const style = element.ownerDocument.defaultView.getComputedStyle(element);
   return JSON.stringify([themePalette(element).map(item => [item.hex, item.missing]), style.color, style.backgroundColor, style.fontFamily, style.fontSize,
-    ...["--background-primary", "--background-secondary", "--background-modifier-border", "--tag-color", "--tag-background", "--link-color", "--text-accent"]
+    ...["--background-primary", "--background-secondary", "--background-modifier-border", "--tag-color", "--tag-background", "--link-color", "--graphite-link-color", "--text-accent"]
       .map(name => style.getPropertyValue(name))]);
 }
 module.exports = { resolveColor, resolveCSSColor, themePalette, themeCSS, invalidateThemeColors, themeKey };

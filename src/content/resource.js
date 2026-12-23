@@ -7,7 +7,7 @@ const REQUEST_TIMEOUT = 15 * 1000;
 function resourceUrl(base, name) {
   if (!base) return null;
   const url = new URL(base);
-  if (url.protocol !== 'https:' || url.origin !== base || !['funding','news'].includes(name)) throw Error('Expected a Cloudflare Pages HTTPS origin without a trailing slash');
+  if (url.protocol !== 'https:' || url.origin !== base || !['funding','news','founders'].includes(name)) throw Error('Expected a Cloudflare Pages HTTPS origin without a trailing slash');
   return `${base}/data/${name}.json`;
 }
 
@@ -16,7 +16,7 @@ function resourceUrl(base, name) {
 async function download(url, signal) {
   const response = await fetch(url, {signal, redirect:'error', credentials:'omit', referrerPolicy:'no-referrer', cache:'no-cache'});
   if (response.status !== 200 || !response.body) throw Error(`HTTP ${response.status}`);
-  const limit = url.endsWith('/funding.json') ? 16384 : 262144;
+  const limit = url.endsWith('/funding.json') ? 16384 : url.endsWith('/founders.json') ? require('./founders').LIMIT : 262144;
   const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', {fatal:true});
   let bytes = 0, text = '';
   for (;;) {
@@ -51,7 +51,8 @@ async function fetchSnapshot(url, parse, current, signal, request = download) {
     try {
       const raw = await request(endpoint, attempt.signal);
       if (attempt.signal.aborted) throw Error('Timeout');
-      const feed = parse(raw);
+      const feed = await parse(raw,attempt.signal,current);
+      if(attempt.signal.aborted)throw Error('Cancelled');
       if (!feed || (!newer(feed,current) && JSON.stringify(feed) !== JSON.stringify(current)))
         throw Error('Invalid, outdated or conflicting snapshot');
       return feed;
@@ -67,9 +68,16 @@ async function fetchSnapshot(url, parse, current, signal, request = download) {
 // One instance per feed and vault, shared across all open leaves. A drawing
 // never supplies the origin, request parameters or a storage key.
 class Resource {
-  constructor(name, snapshot, parse, {app, base = origin, request = download, storage = vaultLocalStorage(app, `graphite-files:${name}:v1`)} = {}) {
+  constructor(name, snapshot, parse, {app, base = origin, request = download, validate, storage = vaultLocalStorage(app, `graphite-files:${name}:v1`)} = {}) {
     this.parse = parse;
     this.value = parse(snapshot);
+    if(validate)this.parse=async(raw,signal,current)=>{
+      const feed=parse(raw);
+      if(!feed)return null;
+      if(current&&feed.revision<=current.revision)return feed;
+      await validate(feed,signal);
+      return feed;
+    };
     this.listeners = new Set();
     this.request = request;
     this.storage = storage;
@@ -81,7 +89,7 @@ class Resource {
   async restore() {
     try {
       const saved = await this.storage.read();
-      const feed = this.parse(saved?.feed);
+      const feed = await this.parse(saved?.feed,undefined,this.value);
       if (!feed || feed.revision < this.value.revision || this.closed) return;
       // Only restore content. Each plugin session starts with a fresh check.
       this.publish(feed);

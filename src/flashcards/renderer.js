@@ -411,7 +411,11 @@ class FlashcardRenderer {
       }
       item.geometry = geometry;
       const width = Math.max(.01, item.crop.maxX - item.crop.minX), height = Math.max(.01, item.crop.maxY - item.crop.minY);
-      const desired = this.view.zoom * Math.min(this.win.devicePixelRatio || 1, 1.5);
+      // The SVG already scales both surfaces together during a smooth zoom.
+      // Reallocate only for a substantial change, then use the exact final
+      // scale on commit. Keep the requested scale distinct from the pixel cap.
+      let desired = this.view.zoom * Math.min(this.win.devicePixelRatio || 1, 1.5);
+      if (this.view.zoomPreview && old && desired >= item.zoom * .65 && desired <= item.zoom * 1.4) desired = item.zoom;
       const nextScale = item.zoom === desired && item.scale > 0 ? item.scale : desired;
       item.zoom = desired;
       plans.push({ item, width, height, scale: nextScale, open: open && !transition });

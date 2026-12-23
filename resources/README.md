@@ -1,6 +1,14 @@
-# README funding banner
+# Bundled content
 
-[Graphite-Resources](https://github.com/DM-13-Prod/Graphite-Resources) publishes the public snapshots in `data/`. Graphite reads `funding.json` and `news.json` from Cloudflare Pages, falling back to the same files on GitHub Raw (`main`) if a check fails. The installed plugin compares revisions across bundled and cached snapshots, so a newer correction can lower a total even offline.
+`bun run build` and `bun run build:release` work offline. `bun run sync:content` refreshes news and funding only. The bundled `founders.json` is the fixed ink baseline of tutorial v1. The installed plugin checks `funding.json`, `news.json` and `founders.json` only with per-vault permission, using Cloudflare Pages first and GitHub Raw as a fallback. It compares revisions across bundled and cached snapshots, so a newer correction can lower a total even offline.
+
+## Welcome tutorial
+
+`data/Welcome to Graphite!.graphite` is the Compact GRPH source for the tutorial embedded in `main.js`. Its `graphiteTutorial` marker (`id: graphite.welcome`, `version: 1`) is independent of the GRPH format, document schema and JSON revisions. The [public copy](https://github.com/DM-13-Prod/Graphite-Resources/tree/main/data) is a manual backup, never an update source. Only the three JSON feeds belong in the Pages deployment.
+
+The [packer](../scripts/pack-tutorial.js) takes an unmarked Compact drawing, preserves its geometry, compares the decoded trees apart from the marker, and refuses to overwrite an existing asset. Review the drawing and all embedded data before distribution. The source archive includes this asset; the installed plugin decodes it on explicit installation or confirmed replacement.
+
+## README funding banner
 
 [Sync funding banner](../.github/workflows/update-banner.yml) keeps a verified copy in `docs/assets/funding/` and refreshes the `?v=` cache keys in both languages. This runs hourly and on changes to the READMEs, importer or workflow on `master`. The query parameter does not pin the images to an old revision.
 

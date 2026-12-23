@@ -8,7 +8,15 @@ class StrokeLinkNavigation {
   constructor(view,svg) {this.view=view;this.svg=svg;this.frame=null;this.motion=null;this.highlight=null;this.highlightFrame=null;this.hideTimer=null;}
   window() {return this.view.svg.ownerDocument.defaultView;}
   viewport() {
-    const v=this.view,rect=v.svg.getBoundingClientRect(),el=v.scrollEl,scroll=el.getBoundingClientRect();
+    const v=this.view,el=v.scrollEl;
+    // During the approach, don't force layout just after the camera write.
+    // Use the client area (excluding scrollbars) for the visibility test.
+    const camera=this.motion&&v.cameraLayout(),state=v.cameraState;
+    if(camera&&state?.scroll){
+      const {minX,minY}=camera.box;
+      return {minX,minY,maxX:minX+state.width/v.zoom,maxY:minY+state.height/v.zoom};
+    }
+    const rect=v.svg.getBoundingClientRect(),scroll=el.getBoundingClientRect();
     const minX=v.canvasOrigin.x+(scroll.left+(el.clientLeft||0)-rect.left)/v.zoom;
     const minY=v.canvasOrigin.y+(scroll.top+(el.clientTop||0)-rect.top)/v.zoom;
     return {minX,minY,maxX:minX+el.clientWidth/v.zoom,maxY:minY+el.clientHeight/v.zoom};
@@ -62,13 +70,9 @@ class StrokeLinkNavigation {
     if(this.visible(box)){this.showHighlight(targets);return true;}
     v.pauseNavigationWork();
     const {start,target}=this.cameraPath(box);
-    const index=v.viewportScheduler?.ink;
-    if(index){
-      const b=this.viewport(),x=(target.x-start.x)/v.zoom,y=(target.y-start.y)/v.zoom;
-      this.release=index.pinWindow({minX:b.minX+x,minY:b.minY+y,maxX:b.maxX+x,maxY:b.maxY+y});
-      v.syncNodeWindow(b);
-    }
-    if(v.motionQuery?.matches||v.smoothScroll===false){v.setCameraScroll(target.x,target.y);this.arrived();this.showHighlight(targets);v.resumeNavigationWork();return true;}
+    // The highlight uses model bounds. Pinning the destination would mount a
+    // second SVG window synchronously and block tile coverage along the route.
+    if(v.motionQuery?.matches||v.smoothScroll===false){v.setCameraScroll(target.x,target.y);this.showHighlight(targets);v.resumeNavigationWork();return true;}
     const origin={...v.canvasOrigin},zoom=v.zoom;
     const win=this.window(),duration=Math.min(650,Math.max(300,250+Math.hypot(target.x-start.x,target.y-start.y)*.12));
     const motion=this.motion={id,started:win.performance.now(),duration,start,target,targets,box,highlighted:false,document:v.engine.document};
@@ -85,14 +89,15 @@ class StrokeLinkNavigation {
       if(!motion.highlighted&&(elapsed>=duration-225&&this.visible(box)||p===1)) {
         motion.highlighted=true;this.showHighlight(targets);
       }
-      if(p===1){this.motion=null;this.arrived();v.resumeNavigationWork();}
-      else this.frame=win.requestAnimationFrame(step);
+      if(p===1){this.motion=null;v.resumeNavigationWork();}
+      else this.frame=v.requestRenderFrame('camera',step);
     };
-    this.frame=win.requestAnimationFrame(step);return true;
+    this.frame=v.requestRenderFrame('camera',step);return true;
   }
   reserve(box) {
     const v=this.view,zoom=v.zoom,scroll=v.scrollEl;
     const halfWidth=scroll.clientWidth/(2*zoom),halfHeight=scroll.clientHeight/(2*zoom);
+    const width=v.surfaceWidth,height=v.surfaceHeight;
     let left=scroll.scrollLeft-v.cameraOffset.x,top=scroll.scrollTop-v.cameraOffset.y;
     if(v.engine.document.canvas.mode==="free-dots") {
       const growX=Math.max(0,Math.ceil((v.canvasOrigin.x+200+halfWidth-box.minX)/1200))*1200;
@@ -102,7 +107,7 @@ class StrokeLinkNavigation {
       v.surfaceWidth=Math.max(v.surfaceWidth,box.maxX-v.canvasOrigin.x+halfWidth+600);
     }
     v.surfaceHeight=Math.max(v.surfaceHeight,box.maxY-v.canvasOrigin.y+halfHeight+600);
-    v.updateCanvasViewport();v.setCameraScroll(left,top);
+    if(width!==v.surfaceWidth||height!==v.surfaceHeight){v.updateCanvasViewport();v.setCameraScroll(left,top);}
   }
   showHighlight(strokes) {
     this.clearHighlight();
@@ -113,7 +118,7 @@ class StrokeLinkNavigation {
       x:box.minX-pad,y:box.minY-pad,width:Math.max(.1,box.maxX-box.minX)+2*pad,height:Math.max(.1,box.maxY-box.minY)+2*pad,
       rx:3/v.zoom}));}
     // This layer must precede both compiled and wet ink, never cover the paths.
-    v.nodeGroup.parentNode.insertBefore(layer,v.nodeGroup);this.highlight=layer;
+    v.nodeGroup.parentNode.insertBefore(layer,v.inkTiles?.foreign||v.nodeGroup);this.highlight=layer;
     const win=this.window();
     if(v.motionQuery?.matches) {
       this.hideTimer=win.setTimeout(()=>this.clearHighlight(),500);
@@ -140,10 +145,8 @@ class StrokeLinkNavigation {
     if(this.hideTimer!==null)this.window().clearTimeout(this.hideTimer);this.hideTimer=null;
     this.highlight?.parentNode?.removeChild(this.highlight);this.highlight=null;
   }
-  arrived(){this.release?.();this.release=null;this.view.flashcards?.requestViewport?.();}
   cancel() {
-    if(this.release)this.arrived();
-    if(this.frame!==null)this.window().cancelAnimationFrame(this.frame);this.frame=null;
+    if(this.frame!==null)this.view.cancelRenderFrame(this.frame);this.frame=null;
     const active=this.motion;this.motion=null;
     this.clearHighlight();
     if(active)this.view.resumeNavigationWork();

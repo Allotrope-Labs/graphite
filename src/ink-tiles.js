@@ -1,4 +1,4 @@
-const {effectiveStrokeColor} = require('../engine/ink-style');
+const {assignedStrokeColor,effectiveStrokeColor} = require('../engine/ink-style');
 const {resolveColor} = require('./colors/theme-palette');
 
 const SIZE=512, PAD=2, RGBA=(SIZE+2*PAD)**2*4;
@@ -61,7 +61,7 @@ class TileCache {
 // Pack only coordinates used by the canonical path builder. In particular,
 // don't structured-clone recognition history or symbol source graphs. Yield
 // inside long strokes too, and never transfer the model's point storage.
-function* pack(records,base,view,tokenFor){
+function* pack(records,base,view,tokenFor,linkColor){
   const items=[];
   let count=0;
   for(const r of records)if(!r.stroke.symbol&&!r.stroke.arrow)count+=r.count;
@@ -69,7 +69,8 @@ function* pack(records,base,view,tokenFor){
   let n=0;
   for(const r of records){
     const s=r.stroke, value=effectiveStrokeColor(s), d=s.inkDynamics;
-    const color=value ? resolveColor(view.contentEl,value) : base;
+    const linked=view.linkVisualIds?.has(s.id)&&!assignedStrokeColor(s);
+    const color=linked ? linkColor : value ? resolveColor(view.contentEl,value) : base;
     const stroke={primitive:s.primitive,ink:s.ink,ellipse:!!s.ellipse,wave:!!s.wave};
     const start=n;
     if(s.symbol)stroke.symbol={paths:s.symbol.paths,value:s.symbol.value};
@@ -89,16 +90,32 @@ function* pack(records,base,view,tokenFor){
   return {items,samples};
 }
 
+// Only the compiled ink is replaced. Closed cards keep their opaque SVG
+// guards and frame copies above it, including before their canvas is ready.
+function guarded(view){
+  const cards=view.flashcards?.cards,count=view.engine.document.flashcards?.length||0;
+  if(count!==(cards?.length||0))return false;
+  if(!count)return true;
+  const {renderer,ownerIds}=view.flashcards;
+  if(count>32||!view.zoomGroup||renderer?.layer?.parentNode!==view.zoomGroup)return false;
+  return cards.every(card=>{
+    const guard=renderer.guards.get(card.id);
+    return !card.transform&&ownerIds?.has(card.owner.id)&&guard?.owner===card.owner&&
+      guard.group.parentNode===renderer.layer&&guard.polygon.parentNode===guard.group&&
+      !guard.polygon.classList.contains('graphite-card-uncovered');
+  });
+}
+
 function supported(view,ink){
   const d=view.engine.document;
-  // The preview replaces exactly the compiled ink, below wet ink, pen and
-  // tools. A mask, underlay or styled interactive owner needs the SVG stack.
+  // Only replace compiled ink when the other visible layers can stay in place.
   return ink && !ink.special && !view.viewportDiagnostics && !view.sketchMode && !view.vdbVisible &&
+    !(view.sketchFadeUntil>performance.now()) &&
     !view.toolHost?.mode && !view.toolHost?.busy && !view.toolHost?.livePreview && !view.toolHost?.selectedIds?.length &&
     !view.colorFeedback?.active && !view.ellipseMotion?.active?.size && !view.colorPicker?.session && !view.widthSession && !view.reservePanel?.session &&
     !view.hardwareEraser?.active && !view.erasePreviewIds?.size && !view.engine.editingInkIds?.length &&
-    !view.flashcards?.cards?.length && !d.flashcards?.length && !d.markdownEmbeds?.length && !d.highlights?.length &&
-    !view.linkVisualIds?.size && !view.tagVisualIds?.size && !view.tagSelectionIds?.size && !ink.pins.size &&
+    !view.flashcards?.transitions?.size && !view.flashcards?.revealed?.size && !d.markdownEmbeds?.length && !d.highlights?.length &&
+    !view.tagVisualIds?.size && !view.tagSelectionIds?.size && !ink.pins.size && guarded(view) &&
     !view.pendingHighlight && !view.activeHighlight && !view.calloutLayer && !view.nodeGroup.hasAttribute('mask') &&
     !view.nodeGroup.hasAttribute('clip-path') && !view.nodeViewport.pinned.some(n=>n.renderMode==='text');
 }
@@ -128,7 +145,10 @@ class InkTiles {
   }
   records(ink,tile){
     const records=ink.index.query(tile.box),order=this.view.nodeViewport.order;
-    return records.sort((a,b)=>order.get(a.node)-order.get(b.node)||a.rank-b.rank);
+    const hidden=this.view.foundersLayer?.plan?.hidden;
+    const owners=this.view.flashcards?.ownerIds;
+    const visible=hidden?.size||owners?.size?records.filter(r=>!hidden?.has(r.stroke.id)&&!owners?.has(r.stroke.id)):records;
+    return visible.sort((a,b)=>order.get(a.node)-order.get(b.node)||a.rank-b.rank);
   }
   token(r){
     const s=r.stroke,old=this.tokens.get(s);
@@ -180,7 +200,7 @@ class InkTiles {
   discardTiles(box,append){
     if(!append||!this.stage(append))this.hide();
     this.cache.invalidate(box);
-    if(!box)this.base=null;
+    if(!box)this.base=this.linkColor=null;
     if(this.preparing&&(!box||overlaps(this.preparing.tile.box,box)))this.preparing=null;
     for(const job of this.inflight.values())if(!box||overlaps(job.tile.box,box))job.cancelled=true;
     this.queue.clear();
@@ -195,7 +215,7 @@ class InkTiles {
     for(const job of this.inflight.values())this.win.clearTimeout(job.timer);
     this.inflight.clear();
     this.worker?.terminate();this.worker=null;
-    if(this.canvas){this.canvas.parentNode?.remove();this.canvas.width=this.canvas.height=1;this.canvas=this.ctx=null;}
+    if(this.canvas){this.canvas.parentNode?.remove();this.canvas.width=this.canvas.height=1;this.canvas=this.ctx=this.foreign=null;}
   }
   fail(){this.disabled=true;this.reset();}
   cancelSettle(){
@@ -313,6 +333,7 @@ class InkTiles {
     const start=performance.now(),end=start+this.sliceLeft();
     if(!this.worker)this.start();
     this.base ||= this.win.getComputedStyle(v.inkPaints.defs.querySelector('stop')).stopColor;
+    if(v.linkVisualIds?.size)this.linkColor ||= this.win.getComputedStyle(v.inkPaints.linkStop).stopColor;
     while(this.inflight.size<2 && (this.preparing||this.queue.size) && performance.now()<end){
       if(!this.preparing){
         const tile=this.queue.values().next().value;
@@ -321,7 +342,7 @@ class InkTiles {
         const records=this.records(ink,tile);
         tile.tokens=records.map(r=>this.token(r));
         if(!records.length){this.cache.put(tile,null);continue;}
-        const iter=pack(records,this.base,v,r=>this.token(r));
+        const iter=pack(records,this.base,v,r=>this.token(r),this.linkColor);
         this.preparing={tile,iter};
       }
       const {tile,iter}=this.preparing, result=iter.next();
@@ -422,8 +443,12 @@ class InkTiles {
       this.hide();return;
     }
     const {paths=0,weight=0,points=0}=ink.load||{};
-    const cost=Math.max(paths/780,weight/3200000,points/48000);
-    this.dense=cost>=(this.dense ? .62 : 1);
+    const virtual=!ink.resident&&ink.fine&&ink.records.size>=512;
+    const cost=Math.max(paths/(virtual?240:780),weight/3200000,points/48000);
+    // On a long notebook a pause in a gap (or on blank trailing paper) says
+    // nothing about the next row. Keep prefetching both ways across the gap.
+    const notebook=virtual&&v.engine.document.canvas?.mode==='a4-grid'&&!ink.fits();
+    this.dense=notebook||cost>=(this.dense ? .62 : 1);
     const last=this.lastBox;
     this.lastBox=box;
     const zoom=v.zoom,dpr=this.win.devicePixelRatio||1, preview=v.zoomPreview;
@@ -433,7 +458,9 @@ class InkTiles {
     const width=box.maxX-box.minX,height=box.maxY-box.minY;
     const dx=last?box.minX-last.minX:0,dy=last?box.minY-last.minY:0;
     const speed=Math.hypot(dx,dy)*zoom;
-    const wanted=preview || moving && (this.showing||weight>=5000000||speed>22||v.renderFrames.slow);
+    // At high refresh rates a smooth wheel gesture can travel less than four
+    // pixels every frame, even when it crosses several screens uninterrupted.
+    const wanted=preview || moving && (this.showing||v.strokeLinks?.navigation?.motion||notebook&&v.wheelScroll||weight>=5000000||speed>(virtual?4:22)||v.renderFrames.slow);
     const preferred=levels.slice().sort((a,b)=>Math.abs(Math.log2(zoom/a))-Math.abs(Math.log2(zoom/b)));
     // Prefer at least one source pixel per screen pixel. Back off on large
     // displays so that a complete working set and its leading edge fit.
@@ -448,7 +475,14 @@ class InkTiles {
     const pad=preview?.baseZoom<zoom ? .04 : .15;
     const ahead={minX:box.minX-width*pad+Math.max(-width,Math.min(0,fx)),minY:box.minY-height*pad+Math.max(-height,Math.min(0,fy)),
       maxX:box.maxX+width*pad+Math.min(width,Math.max(0,fx)),maxY:box.maxY+height*pad+Math.min(height,Math.max(0,fy))};
-    const extra=tilesFor(ahead,level*dpr,this.capacity*2);
+    let extra=tilesFor(ahead,level*dpr,this.capacity*2);
+    // On a narrow notebook most horizontal tiles are empty. Spend the spare
+    // background slots on rows above and below the viewport before the first
+    // scroll, without displacing any visible or leading-edge requests.
+    if(virtual&&!moving&&!preview&&v.engine.document.canvas?.mode==='a4-grid'){
+      const strip={minX:0,maxX:v.surfaceWidth,minY:Math.max(0,box.minY-height),maxY:box.maxY+height};
+      if(strip.maxX>0)extra=extra.concat(tilesFor(strip,level*dpr,this.capacity*2));
+    }
     const urgent=speed&&!preview?leadingStrip(visible,extra,dx,dy):visible;
     this.request(urgent.length<=this.capacity?urgent:visible,extra);
     if(!wanted||v.drawing){this.hide();return;}
@@ -465,14 +499,28 @@ class InkTiles {
   draw(box,tiles,scale,dpr,exact=false){
     const v=this.view,p=v.zoomPreview;
     this.releaseZoom();
+    // Tutorial widgets and the destination pulse belong below compiled ink.
+    // Use its SVG stack slot throughout the trip, including before the pulse.
+    const navigation=v.strokeLinks?.navigation;
+    const inStack=!!(v.fundingWidget||v.foundersLayer||navigation?.motion||navigation?.highlight);
+    if(this.canvas&&!!this.foreign!==inStack){
+      this.canvas.parentNode?.remove();this.canvas.width=this.canvas.height=1;
+      this.canvas=this.ctx=this.foreign=null;this.showing=false;
+    }
     if(!this.canvas){
       this.canvas=v.svg.ownerDocument.createElement('canvas');
       this.canvas.className='graphite-ink-preview';this.canvas.setAttribute('aria-hidden','true');
       this.ctx=this.canvas.getContext('2d');
       this.canvas.addEventListener('contextlost',e=>{if(this.canvas===e.target)this.fail();});
-      const clip=v.svg.ownerDocument.createElement('div');
-      clip.className='graphite-ink-viewport';clip.appendChild(this.canvas);
-      v.canvasLayer.insertBefore(clip,v.svg);
+      if(inStack){
+        const foreign=this.foreign=v.svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg','foreignObject');
+        foreign.setAttribute('pointer-events','none');foreign.setAttribute('aria-hidden','true');
+        foreign.appendChild(this.canvas);v.zoomGroup.insertBefore(foreign,v.nodeGroup);
+      }else{
+        const clip=v.svg.ownerDocument.createElement('div');
+        clip.className='graphite-ink-viewport';clip.appendChild(this.canvas);
+        v.canvasLayer.insertBefore(clip,v.svg);
+      }
     }
     const canvas=this.canvas,ctx=this.ctx;
     // Avoid reallocating a full GPU surface for 1876.0000000000002 px.
@@ -482,9 +530,14 @@ class InkTiles {
     }
     if(ctx.isContextLost?.())throw Error('Lost preview context');
     ctx.clearRect(0,0,w,h);
-    const left=p?0:(box.minX-v.canvasOrigin.x)*v.zoom,top=p?0:(box.minY-v.canvasOrigin.y)*v.zoom;
-    canvas.style.transform=`translate3d(${left}px,${top}px,0)`;
-    canvas.style.clipPath=p?v.svg.style.clipPath:'';
+    if(this.foreign){
+      this.foreign.setAttribute('width',w/dpr);this.foreign.setAttribute('height',h/dpr);
+      this.foreign.setAttribute('transform',`translate(${box.minX} ${box.minY}) scale(${1/v.zoom})`);
+    }else{
+      const left=p?0:(box.minX-v.canvasOrigin.x)*v.zoom,top=p?0:(box.minY-v.canvasOrigin.y)*v.zoom;
+      canvas.style.transform=`translate3d(${left}px,${top}px,0)`;
+      canvas.style.clipPath=p?v.svg.style.clipPath:'';
+    }
     const ratio=scale/tiles[0].scale;
     const ox=box.minX*scale,oy=box.minY*scale;
     for(const tile of tiles){

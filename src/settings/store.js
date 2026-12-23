@@ -146,6 +146,10 @@ class SettingsStore {
       // A stale sync image cannot reopen a completed wizard or bypass an unfinished one.
       if (this.confirmed.onboardingState === 'completed' || raw.onboardingState == null)
         input.onboardingState = this.confirmed.onboardingState;
+      // A pre-tutorial sync image must not dismiss an offer or undo a decision.
+      if (this.confirmed.onboardingState === 'completed' && (this.confirmed.tutorialOffer === 'done' ||
+          raw.tutorialOffer == null || this.confirmed.tutorialOffer === 'pending' && raw.tutorialOffer === 'waiting'))
+        input.tutorialOffer = this.confirmed.tutorialOffer;
       if (this.deviceStorage) input.input=this.confirmed.input;
       if (this.deviceStorage?.scope === "device") for (const path of DEVICE_PATHS) put(input,path,get(this.confirmed,path));
       external = migrateSettings(input, this.defaultLanguage);

@@ -28,13 +28,18 @@ class EmbedSurface {
     item.frame.style.stroke = this.focusStroke(item);
     // The FLIP transform is deliberately non-uniform. Scale the outline only
     // with canvas zoom, never with the expanding/shrinking page's aspect ratio.
-    item.frame.style.strokeWidth = String(width * v.zoom);
+    item.frameWidth = width;
+    this.updateZoom(item);
     const color = item.owner.callout && themeCSS(v.contentEl, item.owner.callout.color);
     item.paper.style.fill = color ? `color-mix(in srgb, ${color} 12%, var(--background-primary))` : "var(--background-primary)";
     const foreground = r.isReading(item) || item.foldOpen || item.foldMotion || item.foldGeometry?.preview;
     item.paper.classList.toggle("is-recessed", !foreground);
-    if (item.surfaceZoom !== v.zoom) this.stopFocus(item);
-    item.surfaceZoom = v.zoom;
+  }
+  updateZoom(item) {
+    const zoom = this.renderer.view.zoom;
+    item.frame.style.strokeWidth = String(item.frameWidth * zoom);
+    if (item.surfaceZoom !== zoom) this.stopFocus(item);
+    item.surfaceZoom = zoom;
   }
   stopFocus(item) {
     item.focusMotion?.cancel(); item.focusMotion = null;

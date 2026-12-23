@@ -19,7 +19,11 @@ class InkPaints {
     this.next = 0;
     // Keep paint definitions outside the group transformed during zoom.
     view.svg.appendChild(this.defs);
-    this.roles = Object.entries(COLORS).map(([key, color]) => [key, this.add(key, color).value]);
+    this.roles = Object.entries(COLORS).map(([key, color]) => {
+      const paint = this.add(key, color);
+      if (key === 'link') this.linkStop = paint.stop;
+      return [key, paint.value];
+    });
     this.bind(view.nodeGroup);
     this.bind(view.wetGroup);
   }

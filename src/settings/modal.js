@@ -133,7 +133,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.unmountContents();
       this.panels.clear();this.controls.clear();this.drafts.clear();this.inkPreviews=[];
       for (const key of ['navPosition','touchGroup','inputCheck','bindingControl','searchInput','searchBindings','prompt','promptBindings',
-        'refreshGuides','startSetup','storagePanel','piePanel','recorder','calibrationPanels','calibrationPage','calibrationRefreshKey',
+        'refreshGuides','startSetup','installTutorial','tutorialUpdates','storagePanel','piePanel','recorder','calibrationPanels','calibrationPage','calibrationRefreshKey',
         'symbolCategories','refreshCalibration','refreshPaper','appearancePreview','appearancePages','appearanceLayout','appearancePage',
         'shapePicker','alternativeContent','alternativeShape','updateHardwareStatus','unsubscribeHardware','operationError']) this[key]=null;
       this.mountContents();
@@ -190,6 +190,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
               this.disposables.push(this.bindingControl);
             } else if(d.id!=='input.upper')this.addControl(fields,d);
           }
+          if(category==='network')this.tutorialUpdates=require('./network').mountTutorialUpdates(this,fields);
         }
         if(category==='appearance'&&id==='paper')this.mountPaper(group);
         if(category==='controls' && id==='touch') this.touchGroup=group;
@@ -405,6 +406,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       const entries = schema.SETTINGS.filter(item=>item.id!=='input.lower'&&item.id!=='input.upper').map(presentation).concat([
         bindingSearch(this.store.value.input),
         require('./guides').replaySearch,
+        require('./guides').tutorialSearch,
+        require('./network').tutorialUpdates,
         ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:tr("Раскладка Pie 6 / 8", "Pie menu layout · 6 or 8 sectors"),description:tr("слоты страницы переставить", "slots pages rearrange move tools scissors paperclip split tool spacing highlighter whisper ink comment pen")},
         {id:"recording",category:"calibration",label:tr("Запись символов", "Record symbols"),description:tr("образцы импорт экспорт JSON следующий недостающий пример", "samples import export JSON next missing example")},
@@ -429,7 +432,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
           if(item.id.startsWith("alternativeMenus."))this.selectAlternative(item.id.split(".")[1]);
           if(item.category==="calibration")this.selectCalibration(item.id==="recording"?"recording":"parameters");
           const entry = this.controls.get(item.id),collapsed=entry?.row.closest(".graphite-settings-dependent-group")?.hidden;
-          const target = (item.id==='restartSetup' && this.startSetup) || (item.id==='input.bindings' && this.bindingControl.reveal()) ||
+          const target = (item.id==='tutorialSheetsAutoUpdate' && this.tutorialUpdates) ||
+            (item.id==='installTutorial' && this.installTutorial) ||
+            (item.id==='restartSetup' && this.startSetup) || (item.id==='input.bindings' && this.bindingControl.reveal()) ||
             (collapsed?this.controls.get("automaticFormatting")?.focusEl:entry?.focusEl) ||
             this.drafts.get(item.id)?.host.querySelector("button,[role=button]") ||
             (item.id==="recording"?this.recorder?.symbolPicker?.button:this.packHost?.querySelector("input,[role=switch],button"));

@@ -28,6 +28,7 @@ function applySettings(plugin, settings, paths) {
   if (previous?.onlineContentEnabled !== settings.onlineContentEnabled) {
     plugin.funding?.setEnabled(settings.onlineContentEnabled);
     plugin.news?.setEnabled(settings.onlineContentEnabled);
+    plugin.founders?.setEnabled(settings.onlineContentEnabled);
   }
   plugin.savedData = settings; plugin.symbolSettings = settings.symbols;
   plugin.confirmedPenSettings = settings.penSettings;
@@ -53,6 +54,7 @@ function applySettings(plugin, settings, paths) {
   const recognition = recognitionChanged ? {...normalizeRecognition(settings),symbols:plugin.runtimeSymbolSettings()} : null;
   for (const leaf of plugin.app.workspace.getLeavesOfType("graphite-canvas")) {
     const view = leaf.view;
+    if(previous?.tutorialOffer!==settings.tutorialOffer&&view?.ready&&view.documentLoaded)view.updateHint?.();
     if (previous?.quickSetupEnabled!==settings.quickSetupEnabled) view?.syncQuickSetup?.(true);
     if (previous?.scratchSensitivity !== settings.scratchSensitivity) view?.engine?.setScratchSensitivity?.(settings.scratchSensitivity);
     if (previewsChanged && view?.strokeLinks?.preview?.readController) view.strokeLinks.hideHover();

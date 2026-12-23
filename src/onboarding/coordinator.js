@@ -1,5 +1,6 @@
 const {SetupDraft,draftStorage}=require('./draft');
 const {QuickSetupTip}=require('../quick-setup/tip');
+const {TutorialOffer}=require('./tutorial-offer');
 
 // Obsidian must be able to close or replace a leaf while its first open is
 // suspended. Only this map holds deferred opens; no session or waiting promise.
@@ -8,6 +9,7 @@ class OnboardingCoordinator {
     Object.assign(this,{plugin,ui,storage});
     this.store=plugin.settingsStore;
     this.quickTip=new QuickSetupTip(plugin.app);
+    this.tutorial=new TutorialOffer(this);
     this.required=!this.store.readOnly && this.store.confirmed.onboardingState==='required';
     this.pendingViews=new Map();this.writes=Promise.resolve();
   }
@@ -39,6 +41,8 @@ class OnboardingCoordinator {
   }
   mount(view) {
     view.setupScreen?.destroy();
+    view.fundingWidget?.clear();
+    view.foundersLayer?.clear();
     view.setupScreen=this.ui.screen(view,this,view===this.ownerView);
     view.setupScreen.busy(!!this.commitPromise);
     if(this.localError)view.setupScreen.warnLocal?.();
@@ -53,7 +57,7 @@ class OnboardingCoordinator {
     for(const view of this.pendingViews.keys())if(view.contentEl.ownerDocument!==view.setupScreen?.ownerDoc)this.mount(view);
   }
   replay(view,document) {
-    if(this.required || this.commitPromise || this.ownerView || this.plugin.unloading || !view?.documentLoaded ||
+    if(this.required || this.commitPromise || this.ownerView || this.plugin.unloading || !view?.documentLoaded || view.tutorialOffer ||
         view.closing || !view.file || view.loadedFile!==view.file || view.engine.document!==document || view.session?.readOnly || view.session?.conflict || view.storageBusy || view.settingsContactBusy())return;
     view.onWindowBlur();view.quickSetup?.close();
     this.draft=new SetupDraft(this.store.confirmed,null,true);
@@ -61,6 +65,7 @@ class OnboardingCoordinator {
     this.mount(view);view.syncQuickSetup();
   }
   detach(view,file) {
+    this.tutorial.detach(view,file);
     const intent=this.pendingViews.get(view);
     if(!intent || file && intent.file!==file)return;
     this.pendingViews.delete(view);view.setupScreen?.destroy();view.setupScreen=null;
@@ -111,6 +116,7 @@ class OnboardingCoordinator {
     return true;
   }
   destroy() {
+    this.tutorial.destroy();
     this.ownerView=null;
     for(const view of this.pendingViews.keys())this.detach(view);
     this.draft=null;

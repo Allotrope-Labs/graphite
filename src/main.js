@@ -549,7 +549,6 @@ class GraphiteView extends (FileView || TextFileView) {
     this.activeGroup = createSvgElement("g", { class: "graphite-active-group" });
     this.toolGroup = createSvgElement("g", { class: "graphite-tool-layer", "aria-hidden": "true" });
     this.zoomGroup.append(this.highlightGroup, this.nodeGroup, this.wetGroup, this.activeGroup, this.toolGroup);
-    if (this.plugin.funding) this.fundingWidget = new FundingWidget(this.zoomGroup, this.plugin.funding);
     this.inkPaints = new InkPaints(this, createSvgElement);
     this.canvasLayer.append(this.debugSvg, this.svg);
     this.inkTiles = createInkTiles(this);
@@ -766,7 +765,7 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   modalInputBlocked() {
-    if(this.setupScreen || this.quickSetup)return true;
+    if(this.setupScreen || this.tutorialOffer || this.quickSetup)return true;
     const releaseModal = this.plugin?.splashReleaseModal;
     return this.plugin?.settingsInputGates?.has(this.svg?.ownerDocument) === true ||
       !!(this.plugin?.symbolRecorder && this.plugin.symbolRecorder.contentEl.ownerDocument === this.svg?.ownerDocument) ||
@@ -799,6 +798,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if(this.closing)return;
     this.contentEl.lang=getLanguage();
     if(this.setupScreen)this.plugin.onboardingCoordinator.mount(this);
+    if(this.tutorialOffer)this.plugin.onboardingCoordinator.tutorial.detach(this);
     if(!this.svg)return;
     this.settingsAction?.setAttribute('aria-label',tr("Настройки Graphite", "Graphite settings"));
     this.scrollEl.setAttribute('aria-label',tr("Холст Graphite", "Graphite canvas"));
@@ -822,6 +822,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   applyPreferences(settings) {
     this.setupScreen?.motionQuery?.setEnabled(settings.animations!==false);
+    this.tutorialOffer?.motionQuery.setEnabled(settings.animations!==false);
     if(this.deferredEditor)return;
     this.cameraState=null;
     const previous=this.preferences;
@@ -972,6 +973,7 @@ class GraphiteView extends (FileView || TextFileView) {
   setSketchMode(enabled) {
     if (enabled === this.sketchMode || (enabled && this.toolHost?.mode)) return;
     this.sketchMode = enabled;
+    if(!enabled)this.sketchFadeUntil=performance.now()+200;
     this.inkTiles?.hide();
     this.beginnerHint?.invalidate();
     this.contentEl?.classList.toggle("is-sketch-mode", enabled);
@@ -1155,6 +1157,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.plugin?.splashReleaseModal?.ownerView === this) this.plugin.splashReleaseModal.forceClose({ restoreFocus: false });
     this.splashScreen?.destroy(); this.splashScreen = null;
     this.fundingWidget?.clear(); this.fundingWidget = null;
+    this.foundersLayer?.clear(); this.foundersLayer=null;
     this.splashInputGate?.destroy(); this.splashInputGate = null;
     releaseDocumentAppearance(this.appearanceDocument,this);this.appearanceDocument=null;
     this.settingsAction?.remove(); this.settingsAction = null;
@@ -1211,7 +1214,7 @@ class GraphiteView extends (FileView || TextFileView) {
       setIcon, motionQuery: this.motionQuery,
       supportSession: supportSessionFor(this.app),
       onAction: (action, source) => this.runSplashAction(action, source),
-      onHideFocus: () => { if (!this.closing) this.scrollEl?.focus({ preventScroll: true }); },
+      onHideFocus: () => { if (!this.closing && !this.modalInputBlocked()) this.scrollEl?.focus({ preventScroll: true }); },
       onStateChange: () => { this.splashInputGate?.sync(); this.beginnerHint?.invalidate(); this.syncQuickSetup(); },
       onError: error => { console.error("Graphite: start screen action failed", error); new Notice(tr("Не удалось выполнить действие. Повторите попытку.", "That didn’t work. Please try again.")); }
     });
@@ -1220,7 +1223,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.splashInputGate = new SplashInputGate(this.contentEl, this.splashScreen, {
       targets: () => [this.scrollEl, this.bottomBar],
       isActive: () => this.app.workspace.activeLeaf === this.leaf,
-      canDismiss: () => !this.modalInputBlocked(),
+      canDismiss: () => !this.modalInputBlocked() && this.plugin.settings?.tutorialOffer!=='waiting',
       onDismiss: () => this.dismissSplash(),
       onUnblock: () => { this.syncQuickSetup(); this.beginnerHint?.invalidate(); if (!this.closing && !this.modalInputBlocked() && this.app.workspace.activeLeaf === this.leaf) this.scrollEl?.focus({ preventScroll: true }); }
     });
@@ -1262,12 +1265,13 @@ class GraphiteView extends (FileView || TextFileView) {
     this.stopPanning(false);
     this.pauseRecognition();
     if (!this.engine.setCanvas({ mode })) return;
+    this.plugin.onboardingCoordinator?.tutorial?.pageChosen();
     this.chooserDismissed = true;
     this.layoutKey = null;
     this.applyCanvasLayout({ resetZoom: true });
     this.renderAll();
     if (this.splashInputGate?.blocked) this.splashInputGate.requestFocus();
-    else this.scrollEl.focus?.({ preventScroll: true });
+    else if(!this.tutorialOffer)this.scrollEl.focus?.({ preventScroll: true });
     this.markDirty();
     await this.saveNow();
   }
@@ -1689,6 +1693,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.beginnerHint?.invalidate();
     if (this.navigationBusy || !this.navigationSuspended) return;
     this.navigationSuspended=false;
+    this.viewportScheduler?.warmWhenIdle?.(this);
     this.resumeRecognition();
   }
 
@@ -1996,6 +2001,7 @@ class GraphiteView extends (FileView || TextFileView) {
 
   refreshLinkStyles() {
     this.inkTiles?.hide();
+    const previousLinks=this.linkVisualIds;
     const fileSources=(this.engine.files?.all||[]).concat(this.engine.document.webLinks || []).flatMap(group=>group.sourceStrokeIds);
     const sources=new Set([...this.engine.links.all.flatMap(link=>link.sourceStrokeIds),...fileSources]);
     const referenced=new Set([...this.engine.links.all.flatMap(link=>link.sourceStrokeIds.concat(link.targetStrokeIds)),...fileSources]);
@@ -2007,6 +2013,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.tagSelectionIds = new Set(this.engine.tags?.resolve(this.filePicker?.session?.sourceIds || this.tagPicker?.session?.sourceIds || []).map(stroke => stroke.id) || []);
     const draft=this.toolHost?.mode==="stroke-link" ? this.toolHost.adapter : null;
     if(draft)for(const stroke of this.engine.links.resolve(draft.sourceIds))this.linkVisualIds.add(stroke.id);
+    if(this.linkVisualIds.size!==(previousLinks?.size||0)||[...this.linkVisualIds].some(id=>!previousLinks?.has(id)))this.inkTiles?.invalidate();
     for(const [id,path] of this.strokePaths) {
       path.classList.toggle("graphite-stroke-link",this.linkVisualIds.has(id));
       path.classList.toggle("graphite-stroke-tag",this.tagVisualIds.has(id));
@@ -2582,7 +2589,6 @@ class GraphiteView extends (FileView || TextFileView) {
     // Sample the card palette only after both wet and compiled paths are back
     // in the DOM. Undo/Redo can replace either representation in one render.
     this.syncWetPaths({ syncFlashcards: false });
-    const document = this.engine.document;
     this.viewportScheduler?.cancelWindowWork();
     try {
       this.viewportScheduler=new (require('./stroke-viewport').ViewportScheduler)(this,preparedViewport);
@@ -2733,6 +2739,7 @@ class GraphiteView extends (FileView || TextFileView) {
       place(this.nodeGroup, rendered.nodeLayer, inkIndex++);
     }
     if (!full) this.flashcards?.syncOwnerPaths();
+    if(this.foundersLayer?.plan?.hidden.size)this.foundersLayer.mask();
     if(budget)budget.measure(performance.now()-started);
   }
 
@@ -2883,13 +2890,16 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   syncQuickSetup(animate=false) {
+    this.plugin?.onboardingCoordinator?.tutorial?.sync(this);
     if(this.quickButton || this.plugin?.settings?.quickSetupEnabled && this.hudEl)
       require('./quick-setup/button').syncButton(this,animate,{Setting,setIcon});
   }
 
   restoreSetupFocus() {
+    this.foundersLayer?.sync(this.engine.document);
+    if(!this.setupScreen&&!this.tutorialOffer)this.fundingWidget?.sync(this.engine.document);
     this.updateHint();this.syncQuickSetup();
-    if(this.app.workspace.activeLeaf===this.leaf)(this.splashScreen?.visible?this.hintEl?.querySelector('button'):this.scrollEl)?.focus({preventScroll:true});
+    if(!this.tutorialOffer&&this.app.workspace.activeLeaf===this.leaf)(this.splashScreen?.visible?this.hintEl?.querySelector('button'):this.scrollEl)?.focus({preventScroll:true});
   }
 
   updateHint() {
@@ -2901,7 +2911,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const canvasInitialized = this.engine.document.canvasModeStored === true;
     const hintsDisabled = this.preferences?.showHints === false;
     const documentReady = this.documentLoaded && this.loadedFile === this.file;
-    const visible = documentReady && !(hintsDisabled || hasContent || this.drawing || canvasInitialized || this.chooserDismissed);
+    const visible = documentReady && !(hintsDisabled || hasContent || this.drawing || canvasInitialized || this.chooserDismissed || this.tutorialOffer || this.plugin?.settings?.tutorialOffer==='pending');
     if (this.splashScreen) {
       this.splashScreen.update({ visible, selectedMode: this.engine.document.canvas.mode, documentKey: this.engine.document, immediate: !documentReady });
       this.syncQuickSetup();
@@ -3719,7 +3729,9 @@ class GraphiteView extends (FileView || TextFileView) {
       // Link navigation and smooth wheel motion can also translate a dense
       // page every frame. Keep fractional offsets on the compositor, as for
       // a pen drag. Release the layer when motion stops, even at a boundary.
-      if (!this.closing && !this.panState && !this.panInertia && (this.viewportScheduler?.ink?.records.size||this.strokePaths.size)>256 && scroll.ownerDocument?.defaultView) {
+      const ink=this.viewportScheduler?.ink;
+      const dense=(ink?.records.size||this.strokePaths.size)>256 || ink?.characters>=1000000;
+      if (!this.closing && !this.panState && !this.panInertia && dense && scroll.ownerDocument?.defaultView) {
         const win=scroll.ownerDocument.defaultView;
         if (this.cameraLayerTimer == null) scroll.classList.add('is-camera-moving');
         else win.clearTimeout(this.cameraLayerTimer);
@@ -3849,12 +3861,15 @@ class GraphiteView extends (FileView || TextFileView) {
       points.push({ offset:elapsed / duration, x, y });
       keyframes.push({ offset:elapsed / duration, translate:`${offset.x + left - x}px ${offset.y + top - y}px` });
     }
-    if (this.nodeViewport || this.debugWindow) {
+    if (this.nodeViewport || this.debugWindow || this.fundingWidget || this.foundersLayer?.plan) {
       const box = this.flashcards.viewport(), end = points.at(-1);
       const dx = (end.x-left)/this.zoom, dy = (end.y-top)/this.zoom;
       if(this.viewportScheduler?.ink&&(Math.abs(dx)>3*(box.maxX-box.minX)||Math.abs(dy)>3*(box.maxY-box.minY)))return false;
-      this.syncNodeWindow({minX:box.minX+Math.min(0,dx),minY:box.minY+Math.min(0,dy),
-        maxX:box.maxX+Math.max(0,dx),maxY:box.maxY+Math.max(0,dy)});
+      const sweep={minX:box.minX+Math.min(0,dx),minY:box.minY+Math.min(0,dy),
+        maxX:box.maxX+Math.max(0,dx),maxY:box.maxY+Math.max(0,dy)};
+      this.syncNodeWindow(sweep);
+      this.fundingWidget?.paint(sweep,this.zoom);
+      this.foundersLayer?.paint(sweep);
     }
     let animation;
     try {
@@ -5003,7 +5018,8 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   markDirty(fieldChange) {
-    this.fundingWidget?.sync(this.engine.document);
+    this.foundersLayer?.sync(this.engine.document);
+    if(!this.setupScreen&&!this.tutorialOffer)this.fundingWidget?.sync(this.engine.document);
     if(!fieldChange)require('../engine/field-revisions').invalidateFields(this.engine.document);
     if (this.engine.hasContent()) this.engine.document.canvasModeStored = true;
     this.dirty = true;
@@ -5177,8 +5193,21 @@ class GraphiteView extends (FileView || TextFileView) {
     this.engine.configureRecognition(settings);
   }
 
+  bindTutorialWidgets() {
+    const doc=this.engine.document;
+    if(!require('./onboarding/tutorial-asset').widgetDocument(doc)){
+      this.fundingWidget?.clear();this.fundingWidget=null;
+      this.foundersLayer?.clear();this.foundersLayer=null;
+      return;
+    }
+    if(this.plugin?.funding)this.fundingWidget??=new FundingWidget(this.zoomGroup,this.plugin.funding,true);
+    if(this.plugin?.founders)this.foundersLayer??=new (require('./onboarding/founders').FoundersLayer)(this,this.plugin.founders);
+    if(!this.setupScreen&&!this.tutorialOffer)this.fundingWidget?.sync(doc);
+    this.foundersLayer?.sync(doc);
+  }
+
   applyLoadedDocument(prepared) {
-    this.fundingWidget?.sync(this.engine.document);
+    this.bindTutorialWidgets();
     this.commentVisibility = this.plugin?.commentPreferences?.get(this.file?.path) ?? this.commentVisibility;
     this.commentMotionViewport = null;
     this.commentControl?.reset(); this.lastCommentVisibility = this.commentsVisible;
@@ -5532,8 +5561,9 @@ class GraphiteView extends (FileView || TextFileView) {
   }
 
   clear() {
-    this.fundingWidget?.clear();
     this.plugin.onboardingCoordinator?.detach(this);
+    this.fundingWidget?.clear();
+    this.foundersLayer?.clear();
     this.quickSetup?.close();this.quickButton?.destroy();
     if(this.deferredEditor)return;
     this.resetDocumentInput();
@@ -5702,8 +5732,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     // including an intentionally empty one, replaces only the default library.
     this.defaultSymbolTemplates = externalTemplates ?? importSamples(JSON.stringify(require("../default_templates.json")), "default");
     await this.settingsStore.initialize();
+    this.tutorialFiles=new (require('./onboarding/tutorial-files').TutorialFiles)(this);
     this.funding = new Resource('funding', require('../resources/data/funding.json'), readFunding, {app:this.app});
     this.funding.setEnabled(this.settings.onlineContentEnabled);
+    this.startFounders();
     const ui={Setting,setIcon,screen:(view,coordinator,owner)=>require('./onboarding/screen').mountScreen(view,coordinator,owner)};
     this.onboardingCoordinator=new (require('./onboarding/coordinator').OnboardingCoordinator)(this,ui);
     await this.onboardingCoordinator.initialize();
@@ -5756,6 +5788,12 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     }));
     this.registerCommands();
     this.app.workspace.onLayoutReady?.(() => {});
+  }
+
+  startFounders() {
+    const {readFounders,founderStrokes}=require('./content/founders');
+    this.founders=new Resource('founders',require('../resources/data/founders.json'),readFounders,{app:this.app,validate:founderStrokes});
+    this.founders.setEnabled(this.settings.onlineContentEnabled);
   }
 
   registerCommands() {
@@ -5858,7 +5896,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
 
   getActiveGraphiteView() {
     const view=this.app.workspace.getActiveViewOfType(GraphiteView);
-    return view?.documentLoaded === false || view?.session?.readOnly || view?.storageBusy || view?.setupScreen || view?.quickSetup ? null : view;
+    return view?.documentLoaded === false || view?.session?.readOnly || view?.storageBusy || view?.setupScreen || view?.tutorialOffer || view?.quickSetup ? null : view;
   }
 
   needsSymbolCalibration() { return this.symbolSettings?.enabled !== false && missingCalibration(this.symbolSettings).length > 0; }
@@ -5866,11 +5904,13 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   runtimeSymbolSettings() {
     const settings = this.symbolSettings;
     if (!settings) return undefined;
-    return { version:settings.version, enabled: settings.enabled && !this.needsSymbolCalibration(), mode: settings.mode,
+    // The store owns immutable calibration samples. Share them across views
+    // instead of cloning every point when opening even a blank drawing.
+    return require('../engine/immutable-settings').freezeSettings({ version:settings.version, enabled: settings.enabled && !this.needsSymbolCalibration(), mode: settings.mode,
       sensitivity:settings.sensitivity, packs: settings.packs,
       disabledCategories:settings.disabledCategories, disabledSymbols:settings.disabledSymbols,
       gestureMode: settings.gestureMode, standaloneBullets: settings.standaloneBullets,
-      greek: settings.greek, samples: settings.samples, defaultTemplates: this.defaultSymbolTemplates };
+      greek: settings.greek, samples: settings.samples, defaultTemplates: this.defaultSymbolTemplates });
   }
 
   openSymbolRecorder(options = {}) {
@@ -5923,7 +5963,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       const leaf = options.mainWindow ? workspace.getMostRecentLeaf?.(workspace.rootSplit) : options.targetView?.leaf || workspace.activeLeaf;
       const doc = (options.mainWindow ? workspace.rootSplit?.doc : null) || leaf?.view?.containerEl?.ownerDocument || this.getActiveGraphiteView()?.svg?.ownerDocument || globalThis.document;
       const view = options.targetView || views().find(view => view === leaf?.view) || this.getActiveGraphiteView();
-      return {doc,view:view?.svg?.ownerDocument === doc && view?.documentLoaded!==false && !view?.setupScreen && !view?.quickSetup ? view : null};
+      return {doc,view:view?.svg?.ownerDocument === doc && view?.documentLoaded!==false && !view?.setupScreen && !view?.tutorialOffer && !view?.quickSetup ? view : null};
     };
     const busy = doc => views().some(view => view?.svg?.ownerDocument === doc && (view.settingsContactBusy?.() || view.drawing || view.panState));
     try{
@@ -6093,6 +6133,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     this.unloading = true; this.settingsModal?.forceClose();
     this.funding?.close();
     this.news?.close();
+    this.founders?.close();
     this.onboardingCoordinator?.destroy();
     for(const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)){view?.quickSetup?.close();view?.quickButton?.destroy();}
     // Native ownership must end even if another component's cleanup throws.

@@ -1,5 +1,6 @@
 const {tr} = require('../../engine/i18n');
 const {progress} = require('../content/funding');
+const {widgetDocument} = require('./tutorial-asset');
 const splash = require('../splash/catalog');
 
 // Persistent ink anchors in the published Welcome drawing, independent of its
@@ -9,8 +10,8 @@ const ANCHORS = [
   ['node_mxyjxzn6_8hv_g1uno2','stroke_mxyjxzmy_8hu_uxzxzg'],
   ['node_mxyk2p2t_8zg_wy05b1','stroke_mxyk2p2l_8zf_j2txfi']
 ];
-function placement(doc) {
-  if (doc?.canvas?.mode !== 'a4-grid') return null;
+function slot(doc) {
+  if (!widgetDocument(doc)) return null;
   const [top,title,bottom] = ANCHORS.map(([id,stroke]) => {
     const node = doc.getNode?.(id);
     return node?.strokes.some(s => s.id === stroke) ? node.bbox : null;
@@ -22,8 +23,10 @@ function placement(doc) {
   const available = bottom.minY - title.maxY;
   const scale = Math.min(1, (available - 24) / 320, (width - 24) / 270);
   if (!(scale >= .5) || top.minX > 12 || bottom.minX > 12 || Math.min(top.maxX,bottom.maxX) < width) return null;
-  return `translate(${(width-270*scale)/2} ${title.maxY+(available-320*scale)/2}) scale(${scale})`;
+  const y=title.maxY+(available-320*scale)/2;
+  return {top:y,bottom:y+320*scale,transform:`translate(${(width-270*scale)/2} ${y}) scale(${scale})`};
 }
+function placement(doc){return slot(doc)?.transform??null;}
 
 // Pen lettering traced from the widget sketch. Paths keep the same handwriting
 // at every zoom, including machines without a handwriting font installed.
@@ -135,18 +138,36 @@ function draw(parent,feed) {
 }
 
 class FundingWidget {
-  constructor(layer,resource) { this.layer=layer; this.resource=resource; }
+  constructor(layer,resource,virtual=false) { this.layer=layer; this.resource=resource; this.virtual=virtual; }
   sync(doc) {
-    const transform = placement(doc);
-    if (!transform) return this.clear();
+    this.slot=slot(doc);
+    if (!this.slot) return this.clear();
+    this.paint(this.box,this.zoom);
+  }
+  paint(box,zoom=1) {
+    this.box=box;this.zoom=zoom;
+    if(!this.slot)return;
+    const {top,bottom,transform}=this.slot;
+    // Keep the lettering out of the zoomed SVG until the section approaches.
+    // Reuse it across reversals, but never redraw detached paths on feed updates.
+    const margin=256/zoom;
+    if(this.virtual&&(!box||box.maxY<=box.minY||box.maxY+margin<top||box.minY-margin>bottom)){
+      if(this.unsubscribe){this.unsubscribe();this.unsubscribe=null;this.group.remove();}
+      return;
+    }
     if (!this.group) {
       this.group = add(this.layer,'g',{class:'graphite-funding',role:'group',fill:'none','stroke-linecap':'round','stroke-linejoin':'round','pointer-events':'none'});
+    }
+    if(!this.unsubscribe){
       this.layer.prepend(this.group);
-      this.unsubscribe = this.resource.subscribe(feed => draw(this.group,feed));
+      this.unsubscribe = this.resource.subscribe(feed => {
+        if(this.feed!==feed)draw(this.group,feed);
+        this.feed=feed;
+      });
     }
     if (this.group.getAttribute('transform') !== transform) this.group.setAttribute('transform',transform);
   }
-  refreshLanguage() { if (this.group) draw(this.group,this.resource.value); }
-  clear() { this.unsubscribe?.(); this.unsubscribe=null; this.group?.remove(); this.group=null; }
+  refreshLanguage() { if (this.unsubscribe) draw(this.group,this.resource.value); else this.feed=null; }
+  clear() { this.unsubscribe?.(); this.unsubscribe=null; this.group?.remove(); this.group=this.feed=this.slot=null; }
 }
 module.exports = {FundingWidget,placement,draw};

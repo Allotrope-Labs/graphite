@@ -41,11 +41,12 @@ class SetupDraft {
     if(profile!=='huion') delete patch['pieMenu.huionFix'];
     else if(!this.replay || this.base.input.profile!=='huion') patch['pieMenu.huionFix'] ??= true;
     if(recommended && windows && !this.replay) patch.pressureSource ??= 'native';
+    if(recommended) patch.onlineContentEnabled=true;
     return patch;
   }
   commit(recommended,windows) {
     const patch=this.patch(recommended,windows);
-    if(!this.replay) Object.assign(patch,{onboardingState:'completed',quickSetupEnabled:true});
+    if(!this.replay) Object.assign(patch,{onboardingState:'completed',tutorialOffer:'waiting',quickSetupEnabled:true});
     const expected={};
     for(const path of Object.keys(patch)) {
       expected[path]=get(this.base,path);

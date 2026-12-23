@@ -2776,6 +2776,24 @@ describe("Markdown embeds on the canvas", () => {
     expect(editor.accept()).toBe(true); expect(editor.session).toBeNull(); expect(view.engine.history.undoCount).toBe(count + 1); expect(saves()).toBe(1);
     expect(view.engine.embeds.get(embed.id).fold).toBeTruthy(); expect(view.markdownEmbeds.items.get(embed.id).host.classList.contains("is-folded")).toBe(true);
   });
+  test("panning past a collapsed page keeps its frame and caption stable but still retires it offscreen", async () => {
+    const {view,frame,idle}=setup(),embed=view.engine.embeds.attach(frame.id,"Source");
+    view.engine.embeds.setFold(embed.id,{x:140,y:120,width:160,height:60},{x:80,y:80,width:360,height:260});
+    view.renderAll();await idle();
+    const r=view.markdownEmbeds,item=r.items.get(embed.id),page=item.content.firstChild;
+    let writes=0;
+    for(const element of [item.frame,item.foldCaption,item.paper]){
+      const set=element.setAttribute.bind(element);
+      element.setAttribute=(...args)=>{writes++;set(...args);};
+    }
+    for(const x of [10,40,120,190])r.sync(undefined,{minX:x,minY:0,maxX:x+600,maxY:500},true,true);
+    expect(writes).toBe(0);expect(item.content.firstChild===page).toBe(true);
+    const width=Number(item.frame.style.strokeWidth);view.zoom*=2;r.updateResolution();
+    expect(Number(item.frame.style.strokeWidth)).toBeCloseTo(width*2);expect(writes).toBe(0);
+    r.sync(undefined,{minX:800,minY:0,maxX:1200,maxY:500},true,true);expect(r.items.size).toBe(0);
+    r.sync(undefined,{minX:0,minY:0,maxX:600,maxY:500},true,true);await idle();
+    expect(r.items.get(embed.id).foldCaption.textContent).toBe('Source.md');
+  });
   test("fold cancellation, lost capture, invalidated source geometry and blur keep previews out of document history", async () => {
     for (const reason of ["escape", "blur", "changed", "cancel"]) {
       const { view, frame, idle, pen, saves } = setup(), embed = view.engine.embeds.attach(frame.id, "Source"); view.renderAll(); await idle();
@@ -4493,6 +4511,20 @@ describe("flashcards on the canvas",()=>{
     cards.renderer.invalidate();tick();cards.reveal(second.id);const baseline=cards.renderer.metrics.dustPaints;
     tick(16);tick(16);expect(cards.renderer.metrics.dustPaints-baseline).toBe(2);
     tick(16);expect(cards.renderer.metrics.dustPaints-baseline).toBe(4);
+  });
+  test('smooth zoom reuses both card surfaces and restores exact resolution on commit',()=>{
+    const {cards,card,view}=setup(),renderer=cards.renderer,item=renderer.items.get(card.id);
+    const before=renderer.metrics.resizes,start=view.zoom,box=cards.viewport();
+    view.zoomPreview={};
+    for(let i=1;i<=30;i++){view.zoom=start*(1+i/100);renderer.sync(false,box);}
+    expect(renderer.metrics.resizes).toBe(before);
+    view.zoomPreview=null;renderer.sync(false,box);
+    const scale=view.zoom*Math.min(renderer.win.devicePixelRatio||1,1.5);
+    for(const canvas of [item.canvas,item.coverCanvas]){
+      expect(canvas.width).toBe(Math.floor((item.crop.maxX-item.crop.minX)*scale));
+      expect(canvas.height).toBe(Math.floor((item.crop.maxY-item.crop.minY)*scale));
+    }
+    expect(renderer.metrics.resizes).toBeGreaterThan(before);
   });
   test("viewport edge motion reuses surfaces and overscan instead of resetting Canvas dimensions",()=>{
     const {cards,card,view,tick}=setup(),renderer=cards.renderer,item=renderer.items.get(card.id);
@@ -12523,6 +12555,45 @@ describe("paper view layout", () => {
     }
   });
 
+  test('the first paper choice hands input to the tutorial after splash exit, including reduced motion',async()=>{
+    const {OnboardingCoordinator}=require('../src/onboarding/coordinator');
+    const {SettingsStore}=require('../src/settings/store');
+    const {applySettings}=require('../src/settings/apply');
+    const {getLanguage}=require('../engine/i18n');
+    for(const animations of [true,false]){
+      const {view,attachSplash,advance,event,document:doc}=harness(null),plugin=view.plugin;
+      const store=plugin.settingsStore=new SettingsStore({initial:{language:getLanguage(),animations,onboardingState:'completed',tutorialOffer:'waiting'},write:async()=>{}});
+      plugin.settings=store.confirmed;plugin.updateSettings=(...args)=>store.update(...args);
+      view.file=view.loadedFile={path:'A.graphite'};view.saveNow=async()=>{};
+      view.motionQuery=new (require('../src/motion-preference').MotionPreference)(doc.defaultView,animations);
+      attachSplash();doc.body=doc.createElement('body');doc.body.appendChild(view.contentEl);
+      view.bottomBar=doc.createElement('div');plugin.app=view.app;
+      plugin.app.workspace.getLeavesOfType=()=>[view.leaf];
+      plugin.tutorialFiles={offer:async()=>({path:'Welcome to Graphite!.graphite',existing:true,accept:async()=>{}})};
+      const coordinator=plugin.onboardingCoordinator=new OnboardingCoordinator(plugin,{setIcon(){}},{});
+      store.onChange=(value,_,paths)=>applySettings(plugin,value,paths);
+      try{
+        expect(view.splashScreen.visible).toBe(true);expect(view.tutorialOffer).toBeFalsy();
+        const tap=()=>{
+          view.onPointerDown({...event(100,100,'pointerdown'),target:view.svg});
+          view.onPointerEnd({...event(120,100,'pointerup'),target:view.svg,buttons:0});
+        };
+        tap();advance(450);
+        expect(view.splashScreen.visible).toBe(true);expect(view.engine.document.canvasModeStored).toBe(false);
+        await view.chooseCanvasMode('free-dots');
+        if(animations){expect(view.tutorialOffer).toBeFalsy();advance(250);}
+        const card=view.tutorialOffer;await card.ready;
+        expect(card.plan.existing).toBe(true);expect(store.confirmed.tutorialOffer).toBe('pending');
+        expect(view.inputBlocked()).toBe(true);expect(view.activateTool('spacing')).toBe(false);
+        tap();expect(view.engine.hasContent()).toBe(false);expect(view.tutorialOffer).toBe(card);
+        expect(view.splashInputGate.blocked).toBe(false);expect(doc.activeElement).toBe(card.title);
+        await coordinator.tutorial.choose(card,true);
+        expect(view.inputBlocked()).toBe(false);expect(doc.activeElement).toBe(view.scrollEl);
+        expect(view.engine.document.canvas.mode).toBe('free-dots');expect(store.confirmed.tutorialOffer).toBe('done');
+      }finally{coordinator.destroy();view.splashScreen.destroy();view.splashInputGate.destroy();view.motionQuery.destroy();}
+    }
+  });
+
   test("notebook entry is 149% at the top before the splash and after reopen, with no delayed camera jump", async () => {
     const { view, attachSplash, tick, advance } = harness(null, { initialZoom:true });
     expect(view.zoom).toBe(1.49);
@@ -12916,6 +12987,29 @@ describe("virtualized panes and theme changes", () => {
     view.onViewportResize(); tick();
     expect(view.strokePaths.has("s100-100")).toBe(true); expect(view.strokePaths.has("s0-100")).toBe(false);
     expect(view.renderedNodes.size).toBeLessThan(50); expect(view.pathCache.size).toBe(view.strokePaths.size);
+  });
+
+  test("a link trip scrolls the current window without mounting a second page on click", () => {
+    const {view, tick, document} = sheet(), nav = view.strokeLinks.navigation;
+    const link = view.engine.links.create(['s0-100'], ['s150-100']);
+    const {RenderFrames} = require('../src/render-frames');
+    view.renderFrames = new RenderFrames(document.defaultView);
+    view.renderAll(); tick(10);
+    const ink = view.viewportScheduler.ink, start = [...view.strokePaths.keys()];
+    expect(start).not.toContain('s150-100');
+    expect(nav.navigate(link.id)).toBe(true);
+    expect(ink.pins.size).toBe(0); expect([...view.strokePaths.keys()]).toEqual(start);
+    tick(nav.motion.duration / 2);
+    // Without a tile worker, even the middle of the trip needs visible SVG
+    // in the same frame as the scroll write.
+    expect(view.strokePaths.has('s75-100')).toBe(true);
+    nav.cancel(); const middle = view.scrollEl.scrollTop; tick(700);
+    expect(view.scrollEl.scrollTop).toBe(middle); expect(nav.highlight).toBeNull();
+    nav.navigate(link.id); tick(700);
+    expect(view.strokePaths.has('s150-100')).toBe(true); expect(nav.highlight).toBeTruthy();
+    expect(nav.visible(view.engine.links.targets(link)[0].bbox)).toBe(true);
+    tick(1000); expect(nav.highlight).toBeNull();
+    view.viewportScheduler.cancelWindowWork();
   });
 
   test("hidden theme notifications wait for a usable pane and apply only the latest palette", () => {

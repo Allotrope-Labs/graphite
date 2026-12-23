@@ -47,7 +47,7 @@ function penOnly(paths) {
 // Only independent shared preferences can be spliced. Device fields never
 // enter this map; missing keys and migrations still need a full save.
 const setupKeys = new Set(['beginnerMode','canvasCursorStyle','menuSide','quickEditEnabled','quickSetupEnabled',
-  'newCanvasMode','onlineContentEnabled','tutorialSheetsAutoUpdate','onboardingState']);
+  'newCanvasMode','onlineContentEnabled','tutorialSheetsAutoUpdate','onboardingState','tutorialOffer']);
 const setupGroups = new Map([['penDefaults',['width','smoothing']],['appearance',['accent','baseInk']]]);
 function preferenceSpans(text, offset, large) {
   const spans = new Map();

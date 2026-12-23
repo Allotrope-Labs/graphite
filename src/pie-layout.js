@@ -45,6 +45,7 @@ function layoutSectors(layout, page = "tools") {
     tone: layout.count === 6 ? [1,2,3,1,3,2][index] : index % 3 + 1,
     actionId, ...(ACTIONS[actionId] || { icon: "", reserved: true }),
     get label() { return ACTIONS[actionId]?.label || tr("Пусто", "Empty"); },
+    get description() { return ACTIONS[actionId]?.description; },
     get shortLabel() { return ACTIONS[actionId]?.shortLabel; }
   }));
 }

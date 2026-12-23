@@ -485,6 +485,7 @@ class ToolHost {
   }
 
   clearTransformPreview({ rerender = false, camera = null } = {}) {
+    if(this.view.foundersLayer?.moving)this.view.foundersLayer.preview(null);
     const preview = this.transformPreview;
     if (!preview && !this.transformPreviews) return;
     if (preview) this.restoreTransformPreview(preview);

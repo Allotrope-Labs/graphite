@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Try the built-in tutorial after choosing paper. Continue an existing copy, skip with a second click, or install it later from **Guides & setup**. Replacing the tutorial requires separate confirmation.
+- **Network settings** controls optional updates to news, funding totals and the handwritten Hall of Fame. Access is off by default; **Finish with recommended settings** enables fresh updates after setup is saved. The tutorial works offline. Updating the Hall of Fame layer never rewrites the sheet.
+
 ## [0.21.1] - 2026-12-21
 
 - [Release notes and upgrade instructions](RELEASE-0.21.1.md). Update all clients before saving shared GRPH drawings: the next binary write uses GRPH 2.0.

@@ -24,10 +24,12 @@ class SetupScreen extends SetupHost {
       this.contentEl.classList.add('is-waiting');this.el('h3',this.contentEl,'',tr("Первая настройка Graphite", "Welcome to Graphite"));
       this.button(this.contentEl,tr("Продолжить настройку", "Continue setup"),()=>coordinator.transfer(view),'graphite-setup-primary');return;
     }
-    this.recommend=this.button(this.contentEl,tr("Продолжить с рекомендациями", "Finish with recommended settings"),()=>this.finish(true),'graphite-recommend',this.persistent);
+    this.recommendGroup=this.el('div',this.contentEl,'graphite-recommend-wrap');
+    this.recommend=this.button(this.recommendGroup,tr("Продолжить с рекомендациями", "Finish with recommended settings"),()=>this.finish(true),'graphite-recommend',this.persistent);
     const icon=this.el('span',this.recommend);this.setIcon(icon,'list-checks');this.recommend.prepend(icon);
     this.setIcon(this.el('span',this.recommend),'arrow-right');
-    this.recommend.setAttribute('aria-description',tr("Сохраним ваши изменения и подберём остальные настройки.", "We’ll keep your choices and take care of the rest.")+(!this.draft.replay&&this.plugin.isWindowsNativeAvailable()?tr(" Если вы не выбрали источник давления, включится Windows Native.", " If you haven’t picked a pressure source, we’ll use Windows Native."):''));
+    this.recommendNote=this.el('small',this.recommendGroup,'graphite-recommend-note',tr("Включим доступ к сети для новостей, сборов и Зала славы.", "Enables network access for news, funding and the Hall of Fame."));
+    this.recommend.setAttribute('aria-description',tr("Сохраним ваш выбор и включим доступ к сети для новостей, сборов и Зала славы.", "We’ll keep your choices and enable network access for news, funding and the Hall of Fame.")+(!this.draft.replay&&this.plugin.isWindowsNativeAvailable()?tr(" Если вы не выбрали источник давления, включится Windows Native.", " If you haven’t picked a pressure source, we’ll use Windows Native."):''));
     this.local=this.el('div',this.contentEl,'graphite-setup-status');
     this.message=this.el('div',this.contentEl,'graphite-setup-status');this.message.setAttribute('role','alert');
     this.lockCanvas();
@@ -132,7 +134,7 @@ class SetupScreen extends SetupHost {
       if(focus)this.title.focus({preventScroll:true});
       return;
     }
-    if(this.recommend.parentNode!==this.line)this.line.appendChild(this.recommend);
+    if(this.recommendGroup.parentNode!==this.line)this.line.appendChild(this.recommendGroup);
     this.welcome?.remove();this.welcome=this.start=null;
     const [,,build]=onboarding.pages[step];
     const current=this.current=this.slides[step];

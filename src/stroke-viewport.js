@@ -14,6 +14,7 @@ class WindowBudget {
   constructor(){this.msPerUnit=.024;this.expiry=new Map();}
   begin(view,time){
     this.covered=!!view.inkTiles?.hydrating;
+    this.moving=!!(view.wheelScroll||view.panState||view.zoomPreview||view.panInertia||view.strokeLinks?.navigation?.motion);
     if(this.time!==time){
       this.time=time;
       // Rebuild the destination window after a fling while it is covered.
@@ -39,6 +40,11 @@ class WindowBudget {
       if(this.remaining<=0){this.deferred=true;this.missing=d===0;break;}
       this.remaining-=cost;this.units+=cost;active.add(r);
     }
+    // Keep the most recently visible ink mounted through a quick reversal.
+    // The active set precedes older retained entries in insertion order. Use
+    // both limits: a short pressure stroke can cost more than a line of text.
+    const warm=this.moving&&!this.covered;
+    const maxRetained=warm?768:512, lifetime=warm?1400:500;
     let retained=0,weight=0;
     for(const r of previous){
       if(active.has(r)||touches(box,r.box,keep)||forecast&&touches(forecast,r.box,keep)){
@@ -46,8 +52,10 @@ class WindowBudget {
       }
       // Cap time retention independently of the visible population. Do not
       // keep a new copy of every expensive path visited during a long scroll.
-      const until=this.expiry.get(r)??time+500;
-      if(until>time&&retained<512&&weight+r.weight<=4000000){
+      // Do not retain distant selection pins or ink left behind by a jump.
+      const near=!warm||distance(box,r.box)<=2*Math.max(box.maxX-box.minX,box.maxY-box.minY);
+      const until=Math.min(this.expiry.get(r)??Infinity,time+(near?lifetime:200));
+      if(until>time&&retained<maxRetained&&weight+r.weight<=4000000){
         retained++;weight+=r.weight;this.expiry.set(r,until);
         this.wake=Math.min(this.wake,until);active.add(r);
       }else if(this.removals>0){
@@ -61,11 +69,15 @@ class WindowBudget {
 
 // Bound resident SVG by estimated path volume as well as object count. A
 // pressure point emits multiple disk sweeps, ordinary ink just a few coordinates.
-const residentLimit = {nodes:128, paths:1280, points:80000, characters:4000000};
+// Small, separate drawings often have only one or two paths per group. Let
+// these use spare path slots without increasing the total SVG element budget.
+const residentLimit = {initialNodes:128, nodes:256, paths:1280, points:80000, characters:4000000};
 function pathWeight(stroke){
   return stroke.points.length*(stroke.inkDynamics||stroke.ink?.penType==='handwriting'?400:44);
 }
-const specialInk=s=>!!(s.comment||s.sketch||s.callout||s.icon||s.iconPaths||s.paths);
+// Outside sketch mode a sketch uses the same opaque geometry and color as
+// ordinary ink. The mode and its fade are checked by the tile presenter.
+const specialInk=s=>!!(s.comment||s.callout||s.icon||s.iconPaths||s.paths);
 
 // Include display rounding, anti-aliasing at minimum zoom and isolated move
 // segments without changing the exact painted bounds used by other tools.
@@ -126,12 +138,13 @@ class StrokeViewport {
   pin(reason,ids){
     const token=Symbol(reason);this.pins.set(token,new Set(ids));return ()=>this.pins.delete(token);
   }
-  pinWindow(box){return this.pin('destination',this.index.query(box).map(r=>r.stroke.id));}
   fits(){
-    return this.document.nodes.length<=residentLimit.nodes && this.records.size<=residentLimit.paths &&
+    const nodes=this.document.nodes.length;
+    const pathSlots=residentLimit.paths-Math.max(0,nodes-residentLimit.initialNodes);
+    return nodes<=residentLimit.nodes && this.records.size<=pathSlots &&
       this.points<=residentLimit.points && this.characters<=residentLimit.characters;
   }
-  query(view,box,extra,mode,now=performance.now(),budget=null){
+  query(view,box,extra,mode,now=performance.now(),budget=null,warming=false){
     if(!validViewport(box)||!(view.zoom>0))return this.lastPlan;
     const zoom=view.zoom,margin=160/zoom,keep=256/zoom;
     const active=new Set(this.index.query(box,margin));
@@ -143,12 +156,13 @@ class StrokeViewport {
     if(mode==='auto'){
       // Decide on the initial window. Do not promote a sparse document to a
       // full mount synchronously when the camera enters its dense region.
-      if(!this.camera && this.resident===undefined && this.fits() && fraction>=.30 && !view.viewportDiagnostics){
+      const initialFraction=this.document.nodes.length<=residentLimit.initialNodes ? .30 : .70;
+      if(!this.camera && this.resident===undefined && fraction>=initialFraction && this.fits() && !view.viewportDiagnostics){
         this.resident=true;
         return this.lastPlan={fine:false};
       }
       if(fraction<.70)this.fine=true;
-      if(!busy&&fraction>.85){this.idleSince??=now;if(now-this.idleSince>=300)this.fine=false;}
+      if(!busy&&!warming&&fraction>.85){this.idleSince??=now;if(now-this.idleSince>=300)this.fine=false;}
       else this.idleSince=null;
     }else this.fine=true;
     const last=this.camera;
@@ -179,7 +193,7 @@ class StrokeViewport {
     if(budget&&!retain&&this.fine)budget.select(active,this.previous,box,forecast,keep,budget.time);
     else {
       this.budget?.expiry.clear();
-      for(const r of this.previous)if(retain||view.zoomPreview||touches(box,r.box,keep)||forecast&&touches(forecast,r.box,keep))active.add(r);
+      for(const r of this.previous)if(warming||retain||view.zoomPreview||touches(box,r.box,keep)||forecast&&touches(forecast,r.box,keep))active.add(r);
     }
     const add=id=>{const r=this.records.get(id);if(r)active.add(r);};
     for(const ids of this.pins.values())for(const id of ids)add(id);
@@ -190,6 +204,20 @@ class StrokeViewport {
     for(const id of whole)for(const s of this.document.nodeIndex.get(id)?.strokes||[])add(s.id);
     for(const card of view.flashcards?.cards||[])if(touches(box,card.box,margin)||view.flashcards.transitions.has(card.id)||view.flashcards.isOpen(card.id)){
       add(card.owner.id);for(const r of this.index.query(card.box,16))active.add(r);
+    }
+    if(warming){
+      // Only a bounded, idle page is eligible. Keep the current window and
+      // fill a few more slots in document order without moving the camera.
+      let remaining=16;
+      for(const r of this.records.values())if(!active.has(r)){
+        active.add(r);
+        remaining-=1+r.weight/8000;
+        if(remaining<=0)break;
+      }
+      if(active.size===this.records.size){
+        this.resident=true;this.previous=active;this.budget?.expiry.clear();
+        return this.lastPlan={fine:false};
+      }
     }
     const groups=new Map();
     for(const r of active){if(!groups.has(r.node))groups.set(r.node,[]);groups.get(r.node).push(r);}
@@ -236,15 +264,42 @@ class ViewportScheduler {
     return false;
   }
   cancelWindowWork(){
+    this.cancelWarmup();
+    this.cancelWake();
+  }
+  cancelWake(){
     if(this.wakeTimer!=null)clearTimeout(this.wakeTimer);
     this.wakeTimer=null;this.wakeAt=null;
+  }
+  cancelWarmup(){
+    if(this.idle!=null)this.idleWindow.cancelIdleCallback(this.idle);
+    this.idle=this.idleWindow=null;
+  }
+  warmWhenIdle(view){
+    const ink=this.ink,win=view.renderFrames?.win;
+    // This mounts the normal SVG paths, including comments and callouts. Only
+    // the bitmap presenter needs to exclude unsupported types of ink.
+    if(this.idle!=null||!win?.requestIdleCallback||this.mode!=='auto'||view.viewportDiagnostics||view.navigationBusy||
+       !ink?.fine||ink.resident||!ink.fits()||view.inkTiles?.showing)return;
+    this.idleWindow=win;
+    this.idle=win.requestIdleCallback(deadline=>{
+      this.idle=this.idleWindow=null;
+      if(view.closing||!view.ready||view.viewportScheduler!==this||view.engine.document!==this.document||
+         win!==view.renderFrames?.win||view.svg.ownerDocument.hidden||!view.scrollEl.clientWidth||!view.scrollEl.clientHeight||
+         view.navigationBusy||view.drawing||view.toolHost?.busy||view.toolHost?.livePreview||view.colorFeedback?.active||
+         view.widthSession||view.inkTiles?.showing||view.viewportDiagnostics||ink.resident||!ink.fits())return;
+      if(deadline.timeRemaining()<2)return this.warmWhenIdle(view);
+      this.warming=true;
+      try{view.syncNodeWindow(view.cameraLayout()?.box||view.flashcards.viewport());}
+      finally{this.warming=false;}
+    });
   }
   continueWindow(view,budget){
     // requestViewport during the viewport phase just sets its pending bit;
     // the renderer checks it again after painting, on the next frame.
     if(budget.deferred){view.flashcards.requestViewport();return;}
     if(this.wakeAt===budget.wake)return;
-    this.cancelWindowWork();
+    this.cancelWake();
     if(!Number.isFinite(budget.wake))return;
     this.wakeAt=budget.wake;
     this.wakeTimer=setTimeout(()=>{
@@ -254,6 +309,8 @@ class ViewportScheduler {
   }
   plan(view,box,extra,cameraOnly=false){
     this.currentBudget=null;
+    const window=this.motionWindow;
+    this.motionWindow=null;
     const all=this.document.nodes;
     if(!this.nodes)return {nodes:all,groups:null};
     // A display:none pane has no destination. Keep its last window on a
@@ -264,7 +321,7 @@ class ViewportScheduler {
       view.cameraStamp=undefined;
       if(cameraOnly)return null;
       if(this.ink){
-        this.ink.previous.clear();this.ink.budget?.expiry.clear();
+        this.ink.previous.clear();this.ink.budget?.expiry.clear();this.ink.resident=undefined;
         this.ink.camera=this.ink.lastPlan=null;
       }
       return {nodes:[],groups:null};
@@ -273,11 +330,34 @@ class ViewportScheduler {
     if(this.resident())return {nodes:all.slice(),groups:null};
     const stamp=view.cameraStamp??view.cameraTime?.()??performance.now();
     view.cameraStamp=undefined;
-    if(cameraOnly&&this.ink&&this.mode==='auto'&&view.renderFrames&&(this.ink.previous.size||view.inkTiles?.hydrating)&&!view.viewportDiagnostics){
+    if(!this.warming&&cameraOnly&&this.ink&&this.mode==='auto'&&view.renderFrames&&(this.ink.previous.size||view.inkTiles?.hydrating)&&!view.viewportDiagnostics){
       this.currentBudget=this.ink.budget??=new WindowBudget();
-      this.currentBudget.begin(view,view.renderFrames.time??stamp);
+      // The last complete stroke window includes 160 screen pixels of overscan.
+      // Small wheel/zoom steps can reuse it without sorting and regrouping the
+      // same paths. Edits invalidate lastPlan, and eviction deadlines still run.
+      const ink=this.ink,time=view.renderFrames.time??stamp;
+      const moving=(view.wheelScroll||view.zoomPreview||view.panState||view.strokeLinks?.navigation?.motion)&&!view.inkTiles?.hydrating&&
+        !view.drawing&&!view.toolHost?.busy&&!view.toolHost?.transformPreview&&!view.toolHost?.selectedIds?.length&&!view.colorFeedback?.active&&
+        !view.erasePreviewIds?.size&&!view.tagSelectionIds?.size&&!view.engine.editingInkIds?.length&&
+        !ink.pins.size&&!view.vdbVisible&&!view.flashcards?.transitions?.size&&!view.flashcards?.revealed?.size;
+      if(moving&&window&&ink.lastPlan===window.plan&&time<ink.budget.wake&&
+          Math.max(Math.abs(box.minX-window.box.minX),Math.abs(box.minY-window.box.minY),
+            Math.abs(box.maxX-window.box.maxX),Math.abs(box.maxY-window.box.maxY))<window.padding){
+        this.motionWindow=window;return null;
+      }
+      this.currentBudget.begin(view,time);
+      if(moving)this.motionWindow={box:{...box},padding:64/view.zoom};
     }
-    const plan=this.ink?.query(view,box,extra,this.mode,stamp,this.currentBudget);
+    const plan=this.ink?.query(view,box,extra,this.mode,stamp,this.currentBudget,this.warming);
+    if(plan?.fine){
+      if(this.warming)this.cancelWake();
+      this.warmWhenIdle(view);
+    }
+    else if(this.warming)this.cancelWindowWork();
+    if(this.motionWindow){
+      if(plan.fine&&!this.currentBudget.deferred)this.motionWindow.plan=plan;
+      else this.motionWindow=null;
+    }
     if(this.currentBudget)this.continueWindow(view,this.currentBudget);
     if(!plan?.fine&&this.mode!=='nodes'&&all.length<=256)return {nodes:all.slice(),groups:null};
     const nodes=this.nodes.query(view,box,extra);
