@@ -1,8 +1,8 @@
-# Graphite 0.21.1 · Reviewer Notes and security disclosure
+# Graphite · Reviewer Notes and security disclosure
 
 [English](../../README.md) · [Русский](../../README.ru.md) · [Private reporting](../SECURITY.md) · [Build](../../scripts/build.js)
 
-This is a maintainer disclosure for the desktop release, not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID remains `graphite-files`.
+This maintainer disclosure covers the desktop source in this checkout, including [unreleased changes](../CHANGELOG.md#unreleased). It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID remains `graphite-files`.
 
 ## What runs when
 
@@ -14,9 +14,28 @@ This is a maintainer disclosure for the desktop release, not an independent audi
 | Open a website or support destination | Explicit action opens an external address. The destination receives the browser request. Saving a URL does not fetch the page or insert a Graph node. | [Splash destinations](../../src/splash/catalog.js), [link guide](../FILE_LINKS.md) |
 | Request diagnostics, export or copying | A trace is gathered in memory. The report is shown locally. Explicit copy sends text to the system clipboard. Explicit export creates output requested by the user. | [Trace](../../src/input-diagnostics.js), [offline tool](../../tools/graphite.py) |
 
-Graphite has no account, telemetry pipeline, ad client, remote model or mandatory backend. Network access is stored per vault and is off by default. Setup step five and **Network settings → Allow network access** let the user choose whether to enable updates. **Finish with recommended settings** explicitly enables news, funding and Hall of Fame updates; requests begin only after the settings save succeeds. Finishing with **Let’s go!** keeps the selected network setting.
+## Optional network access
 
-When enabled, the [resource loader](../../src/content/resource.js) checks `/data/news.json`, `/data/funding.json` and `/data/founders.json` at startup and every 15 minutes, even when no drawing is open. The founders feed contains bounded Compact GRPH ink for a read-only tutorial layer. It tries [Cloudflare Pages first, then GitHub Raw](../../resources/cdn.json) if the request fails or the snapshot is invalid, conflicting or outdated. Each request times out after 15 seconds. If both fail, the loader retries once after a minute, then resumes the normal interval. These requests include no vault content or credentials. Each contacted service receives ordinary request metadata including the IP address. Disabling the setting cancels checks and retains the local cache. The start-screen link and `fundingUrl` are voluntary; no feature depends on a payment. BRAT, sync clients, external browsers, other plugins and assets loaded by Obsidian's Markdown renderer have separate network policies.
+Graphite has no account, telemetry pipeline, ad client, remote model or mandatory backend. **Network settings → Allow network access** controls one per-vault preference (`onlineContentEnabled`, default `false`). In setup, **Let’s go!** keeps the choice on step five. [Finish with recommended settings](../../src/onboarding/draft.js) sets it to `true` even after an explicit off choice or when repeating setup. [Changes take effect after a successful save](../../src/settings/apply.js). An already enabled vault checks for updates at plugin startup without waiting for a drawing to open.
+
+The [resource loader](../../src/content/resource.js) makes HTTPS GET requests to fixed paths under the [configured origins](../../resources/cdn.json):
+
+1. Cloudflare Pages: `https://graphite-resources-dgk.pages.dev`
+2. GitHub Raw fallback: `https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main`
+
+| Path appended to either base | Response limit | Accepted content and use |
+| --- | ---: | --- |
+| `/data/news.json` | 256 KiB | [News and release text](../../src/content/news.js). A user action can open release details, a known settings category or a validated HTTPS link. |
+| `/data/funding.json` | 16 KiB | [Aggregate USD totals and goals](../../src/content/funding.js) for three tracks. Welcome and [About](../../src/settings/about.js) draw the chart locally from one shared snapshot. |
+| `/data/founders.json` | 2 MiB | [Validated Compact GRPH ink](../../src/content/founders.js) for the read-only [Hall of Fame layer](../../src/onboarding/founders.js). No replacement drawing is fetched. |
+
+**Request data.** The loader omits credentials and the referrer and rejects redirects. Requests have no body. Graphite adds no vault content, local paths or device identifiers. Each contacted service sees ordinary request metadata, including the IP address. HTTP cache revalidation is allowed. Drawing contents cannot select a feed endpoint.
+
+**Timing and failure.** Each feed has its own 15-minute interval. An unsuccessful request or an invalid, older or conflicting revision triggers the fallback for that feed only. Each attempt has a 15-second timeout. If both sources fail, Graphite retries that feed once after 60 seconds, then returns to the normal interval. Disabling access cancels pending requests and timers without clearing the cache.
+
+**Local copies.** On startup, each feed uses the newest valid bundled or saved revision, even when access is off. The [vault-local cache](../../src/settings/storage.js) uses `graphite-files:<feed>:v1` for `news`, `funding` and `founders`. If persistence fails, the update remains in memory. Opening another view or **About** does not start a second check. The artwork, licences and notices are embedded in `main.js`.
+
+**Other traffic.** Support links in the start screen, Welcome, About and the manifest are voluntary. A browser handles external destinations after activation. BRAT, sync clients, other plugins and assets loaded by Obsidian's Markdown renderer have separate network policies.
 
 The [tutorial](../../src/onboarding/tutorial-files.js) comes from `main.js`. An unanswered offer persists across restarts. Accepting it can only create a new file or open a recognised copy. Replacement requires a separate [Guides & setup confirmation](../../src/settings/guides.js) showing the path and warning about edits. Graphite checks the marker, version, file contents and open editors, and prepares a recovery copy before replacement. The disabled auto-update row makes no requests, including when a legacy preference is true.
 
@@ -90,7 +109,9 @@ python -m unittest discover -s tools
 python scripts/release.py --ref 0.21.1 --output ../empty-release-directory
 ```
 
-Both `bun run build` and `bun run build:release` use local assets. Only the explicit maintainer command `bun run sync:content` refreshes the two bundled JSON snapshots. The [three-file install test](../../scripts/plugin.test.js) checks offline installation, continuation and the opt-in request list with a simulated outage.
+Both `bun run build` and `bun run build:release` use local assets. The explicit maintainer command `bun run sync:content` refreshes bundled news and funding only. The [tutorial v1 baseline](../../resources/README.md#welcome-tutorial) stays fixed. The [three-file install test](../../scripts/plugin.test.js) checks offline installation, continuation and the opt-in request list with a simulated outage. The [settings tests](../../scripts/settings-modal.test.js) cover shared funding data and subscription cleanup in About.
+
+For a network check in a disposable vault, filter DevTools Network by the two hosts above. Finish setup with access off and **Let’s go!**, then open About and Welcome: expect no feed requests. Enable access and check the three paths. Disable it, restart and verify that the last saved content is still available without requests. Repeat with **Finish with recommended settings** to check the other setup path.
 
 The output directory must already exist and be empty. Packaging reads committed blobs, checks export rules, preserves readable C# and third-party notices, compares ZIP entries and generates SHA-256 sums. The source ZIP allows one drawing, `resources/data/Welcome to Graphite!.graphite`, for offline rebuilds. Its bytes must match the copy in `main.js`; the install ZIP needs no standalone drawing. A Git clone and its history are not filtered by `export-ignore`.
 

@@ -87,7 +87,7 @@ Graphite is 100% free and licensed under AGPL-3.0-only. To bring native high-fre
   <img src="https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main/output/current/loop.webp?v=5da16a2b548ed00e" alt="Funding progress for Graphite Core, Android and iPad tracks" width="100%">
 </picture>
 
-Support is voluntary. Graphite has one optional Lava.top button on the start screen, with animated feedback on activation, and no paywall restrictions.
+Support is voluntary. All features are free. The Welcome tutorial and **About** in Graphite settings show the same funding totals, even offline. The plugin draws the chart locally; it never downloads the banner above. Lava.top opens only when you follow a support link.
 
 | Tag | Track and goal | What it accelerates |
 | --- | --- | --- |
@@ -102,6 +102,8 @@ Leave the comment empty for general support: 100% goes to the current leading tr
 P.S. Once all three tracks reach 100%, they merge to unlock the next allotropes: **Graphene & Carbyne**.
 
 ## First three minutes
+
+**To start offline**, leave **Allow network access** off on step five and select **Let’s go!**. **Finish with recommended settings** turns on updates for news, funding totals and the Hall of Fame, even if you turned them off on step five. You can [change this for the vault](docs/GUIDE.md#optional-network-access) at any time.
 
 Finish setup and choose your paper. **Let’s do it!** adds the built-in `Welcome to Graphite!.graphite` tutorial to the vault root and opens it offline. **Continue** opens your existing tutorial with your edits intact. To skip it, select **I’m good → I’m pretty sure**. You can [add it later](docs/GUIDE.md#getting-started) under **Guides & setup**.
 
@@ -174,15 +176,17 @@ Some drivers deliver no new browser event when the tip stays still and pressure 
 
 ## Reviewer Notes / Security Disclosure
 
-| Access | What 0.21.1 does |
+| Access | What Graphite does |
 | --- | --- |
 | Account, telemetry, advertising, cloud | None required; no analytics or ad client. |
-| Network | **Network settings → Allow network access** is off by default. Setup step five lets the user choose; **Finish with recommended settings** enables updates after setup is saved. If enabled, Graphite checks `news.json`, `funding.json` and `founders.json` at startup and every 15 minutes via Cloudflare Pages, falling back to GitHub Raw. It caches all three locally. The handwritten Hall of Fame appears as a separate layer. Graphite never uploads your drawings or downloads a replacement tutorial. External links open in the browser. Rendered Markdown, sync and BRAT have their own network behaviour. |
+| Optional updates | **Network settings → Allow network access** is off by default. Once enabled and saved, Graphite checks `news.json`, `funding.json` and `founders.json` at plugin startup and every 15 minutes, even with no drawing open. Turning it off cancels checks and keeps the local cache. |
+| Requests and privacy | [Cloudflare Pages and the GitHub Raw fallback](docs/reviewer-notes/README.md#optional-network-access) receive ordinary HTTPS request metadata, including your IP address. Graphite sends no drawings, notes, vault paths or credentials. Hall of Fame updates appear as a separate layer without replacing the tutorial. |
+| External content | Following a link opens the browser. Obsidian may load remote images in embedded Markdown. BRAT, sync and other plugins manage their own network access. |
 | Vault | Reads drawings for indexing, renders linked notes, saves drawings, updates references and keeps recovery copies under the vault configuration directory. |
 | Local filesystem | The built-in desktop adapter can read vault files by absolute path for indexing and storage. Device settings can live in app-local storage. Windows compilation may use `%TEMP%`. |
 | Clipboard and downloads | User-initiated copying and export. Review reports before sharing. |
 | Diagnostics | Optional 15-second local traces include coordinates, pressure, mapped buttons and environment details. Native diagnostics are a separate permission. |
-| Support | Voluntary [Lava.top](https://app.lava.top/allotrope?tabId=about) link. No paid features. |
+| About | The installed version, artwork, licences and third-party notices are available offline. Opening **About** makes no extra requests. [Lava.top](https://app.lava.top/allotrope?tabId=about) and GitHub are external links. |
 
 **Windows process boundary.** Pointer Events and Automatic do not require PowerShell. On Windows, choosing Native directly or accepting recommendations with no other source selected enables it. A consuming drawing or Pie test pad schedules startup. An explicitly authorised, active HID trace can independently request the helper, even in Pointer Events mode. Enabling diagnostics alone does not start it.
 

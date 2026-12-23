@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Try the built-in tutorial after choosing paper. Continue an existing copy, skip with a second click, or install it later from **Guides & setup**. Replacing the tutorial requires separate confirmation.
-- **Network settings** controls optional updates to news, funding totals and the handwritten Hall of Fame. Access is off by default; **Finish with recommended settings** enables fresh updates after setup is saved. The tutorial works offline. Updating the Hall of Fame layer never rewrites the sheet.
+- **Network settings** now follows **Guides & setup**. Optional updates to news, funding totals and the handwritten Hall of Fame are off by default. **Finish with recommended settings** enables them after setup is saved. Turning them off stops checks and keeps the last saved data. Hall of Fame updates never rewrite the tutorial. [How to stay offline](GUIDE.md#optional-network-access).
+- Open **About** at the bottom of Graphite settings to see the installed version, the same funding chart as in Welcome, a support link, licences and third-party notices. The page works offline without installing the tutorial.
 
 ## [0.21.1] - 2026-12-21
 
