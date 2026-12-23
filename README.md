@@ -12,7 +12,9 @@
 
 Write by hand in Obsidian, move a word like a paragraph and link the ink to a passage in your notes.
 
-[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/DM-13-Prod/graphite/releases) · **[0.22.0](docs/RELEASE-0.22.0.md)** · Obsidian Desktop 1.5.0+
+[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.0](docs/RELEASE-1.0.0.md)** · Obsidian Desktop 1.5.0+
+
+**[Install via BRAT](#install-in-30-seconds)** · [Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
 ## The old way / The Graphite solution
 
@@ -72,11 +74,11 @@ Double-tap the frame and choose **Embed → Make collapsible**. Confirm both siz
 
 1. Install and enable [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian Community Plugins.
 2. Open the Command Palette and choose **BRAT: Add a beta plugin for testing**.
-3. Paste `https://github.com/DM-13-Prod/graphite` and choose the latest release.
+3. Paste `https://github.com/Allotrope-Labs/graphite` and choose the latest release.
 4. Enable **Graphite** under Community Plugins.
 5. Right-click a folder in the file explorer and choose **New Graphite file**.
 
-During the private beta, BRAT needs repository access. For manual installation, close Obsidian and extract the [plugin ZIP](https://github.com/DM-13-Prod/graphite/releases/latest) into `.obsidian/plugins/`. Alternatively place `main.js`, `manifest.json` and `styles.css` together in `graphite-files/` under that directory. Keep `data.json` when updating.
+For manual installation, close Obsidian and extract the [plugin ZIP](https://github.com/Allotrope-Labs/graphite/releases/latest) into `.obsidian/plugins/`. Alternatively place `main.js`, `manifest.json` and `styles.css` together in `graphite-files/` under that directory. Keep `data.json` when updating.
 
 ## Support the Project
 

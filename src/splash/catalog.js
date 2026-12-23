@@ -18,6 +18,13 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.0.0": { title: tr("Первый публичный релиз Graphite", "Graphite’s first public release"), version: "1.0.0",
+      intro: tr("Обведите написанное слово эллипсом и свяжите его с заметкой, заголовком или блоком.", "Circle a handwritten word with an ellipse and link it to a note, heading or block."),
+      sections: [{ title: tr("Что попробовать", "What to try"), items: [
+        tr("Пишите пояснения пером комментариев и скрывайте их кнопкой с глазом.", "Use the comment pen for side notes and tap the eye to hide them."),
+        features.interactiveTutorial && tr("В конце Welcome вас ждёт котик-маг. Сможете нарисовать лучше? ::)", "There’s a wizard cat at the end of Welcome. Can you draw a better one? ::)"),
+        features.nativeGraph && tr("Настройте интеграции с Obsidian в разделе «Дополнительно».", "Choose your Obsidian integrations under Advanced.")
+      ].filter(Boolean) }] },
     "0.22.0": { title: tr("Туториал и навигация", "Tutorial and navigation"), version: "0.22.0",
       intro: tr("На больших листах прокрутка, масштабирование и переходы по ссылкам стали плавнее.", "Scrolling, zooming and following ink links are smoother on large drawings."),
       sections: [{ title: tr("Что попробовать", "What to try"), items: [
@@ -86,7 +93,7 @@ const baseCatalog = localized(() => ({
       ] }
   },
   community: [
-    { id: "github", label: "GitHub", icon: "brand.github", href: "https://github.com/DM-13-Prod/graphite" },
+    { id: "github", label: "GitHub", icon: "brand.github", href: "https://github.com/Allotrope-Labs/graphite" },
     { id: "discord", label: "Discord", icon: "brand.discord", href: null, status: "coming-soon" },
     { id: "telegram", label: "Telegram", icon: "brand.telegram", href: null, status: "coming-soon" }
   ],

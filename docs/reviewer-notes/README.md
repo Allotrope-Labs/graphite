@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](../../README.ru.md) · [Private reporting](../SECURITY.md) · [Build](../../scripts/build.js)
 
-This maintainer disclosure covers [Graphite 0.22.0](../RELEASE-0.22.0.md) for desktop. It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID remains `graphite-files`.
+This maintainer disclosure covers [Graphite 1.0.0](../RELEASE-1.0.0.md) for desktop. It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID remains `graphite-files`.
 
 ## What runs when
 

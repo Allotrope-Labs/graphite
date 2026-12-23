@@ -45375,6 +45375,16 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "1.0.0": {
+        title: tr("Первый публичный релиз Graphite", "Graphite’s first public release"),
+        version: "1.0.0",
+        intro: tr("Обведите написанное слово эллипсом и свяжите его с заметкой, заголовком или блоком.", "Circle a handwritten word with an ellipse and link it to a note, heading or block."),
+        sections: [{ title: tr("Что попробовать", "What to try"), items: [
+          tr("Пишите пояснения пером комментариев и скрывайте их кнопкой с глазом.", "Use the comment pen for side notes and tap the eye to hide them."),
+          features.interactiveTutorial && tr("В конце Welcome вас ждёт котик-маг. Сможете нарисовать лучше? ::)", "There’s a wizard cat at the end of Welcome. Can you draw a better one? ::)"),
+          features.nativeGraph && tr("Настройте интеграции с Obsidian в разделе «Дополнительно».", "Choose your Obsidian integrations under Advanced.")
+        ].filter(Boolean) }]
+      },
       "0.22.0": {
         title: tr("Туториал и навигация", "Tutorial and navigation"),
         version: "0.22.0",
@@ -45463,7 +45473,7 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       }
     },
     community: [
-      { id: "github", label: "GitHub", icon: "brand.github", href: "https://github.com/DM-13-Prod/graphite" },
+      { id: "github", label: "GitHub", icon: "brand.github", href: "https://github.com/Allotrope-Labs/graphite" },
       { id: "discord", label: "Discord", icon: "brand.discord", href: null, status: "coming-soon" },
       { id: "telegram", label: "Telegram", icon: "brand.telegram", href: null, status: "coming-soon" }
     ],
@@ -59718,7 +59728,7 @@ var require_panel2 = __commonJS((exports2, module2) => {
     const docs = el("p", help, "graphite-storage-docs");
     for (const [label, path] of [[tr4("Инструкция", "Guide"), "docs/format/README.md"], [tr4("Формат GRPH", "GRPH format"), "docs/format/grph-2.0.md"], [tr4("Конвертер Python", "Python converter"), "tools/graphite.py"]]) {
       const a = el("a", docs, "external-link", label);
-      a.href = `https://github.com/DM-13-Prod/graphite/blob/master/${path}`;
+      a.href = `https://github.com/Allotrope-Labs/graphite/blob/master/${path}`;
       a.rel = "noopener noreferrer";
       a.target = "_blank";
     }

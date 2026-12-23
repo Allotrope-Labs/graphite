@@ -82,7 +82,7 @@ function mountStorage(modal,panel){
   const help=el('details',panel,'graphite-setting-details');el('summary',help,'',tr("Форматы и инструменты", "Formats and tools"));
   const docs=el('p',help,'graphite-storage-docs');
   for(const [label,path] of [[tr("Инструкция", "Guide"),'docs/format/README.md'],[tr("Формат GRPH", "GRPH format"),'docs/format/grph-2.0.md'],[tr("Конвертер Python", "Python converter"),'tools/graphite.py']]){
-    const a=el('a',docs,'external-link',label);a.href=`https://github.com/DM-13-Prod/graphite/blob/master/${path}`;a.rel='noopener noreferrer';a.target='_blank';
+    const a=el('a',docs,'external-link',label);a.href=`https://github.com/Allotrope-Labs/graphite/blob/master/${path}`;a.rel='noopener noreferrer';a.target='_blank';
   }
 
   function message(text='',kind=''){

@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.0] - 2026-12-23
+
+**First public release** for Obsidian Desktop. [Install via BRAT or download the plugin ZIP](RELEASE-1.0.0.md).
+
+### Added
+
+- **Advanced** settings for native Graph, Search and Backlinks, Breadcrumbs compatibility, isolated query matching and deferred startup.
+- A handwritten closing letter in the built-in Welcome tutorial and a wizard cat drawing challenge on the start screen.
+
+### Changed
+
+- Recommended settings now preserve your choices for network access and Windows Native pressure. Both start off in new vaults. The Windows helper pauses when Graphite loses focus.
+- With network access enabled, Graphite checks at startup, then every 6 hours for news and funding and every 24 hours for the Hall of Fame.
+- The funding chart now lives in **About**. Existing Welcome sheets keep your edits and their Hall of Fame follows the divider.
+
 ## [0.22.0] - 2026-12-23
 
 - [Release notes and installation](RELEASE-0.22.0.md). Pan and zoom large drawings and follow ink links more smoothly. Graphite reuses prepared strokes and avoids rebuilding Markdown frames during camera movement.
