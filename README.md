@@ -14,9 +14,11 @@ Write by hand in Obsidian, move a word like a paragraph and link the ink to a pa
 
 [Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.3](docs/RELEASE-1.0.3.md)** · Obsidian Desktop 1.5.0+
 
-**[Install via BRAT](#install-in-30-seconds)** · [Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
+**[Install via BRAT](#install-in-30-seconds)** · **[Quick Guide](docs/QUICK_GUIDE.md)**
 
 [Roadmap](#roadmap) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
+
+[Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
 ## The old way / The Graphite solution
 
@@ -129,9 +131,9 @@ Finish setup and choose your paper. **Let’s do it!** adds the built-in `Welcom
 
 1. Write a word or a small diagram with a pen or mouse. A pause lets the field engine compile nearby strokes into an editable field.
 2. Use **Transform** to move it, **Scissors** to split it, or **Paperclip** to connect it to another field. The actions use ordinary selection gestures; a lasso is not needed.
-3. Hold the pen tip still and press to open the Pie Menu. Hold `F9` and move to pan, use `Ctrl` + wheel to zoom, and press `Esc` to cancel.
-4. Circle ink with an ellipse, choose **Link to note/file**, and select a note, heading, block or HTTP(S) URL. File links appear in the native Graph/backlinks integration; a website opens only when you explicitly activate it.
-5. To embed a note, heading or block, select the frame and use **Embed**. The source `.md` remains untouched; existing enclosed ink is reserved; new annotations remain editable.
+3. Hold the tip still with pressure to open Pie. Slide towards a sector and lift. Hold `F9` and hover to pan, use `Ctrl` + wheel to zoom, and press `Esc` to cancel a gesture. [Undo and eraser shortcuts](docs/QUICK_GUIDE.md#08-shortcuts).
+4. Circle ink with an ellipse, tap `F9` → **Link to a note or file**, and select a note, heading, block or HTTP(S) URL. File links appear in the native Graph/backlinks integration; a website opens only when you explicitly activate it.
+5. Draw a rectangle and tap `F9` → **Embed a note** to embed a note, heading or block. The source `.md` remains untouched; existing enclosed ink is reserved; new annotations remain editable.
 
 **Input:** Pointer Events is the default. Recommendations never select Windows Native for you. See [what runs locally](#reviewer-notes) before choosing it.
 

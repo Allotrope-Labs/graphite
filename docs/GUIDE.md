@@ -1,6 +1,6 @@
 # Graphite field guide
 
-[Graphite](../README.md)
+[Graphite](../README.md) · [Quick Guide and printable controls](QUICK_GUIDE.md) · [Русский](GUIDE.ru.md)
 
 ## Getting started
 
@@ -71,73 +71,92 @@ only when you select their links.
 - Choose notebook grid paper or a free dotted canvas when setting up a drawing.
 - Write with a pen, or use the mouse for basic drawing. Pause to let the engine
   process ink into geometry and fields.
-- Use the pressure pie menu or Obsidian commands **Режим трансформации**,
-  **Ножницы** and **Скрепка** to move/scale, separate or merge fields.
+- Hold the pen tip still with pressure, slide towards a Pie sector and lift.
+  The Obsidian commands **Transform mode**, **Scissors** and **Paperclip** also
+  let you move or resize, separate and join fields.
 - With Pie open, tap and release the **lower pen button / `F9`** to switch to
   the **alternative** page; tap again to return to the main page. Its colors inherit
   from the main page until customized in Appearance. Either
   page accepts tools, pens and pen settings. In the default layout, the alternative
-  upper-right **Сглаживание** (“Smoothing”) sector previews a slider. Lift to pin it, then
+  upper-right **Smoothing** sector previews a slider. Lift to pin it, then
   adjust with a separate contact; releasing commits and closes the panel.
   **1€ Filter smoothing defaults to 50%**, ranges from 0–100% in 5% steps,
-  and is shared by all three pens and drawings across restarts. It affects new
+  and is shared by all four pens and drawings across restarts. It affects new
   strokes only; 0% bypasses the input filter. See the [Pie-Menu guide](PIE_MENU.md)
   for keyboard controls, cancellation and pen-driver recovery rules.
   The filter also suppresses hand tremor during movement. Deferred recognition
   runs in a persistent desktop worker to keep it out of UI frames.
-- Choose **Раздвинуть** (“Make room”) in the bottom pie sector or commands to shift
+- Choose **Split** at the bottom of Pie or run **Split Tool** to shift
   content in four directions. Releasing applies the result and returns to writing.
 - Hold `F9` and move the mouse **without clicking**, or hover the pen and move it
   to pan. A short press accepts a symbol suggestion or opens a shape's menu.
 - Use `Ctrl` + mouse wheel to zoom. `Esc` cancels a gesture/menu; another `Esc`
   returns from a tool to writing.
-- Draw a rectangle and choose **Создать флеш-карточку** (“Create flashcard”) in its
-  contextual menu. Tap inside to reveal; use the external **×** to hide the answer.
+- Draw a rectangle, wait for the indicator and tap `F9` → **Create flashcard**.
+  Tap inside to reveal; use the external **×** to hide the answer.
   Double-tap the frame to open its menu, including removal while preserving the frame and ink.
   The frame has a wider, zoom-independent hitbox for easy tapping.
-- Open **Settings → Graphite → Открыть настройки плагина → Открыть**.
-  The **Настройки pie-menu** command opens Pie-Menu settings. To show the
-  **Калибровка β** section and the **Калибровка символов** command, choose
-  Auto or Suggest under **Распознавание → Режим форматирования β**.
-- Draw a wave under ink and choose **Быстро выделить** for +75% stroke width and
-  the theme's red. Its menu then offers **Изменить цвет** (theme/HEX) and the width slider.
-  Choose **Добавить заливку** (“Add fill”) on a rectangle for a 12% backdrop. Double-tap an ink
+- Open **Settings → Graphite → Open Graphite settings**. The **Pie menu settings**
+  command opens the layout editor. To show **Calibration β** and the **Calibrate symbols**
+  command, choose **Automatic** or **Suggest** under **Recognition → Symbol recognition mode**.
+- Draw a wave under ink and tap `F9` → **Quick highlight** for +75% stroke width and
+  the theme's red by default. The other options are **Change color** (theme/HEX) and **Stroke width**.
+  Choose **Add fill** on a rectangle for a 12% backdrop. Double-tap an ink
   group's bounding box or a rectangle's frame to edit it again.
 
 ### Tablet and touch controls
 
-Select your tablet or pen under **Оборудование → Профиль устройства** in Graphite
+Select your tablet or pen under **Hardware → Device profile** in Graphite
 settings. The default is a two-button pen. For Huion or Wacom on Windows, enable
 Windows Ink and map **lower → F9**, **upper → F8** in the driver's Obsidian profile.
-To change both keys, go to **Управление → Планшет и перо → Обучить раскладку**.
+To change both keys, go to **Controls → Tablet and pen → Assign keys**.
 Press and release the lower key, then the upper key. The second release saves the
-pair. Use **Отменить изменение** to undo, or ↺ to restore F9/F8. The same pair applies
+pair. Use **Undo change** to undo, or ↺ to restore F9/F8. The same pair applies
 to all profiles on this device in this vault. Huion Fix is a separate setting.
 
 Choose two different physical keys: F1–F24, A–Z, digits, supported punctuation,
 Space (including legacy drivers) or the numeric keypad with Num Lock on. Match the
 keys in the driver and make sure it sends key-up when you release the button. On
-Surface or a single-button pen, keep the native side button. Expand **Клавиши
-управления с клавиатуры** to change the independent keyboard shortcuts.
+Surface or a single-button pen, keep the native side button. Expand **Keyboard
+shortcuts → Set shortcuts** to change the independent keyboard shortcuts.
 
 | Action | Two buttons (including Huion/Wacom) | Surface / single button |
 | --- | --- | --- |
 | Context action | Lower click | Single side click; waits 250 ms for a second click. Writing cancels the wait. |
+| Undo while writing | Hover and double-click lower | Two-finger tap or `Ctrl` + `Z` |
+| Exit a field tool | Double-click lower | Tap the active tool button or use `Esc` |
 | Toggle sketch | Upper click | Double side click |
 | Quick Edit | Hold upper for 250 ms | Hold side for 250 ms; lift the tip between edits |
 | Pan | Lower + movement | Two fingers or F9 + movement |
 | Change an open Pie page | Lower click | Immediate side click |
 
-The two shortcuts retain their separate roles in every profile. Hold the tip still to
-open Pie. The reverse tip erases entire strokes from first contact; lift to commit
-one Undo step. Two fingers pan and pinch together; **tap with two to undo, three
+The two shortcuts retain their separate roles in every profile. Two short `F9` presses
+while hovering in writing mode undo one edit. Keep the tip still above the page:
+each press lasts up to 250 ms, with a gap of up to 350 ms. In an open Pie each press
+switches pages. Two fingers pan and pinch together; **tap with two to undo, three
 to redo**. Pen contact stops inertia and takes priority over touch. Only the
 **Microsoft Surface** profile shows the gesture and palm rejection settings
-under **Управление → Сенсорный экран**.
+under **Controls → Touchscreen**.
 
-Use **Управление → Диагностика** to check which signals actually arrive. Some
+Use **Controls → Diagnostics** to check which signals actually arrive. Some
 drivers report buttons only on contact. See the [hardware checks and 15-second
 trace guide](TABLET-ACCEPTANCE.md).
+
+### Quick Edit, Sketch and erasing
+
+- **Hold F8** above the canvas for 250 ms. Start and end inside different fields
+  to join them. Start and end in empty space across a field or connection to cut it.
+  Lift the pen **before** releasing `F8` to keep the edit. Keep holding to repeat.
+  **Controls → Tablet and pen → Quick Edit** controls this shortcut.
+- **Tap F8** between strokes with no tool active to toggle Sketch. Notes dim;
+  shapes and symbols stay freehand. The eraser affects only sketch ink and sketch
+  highlights. Tap **Sketch on** to return to writing without losing the sketch.
+- **Zigzag** with a writing pen to mark strokes in red. Without lifting, loop around
+  an area to erase it too. Press `F9` before lifting to cancel, or lift to commit one
+  undoable edit. Adjust **Controls → Eraser → Scratch out to erase** and sensitivity.
+- **Pen eraser** under **Controls → Tablet and pen** works independently. A supported
+  reverse tip erases whole strokes and highlights without a zigzag. Lift to commit
+  or press `Esc` before lifting to cancel.
 
 ### Settings and drawing profiles
 
@@ -151,7 +170,7 @@ geometry and tools remain available. Resetting preferences preserves personal
 samples and the immutable legacy drawing baseline.
 
 VDB defaults affect new drawings. Existing drawings retain their own profile;
-**«Применить профиль и перестроить поля текущего рисунка»** explicitly rebuilds
+**Apply settings and rebuild fields in this drawing** explicitly rebuilds
 the current document in one Undo step without scaling ink or re-recognizing it.
 Older files open without being rewritten and become v6 on their next save without websites.
 See [settings and migration](SETTINGS.md) for
@@ -177,10 +196,11 @@ See [field tools](FIELD_TOOLS.md#раздвинуть) for detailed interaction 
 
 ### Comment pen
 
-The upper-left pie sector selects **Перо комментариев** (“Comment pen”); choosing
-it again returns to the primary pen. The lower-left sector switches primary and
-accent pens, or goes directly from comments to the accent pen. `Esc`, panning and
-field tools preserve the selected pen.
+In the [default Pie layout](QUICK_GUIDE.md#02-pie-menu), the top-left sector selects
+**Whisper Ink** and the bottom-left selects **Highlighter**. The highlighter creates
+a separate mark instead of changing the original stroke. For **Accent pen**, tap
+`F9` with Pie open and choose the top-left sector on page two. Selecting the active
+pen’s sector again returns to **Main pen**. `Esc`, panning and field tools preserve the pen.
 
 Comment ink uses the theme's muted color at 50% opacity by default. Recoloring
 keeps its type and opacity. Comments attach to ordinary ink and to one another
@@ -207,15 +227,15 @@ See [comment visibility](FIELD_TOOLS.md#видимость-комментари�
 ### Double-tap editors
 
 Frame menus keep frequent actions at the top and group settings under
-**Встраивание** (Embed), **Флеш-карточка** (Flashcard), **Заливка** (Fill) and
-**Резервы** (Reserves), with at most six root rows. Ink menus follow **Canvas link →
-File links → Tags → Color → Thickness**. The thickness slider expands with the same
+**Embed**, **Flashcard**, **Fill** and **Saved content**, with at most six root rows.
+Ink menus follow **Stroke link → Files and websites → Tags → Color → Stroke width**.
+The thickness slider expands with the same
 animation as the Alt-menu, revealing its label, value and endpoints during adjustment.
 **Back** restores the previous scroll position and launcher focus. Narrow panes hide
 the parent while a child editor is open; scrolling a menu never draws or pans the canvas.
 Root menus unfold downward with the divider below their title and description 4 px above
 the drawing cursor's top edge at the second tap, clamped to the pane.
-Choose **Управление → Расположение меню → Сторона новых меню** to place indicators
+Choose **Controls → Menu placement → Menu side** to place indicators
 and menus to the left or right of the ink. Near an edge Graphite uses the available
 space. Sections slide in from the side the menu opened on; Back reverses the
 direction. The shell smoothly adjusts its height and vertical
@@ -227,10 +247,10 @@ so the next stroke can begin while the noninteractive visual copy disappears.
 
 ### Embed a Markdown note
 
-1. Draw a rectangle, open its contextual menu, and choose **Встроить заметку**
-   (“Embed note”). A double-tap on any saved rectangle opens the same frame actions.
+1. Draw a rectangle, tap `F9` and choose **Embed a note**.
+   Double-tap the border of an existing rectangle to open its frame menu.
 2. Use the same searchable file-tree menu as file links, then tap a Markdown file to review it.
-   **Вся заметка** (“Whole note”) is the default;
+   **Entire note** is the default;
    select a heading or enter a `[[Note#^block]]` link for a smaller fragment.
 3. Check the canvas preview and confirm. Fully enclosed ink moves to a persistent
    reserve inside the drawing; crossing strokes and fields stay whole on the canvas.
@@ -244,7 +264,7 @@ so the next stroke can begin while the noninteractive visual copy disappears.
    A tap, scrolling, selection, a link or keyboard focus brings the interacted page
    and its frame forward with a 240 ms sweep across the overlapping area, preserving
    each page's scroll position. Pages stay stationary and opaque throughout the transition.
-   Double-tap outside all reading embeds, press **К письму** or use `Esc` to return
+   Double-tap outside all reading embeds, press **Back to writing** or use `Esc` to return
    to writing. Pages and nested blocks smoothly scroll to the top and local ink reappears. Double-tap
    the frame itself for management. Checkboxes remain read-only.
 
@@ -253,7 +273,7 @@ Enlarged text is repainted at screen scale to stay crisp without changing line w
 Small frames show moderately reduced content; normal frames keep the usual font size.
 The filename appears inside the page in a compact header, sits closely above the
 first content line, and scrolls away with the text.
-The frame menu's **Встраивание → Сделать сворачиваемым** (“Embed → Make collapsible”) configures a compact
+The frame menu's **Embed → Make collapsible** configures a compact
 multiline filename plaque and a full-size reading page in two preview stages.
 Move and resize each independently using corners or edges; the expanded page always
 contains the plaque. Opening and closing take 240 ms; the frame follows the page
@@ -265,9 +285,9 @@ controls without an instruction panel. The same menu can reconfigure the sizes o
 Reading uses plugin-styled scrollbars, including nested code and tables. Space and
 navigation keys scroll without leaving reading; other buttons and focus changes keep the mode active.
 
-The **Встраивание** (Embed) section also changes/removes the embed and opens the native Markdown editor
-beside the drawing; **Резервы** (Reserves) restores ink in place or beside the frame. The
-**Резервы рисунка** (“Drawing reserves”) pane action/command includes reserves whose
+The **Embed** section also changes/removes the embed and opens the native Markdown editor
+beside the drawing; **Saved content** restores ink in place or beside the frame. The
+**Saved drawing content** pane action/command includes reserves whose
 frames were deleted. Replacing the source keeps existing reserves and annotations;
 live source edits do not move handwriting along with words.
 

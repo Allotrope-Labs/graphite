@@ -4,6 +4,15 @@ The following notices apply to the identified code and data included with
 Graphite Files. They do not change the licensing of unrelated plugin code or
 user-created documents and personal calibration samples.
 
+## Quick Guide illustrations
+
+The English and Russian light and dark SVGs in `docs/assets/quick-guide/` and
+the corresponding sheet PNGs use the default Graphite layouts, Graphite’s
+Noti, width and smoothing artwork, and [Lucide](https://lucide.dev/) icons
+as displayed by Obsidian ([ISC and MIT notices](assets/quick-guide/LUCIDE-LICENSE.txt)).
+Lettering is outlined from [Caveat](../resources/funding/assets/CAVEAT-LICENSE.txt)
+and [Manrope](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.txt).
+
 ## $P+ recognizer and $P preprocessing
 
 `engine/point-cloud.js` is a JavaScript adaptation of the supplied
