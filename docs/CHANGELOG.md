@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.3] - 2026-12-24
+
+- [Wave selection](RELEASE-1.0.3.md) follows the nearest line more closely, keeps dots, crossbars and punctuation with the text, and includes hatching inside hand-drawn outlines.
+- Quick highlight no longer brings back a faded wave after a color reset.
+- Handwritten `I` and `T` are less likely to turn into shapes. Pie-menu sectors stay opaque when opening or switching pages.
+
 ## [1.0.2] - 2026-12-23
 
 - [Discord and Telegram](RELEASE-1.0.2.md) are now available on the start screen, in **About**, and in the community and wizard cat stories. Links open only when selected.

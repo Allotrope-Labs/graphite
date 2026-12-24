@@ -255,7 +255,6 @@ class PressurePieMenu {
     this.chargeLength = 0;
     this.menuEl = null;
     this.entryReveal = null;
-    this.entryFade = null;
     this.menuDefs = null;
     this.pageEl = null;
     this.pages = new Map();
@@ -338,7 +337,7 @@ class PressurePieMenu {
     if (this.nextSettings) { this.settings = this.nextSettings; this.nextSettings = null; }
     if (!this.nextLayout) return;
     this.layout = this.nextLayout; this.nextLayout = null;
-    this.cancelClose(); this.colors.finish(); this.motion.destroy(); this.cancelEntryFade();
+    this.cancelClose(); this.colors.finish(); this.motion.destroy();
     this.entryReveal?.destroy?.(); this.menuEl?.remove(); this.menuEl = null;
     this.pages.clear(); this.transitionLayers = [];
     this.sectorEls.clear(); this.sectorContentEls.clear(); this.labelEls.clear(); this.resetBadgeEls.clear();
@@ -566,7 +565,6 @@ class PressurePieMenu {
     this.colors.destroy();
     if (this.prepareMenuId !== null) this.win.cancelIdleCallback(this.prepareMenuId);
     this.prepareMenuId = null;
-    this.cancelEntryFade();
     this.onSettingPreview(null);
     this.cancelPendingRelease();
     this.finishSectionTransition();
@@ -1010,11 +1008,6 @@ class PressurePieMenu {
     this.menuEl.classList.remove("is-open", "is-closing");
     this.menuEl.classList.add("is-open");
     this.presentationEnded = false;
-    this.cancelEntryFade();
-    if (!this.motionQuery?.matches && this.menuEl.animate) {
-      const animation = this.entryFade = this.menuEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: "ease" });
-      animation.onfinish = () => { if (this.entryFade === animation) this.cancelEntryFade(); };
-    }
     this.setActiveSector(null);
     this.updatePointer(this.position);
     this.motion.open();
@@ -1024,7 +1017,6 @@ class PressurePieMenu {
     this.cancelPointerFrame();
     this.onHintChange?.();
     this.colors.finish();
-    this.cancelEntryFade();
     this.cancelPendingRelease();
     this.sectionButton.cancel();
     this.finishSectionTransition();
@@ -1193,7 +1185,6 @@ class PressurePieMenu {
     this.releasePresentationTimer = null;
     if (!this.pendingRelease?.presentationHeld) return;
     this.pendingRelease.presentationHeld = false;
-    this.cancelEntryFade();
     this.menuEl?.classList.remove("is-open");
     this.menuEl?.classList.add("is-closing");
     this.endPresentation();
@@ -1213,10 +1204,6 @@ class PressurePieMenu {
     if (this.releasePresentationTimer !== null) this.win.clearTimeout(this.releasePresentationTimer);
     this.releasePresentationTimer = null;
     this.pendingRelease = null;
-  }
-
-  cancelEntryFade() {
-    if (this.entryFade) { this.entryFade.onfinish = null; this.entryFade.cancel(); this.entryFade = null; }
   }
 
   confirmRelease() {
@@ -1376,7 +1363,6 @@ class PressurePieMenu {
         // the bounded driver gap (100ms without a current edge), not canvas input.
         this.setActiveSector(null);
         if (!this.pendingRelease.presentationHeld) {
-          this.cancelEntryFade();
           this.menuEl?.classList.remove("is-open");
           this.menuEl?.classList.add("is-closing");
           this.endPresentation();
@@ -1533,7 +1519,7 @@ function createPieLayoutPreview(container,{layout,section="tools",setIcon,motion
   const defs=createSvgElement(doc,"defs"),holeId=`graphite-pie-editor-${++menuSequence}`;
   const clip=createSvgElement(doc,"clipPath",{id:holeId,clipPathUnits:"userSpaceOnUse"});
   clip.appendChild(createSvgElement(doc,"path",{d:annulusPath(INNER_RADIUS,240),"clip-rule":"evenodd"}));defs.appendChild(clip);svg.appendChild(defs);
-  const renderer={doc,win:doc.defaultView,setIcon,holeId,menuDefs:defs,motionQuery,section,smoothTrailExit:true,now:()=>doc.defaultView.performance.now(),cancelEntryFade(){},getPenSettings:()=>PEN_DEFAULTS,getPenId:()=>"primary-pen",
+  const renderer={doc,win:doc.defaultView,setIcon,holeId,menuDefs:defs,motionQuery,section,smoothTrailExit:true,now:()=>doc.defaultView.performance.now(),getPenSettings:()=>PEN_DEFAULTS,getPenId:()=>"primary-pen",
     layout:normalizePieLayout(layout),pages:new Map(),transitionLayers:[],sectors:PressurePieMenu.prototype.sectors,refreshPage:PressurePieMenu.prototype.refreshPage};
   renderer.trailLayer=createSvgElement(doc,"g",{class:"graphite-pie-trails"});svg.appendChild(renderer.trailLayer);
   renderer.pageLayer=createSvgElement(doc,"g",{class:"graphite-pie-pages"});svg.appendChild(renderer.pageLayer);

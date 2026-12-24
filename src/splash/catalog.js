@@ -18,6 +18,14 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.0.3": { title: tr("Более точное выделение волной", "More precise wave selection"), version: "1.0.3",
+      intro: tr("Волна точнее выделяет строку над ней, включая точки, перекладины и знаки препинания.", "A wave now selects the line above it more precisely, including dots, crossbars and punctuation."),
+      sections: [{ title: tr("Что исправили", "Fixes"), items: [
+        tr("Волна выделяет штриховку внутри нарисованных от руки контуров.", "Wave selection includes hatching inside hand-drawn outlines."),
+        tr("После сброса цвета быстрое выделение больше не возвращает исчезнувшую волну.", "Quick highlight no longer brings back a faded wave after a color reset."),
+        tr("Рукописные I и T реже превращаются в фигуры.", "Handwritten I and T are less likely to turn into shapes."),
+        tr("Секторы Pie-menu остаются непрозрачными при открытии и смене страниц.", "Pie-menu sectors stay opaque when opening the menu or switching pages.")
+      ] }] },
     "1.0.2": { title: tr("Сообщества Allotrope", "Allotrope communities"), version: "1.0.2",
       intro: tr("Присоединяйтесь к нам в Discord и Telegram!", "Join us on Discord and Telegram!"),
       sections: [{ title: tr("Где найти ссылки", "Where to find the links"), items: [

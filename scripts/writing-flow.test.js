@@ -128,6 +128,29 @@ test('F and T keep their pen paths even when a preview has already fitted the co
   }
 });
 
+test('wavy serifs, hooked T caps and bottom-first I keep their unsnapped contacts',()=>{
+  const cap=[[-10,-2],[-4,-6],[6,-1],[22,-5]],stem=[[0,0],[-7,33]],base=[[-17,32],[-8,28],[2,31],[12,28]];
+  for(const paths of [[cap,stem,base],[base,stem,cap],[cap,base,stem],[stem,base,cap],
+    [[[0,0],[2,21],[-7,39]],[[-11,8],[-6,1],[-1,-1],[21,3],[36,3]]],
+    [[[-12,0],[32,1]],[[0,-1],[-2,20]],[[-16,19],[35,16]]]]){
+    for(const liveFields of [true,false])for(const pause of [true,false]){
+      const e=new GraphiteEngine({...options,liveFields,lineMinVoxels:1});
+      for(const [i,p] of paths.entries()){
+        e.addStroke(ink(p),{id:`part${i}`,startedAt:900+i*450,createdAt:1000+i*450});
+        if(pause)e.preparePrimitiveStrokes({symbols:false});
+      }
+      e.preparePrimitiveStrokes();e.compileWetStrokes();
+      const result=e.getContentStrokes();
+      expect(result).toHaveLength(paths.length);
+      for(const [i,p] of paths.entries()){
+        const stroke=result.find(s=>s.id===`part${i}`);
+        expect(stroke.writingText && !stroke.primitive).toBe(true);
+        expect(stroke.points).toEqual(require('../engine/geometry').createStroke(ink(p)).points);
+      }
+    }
+  }
+});
+
 test('settling each individual side of a live box never drops the retained field',()=>{
   const e=new GraphiteEngine({...options,liveFields:true});
   const sides=[[[0,0],[0,36]],[[0,0],[26,0]],[[0,36],[26,36]],[[26,0],[26,36]]];

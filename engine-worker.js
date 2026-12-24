@@ -4985,10 +4985,164 @@ var require_clustering = __commonJS((exports2, module2) => {
   };
 });
 
+// engine/wave-selection.js
+var require_wave_selection = __commonJS((exports2, module2) => {
+  var { bboxOfStrokes, expandBBox } = require_geometry2();
+  var { visualInk, inkIntersects } = require_stroke_selection();
+  var { pointInPolygon, containsStroke } = require_geometry();
+  function enclosesWave(stroke, wave) {
+    if (stroke.primitive !== "rectangle" && !(stroke.primitive === "ellipse" && stroke.ellipse))
+      return false;
+    return containsStroke({ primitive: stroke.primitive, ellipse: stroke.ellipse, strokes: [stroke] }, wave);
+  }
+  function profile(stroke, axis) {
+    const { points } = visualInk(stroke);
+    let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity, foot;
+    let length = 0, moment = 0, previous;
+    for (let i = 0;i < points.length; i++) {
+      const p = points[i], x = p.x * axis.x + p.y * axis.y, y = p.x * axis.y - p.y * axis.x;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      if (y < bottom) {
+        bottom = y;
+        foot = x;
+      }
+      top = Math.max(top, y);
+      if (i && !p.move) {
+        const d = Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y);
+        length += d;
+        moment += d * (previous + y) / 2;
+      }
+      previous = y;
+    }
+    const level = length ? moment / length : (bottom + top) / 2;
+    return { stroke, left, right, bottom, foot, level, top, width: right - left, height: top - bottom, center: (left + right) / 2 };
+  }
+  function handwrittenLoop(stroke) {
+    const { points, bbox } = visualInk(stroke);
+    if (stroke.primitive || points.length < 4 || points.some((p) => p.move))
+      return false;
+    const size = Math.min(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
+    return size > 0 && Math.hypot(points[0].x - points.at(-1).x, points[0].y - points.at(-1).y) <= size * 0.22;
+  }
+  function isDot(s, cell) {
+    return s.width <= cell * 0.38 && s.height <= cell * 0.35 && s.width <= s.height + cell * 0.22;
+  }
+  function dotAboveStem(base, mark, cell, axis) {
+    if (mark.bottom <= base.level || base.height < cell * 0.25)
+      return false;
+    const reach = cell * 0.9, drift = cell * 0.3;
+    if (mark.bottom > base.top + reach || mark.foot < base.left - drift || mark.foot > base.right + drift)
+      return false;
+    const { points } = visualInk(base.stroke);
+    const height = (p) => p.x * axis.y - p.y * axis.x;
+    for (let i = 0;i < points.length; i++) {
+      const p = points[i], x = p.x * axis.x + p.y * axis.y;
+      if (Math.abs(x - mark.foot) > drift)
+        continue;
+      const y = height(p), gap = mark.bottom - y;
+      if (y < base.level || gap < 0 || gap > reach)
+        continue;
+      const before = i > 0 && !p.move, after = i + 1 < points.length && !points[i + 1].move;
+      if (!before && !after)
+        continue;
+      if (before && height(points[i - 1]) > y)
+        continue;
+      if (after && height(points[i + 1]) > y)
+        continue;
+      return true;
+    }
+    return false;
+  }
+  function companion(base, mark, cell, axis) {
+    const gap = mark.bottom - base.top;
+    const flick = mark.width <= cell * 0.3 && mark.height <= cell * 0.4;
+    if (!isDot(base, cell) && (isDot(mark, cell) || flick))
+      return dotAboveStem(base, mark, cell, axis);
+    if (gap < 0)
+      return false;
+    const scale = Math.max(cell, base.height), offset = Math.abs(mark.center - base.center);
+    if (isDot(base, cell)) {
+      if (isDot(mark, cell))
+        return offset <= cell * 0.32 && gap <= cell * 1.15;
+      if (mark.height >= cell * 0.85 && mark.height <= cell * 2.5 && mark.width <= mark.height * 0.55 && Math.abs(mark.foot - base.center) <= cell * 0.25 && gap <= cell * 1.1)
+        return true;
+      const narrow = mark.width <= cell * 0.35 && offset <= cell * 0.25;
+      return mark.height >= cell * 0.45 && mark.height <= cell * 2.5 && mark.width <= mark.height * 1.15 && gap <= Math.max(cell * (narrow ? 0.85 : 0.55), mark.height * 0.45) && offset <= Math.max(cell * 0.28, mark.width * 0.4);
+    }
+    if (base.height < cell * 0.25 || gap > Math.min(cell, scale * 0.65))
+      return false;
+    if (gap <= cell * 0.2 && mark.width <= scale * 0.4 && mark.height <= scale * 0.5 && offset <= base.width * 0.5)
+      return true;
+    const cap = base.width < scale * 0.4 && mark.width <= scale * 1.4 && gap <= scale * 0.22;
+    return (cap || mark.width <= Math.min(base.width * 1.15, scale * 1.1)) && mark.height <= scale * 0.42 && offset <= Math.max(scale * 0.25, base.width * 0.35) && gap <= scale * 0.45;
+  }
+  function nearestRow(hits, cell) {
+    hits.sort((a, b) => a.level - b.level);
+    const slack = cell * 0.65;
+    const body = hits.find((p) => !isDot(p, cell) && p.bottom <= hits[0].level + slack && p.level <= hits[0].level + cell * 1.5);
+    const line = body ? hits.filter((p) => !isDot(p, cell) && p.level <= body.level + cell) : [hits[0]];
+    const middle = Math.floor(line.length / 2);
+    const level = (line[middle].level + line[line.length - 1 - middle].level) / 2;
+    const bottom = line.sort((a, b) => a.bottom - b.bottom)[line.length - 1 - middle].bottom;
+    hits.sort((a, b) => a.bottom - b.bottom || b.height - a.height);
+    const row = [];
+    for (const hit of hits) {
+      if (hit.bottom > level + slack)
+        break;
+      if (hit.level > level + slack && hit.bottom > level + cell * 0.4)
+        continue;
+      if (hit.bottom > bottom + slack && hit.width < cell * 0.35 && hit.height < cell * 0.35)
+        continue;
+      if (hit.bottom > level && row.some((p) => hit.bottom > p.top && Math.abs(hit.center - p.center) <= Math.max(hit.width, p.width) / 2))
+        continue;
+      row.push(hit);
+    }
+    return row;
+  }
+  function nearestWaveInk(seeds, axis, cell, query) {
+    const selected = new Set;
+    if (!seeds.length)
+      return selected;
+    const profiles = new Map;
+    const measure = (s) => {
+      if (!profiles.has(s))
+        profiles.set(s, profile(s, axis));
+      return profiles.get(s);
+    };
+    const row = nearestRow(seeds.map(measure), cell);
+    const bounds = bboxOfStrokes(row.map(({ stroke }) => visualInk(stroke)));
+    const nearby = query(expandBBox(bounds, cell * 1.5));
+    for (const { stroke } of row)
+      selected.add(stroke);
+    for (const base of row) {
+      const loop = handwrittenLoop(base.stroke), outline = visualInk(base.stroke);
+      for (const other of nearby) {
+        if (selected.has(other))
+          continue;
+        const part = measure(other);
+        if (part.right < base.left - cell * 0.5 || part.left > base.right + cell * 0.5)
+          continue;
+        if (loop) {
+          if (part.bottom >= base.bottom && part.top <= base.top && part.left >= base.left && part.right <= base.right && visualInk(other).points.every((p) => pointInPolygon(p, outline.points)))
+            selected.add(other);
+          continue;
+        }
+        const crossing = part.top <= base.top + cell * 0.25 && part.bottom >= base.bottom - cell * 0.25 && inkIntersects(base.stroke, other, 0.00001);
+        if (crossing || companion(base, part, cell, axis))
+          selected.add(other);
+      }
+    }
+    return selected;
+  }
+  module2.exports = { nearestWaveInk, enclosesWave };
+});
+
 // engine/alternative-targets.js
 var require_alternative_targets = __commonJS((exports2, module2) => {
   var { computeBBox } = require_geometry2();
-  var { expandIntersections, ellipseTargets, visualInk, inkIntersects } = require_stroke_selection();
+  var { ellipseTargets, visualInk } = require_stroke_selection();
+  var { nearestWaveInk, enclosesWave } = require_wave_selection();
   var { strokeIdentityIds } = require_stroke_identity();
   var WAVE_INTERACTION_CELLS = 3;
   var INTERIOR_EPSILON = 0.00001;
@@ -5149,7 +5303,7 @@ var require_alternative_targets = __commonJS((exports2, module2) => {
     const upper = points.map((point) => ({ x: point.x + offset.x, y: point.y + offset.y }));
     const box = computeBBox(points.concat(upper));
     const strips = [];
-    return { box, matches: (stroke) => {
+    return { box, axis: { x: dx / length, y: dy / length }, matches: (stroke) => {
       for (let i = 1;i < points.length; i++) {
         if (points[i].move)
           continue;
@@ -5163,30 +5317,18 @@ var require_alternative_targets = __commonJS((exports2, module2) => {
   }
   function waveHasTargets(shape, { strokes = [], cellSize = 16, queryWave } = {}) {
     const region = waveRegion(shape, cellSize);
-    return Boolean(region && hasOtherStroke(shape, queryWave ? queryWave(region.box) : strokes, region.box, region.matches));
+    return Boolean(region && hasOtherStroke(shape, queryWave ? queryWave(region.box) : strokes, region.box, (stroke) => stroke.primitive !== "wave" && !enclosesWave(stroke, shape) && region.matches(visualInk(stroke))));
   }
   function waveTargets(shape, { strokes = [], cellSize = 16, index } = {}) {
     const region = waveRegion(shape, cellSize);
     if (!region)
       return [];
-    if (index) {
-      const ids = ownStrokeIds(shape), eligible = (s) => !s.sketch && s.points?.length && s.bbox && !strokeIdentityIds(s).some((id) => ids.has(id));
-      const queue = index.query(region.box).filter((s) => eligible(s) && boxesOverlap(region.box, s.bbox) && region.matches(s));
-      const seen = new Set(queue);
-      for (let i = 0;i < queue.length; i++) {
-        const from = queue[i], box = visualInk(from).bbox;
-        for (const s of index.query(box, INTERIOR_EPSILON)) {
-          if (seen.has(s) || !eligible(s) || !inkIntersects(from, s, INTERIOR_EPSILON))
-            continue;
-          seen.add(s);
-          queue.push(s);
-        }
-      }
-      return queue.sort((a, b) => index.rank.get(a) - index.rank.get(b));
-    }
-    const candidates = otherStrokes(shape, strokes);
-    const seeds = candidates.filter((stroke) => boxesOverlap(region.box, stroke.bbox) && region.matches(stroke));
-    return expandIntersections(seeds, candidates, INTERIOR_EPSILON);
+    const ids = ownStrokeIds(shape);
+    const eligible = (s) => s.primitive !== "wave" && (!index || !s.sketch) && s.points?.length && s.bbox && !strokeIdentityIds(s).some((id) => ids.has(id)) && !enclosesWave(s, shape);
+    const query = (box) => (index ? index.query(box) : strokes).filter((s) => s.bbox && boxesOverlap(box, s.bbox) && eligible(s));
+    const seeds = query(region.box).filter((s) => region.matches(visualInk(s)));
+    const selected = nearestWaveInk(seeds, region.axis, Math.max(1, cellSize), query);
+    return index ? [...selected].sort((a, b) => index.rank.get(a) - index.rank.get(b)) : strokes.filter((s) => selected.has(s));
   }
   function inheritWaveColor(shape, context) {
     if (shape.primitive !== "wave" || shape.color || shape.comment === true)
@@ -17264,6 +17406,30 @@ var require_writing_flow = __commonJS((exports2, module2) => {
     const radius = Math.max(4, Math.min(12, Math.min(extent(a), extent(b)) * 0.3));
     return [a.points[0], a.points.at(-1)].some((p) => [b.points[0], b.points.at(-1)].some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= radius));
   }
+  function serifJunction(stem, bar, cell) {
+    const { minX, minY, maxX, maxY } = stem.bbox, height = maxY - minY;
+    if (height < cell * 0.65 || maxX - minX > height * 0.52)
+      return;
+    const first = stem.points[0], last = stem.points.at(-1);
+    if (Math.abs(first.y - last.y) < height * 0.7)
+      return;
+    const box = bar.bbox, width = box.maxX - box.minX;
+    if (width < 0.2 * height || width > 2.6 * height || box.maxY - box.minY > width * 0.5 || Math.abs(bar.points[0].x - bar.points.at(-1).x) < width * 0.8)
+      return;
+    const [top, bottom] = first.y < last.y ? [first, last] : [last, first];
+    for (const end of [top, bottom]) {
+      if (Math.min(end.x - box.minX, box.maxX - end.x) < Math.max(2, width * 0.13))
+        continue;
+      for (let i = 1;i < bar.points.length; i++) {
+        const a = bar.points[i - 1], b = bar.points[i];
+        if (a.x === b.x || end.x < Math.min(a.x, b.x) || end.x > Math.max(a.x, b.x))
+          continue;
+        const y = a.y + (b.y - a.y) * (end.x - a.x) / (b.x - a.x);
+        if (Math.abs(y - end.y) <= Math.max(4, height * 0.21))
+          return end === top ? "top" : "bottom";
+      }
+    }
+  }
   function crossbarPeers(stroke, nearby, options) {
     const cell = options.cellSize || 32;
     if (extent(stroke) > 8 * cell || extent(stroke) < cell * 0.3)
@@ -17271,6 +17437,19 @@ var require_writing_flow = __commonJS((exports2, module2) => {
     const recent = nearby.filter((s) => s.id !== stroke.id && s.createdAt <= start(stroke) && start(stroke) - s.createdAt <= FLOW_GAP_MS && !s.manualTransform && !s.preserveInk && (!s.primitive || (s.primitive === "line" || s.primitive === "angle") && s.originalStrokes?.length) && sameInkKind(stroke, s) && samePaperRegion(stroke, s, options.canvas)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 2);
     if (!recent.length)
       return [];
+    const groups = recent.map((peer) => [peer]);
+    if (recent.length === 2)
+      groups.unshift(recent);
+    for (const peers of groups) {
+      const sources = [stroke, ...peers.flatMap((item) => item.originalStrokes || [item])];
+      if (sources.length > 3 || sources.some((s) => !s.bbox || extent(s) > 8 * cell || s.points.some((p) => p.move)))
+        continue;
+      for (const stem of sources) {
+        const ends = sources.filter((s) => s !== stem).map((bar) => serifJunction(stem, bar, cell));
+        if (ends.length === 1 ? ends[0] : ends.includes("top") && ends.includes("bottom"))
+          return peers;
+      }
+    }
     const { simplifyPoints } = require_primitives();
     const lines = [];
     for (const item of [stroke, ...recent]) {

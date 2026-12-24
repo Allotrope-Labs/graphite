@@ -1,5 +1,6 @@
 const { computeBBox } = require("./geometry");
-const { expandIntersections, ellipseTargets, visualInk, inkIntersects } = require("./stroke-selection");
+const { ellipseTargets, visualInk } = require("./stroke-selection");
+const { nearestWaveInk, enclosesWave } = require('./wave-selection');
 const { strokeIdentityIds } = require("./stroke-identity");
 
 const WAVE_INTERACTION_CELLS = 3;
@@ -138,7 +139,7 @@ function waveRegion(shape, cellSize) {
   const upper = points.map(point => ({ x: point.x + offset.x, y: point.y + offset.y }));
   const box = computeBBox(points.concat(upper));
   const strips = [];
-  return { box, matches: stroke => {
+  return { box, axis:{x:dx/length,y:dy/length}, matches: stroke => {
     for (let i = 1; i < points.length; i++) {
       // Adjacent strips share edges: do not leave gaps at sampled wave Xs.
       if (points[i].move) continue;
@@ -151,33 +152,20 @@ function waveRegion(shape, cellSize) {
 
 function waveHasTargets(shape, { strokes = [], cellSize = 16, queryWave } = {}) {
   const region = waveRegion(shape, cellSize);
-  // A connected component is nonempty iff it has a seed. Only the indicator
-  // needs this predicate. Opening the menu still resolves the entire group.
-  return Boolean(region && hasOtherStroke(shape, queryWave ? queryWave(region.box) : strokes, region.box, region.matches));
+  return Boolean(region && hasOtherStroke(shape, queryWave ? queryWave(region.box) : strokes, region.box,
+    stroke=>stroke.primitive!=="wave" && !enclosesWave(stroke,shape) && region.matches(visualInk(stroke))));
 }
 
 function waveTargets(shape, { strokes = [], cellSize = 16, index } = {}) {
   const region = waveRegion(shape, cellSize);
   if (!region) return [];
-  if (index) {
-    // Only the seeds lie inside the wave strip. Follow the whole connected
-    // component, including remote ink, then restore document color priority.
-    const ids = ownStrokeIds(shape), eligible = s => !s.sketch && s.points?.length && s.bbox &&
-      !strokeIdentityIds(s).some(id=>ids.has(id));
-    const queue = index.query(region.box).filter(s=>eligible(s) && boxesOverlap(region.box,s.bbox) && region.matches(s));
-    const seen = new Set(queue);
-    for (let i = 0; i < queue.length; i++) {
-      const from = queue[i], box = visualInk(from).bbox;
-      for (const s of index.query(box,INTERIOR_EPSILON)) {
-        if (seen.has(s) || !eligible(s) || !inkIntersects(from,s,INTERIOR_EPSILON)) continue;
-        seen.add(s); queue.push(s);
-      }
-    }
-    return queue.sort((a,b)=>index.rank.get(a)-index.rank.get(b));
-  }
-  const candidates = otherStrokes(shape, strokes);
-  const seeds = candidates.filter(stroke => boxesOverlap(region.box, stroke.bbox) && region.matches(stroke));
-  return expandIntersections(seeds,candidates,INTERIOR_EPSILON);
+  const ids=ownStrokeIds(shape);
+  const eligible=s=>s.primitive!=="wave" && (!index || !s.sketch) && s.points?.length && s.bbox &&
+    !strokeIdentityIds(s).some(id=>ids.has(id)) && !enclosesWave(s,shape);
+  const query=box=>(index ? index.query(box) : strokes).filter(s=>s.bbox && boxesOverlap(box,s.bbox) && eligible(s));
+  const seeds=query(region.box).filter(s=>region.matches(visualInk(s)));
+  const selected=nearestWaveInk(seeds,region.axis,Math.max(1,cellSize),query);
+  return index ? [...selected].sort((a,b)=>index.rank.get(a)-index.rank.get(b)) : strokes.filter(s=>selected.has(s));
 }
 
 function inheritWaveColor(shape, context) {

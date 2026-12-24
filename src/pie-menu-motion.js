@@ -193,7 +193,7 @@ class PieMenuMotion {
     if (this.view.motionQuery?.matches || [...states].some(([page, state]) => effects(page, state).some(([element]) => !element.animate))) { this.finish(); return false; }
     this.paint(states);
     this.preference = this.view.motionQuery;
-    this.onMotion = () => { if (this.preference?.matches) { this.view.cancelEntryFade(); this.finish(); } };
+    this.onMotion = () => { if (this.preference?.matches) this.finish(); };
     this.preference?.addEventListener?.("change", this.onMotion);
     return true;
   }

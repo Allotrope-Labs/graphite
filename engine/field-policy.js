@@ -59,8 +59,7 @@ function* markOwners(d, stroke, cells, self) {
     }
   }
   if (stroke.primitive !== 'wave' || stroke.sketch) return;
-  // Use the same oriented strip as the wave menu, but only direct hits, not
-  // the transitive selection used for assigning a colour.
+  // Resolve field ownership from direct hits in the wave's oriented strip.
   const region = require('./alternative-targets').waveRegion(stroke, d.cellSize);
   if (!region) return;
   const { barrierBlocksPair } = require('./clustering');

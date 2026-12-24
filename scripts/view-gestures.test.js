@@ -1845,6 +1845,28 @@ describe("stroke width control and contextual editing", () => {
       menu.close();expect(scope.closed).toBe(true);expect(view.widthSession).toBeNull();picker.destroy();
     }
   });
+  test("quick highlight after restoring default ink never redraws the faded wave", () => {
+    const {view,menu,open,pen,attachColors,document,advance,a,wave}=setup();
+    const picker=attachColors(),animations=recordAnimations(document,"createElementNS");
+    const fades=()=>animations.filter(animation=>animation.element.classList.contains("is-fading"));
+    const tap=target=>{
+      view.onPointerDown(pen(10,10,"pointerdown",target));
+      view.onPointerEnd(pen(10,10,"pointerup",target));
+    };
+    open();tap(menu.buttons[1].element);
+    expect(picker.commit("#2255aa")).toBe(true);
+    expect(fades()).toHaveLength(1);
+    advance(150);
+    expect(fades()[0].element.parentNode).toBeNull();
+    picker.action("reset");
+    expect(a.color).toBeUndefined();
+    picker.close(false);
+    tap(menu.buttons[0].element);
+    expect(a.color).toEqual({kind:"theme",role:"red"});
+    expect(view.engine.getContentStrokes()).not.toContain(wave);
+    expect(fades()).toHaveLength(1);
+    picker.destroy();
+  });
   test("quick highlight works by pointer or Enter, including after wave consumption, and undoes in one step", async () => {
     for (const mode of ["pointer", "keyboard", "consumed"]) {
       const { view, open, pen, menu, a, b, wave, saves, document } = setup({ compiled: true }), control = open();
@@ -9914,7 +9936,7 @@ describe("field tool view integration", () => {
       const { pie, view, pen, advance, timers } = sectionHarness(), animations = [], listeners = new Set();
       view.abortActiveStroke();
       pie.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
-      pie.menuEl.animate = () => ({ cancel() { this.cancelled = true; } });
+      pie.menuEl.animate = () => { throw Error('The radial reveal must not fade the whole menu'); };
       for (const page of pie.pages.values()) for (const element of [page.badges,
         ...[...page.petals.values()].flatMap(petal => [petal.revealCircle, petal.element, petal.content])]) {
         element.animate = (keyframes, options) => { const animation = { element, keyframes, options, cancel() { this.cancelled = true; } }; animations.push(animation); return animation; };
@@ -9924,7 +9946,7 @@ describe("field tool view integration", () => {
       view.onPointerDown(pen(200, 200, "pointerdown")); advance(0); pie.openMenu();
       expect(pie.motion.segment.mode).toBe("entry"); expect(pie.motion.segment.duration).toBe(360);
       expect(animations).toHaveLength(7);
-      const page = pie.pages.get("tools"), fade = pie.entryFade;
+      const page = pie.pages.get("tools");
       for (const petal of page.petals.values()) {
         expect(animations.find(animation => animation.element === petal.revealCircle).keyframes).toEqual([{ transform: "scale(0)" }, { transform: "scale(1)" }]);
       }
@@ -9932,8 +9954,7 @@ describe("field tool view integration", () => {
       if (finish === "close") view.abortActiveStroke();
       else if (finish === "destroy") pie.destroy();
       else if (finish === "reduced-motion") { pie.motionQuery.matches = true; for (const listener of [...listeners]) listener(); }
-      else { fade.onfinish(); for (const animation of animations) animation.onfinish?.(); }
-      expect(pie.entryFade).toBeNull(); expect(fade.cancelled).toBe(true);
+      else for (const animation of animations) animation.onfinish?.();
       expect(animations.every(animation => animation.cancelled)).toBe(true); expect(listeners.size).toBe(0);
       view.abortActiveStroke(); pie.destroy(); expect(timers.size).toBe(0);
     }
@@ -9944,7 +9965,7 @@ describe("field tool view integration", () => {
       const { pie, view, pen, advance, timers } = sectionHarness(), animations = [], listeners = new Set();
       view.abortActiveStroke();
       pie.motionQuery = { matches: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) };
-      pie.menuEl.animate = () => ({ cancel() { this.cancelled = true; } });
+      pie.menuEl.animate = () => { throw Error('Entry and interrupted fans must keep their background opaque'); };
       for (const element of [pie.entryReveal.element, pie.entryReveal.artwork, ...[...pie.pages.values(), ...pie.transitionLayers].flatMap(page =>
         [page.badges, ...[...page.petals.values()].flatMap(petal => [petal.revealCircle, petal.element, petal.content])])]) {
         element.animate = (keyframes, options) => {

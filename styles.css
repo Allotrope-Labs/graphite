@@ -2411,7 +2411,7 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
 .graphite-pie.is-open {
   opacity: 1;
   transform: translate(-50%, -50%);
-  /* WAAPI owns entry opacity without a forced layout; CSS owns the exit. */
+  /* The radial clip reveals opaque sectors. Only the exit fades. */
   transition: none;
 }
 
@@ -2462,19 +2462,8 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
 .graphite-pie-separator-color-wipe { stroke-dasharray: 1 1; stroke-linecap: round; transition: none; }
 .graphite-pie-inner-collar { fill: #14161d; }
 
-.graphite-pie-sector {
-  opacity: 0;
-  transition: opacity 100ms ease;
-}
-
-.graphite-pie.is-open .graphite-pie-sector {
-  opacity: 1;
-}
-
-.graphite-pie.is-closing .graphite-pie-sector {
-  opacity: 0;
-}
-
+/* Entry and page trails reference this artwork via SVG <use>. Keep its
+   surface visible independently of ancestors outside the referenced tree. */
 .graphite-pie-sector-shape {
   stroke: none;
   transition: fill 320ms ease, stroke 320ms ease;
@@ -2588,7 +2577,6 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
   .graphite-symbol-suggestion,
   .graphite-pie,
   .graphite-pie-charge,
-  .graphite-pie-sector,
   .graphite-pie-sector-shape,
   .graphite-pie-label,
   .graphite-pie-label-detail,

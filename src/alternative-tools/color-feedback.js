@@ -27,7 +27,7 @@ class ColorFeedback {
       const layer = this.view.renderedNodes.get(node.id)?.nodeLayer;
       text.push({ id: node.id, colors: [...(layer?.children || [])].map(element => this.style(element)?.fill) });
     }
-    return { wave: this.view.createStrokePath(stroke, true), paths, text };
+    return { wave: stroke ? this.view.createStrokePath(stroke, true) : null, paths, text };
   }
 
   animate(element, keyframes, duration, cleanup = () => {}) {

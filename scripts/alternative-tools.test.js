@@ -159,15 +159,152 @@ describe("alternative tool group", () => {
     expect(loaded.quickHighlightStrokes([text.id],{color:{kind:"theme",role:"green"},increase:0})).toBe(true);expect(loaded.widths.all).toHaveLength(0);
   });
 
-  test("selection follows intersections transitively without bbox-only hits or pen-up bridges", () => {
+  test("a wave takes the direct crossbar but stops before a chain, bbox-only hits and pen-up bridges", () => {
     const shape=wave();
     const strokes=[shape,ink("seed",[[40,80],[40,20]]),ink("crossing",[[35,25],[160,25]]),
       ink("chain",[[150,25],[150,0]]),ink("nearby",[[145,2],[145,8]]),
       ink("jump",[[30,40],[50,40,true]]),ink("below",[[40,120],[60,125]]),
       ink("distant",[[40,-20],[60,-25]]),ink("source",[[60,70],[65,75]])];
     shape.primitiveSources=[strokes.at(-1)];
-    expect(waveTargets(shape,{strokes,cellSize:16}).map(stroke=>stroke.id)).toEqual(["seed","crossing","chain"]);
+    expect(waveTargets(shape,{strokes,cellSize:16}).map(stroke=>stroke.id)).toEqual(["seed","crossing"]);
     expect(waveTargets({...shape,points:[shape.points[0]]},{strokes})).toEqual([]);
+  });
+
+  test('wave actions and indexed color inheritance stop at the handwritten line even between letters',()=>{
+    const shape=wave(),otherWave={...wave(),id:'previous',points:ink('p',[[0,60],[100,60]]).points};
+    otherWave.bbox=require('../engine/geometry').computeBBox(otherWave.points);
+    const upper=ink('upper',[[10,52],[22,62],[39,54],[45,67]]),between=ink('gap',[[50,53],[53,65]]);
+    const word=ink('word',[[10,74],[18,88],[29,76],[40,86]]),next=ink('next',[[65,86],[70,75]]);
+    upper.color='#ff8800';word.color='#007700';
+    const strokes=[shape,upper,otherWave,between,word,next];
+    const engine=new GraphiteEngine({cellSize:16});
+    for(const s of strokes)engine.document.addWetStroke(s);
+    const {inheritWaveColor,waveHasTargets}=require('../engine/alternative-targets');
+    expect(waveHasTargets(shape,{strokes:[otherWave]})).toBe(false);
+    for(const context of [{strokes},{index:engine.document.content}]){
+      expect(waveTargets(shape,context).map(s=>s.id)).toEqual(['word','next']);
+      const copy={...shape};inheritWaveColor(copy,context);expect(copy.color).toBe(word.color);
+    }
+  });
+
+  test('a wave inside a frame selects the word and both i dots, not the frame or writing above it',()=>{
+    const shape=wave(),frame=ink('frame',[[-220,50],[220,50],[220,152],[-220,152],[-220,50]]);
+    frame.primitive='rectangle';frame.color='#aa1122';
+    const above=ink('above',[[-125,31],[-120,20],[-115,30]]);
+    const word=[ink('d',[[0,88],[9,68],[5,87],[9,87]]),ink('i',[[32,93],[32,84]]),ink('dot',[[33,77]]),
+      ink('i2',[[52,93],[54,83]]),ink('dot2',[[56,76]]),ink('end',[[91,79],[96,90],[99,86]])];
+    word[0].color='#225588';
+    const engine=new GraphiteEngine({cellSize:16});
+    const {waveHasTargets,inheritWaveColor}=require('../engine/alternative-targets');
+    expect(waveHasTargets(shape,{strokes:[frame,above]})).toBe(false);
+    for(const stroke of [above,frame,...word,shape])engine.document.addWetStroke(stroke);
+    const owner={},view={engine,pauseRecognition(){}};
+    const scope=owner.scope=AlternativeMenuScope.create(owner,view,shape);
+    expect(scope.targets.map(s=>s.id)).toEqual(word.map(s=>s.id));
+    scope.close(false);
+    inheritWaveColor(shape,{index:engine.document.content,cellSize:16});
+    expect(shape.color).toBe(word[0].color);
+  });
+
+  test('descenders crossing a slanted wave do not discard the rest of the row or pull down the row above',()=>{
+    for(const angle of [0,-.12])for(const reverse of [false,true]){
+      const shape=wave(),upper=ink('upper',[[30,48],[42,53],[34,66],[47,48]]);
+      const row=[ink('g',[[10,78],[8,85],[16,79],[4,109],[20,82]]),ink('a',[[23,83],[26,75],[34,82]]),
+        ink('stem',[[42,67],[41,85]]),ink('bar',[[36,74],[46,74]]),ink('comma',[[50,86],[53,84],[49,99]]),
+        ink('short',[[63,78],[67,83],[72,78]]),ink('leftDot',[[63,72]]),ink('rightDot',[[67,72]]),
+        ink('bang',[[85,62],[85,77]]),ink('point',[[84,89]])];
+      // Extra samples at the pen lift must not weight the descender more.
+      row[0].points.splice(4,0,...Array(60).fill(row[0].points[3]));
+      const strokes=[shape,upper,...row];
+      for(const s of strokes){
+        s.points=s.points.map(({x,y})=>({x:x*Math.cos(angle)-y*Math.sin(angle),y:x*Math.sin(angle)+y*Math.cos(angle)}));
+        s.bbox=require('../engine/geometry').computeBBox(s.points);
+      }
+      if(reverse)shape.points.reverse();
+      expect(waveTargets(shape,{strokes}).map(s=>s.id)).toEqual(row.map(s=>s.id));
+    }
+  });
+
+  test('low dots on successive slanted exclamations do not set the baseline for the word',()=>{
+    const row=[ink('o',[[11,65],[3,68],[4,77],[13,73],[11,65]]),ink('d',[[19,72],[32,45],[25,72],[31,70]]),
+      ink('y',[[42,60],[39,72],[47,64],[35,84],[55,72]]),ink('e',[[59,66],[65,61],[60,72],[65,70]]),
+      ink('first',[[79,45],[71,67]]),ink('p1',[[70,75],[71,77]]),
+      ink('second',[[89,45],[80,71]]),ink('p2',[[79,84],[80,87]]),
+      ink('third',[[99,50],[88,75]]),ink('p3',[[87,84],[88,88]])];
+    const strokes=[ink('previous',[[15,40],[20,54],[26,47]]),...row];
+    for(const slope of [-.04,0,.04]){
+      const shape=wave();
+      shape.points=shape.points.map(p=>({...p,y:p.y+(p.x-50)*slope}));
+      shape.bbox=require('../engine/geometry').computeBBox(shape.points);
+      expect(waveTargets(shape,{strokes}).map(s=>s.id)).toEqual(row.map(s=>s.id));
+    }
+  });
+
+  test('a comma grazing the edge of a t does not hide the stem or its crossbar',()=>{
+    const row=[ink('a',[[56,67],[50,80],[60,74],[65,81]]),ink('stem',[[78,60],[76,73],[79,78]]),
+      ink('bar',[[87,69],[72,67]]),ink('comma',[[85,83],[83,86],[86,82],[78.5,98]])];
+    const engine=new GraphiteEngine({cellSize:16});
+    for(const s of row)engine.document.addWetStroke(s);
+    for(const context of [{strokes:row},{index:engine.document.content}])expect(waveTargets(wave(),context)).toEqual(row);
+  });
+
+  test('exclamation dots match the foot of a tilted stem even across a wide gap',()=>{
+    for(const stem of [[[87,56],[83,73]],[[88,57],[84,77]]]){
+      const row=[ink('a',[[24,78],[20,88],[34,83]]),ink('l',[[55,60],[48,86],[52,85]]),
+        ink('bang',stem),ink('point',[[81,90],[80,92]])];
+      const strokes=[...row,ink('unrelated',[[60,44],[61,60]])];
+      expect(waveTargets(wave(),{strokes})).toEqual(row);
+    }
+  });
+
+  test('an isolated low dot only picks up its aligned stem, not other strokes at that height',()=>{
+    const dot=ink('point',[[50,92],[50,90]]),stem=ink('bang',[[60,55],[52,73]]);
+    const strokes=[dot,stem,ink('beside',[[42,55],[44,73]]),ink('above',[[51,40],[51,50]])];
+    expect(waveTargets(wave(),{strokes}).map(s=>s.id)).toEqual(['point','bang']);
+  });
+
+  test('an i dot follows the local stem in joined writing, even below a taller ascender',()=>{
+    const word=ink('joined',[[11,77],[13,92],[26,78],[26,91],[36,81],[34,90],[48,67],[45,91],[61,69]]);
+    const dot=ink('dot',[[38,72],[37,69],[37,72]]);
+    const strokes=[word,dot,ink('between peaks',[[54,70]]),ink('above',[[36,54]])];
+    expect(waveTargets(wave(),{strokes}).map(s=>s.id)).toEqual(['joined','dot']);
+  });
+
+  test('a short i keeps a high or slanted pen flick over its tip but not a neighbouring dot',()=>{
+    for(const [stem,mark] of [
+      [[[39,85],[44,82],[46,77],[43,86],[46,85]],[[53,64],[51,66],[50,69.5]]],
+      [[[44,86],[46,74]],[[49,58.5],[48.5,61]]]
+    ]){
+      const strokes=[ink('i',stem),ink('dot',mark),ink('aside',[[55,64]]),ink('above',[[46,52]])];
+      const engine=new GraphiteEngine({cellSize:16});
+      for(const s of strokes)engine.document.addWetStroke(s);
+      for(const context of [{strokes},{index:engine.document.content}]){
+        expect(waveTargets(wave(),context).map(s=>s.id)).toEqual(['i','dot']);
+      }
+    }
+  });
+
+  test('detached accents and punctuation complete once, including beyond the initial strip',()=>{
+    for(const [label,bottom,top] of [
+      ['i',[[50,86],[50,61]],[[51,51]]],
+      ['й',[[43,67],[43,85],[57,68],[57,86]],[[45,60],[50,63],[56,59]]],
+      [':',[[50,86]],[[51,72]]],[';',[[49,88],[52,83]],[[51,70]]],
+      ['!',[[50,86]],[[50,78],[51,58]]],['?',[[50,86]],[[43,65],[47,58],[55,58],[58,65],[50,73],[50,78]]]
+    ]){
+      const shape=wave(),strokes=[ink('bottom',bottom),ink('top',top),ink('above',[[50,39],[50,46]]),ink('aside',[[71,59],[73,61]])];
+      expect(waveTargets(shape,{strokes}).map(s=>s.id),label).toEqual(['bottom','top']);
+    }
+  });
+
+  test('a handwritten loop includes disconnected hatching inside the contour, not the corners or heart notch',()=>{
+    for(const path of [Array.from({length:41},(_,i)=>[50+28*Math.cos(i*Math.PI/20),55+30*Math.sin(i*Math.PI/20)]),
+      [[50,42],[36,25],[24,31],[22,51],[50,85],[78,51],[76,31],[64,25],[50,41]]]){
+      const outline=ink('outline',path),hatch=ink('hatch',[[34,45],[63,48],[34,50],[62,52],[36,54]]);
+      const shade=ink('shade',[[43,60],[58,57]]),corner=ink('outside',[[23,25],[24,26]]);
+      const strokes=[corner,outline,hatch,shade];
+      if(path.length<12)strokes.push(ink('notch',[[49,30],[51,32]]));
+      expect(waveTargets(wave(),{strokes}).map(s=>s.id)).toEqual(['outline','hatch','shade']);
+    }
   });
 
   test("color is one history entry, preserves geometry/VDB and survives compile and reload", () => {

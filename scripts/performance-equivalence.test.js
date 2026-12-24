@@ -144,7 +144,7 @@ test('owned JSON ink preserves canonical samples and normalizes imported points 
   expect(expected[1].originalStrokes[0].points[0].x).toBe(20);
 });
 
-test('indexed wave inheritance follows transitive contacts beyond the strip, excludes sketch bridges and honors ink order',()=>{
+test('indexed wave inheritance stops before remote contacts with or without sketch bridges',()=>{
   const {inheritWaveColor} = require('../engine/alternative-targets');
   const e=new GraphiteEngine(),d=e.document;
   const line=(id,x,end,attrs={})=>({...d.createStroke([{x,y:60},{x:end,y:60}],{id}),...attrs});
@@ -156,7 +156,7 @@ test('indexed wave inheritance follows transitive contacts beyond the strip, exc
     const full={...wave},indexed={...wave};
     inheritWaveColor(full,{strokes:d.getContentStrokes(),cellSize:16});
     inheritWaveColor(indexed,{index:d.content,cellSize:16});
-    expect(indexed.color).toBe(full.color);expect(indexed.color).toBe(sketch?'#ff8800':'#007700');
+    expect(indexed.color).toBe(full.color);expect(indexed.color).toBe('#ff8800');
   }
 });
 

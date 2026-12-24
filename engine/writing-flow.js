@@ -12,7 +12,30 @@ function endpointsMeet(a,b) {
     .some(q=>Math.hypot(p.x-q.x,p.y-q.y)<=radius));
 }
 
-// A T meets the interior of its cap. An F meets the interior of its stem.
+// A handwritten serif often has two humps. Treat the whole pen contact as
+// one bar and measure its height at the stem, not at the ends of the humps.
+function serifJunction(stem,bar,cell) {
+  const {minX,minY,maxX,maxY}=stem.bbox,height=maxY-minY;
+  if(height<cell*.65 || maxX-minX>height*.52)return;
+  const first=stem.points[0],last=stem.points.at(-1);
+  if(Math.abs(first.y-last.y)<height*.7)return;
+  const box=bar.bbox,width=box.maxX-box.minX;
+  if(width<.2*height || width>2.6*height || box.maxY-box.minY>width*.5 ||
+    Math.abs(bar.points[0].x-bar.points.at(-1).x)<width*.8)return;
+  const [top,bottom]=first.y<last.y?[first,last]:[last,first];
+  for(const end of [top,bottom]){
+    if(Math.min(end.x-box.minX,box.maxX-end.x)<Math.max(2,width*.13))continue;
+    for(let i=1;i<bar.points.length;i++){
+      const a=bar.points[i-1],b=bar.points[i];
+      if(a.x===b.x || end.x<Math.min(a.x,b.x) || end.x>Math.max(a.x,b.x))continue;
+      const y=a.y+(b.y-a.y)*(end.x-a.x)/(b.x-a.x);
+      if(Math.abs(y-end.y)<=Math.max(4,height*.21))return end===top?'top':'bottom';
+    }
+  }
+}
+
+// A T meets the interior of its cap. An I has the same junction at both
+// ends, in any drawing order. An F meets the interior of its stem.
 // Check those junctions on pen coordinates, before snapping can move the
 // junction to an endpoint. Two sides meeting at a corner are still ambiguous.
 function crossbarPeers(stroke, nearby, options) {
@@ -24,6 +47,18 @@ function crossbarPeers(stroke, nearby, options) {
     sameInkKind(stroke,s) && samePaperRegion(stroke,s,options.canvas))
     .sort((a,b)=>b.createdAt-a.createdAt).slice(0,2);
   if(!recent.length)return [];
+  // Prefer a complete I before trying either pair: when the stem comes last,
+  // both bars may already have been straightened independently.
+  const groups=recent.map(peer=>[peer]);
+  if(recent.length===2)groups.unshift(recent);
+  for(const peers of groups){
+    const sources=[stroke,...peers.flatMap(item=>item.originalStrokes || [item])];
+    if(sources.length>3 || sources.some(s=>!s.bbox || extent(s)>8*cell || s.points.some(p=>p.move)))continue;
+    for(const stem of sources){
+      const ends=sources.filter(s=>s!==stem).map(bar=>serifJunction(stem,bar,cell));
+      if(ends.length===1 ? ends[0] : ends.includes('top') && ends.includes('bottom'))return peers;
+    }
+  }
   const {simplifyPoints}=require('./primitives');
   const lines=[];
   for(const item of [stroke,...recent]){

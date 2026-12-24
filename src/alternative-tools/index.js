@@ -122,7 +122,9 @@ function runAlternativeTool(tool, context) {
     return result;
   }
   view?.cancelPreviewWork();
-  const feedback = tool.feedback === "text-color" ? view?.captureColorFeedback(stroke, targets) : null;
+  // The menu retains the original shape for later edits. Fade only the live
+  // gesture that this action will remove, not the menu's saved copy.
+  const feedback = tool.feedback === "text-color" ? view?.captureColorFeedback(consumeStrokeId ? live : null, targets) : null;
   const changed = tool.run(next);
   if(changed)scope?.didCommit();
   if (changed && view) {
