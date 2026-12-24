@@ -164,8 +164,6 @@ Draw a rectangle and tap <kbd>F9</kbd>. Later, **double-tap the border** to open
 
 ## 09 Practice
 
-<img src="assets/noti.svg" align="right" width="112" alt="Noti">
-
 **One minute without hints.** Can you do all seven?
 
 - [ ] Write *Echo* and *Space* a little apart.
@@ -175,5 +173,7 @@ Draw a rectangle and tap <kbd>F9</kbd>. Later, **double-tap the border** to open
 - [ ] Use a wave to highlight *Echo*.
 - [ ] Link *Space* to a note.
 - [ ] Write an answer and hide it in a flashcard.
+
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="assets/noti-light.svg"><img src="assets/noti.svg" width="144" alt="Noti"></picture><br><strong><em>Your hand remembers!</em></strong></p>
 
 [Back to the sheet](#sheet) · [Try the built-in tutorial](GUIDE.md#try-the-tutorial) · [Graphite](../README.md)

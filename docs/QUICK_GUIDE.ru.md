@@ -164,8 +164,6 @@
 
 ## 09 Практика
 
-<img src="assets/noti.svg" align="right" width="112" alt="Noti">
-
 **Минута без подсказок.** Получится повторить все семь действий?
 
 - [ ] Напиши «Эхо» и «Звук» на расстоянии.
@@ -175,5 +173,7 @@
 - [ ] Выдели «Эхо» волной.
 - [ ] Свяжи «Звук» с заметкой.
 - [ ] Напиши ответ и спрячь его во флеш-карточке.
+
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="assets/noti-light.svg"><img src="assets/noti.svg" width="144" alt="Noti"></picture><br><strong><em>Рука уже помнит!</em></strong></p>
 
 [К памятке](#sheet) · [Попробовать встроенный туториал](GUIDE.ru.md#попробуй-туториал) · [Graphite](../README.ru.md)
