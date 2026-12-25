@@ -15,6 +15,9 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 const PIE_DEFAULTS = FACTORY_DEFAULTS.pieMenu;
 const PAUSE_GRACE_MS = 140;
+const STALE_PRESSURE_MS = 80;
+const COMPENSATION_MS = 200;
+const EXIT_RATIO = .7;
 const CLOSE_MS = 220;
 
 const INNER_RADIUS = 34;
@@ -113,9 +116,16 @@ function pressureValue(value) {
   return Number.isFinite(pressure) ? clamp01(pressure) : 0;
 }
 
+// Automatic uses Pointer Events. An explicit Native selection keeps its
+// pressure semantics even when the helper cannot start or disconnects.
+function supportsIntentHold(mode = FACTORY_DEFAULTS.pressureSource) {
+  return mode === 'pointer' || mode === 'auto';
+}
+
 function normalizePieSettings(input) {
   const settings = input || {};
   const minPressure = clampNumber(settings.minPressure, 0.05, 0.95, PIE_DEFAULTS.minPressure);
+  const intentMinPressure = clampNumber(settings.intentMinPressure ?? PIE_DEFAULTS.intentMinPressure, 0, minPressure, PIE_DEFAULTS.intentMinPressure);
   const maxPressure = clampNumber(settings.maxPressure, minPressure + 0.01, 1, PIE_DEFAULTS.maxPressure);
   const slowMs = clampNumber(settings.slowMs, 50, 2000, PIE_DEFAULTS.slowMs);
   const fastMs = clampNumber(settings.fastMs, 20, 2000, PIE_DEFAULTS.fastMs);
@@ -125,6 +135,8 @@ function normalizePieSettings(input) {
   const menuDeadZonePx = clampNumber(settings.menuDeadZonePx, 0, OUTER_RADIUS - 6, PIE_DEFAULTS.menuDeadZonePx);
   return {
     minPressure,
+    intentMinPressure,
+    intentPacketLimit: Math.round(clampNumber(settings.intentPacketLimit, 0, 20, PIE_DEFAULTS.intentPacketLimit)),
     maxPressure,
     slowMs,
     fastMs,
@@ -219,6 +231,7 @@ class PressurePieMenu {
       else this.toggleSection();
     }, () => this.now());
     this.settings = normalizePieSettings(options.settings);
+    this.getPressureMode = options.getPressureMode;
     this.layout = normalizePieLayout(options.layout);
     this.pressureInput = new PenPressureInput(this.win, sample => {
       const result = this.moveSample(sample);
@@ -383,11 +396,23 @@ class PressurePieMenu {
       (sample.buttons & 1) && !(sample.pressure>0);
     this.pressure = this.holdPressure(sample);
     this.lastPressureSource="pointer";
+    this.intent = null;
+    this.exitPressure = this.settings.minPressure;
     this.progress = 0;
     this.belowSince = 0;
     this.setActiveSector(null);
-    this.pressureInput.start(sample);
-    if (this.pressure >= this.settings.minPressure) this.startHolding();
+    const pointerHold = this.pointerType === 'pen' && supportsIntentHold(this.getPressureMode?.()) &&
+      !this.pressureInput.nativeSource && !this.timeHold && this.settings.holdDelayMs > 0 && this.settings.intentPacketLimit > 0;
+    if (pointerHold && (sample.isPrimary === false || sample.buttons === 0 || (sample.buttons & 34) ||
+        sample.tip === false || sample.barrel || sample.eraser || sample.button > 0)) {
+      this.resetPress();
+      return;
+    }
+    if (pointerHold && (sample.buttons & 1) && sample.pointerId != null && Number.isFinite(sample.pressure) && sample.pressure >= 0) {
+      this.intent = { samples: 0, readyAt: this.now() + this.settings.holdDelayMs, peak: this.pressure, weakened: false };
+    }
+    this.pressureInput.start(sample, { tipOnly: !!this.intent });
+    this.updatePressure(this.pressure);
   }
 
   move(sample) {
@@ -405,32 +430,15 @@ class PressurePieMenu {
     if (this.state === "idle" || this.state === "closing") return null;
     const point = this.point(sample);
     const pressure = this.holdPressure(sample);
-    if (this.state === "armed") {
-      if (this.distance(point, this.anchor) > this.settings.loadDeadZonePx) {
+    if (this.state === "armed" || this.state === "holding") {
+      const radius = this.intent || this.state === 'holding' ? this.settings.holdDeadZonePx : this.settings.loadDeadZonePx;
+      if (this.distance(point, this.holdAnchor || this.anchor) > radius) {
         this.resetPress();
         return { startInk: true };
       }
       this.position = point;
-      this.pressure = pressure;
-      if (pressure >= this.settings.minPressure) {
-        this.startHolding();
-        return { holding: true };
-      }
-      return {};
-    }
-
-    if (this.state === "holding") {
-      if (this.distance(point, this.holdAnchor || this.anchor) > this.settings.holdDeadZonePx) {
-        this.resetPress();
-        return { startInk: true };
-      }
-      this.position = point;
-      this.pressure = pressure;
-      if (pressure < this.settings.minPressure) {
-        this.cancelHolding();
-        return {};
-      }
-      return { holding: true };
+      this.updatePressure(pressure);
+      return this.state === 'holding' ? { holding: true } : {};
     }
 
     if (this.state === "charging") {
@@ -439,11 +447,9 @@ class PressurePieMenu {
         return { startInk: true };
       }
       this.position = point;
-      this.pressure = pressure;
       this.updateChargePosition();
-      this.updatePressureState();
-      this.ensureTick();
-      return { charging: true };
+      this.updatePressure(pressure);
+      return this.isCharging ? { charging: true } : {};
     }
 
     if (this.state === "open") {
@@ -472,6 +478,8 @@ class PressurePieMenu {
     this.cancelHoldTimer();
     this.hideCharge();
     this.state = "armed";
+    this.intent = null;
+    this.exitPressure = this.settings.minPressure;
     this.holdAnchor = null;
     this.pressure = 0;
     this.progress = 0;
@@ -484,17 +492,38 @@ class PressurePieMenu {
     const pressure = pressureValue(value);
     this.pressure = pressure;
 
+    // Count pointerdown and accepted readings, not DOM deliveries. Once the
+    // stream is established, silence cannot re-enable compensation mid-stroke.
+    if (this.intent && ++this.intent.samples > this.settings.intentPacketLimit) {
+      this.intent = null;
+      this.exitPressure = this.settings.minPressure;
+      if (this.state === 'armed') this.cancelHoldTimer();
+      if (this.isCharging && pressure < this.exitPressure) {
+        this.cancelTick();
+        this.hideCharge(true);
+        this.state = 'armed';
+        this.holdAnchor = null;
+        this.progress = 0;
+        this.belowSince = 0;
+      }
+    }
+
     if (this.state === "armed") {
       if (pressure >= this.settings.minPressure) this.startHolding();
+      else if (this.intent) this.scheduleCompensation();
       return;
     }
 
     if (this.state === "holding") {
-      if (pressure < this.settings.minPressure) this.cancelHolding();
+      if (pressure < this.exitPressure) this.cancelHolding();
       return;
     }
 
     if (this.state === "charging") {
+      if (this.intent) {
+        if (pressure < this.exitPressure) this.exitPressure = this.settings.minPressure;
+        else if (pressure >= this.settings.minPressure) this.exitPressure = this.holdExitPressure(this.settings.minPressure);
+      }
       this.updatePressureState();
       this.ensureTick();
     }
@@ -599,21 +628,51 @@ class PressurePieMenu {
     this.state = "idle";
   }
 
-  startHolding() {
+  scheduleCompensation() {
+    const intent = this.intent;
+    this.cancelHoldTimer();
+    // Tiny digitizer jitter is harmless. A measured retreat from the peak
+    // vetoes compensation for this contact, even if the stream then freezes.
+    intent.peak = Math.max(intent.peak, this.pressure);
+    if (intent.peak - this.pressure >= .01 || (!this.pressure && intent.peak)) intent.weakened = true;
+    const { minPressure, intentMinPressure } = this.settings;
+    if (intent.weakened || this.pressure < intentMinPressure || intentMinPressure >= minPressure) return;
+
+    // Solve the linear ramp for the last real reading. One wake-up, even
+    // when Chromium sends no more packets. Every new sample renews freshness.
+    const now = this.now();
+    const rampStart = Math.max(intent.readyAt, now + STALE_PRESSURE_MS);
+    const crossing = rampStart + COMPENSATION_MS * ((minPressure - this.pressure) / (minPressure - intentMinPressure));
+    this.holdTimer = this.win.setTimeout(() => {
+      this.holdTimer = null;
+      if (this.intent !== intent || this.state !== 'armed' || this.pressureInput.pointerId !== this.pointerId) return;
+      this.startHolding(true);
+    }, Math.ceil(crossing - now));
+  }
+
+  holdExitPressure(threshold) {
+    return this.intent ? Math.max(this.settings.intentMinPressure, threshold * EXIT_RATIO) : threshold;
+  }
+
+  startHolding(compensated = false) {
     if (this.state !== "armed") return;
     this.cancelHoldTimer();
     this.state = "holding";
-    this.holdAnchor = { ...(this.position || this.anchor) };
+    this.holdAnchor = { ...(this.intent ? this.anchor : this.position || this.anchor) };
+    const threshold = compensated ? this.pressure : this.settings.minPressure;
+    this.exitPressure = this.holdExitPressure(threshold);
     this.progress = 0;
+    const delay = this.intent ? this.intent.readyAt - this.now() : this.settings.holdDelayMs;
+    if (this.intent && delay <= 0) return this.finishHolding();
     this.holdTimer = this.win.setTimeout(() => {
       this.holdTimer = null;
       this.finishHolding();
-    }, this.settings.holdDelayMs);
+    }, Math.ceil(delay));
   }
 
   finishHolding() {
     if (this.state !== "holding") return;
-    if (this.pressure < this.settings.minPressure) {
+    if (this.pressure < this.exitPressure) {
       this.cancelHolding();
       return;
     }
@@ -622,6 +681,7 @@ class PressurePieMenu {
 
   cancelHolding() {
     this.cancelHoldTimer();
+    if (this.intent) this.intent.weakened = true;
     this.holdAnchor = null;
     if (this.state === "holding") this.state = "armed";
     this.progress = 0;
@@ -671,10 +731,11 @@ class PressurePieMenu {
     const delta = Math.min(64, Math.max(0, now - this.lastTick));
     this.lastTick = now;
 
-    if (this.pressure < this.settings.minPressure) {
+    if (this.pressure < this.exitPressure) {
       if (!this.belowSince) this.belowSince = now;
       if (now - this.belowSince > PAUSE_GRACE_MS) {
         this.hideCharge();
+        if (this.intent) this.intent.weakened = true;
         this.state = "armed";
         this.holdAnchor = null;
         this.progress = 0;
@@ -694,7 +755,7 @@ class PressurePieMenu {
   }
 
   updatePressureState() {
-    if (this.pressure >= this.settings.minPressure) {
+    if (this.pressure >= this.exitPressure) {
       this.belowSince = 0;
       this.chargeEl?.classList.remove("is-paused");
       return;
@@ -738,6 +799,7 @@ class PressurePieMenu {
   }
 
   resetPress() {
+    this.intent = null;
     this.cancelPendingRelease();
     this.sectionButton.cancel();
     this.finishSectionTransition();
@@ -1578,6 +1640,7 @@ module.exports = {
   PressurePieMenu,
   PIE_DEFAULTS,
   PIE_GEOMETRY,
+  supportsIntentHold,
   normalizePieSettings,
   PIE_SECTORS: SECTORS,
   PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,

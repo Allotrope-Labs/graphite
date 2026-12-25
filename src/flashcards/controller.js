@@ -265,7 +265,7 @@ class FlashcardController {
     if (this.view.isPanPointer(event) || (event.buttons & 34)) { this.cancelContact(); this.view.abortActiveStroke(); return false; }
     if (!contact.concealed) return false;
     event.preventDefault(); this.view.rememberInkPointer(event);
-    if (event.type === "pointerrawupdate") this.view.pieMenu?.updatePressure(event.pressure);
+    if (event.type === "pointerrawupdate") this.view.pieMenu?.updatePointerPressure(event);
     else this.view.pieMenu?.move(event);
     return true;
   }

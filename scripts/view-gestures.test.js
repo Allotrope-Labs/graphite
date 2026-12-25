@@ -10425,6 +10425,248 @@ describe("field tool view integration", () => {
     }
   });
 
+  function intentHarness(pressure, options = {}, settings = {}) {
+    const h = harness();
+    const pie = h.attachPie({ settings: { minPressure: .13, intentMinPressure:.03, intentPacketLimit:2, holdDelayMs: 380, holdDeadZonePx: 4.6, ...settings } });
+    const pen = (force, type = 'pointermove', extra = {}) => ({ ...h.event(200,200,type),
+      pointerType:'pen', buttons:1, timeStamp:pie.now(), pressure:force, stopPropagation(){}, ...extra });
+    h.view.onPointerDown(pen(pressure,'pointerdown',options));
+    return { ...h, pie, pen };
+  }
+
+  test('Intent Hold factory settings compensate four silent readings, and the fifth keeps a dot', () => {
+    for (const count of [1,4,5]) {
+      const {view,attachPie,event,advance,tick}=harness(),pie=attachPie({settings:{}});
+      const pen=type=>({...event(200,200,type),pointerType:'pen',buttons:type==='pointerup'?0:1,pressure:0,timeStamp:pie.now()});
+      view.onPointerDown(pen('pointerdown'));
+      for(let i=1;i<count;i++){advance(5);view.onPointerRawUpdate(pen('pointerrawupdate'));}
+      advance(379-pie.now());expect(pie.isCharging).toBe(false);advance(1);expect(pie.isCharging).toBe(count<=4);
+      tick(16);tick(60);tick(60);tick(40);expect(pie.isOpen).toBe(count<=4);
+      view.onPointerEnd(pen('pointerup'));expect(view.engine.getContentStrokes()).toHaveLength(count<=4?0:1);
+    }
+  });
+
+  test('Intent Hold follows the selected canvas mode through unavailable Native, Auto and Pointer Events',()=>{
+    const {view,attachPie,event,advance}=harness(), holder=attachPie();
+    view.contentEl=holder.container;view.plugin.getPenPressureSource=()=>null;
+    view.pressureMode='native';view.createPieMenu();
+    const pie=view.pieMenu;
+    const pen=(type,pressure)=>({...event(200,200,type),pointerType:'pen',pressure,buttons:1,timeStamp:pie.now()});
+    for(const mode of ['native','pointer','auto','pointer','native']) {
+      view.pendingHardware={pressureSource:mode,pieMenu:{}};view.applyIdleHardware();
+      view.onPointerDown(pen('pointerdown',.06));advance(800);
+      expect(pie.isCharging,mode).toBe(mode!=='native');
+      if(mode==='native') {
+        view.onPointerMove(pen('pointermove',.38));advance(179);expect(pie.isCharging).toBe(false);
+        advance(1);expect(pie.isCharging).toBe(true);
+      }
+      view.abortActiveStroke();
+    }
+    pie.destroy();
+  });
+
+  test('Intent Hold test pad follows the source selection even when both modes have a null helper',()=>{
+    const {attachPie,event,advance}=harness(),holder=attachPie();
+    const plugin={settings:{pressureSource:'native',pieMenu:{}},getPenPressureSource:()=>null};
+    const panel=require('../src/pie-settings').mountPiePanel(holder.container,plugin,{});
+    const pad=holder.container.querySelectorAll('.graphite-pie-test-pad')[0];
+    for(const source of ['native','pointer','auto','native','pointer']) {
+      plugin.settings={...plugin.settings,pressureSource:source};panel.syncPressureSource();
+      pad.events.pointerdown({...event(200,200,'pointerdown'),pointerType:'pen',buttons:1,pressure:.05});advance(800);
+      expect(panel.testPie.isCharging,source).toBe(source!=='native');
+      pad.events.pointerup({...event(200,200,'pointerup'),pointerType:'pen',buttons:0,pressure:0});
+    }
+    panel.onClose();holder.destroy();
+  });
+
+  test('Intent Hold solves the silent ramp without movement, then fills using real pressure', () => {
+    for (const [pressure, at] of [[.4,380],[.13,380],[.11,420],[.09,460],[.07,500],[.03,580]]) {
+      const {view,pie,advance,tick,pen} = intentHarness(pressure);
+      const ink = view.activeInkPath.data();
+      advance(at-1); expect(pie.isCharging, String(pressure)).toBe(false);
+      advance(1); expect(pie.isCharging, String(pressure)).toBe(true);
+      expect(pie.pressure).toBe(pressure); expect(view.activeInkPath.data()).toBe(ink);
+      expect(view.activePoints).toHaveLength(1);
+      tick(16); tick(60); tick(60); tick(40);
+      expect(pie.isOpen).toBe(true);
+      view.onPointerEnd(pen(0,'pointerup',{buttons:0}));
+      expect(view.engine.getContentStrokes()).toHaveLength(0);
+    }
+  });
+
+  test('Intent Hold at 0.00 accepts a silent zero-pressure tip only while contact is confirmed', () => {
+    const settings = {intentMinPressure:0};
+    const {view,pie,advance,tick,pen} = intentHarness(0,{},settings);
+    advance(579); expect(pie.isCharging).toBe(false);
+    advance(1); expect(pie.isCharging).toBe(true); expect(pie.pressure).toBe(0);
+    tick(16); tick(60); tick(60); tick(40); expect(pie.isOpen).toBe(true);
+    view.onPointerEnd(pen(0,'pointerup',{buttons:0}));
+    for (const end of ['hover','lift','retreat','limit','default','disabled']) {
+      const h = intentHarness(end==='retreat' ? .07 : 0,{},end==='default' ? {} : {...settings,intentPacketLimit:end==='disabled'?0:2});
+      h.advance(60);
+      if (end==='hover') h.view.onPointerMove(h.pen(0,'pointermove',{buttons:0}));
+      if (end==='lift') h.view.onPointerEnd(h.pen(0,'pointerup',{buttons:0}));
+      if (end==='retreat') h.view.onPointerMove(h.pen(0));
+      if (end==='limit') { h.view.onPointerMove(h.pen(0)); h.advance(10); h.view.onPointerMove(h.pen(0)); }
+      h.advance(1000); expect(h.pie.isCharging,end).toBe(false); h.view.abortActiveStroke();
+    }
+  });
+
+  test('Intent Hold uses the selected floor for timing, rejects lighter contact and defers edits until the next gesture', () => {
+    for (const [intentMinPressure, pressure, at] of [[.01,.01,580],[.05,.09,480],[.08,.08,580],[.13,.13,380]]) {
+      const {view,pie,pen,advance} = intentHarness(pressure,{}, {intentMinPressure});
+      pie.setSettings({...pie.settings,intentMinPressure:.13});
+      advance(at-1); expect(pie.isCharging).toBe(false);
+      advance(1); expect(pie.isCharging).toBe(true);
+      view.abortActiveStroke();view.onPointerDown(pen(.12,'pointerdown'));
+      advance(1000);expect(pie.isCharging).toBe(false);view.abortActiveStroke();
+    }
+    const h = intentHarness(.04,{}, {intentMinPressure:.05});
+    h.advance(1000);expect(h.pie.isCharging).toBe(false);h.view.abortActiveStroke();
+  });
+
+  test('Intent Hold credits quiet time before a rise, including a rise after the delay', () => {
+    const {view,pie,pen,advance} = intentHarness(.09);
+    advance(120); view.onPointerMove(pen(.14));
+    advance(130); view.onPointerMove(pen(.28));
+    advance(129); expect(pie.isCharging).toBe(false);
+    advance(1); expect(pie.isCharging).toBe(true); view.abortActiveStroke();
+    const late = intentHarness(.02);
+    late.advance(900); expect(late.pie.isCharging).toBe(false);
+    late.view.onPointerMove(late.pen(.14)); expect(late.pie.isCharging).toBe(true);
+    late.view.abortActiveStroke();
+  });
+
+  test('Intent Hold applies through the configured packet limit and stops on the next reading', () => {
+    for (const limit of [1,4,20]) {
+      for (const count of [limit,limit+1]) {
+        const {view,pie,pen,advance} = intentHarness(.09,{}, {intentPacketLimit:limit});
+        for (let i=1; i<count; i++) { advance(5); view.onPointerMove(pen(.09)); }
+        advance(1000); expect(pie.isCharging,`${count} readings / ${limit}`).toBe(count===limit);
+        view.abortActiveStroke();
+      }
+    }
+  });
+
+  test('Intent Hold packet limit changes on the next contact and zero restores ordinary pressure timing', () => {
+    const {view,pie,pen,advance} = intentHarness(.09);
+    pie.setSettings({...pie.settings,intentPacketLimit:0});
+    advance(460); expect(pie.isCharging).toBe(true); view.abortActiveStroke();
+    view.onPointerDown(pen(.09,'pointerdown')); advance(1000); expect(pie.isCharging).toBe(false);
+    view.onPointerMove(pen(.13)); advance(379); expect(pie.isCharging).toBe(false);
+    advance(1); expect(pie.isCharging).toBe(true); view.abortActiveStroke();
+  });
+
+  test('Intent Hold allows two readings and ignores capture and raw/move duplicates', () => {
+    const {view,pie,pen,advance,tick} = intentHarness(.02);
+    advance(360);
+    const raw = pen(.09,'pointerrawupdate');
+    pie.updatePointerPressure(raw); view.onPointerRawUpdate(raw);
+    view.onPointerMove(pen(.09));
+    advance(80); advance(79); expect(pie.isCharging).toBe(false);
+    advance(1); expect(pie.isCharging).toBe(true);
+    tick(16); tick(60); tick(60); tick(40); expect(pie.isOpen).toBe(true);
+    view.abortActiveStroke();
+  });
+
+  test('Intent Hold leaves a stationary dot as ink after three readings, even after long silence', () => {
+    for (const stream of ['pointermove','pointerrawupdate','coalesced']) {
+      const {view,pie,pen,advance,tick} = intentHarness(.05);
+      advance(40);
+      if (stream === 'coalesced') {
+        view.onPointerRawUpdate(pen(.09,'pointerrawupdate',{getCoalescedEvents:()=>[
+          pen(.09,'pointerrawupdate',{timeStamp:20}),pen(.09,'pointerrawupdate')]}));
+      } else {
+        for (let i=0; i<2; i++) {
+          advance(20);
+          if (stream === 'pointermove') view.onPointerMove(pen(.09));
+          else view.onPointerRawUpdate(pen(.09,stream));
+        }
+      }
+      advance(1000); expect(pie.isCharging,stream).toBe(false);
+      tick(16); tick(64); tick(64); tick(64); expect(pie.isOpen).toBe(false);
+      view.onPointerEnd(pen(0,'pointerup',{buttons:0}));
+      expect(view.engine.getContentStrokes()).toHaveLength(1);
+      view.onPointerDown(pen(.09,'pointerdown')); advance(460);
+      expect(pie.isCharging).toBe(true); view.abortActiveStroke();
+    }
+  });
+
+  test('Intent Hold hands off to a full pressure-based delay when the third or later reading reaches threshold', () => {
+    for (const third of [.09,.13]) {
+      const {view,pie,pen,advance} = intentHarness(.03);
+      advance(30); view.onPointerMove(pen(.07));
+      advance(300); view.onPointerMove(pen(third));
+      if (third < .13) {
+        advance(800); expect(pie.isCharging).toBe(false);
+        view.onPointerMove(pen(.13));
+      }
+      advance(379); expect(pie.isCharging).toBe(false);
+      advance(1); expect(pie.isCharging).toBe(true); view.abortActiveStroke();
+    }
+  });
+
+  test('Intent Hold cancels a compensated fill on a weak third reading but keeps one backed by real pressure', () => {
+    for (const third of [.12,.13]) {
+      const {view,pie,pen,advance,tick} = intentHarness(.05);
+      advance(20); view.onPointerMove(pen(.09));
+      advance(440); tick(16); tick(60); expect(pie.progress).toBeGreaterThan(0);
+      view.onPointerMove(pen(third));
+      expect(pie.isCharging).toBe(third >= .13);
+      tick(60); tick(60); advance(1000); expect(pie.isOpen).toBe(third >= .13);
+      view.onPointerEnd(pen(0,'pointerup',{buttons:0}));
+      expect(view.engine.getContentStrokes()).toHaveLength(third >= .13 ? 0 : 1);
+    }
+  });
+
+  test('Intent Hold tolerates initial jitter only before the third reading and respects an explicit retreat', () => {
+    const {view,pie,pen,advance} = intentHarness(.14);
+    advance(60); view.onPointerMove(pen(.11)); expect(pie.stateName).toBe('holding');
+    advance(60); view.onPointerMove(pen(.11)); expect(pie.stateName).toBe('armed');
+    advance(1000); expect(pie.isCharging).toBe(false); view.abortActiveStroke();
+    for (const start of [.09,.15]) {
+      const h = intentHarness(start);
+      h.advance(250); h.view.onPointerMove(h.pen(.05)); h.advance(1000);
+      expect(h.pie.isCharging).toBe(false); h.view.abortActiveStroke();
+    }
+    const h = intentHarness(.09); h.advance(460); h.tick(16); h.tick(60);
+    h.view.onPointerMove(h.pen(.04)); h.tick(64); h.tick(64); h.tick(64);
+    expect(h.pie.stateName).toBe('armed'); h.advance(1000); expect(h.pie.isOpen).toBe(false);
+    h.view.abortActiveStroke();
+  });
+
+  test('Intent Hold preserves dots and cannot rearm during a slow stroke or after a coalesced excursion', () => {
+    for (const mode of ['dot','slow','coalesced']) {
+      const {view,pie,pen,advance} = intentHarness(.05);
+      advance(200);
+      if (mode === 'slow') {
+        view.onPointerMove(pen(.07,'pointermove',{clientX:203})); advance(120);
+        view.onPointerMove(pen(.19,'pointermove',{clientX:205}));
+      } else if (mode === 'coalesced') {
+        view.onPointerRawUpdate(pen(.05,'pointerrawupdate',{getCoalescedEvents:()=>[
+          pen(.05,'pointerrawupdate',{clientX:205}),pen(.05,'pointerrawupdate')]}));
+      }
+      if (mode !== 'dot') { advance(900); expect(pie.isActive).toBe(false); }
+      view.onPointerEnd(pen(0,'pointerup',{buttons:0})); advance(900);
+      expect(pie.isActive).toBe(false); expect(view.engine.getContentStrokes()).toHaveLength(1);
+    }
+  });
+
+  test('Intent Hold drops pending timers on capture loss, blur, hover, buttons and destruction', () => {
+    for (const end of ['pointercancel','lostpointercapture','blur','destroy',0,3,32]) {
+      const {view,pie,pen,advance} = intentHarness(.03);
+      advance(500);
+      if (typeof end === 'number') view.onPointerRawUpdate(pen(.03,'pointerrawupdate',{buttons:end}));
+      else if (end === 'blur') view.onWindowBlur();
+      else if (end === 'destroy') pie.destroy();
+      else view.onPointerEnd(pen(0,end));
+      advance(500); expect(pie.isActive,String(end)).toBe(false); view.abortActiveStroke();
+    }
+    const h = intentHarness(.03); h.advance(500); h.view.abortActiveStroke();
+    h.view.onPointerDown(h.pen(.03,'pointerdown')); h.advance(80); expect(h.pie.isCharging).toBe(false);
+    h.advance(500); expect(h.pie.isCharging).toBe(true); h.view.abortActiveStroke();
+  });
+
   test("stationary pen pressure opens Pie from captured coalesced packets without a drawing step", () => {
     for (const stream of ["pointerrawupdate", "pointermove"]) {
       const {view,event,attachPie,advance,tick}=harness(),pie=attachPie(),listeners=new Map();

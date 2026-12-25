@@ -542,6 +542,47 @@ test("legacy native checkbox receives search focus and click-only reset gains ke
   entry.reset.extraSettingsEl.emit("keydown",{key:" "});expect(h.writes).toHaveLength(1);h.modal.forceClose();
 });
 
+test('Intent Hold controls and active search follow the selected source even when Native is unavailable',async()=>{
+  const {modal,store}=await harness({pressureSource:'native',pieMenu:{intentPacketLimit:7,intentMinPressure:.02}},'pie');
+  modal.search.value='intent';modal.searchSettings();
+  for (const mode of ['native','pointer','auto','pointer','native']) {
+    await store.update({pressureSource:mode});
+    for (const id of ['pieMenu.intentMinPressure','pieMenu.intentPacketLimit']) {
+      expect(modal.controls.get(id).row.hidden,mode).toBe(mode==='native');
+    }
+    expect(modal.results.querySelectorAll('button')).toHaveLength(mode==='native'?0:2);
+    expect(modal.controls.get('pieMenu.minPressure').row.hidden).not.toBe(true);
+  }
+  await modal.resetCategory('pie');
+  expect(store.confirmed.pieMenu).toMatchObject({intentPacketLimit:7,intentMinPressure:.02});
+  modal.forceClose();
+});
+
+test('Intent Hold packet slider can disable compensation and reset without changing pressure',async()=>{
+  const h=await harness({pieMenu:{minPressure:.13,intentMinPressure:.04}},'pie');
+  const packets=h.modal.controls.get('pieMenu.intentPacketLimit');
+  expect(packets.number.value).toBe('4');
+  packets.input.value='0';packets.input.emit('input');packets.input.emit('change');await h.store.io;
+  expect(h.store.confirmed.pieMenu).toMatchObject({intentPacketLimit:0,minPressure:.13,intentMinPressure:.04});
+  packets.reset.extraSettingsEl.emit('click');await h.store.io;
+  expect(h.store.confirmed.pieMenu.intentPacketLimit).toBe(4);h.modal.forceClose();
+});
+
+test('Intent Hold slider and number follow the main pressure threshold and reset independently',async()=>{
+  const h=await harness({pieMenu:{minPressure:.13,intentMinPressure:.03}},'pie');
+  const floor=h.modal.controls.get('pieMenu.intentMinPressure');
+  expect(floor.input.max).toBe('0.13');expect(floor.number.value).toBe('0.03');
+  floor.number.value='0.00';floor.number.emit('input');floor.number.emit('keydown',{key:'Enter'});await h.store.io;
+  expect(h.store.confirmed.pieMenu.intentMinPressure).toBe(0);
+  floor.input.value='0.09';floor.input.emit('input');floor.input.emit('change');await h.store.io;
+  expect(h.store.confirmed.pieMenu.intentMinPressure).toBe(.09);
+  await h.store.update({'pieMenu.minPressure':.07});
+  expect(floor.input.max).toBe('0.07');expect(floor.number.max).toBe('0.07');expect(floor.number.value).toBe('0.07');
+  floor.reset.extraSettingsEl.emit('click');await h.store.io;
+  expect(h.store.confirmed.pieMenu).toMatchObject({minPressure:.07,intentMinPressure:0});
+  h.modal.forceClose();
+});
+
 test("layout drafts survive category navigation, fixed empty slots and independent Pie profiles",async()=>{
   const h=await harness({},"pie"),draft=h.modal.drafts.get("pieLayout");
   h.button(draft.host,"Очистить слот").emit("click");expect(draft.value.profiles[6].tools[0]).toBeNull();expect(draft.dirty).toBe(true);expect(h.writes).toHaveLength(0);
@@ -627,7 +668,7 @@ test("single, category and full resets share the pinned defaults while keeping s
   await h.modal.commit({"symbols.mode":"auto","symbols.enabled":true});
   h.modal.confirmReset();await h.click(h.modal.prompt,"Сбросить");
   expect(h.store.confirmed.symbols).toMatchObject({mode:"off",enabled:false});
-  expect(h.store.confirmed.pressureSource).toBe("pointer");expect(h.store.confirmed.pieMenu).toMatchObject({huionFix:false,minPressure:.4,holdDelayMs:180,slowMs:160,fastMs:110});
+  expect(h.store.confirmed.pressureSource).toBe("pointer");expect(h.store.confirmed.pieMenu).toMatchObject({huionFix:false,minPressure:.38,holdDelayMs:180,slowMs:160,fastMs:110});
   expect(h.store.confirmed.penSettings).toMatchObject({smoothing:50,width:2});expect(h.store.confirmed.symbols.samples).toEqual([sample]);expect(h.store.confirmed.symbols.debugSamples).toHaveLength(1);
   expect(h.store.confirmed.legacyFieldDefaults).toEqual(baseline);expect(h.modal.prompt).toBeNull();expect(h.modal.work.closest(".graphite-settings-body").inert).toBe(false);h.modal.forceClose();
 });

@@ -71,7 +71,7 @@ function addControl(modal, panel, descriptor, Setting) {
     return saving.then(ok=>{
       if(!ok||modal.closed)return ok;
       const after=modal.store.confirmed.pieMenu;
-      if(d.id.startsWith("pieMenu.")&&((d.id!=="pieMenu.fastMs"&&after.fastMs!==before.fastMs)||(d.id!=="pieMenu.maxPressure"&&after.maxPressure!==before.maxPressure)))modal.announce(tr("Связанные значения давления и времени скорректированы автоматически.", "Graphite adjusted the related pressure and timing settings automatically."));
+      if(d.id.startsWith("pieMenu.") && ["fastMs","maxPressure","intentMinPressure"].some(key=>d.id!==`pieMenu.${key}` && after[key]!==before[key]))modal.announce(tr("Связанные значения давления и времени скорректированы автоматически.", "Graphite adjusted the related pressure and timing settings automatically."));
       return ok;
     });
   };

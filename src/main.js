@@ -1055,6 +1055,7 @@ class GraphiteView extends (FileView || TextFileView) {
       getPenDefaults: () => this.plugin?.settings?.penDefaults,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu,
+      getPressureMode: () => this.pressureMode,
       layout: this.plugin?.settings?.pieLayout,
       appearance: this.plugin?.settings?.appearance,
       nativePressure: this.pressureMode === 'native' ? this.plugin?.getPenPressureSource?.() : null

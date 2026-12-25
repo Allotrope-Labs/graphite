@@ -2482,8 +2482,9 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
 .graphite-pie-sector-content.is-active .graphite-pie-icon-position { transform: translateY(-10px); }
 .graphite-pie-sector-content.is-active[data-detail="true"] .graphite-pie-icon-position { transform: translateY(-14px); }
 .graphite-pie-icon { display: block; overflow: visible; color: inherit; }
-.graphite-pie-icon[data-noti] { transform-box: fill-box; transform-origin: center; transition: scale 140ms ease-out; }
-.graphite-pie-sector-content.is-active .graphite-pie-icon[data-noti] { scale: .87; }
+/* Scale in menu coordinates, not the nested 5200 × 4150 Noti viewBox. */
+.graphite-pie-icon-position:has(> [data-noti]) { transform-box: fill-box; transform-origin: center; }
+.graphite-pie-sector-content.is-active .graphite-pie-icon-position:has(> [data-noti]) { transform: translateY(-10px) scale(.87); }
 .graphite-pie-icon > svg { display: block; width: 24px; height: 24px; }
 .graphite-pie-sector-content.is-active { color: var(--graphite-pie-accent); }
 .graphite-pie-sector[data-reserved="true"] .graphite-pie-sector-shape { fill: var(--graphite-surface-raised); }

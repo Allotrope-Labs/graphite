@@ -1,5 +1,6 @@
 const { tr } = require("../../engine/i18n");
 const schema = require("./schema");
+const { supportsIntentHold } = require('../pie-menu');
 const { clone, get, put, normalizeSettings } = require("./normalize");
 const { applyAppearanceCSS, applyUIAccent, retainDocumentAppearance, releaseDocumentAppearance } = require("../appearance");
 const { normalizePieLayout } = require("../pie-layout");
@@ -18,6 +19,7 @@ const { HudButtonInput } = require("../hud-button-input");
 const { SettingsCollapse, animateDetails } = require("./disclosure");
 const { playMenuEntrance, playMenuExit, finishMenuExits, finishMenuMotion, cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition } = require("../menu-motion");
 const equal = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+const intentSettings = new Set(['pieMenu.intentMinPressure','pieMenu.intentPacketLimit']);
 
 function createSettingsModal(Modal,Setting,setIcon,Scope) {
   return class GraphiteSettingsModal extends Modal {
@@ -364,7 +366,9 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.inputCheck?.syncInput(this.store.confirmed.input);
       const input=this.store.value.input,showTouch=input.profile==='surface';
       if (this.touchGroup) this.touchGroup.hidden = !showTouch;
-      if (this.showTouchSettings !== showTouch || this.searchInput!==input) {
+      const showIntent = supportsIntentHold(this.store.value.pressureSource);
+      if (this.showTouchSettings !== showTouch || this.searchInput!==input || this.showIntent !== showIntent) {
+        this.showIntent = showIntent;
         this.searchInput=input;
         this.showTouchSettings = showTouch;
         if (!this.results.hidden) this.searchSettings();
@@ -387,7 +391,16 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       for(const element of this.contentEl.querySelectorAll("[data-settings-write]"))element.disabled=!!this.store.readOnly;
       for(const collapse of this.collapses)collapse.setExpanded(this.store.value.automaticFormatting!==false,{animate:this.category==="ergonomics"});
       for (const [path,entry] of this.controls) {
+        if (intentSettings.has(path)) {
+          if (!showIntent && entry.editing) entry.cancel();
+          entry.row.hidden = !showIntent;
+        }
         if(this.store.readOnly&&entry.editing)entry.cancel();
+        if (path === 'pieMenu.intentMinPressure') {
+          const max = this.store.value.pieMenu.minPressure;
+          entry.descriptor.max = max;
+          entry.input.max = entry.number.max = String(max);
+        }
         if (!entry.editing) entry.show(this.failed.has(path) ? this.failed.get(path) : get(this.store.value,path));
         entry.component.setDisabled(!!this.store.readOnly);entry.reset.setDisabled(!!this.store.readOnly);if(entry.number)entry.number.disabled=!!this.store.readOnly;
         const checkbox=entry.descriptor.type==="boolean"?entry.input.querySelector("input"):null;if(checkbox)checkbox.disabled=!!this.store.readOnly;
@@ -426,6 +439,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
             rectangle:tr('встраивания markdown заметки флеш-карточки заливка', 'embeds markdown notes flashcards fill'),
             wave:tr('толщина штрихов цвет выделение', 'stroke width color highlight')}[primitive]}))
       ]).filter(item => (item.group !== 'touch' || this.showTouchSettings) &&
+        (!intentSettings.has(item.id) || supportsIntentHold(this.store.value.pressureSource)) &&
         (item.category !== "calibration" || !this.calibrationButton.hidden) &&
         `${item.label} ${item.description} ${item.keywords||""} ${item.unit||""} ${item.id} ${aliases[item.category]||""}`.toLocaleLowerCase().includes(query));
       for (const item of entries) {
@@ -658,7 +672,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       this.el("pre",panel,"graphite-settings-diagnostics",JSON.stringify({schema:this.store.confirmed.settingsVersion,document:[6,7],grph:['1.0','1.1'],fieldProfile:1,legacyFieldDefaults:this.store.confirmed.legacyFieldDefaults},null,2));
     }
     resetCategory(category) {
-      const patch = Object.fromEntries(schema.SETTINGS.filter(item => item.category === category).map(item => [item.id,item.default]));
+      const patch = Object.fromEntries(schema.SETTINGS.filter(item => item.category === category &&
+        (!intentSettings.has(item.id) || supportsIntentHold(this.store.value.pressureSource))).map(item => [item.id,item.default]));
       if(category==='appearance')patch.language=null;
       if(category==="ergonomics")patch["symbols.enabled"]=patch["symbols.mode"]!=="off";
       if(category==="calibration"){patch["symbols.packs"]=[];patch["symbols.disabledCategories"]=[];patch["symbols.disabledSymbols"]=[];}

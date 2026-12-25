@@ -52,7 +52,7 @@ test("external reset directions and their gutters stay independent of the six/ei
 });
 test("active gestures freeze layout/settings; reverting a queued layout cancels it and next open begins on tools",()=>{
   const {pie,open}=menu(DEFAULT_LAYOUT),old=JSON.stringify(pie.layout);pie.setLayout({...DEFAULT_LAYOUT,count:8});pie.setSettings({...PIE_DEFAULTS,holdDelayMs:900});
-  expect(JSON.stringify(pie.layout)).toBe(old);expect(pie.settings.holdDelayMs).toBe(180);pie.setLayout(DEFAULT_LAYOUT);expect(pie.nextLayout).toBeNull();
+  expect(JSON.stringify(pie.layout)).toBe(old);expect(pie.settings.holdDelayMs).toBe(PIE_DEFAULTS.holdDelayMs);pie.setLayout(DEFAULT_LAYOUT);expect(pie.nextLayout).toBeNull();
   pie.section="settings";pie.cancel();open();expect(pie.section).toBe("tools");expect(pie.settings.holdDelayMs).toBe(900);expect(pie.layout.count).toBe(6);
   pie.setLayout({...DEFAULT_LAYOUT,count:8});pie.cancel();open();expect(pie.layout.count).toBe(8);pie.destroy();
 });

@@ -41,13 +41,15 @@ const FACTORY_DEFAULTS = Object.freeze({
   penSettings: Object.freeze({ smoothing: 50, width: 2, color: null, penType: "standard" }),
   pieMenu: Object.freeze({
     mousePressure: .85,
-    minPressure: .4,
+    minPressure: .38,
+    intentMinPressure: 0,
+    intentPacketLimit: 4,
     maxPressure: .95,
     slowMs: 160,
     fastMs: 110,
     holdDelayMs: 180,
     loadDeadZonePx: 12,
-    holdDeadZonePx: 4.4,
+    holdDeadZonePx: 4.6,
     menuDeadZonePx: 27,
     huionFix: false
   })

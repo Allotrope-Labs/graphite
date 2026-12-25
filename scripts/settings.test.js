@@ -292,7 +292,7 @@ describe("settings normalization and migration",()=>{
   });
   test("all descriptors have presentation groups, distinct help and valid application labels",()=>{
     const {SETTINGS}=require("../src/settings/schema"),{GROUPS,COPY,APPLY_LABELS}=require("../src/settings/presentation");
-    expect(SETTINGS).toHaveLength(90);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
+    expect(SETTINGS).toHaveLength(92);expect(Object.keys(COPY)).toHaveLength(SETTINGS.length);
     for(const d of SETTINGS){expect(GROUPS[d.category].some(([id])=>id===COPY[d.id].group)).toBe(true);expect(COPY[d.id].help.length).toBeGreaterThan(30);expect(APPLY_LABELS[d.apply]).toBeTruthy();}
   });
   test('canvas preferences survive upgrades and stay independent of splash hints',async()=>{
@@ -320,8 +320,8 @@ describe("settings normalization and migration",()=>{
       lineMinVoxels:6,lineSensitivity:1,ellipseSensitivity:1.3,scratchErase:true,scratchSensitivity:27,arrowGestures:true,
       smoothZoom:true,smoothScroll:true,quickEditEnabled:true,recognitionLanguage:"auto",pressureSource:"pointer"});
     expect(value.penSettings).toEqual({smoothing:50,width:2,color:null,penType:"standard"});expect(value.penDefaults).toEqual(value.penSettings);
-    expect(value.pieMenu).toEqual({minPressure:.4,maxPressure:.95,slowMs:160,fastMs:110,holdDelayMs:180,
-      loadDeadZonePx:12,holdDeadZonePx:4.4,menuDeadZonePx:27,huionFix:false,mousePressure:.85});
+    expect(value.pieMenu).toEqual({minPressure:.38,intentMinPressure:0,intentPacketLimit:4,maxPressure:.95,slowMs:160,fastMs:110,holdDelayMs:180,
+      loadDeadZonePx:12,holdDeadZonePx:4.6,menuDeadZonePx:27,huionFix:false,mousePressure:.85});
     expect(value.symbols).toMatchObject({mode:"off",enabled:false,sensitivity:.75,gestureMode:"veto",standaloneBullets:false,packs:[],greek:[],samples:[],debugSamples:[]});
     expect(value.commentVisibility).toEqual({});
     // New-document preferences must not rewrite the version-pinned fallback
@@ -494,6 +494,24 @@ describe("confirmed settings coordinator",()=>{
 });
 
 describe("compatible device storage",()=>{
+  test('Intent Hold upgrades local profiles without replacing tuned pressure or syncing device edits',async()=>{
+    let disk={},local={version:1,initialized:true,values:{pressureSource:'native',pieMenu:{minPressure:.6,holdDelayMs:350}}};
+    const open=async()=>{
+      const store=new SettingsStore({initial:clone(disk),read:async()=>clone(disk),write:async value=>{disk=clone(value);},
+        deviceStorage:{scope:'device',read:async()=>clone(local),write:async value=>{local=clone(value);}}});
+      await store.initialize();return store;
+    };
+    const store=await open();
+    expect(store.confirmed).toMatchObject({pressureSource:'native',pieMenu:{minPressure:.6,holdDelayMs:350,intentPacketLimit:4,intentMinPressure:0}});
+    await store.update({pressureSource:'pointer','pieMenu.intentMinPressure':.07,'pieMenu.intentPacketLimit':3.7});
+    await store.update({pressureSource:'native',scrollSpeed:2});
+    expect((await open()).confirmed.pieMenu).toMatchObject({intentMinPressure:.07,intentPacketLimit:4});
+    expect(disk.pieMenu?.intentMinPressure).toBeUndefined();expect(disk.pieMenu?.intentPacketLimit).toBeUndefined();
+    for(const [input,expected] of [[25,20],[3.3,3],[0,0]]) {
+      await store.update({'pieMenu.intentPacketLimit':input});
+      expect((await open()).confirmed.pieMenu.intentPacketLimit).toBe(expected);
+    }
+  });
   test('tablet mappings stay local on initial migration, mixed shared edits, reload and duplicate conflicts',async()=>{
     const old={version:1,initialized:true,values:{pieMenu:{huionFix:true},pressureSource:'pointer'}};
     let disk={},local=old;

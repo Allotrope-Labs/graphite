@@ -74,10 +74,13 @@ setting("lineMinVoxels","ergonomics",tr("Минимальная длина ли�
 for (const [id,label] of [["rectanglePreset",tr("Прямоугольники", "Rectangles")],["cornerPreset",tr("Углы", "Corners")],["wavePreset",tr("Волны", "Waves")]])
   setting(id,"ergonomics",label,tr("Стандартный пресет сохраняет поведение 0.17.4.", "Standard uses the same tolerance as Graphite 0.17.4."),"standard",{options:{strict:tr("Строго", "Strict"),standard:tr("Стандартно", "Standard"),soft:tr("Мягко", "Relaxed")},apply:"next-batch"});
 const pieNumbers = [
-  ["minPressure",tr("Порог давления", "Pressure threshold"),.65,.05,.95,.01,""], ["maxPressure",tr("Давление максимальной скорости", "Pressure for fastest opening"),.95,.06,1,.01,""],
-  ["holdDelayMs",tr("Тихая выдержка", "Hold delay"),350,0,2000,10,tr("мс", "ms")], ["slowMs",tr("Заполнение при пороге", "Fill time at threshold"),400,50,2000,10,tr("мс", "ms")],
+  ["minPressure",tr("Порог давления", "Pressure threshold"),.38,.05,.95,.01,""],
+  ["intentMinPressure",tr("Минимальный порог Intent Hold", "Intent Hold minimum pressure"),0,0,.95,.01,""],
+  ["intentPacketLimit",tr("Пакеты компенсации", "Compensation packets"),4,0,20,1,""],
+  ["maxPressure",tr("Давление максимальной скорости", "Pressure for fastest opening"),.95,.06,1,.01,""],
+  ["holdDelayMs",tr("Тихая выдержка", "Hold delay"),180,0,2000,10,tr("мс", "ms")], ["slowMs",tr("Заполнение при пороге", "Fill time at threshold"),400,50,2000,10,tr("мс", "ms")],
   ["fastMs",tr("Заполнение при максимуме", "Fill time at maximum pressure"),150,20,2000,10,tr("мс", "ms")],
-  ["holdDeadZonePx",tr("Зона тихой выдержки", "Movement during hold"),4.8,0,100,.1,"CSS px"],
+  ["holdDeadZonePx",tr("Зона тихой выдержки", "Movement during hold"),4.6,0,100,.1,"CSS px"],
   ["loadDeadZonePx",tr("Зона загрузки", "Movement during fill"),12,0,100,.5,"CSS px"], ["menuDeadZonePx",tr("Зона центра меню", "Neutral center"),34,0,96,1,"CSS px"] ];
 for (const [key,label,value,min,max,step,unit] of pieNumbers)
   setting(`pieMenu.${key}`,"pie",label,tr("Локальная настройка ввода. Проверяется в тестовом поле; применяется со следующего жеста.", "Applies to your next gesture on this device. Try it on the test pad."),value,{min,max,step,unit,scope:"device",apply:"next-gesture"});

@@ -21,8 +21,9 @@ class PenPressureInput {
     this.unsubscribeNative = null;
   }
 
-  start(event) {
+  start(event, { tipOnly = false } = {}) {
     this.stop();
+    this.tipOnly = tipOnly;
     if (event.pointerType !== "pen" || event.pointerId == null) return;
     this.pointerId = event.pointerId;
     this.time = Number.isFinite(event.timeStamp) ? event.timeStamp : -Infinity;
@@ -54,7 +55,11 @@ class PenPressureInput {
 
   update(event) {
     if (this.pointerId === null || event.pointerId !== this.pointerId || event.pointerType !== "pen" ||
-        event.isPrimary === false || (event.buttons & 34) !== 0 || this.seen.has(event)) return;
+        event.isPrimary === false || this.seen.has(event)) return;
+    if (event.buttons & 34) {
+      if (this.tipOnly && !(event.timeStamp < this.time)) this.end(event);
+      return;
+    }
     this.seen.add(event);
     const now = this.win.performance.now(), raw = event.type === "pointerrawupdate";
     if (!raw && now - this.rawAt < RAW_PRESSURE_FALLBACK_MS) {
@@ -83,6 +88,8 @@ class PenPressureInput {
     for (const sample of [...batch, ...tail]) {
       const time = Number.isFinite(sample.timeStamp) ? sample.timeStamp : event.timeStamp;
       const terminal = this.isTerminal(sample, event);
+      if (this.tipOnly && !(time < this.time) && (terminal || sample.barrel || sample.eraser ||
+          (sample.buttons & 34) || (sample.buttons ?? event.buttons) === 0)) return this.end(event);
       const reading = this.reading(sample, { source: raw ? "raw" : "pointer", timeStamp: time,
         terminal, valid: Number.isFinite(sample.pressure) && !terminal });
       this.options.onReading?.(reading, sample, event);

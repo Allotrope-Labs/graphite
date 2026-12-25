@@ -22275,13 +22275,15 @@ var require_default_preferences = __commonJS((exports2, module2) => {
     penSettings: Object.freeze({ smoothing: 50, width: 2, color: null, penType: "standard" }),
     pieMenu: Object.freeze({
       mousePressure: 0.85,
-      minPressure: 0.4,
+      minPressure: 0.38,
+      intentMinPressure: 0,
+      intentPacketLimit: 4,
       maxPressure: 0.95,
       slowMs: 160,
       fastMs: 110,
       holdDelayMs: 180,
       loadDeadZonePx: 12,
-      holdDeadZonePx: 4.4,
+      holdDeadZonePx: 4.6,
       menuDeadZonePx: 27,
       huionFix: false
     })
@@ -25747,8 +25749,9 @@ var require_pen_pressure = __commonJS((exports2, module2) => {
       this.releaseNative = nativeSource?.retain(win);
       this.unsubscribeNative = null;
     }
-    start(event) {
+    start(event, { tipOnly = false } = {}) {
       this.stop();
+      this.tipOnly = tipOnly;
       if (event.pointerType !== "pen" || event.pointerId == null)
         return;
       this.pointerId = event.pointerId;
@@ -25785,8 +25788,13 @@ var require_pen_pressure = __commonJS((exports2, module2) => {
       this.releaseNative = source?.retain(this.win);
     }
     update(event) {
-      if (this.pointerId === null || event.pointerId !== this.pointerId || event.pointerType !== "pen" || event.isPrimary === false || (event.buttons & 34) !== 0 || this.seen.has(event))
+      if (this.pointerId === null || event.pointerId !== this.pointerId || event.pointerType !== "pen" || event.isPrimary === false || this.seen.has(event))
         return;
+      if (event.buttons & 34) {
+        if (this.tipOnly && !(event.timeStamp < this.time))
+          this.end(event);
+        return;
+      }
       this.seen.add(event);
       const now = this.win.performance.now(), raw = event.type === "pointerrawupdate";
       if (!raw && now - this.rawAt < RAW_PRESSURE_FALLBACK_MS) {
@@ -25813,6 +25821,8 @@ var require_pen_pressure = __commonJS((exports2, module2) => {
       for (const sample of [...batch, ...tail]) {
         const time = Number.isFinite(sample.timeStamp) ? sample.timeStamp : event.timeStamp;
         const terminal = this.isTerminal(sample, event);
+        if (this.tipOnly && !(time < this.time) && (terminal || sample.barrel || sample.eraser || sample.buttons & 34 || (sample.buttons ?? event.buttons) === 0))
+          return this.end(event);
         const reading = this.reading(sample, {
           source: raw ? "raw" : "pointer",
           timeStamp: time,
@@ -27048,6 +27058,9 @@ var require_pie_menu = __commonJS((exports2, module2) => {
   var SVG_NS2 = "http://www.w3.org/2000/svg";
   var PIE_DEFAULTS = FACTORY_DEFAULTS.pieMenu;
   var PAUSE_GRACE_MS = 140;
+  var STALE_PRESSURE_MS = 80;
+  var COMPENSATION_MS = 200;
+  var EXIT_RATIO = 0.7;
   var CLOSE_MS = 220;
   var INNER_RADIUS = 34;
   var OUTER_RADIUS = 102;
@@ -27153,9 +27166,13 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     const pressure = Number(value);
     return Number.isFinite(pressure) ? clamp01(pressure) : 0;
   }
+  function supportsIntentHold(mode = FACTORY_DEFAULTS.pressureSource) {
+    return mode === "pointer" || mode === "auto";
+  }
   function normalizePieSettings(input) {
     const settings = input || {};
     const minPressure = clampNumber(settings.minPressure, 0.05, 0.95, PIE_DEFAULTS.minPressure);
+    const intentMinPressure = clampNumber(settings.intentMinPressure ?? PIE_DEFAULTS.intentMinPressure, 0, minPressure, PIE_DEFAULTS.intentMinPressure);
     const maxPressure = clampNumber(settings.maxPressure, minPressure + 0.01, 1, PIE_DEFAULTS.maxPressure);
     const slowMs = clampNumber(settings.slowMs, 50, 2000, PIE_DEFAULTS.slowMs);
     const fastMs = clampNumber(settings.fastMs, 20, 2000, PIE_DEFAULTS.fastMs);
@@ -27165,6 +27182,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     const menuDeadZonePx = clampNumber(settings.menuDeadZonePx, 0, OUTER_RADIUS - 6, PIE_DEFAULTS.menuDeadZonePx);
     return {
       minPressure,
+      intentMinPressure,
+      intentPacketLimit: Math.round(clampNumber(settings.intentPacketLimit, 0, 20, PIE_DEFAULTS.intentPacketLimit)),
       maxPressure,
       slowMs,
       fastMs,
@@ -27250,6 +27269,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           this.toggleSection();
       }, () => this.now());
       this.settings = normalizePieSettings(options.settings);
+      this.getPressureMode = options.getPressureMode;
       this.layout = normalizePieLayout(options.layout);
       this.pressureInput = new PenPressureInput(this.win, (sample) => {
         const result = this.moveSample(sample);
@@ -27419,12 +27439,21 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.timeHold = this.pointerType === "pen" && require_input_profile().singleButton(this.input) && sample.buttons & 1 && !(sample.pressure > 0);
       this.pressure = this.holdPressure(sample);
       this.lastPressureSource = "pointer";
+      this.intent = null;
+      this.exitPressure = this.settings.minPressure;
       this.progress = 0;
       this.belowSince = 0;
       this.setActiveSector(null);
-      this.pressureInput.start(sample);
-      if (this.pressure >= this.settings.minPressure)
-        this.startHolding();
+      const pointerHold = this.pointerType === "pen" && supportsIntentHold(this.getPressureMode?.()) && !this.pressureInput.nativeSource && !this.timeHold && this.settings.holdDelayMs > 0 && this.settings.intentPacketLimit > 0;
+      if (pointerHold && (sample.isPrimary === false || sample.buttons === 0 || sample.buttons & 34 || sample.tip === false || sample.barrel || sample.eraser || sample.button > 0)) {
+        this.resetPress();
+        return;
+      }
+      if (pointerHold && sample.buttons & 1 && sample.pointerId != null && Number.isFinite(sample.pressure) && sample.pressure >= 0) {
+        this.intent = { samples: 0, readyAt: this.now() + this.settings.holdDelayMs, peak: this.pressure, weakened: false };
+      }
+      this.pressureInput.start(sample, { tipOnly: !!this.intent });
+      this.updatePressure(this.pressure);
     }
     move(sample) {
       if (this.pressureInput.pointerId !== null)
@@ -27443,31 +27472,15 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         return null;
       const point = this.point(sample);
       const pressure = this.holdPressure(sample);
-      if (this.state === "armed") {
-        if (this.distance(point, this.anchor) > this.settings.loadDeadZonePx) {
+      if (this.state === "armed" || this.state === "holding") {
+        const radius = this.intent || this.state === "holding" ? this.settings.holdDeadZonePx : this.settings.loadDeadZonePx;
+        if (this.distance(point, this.holdAnchor || this.anchor) > radius) {
           this.resetPress();
           return { startInk: true };
         }
         this.position = point;
-        this.pressure = pressure;
-        if (pressure >= this.settings.minPressure) {
-          this.startHolding();
-          return { holding: true };
-        }
-        return {};
-      }
-      if (this.state === "holding") {
-        if (this.distance(point, this.holdAnchor || this.anchor) > this.settings.holdDeadZonePx) {
-          this.resetPress();
-          return { startInk: true };
-        }
-        this.position = point;
-        this.pressure = pressure;
-        if (pressure < this.settings.minPressure) {
-          this.cancelHolding();
-          return {};
-        }
-        return { holding: true };
+        this.updatePressure(pressure);
+        return this.state === "holding" ? { holding: true } : {};
       }
       if (this.state === "charging") {
         if (this.distance(point, this.holdAnchor || this.anchor) > this.settings.loadDeadZonePx) {
@@ -27475,11 +27488,9 @@ var require_pie_menu = __commonJS((exports2, module2) => {
           return { startInk: true };
         }
         this.position = point;
-        this.pressure = pressure;
         this.updateChargePosition();
-        this.updatePressureState();
-        this.ensureTick();
-        return { charging: true };
+        this.updatePressure(pressure);
+        return this.isCharging ? { charging: true } : {};
       }
       if (this.state === "open") {
         this.position = point;
@@ -27504,6 +27515,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.cancelHoldTimer();
       this.hideCharge();
       this.state = "armed";
+      this.intent = null;
+      this.exitPressure = this.settings.minPressure;
       this.holdAnchor = null;
       this.pressure = 0;
       this.progress = 0;
@@ -27515,17 +27528,39 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         return;
       const pressure = pressureValue(value);
       this.pressure = pressure;
+      if (this.intent && ++this.intent.samples > this.settings.intentPacketLimit) {
+        this.intent = null;
+        this.exitPressure = this.settings.minPressure;
+        if (this.state === "armed")
+          this.cancelHoldTimer();
+        if (this.isCharging && pressure < this.exitPressure) {
+          this.cancelTick();
+          this.hideCharge(true);
+          this.state = "armed";
+          this.holdAnchor = null;
+          this.progress = 0;
+          this.belowSince = 0;
+        }
+      }
       if (this.state === "armed") {
         if (pressure >= this.settings.minPressure)
           this.startHolding();
+        else if (this.intent)
+          this.scheduleCompensation();
         return;
       }
       if (this.state === "holding") {
-        if (pressure < this.settings.minPressure)
+        if (pressure < this.exitPressure)
           this.cancelHolding();
         return;
       }
       if (this.state === "charging") {
+        if (this.intent) {
+          if (pressure < this.exitPressure)
+            this.exitPressure = this.settings.minPressure;
+          else if (pressure >= this.settings.minPressure)
+            this.exitPressure = this.holdExitPressure(this.settings.minPressure);
+        }
         this.updatePressureState();
         this.ensureTick();
       }
@@ -27635,22 +27670,49 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.resetNavigation = false;
       this.state = "idle";
     }
-    startHolding() {
+    scheduleCompensation() {
+      const intent = this.intent;
+      this.cancelHoldTimer();
+      intent.peak = Math.max(intent.peak, this.pressure);
+      if (intent.peak - this.pressure >= 0.01 || !this.pressure && intent.peak)
+        intent.weakened = true;
+      const { minPressure, intentMinPressure } = this.settings;
+      if (intent.weakened || this.pressure < intentMinPressure || intentMinPressure >= minPressure)
+        return;
+      const now = this.now();
+      const rampStart = Math.max(intent.readyAt, now + STALE_PRESSURE_MS);
+      const crossing = rampStart + COMPENSATION_MS * ((minPressure - this.pressure) / (minPressure - intentMinPressure));
+      this.holdTimer = this.win.setTimeout(() => {
+        this.holdTimer = null;
+        if (this.intent !== intent || this.state !== "armed" || this.pressureInput.pointerId !== this.pointerId)
+          return;
+        this.startHolding(true);
+      }, Math.ceil(crossing - now));
+    }
+    holdExitPressure(threshold) {
+      return this.intent ? Math.max(this.settings.intentMinPressure, threshold * EXIT_RATIO) : threshold;
+    }
+    startHolding(compensated = false) {
       if (this.state !== "armed")
         return;
       this.cancelHoldTimer();
       this.state = "holding";
-      this.holdAnchor = { ...this.position || this.anchor };
+      this.holdAnchor = { ...this.intent ? this.anchor : this.position || this.anchor };
+      const threshold = compensated ? this.pressure : this.settings.minPressure;
+      this.exitPressure = this.holdExitPressure(threshold);
       this.progress = 0;
+      const delay = this.intent ? this.intent.readyAt - this.now() : this.settings.holdDelayMs;
+      if (this.intent && delay <= 0)
+        return this.finishHolding();
       this.holdTimer = this.win.setTimeout(() => {
         this.holdTimer = null;
         this.finishHolding();
-      }, this.settings.holdDelayMs);
+      }, Math.ceil(delay));
     }
     finishHolding() {
       if (this.state !== "holding")
         return;
-      if (this.pressure < this.settings.minPressure) {
+      if (this.pressure < this.exitPressure) {
         this.cancelHolding();
         return;
       }
@@ -27658,6 +27720,8 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     }
     cancelHolding() {
       this.cancelHoldTimer();
+      if (this.intent)
+        this.intent.weakened = true;
       this.holdAnchor = null;
       if (this.state === "holding")
         this.state = "armed";
@@ -27705,11 +27769,13 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         this.lastTick = now;
       const delta = Math.min(64, Math.max(0, now - this.lastTick));
       this.lastTick = now;
-      if (this.pressure < this.settings.minPressure) {
+      if (this.pressure < this.exitPressure) {
         if (!this.belowSince)
           this.belowSince = now;
         if (now - this.belowSince > PAUSE_GRACE_MS) {
           this.hideCharge();
+          if (this.intent)
+            this.intent.weakened = true;
           this.state = "armed";
           this.holdAnchor = null;
           this.progress = 0;
@@ -27727,7 +27793,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.tickId = this.win.requestAnimationFrame(this.tick);
     }
     updatePressureState() {
-      if (this.pressure >= this.settings.minPressure) {
+      if (this.pressure >= this.exitPressure) {
         this.belowSince = 0;
         this.chargeEl?.classList.remove("is-paused");
         return;
@@ -27775,6 +27841,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
       this.onOpen();
     }
     resetPress() {
+      this.intent = null;
       this.cancelPendingRelease();
       this.sectionButton.cancel();
       this.finishSectionTransition();
@@ -28723,6 +28790,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
     PressurePieMenu,
     PIE_DEFAULTS,
     PIE_GEOMETRY,
+    supportsIntentHold,
     normalizePieSettings,
     PIE_SECTORS: SECTORS,
     PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,
@@ -40549,7 +40617,7 @@ var require_controller2 = __commonJS((exports2, module2) => {
       event.preventDefault();
       this.view.rememberInkPointer(event);
       if (event.type === "pointerrawupdate")
-        this.view.pieMenu?.updatePressure(event.pressure);
+        this.view.pieMenu?.updatePointerPressure(event);
       else
         this.view.pieMenu?.move(event);
       return true;
@@ -45477,12 +45545,14 @@ var require_schema = __commonJS((exports2, module2) => {
     for (const [id, label] of [["rectanglePreset", tr("Прямоугольники", "Rectangles")], ["cornerPreset", tr("Углы", "Corners")], ["wavePreset", tr("Волны", "Waves")]])
       setting(id, "ergonomics", label, tr("Стандартный пресет сохраняет поведение 0.17.4.", "Standard uses the same tolerance as Graphite 0.17.4."), "standard", { options: { strict: tr("Строго", "Strict"), standard: tr("Стандартно", "Standard"), soft: tr("Мягко", "Relaxed") }, apply: "next-batch" });
     const pieNumbers = [
-      ["minPressure", tr("Порог давления", "Pressure threshold"), 0.65, 0.05, 0.95, 0.01, ""],
+      ["minPressure", tr("Порог давления", "Pressure threshold"), 0.38, 0.05, 0.95, 0.01, ""],
+      ["intentMinPressure", tr("Минимальный порог Intent Hold", "Intent Hold minimum pressure"), 0, 0, 0.95, 0.01, ""],
+      ["intentPacketLimit", tr("Пакеты компенсации", "Compensation packets"), 4, 0, 20, 1, ""],
       ["maxPressure", tr("Давление максимальной скорости", "Pressure for fastest opening"), 0.95, 0.06, 1, 0.01, ""],
-      ["holdDelayMs", tr("Тихая выдержка", "Hold delay"), 350, 0, 2000, 10, tr("мс", "ms")],
+      ["holdDelayMs", tr("Тихая выдержка", "Hold delay"), 180, 0, 2000, 10, tr("мс", "ms")],
       ["slowMs", tr("Заполнение при пороге", "Fill time at threshold"), 400, 50, 2000, 10, tr("мс", "ms")],
       ["fastMs", tr("Заполнение при максимуме", "Fill time at maximum pressure"), 150, 20, 2000, 10, tr("мс", "ms")],
-      ["holdDeadZonePx", tr("Зона тихой выдержки", "Movement during hold"), 4.8, 0, 100, 0.1, "CSS px"],
+      ["holdDeadZonePx", tr("Зона тихой выдержки", "Movement during hold"), 4.6, 0, 100, 0.1, "CSS px"],
       ["loadDeadZonePx", tr("Зона загрузки", "Movement during fill"), 12, 0, 100, 0.5, "CSS px"],
       ["menuDeadZonePx", tr("Зона центра меню", "Neutral center"), 34, 0, 96, 1, "CSS px"]
     ];
@@ -51824,7 +51894,9 @@ Relaxed — allow more variation in the shape.`), tr("пресет строго 
     copy("arrowGestures", "gestures", tr("Жест стрелки", "Arrow gesture"), tr("Соединять линию и наконечник в одну стрелку.", "Join a line and an arrowhead into a single arrow."), tr("Распознаёт подходящие последовательные штрихи независимо от общего автоформатирования. Уже готовые стрелки сохраняются.", "Draw the strokes one after the other. This works even when Autoformat is off. Existing arrows stay as they are."), tr("наконечник", "arrowhead"));
     copy("scratchErase", "eraser", tr("Штриховое удаление", "Scratch out to erase"), tr("Удалять чернила зигзагом поверх них.", "Scribble a zigzag over ink to erase the strokes you cross."), tr("Отмена доступна через Undo. Жест имеет собственный переключатель и работает независимо от общего автоформатирования.", "Use Undo to bring the strokes back. This gesture works independently of Autoformat."), tr("штриховой ластик зачёркивание зигзаг undo", "scratch out scribble eraser cross out zigzag undo"));
     copy("scratchSensitivity", "eraser", tr("Чувствительность распознавания", "Scratch-out sensitivity"), tr("Сдвиньте влево, если ластик срабатывает при письме, или вправо, если он редко распознаёт штриховку.", "Slide left if Graphite erases while you’re writing. Slide right if it often misses your scribbles."), tr("При 75% и выше может хватить пяти ровных разворотов пера. 0% — самый строгий режим. Чтобы отключить жест, выключите «Штриховое удаление».", "At 75% or higher, five even changes of direction may be enough. At 0%, the gesture is hardest to trigger. To disable it completely, turn off Scratch out to erase."), tr("чувствительность ластика штриховка жест зигзаг удаление порог ритм", "eraser sensitivity scribble gesture zigzag erase threshold rhythm"), ["scratchErase", tr("Штриховое удаление выключено. Значение сохранено для следующего включения.", "Scratch out to erase is off. Graphite will remember this setting for next time.")]);
-    copy("pieMenu.minPressure", "pressure", tr("Порог давления", "Pressure threshold"), tr("Нажим, с которого начинается активация Pie.", "How hard to press before the pie menu starts to open."), tr("Больше — нужно сильнее нажать. Меньше — легче открыть меню, но выше риск случайного вызова.", "Raise the threshold if the menu opens by accident. Lower it to open the menu with a lighter touch."), tr("нажим порог", "pen pressure threshold"));
+    copy("pieMenu.minPressure", "pressure", tr("Порог давления", "Pressure threshold"), tr("Нажим для появления индикатора после выдержки.", "Pressure needed to show the indicator after the hold delay."), tr("Увеличьте порог, если меню открывается случайно. Уменьшите его, чтобы открывать меню более лёгким нажимом.", "Raise the threshold if the menu opens by accident. Lower it to open the menu with a lighter touch."), tr("нажим порог", "pen pressure threshold"));
+    copy("pieMenu.intentMinPressure", "pressure", tr("Минимальный порог Intent Hold", "Intent Hold minimum pressure"), tr("До какого нажима снижать порог, если неподвижное перо перестало передавать показания.", "How low the threshold can drop when a stationary pen stops sending readings."), tr("В режимах «Автоматически» и Pointer Events порог снижается за 200 мс после выдержки в пределах лимита пакетов. Значение 0,00 позволяет открыть меню даже при нулевом первом показании, если перо касается поверхности.", "In Automatic and Pointer Events modes, the threshold drops over 200 ms after the hold delay within the packet limit. At 0.00, a confirmed pen contact can open the menu even if the initial reading is zero."), tr("нажим минимум компенсация порог", "minimum pressure compensation threshold"));
+    copy("pieMenu.intentPacketLimit", "pressure", tr("Пакеты компенсации", "Compensation packets"), tr("Сколько первых показаний давления учитывает Intent Hold. Касание считается первым.", "How many initial pressure readings qualify for Intent Hold. Contact counts as the first reading."), tr("При значении 4 с пятого показания действует обычный порог до отрыва пера. Уменьшите значение, если меню мешает ставить точки. 0 отключает Intent Hold.", "At 4, the fifth reading restores the normal threshold until you lift the pen. Lower this value if the menu interferes with dots. Set it to 0 to turn off Intent Hold."), tr("пакеты компенсация давление показания Intent Hold", "packets pressure readings compensation Intent Hold"));
     copy("pieMenu.maxPressure", "pressure", tr("Давление максимальной скорости", "Pressure for fastest opening"), tr("Нажим, при котором индикатор заполняется быстрее всего.", "The pressure at which the indicator fills fastest."), tr("Между нижним и верхним порогами время заполнения плавно сокращается. Верхний порог всегда выше нижнего.", "As you press harder, the indicator fills faster until you reach this value. It must be higher than the pressure threshold."), tr("нажим максимум", "pressure maximum"));
     copy("pieMenu.mousePressure", "pressure", tr("Давление для мыши", "Mouse pressure"), tr("Нажим мыши в тестовом поле и на настоящем холсте.", "Simulate pen pressure when using a mouse on the test pad or canvas."), tr("Удерживайте левую кнопку без движения для вызова Pie-menu. Перо продолжает использовать своё реальное давление. Значение ниже порога не открывает меню ни в тестовом поле, ни на холсте.", "Hold the left mouse button still to open the pie menu. If this value is below the pressure threshold, the mouse won’t open the menu in either place. Your pen still uses its actual pressure."), tr("мышь давление mouse нажим тест", "mouse pressure simulate test"));
     copy("pieMenu.holdDelayMs", "timing", tr("Выдержка перед заполнением", "Hold delay"), tr("Как долго спокойно удерживать перо до индикатора.", "How long to hold the pen still before the indicator appears."), tr("Больше — меньше случайных вызовов во время письма. Меньше — меню начинает открываться раньше.", "Increase the delay if the menu opens while you write. Shorten it to get to the menu sooner."), tr("тихая выдержка задержка удержание", "hold delay wait time"));
@@ -52591,7 +52663,7 @@ var require_controls = __commonJS((exports2, module2) => {
         if (!ok || modal.closed)
           return ok;
         const after = modal.store.confirmed.pieMenu;
-        if (d.id.startsWith("pieMenu.") && (d.id !== "pieMenu.fastMs" && after.fastMs !== before.fastMs || d.id !== "pieMenu.maxPressure" && after.maxPressure !== before.maxPressure))
+        if (d.id.startsWith("pieMenu.") && ["fastMs", "maxPressure", "intentMinPressure"].some((key) => d.id !== `pieMenu.${key}` && after[key] !== before[key]))
           modal.announce(tr2("Связанные значения давления и времени скорректированы автоматически.", "Graphite adjusted the related pressure and timing settings automatically."));
         return ok;
       });
@@ -60541,7 +60613,7 @@ var require_panel2 = __commonJS((exports2, module2) => {
 // src/pie-settings.js
 var require_pie_settings = __commonJS((exports2, module2) => {
   var { tr: tr4 } = require_i18n();
-  var { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings } = require_pie_menu();
+  var { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings, supportsIntentHold } = require_pie_menu();
   var { PenSettingsPopover } = require_pen_settings_popover();
   var { normalizePenSettings } = require_pen_settings();
   var { colorLabel } = require_color_values();
@@ -60633,12 +60705,32 @@ var require_pie_settings = __commonJS((exports2, module2) => {
         this.addSlider(controls, {
           key: "minPressure",
           name: tr4("Порог давления", "Pressure threshold"),
-          desc: tr4("Минимальное давление, после которого начинается жест.", "How hard you need to press to start opening the menu."),
-          min: 0.3,
+          desc: tr4("Нажим для появления индикатора после выдержки.", "Pressure needed to show the indicator after the hold delay."),
+          min: 0.05,
           max: 0.95,
           step: 0.01,
           format: (value) => value.toFixed(2)
         });
+        if (supportsIntentHold(this.plugin.settings?.pressureSource)) {
+          this.addSlider(controls, {
+            key: "intentMinPressure",
+            name: tr4("Минимальный порог Intent Hold", "Intent Hold minimum pressure"),
+            desc: tr4("До какого нажима снижать порог, если показания пера перестали поступать.", "How low the threshold can drop when pen readings stop."),
+            min: 0,
+            max: this.settings.minPressure,
+            step: 0.01,
+            format: (value) => value.toFixed(2)
+          });
+          this.addSlider(controls, {
+            key: "intentPacketLimit",
+            name: tr4("Пакеты компенсации", "Compensation packets"),
+            desc: tr4("Касание считается первым пакетом. 0 отключает Intent Hold.", "Contact counts as the first packet. Set to 0 to turn off Intent Hold."),
+            min: 0,
+            max: 20,
+            step: 1,
+            format: String
+          });
+        }
         this.addSlider(controls, {
           key: "maxPressure",
           name: tr4("Давление максимальной скорости", "Pressure for fastest opening"),
@@ -60718,10 +60810,20 @@ var require_pie_settings = __commonJS((exports2, module2) => {
       addSlider(container, options) {
         const value = this.settings[options.key];
         const setting = new Setting(container).setName(`${options.name}: ${options.format(value)}`).setDesc(options.desc);
-        setting.addSlider((slider) => slider.setLimits(options.min, options.max, options.step).setValue(value).onChange((next) => {
-          setting.setName(`${options.name}: ${options.format(next)}`);
-          this.update({ [options.key]: next });
-        }));
+        setting.addSlider((slider) => {
+          if (options.key === "intentMinPressure")
+            this.syncIntentSlider = () => {
+              const { minPressure, intentMinPressure } = this.settings;
+              slider.setLimits(options.min, minPressure, options.step).setValue(intentMinPressure);
+              setting.setName(`${options.name}: ${options.format(intentMinPressure)}`);
+            };
+          slider.setLimits(options.min, options.max, options.step).setValue(value).onChange((next) => {
+            setting.setName(`${options.name}: ${options.format(next)}`);
+            this.update({ [options.key]: next });
+            if (options.key === "minPressure")
+              this.syncIntentSlider?.();
+          });
+        });
       }
       update(partial) {
         this.settings = normalizePieSettings({ ...this.settings, ...partial });
@@ -60794,6 +60896,7 @@ var require_pie_settings = __commonJS((exports2, module2) => {
           motionQuery: this.motionQuery,
           setIcon,
           settings: this.settings,
+          getPressureMode: () => this.plugin.settings?.pressureSource,
           layout: this.plugin?.settings?.pieLayout,
           appearance: this.plugin?.settings?.appearance,
           overlayHost: this.overlayHost,
@@ -61636,6 +61739,7 @@ var require_symbol_categories = __commonJS((exports2, module2) => {
 var require_modal2 = __commonJS((exports2, module2) => {
   var { tr: tr4 } = require_i18n();
   var schema = require_schema();
+  var { supportsIntentHold } = require_pie_menu();
   var { clone, get, put, normalizeSettings } = require_normalize();
   var { applyAppearanceCSS, applyUIAccent, retainDocumentAppearance, releaseDocumentAppearance } = require_appearance();
   var { normalizePieLayout } = require_pie_layout();
@@ -61654,6 +61758,7 @@ var require_modal2 = __commonJS((exports2, module2) => {
   var { SettingsCollapse, animateDetails } = require_disclosure();
   var { playMenuEntrance, playMenuExit, finishMenuExits, finishMenuMotion, cloneMenuSurface, playMenuPageTransition, finishMenuPageTransition } = require_menu_motion();
   var equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  var intentSettings = new Set(["pieMenu.intentMinPressure", "pieMenu.intentPacketLimit"]);
   function createSettingsModal(Modal, Setting, setIcon, Scope) {
     return class GraphiteSettingsModal extends Modal {
       constructor(app, plugin, category, options) {
@@ -62246,7 +62351,9 @@ var require_modal2 = __commonJS((exports2, module2) => {
         const input = this.store.value.input, showTouch = input.profile === "surface";
         if (this.touchGroup)
           this.touchGroup.hidden = !showTouch;
-        if (this.showTouchSettings !== showTouch || this.searchInput !== input) {
+        const showIntent = supportsIntentHold(this.store.value.pressureSource);
+        if (this.showTouchSettings !== showTouch || this.searchInput !== input || this.showIntent !== showIntent) {
+          this.showIntent = showIntent;
           this.searchInput = input;
           this.showTouchSettings = showTouch;
           if (!this.results.hidden)
@@ -62271,8 +62378,18 @@ var require_modal2 = __commonJS((exports2, module2) => {
         for (const collapse of this.collapses)
           collapse.setExpanded(this.store.value.automaticFormatting !== false, { animate: this.category === "ergonomics" });
         for (const [path, entry] of this.controls) {
+          if (intentSettings.has(path)) {
+            if (!showIntent && entry.editing)
+              entry.cancel();
+            entry.row.hidden = !showIntent;
+          }
           if (this.store.readOnly && entry.editing)
             entry.cancel();
+          if (path === "pieMenu.intentMinPressure") {
+            const max = this.store.value.pieMenu.minPressure;
+            entry.descriptor.max = max;
+            entry.input.max = entry.number.max = String(max);
+          }
           if (!entry.editing)
             entry.show(this.failed.has(path) ? this.failed.get(path) : get(this.store.value, path));
           entry.component.setDisabled(!!this.store.readOnly);
@@ -62338,7 +62455,7 @@ var require_modal2 = __commonJS((exports2, module2) => {
               wave: tr4("толщина штрихов цвет выделение", "stroke width color highlight")
             }[primitive]
           }))
-        ]).filter((item) => (item.group !== "touch" || this.showTouchSettings) && (item.category !== "calibration" || !this.calibrationButton.hidden) && `${item.label} ${item.description} ${item.keywords || ""} ${item.unit || ""} ${item.id} ${aliases[item.category] || ""}`.toLocaleLowerCase().includes(query));
+        ]).filter((item) => (item.group !== "touch" || this.showTouchSettings) && (!intentSettings.has(item.id) || supportsIntentHold(this.store.value.pressureSource)) && (item.category !== "calibration" || !this.calibrationButton.hidden) && `${item.label} ${item.description} ${item.keywords || ""} ${item.unit || ""} ${item.id} ${aliases[item.category] || ""}`.toLocaleLowerCase().includes(query));
         for (const item of entries) {
           const category = schema.CATEGORIES.find((c) => c.id === item.category);
           const label = `${category.label} → ${item.label}`;
@@ -62721,7 +62838,7 @@ ${value.error}` : "") : tr4("Windows native недоступен. Использ
         this.el("pre", panel, "graphite-settings-diagnostics", JSON.stringify({ schema: this.store.confirmed.settingsVersion, document: [6, 7], grph: ["1.0", "1.1"], fieldProfile: 1, legacyFieldDefaults: this.store.confirmed.legacyFieldDefaults }, null, 2));
       }
       resetCategory(category) {
-        const patch = Object.fromEntries(schema.SETTINGS.filter((item) => item.category === category).map((item) => [item.id, item.default]));
+        const patch = Object.fromEntries(schema.SETTINGS.filter((item) => item.category === category && (!intentSettings.has(item.id) || supportsIntentHold(this.store.value.pressureSource))).map((item) => [item.id, item.default]));
         if (category === "appearance")
           patch.language = null;
         if (category === "ergonomics")
@@ -64151,6 +64268,7 @@ class GraphiteView extends (FileView || TextFileView) {
       getPenDefaults: () => this.plugin?.settings?.penDefaults,
       onSettingPreview: (sector, center) => this.smoothingPanel?.preview(sector, center),
       settings: this.plugin?.debugSettings?.pieMenu,
+      getPressureMode: () => this.pressureMode,
       layout: this.plugin?.settings?.pieLayout,
       appearance: this.plugin?.settings?.appearance,
       nativePressure: this.pressureMode === "native" ? this.plugin?.getPenPressureSource?.() : null

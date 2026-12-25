@@ -1,5 +1,5 @@
 const { tr } = require("../engine/i18n");
-const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings } = require("./pie-menu");
+const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings, supportsIntentHold } = require("./pie-menu");
 const { PenSettingsPopover } = require("./pen-settings-popover");
 const { normalizePenSettings } = require("./pen-settings");
 const { colorLabel } = require("../engine/color-values");
@@ -81,12 +81,27 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       this.addSlider(controls, {
         key: "minPressure",
         name: tr("Порог давления", "Pressure threshold"),
-        desc: tr("Минимальное давление, после которого начинается жест.", "How hard you need to press to start opening the menu."),
-        min: 0.3,
+        desc: tr("Нажим для появления индикатора после выдержки.", "Pressure needed to show the indicator after the hold delay."),
+        min: 0.05,
         max: 0.95,
         step: 0.01,
         format: (value) => value.toFixed(2)
       });
+      if (supportsIntentHold(this.plugin.settings?.pressureSource)) {
+        this.addSlider(controls, {
+          key: "intentMinPressure",
+          name: tr("Минимальный порог Intent Hold", "Intent Hold minimum pressure"),
+          desc: tr("До какого нажима снижать порог, если показания пера перестали поступать.", "How low the threshold can drop when pen readings stop."),
+          min: 0, max: this.settings.minPressure, step: 0.01,
+          format: (value) => value.toFixed(2)
+        });
+        this.addSlider(controls, {
+          key: "intentPacketLimit",
+          name: tr("Пакеты компенсации", "Compensation packets"),
+          desc: tr("Касание считается первым пакетом. 0 отключает Intent Hold.", "Contact counts as the first packet. Set to 0 to turn off Intent Hold."),
+          min: 0, max: 20, step: 1, format: String
+        });
+      }
       this.addSlider(controls, {
         key: "maxPressure",
         name: tr("Давление максимальной скорости", "Pressure for fastest opening"),
@@ -176,13 +191,20 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       const setting = new Setting(container)
         .setName(`${options.name}: ${options.format(value)}`)
         .setDesc(options.desc);
-      setting.addSlider((slider) => slider
-        .setLimits(options.min, options.max, options.step)
+      setting.addSlider((slider) => {
+        if (options.key === 'intentMinPressure') this.syncIntentSlider = () => {
+          const { minPressure, intentMinPressure } = this.settings;
+          slider.setLimits(options.min, minPressure, options.step).setValue(intentMinPressure);
+          setting.setName(`${options.name}: ${options.format(intentMinPressure)}`);
+        };
+        slider.setLimits(options.min, options.max, options.step)
         .setValue(value)
         .onChange((next) => {
           setting.setName(`${options.name}: ${options.format(next)}`);
           this.update({ [options.key]: next });
-        }));
+          if (options.key === 'minPressure') this.syncIntentSlider?.();
+        });
+      });
     }
 
     update(partial) {
@@ -244,6 +266,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         motionQuery:this.motionQuery,
         setIcon,
         settings: this.settings,
+        getPressureMode: () => this.plugin.settings?.pressureSource,
         layout: this.plugin?.settings?.pieLayout,
         appearance: this.plugin?.settings?.appearance,
         overlayHost: this.overlayHost,
