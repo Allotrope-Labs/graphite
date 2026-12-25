@@ -18,6 +18,13 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.1.0": { title: "Intent Hold", version: "1.1.0",
+      intro: tr("Коснитесь холста и удерживайте перо на месте. Теперь Pie-menu может открыться, даже если после касания перестали поступать показания давления.", "Touch the canvas and hold the pen still. The Pie menu can now open even if pressure readings stop just after contact."),
+      sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+        tr("Intent Hold работает с Pointer Events и в режиме «Автоматически». Нажим при письме не меняется. В Windows Native компенсация отключена.", "Intent Hold works in Pointer Events and Automatic modes. Ink pressure stays the same. Windows Native uses its own pressure readings."),
+        tr("Если меню мешает ставить точки, уменьшите число пакетов компенсации в настройках Pie-menu. Значение 0 отключает Intent Hold.", "If the menu opens while you’re dotting letters, lower Compensation packets in the Pie menu settings. Set it to 0 to turn off Intent Hold."),
+        tr("При наведении иконка Noti теперь поднимается прямо вверх.", "Noti’s icon now lifts straight up when you hover over it.")
+      ] }] },
     "1.0.4": { title: tr("Штриховка в режиме эскиза", "Hatching in Sketch mode"), version: "1.0.4",
       intro: tr("Штрихуйте в медленном или среднем темпе. Чтобы включить ластик, быстро проведите пером туда и обратно несколько раз.", "Shade at a slow or moderate pace. To erase, move the pen quickly back and forth a few times."),
       sections: [{ title: tr("Что изменилось", "What’s changed"), items: [

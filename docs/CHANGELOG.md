@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0] - 2026-12-25
+
+- [Intent Hold](RELEASE-1.1.0.md) lets a stationary pen open the Pie menu when Pointer Events stop reporting pressure shortly after contact. It works in Pointer Events and Automatic modes without changing ink pressure.
+- Set the minimum pressure and packet limit per device. A limit of zero turns Intent Hold off. Existing pressure and movement settings are preserved.
+- Noti’s icon now lifts straight up when you hover over its Pie-menu slot.
+
 ## [1.0.4] - 2026-12-25
 
 - [Sketch mode](RELEASE-1.0.4.md) keeps slow and medium-paced hatching as ink and recognizes short, quick scratch-out gestures. Regular writing mode is unchanged.

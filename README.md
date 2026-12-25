@@ -12,7 +12,7 @@
 
 Write by hand in Obsidian, move a word like a paragraph and link the ink to a passage in your notes.
 
-[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.0.4](docs/RELEASE-1.0.4.md)** · Obsidian Desktop 1.5.0+
+[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.1.0](docs/RELEASE-1.1.0.md)** · Obsidian Desktop 1.5.0+
 
 **[Install via BRAT](#install-in-30-seconds)** · **[Quick Guide](docs/QUICK_GUIDE.md)**
 
@@ -135,7 +135,7 @@ Finish setup and choose your paper. **Let’s do it!** adds the built-in `Welcom
 4. Circle ink with an ellipse, tap `F9` → **Link to a note or file**, and select a note, heading, block or HTTP(S) URL. File links appear in the native Graph/backlinks integration; a website opens only when you explicitly activate it.
 5. Draw a rectangle and tap `F9` → **Embed a note** to embed a note, heading or block. The source `.md` remains untouched; existing enclosed ink is reserved; new annotations remain editable.
 
-**Input:** Pointer Events is the default. Recommendations never select Windows Native for you. See [what runs locally](#reviewer-notes) before choosing it.
+**Input:** Pointer Events is the default. With [Intent Hold](docs/RELEASE-1.1.0.md), you can hold the pen still to open the Pie menu even if pressure readings stop after contact. Recommendations never select Windows Native for you. See [what runs locally](#reviewer-notes) before choosing it.
 
 <a name="storage-and-recovery"></a>
 
