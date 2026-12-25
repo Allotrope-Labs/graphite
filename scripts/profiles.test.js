@@ -13,7 +13,8 @@ test('new features require an explicit Community decision',()=>{
 });
 
 for(const name of standalone?['community']:['offline','minimal','community'])test(`${name}: isolated build, load with full preferences, edit settings and unload`,async()=>{
-  await build(name);
+  // In a standalone checkout, test the supplied bundle without replacing it.
+  await build(name,standalone);
   const dir=standalone?resolve(__dirname,'..'):resolve(__dirname,'../dist',name),flags=profile(name);
   const bundle=readFileSync(resolve(dir,'main.js'),'utf8');
   verifyComposition(bundle,flags);

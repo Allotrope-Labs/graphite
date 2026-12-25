@@ -9,6 +9,7 @@ const files=new Set([
   'resources/data/founders.json','resources/data/Welcome to Graphite!.graphite',
   'editions/community/profile.js','docs/AUTHORS.md','docs/THIRD_PARTY_NOTICES.md',
   'docs/assets/allotrope-wordmark.svg','docs/assets/graphite-mark.svg','docs/assets/graphite-mark-inverted.svg',
+  'docs/assets/noti.svg','docs/assets/noti-light.svg',
   'src/noti.svg','src/settings/beta.svg','engine/feather-icons.json','engine/gesture-programs.json',
   'engine/handwriting-profiles.json','engine/recognition-subset.json','engine/symbol-vectors.json',
   'scripts/build.js','scripts/profiles.js','scripts/fixture-data.js','scripts/recognition-heldout.json.gz',
@@ -30,6 +31,9 @@ const tests=[
   'settings-engine','snapping','stroke-links','stroke-tags','stroke-width','symbols','vdb','writing-flow'
 ];
 for(const name of tests)files.add(`scripts/${name}.test.js`);
+for(const name of ['geometry','fields','transform','whisper','links','embed']){
+  for(const variant of ['','-poster'])files.add(`docs/assets/highlights/${name}${variant}.webp`);
+}
 
 function allowed(path){
   if(excluded.has(path))return false;
@@ -65,7 +69,7 @@ function generate(paths){
   tree.set('resources/data/news.json',json(news));
   tree.set('docs/assets/quick-guide/CAVEAT-LICENSE.txt',read('resources/funding/assets/CAVEAT-LICENSE.txt'));
   tree.set('src/features.js',Buffer.from("module.exports = require('../editions/community/profile');\n"));
-  tree.set('.gitattributes',Buffer.from('* text=auto eol=lf\n*.png binary\n*.avif binary\n*.gz binary\n*.graphite binary\n'));
+  tree.set('.gitattributes',Buffer.from('* text=auto eol=lf\n*.png binary\n*.webp binary\n*.avif binary\n*.gz binary\n*.graphite binary\n'));
   tree.set('src/edition.js',Buffer.from("module.exports = 'community';\n"));
   tree.set('styles.css',Buffer.from(stylesFor('community',read('styles.css').toString())));
   tree.set('manifest.json',json(manifestFor('community',require('../../manifest.json'))));

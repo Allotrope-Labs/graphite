@@ -17,7 +17,9 @@ function git(cwd,args,input){
   return execFileSync('git',['--no-optional-locks',...args],{cwd,input,maxBuffer:256*1024*1024});
 }
 function run(cwd,...args){
-  execFileSync(process.execPath,args,{cwd,stdio:'inherit'});
+  // Windows TEMP can contain an 8.3 alias. Bun resolves the entry points to
+  // long names but prints module comments relative to the supplied cwd.
+  execFileSync(process.execPath,args,{cwd:fs.realpathSync.native(cwd),stdio:'inherit'});
 }
 function safePath(path){
   if(!path||path.split('/').some(part=>!part||part==='.'||part==='..'||/^(?:\.git|\.opencode|node_modules|dist|graphite-recovery)$/i.test(part)||
@@ -89,7 +91,6 @@ function checkDistribution(source,tree,sha){
     if(!tree.get(file)?.equals(read(source,file)))throw Error(`Changed embedded input: ${file}`);
   }
   if(!tree.get('main.js').includes(`const GRAPHITE_TUTORIAL_BASE64 = "${tree.get(welcome).toString('base64')}";`))throw Error('Embedded Welcome mismatch');
-  checkDocuments(tree);
 }
 
 function verify(source,dir,sha,paths){
@@ -100,6 +101,7 @@ function verify(source,dir,sha,paths){
   const tree=generate(paths,sha);
   const second=generate(paths,sha);
   if(second.size!==tree.size)throw Error('Non-deterministic export');
+  checkDocuments(new Map([...tree,['SOURCE.json',null]]));
   for(const [file,data] of tree){
     safePath(file);
     if(!second.get(file)?.equals(data))throw Error(`Non-deterministic export: ${file}`);
@@ -188,7 +190,7 @@ function update(dir,tree,dryRun){
   }
 }
 function withSnapshot(ref,callback){
-  const temp=fs.mkdtempSync(resolve(tmpdir(),'graphite-c0-'));
+  const temp=fs.mkdtempSync(resolve(fs.realpathSync.native(tmpdir()),'graphite-c0-'));
   try{
     const source=resolve(temp,'source'),dir=resolve(temp,'community');
     const {sha,paths}=snapshot(ref,source);

@@ -25,6 +25,13 @@ test('review links must work offline, including translated fragments and dark mo
   tree.set('README.ru.md','## Сборка');expect(()=>checkDocuments(tree)).toThrow('Missing heading');
 });
 
+test('every English and Russian guide illustration and reduced-motion poster is in the allowlist',()=>{
+  for(const lang of ['','.ru']){
+    const text=readFileSync(resolve(__dirname,`../docs/QUICK_GUIDE${lang}.md`),'utf8');
+    for(const [,path] of text.matchAll(/(?:src|srcset)="([^"]+)"/g))expect(allowed('docs/'+path)).toBe(true);
+  }
+});
+
 test('a historical tag supplies exact blobs; a pre-C0 ref cannot borrow local rules',()=>{
   withSnapshot('1.1.0',({source,sha})=>{
     expect(sha).toBe('7a6cc4db839b05e6b93ab935a8137e605c6e6130');
