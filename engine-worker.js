@@ -7,6 +7,15 @@ The following notices apply to the identified code and data included with
 Graphite Files. They do not change the licensing of unrelated plugin code or
 user-created documents and personal calibration samples.
 
+## Quick Guide illustrations
+
+The English and Russian light and dark SVGs in `docs/assets/quick-guide/` and
+the corresponding sheet PNGs use the default Graphite layouts, Graphite’s
+Noti, width and smoothing artwork, and [Lucide](https://lucide.dev/) icons
+as displayed by Obsidian ([ISC and MIT notices](assets/quick-guide/LUCIDE-LICENSE.txt)).
+Lettering is outlined from [Caveat](../resources/funding/assets/CAVEAT-LICENSE.txt)
+and [Manrope](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.txt).
+
 ## $P+ recognizer and $P preprocessing
 
 `engine/point-cloud.js` is a JavaScript adaptation of the supplied
@@ -13633,20 +13642,25 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
   var SEARCH_BUDGET = 262144;
   var CORNER_COST = 24;
   var WORK_PER_SAMPLE = 256;
-  function thresholds(sensitivity) {
+  function thresholds(sensitivity, sketch) {
     const bias = (normalizeScratchSensitivity(sensitivity) - 50) / 50;
     const strict = Math.max(0, -bias), minTurns = bias >= 0.5 ? 5 : 6;
     return {
       minTurns,
       minTurnSum: minTurns * Math.PI * 7 / 9,
+      sketch,
+      maxSweepMs: 112 + 8 * bias,
+      minLength: sketch ? 36 : 60,
+      minSpan: sketch ? 10 : 18,
+      minLeg: sketch ? 2.5 : 3,
       fastMs: 50 - 20 * strict,
       crispVariation: 0.1 - 0.05 * strict,
       maxVariation: 0.25 + 0.05 * Math.max(0, bias),
       earlyVariation: 0.1 + 0.1 * Math.max(0, bias - 0.5)
     };
   }
-  function createScratchMotion(sensitivity) {
-    return { limits: thresholds(sensitivity), length: 0, dx: 0, dy: 0, turnSum: 0, possibleAbrupt: 0, nextCheck: 0, work: null };
+  function createScratchMotion(sensitivity, sketch = false) {
+    return { limits: thresholds(sensitivity, sketch), length: 0, dx: 0, dy: 0, turnSum: 0, possibleAbrupt: 0, nextCheck: 0, work: null };
   }
   function advanceScratch(motion, points, end, box) {
     const point = points[end];
@@ -13659,7 +13673,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     if (!distance)
       return null;
     motion.length += distance;
-    const { minTurns, minTurnSum } = motion.limits;
+    const { minTurns, minTurnSum, minLength, minSpan } = motion.limits;
     if (motion.turnSum < minTurnSum || motion.possibleAbrupt < 2) {
       const dot = motion.dx * dx + motion.dy * dy;
       if (distance < ABRUPT_RADIUS)
@@ -13671,7 +13685,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       motion.dx = dx;
       motion.dy = dy;
     }
-    if (end < minTurns + 1 || motion.possibleAbrupt < 2 || motion.turnSum < minTurnSum || motion.length < 60 || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18)
+    if (end < minTurns + 1 || motion.possibleAbrupt < 2 || motion.turnSum < minTurnSum || motion.length < minLength || Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < minSpan)
       return null;
     const work = motion.work ||= createWorkspace(motion.limits);
     const before = work.remaining;
@@ -13683,12 +13697,12 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     }
     return scratch;
   }
-  function analyzeEraseGesture(points, sensitivity) {
-    const limits = thresholds(sensitivity);
+  function analyzeEraseGesture(points, sensitivity, sketch = false) {
+    const limits = thresholds(sensitivity, sketch);
     if (!Array.isArray(points) || points.length < limits.minTurns + 2 || points.some((point) => point.move))
       return null;
     const bbox = computeBBox(points);
-    if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18 || strokeLength({ points }) < 60)
+    if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < limits.minSpan || strokeLength({ points }) < limits.minLength)
       return null;
     const scratch = detectScratch(points, points.length - 1, createWorkspace(limits));
     return scratch ? { points, bbox, ...scratch, sharp: true } : null;
@@ -13773,7 +13787,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     merged.push(end);
     return scratchReversals(points, merged, end, work, true);
   }
-  function retracesBand(start, turns, crisp, early) {
+  function retracesBand(start, turns, crisp, early, fastSketch) {
     let axisX = 0, axisY = 0, shortest = Infinity, longest = 0;
     const sweeps = early ? 4 : 5;
     for (let i = 1;i <= sweeps; i++) {
@@ -13805,7 +13819,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
     const dx = 3 * (turns[2].x - turns[0].x + turns[3].x - turns[1].x) + 2 * (turns[4].x - turns[2].x + turns[5].x - turns[3].x);
     const dy = 3 * (turns[2].y - turns[0].y + turns[3].y - turns[1].y) + 2 * (turns[4].y - turns[2].y + turns[5].y - turns[3].y);
     const drift = Math.abs(dx * axisY - dy * axisX) / (20 * heightSq);
-    if (drift <= 0.1)
+    if (drift <= 0.1 || fastSketch && drift <= 0.22)
       return true;
     if (drift > 0.18)
       return false;
@@ -13822,16 +13836,23 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
   function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares, start, { turns, limits }) {
     const early = count === 5;
     if (!Number.isFinite(sum))
-      return !merged && !early;
+      return !limits.sketch && !merged && !early;
+    if (limits.sketch) {
+      const intervals = early ? 4 : 5;
+      const elapsed = turns[intervals].t - turns[0].t;
+      if (elapsed > intervals * limits.maxSweepMs)
+        return false;
+    }
     const mean = sum / (count - 1);
     const variation = Math.sqrt(Math.max(0, sumSquares / (count - 1) - mean * mean)) / mean;
     const crisp = !merged && abrupt === count && variation <= limits.crispVariation;
     const fast = !merged && mean <= limits.fastMs;
-    if (!crisp && !fast && !(angleSum / count >= Math.PI * 8 / 9 && variation <= limits.maxVariation))
+    const fastSketch = limits.sketch && !early && mean <= 90 && variation <= 0.2 && abrupt >= count - 1;
+    if (!crisp && !fast && !fastSketch && !(angleSum / count >= Math.PI * 8 / 9 && variation <= limits.maxVariation))
       return false;
     if (early && variation > limits.earlyVariation)
       return false;
-    return !early && fast && mean <= 30 || retracesBand(start, turns, crisp, early);
+    return !early && fast && mean <= 30 || retracesBand(start, turns, crisp, early, fastSketch);
   }
   function nearCorner(points, end, index, direction, remaining) {
     let point = points[index];
@@ -13868,7 +13889,7 @@ var require_scratch_motion = __commonJS((exports2, module2) => {
       const a = points[corners[i - 1]], b = points[rawIndex], c = points[corners[i + 1]];
       const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y;
       const lengthA = Math.hypot(ax, ay), lengthB = Math.hypot(bx, by);
-      if (Math.min(lengthA, lengthB) < 3)
+      if (Math.min(lengthA, lengthB) < limits.minLeg)
         continue;
       const signedAngle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by), angle = Math.abs(signedAngle);
       if (angle >= BEND)
@@ -14154,7 +14175,7 @@ var require_erase_gesture = __commonJS((exports2, module2) => {
         first: points[0],
         bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
         targets: new WeakMap,
-        motion: state.active ? null : createScratchMotion(state.sensitivity)
+        motion: state.active ? null : createScratchMotion(state.sensitivity, state.sketch)
       };
       contactCaches.set(state, cache);
     }
@@ -19557,6 +19578,7 @@ var require_engine = __commonJS((exports2, module2) => {
         return [];
       state ||= { active: false };
       state.sensitivity ??= this.options.scratchSensitivity;
+      state.sketch ??= sketchOnly;
       const maxWidth = require_ink_style().PEN_WIDTH_MAX * (1 + require_stroke_width_modifiers().STROKE_WIDTH_MAX / 100);
       return findEraseTargets(points, (box) => this.document.content.query(box, eraseTolerance(maxWidth)).filter((stroke) => (!sketchOnly || stroke.sketch) && this.strokeInteractionFilter?.(stroke) !== false && (!this.eraseTargetFilter || this.eraseTargetFilter(stroke))), state, (stroke) => this.widths.width(stroke));
     }

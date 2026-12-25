@@ -9,7 +9,7 @@ function contactCache(points, state) {
   if (!cache || cache.points !== points || cache.length > points.length ||
     cache.first !== points[0] || cache.last !== points[cache.length - 1]) {
     cache = { points, length: 0, first: points[0], bbox: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
-      targets: new WeakMap(), motion: state.active ? null : createScratchMotion(state.sensitivity) };
+      targets: new WeakMap(), motion: state.active ? null : createScratchMotion(state.sensitivity, state.sketch) };
     contactCaches.set(state, cache);
   }
   for (let index = cache.length; index < points.length; index++) {

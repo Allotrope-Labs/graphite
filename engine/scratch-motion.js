@@ -13,16 +13,20 @@ const WORK_PER_SAMPLE = 256;
 
 // Below 50% require a steadier beat for sharp zigzags and a faster tempo
 // for the speed shortcut. Only a confident scrub can trigger at five turns.
-function thresholds(sensitivity) {
+function thresholds(sensitivity, sketch) {
   const bias = (normalizeScratchSensitivity(sensitivity) - 50) / 50;
   const strict = Math.max(0, -bias), minTurns = bias >= .5 ? 5 : 6;
   return { minTurns, minTurnSum: minTurns * Math.PI * 7 / 9,
+    // Sketch requires a quick beat even at maximum sensitivity. This lets
+    // short pen flicks qualify without demanding a large excursion on paper.
+    sketch, maxSweepMs: 112 + 8 * bias,
+    minLength: sketch ? 36 : 60, minSpan: sketch ? 10 : 18, minLeg: sketch ? 2.5 : 3,
     fastMs: 50 - 20 * strict, crispVariation: .1 - .05 * strict,
     maxVariation: .25 + .05 * Math.max(0, bias), earlyVariation: .10 + .10 * Math.max(0, bias - .5) };
 }
 
-function createScratchMotion(sensitivity) {
-  return { limits: thresholds(sensitivity), length: 0, dx: 0, dy: 0, turnSum: 0, possibleAbrupt: 0, nextCheck: 0, work: null };
+function createScratchMotion(sensitivity, sketch = false) {
+  return { limits: thresholds(sensitivity, sketch), length: 0, dx: 0, dy: 0, turnSum: 0, possibleAbrupt: 0, nextCheck: 0, work: null };
 }
 
 // A simplified polyline cannot have more total turning than the original.
@@ -36,7 +40,7 @@ function advanceScratch(motion, points, end, box) {
   const distance = Math.sqrt(dx * dx + dy * dy);
   if (!distance) return null;
   motion.length += distance;
-  const { minTurns, minTurnSum } = motion.limits;
+  const { minTurns, minTurnSum, minLength, minSpan } = motion.limits;
   if (motion.turnSum < minTurnSum || motion.possibleAbrupt < 2) {
     const dot = motion.dx * dx + motion.dy * dy;
     if (distance < ABRUPT_RADIUS) motion.possibleAbrupt = 2;
@@ -44,8 +48,8 @@ function advanceScratch(motion, points, end, box) {
     if (motion.length > distance) motion.turnSum += Math.abs(Math.atan2(motion.dx * dy - motion.dy * dx, dot));
     motion.dx = dx; motion.dy = dy;
   }
-  if (end < minTurns + 1 || motion.possibleAbrupt < 2 || motion.turnSum < minTurnSum || motion.length < 60 ||
-      Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < 18) return null;
+  if (end < minTurns + 1 || motion.possibleAbrupt < 2 || motion.turnSum < minTurnSum || motion.length < minLength ||
+      Math.hypot(box.maxX - box.minX, box.maxY - box.minY) < minSpan) return null;
   const work = motion.work ||= createWorkspace(motion.limits);
   const before = work.remaining;
   const scratch = detectScratch(points, end, work);
@@ -58,11 +62,11 @@ function advanceScratch(motion, points, end, box) {
   return scratch;
 }
 
-function analyzeEraseGesture(points, sensitivity) {
-  const limits = thresholds(sensitivity);
+function analyzeEraseGesture(points, sensitivity, sketch = false) {
+  const limits = thresholds(sensitivity, sketch);
   if (!Array.isArray(points) || points.length < limits.minTurns + 2 || points.some(point => point.move)) return null;
   const bbox = computeBBox(points);
-  if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < 18 || strokeLength({ points }) < 60) return null;
+  if (Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY) < limits.minSpan || strokeLength({ points }) < limits.minLength) return null;
   const scratch = detectScratch(points, points.length - 1, createWorkspace(limits));
   return scratch ? { points, bbox, ...scratch, sharp: true } : null;
 }
@@ -141,7 +145,7 @@ function mergedScratch(points, corners, end, work) {
 // Cursive can reverse on a steady beat while travelling along the line.
 // Measure the first six turns of this run so a later descender cannot rotate
 // the axis and make the preceding letter look like a stationary scrub.
-function retracesBand(start, turns, crisp, early) {
+function retracesBand(start, turns, crisp, early, fastSketch) {
   let axisX = 0, axisY = 0, shortest = Infinity, longest = 0;
   const sweeps = early ? 4 : 5;
   for (let i = 1; i <= sweeps; i++) {
@@ -181,7 +185,9 @@ function retracesBand(start, turns, crisp, early) {
   const dy = 3 * (turns[2].y - turns[0].y + turns[3].y - turns[1].y) +
     2 * (turns[4].y - turns[2].y + turns[5].y - turns[3].y);
   const drift = Math.abs(dx * axisY - dy * axisX) / (20 * heightSq);
-  if (drift <= .10) return true;
+  // On small, fast sketch scrubs a little sideways travel can be a large
+  // fraction of the sweep height. Still bound drift to reject travelling ink.
+  if (drift <= .10 || fastSketch && drift <= .22) return true;
   if (drift > .18) return false;
 
   // Allow a wider band when the hand speeds up into the scrub. Compare the
@@ -204,14 +210,22 @@ function retracesBand(start, turns, crisp, early) {
 // contours retain very fast scrubs, crisp regular zigzags and untimed input.
 function confirmsRhythm(merged, count, angleSum, abrupt, sum, sumSquares, start, { turns, limits }) {
   const early = count === 5;
-  if (!Number.isFinite(sum)) return !merged && !early;
+  if (!Number.isFinite(sum)) return !limits.sketch && !merged && !early;
+  // Even perfectly regular hatching is ink in Sketch. Time the first returns,
+  // independent of zoom, pen-down hesitation and any faster finish.
+  if (limits.sketch) {
+    const intervals = early ? 4 : 5;
+    const elapsed = turns[intervals].t - turns[0].t;
+    if (elapsed > intervals * limits.maxSweepMs) return false;
+  }
   const mean = sum / (count - 1);
   const variation = Math.sqrt(Math.max(0, sumSquares / (count - 1) - mean * mean)) / mean;
   const crisp = !merged && abrupt === count && variation <= limits.crispVariation;
   const fast = !merged && mean <= limits.fastMs;
-  if (!crisp && !fast && !(angleSum / count >= Math.PI * 8 / 9 && variation <= limits.maxVariation)) return false;
+  const fastSketch = limits.sketch && !early && mean <= 90 && variation <= .2 && abrupt >= count - 1;
+  if (!crisp && !fast && !fastSketch && !(angleSum / count >= Math.PI * 8 / 9 && variation <= limits.maxVariation)) return false;
   if (early && variation > limits.earlyVariation) return false;
-  return (!early && fast && mean <= 30) || retracesBand(start, turns, crisp, early);
+  return (!early && fast && mean <= 30) || retracesBand(start, turns, crisp, early, fastSketch);
 }
 
 function nearCorner(points, end, index, direction, remaining) {
@@ -250,7 +264,7 @@ function scratchReversals(points, corners, end, work, merged) {
     const a = points[corners[i - 1]], b = points[rawIndex], c = points[corners[i + 1]];
     const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y;
     const lengthA = Math.hypot(ax, ay), lengthB = Math.hypot(bx, by);
-    if (Math.min(lengthA, lengthB) < 3) continue;
+    if (Math.min(lengthA, lengthB) < limits.minLeg) continue;
     const signedAngle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by), angle = Math.abs(signedAngle);
     if (angle >= BEND) bends++;
     // Alternating turns reject stars/loops. Almost straight retracing has an

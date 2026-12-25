@@ -2953,7 +2953,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.drawing = true;
     this.engine.beginRecognitionBatch();
     // Capture the input preference once, including contacts that end before the first frame.
-    this.activeEraseState = { active: false, sensitivity: this.engine.options.scratchSensitivity };
+    this.activeEraseState = { active: false, sensitivity: this.engine.options.scratchSensitivity, sketch: this.activeInk.sketch };
     this.activePointerId = event.pointerId;
     this.rememberInkPointer(event);
     this.pauseRecognition();

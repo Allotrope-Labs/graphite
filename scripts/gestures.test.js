@@ -58,6 +58,38 @@ describe("scratch erasing", () => {
     expect(instance.getContentStrokes()).toHaveLength(2);
   });
 
+  test("steady medium and slow hatching stays sketch ink, including over a target and on batched pen-up", () => {
+    for (const sensitivity of [0,27,100]) for (const period of [150,320]) {
+      const instance = engine({scratchErase:true, scratchSensitivity:sensitivity});
+      const target = instance.addStroke([{x:0,y:0},{x:80,y:0}], {sketch:true});
+      const points = timedRetrace([period]), state = {active:false}, live = [];
+      for (const point of points) {
+        live.push(point);
+        expect(instance.previewEraseTargets(live,state,true).active).toBe(false);
+      }
+      const ink = instance.addStroke(points,{sketch:true});
+      expect(ink.sketch).toBe(true);
+      expect(instance.getContentStrokes().map(s=>s.id)).toEqual([target.id,ink.id]);
+      expect(instance.previewEraseTargets(points).active).toBe(true);
+    }
+  });
+
+  test("compact, quick sketch scrubs latch on the sixth turn without waiting for pen-up", () => {
+    // Rounded turn positions and times relative to the start of a small pen scrub.
+    const vertices = [[1.8,2.4,0],[0,5.3,159],[3.1,0,241],[.9,8.8,329],[4.1,5.2,383],
+      [2.3,11.6,457],[6.7,5.5,534],[5.7,8.6,575]];
+    for (const angle of [0,.7,Math.PI/2]) {
+      const points = transform(vertices.map(([x,y,t])=>({x,y,t})),angle);
+      const instance = engine({scratchErase:true}), state = {active:false};
+      const target = instance.addStroke([points[0]],{sketch:true});
+      expect(instance.previewEraseTargets(points).active).toBe(false);
+      expect(instance.previewEraseTargets(points.map(p=>({...p,t:3*p.t})),null,true).active).toBe(false);
+      expect(instance.previewEraseTargets(points,state,true)).toMatchObject({active:true,strokeIds:[target.id]});
+      expect(state.activationIndex).toBe(6);
+      expect(instance.addStroke(points,{sketch:true})).toMatchObject({gesture:"erase",erasedStrokeIds:[target.id]});
+    }
+  });
+
   test("sensitivity changes the shortest confident scrub in both preview and batched pen-up", () => {
     for (const [sensitivity, turns] of [[0,6],[50,6],[100,5]]) {
       const points = zigzag().filter((_, i) => i % 16 === 0).slice(0, turns + 2);
@@ -314,6 +346,7 @@ describe("scratch erasing", () => {
       const instance = engine({ scratchErase: true });
       expect(instance.previewEraseTargets(untimed(timedRetrace([95], 4))).active).toBe(false);
       expect(instance.previewEraseTargets(untimed(zigzag())).active).toBe(true);
+      expect(instance.previewEraseTargets(untimed(zigzag()),null,true).active).toBe(false);
     }
   });
 

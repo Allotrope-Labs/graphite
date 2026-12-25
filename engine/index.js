@@ -1236,6 +1236,7 @@ class GraphiteEngine {
     if ((!this.options.scratchErase && state?.eraseMode!=='hardware') || this.document.captureInk) return [];
     state ||= { active: false };
     state.sensitivity ??= this.options.scratchSensitivity;
+    state.sketch ??= sketchOnly;
     const maxWidth = require('./ink-style').PEN_WIDTH_MAX * (1 + require('./stroke-width-modifiers').STROKE_WIDTH_MAX/100);
     return findEraseTargets(points, box => this.document.content.query(box, eraseTolerance(maxWidth)).filter(stroke =>
       (!sketchOnly || stroke.sketch) && this.strokeInteractionFilter?.(stroke)!==false &&

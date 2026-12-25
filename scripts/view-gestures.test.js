@@ -122,6 +122,17 @@ describe("sketch mode", () => {
     expect(engine.getContentStrokes().find(s=>s.id==="draft").sketch).toBe(true);
   });
 
+  test("a button edge before the first frame cannot turn sketch hatching into an eraser", () => {
+    const {view,draw,event,tick} = harness();
+    view.setSketchMode(true);
+    draw(180, false);
+    expect(view.cancelActiveErase()).toBe(false);
+    tick();
+    expect(view.activePath.classList.contains("graphite-erase-active")).toBe(false);
+    view.onPointerEnd(event(96,32,"pointerup"));
+    expect(view.engine.getContentStrokes().map(s=>s.sketch)).toEqual([true]);
+  });
+
   test("sketch lasso preserves underlying notes, supports cancellation and ignores empty scratches", () => {
     const {view,draw,event,tick} = harness(), engine = view.engine;
     const line = [{x:180,y:110},{x:200,y:120}];
@@ -230,10 +241,11 @@ function harness(mode = "free-dots", { initialZoom = false, fileView = false } =
   const tick = (elapsed=0) => { now+=elapsed; const pending = Array.from(frames.values()); frames.clear(); pending.forEach((fn) => fn()); };
   const event = (x,y,type="pointermove") => ({ clientX:x,clientY:y,timeStamp:Date.now(),pressure:0.5,pointerId:1,isPrimary:true,button:0,type,preventDefault(){} });
   const gesture = [[0,32],[12,68],[24,32],[36,68],[48,32],[60,68],[72,32],[84,68],[96,32]];
-  const draw = () => {
-    view.onPointerDown(event(...gesture[0],"pointerdown"));
-    for (const point of gesture.slice(1)) view.onPointerMove(event(...point));
-    tick();
+  const draw = (sweepMs = 80, preview = true) => {
+    const start = Date.now() - sweepMs * (gesture.length - 1);
+    view.onPointerDown({...event(...gesture[0],"pointerdown"), timeStamp:start});
+    for (let i = 1; i < gesture.length; i++) view.onPointerMove({...event(...gesture[i]), timeStamp:start + i * sweepMs});
+    if (preview) tick();
   };
   const settle = async () => { await view.fallbackTask; await Promise.resolve(); };
   const advance = ms => {
@@ -11841,7 +11853,8 @@ describe("gesture view feedback", () => {
       const target=view.engine.addStroke([{x:15,y:300},{x:95,y:300}],{sketch,preserveInk:true});
       view.engine.links.create([ink.id],[target.id]); view.renderAll(); view.setSketchMode(sketch);
       const before=view.engine.serialize(), count=view.engine.history.undoCount;
-      const pen=(x,y,type,buttons=1,button=0)=>({...event(x,y,type),pointerType:"pen",buttons,button,stopPropagation(){}});
+      let timeStamp = 0;
+      const pen=(x,y,type,buttons=1,button=0)=>({...event(x,y,type),timeStamp:timeStamp+=80,pointerType:"pen",buttons,button,stopPropagation(){}});
       const space={code:"Space",preventDefault(){},stopPropagation(){}};
       view.onPointerDown(pen(0,32,"pointerdown"));
       for (let i=1;i<=8;i++) view.onPointerMove(pen(i*12,i%2?68:32,"pointermove"));
