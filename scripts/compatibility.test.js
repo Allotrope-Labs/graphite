@@ -1,0 +1,124 @@
+const {test,expect,beforeAll}=require('bun:test');
+const {execFileSync}=require('node:child_process');
+const {readFileSync}=require('node:fs');
+const {resolve}=require('node:path');
+const vm=require('node:vm');
+const {build}=require('./build');
+const {runtime}=require('./fixtures/edition');
+const {fakeVault}=require('./fixtures/storage/vault');
+const {compactFixture}=require('./fixtures/storage/document');
+const {NAME}=require('../src/onboarding/tutorial-asset');
+const root=resolve(__dirname,'..');
+const device='graphite:device-prefs:v1';
+const sample={id:'personal-1',symbol:'•',strokes:[[[12,35,.7,1],[14,38,.5,12]]]};
+const releaseFiles=['main.js','manifest.json','styles.css'];
+let community;
+beforeAll(async()=>{
+  await build('community');
+  community=Object.fromEntries(releaseFiles.map(name=>[name,readFileSync(resolve(root,'dist/community',name),'utf8')]));
+});
+function fromTag(ref){
+  return Object.fromEntries(releaseFiles.map(name=>[name,execFileSync('git',['show',`${ref}:${name}`],{cwd:root,encoding:'utf8',maxBuffer:16*1024*1024})]));
+}
+// The host has a settings file, per-vault storage and drawings, but no
+// additional runtime files. Every reload gets a fresh JS context.
+function host(){
+  const vault=fakeVault(),local=new Map(),requests=[],opened=[];
+  let data;
+  class Plugin {
+    constructor(){this.commands=[];}
+    loadData(){return structuredClone(data);}
+    saveData(next){data=JSON.parse(JSON.stringify(next));}
+    registerEvent(){} registerView(id,create){this.createView=create;} registerExtensions(){} addSettingTab(){} addCommand(c){this.commands.push(c.id);}
+  }
+  const obsidian={Plugin,TextFileView:class{},Modal:class{},PluginSettingTab:class{},Notice:class{},Platform:{isDesktopApp:true,isWin:true},normalizePath:x=>x};
+  const app={vault,loadLocalStorage:key=>structuredClone(local.get(key)),saveLocalStorage:(key,value)=>local.set(key,structuredClone(value)),
+    workspace:{on:()=>({}),onLayoutReady(){},getActiveViewOfType:()=>null,getLeavesOfType:()=>[],getLeaf:()=>({openFile:file=>opened.push(file)})}};
+  async function load(files){
+    const context={module:{exports:{}},console,performance,setTimeout,clearTimeout,TextEncoder,TextDecoder,crypto,URL,AbortController,atob,structuredClone,
+      Blob,CompressionStream,DecompressionStream,fetch:async url=>{requests.push(url);throw Error('Offline');},
+      require:id=>{if(id==='obsidian')return obsidian;throw Error(`Unexpected dependency: ${id}`);}};
+    vm.runInNewContext(files['main.js'],context);
+    const plugin=new context.module.exports();plugin.app=app;plugin.manifest=JSON.parse(files['manifest.json']);
+    await plugin.onload();await Promise.all([plugin.news?.ready,plugin.founders?.ready,plugin.funding?.ready]);
+    return plugin;
+  }
+  return {load,local,vault,requests,opened};
+}
+
+for(const tag of ['1.0.4','1.1.0'])test(`published Full ${tag} → three-file Community → Full 1.1.0`,async()=>{
+  const h=host(),full=fromTag(tag),original=await h.load(full);
+  try{
+    expect(original.manifest.version).toBe(tag);
+    await original.updateSettings({pressureSource:'native','input.profile':'huion','input.nativeDiagnostics':true,'pieMenu.huionFix':true,
+      'pieLayout.count':8,tutorialSheetsAutoUpdate:true,onlineContentEnabled:false,language:'ru','symbols.mode':'suggest','symbols.enabled':true,
+      'symbols.samples':[sample],'symbols.debugSamples':[{...sample,id:'recorded'}],commentVisibility:{'Sample.gph':true}});
+    expect(h.local.get(device).values.pressureSource).toBe('native');
+    h.local.set('graphite:funding:v1',{feed:structuredClone(original.funding.value)});
+    h.local.set('graphite:founders:v1',{feed:structuredClone(original.founders.value)});
+    h.local.set('graphite:news:v1',{feed:{...structuredClone(original.news.value),revision:100,news:[...structuredClone(original.news.value.news),
+      {id:'external-card',title:'External',action:{type:'external',href:'https://example.org/'}}]}});
+  }finally{original.onunload();}
+  const caches=new Map([...h.local].filter(([key])=>key!==device));
+  const plugin=await h.load(community);
+  try{
+    expect(plugin.manifest.id).toBe('graphite');expect(plugin.manifest.version).toBe(require('../manifest.json').version);
+    expect(plugin.settings.pressureSource).toBe('native');expect(plugin.createView({}).pressureMode).toBe('pointer');
+    expect(plugin.getPenPressureSource(true)).toBeNull();expect(plugin.funding).toBeUndefined();
+    expect(plugin.news.value.revision).toBe(100);expect(plugin.news.value.news.some(n=>n.action.type==='external')).toBe(false);
+    expect(plugin.symbolSettings.samples[0].id).toBe(sample.id);expect(plugin.settings.pieLayout.count).toBe(8);
+    expect(plugin.defaultSymbolTemplates.length).toBe(require('../default_templates.json').templates.length);
+    await plugin.updateSettings({language:'en','input.lower':'F7','pieMenu.intentPacketLimit':3,'penSettings.width':3});
+    await plugin.updateSymbolSettings({samples:[...plugin.symbolSettings.samples,{...sample,id:'personal-2'}]});
+    await (await plugin.tutorialFiles.offer()).accept();
+    const installed=h.opened[0];expect(installed.path).toBe(NAME);
+    expect(Buffer.from(installed.data).equals(readFileSync(resolve(root,'resources/data',NAME)))).toBe(true);
+    for(const [key,value] of caches)expect(h.local.get(key)).toEqual(value);
+  }finally{plugin.onunload();}
+  const restored=await h.load(tag==='1.1.0'?full:fromTag('1.1.0'));
+  try{
+    expect(restored.createView({}).pressureMode).toBe('native');
+    expect(restored.settings).toMatchObject({language:'en',tutorialSheetsAutoUpdate:true,onlineContentEnabled:false,
+      pieMenu:{huionFix:true,intentPacketLimit:3},commentVisibility:{'Sample.gph':true},pieLayout:{count:8},penSettings:{width:3},
+      input:{profile:'huion',lower:'F7',nativeDiagnostics:true}});
+    expect(restored.symbolSettings.samples.map(s=>s.id)).toEqual(['personal-1','personal-2']);
+    expect(restored.symbolSettings.debugSamples[0].id).toBe('recorded');
+    expect(restored.news.value.news.at(-1).action.type).toBe('external');
+    const offer=await restored.tutorialFiles.offer();expect(offer.existing).toBe(true);await offer.accept();
+    expect(h.opened[1]).toBe(h.opened[0]);expect(h.vault.writes).toEqual([]);expect(h.requests).toEqual([]);
+  }finally{restored.onunload();}
+},30000);
+
+test('Full and Community alternate document saves, backup recovery and a suspended setup',async()=>{
+  const [full,ce]=await Promise.all([runtime('full'),runtime()]);
+  const base=full.normalizeSettings({}),draft=new full.SetupDraft(base);
+  draft.edit({pressureSource:'native',tutorialSheetsAutoUpdate:true,'input.profile':'surface'});
+  const resumed=new ce.SetupDraft(ce.normalizeSettings({}),draft.serialize());resumed.edit({menuSide:'left'});
+  expect(resumed.commit().patch.pressureSource).toBeUndefined();
+  expect(new full.SetupDraft(base,resumed.serialize()).commit().patch).toMatchObject({menuSide:'left',pressureSource:'native',tutorialSheetsAutoUpdate:true,'input.profile':'surface'});
+  for(const [format,ext] of [['grph','gph'],['compact','graphite'],['json','gph']]){
+    const vault=fakeVault(),app={vault,workspace:{getLeavesOfType:()=>[]}};
+    const tree=compactFixture();tree.version=7;
+    const target={id:'web',kind:'web',alias:'Чернила',url:'https://example.com/A%2FB?One=1#Intro'};
+    tree.webLinks=[{id:'site',sourceStrokeIds:['wet','archived'],targets:[target]}];
+    const file=await vault.createBinary(`Sample.${ext}`,(await full.image(tree,format)).bytes);
+    const expected=await full.readDocument(file.data);
+    for(const [writer,reader] of [[ce,full],[full,ce]]){
+      const session=new writer.DocumentSession(vault,file);
+      try{
+        const loaded=await session.load();await session.checkOpen();expect(loaded.tree).toEqual(expected);
+        expected.note+='!';await session.save(JSON.stringify(expected),()=>true);
+        const saved=await reader.readDocument(file.data);expect(saved).toEqual(expected);
+        const engine=new reader.GraphiteEngine();engine.load({verifiedGraphiteTree:saved});
+        expect(engine.destinations.selection(['wet'])).toMatchObject([{kind:'web',url:target.url,alias:target.alias}]);
+        expect(engine.document.webLinks).toEqual(tree.webLinks);
+        await session.rescue(JSON.stringify({...expected,note:'Unsaved'}));
+      }finally{await session.close();}
+      const migration=new reader.Migration({app});
+      const record=(await migration.history.list()).find(r=>r.kind==='unsaved');expect(record).toBeTruthy();
+      const copy=await migration.restore(record,`Recovered-${expected.note.length}.graphite`);
+      expect(await reader.readDocument(copy.data)).toEqual({...expected,note:'Unsaved'});
+      expect(await reader.readDocument(file.data)).toEqual(expected);
+    }
+  }
+},30000);

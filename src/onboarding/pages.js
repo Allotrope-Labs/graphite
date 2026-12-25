@@ -52,7 +52,7 @@ function online(h){
   help.textContent=description.textContent+' '+help.textContent;
   description.textContent=tr('Рисовать и проходить туториал можно без интернета.','You can draw and follow the tutorial offline.');
   h.recommendation(h.page,tr('Рекомендуем включить доступ к сети, чтобы получать новости проекта и следить за его развитием.','We recommend enabling network access to get project news and follow Graphite’s development.'));
-  if(require('../features').interactiveTutorial)require('../settings/network').mountTutorialUpdates(h,h.page);
+  if(require('../features').interactiveTutorial&&require('../features').developerTools)require('../settings/network').mountTutorialUpdates(h,h.page);
 }
 const pages=localized(()=>[
   [tr("Настроим ваше перо", "Let’s set up your pen"),require('../features').nativePenPressure

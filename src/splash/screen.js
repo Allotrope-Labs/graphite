@@ -1,8 +1,7 @@
 const { HudButtonInput } = require("../hud-button-input");
-const { normalizeCatalog } = require("./catalog");
+const { normalizeCatalog, allowedNewsAction } = require("./catalog");
 const { splashIcon } = require("./icons");
 const { embeddedSplashAssets } = require("./assets");
-const { SupportFeedback } = require("./support-feedback");
 let sequence = 0;
 const SPLASH_EXIT_MS = 220;
 
@@ -108,23 +107,12 @@ class SplashScreen {
       }
     }
     if (require('../features').fundingInterface && catalog.support) {
-      const link = this.link(footer, "graphite-splash-support", catalog.support.href, `${catalog.supportLabel} · ${catalog.support.label}`,
-        event => this.supportFeedback.activate(event));
-      const label = this.el("span", link, "graphite-splash-support-label");
-      const heart = this.el("span", label, "graphite-splash-support-heart");
-      this.icon(heart, catalog.support.icon); this.el("span", label, "", catalog.supportLabel);
-      this.supportFeedback = new SupportFeedback(link, heart, { motionQuery: this.motionQuery, session: this.supportSession, onError: this.onError });
-      if (catalog.support.wordmark) {
-        const badge = this.el("span", link, "graphite-splash-lavatop");
-        this.el("span", badge, "graphite-splash-lava", catalog.support.wordmark[0]);
-        this.el("span", badge, "graphite-splash-top", catalog.support.wordmark[1]);
-      } else {
-        this.el("span", link, "graphite-splash-support-service", catalog.support.label);
-      }
+      this.supportFeedback=require('./support-feedback').mountSupport(this,footer,catalog);
     }
   }
   buildNews() {
     for (const item of this.catalog.news) {
+      if(!allowedNewsAction(item.action))continue;
       const external = item.action.type === 'external', cls = 'graphite-splash-row graphite-splash-news-entry';
       const button = external ? this.link(this.feed, cls, item.action.href, item.title) : this.el('button', this.feed, cls);
       if (!external) { button.type = 'button'; this.control(button, () => this.activate(item.action, button)); }
@@ -160,6 +148,7 @@ class SplashScreen {
   }
   activate(action, source) {
     if (!this.visible || this.destroyed || this.pending) return;
+    if(action.type!=='canvas'&&!allowedNewsAction(action))return;
     this.pending = true;
     try { return Promise.resolve(this.onAction(action, source)).catch(error => this.onError(error)).finally(() => {
       this.pending = false;

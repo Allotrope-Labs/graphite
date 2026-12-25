@@ -28,9 +28,7 @@ function applySettings(plugin, settings, paths) {
   if(plugin.integrationsReady && ['nativeGraph','nativeBacklinks','nativeSearch','isolatedMatchers','breadcrumbsCompatibility'].some(key=>previous?.[key]!==settings[key]))
     require('../integrations').syncIntegrations(plugin,previous);
   if (previous?.onlineContentEnabled !== settings.onlineContentEnabled) {
-    plugin.funding?.setEnabled(settings.onlineContentEnabled);
-    plugin.news?.setEnabled(settings.onlineContentEnabled);
-    plugin.founders?.setEnabled(settings.onlineContentEnabled);
+    for(const key of require('../content/feeds').feedNames)plugin[key]?.setEnabled(settings.onlineContentEnabled);
   }
   plugin.savedData = settings; plugin.symbolSettings = settings.symbols;
   plugin.confirmedPenSettings = settings.penSettings;

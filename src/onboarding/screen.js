@@ -28,11 +28,11 @@ class SetupScreen extends SetupHost {
     this.recommend=this.button(this.recommendGroup,tr("Продолжить с рекомендациями", "Finish with recommended settings"),()=>this.finish(true),'graphite-recommend',this.persistent);
     const icon=this.el('span',this.recommend);this.setIcon(icon,'list-checks');this.recommend.prepend(icon);
     this.setIcon(this.el('span',this.recommend),'arrow-right');
-    const advice=!require('../features').networkSettings ? (this.plugin.isWindowsNativeAvailable()
-      ? tr('Рекомендуем Windows Native. Включайте по желанию.','We recommend Windows Native. It’s optional.')
-      : tr('Настройки можно изменить позже.','You can change your settings later.')) : this.plugin.isWindowsNativeAvailable()
-      ? tr('Рекомендуем доступ к сети и Windows Native. Включайте их по желанию.', 'We recommend network access and Windows Native. Both are optional.')
-      : tr('Рекомендуем доступ к сети для обновлений. Включайте его по желанию.', 'We recommend network access for updates. It’s optional.');
+    const features=require('../features');
+    const advice=features.nativePenPressure && this.plugin.isWindowsNativeAvailable()
+      ? require('../settings/native-pressure').advice(features.networkSettings)
+      : features.networkSettings ? tr('Рекомендуем доступ к сети для обновлений. Включайте его по желанию.', 'We recommend network access for updates. It’s optional.')
+        : tr('Настройки можно изменить позже.','You can change your settings later.');
     this.recommendNote=this.el('small',this.recommendGroup,'graphite-recommend-note',advice);
     this.recommend.setAttribute('aria-description',advice);
     this.local=this.el('div',this.contentEl,'graphite-setup-status');

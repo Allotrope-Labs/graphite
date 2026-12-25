@@ -10,7 +10,7 @@ The English and Russian light and dark SVGs in `docs/assets/quick-guide/` and
 the corresponding sheet PNGs use the default Graphite layouts, Graphite’s
 Noti, width and smoothing artwork, and [Lucide](https://lucide.dev/) icons
 as displayed by Obsidian ([ISC and MIT notices](assets/quick-guide/LUCIDE-LICENSE.txt)).
-Lettering is outlined from [Caveat](../resources/funding/assets/CAVEAT-LICENSE.txt)
+Lettering is outlined from [Caveat](https://github.com/google/fonts/blob/main/ofl/caveat/OFL.txt)
 and [Manrope](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.txt).
 
 ## $P+ recognizer and $P preprocessing

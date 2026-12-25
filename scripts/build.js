@@ -1,5 +1,5 @@
 const { readFileSync, mkdirSync, writeFileSync } = require("fs");
-const {profile,exclusions,verifyComposition}=require('./profiles');
+const {profile,exclusions,verifyComposition,manifestFor,stylesFor,standalone}=require('./profiles');
 const { resolve } = require("path");
 const { SPLASH_ASSET_FILES } = require("../src/splash/assets");
 const { NAME, isTutorial } = require('../src/onboarding/tutorial-asset');
@@ -10,22 +10,26 @@ function splashAssetSource(root) {
   return `const GRAPHITE_SPLASH_ASSETS = ${JSON.stringify(assets)};\n`;
 }
 
-function sourceBanner(name, source) {
-  // Keep the C# literally readable in the distributed main.js. Only JavaScript
-  // template delimiters need escaping; String.raw preserves C# string escapes.
-  const literal = source.replace(/`|\$\{/g, value => value === "`" ? "${'`'}" : "${'${'}");
-  return "// Windows Raw Input helper source; compiled only on Windows when needed.\n" +
-    `const ${name} = String.raw\`` + literal + "`;\n";
-}
+// Bun escapes CR inside template literals. Normalize imported artwork and legal
+// text before the JS printer sees them, including in pre-existing checkouts.
+const textAssets={name:'graphite-text',setup(build){
+  build.onLoad({filter:/(?:\.svg|\.txt|\.md|LICENSE)$/},({path})=>({
+    contents:readFileSync(path,'utf8').replace(/\r\n?/g,'\n'),loader:'text'
+  }));
+}};
 
-async function build(name='full',check=false) {
+async function build(name=standalone?'community':'full',check=false) {
+  if(name==='all'&&!standalone){
+    for(const id of ['full','community','offline','minimal'])await build(id,check);
+    return;
+  }
   const root = resolve(__dirname, "..");
-  const flags=profile(name),outdir=name==='full'?root:resolve(root,'dist',name);
-  const manifest={...require('../manifest.json')},pkg=require('../package.json');
+  const flags=profile(name),outdir=name==='full'||standalone?root:resolve(root,'dist',name);
+  const manifest=manifestFor(name,require('../manifest.json')),pkg=require('../package.json');
   if(`bun@${Bun.version}`!==pkg.packageManager)throw Error(`Use ${pkg.packageManager} to build Graphite`);
   if(manifest.version!==pkg.version||!/^\d+\.\d+\.\d+$/.test(pkg.version)||manifest.id!=='graphite'||pkg.name!==manifest.id||
+     manifest.author!=='Allotrope'||manifest.name!=='Graphite'||
      manifest.isDesktopOnly!==true||manifest.minAppVersion!=='1.5.0'||pkg.license!=='AGPL-3.0-only')throw Error('Review release metadata');
-  if(!flags.fundingInterface)delete manifest.fundingUrl;
   // Obsidian's installer does not fetch separate notice files. Preserve their
   // complete text in both standalone bundles as well as in manual-install ZIPs.
   const notices = ["docs/THIRD_PARTY_NOTICES.md", "DETEXIFY-ODbL.txt", "FEATHER-LICENSE.txt"]
@@ -49,16 +53,14 @@ async function build(name='full',check=false) {
   const tiles = await Bun.build({entrypoints:[resolve(root,'src/ink-tile-worker.js')],target:'browser',format:'iife'});
   if (!tiles.success) throw new AggregateError(tiles.logs,'Cannot bundle the ink tile worker');
   const tileBanner = `const GRAPHITE_TILE_WORKER_SOURCE = ${JSON.stringify(await tiles.outputs[0].text())};\n`;
-  // Community installs fetch main.js, manifest.json and styles.css. Carry the
-  // original C# source instead of a binary or a separately downloaded asset.
-  const helper=(file,constant)=>sourceBanner(constant,readFileSync(resolve(root,'native/pen-pressure-helper',file),'utf8').replace(/\r\n?/g,'\n'));
-  const nativeBanner=flags.nativePenPressure?helper('Lifetime.cs','GRAPHITE_PEN_PRESSURE_LIFETIME_SOURCE')+helper('Program.cs','GRAPHITE_PEN_PRESSURE_SOURCE'):'';
+  // Only profiles with native pressure carry the original helper source.
+  const nativeBanner=flags.nativePenPressure?require('./native-banner')():'';
   const shared = { target: 'node', format: 'cjs', minify:false, write:false, root };
   const assets={};
   for (const config of [
     { entrypoints: [resolve(root, "engine/worker.js")], naming: "engine-worker.js", banner: noticeBanner },
     { entrypoints: [resolve(root, "src/main.js")], naming: "main.js", external: ["obsidian"],
-      plugins:name==='full'?[]:[exclusions(root,flags)],
+       plugins:name==='full'?[textAssets]:[exclusions(root,flags,name),textAssets],
       banner: noticeBanner + `// Graphite profile: ${name} ${JSON.stringify(flags)}\n` + splashBanner + tutorialBanner + tileBanner + nativeBanner }
   ]) {
     if (config.naming === "main.js") config.banner +=
@@ -71,10 +73,14 @@ async function build(name='full',check=false) {
     if(!assets[config.naming].includes(notices))throw Error('Missing third-party notices');
   }
   verifyComposition(assets['main.js'],flags);
-  if(name!=='full'){
+  if(name!=='full'&&!standalone){
     assets['manifest.json']=JSON.stringify(manifest,null,2)+'\n';
-    assets['styles.css']=readFileSync(resolve(root,'styles.css'),'utf8');
+    assets['styles.css']=stylesFor(name,readFileSync(resolve(root,'styles.css'),'utf8'));
     if(!check)mkdirSync(outdir,{recursive:true});
+  }
+  if(standalone){
+    const css=readFileSync(resolve(root,'styles.css'),'utf8');
+    if(stylesFor(name,css)!==css||JSON.stringify(manifest,null,2)+'\n'!==readFileSync(resolve(root,'manifest.json'),'utf8'))throw Error('Non-canonical Community assets');
   }
   for(const [file,text] of Object.entries(assets)){
     const path=resolve(outdir,file);

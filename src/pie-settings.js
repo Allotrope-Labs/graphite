@@ -1,5 +1,5 @@
 const { tr } = require("../engine/i18n");
-const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings, supportsIntentHold } = require("./pie-menu");
+const { PressurePieMenu, PIE_DEFAULTS, normalizePieSettings, supportsIntentHold, effectivePressureSource } = require("./pie-menu");
 const { PenSettingsPopover } = require("./pen-settings-popover");
 const { normalizePenSettings } = require("./pen-settings");
 const { colorLabel } = require("../engine/color-values");
@@ -230,7 +230,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         cls: "graphite-pie-test-status",
         text: tr("Готово к проверке.", "Ready when you are.")
       });
-      this.nativeStatusEl = panel.createEl("p", { cls: "graphite-pie-native-status" });
+      if(require('./features').nativePenPressure)this.nativeStatusEl = require('./settings/native-pressure').statusElement(panel);
       this.layoutStatusEl=panel.createEl("p",{cls:"graphite-pie-layout-status"});this.layoutStatusEl.setAttribute("role","status");
       this.stageStatusEl=panel.createEl("span",{cls:"graphite-settings-live"});this.stageStatusEl.setAttribute("role","status");
       const stages=panel.createEl("p",{cls:"graphite-pie-stages",text:tr("Нажим → выдержка → заполнение → выбор", "Press → Hold → Fill → Select")});stages.setAttribute("aria-hidden","true");
@@ -266,7 +266,7 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
         motionQuery:this.motionQuery,
         setIcon,
         settings: this.settings,
-        getPressureMode: () => this.plugin.settings?.pressureSource,
+        getPressureMode: () => effectivePressureSource(this.plugin.settings?.pressureSource),
         layout: this.plugin?.settings?.pieLayout,
         appearance: this.plugin?.settings?.appearance,
         overlayHost: this.overlayHost,
@@ -456,30 +456,13 @@ function createPieSettingsModal(Modal, Setting, setIcon) {
       this.queuedPressure=pressure;
       if(now-(this.lastPressureUpdate??-Infinity)<80&&this.lastDisplayedSource===this.pressureSource){if(this.pressureTimer==null)this.pressureTimer=win.setTimeout(()=>{this.pressureTimer=null;this.lastPressureUpdate=-Infinity;this.setPressureStatus(this.queuedPressure);},80);return;}
       win.clearTimeout(this.pressureTimer);this.pressureTimer=null;this.lastPressureUpdate=now;this.lastDisplayedSource=this.pressureSource;
-      const source = this.pressureSource === "native" ? " · Windows Raw Input" : "";
+      const source = this.pressureSource === 'native' && this.nativeStatusEl ? require('./settings/native-pressure').contact(this.nativeStatusEl) : '';
       if(this.statusEl)this.statusEl.textContent=tr("Давление {0} · {1}{2}", "Pressure: {0} · {1}{2}", pressure.toFixed(2), state, source);
-      if (this.pressureSource === "native" && this.nativeStatusEl) {
-        this.nativeStatusEl.textContent = tr("Windows Raw Input: нативное давление принято в активном контакте.", "Windows Raw Input: Receiving pressure from the current pen contact.");
-      }
     }
 
     setNativeStatus(diagnostics) {
       if (!this.nativeStatusEl) return;
-      if (!diagnostics) {
-        this.nativeStatusEl.textContent = tr("Windows Raw Input не используется на этой платформе.", "Windows Raw Input isn’t available on this platform.");
-      } else if (diagnostics.status === "queued") {
-        this.nativeStatusEl.textContent = tr("Windows Raw Input: фоновый запуск запланирован; обычный ввод уже работает.", "Windows Raw Input will start in the background. You can already write using standard input.");
-      } else if (diagnostics.status === "starting") {
-        this.nativeStatusEl.textContent = tr("Windows Raw Input: запуск PowerShell и компиляция helper…", "Windows Raw Input: Starting PowerShell and compiling the helper…");
-      } else if (diagnostics.status === "ready") {
-        const devices = diagnostics.devices === null ? tr("число HID-устройств неизвестно", "HID device count unknown") : tr("HID-устройств: {0}", "HID devices: {0}", diagnostics.devices);
-        const reports = diagnostics.receivedPressure ? tr("; отчёты давления получены", "; pressure data received") : tr("; отчётов давления пока нет", "; no pressure data yet");
-        this.nativeStatusEl.textContent = tr("Windows Raw Input: готов; {0}{1}.", "Windows Raw Input: Ready · {0}{1}.", devices, reports);
-      } else if (diagnostics.status === "unavailable") {
-        this.nativeStatusEl.textContent = tr("Windows Raw Input недоступен: {0}", "Windows Raw Input unavailable: {0}", diagnostics.error || tr("причина не определена", "unknown cause"));
-      } else {
-        this.nativeStatusEl.textContent = tr("Windows Raw Input: ожидание открытия Pie-поверхности.", "Windows Raw Input: Waiting for the pie menu to open.");
-      }
+      this.nativeStatusEl.textContent=require('./settings/native-pressure').status(diagnostics);
     }
 
     setStatus(text) {
@@ -499,7 +482,7 @@ function mountPiePanel(container,plugin,{Setting,setIcon,overlayHost,isActive} =
   const sandbox = Object.create(plugin);
   sandbox.penSettings = normalizePenSettings(plugin.penSettings);
   sandbox.updatePenSettings = async partial => { sandbox.penSettings = normalizePenSettings({...sandbox.penSettings,...partial}); };
-  sandbox.getPenPressureSource = () => plugin.settings.pressureSource === "native" ? plugin.getPenPressureSource() : null;
+  sandbox.getPenPressureSource = () => effectivePressureSource(plugin.settings.pressureSource) === "native" ? plugin.getPenPressureSource() : null;
   const panel = new Panel(plugin.app,sandbox); panel.overlayHost = overlayHost;panel.isActive=isActive;
   panel.settings=normalizePieSettings(plugin.settings.pieMenu);
   panel.motionQuery=new (require("./motion-preference").MotionPreference)(container.ownerDocument.defaultView,plugin.settings.animations!==false);

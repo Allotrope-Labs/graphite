@@ -25,9 +25,8 @@ const { highlightSnapshot } = require("../engine/highlights");
 const { compoundPath: eraseRegionPathData } = require("../engine/highlight-geometry");
 const { activateEraseGesture } = require("../engine/erase-gesture");
 const { sourceIndex, resolveAnchor } = require("../engine/highlight-anchors");
-const { PressurePieMenu, PIE_SECTORS, pieSectorForPen, PIE_RELEASE_GRACE_MS, PIE_RELEASE_HOLD_MS } = require("./pie-menu");
+const { PressurePieMenu, PIE_SECTORS, pieSectorForPen, PIE_RELEASE_GRACE_MS, PIE_RELEASE_HOLD_MS, effectivePressureSource } = require("./pie-menu");
 const { BeginnerHint } = require('./beginner-hint');
-const { createPenPressureSource } = require("./native-pen-pressure");
 const { createAlternativeActionRegistry } = require("./alternative-actions");
 const { runAlternativeTool } = require("./alternative-tools");
 const { ColorFeedback } = require("./alternative-tools/color-feedback");
@@ -60,9 +59,8 @@ const { COMMENT_OPACITY, isComment } = require("../engine/comment-ink");
 const { CommentControl } = require("./comments/control");
 const { HudButtonInput } = require("./hud-button-input");
 const { SplashScreen } = require("./splash/screen");
-const { catalogFor: newsCatalog } = require('./splash/catalog');
+const { catalogFor: newsCatalog, allowedNewsAction } = require('./splash/catalog');
 const { SplashInputGate } = require("./splash/input-gate");
-const { supportSessionFor } = require("./splash/support-feedback");
 const { CommentPreferences } = require("./comments/preferences");
 const { missingCalibration, importSamples } = require("../engine/symbol-templates");
 const { SettingsStore } = require("./settings/store");
@@ -181,7 +179,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.zoom = this.engine.document.canvas.mode === "a4-grid" ? NOTEBOOK_DEFAULT_ZOOM : 1;
     this.smoothZoom = settings.smoothZoom !== false;
     this.smoothScroll = settings.smoothScroll !== false;
-    this.pressureMode = settings.pressureSource || FACTORY_DEFAULTS.pressureSource;
+    this.pressureMode = effectivePressureSource(settings.pressureSource);
     this.input = normalizeInput(settings.input);
     this.lastCursorPosition = null;
     this.penZoomPoint = null;
@@ -914,7 +912,7 @@ class GraphiteView extends (FileView || TextFileView) {
     const huionChanged = settings.pieMenu && this.huionFix !== (settings.pieMenu.huionFix === true);
     this.pieMenu?.setSettings(settings.pieMenu);
     if (huionChanged) { this.panContact = null; this.clearRecentPanInk(); }
-    const mode = settings.pressureSource || FACTORY_DEFAULTS.pressureSource;
+    const mode = effectivePressureSource(settings.pressureSource);
     if (this.pressureMode !== mode) {
       this.pressureMode = mode;
       const source = mode === "native" ? this.plugin.getPenPressureSource?.() : null;
@@ -1176,7 +1174,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.splashScreen = new SplashScreen(this.contentEl, {
       catalog: this.plugin.news ? newsCatalog(this.plugin.news.value) : undefined,
       setIcon, motionQuery: this.motionQuery,
-      supportSession: features.fundingInterface ? supportSessionFor(this.app) : undefined,
+      supportSession: features.fundingInterface ? require('./splash/support-feedback').supportSessionFor(this.app) : undefined,
       onAction: (action, source) => this.runSplashAction(action, source),
       onHideFocus: () => { if (!this.closing && !this.modalInputBlocked()) this.scrollEl?.focus({ preventScroll: true }); },
       onStateChange: () => { this.splashInputGate?.sync(); this.beginnerHint?.invalidate(); this.syncQuickSetup(); },
@@ -1207,6 +1205,7 @@ class GraphiteView extends (FileView || TextFileView) {
   async runSplashAction(action, source) {
     if (this.closing || this.modalInputBlocked()) return;
     if (action.type === "canvas") return this.chooseCanvasMode(action.mode);
+    if (!allowedNewsAction(action)) return;
     if (action.type === "settings") return this.plugin.openSettings(action.category, { targetView: this, returnFocus: source });
     if (action.type === "release") {
       const release = this.splashScreen?.catalog.releases[action.releaseId]; if (!release) return;
@@ -5755,7 +5754,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     }
     for (const [id, name, debug] of [
       ["calibrate-symbols", tr("Калибровка символов", "Calibrate symbols"), false],
-      ...(features.developerTools ? [["record-default-symbols", tr("Отладка: записать встроенную базу символов", "Debug: Record the built-in symbol library"), true]] : [])
+      ...(features.developerTools ? [require('./developer-tools').recordCommand()] : [])
     ]) register({ id, name, checkCallback: checking => {
       if (!this.symbolSettings.enabled) return false;
       if (!checking) void this.openSymbolRecorder({ debug });
@@ -5931,11 +5930,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   getPenPressureSource(diagnostics=false) {
-    // Merely opening a view, settings or the Pie test surface must never start
-    // the PowerShell/C# helper. It is both platform-gated and opt-in.
-    if (!(this.settings?.pressureSource === "native" || (diagnostics === true && this.settings?.input?.nativeDiagnostics)) || !this.isWindowsNativeAvailable()) return null;
+    if (!this.isWindowsNativeAvailable() || !(effectivePressureSource(this.settings?.pressureSource) === 'native' ||
+      (features.developerTools && diagnostics === true && this.settings?.input?.nativeDiagnostics))) return null;
     if (this.penPressureSource === undefined) {
-      this.penPressureSource = createPenPressureSource(Platform);
+      this.penPressureSource = require('./native-pen-pressure').createPenPressureSource(Platform);
       if (this.penPressureSource) this.register?.(() => this.penPressureSource.close());
     }
     return this.penPressureSource;
@@ -6059,7 +6057,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     if (this.penSaveMessage) cleanup('penSaveStatus',()=>this.showPenSaveStatus(''));
     cleanup('splashReleaseModal',()=>this.splashReleaseModal?.forceClose({restoreFocus:false}));
     cleanup('settingsModal',()=>this.settingsModal?.forceClose());
-    for (const key of ['funding','news','founders']) cleanup(key,()=>this[key]?.close());
+    for (const key of require('./content/feeds').feedNames) cleanup(key,()=>this[key]?.close());
     cleanup('onboardingCoordinator',()=>this.onboardingCoordinator?.destroy());
     for(const {view} of this.app.workspace.getLeavesOfType(VIEW_TYPE)){
       cleanup('inputDiagnostics',()=>view?.inputDiagnostics?.stop(false));

@@ -33,6 +33,7 @@ export function mountAbout(modal,panel) {
   artwork(modal,brand,markLight,'','graphite-about-mark graphite-about-light');
   const title = modal.el('h3',brand,'','Graphite');
   modal.el('span',title,'graphite-settings-version',plugin.manifest.version);
+  if(require('../edition')==='community')modal.el('span',brand,'graphite-settings-version','Community Edition');
 
   if(require('../features').fundingInterface)require('./about-funding').mountFunding(modal,body,catalog,link,artwork);
 

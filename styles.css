@@ -14,7 +14,9 @@
   --interactive-accent-hover: var(--graphite-document-accent);
   --text-accent: var(--graphite-document-accent);
 }
+/* graphite:full */
 .graphite-diagnostics-modal textarea { width: 100%; height: 300px; }
+/* graphite:end */
 .graphite-color-probe { position: absolute; visibility: hidden; }
 
 /* The wizard's opaque layer covers live ink. Changing inherited visibility
@@ -112,7 +114,9 @@
 .graphite-welcome-wink { color: var(--setup-ink); font-weight: 650; white-space: nowrap; }
 .graphite-recommend-wrap { display: grid; justify-items: center; gap: 2px; min-width: 0; }
 .graphite-recommend-note { max-width: 44ch; color: var(--text-muted); font-size: var(--font-ui-smaller); line-height: 1.35; text-align: center; }
+/* graphite:full */
 .graphite-development-label { display: inline-block; margin-inline-start: 8px; padding: 2px 7px; border-radius: 6px; background: var(--background-modifier-hover); color: var(--text-muted); font-size: var(--font-ui-smaller); }
+/* graphite:end */
 .graphite-welcome-actions { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; margin-top: clamp(24px, 5cqh, 42px); }
 .graphite-setup-card .graphite-welcome-actions .graphite-setup-primary {
   display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: auto;
@@ -347,6 +351,7 @@
 .graphite-about-mark { width: 88px; border-radius: 20%; }
 .graphite-about-brand h3 { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 0; font-size: calc(var(--font-ui-large) * 1.25); }
 .graphite-about-brand .graphite-settings-version { font-size: var(--font-ui-medium); }
+/* graphite:full */
 .graphite-about-funding { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 20px 24px; margin: 28px auto; }
 .graphite-about-funding .graphite-funding { flex: 0 1 320px; width: 320px; max-width: 100%; height: auto; }
 .graphite-about-callout { flex: 1 1 230px; min-width: 0; max-width: 335px; line-height: 1.55; }
@@ -355,6 +360,7 @@
 .graphite-about-support img { width: 100%; aspect-ratio: 520 / 124; }
 .graphite-about-support:hover { filter: brightness(1.08); }
 .graphite-about-support:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 4px; }
+/* graphite:end */
 .graphite-about-hint, .graphite-about-credits { color: var(--text-muted); font-size: var(--font-ui-small); }
 .graphite-about-legal h4 { margin: 0 0 12px; font-size: var(--font-ui-medium); }
 .graphite-about-legal details { border-top: 1px solid var(--background-modifier-border); }
@@ -423,7 +429,7 @@
    accessible and inherit the opt-out inside each surface, including portals. */
 .graphite-view-content, [data-graphite-ui], .graphite-settings-action,
 .graphite-settings, .graphite-settings-modal, .graphite-settings-overlays, .graphite-option-list,
-.graphite-pie-settings-modal, .graphite-recorder-modal, .graphite-release-modal, .graphite-diagnostics-modal,
+.graphite-pie-settings-modal, .graphite-recorder-modal, .graphite-release-modal, /* graphite:full */.graphite-diagnostics-modal,/* graphite:end */
 .graphite-pie-layer, .graphite-flashcard-controls, .graphite-link-preview,
 .graphite-static-preview, .graphite-backlinks { --no-tooltip: true; }
 .graphite-settings-row { gap: 16px; align-items: center; }
@@ -956,12 +962,14 @@
   user-select: none;
 }
 
+/* graphite:full */
 .graphite-funding {
   color: var(--graphite-base-ink, var(--text-normal));
   --funding-paper: var(--background-primary);
   --funding-muted: color-mix(in srgb, var(--graphite-base-ink, var(--text-normal)) 36%, transparent);
   --funding-gold: var(--graphite-ui-accent, var(--interactive-accent));
 }
+/* graphite:end */
 .graphite-svg.is-pie {
   cursor: none;
 }
@@ -1654,7 +1662,7 @@
   background: var(--graphite-splash-secondary);
 }
 .graphite-splash-social { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.graphite-splash-social-link, .graphite-splash-support {
+.graphite-splash-social-link/* graphite:full */, .graphite-splash-support/* graphite:end */ {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1669,7 +1677,8 @@
   text-decoration: none;
   transition: color 160ms ease-out, background-color 160ms ease-out;
 }
-.graphite-splash-social .graphite-splash-icon, .graphite-splash-support .graphite-splash-icon { --icon-size: 15px; }
+.graphite-splash-social .graphite-splash-icon/* graphite:full */, .graphite-splash-support .graphite-splash-icon/* graphite:end */ { --icon-size: 15px; }
+.graphite-splash-footer > .graphite-splash-social:only-child { flex: 1; justify-content: center; }
 .graphite-splash-footer a:hover { color: var(--graphite-splash-text); background: var(--background-modifier-hover); text-decoration: none; }
 .graphite-canvas-chooser .graphite-splash-social-link:is(:hover, :focus-visible, :active) { color: var(--graphite-splash-accent); }
 .graphite-canvas-chooser .graphite-splash-social-link .graphite-splash-icon,
@@ -1677,6 +1686,7 @@
 .graphite-splash-soon { font-size: var(--font-ui-smaller); }
 .graphite-splash-social-link.is-unavailable { color: var(--text-faint); cursor: default; }
 .graphite-splash-social-link.is-unavailable .graphite-splash-icon { color: inherit; }
+/* graphite:full */
 .graphite-splash-support-service { color: var(--text-muted); }
 .graphite-splash-support-label { display: inline-flex; align-items: center; gap: 5px; }
 .graphite-splash-footer .graphite-splash-lavatop {
@@ -1738,6 +1748,7 @@
   52% { stroke-dashoffset: 0; }
   100% { stroke-dashoffset: -14; }
 }
+/* graphite:end */
 .modal.graphite-release-modal {
   width: min(560px, 94vw);
   max-height: 90vh;
@@ -2648,6 +2659,7 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
 }
 .graphite-pie-test-placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; color: var(--text-faint); font-size: var(--font-ui-small); text-align: center; pointer-events: none; }
 
+/* graphite:full */
 .graphite-pie-native-status {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
@@ -2657,6 +2669,7 @@ svg.graphite-static-preview { display: block; max-width: 100%; max-height: 100px
   user-select: text;
 }
 
+/* graphite:end */
 .graphite-pie-test-pressure {
   display: flex;
   flex-direction: column;

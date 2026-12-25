@@ -1,0 +1,13 @@
+module.exports={
+  GraphiteEngine:require('../../engine').GraphiteEngine,
+  ...require('../../src/pie-menu'),...require('../../src/pie-layout'),
+  ...require('../../src/content/resource'),...require('../../src/content/news'),
+  ...require('../../src/settings/normalize'),...require('../../src/settings/store'),
+  ...require('../../src/settings/input-check'),...require('../../src/settings/about'),
+  ...require('../../src/onboarding/draft'),...require('../../src/symbol-recorder'),
+  ...require('../../src/splash/screen'),...require('../../src/motion-preference'),
+  ...require('../../src/storage/session'),...require('../../src/storage/migration'),
+  ...require('../../engine/i18n'),...require('../../engine/storage/reader'),
+  schema:require('../../src/settings/schema'),splash:require('../../src/splash/catalog'),
+  networkText:require('../../src/content/network-text')
+};

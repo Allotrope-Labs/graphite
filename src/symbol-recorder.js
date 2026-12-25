@@ -1,6 +1,6 @@
 const { tr } = require("../engine/i18n");
 const { Modal, Notice } = require("obsidian");
-const { ALL_SYMBOLS, enabledSymbols } = require("../engine/symbol-catalog");
+const { enabledSymbols } = require("../engine/symbol-catalog");
 const { MIN_EXAMPLES, sampleCounts, missingCalibration, cleanSample, exportSamples, importSamples } = require("../engine/symbol-templates");
 const { strokePathData } = require("./stroke-path");
 const { OptionPicker } = require("./settings/option-picker");
@@ -110,18 +110,18 @@ class PenRecorder {
 function createSymbolRecorder(Parent) { return class SymbolRecorder extends Parent {
   constructor(app, plugin, options = {}) {
     super(app); this.plugin = plugin; this.options = options;
-    this.debug = options.debug === true;
-    this.symbols = options.symbols || (this.debug ? ALL_SYMBOLS : [...enabledSymbols(this.settings)]);
+    this.library = require('./features').developerTools && options.debug === true ? require('./developer-tools').libraryRecording : null;
+    this.symbols = options.symbols || this.library?.symbols || [...enabledSymbols(this.settings)];
     this.buffers=new Map();this.bindings=[];this.downloads=new Map();
-    this.minimum = this.debug ? 10 : MIN_EXAMPLES;
+    this.minimum = this.library?.minimum ?? MIN_EXAMPLES;
     this.index = 0;
-    if (!this.debug && !options.symbols) {
+    if (!this.library && !options.symbols) {
       const missing = missingCalibration(this.settings);
       this.index = Math.max(0, this.symbols.indexOf(missing[0]));
     }
   }
 
-  get sampleKey() { return this.debug ? "debugSamples" : "samples"; }
+  get sampleKey() { return this.library?.key ?? 'samples'; }
   get settings() { return this.plugin.settingsStore?.value.symbols || this.plugin.symbolSettings || this.plugin.settings?.symbols || {}; }
   get samples() { return (this.plugin.settingsStore?.value.symbols || this.plugin.symbolSettings)[this.sampleKey] || []; }
 
@@ -129,7 +129,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
   suspend() { if(this.recorder?.active)this.recorder.cancel({pointerId:this.recorder.pointer}); }
   stash() { this.suspend();if(this.recorder&&this.recordingSymbol)this.buffers.set(this.recordingSymbol,this.recorder.strokes.map(stroke=>stroke.map(point=>({...point})))); }
   refreshSymbols() {
-    if(this.options.symbols||this.debug||this.closed||this.saving)return;
+    if(this.options.symbols||this.library||this.closed||this.saving)return;
     const next=[...enabledSymbols(this.settings)];if(JSON.stringify(next)===JSON.stringify(this.symbols))return;
     const current=this.symbols[this.index];this.stash();this.symbols=next;this.index=Math.max(0,next.indexOf(current));this.draw();
   }
@@ -154,11 +154,11 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     this.stash();this.symbolPicker?.destroy();this.symbolPicker=null;for(const binding of this.bindings)binding.destroy();this.bindings=[];
     this.recorder?.destroy();this.recorder=null;this.saveButton=null;
     const el = this.contentEl; el.empty();
-    el.createEl("h2", { text: this.debug ? tr("Запись встроенной базы Graphite", "Record the built-in Graphite symbol library") : tr("Персональная калибровка символов", "Personal symbol calibration") });
-    if (this.debug) el.createEl("p", { text: tr("Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера.", "Draw 10–20 examples of each symbol by hand. Export them as JSON for default_templates.json. Vector templates don’t count as pen samples.") });
+    if (this.library) this.library.heading(el);
+    else el.createEl('h2', { text: tr('Персональная калибровка символов', 'Personal symbol calibration') });
     if(!this.symbols.length){this.recordingSymbol=null;el.createEl("p",{cls:"graphite-settings-help",text:tr("Нет выбранных символов. Включите нужные категории и знаки в параметрах калибровки.", "No symbols selected. Choose categories and symbols in the calibration settings first.")});return;}
     const counts = sampleCounts(this.samples);
-    if (this.options.initialCalibration && !this.debug) {
+    if (this.options.initialCalibration && !this.library) {
       const progress = el.createEl("progress");
       progress.max = this.symbols.length * MIN_EXAMPLES;
       progress.value = this.symbols.reduce((sum, symbol) => sum + Math.min(MIN_EXAMPLES, counts.get(symbol) || 0), 0);
@@ -210,7 +210,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
       try {
         const text = await input.files[0].text();
         if(this.closed||this.readOnly)return;
-        const samples = importSamples(text, this.debug ? "recorded" : "personal");
+        const samples = importSamples(text, this.library?.source ?? 'personal');
         const key = this.sampleKey;
         const ids = new Set(this.samples.map((sample) => sample.id));
         await this.plugin.updateSymbolSettings({ [key]: this.samples.concat(samples.filter((sample) => !ids.has(sample.id))) });
@@ -218,7 +218,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
       } catch (error) { new Notice(tr("Не удалось импортировать базу: {0}", "Couldn’t import the library: {0}", error.message)); }
       finally{this.saving=false;if(!this.closed){this.refreshSymbols();this.refreshAvailability();}}
     });
-    if (!this.debug && !missingCalibration(this.settings).length) {
+    if (!this.library && !missingCalibration(this.settings).length) {
       const finish = button(tr("Завершить калибровку", "Finish calibration"), () => this.close()); finish.classList.add("mod-cta");
     }
     this.refreshAvailability();
@@ -230,7 +230,7 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
     if (this.closed || this.readOnly || this.saving || !this.recorder || this.recorder.active || !this.recorder.strokes.length) return;
     const symbol = this.symbols[this.index];
     const raw = { symbol, strokes: this.recorder.strokes, cellSize: 32 };
-    const sample = cleanSample(raw, this.debug ? "recorded" : "personal");
+    const sample = cleanSample(raw, this.library?.source ?? 'personal');
     if (!sample) { new Notice(tr("Слишком большой или некорректный образец.", "This sample is too large or invalid.")); return; }
     this.saving = true;this.refreshAvailability();
     try {
@@ -252,9 +252,9 @@ function createSymbolRecorder(Parent) { return class SymbolRecorder extends Pare
 
   export() {
     const doc = this.contentEl.ownerDocument || document, win = doc.defaultView || globalThis;
-    const blob = new win.Blob([exportSamples(this.samples, this.debug)], { type: "application/json" });
+    const blob = new win.Blob([exportSamples(this.samples, !!this.library)], { type: "application/json" });
     const url = win.URL.createObjectURL(blob), link = doc.createElement("a");
-    link.href = url; link.download = this.debug ? "default_templates.json" : "graphite-personal-templates.json";
+    link.href = url; link.download = this.library?.filename ?? 'graphite-personal-templates.json';
     link.click();this.downloads.set(url,win.setTimeout(()=>{win.URL.revokeObjectURL(url);this.downloads.delete(url);},1000));
   }
 

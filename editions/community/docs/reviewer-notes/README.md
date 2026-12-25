@@ -1,0 +1,46 @@
+# Graphite Community Edition · Reviewer notes
+
+[English](../../README.md) · [Русский](../../README.ru.md) · [Switching editions](../SWITCHING-EDITIONS.md) · [Development repository](https://github.com/Allotrope-Labs/graphite)
+
+Maintainer disclosure for the internal desktop build. The manifest declares `graphite` and a minimum of Obsidian 1.5.0. The minimum, optional integrations and concurrent update channels require real-host validation. This document does not record directory approval.
+
+## Reproduce the three-file installation
+
+1. Use Bun 1.3.14. From a fresh checkout run `bun install --frozen-lockfile`, `bun run check:build`, `bun run build`, `bun run lint`, `bun run test`, then `bun run check:build`. The first check compares a rebuild in memory with the supplied files before any overwrite. Compare SHA-256 against [SOURCE.json](../../SOURCE.json); it lists every exported file except itself. The source commit may be local during internal testing.
+2. Inspect the `// Graphite profile: community` banner in `main.js`, [flags](../../editions/community/profile.js), [module exclusions](../../scripts/profiles.js) and [bundler](../../scripts/build.js). Disabled imports resolve to empty modules before traversal. There is no native pressure process, fundraising UI or developer recorder in the distribution. The optional manifest link is metadata for the host.
+3. In a fresh desktop vault install only `main.js`, `manifest.json` and `styles.css`. Check About, setup, offline Welcome, drawing save/reopen and unload with networking off. Enable the two feeds, then disable them during a request. Test both themes and languages, and compare with [automated checks](../../scripts/community.test.js).
+
+## Local work and data
+
+- [Startup](../../src/main.js) registers commands, settings, views and both file extensions. [Integration startup](../../src/integrations.js) and recovery checks can run when layout becomes ready, before opening any drawing. The [index](../../src/obsidian-tags/vault-index.js) reads vault content. Renaming a target can update references in [other drawings](../../src/obsidian-files/reference-updater.js).
+- [Settings](../../src/settings/storage.js) use plugin `data.json` and vault-scoped local storage for device preferences, setup progress and caches. Personal symbol samples can be exported explicitly. Pressure comes from Pointer Events. On Windows [cursor display](../../src/canvas-cursor.js) can briefly read Electron screen coordinates when the pen leaves range. Local test pads and calibration do not upload input.
+- [Desktop source reads](../../src/storage/source.js) can use Node file access for Obsidian’s built-in filesystem adapter. Other adapters supply vault bytes. [Sessions](../../src/storage/session.js), [conversion](../../src/storage/migration.js) and [recovery](../../src/storage/recovery.js) check revisions and retain recovery records under `<config>/graphite-recovery/`. See [format and recovery](../format/README.md). Hidden comments, answers, URLs and reserved ink may be present in backups and exported files. Neither GRPH nor JSON encrypts content.
+- The [engine](../../engine/background.js), [storage codec](../../src/storage/codec.js) and [tile renderer](../../src/ink-tiles.js) use local workers where supported. Worker source is embedded; `engine-worker.js` also supports development tests. No additional install asset or downloaded executable is needed.
+- The [tutorial](../../src/onboarding/tutorial-files.js) is embedded. Accepting the offer opens a recognised copy or creates a new file. Replacing it is a separate, confirmed operation with a recovery copy. The [Founders overlay](../../src/onboarding/founders.js) yields to edited ink and does not save remote strokes into the drawing.
+
+## Optional network access
+
+The per-vault `onlineContentEnabled` preference defaults to `false`. A saved opt-in, including one from Full, takes effect at plugin startup. The [loader](../../src/content/resource.js) uses fixed HTTPS GET requests under [two bases](../../resources/cdn.json): `https://graphite-resources-dgk.pages.dev`, then `https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main` on failure or an invalid, stale or conflicting response.
+
+| Path | Check | Limit | Use |
+| --- | --- | --- | --- |
+| `/data/news.json` | Startup, then every 6 h | 256 KiB | [News parser](../../src/content/news.js): release details and known settings only. External actions are dropped even from Full’s cache. |
+| `/data/founders.json` | Startup, then every 24 h | 2 MiB | [Constrained Compact GRPH ink](../../src/content/founders.js) for the Hall of Fame. |
+
+Each attempt times out after 15 seconds. After both sources fail the first retry is after 60 seconds, then the usual interval. Opt-out and unloading abort pending work and clear timers. No request body, credentials, referrer, redirects, drawing, local path or device ID. Providers see normal request metadata such as the IP address. No account or telemetry is required.
+
+Offline the latest valid bundled or cached snapshot is used. News writes to `graphite:community:news:v1` and can read `graphite:news:v1` without replacing Full’s feed. Founders uses `graphite:founders:v1`. The [start screen](../../src/splash/catalog.js) also has fixed GitHub, Discord and Telegram links. User-activated links, external assets in Markdown rendered by Obsidian, sync and plugin updaters have their own network behaviour.
+
+## Internal host interfaces and updates
+
+The adapters rely on implementation details that may change between desktop versions. Test with integrations enabled, disabled, then re-enabled, and check teardown after plugin unload.
+
+| Area | Hook and limits |
+| --- | --- |
+| [Graph and optional Graph Banner](../../src/obsidian-graph/native-graph-adapter.js) | Watches view creation, layout and detached banner leaves. Wraps engine queries/rendering and renderer data/destruction when available. Releases owned wrappers and node decorations on teardown. |
+| [Breadcrumbs](../../src/obsidian-graph/legacy-breadcrumbs.js) | Checks the installed 3.6.x manifest to keep drawing edges local. Does not wrap the plugin loader. Neither Breadcrumbs nor Graph Banner is a dependency. |
+| [Tags](../../src/obsidian-tags/native-bridge.js), [Search](../../src/obsidian-tags/native-search.js), [Backlinks](../../src/obsidian-files/backlinks-adapter.js) | Extends metadata lookups, query matching and backlink previews. Changes in host internals may suppress projections. Test searches, rename resolution and unloading with an open drawing. |
+
+Full and Community currently share an ID and installation path. Neither the manifest nor the displayed edition establishes independent update routing. Before publication, test the real directory updater with older, equal and newer Full versions, with and without BRAT, including disabled installations. Any silent replacement blocks release. An empty directory search or equal current versions are insufficient evidence.
+
+[Authors](../AUTHORS.md) · [AGPL-3.0-only](../../LICENSE) · [Third-party notices](../THIRD_PARTY_NOTICES.md) · [Lucide](../assets/quick-guide/LUCIDE-LICENSE.txt) · [Caveat](../assets/quick-guide/CAVEAT-LICENSE.txt)

@@ -118,7 +118,11 @@ function pressureValue(value) {
 
 // Automatic uses Pointer Events. An explicit Native selection keeps its
 // pressure semantics even when the helper cannot start or disconnects.
-function supportsIntentHold(mode = FACTORY_DEFAULTS.pressureSource) {
+function effectivePressureSource(saved) {
+  return require('./features').nativePenPressure ? saved || FACTORY_DEFAULTS.pressureSource : 'pointer';
+}
+function supportsIntentHold(saved) {
+  const mode=effectivePressureSource(saved);
   return mode === 'pointer' || mode === 'auto';
 }
 
@@ -1641,6 +1645,7 @@ module.exports = {
   PIE_DEFAULTS,
   PIE_GEOMETRY,
   supportsIntentHold,
+  effectivePressureSource,
   normalizePieSettings,
   PIE_SECTORS: SECTORS,
   PIE_SETTINGS_SECTORS: SETTINGS_SECTORS,

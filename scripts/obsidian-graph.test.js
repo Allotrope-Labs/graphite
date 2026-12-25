@@ -56,11 +56,42 @@ test("destroyed graph renderers release native wrappers immediately", () => {
   expect(renderer.destroy()).toBe("destroyed");expect(engine.render).toBe(original);expect(renderer.destroy).toBe(destroy);
   expect(adapter.engines.size).toBe(0);expect(adapter.restore).toEqual([]);adapter.close();
 });
+for(const first of [true,false])test(`Graph Banner 2.3 detached views, banner first = ${first}`,()=>{
+  const plugins={},events=new Map(),leaves=[];
+  const workspace={getLeavesOfType:type=>type==='localgraph'?leaves:[],on(name,fn){events.set(name,fn);return name;},offref:name=>events.delete(name)};
+  const app={workspace,plugins:Object.freeze({plugins,loadPlugin(){throw Error('Unexpected loader access');}})};
+  const engine={render(){},setQuery(){},options:{}},renderer={setData(){},destroy(){}},view={dataEngine:engine,renderer};
+  const before=[engine.render,engine.setQuery,renderer.setData,renderer.destroy];
+  const banner={graphViews:[{leaf:{view}},null]};
+  if(first)plugins['graph-banner']=banner;
+  const adapter=new NativeGraphAdapter(app,{},null);adapter.render=()=>0;adapter.start();
+  expect(adapter.engines.size).toBe(first?1:0);
+  const refresh=events.get('layout-change');plugins['graph-banner']=banner;refresh();
+  const wrapped=engine.render;expect(wrapped).not.toBe(before[0]);refresh();expect(engine.render).toBe(wrapped);
+  delete plugins['graph-banner'];refresh();
+  expect([engine.render,engine.setQuery,renderer.setData,renderer.destroy]).toEqual(before);
+  plugins['graph-banner']=banner;refresh();leaves.push({view});delete plugins['graph-banner'];refresh();
+  expect(adapter.engines.size).toBe(1);adapter.close();
+  expect([engine.render,engine.setQuery,renderer.setData,renderer.destroy]).toEqual(before);expect(events.size).toBe(0);
+});
+test('a pending banner view cannot attach after its plugin disappears',async()=>{
+  let finish;
+  const view={onOpen:()=>new Promise(resolve=>{finish=resolve;})},open=view.onOpen;
+  const banner={graphViews:[{leaf:{view}}]},app={workspace:{getLeavesOfType:()=>[]},plugins:{plugins:{'graph-banner':banner}}};
+  const adapter=new NativeGraphAdapter(app,{},null);adapter.render=()=>0;adapter.start();
+  const pending=view.onOpen();banner.graphViews=[];adapter.discover();
+  view.engine={render(){},setQuery(){},options:{}};view.renderer={setData(){}};finish();await pending;
+  expect(view.onOpen).toBe(open);expect(adapter.engines.size).toBe(0);expect(adapter.watchers.size).toBe(0);adapter.close();
+});
 test('legacy Breadcrumbs uses local drawing edges with no loader or cache replacement',()=>{
   const {needsLocalLinks}=require('../src/obsidian-graph/legacy-breadcrumbs');
   const {drawingLinks}=require('../src/obsidian-graph/drawing-links');
-  const app={plugins:Object.freeze({manifests:{breadcrumbs:{version:'3.6.11'}}})};
-  expect(needsLocalLinks(app)).toBe(true);app.plugins.manifests.breadcrumbs.version='4.0';expect(needsLocalLinks(app)).toBe(false);
+  const app={plugins:Object.freeze({manifests:{},plugins:{},loadPlugin(){throw Error('Unexpected plugin load');}})};
+  expect(needsLocalLinks(app)).toBe(false);
+  app.plugins.manifests.breadcrumbs={version:'3.6.11'};
+  expect(needsLocalLinks(app)).toBe(true);app.plugins.plugins.breadcrumbs={};expect(needsLocalLinks(app)).toBe(true);
+  delete app.plugins.plugins.breadcrumbs;expect(needsLocalLinks(app)).toBe(true);
+  app.plugins.manifests.breadcrumbs.version='4.0';expect(needsLocalLinks(app)).toBe(false);
   const c=cache(), links=c.resolvedLinks=Object.freeze({'Source.md':{'Drawing.gph':1}});
   c.getFirstLinkpathDest=name=>name==='Target'?{path:'Target.md'}:null;
   const index=new Map([['Drawing.gph',{cache:{links:[{link:'Target#Heading'},{link:'Missing'}]}}]]);

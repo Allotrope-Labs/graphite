@@ -10,7 +10,7 @@ const fields = localized(() => [
   ["lower",tr("Нижняя кнопка пера", "Lower pen button"),tr("Подтверждение действия, переключение раздела Pie и перемещение холста.", "Confirm actions, switch pie menu pages, and pan the canvas."),BINDING_CODES],
   ["upper",tr("Верхняя кнопка пера", "Upper pen button"),tr("Клик переключает эскиз, удержание 250 мс включает быстрое редактирование.", "Press to toggle sketch mode. Hold for 250 ms to use Quick Edit."),BINDING_CODES],
   ["eraser",tr("Аппаратный ластик", "Pen eraser"),tr("Обратный наконечник стирает штрихи при касании, без зигзага.", "Flip your pen over and touch a stroke to erase it. No need to scribble it out.")],
-  ["nativeDiagnostics",tr("Диагностика Windows Native", "Windows Native diagnostics"),tr("Только на время записи отчёта: дополнительно проверить сигналы HID Windows. Для обычной работы достаточно Pointer Events.", "Include Windows HID signals when recording a diagnostic report. For everyday writing, Pointer Events is enough.")],
+  require('../features').nativePenPressure?require('../settings/native-pressure').diagnostics():['nativeDiagnostics','',''],
   ["pan",tr("Навигация двумя пальцами", "Two-finger pan"),tr("Перемещать холст вслед за двумя пальцами.", "Drag two fingers to move around the canvas.")],
   ["pinch",tr("Масштабирование", "Zoom"),tr("Сводить и разводить два пальца для изменения масштаба.", "Pinch or spread two fingers to zoom out or in.")],
   ["inertia",tr("Инерция жестов", "Gesture momentum"),tr("Продолжать перемещение и масштабирование после отпускания.", "Let the canvas keep moving or zooming briefly after you lift your fingers.")],

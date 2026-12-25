@@ -11,7 +11,8 @@ const PATHS = ['input.profile','input.lower','input.upper','pieMenu.huionFix',
   'beginnerMode','quickEditEnabled','newCanvasMode','canvasCursorStyle','appearance.accent',
   'appearance.baseInk','penDefaults.width','penDefaults.smoothing','menuSide'];
 if(features.nativePenPressure)PATHS.push('pressureSource');
-if(features.networkSettings)PATHS.push('onlineContentEnabled','tutorialSheetsAutoUpdate');
+if(features.networkSettings)PATHS.push('onlineContentEnabled');
+if(features.networkSettings&&features.developerTools)PATHS.push('tutorialSheetsAutoUpdate');
 const KEY = 'graphite:onboarding-draft:v1';
 
 // Only explicit choices belong in the local draft. Unedited values follow confirmed
@@ -20,6 +21,10 @@ class SetupDraft {
   constructor(base, saved, replay=false) {
     this.base=base; this.replay=replay; this.values={}; this.step=WELCOME; this.visited=0;
     if(!replay && saved?.version===1) {
+      // Round-trip hidden fields when resuming a different edition's draft.
+      // Never use these values as editable fields or commit them to settings.
+      this.hidden=Object.fromEntries(['pressureSource','tutorialSheetsAutoUpdate','onlineContentEnabled']
+        .filter(key=>!PATHS.includes(key)&&Object.hasOwn(saved.values||{},key)).map(key=>[key,saved.values[key]]));
       this.step=saved.step==='welcome'?WELCOME:Math.max(0,STEPS.indexOf(saved.step));
       this.visited=Math.max(0,this.step,STEPS.indexOf(saved.visited));
       this.edit(saved.values || {});
@@ -62,7 +67,7 @@ class SetupDraft {
     if('input.lower' in patch || 'pieMenu.huionFix' in patch) expected['input.profile']=this.base.input.profile;
     return {patch,expected};
   }
-  serialize() {return {version:1,step:this.step===WELCOME?'welcome':STEPS[this.step],visited:STEPS[this.visited],values:{...this.values}};}
+  serialize() {return {version:1,step:this.step===WELCOME?'welcome':STEPS[this.step],visited:STEPS[this.visited],values:{...this.hidden,...this.values}};}
 }
 
 function draftStorage(app) {

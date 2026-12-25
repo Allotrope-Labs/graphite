@@ -108,10 +108,11 @@ Use Bun **1.3.14** as pinned in `package.json`. The [profile definitions](../../
 | Command | Output | Content |
 | --- | --- | --- |
 | `bun run build` or `bun run build:release` | Repository root | `full`: the main desktop build, including optional network access, Windows Native, support, Welcome, the Hall of Fame, integrations and developer commands. |
+| `bun run build:community` | `dist/community/` | `community`: Pointer Events, personal calibration, Welcome, optional news and Hall of Fame. Only the manifest carries the support link. The separate [Community notes](../../editions/community/docs/reviewer-notes/README.md) use paths relative to the exported repository. |
 | `bun run build:offline` | `dist/offline/` | Bundled news and funding data, support UI, Native, Welcome and integrations. Omits the feed loader, network controls and remote Hall of Fame layer. External links can still open in a browser. |
 | `bun run build:minimal` | `dist/minimal/` | Also omits Native, funding UI and manifest link, tutorial installer and asset, developer commands and native Graph, Search, Backlinks, tag and Breadcrumbs adapters. Keeps the internal index and rename support. |
 
-The two `dist/` profiles are test builds, not a Community Edition. They use the same plugin ID, include `manifest.json`, `styles.css`, `main.js` and `engine-worker.js`, and leave the full build in place. Each uses the shared stylesheet. Test them one at a time in a disposable vault.
+Offline and minimal are test profiles. All four use the same plugin ID. Community filters the Full-only stylesheet sections. Test one profile at a time in a disposable vault. See [Dual Edition verification and release preparation](../DUAL-EDITION.md).
 
 ## Reproduce the checks
 

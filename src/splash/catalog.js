@@ -1,6 +1,8 @@
 const { tr, localized } = require("../../engine/i18n");
 const schema = require("../settings/schema");
 const features = require('../features');
+const community = require('../edition')==='community';
+const networkText = require('../content/network-text');
 
 // Ordered, offline release content. Updating this catalog never changes document
 // state; action execution belongs to the owning GraphiteView.
@@ -11,7 +13,7 @@ const baseCatalog = localized(() => ({
   newsTitle: tr("Новости Allotrope", "Allotrope news"),
   communityLabel: tr("Мы на связи", "Stay in touch"),
   comingSoon: tr("Скоро", "Coming soon"),
-  supportLabel: tr("Поддержать", "1-Click Support"),
+  supportLabel: features.fundingInterface ? require('./support-feedback').supportLabel() : '',
   banner: { asset: "banner", position: "center", light: null, dark: null },
   choices: [
     { id: "a4-grid", title: tr("Тетрадный лист", "Notebook page"), summary: tr("Лист с сеткой", "Grid paper"), icon: "canvas.notebook" },
@@ -21,7 +23,7 @@ const baseCatalog = localized(() => ({
     "1.1.0": { title: "Intent Hold", version: "1.1.0",
       intro: tr("Коснитесь холста и удерживайте перо на месте. Теперь Pie-menu может открыться, даже если после касания перестали поступать показания давления.", "Touch the canvas and hold the pen still. The Pie menu can now open even if pressure readings stop just after contact."),
       sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
-        tr("Intent Hold работает с Pointer Events и в режиме «Автоматически». Нажим при письме не меняется. В Windows Native компенсация отключена.", "Intent Hold works in Pointer Events and Automatic modes. Ink pressure stays the same. Windows Native uses its own pressure readings."),
+        features.nativePenPressure ? require('../settings/native-pressure').intentText() : tr('Intent Hold работает через Pointer Events. Нажим при письме не меняется.', 'Intent Hold uses Pointer Events. Ink pressure stays the same.'),
         tr("Если меню мешает ставить точки, уменьшите число пакетов компенсации в настройках Pie-menu. Значение 0 отключает Intent Hold.", "If the menu opens while you’re dotting letters, lower Compensation packets in the Pie menu settings. Set it to 0 to turn off Intent Hold."),
         tr("При наведении иконка Noti теперь поднимается прямо вверх.", "Noti’s icon now lifts straight up when you hover over it.")
       ] }] },
@@ -61,9 +63,8 @@ const baseCatalog = localized(() => ({
       intro: tr("На больших листах прокрутка, масштабирование и переходы по ссылкам стали плавнее.", "Scrolling, zooming and following ink links are smoother on large drawings."),
       sections: [{ title: tr("Что попробовать", "What to try"), items: [
         features.interactiveTutorial && tr("Откройте «Гайды и начало работы», чтобы добавить встроенный туториал Welcome. Он работает без интернета.", "Add the built-in Welcome tutorial under Guides & setup. It works offline."),
-        features.networkSettings && tr("В «Сетевых настройках» можно включить обновления новостей, сумм сборов и Зала славы.", "Choose whether to update news, funding totals and the Hall of Fame under Network settings."),
-        features.fundingInterface ? tr("В разделе «О плагине» доступны диаграмма сборов и лицензии.", "Open About to see funding progress and read the licences.")
-          : tr("В разделе «О плагине» доступны лицензии.", "Open About to read the licences.")
+        features.networkSettings && networkText().splash,
+        networkText().about
       ].filter(Boolean) }] },
     "0.21.1": { title: tr("Начало работы", "Getting started"), version: "0.21.1",
       intro: tr("При первом запуске приветствие появится после короткой паузы.", "The first welcome screen appears after a short pause."),
@@ -125,7 +126,7 @@ const baseCatalog = localized(() => ({
       ] }
   },
   community: [
-    { id: "github", label: "GitHub", icon: "brand.github", href: "https://github.com/Allotrope-Labs/graphite" },
+    { id: "github", label: "GitHub", icon: "brand.github", href: community ? "https://github.com/Allotrope-Labs/graphite-community" : "https://github.com/Allotrope-Labs/graphite" },
     { id: "discord", label: "Discord", icon: "brand.discord", href: "https://discord.gg/YRmB8wxTX" },
     { id: "telegram", label: "Telegram", icon: "brand.telegram", href: "https://t.me/AllotropeLabs" }
   ],
@@ -141,7 +142,8 @@ function catalogFor(feed) {
     releases[id] = { title: translate(entry.title), version: entry.version, intro: translate(entry.intro),
       sections: (entry.sections || []).map(section => ({ title: translate(section.title), items: section.items.map(translate) })) };
   }
-  const news = feed.news.map(item => ({ ...item, title: translate(item.title), summary: translate(item.summary) }));
+  // The embedded catalog can also be displayed directly before cache restore.
+  const news = feed.news.filter(item=>allowedNewsAction(item.action)).map(item => ({ ...item, title: translate(item.title), summary: translate(item.summary) }));
   return { ...base, news, releases };
 }
 const catalog = localized(() => catalogFor(require('../../resources/data/news.json')));
@@ -151,7 +153,11 @@ function externalHref(value) {
   try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password ? url.href : null; }
   catch { return null; }
 }
+function allowedNewsAction(action){
+  return action?.type==='settings'||action?.type==='release'||(!community&&action?.type==='external');
+}
 function normalizeAction(action, releases) {
+  if(!allowedNewsAction(action))return null;
   if (action?.type === "release" && typeof action.releaseId === 'string' && Object.hasOwn(releases, action.releaseId)) return { type: "release", releaseId: action.releaseId };
   if (action?.type === "settings" && schema.CATEGORIES.some(category => category.id === action.category)) return { type: "settings", category: action.category };
   const href = action?.type === "external" && externalHref(action.href);
@@ -191,7 +197,7 @@ function normalizeCatalog(raw = catalog()) {
   for (const id of ['community', 'wizard-cat', '1.0.2']) {
     if (result.releases[id]) result.releases[id].community = links;
   }
-  result.support = raw.support && externalHref(raw.support.href) ? {
+  result.support = features.fundingInterface && raw.support && externalHref(raw.support.href) ? {
     label: text(raw.support.label) || result.supportLabel, icon: text(raw.support.icon) || "support", href: externalHref(raw.support.href),
     wordmark: Array.isArray(raw.support.wordmark) && raw.support.wordmark.length === 2 && raw.support.wordmark.every(part => text(part)) ? raw.support.wordmark.map(text) : null
   } : null;
@@ -199,4 +205,4 @@ function normalizeCatalog(raw = catalog()) {
 }
 
 module.exports = { get SPLASH_CATALOG() { return catalog(); }, get builtinReleases() { return baseCatalog().releases; },
-  catalogFor, normalizeCatalog, normalizeAction, externalHref };
+  catalogFor, normalizeCatalog, normalizeAction, allowedNewsAction, externalHref };

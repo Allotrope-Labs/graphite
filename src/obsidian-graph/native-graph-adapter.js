@@ -7,6 +7,7 @@ class NativeGraphAdapter {
     this.linksFor = linksFor;
     this.app = app; this.index = index; this.matchers = matchers;
     this.restore = []; this.engines = new Map(); this.watchers = new Map(); this.events = []; this.closed = false;
+    this.bannerViews = new Set();
     this.status = tr("Ожидание Graph", "Waiting for Graph view");
   }
   wrap(object, name, make, restorers = this.restore) {
@@ -29,10 +30,23 @@ class NativeGraphAdapter {
   }
   discover() {
     if (this.closed) return;
+    const visible = new Set(), banners = this.app.plugins?.plugins?.['graph-banner']?.graphViews;
     for (const type of ["graph", "localgraph"]) for (const leaf of this.app.workspace.getLeavesOfType(type)) {
-      this.watch(leaf.view);
+      if (leaf.view) visible.add(leaf.view);
     }
-    for (const instance of this.app.plugins?.plugins?.["graph-banner"]?.graphViews || []) this.watch(instance.leaf?.view);
+    // Graph Banner keeps detached local graph leaves. A disabled banner may
+    // disappear without destroying its renderer, or rejoin the workspace.
+    const next = new Set();
+    if (typeof banners?.[Symbol.iterator] === 'function') for (const item of banners) {
+      const view = item?.leaf?.view;
+      if (view && !view.renderer?.destroyed) next.add(view);
+    }
+    for (const view of this.bannerViews) if (!next.has(view) && !visible.has(view)) {
+      this.unwatch(view);
+      for (const [engine, state] of this.engines) if (state.view === view) this.release(engine);
+    }
+    this.bannerViews = next;
+    for (const view of new Set([...visible,...next])) this.watch(view);
   }
   watch(view) {
     if (!view || this.closed) return;
@@ -41,7 +55,7 @@ class NativeGraphAdapter {
     const adapter = this, restore = [];this.watchers.set(view, restore);
     for (const name of ["onOpen", "onload", "setState"]) this.wrap(view, name, original => function(...args) {
       const result = original.apply(this, args);
-      if (result?.then) result.then(() => { if (!adapter.closed) adapter.attach(view); }).catch(() => {});
+      if (result?.then) result.then(() => { if (adapter.watchers.get(view) === restore) adapter.attach(view); }).catch(() => {});
       adapter.attach(view); return result;
     }, restore);
     this.wrap(view, "onClose", original => function(...args) { adapter.unwatch(view);return original.apply(this, args); }, restore);
@@ -142,7 +156,9 @@ class NativeGraphAdapter {
     state.decorator.close();for (const restore of state.restore.reverse()) restore();this.engines.delete(engine);
   }
   close() {
+    if(this.closed)return;
     this.closed = true; clearTimeout(this.timer);
+    this.bannerViews.clear();
     for (const [owner, event] of this.events) owner.offref(event);
     const engines = [...this.engines.keys()];
     for (const engine of engines) this.release(engine);

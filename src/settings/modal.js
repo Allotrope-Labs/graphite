@@ -193,7 +193,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
               this.disposables.push(this.bindingControl);
             } else if(d.id!=='input.upper')this.addControl(fields,d);
           }
-          if(category==='network'&&require('../features').interactiveTutorial)this.tutorialUpdates=require('./network').mountTutorialUpdates(this,fields);
+          if(category==='network'&&require('../features').interactiveTutorial&&require('../features').developerTools)this.tutorialUpdates=require('./network').mountTutorialUpdates(this,fields);
         }
         if(category==='appearance'&&id==='paper')this.mountPaper(group);
         if(category==='controls' && id==='touch') this.touchGroup=group;
@@ -287,7 +287,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       } else if(id!=="calibration")this.groupControls(panel,id);
       if (id === "alternative") this.mountAlternative(panel);
       if (id === "calibration") this.mountCalibration(panel);
-      if (id === "system" && require('../features').nativePenPressure) this.mountHardware(panel);
+      if (id === "system" && require('../features').nativePenPressure) require('./native-pressure').mountHardware(this,panel);
       if (id === 'storage') this.storagePanel=require('../storage/panel').mountStorage(this,panel);
       if (id === "vdb") this.mountVdb(panel);
       if(id!=="alternative"&&id!=='guides')this.writeButton(panel,tr("Сбросить параметры раздела", "Reset this section"),() => this.resetCategory(id),"graphite-settings-reset is-quiet");
@@ -427,8 +427,8 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         bindingSearch(this.store.value.input),
         require('./guides').replaySearch,
         ...(require('../features').interactiveTutorial?[require('./guides').tutorialSearch]:[]),
-        ...(require('../features').interactiveTutorial&&require('../features').networkSettings?[require('./network').tutorialUpdates]:[]),
-        ...(require('../features').fundingInterface?[{id:'support',category:'about',label:tr('Поддержать Allotrope','Support Allotrope'),description:'About Lava.top',keywords:tr('о плагине сборы пожертвования','funding donations')}]:[]),
+        ...(require('../features').interactiveTutorial&&require('../features').networkSettings&&require('../features').developerTools?[require('./network').tutorialUpdates]:[]),
+        ...(require('../features').fundingInterface?[require('../content/network-text')().search]:[]),
         {id:'licenses',category:'about',label:tr('Лицензии и сторонние компоненты','Licenses and third-party notices'),description:'About Graphite AGPL Detexify ODbL Feather MIT Hershey $P+'},
         ...require('../storage/panel').storageSearch,
         {id:"pieLayout",category:"pie",label:tr("Раскладка Pie 6 / 8", "Pie menu layout · 6 or 8 sectors"),description:tr("слоты страницы переставить", "slots pages rearrange move tools scissors paperclip split tool spacing highlighter whisper ink comment pen")},
@@ -448,7 +448,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         const button=this.button(this.results,label,() => {
           this.selectCategory(item.category); this.results.hidden = true;
           if(item.category==='about'){
-            const target=this.panels.get('about').querySelector(item.id==='support'?'.graphite-about-support':'summary');
+            const target=this.panels.get('about').querySelector(item.selector||'summary');
             target.scrollIntoView?.({block:'center'});target.focus();return;
           }
           if(item.category==='storage'&&this.storagePanel){
@@ -582,34 +582,6 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
       ],()=>{old.remove();this.calibrationTransition=null;this.calibrationTransitionDepth=0;});
     }
     finishCalibrationTransition() { if(this.calibrationViewport)finishMenuPageTransition(this.calibrationViewport); }
-    mountHardware(panel) {
-      this.el("p",panel,"graphite-settings-help",this.store.deviceStorage.label);
-      this.hardwareStatus = this.el("pre",panel,"graphite-settings-diagnostics");
-      let source;
-      const display = value => {
-        const view=this.targetView,actual=view?.inkPressure?.history?.at(-1)?.source || view?.pieMenu?.lastPressureSource || "pointer";
-        const sources=schema.SETTINGS_BY_ID.get('pressureSource').options;
-        this.hardwareStatus.textContent=tr("Выбрано: {0}\nФактический источник последнего контакта: {1}{2}\n", "Selected: {0}\nPressure source on last contact: {1}{2}\n", sources[this.store.confirmed.pressureSource], sources[actual] || sources.pointer, view?.pendingHardware ? tr("\nИзменение ожидает завершения контакта.", "\nChanges will take effect when you lift your pen.") : "")+(value ? tr("Windows helper: {0}\nУстройств: {1}\nДавление: {2}{3}", "Windows helper: {0}\nDevices: {1}\nPressure: {2}{3}", value.status, value.devices ?? "—", value.receivedPressure ? tr("получено", "received") : tr("ожидание", "waiting"), value.error ? `\n${value.error}` : "") : tr("Windows native недоступен. Используются Pointer Events.", "Windows Native is unavailable. Using Pointer Events instead."));
-      };
-      this.updateHardwareStatus=()=>{
-        const next=this.plugin.getPenPressureSource();
-        if(next!==source){this.unsubscribeHardware?.();source=next;this.unsubscribeHardware=source?.subscribeStatus(display);}
-        reconnect.disabled=!source;display(source?.getDiagnostics?.());
-      };
-      const reconnect=this.button(panel,tr("Переподключить helper", "Reconnect helper"),() => {
-        const retry=()=>{
-          if(this.closed)return;
-          this.updateHardwareStatus();if(!source)return;
-          if(this.piePanel?.testPointerId!=null||this.piePanel?.testPie?.isActive||this.app.workspace.getLeavesOfType("graphite-canvas").some(leaf=>leaf.view?.settingsContactBusy?.())){this.reconnectTimer=this.ownerWin.setTimeout(retry,80);return;}
-          source?.stop();source?.queueStart();this.updateHardwareStatus();
-        };
-        this.ownerWin.clearTimeout(this.reconnectTimer);retry();
-      });
-      this.updateHardwareStatus();
-      if(require('../features').developerTools)this.button(panel,tr("Диагностика ввода (15 секунд)", "Run input diagnostics (15 seconds)"),() => {
-        const command = this.plugin.inputDiagnosticCommand;this.afterClose=command;this.close();
-      });
-    }
     mountPaper(panel) {
       const description=this.el("p",panel,"graphite-settings-help"),buttons=[];
       if (this.targetView) for (const mode of ["a4-grid","free-dots"]) buttons.push(this.button(panel,mode === "a4-grid" ? tr("Текущий: сетка", "Use grid paper here") : tr("Текущий: свободное полотно", "Use freeform canvas here"),async () => {
@@ -669,7 +641,7 @@ function createSettingsModal(Modal,Setting,setIcon,Scope) {
         finally{if(!this.closed){apply.disabled=false;this.refresh();}}
       });
       apply.disabled = !this.targetView;
-      this.el("pre",panel,"graphite-settings-diagnostics",JSON.stringify({schema:this.store.confirmed.settingsVersion,document:[6,7],grph:['1.0','1.1'],fieldProfile:1,legacyFieldDefaults:this.store.confirmed.legacyFieldDefaults},null,2));
+      if(require('../features').developerTools)this.el("pre",panel,"graphite-settings-diagnostics",JSON.stringify({schema:this.store.confirmed.settingsVersion,document:[6,7],grph:['1.0','1.1'],fieldProfile:1,legacyFieldDefaults:this.store.confirmed.legacyFieldDefaults},null,2));
     }
     resetCategory(category) {
       const patch = Object.fromEntries(schema.SETTINGS.filter(item => item.category === category &&

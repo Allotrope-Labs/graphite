@@ -1,4 +1,5 @@
 const features=require('../features');
+const feedNames=Object.freeze([...(features.onlineNews?['news']:[]),...(features.remoteFounders?['founders']:[]),...(features.fundingInterface?['funding']:[])]);
 
 function startFeeds(plugin){
   const {app}=plugin;
@@ -12,7 +13,7 @@ function startFeeds(plugin){
     resource.setEnabled(plugin.settings.onlineContentEnabled);
     return resource;
   }
-  if(features.fundingInterface)plugin.funding=feed('funding',require('../../resources/data/funding.json'),require('./funding').readFunding);
+  if(features.fundingInterface)require('./funding').start(plugin,feed);
   if(features.remoteFounders){
     const {readFounders,founderStrokes}=require('./founders');
     plugin.founders=feed('founders',require('../../resources/data/founders.json'),readFounders,founderStrokes);
@@ -24,4 +25,4 @@ function startFeeds(plugin){
     });
   }
 }
-module.exports={startFeeds};
+module.exports={startFeeds,feedNames};

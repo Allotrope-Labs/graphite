@@ -13,7 +13,7 @@ const ICONS = Object.freeze({
   "action.details": { name: "chevron-right", path: "m9 6 6 6-6 6" },
   "action.external": { name: "external-link", path: "M15 3h6v6M21 3l-9 9M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" },
   "action.close": { name: "x", path: "m6 6 12 12M6 18 18 6" },
-  support: { name: "heart", path: "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z" },
+  ...(require('../features').fundingInterface?{support:require('./support-feedback').heart}:{}),
   ...Object.fromEntries(Object.entries(BRAND_PATHS).map(([name, path]) => [`brand.${name}`, { path, brand: true }]))
 });
 function splashIcon(parent, key, setIcon) {

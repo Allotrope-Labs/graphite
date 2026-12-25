@@ -42,4 +42,21 @@ function registerDiagnostics(plugin,register,canvasCommand,Modal,Notice){
   register({id:'diagnose-pen-input',name:tr('Отладка: диагностика кнопки пера (15 секунд)','Debug: Test pen buttons (15 seconds)'),checkCallback:canvasCommand(()=>plugin.inputDiagnosticCommand())});
   register({id:'trace-input',name:tr('Отладка: подробная трассировка ввода (15 секунд)','Debug: Record a detailed input trace (15 seconds)'),checkCallback:canvasCommand(()=>plugin.inputDiagnosticCommand(true))});
 }
-module.exports={registerDiagnostics};
+function recordCommand(){
+  return ['record-default-symbols',tr('Отладка: записать встроенную базу символов','Debug: Record the built-in symbol library'),true];
+}
+const libraryRecording={
+  symbols:require('../engine/symbol-catalog').ALL_SYMBOLS,minimum:10,key:'debugSamples',source:'recorded',filename:'default_templates.json',
+  heading(el){
+    el.createEl('h2',{text:tr('Запись встроенной базы Graphite','Record the built-in Graphite symbol library')});
+    el.createEl('p',{text:tr('Запишите 10–20 живых примеров каждого знака. Экспорт создаст JSON для default_templates.json; векторные заготовки не считаются записями пера.', 'Draw 10–20 examples of each symbol by hand. Export them as JSON for default_templates.json. Vector templates don’t count as pen samples.')});
+  }
+};
+function recordingControls(modal,group,actions){
+  modal.button(actions, tr('Записать события','Record input'),()=>{
+    modal.afterClose=()=>modal.plugin.inputDiagnosticCommand(true);
+    modal.close();
+  });
+  modal.el('p',group,'graphite-settings-help',tr('Проверки проходят в тестовом поле. Запись закроет настройки и соберёт события на активном холсте за 15 секунд.', 'Try your pen or touchscreen on the test pad. Recording closes settings and captures 15 seconds of input on the active canvas.'));
+}
+module.exports={registerDiagnostics,recordCommand,libraryRecording,recordingControls};

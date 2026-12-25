@@ -26,12 +26,13 @@ function readNews(raw) {
   }
   const available = {...splash.builtinReleases,...releases};
   for (const item of raw.news) {
+    if(item?.action?.type==='external'&&!splash.allowedNewsAction(item.action))continue;
     const id = item?.id, title = copy(item?.title), action = splash.normalizeAction(item?.action,available);
     if (!validId(id) || seen.has(id) || !title || !action) return null;
     seen.add(id);
     const icon = ['news.appearance','news.pie'].includes(item.icon) ? item.icon : 'news.release';
     news.push({id,version:text(item.version),title,summary:copy(item.summary,1024),icon,action});
   }
-  return {schemaVersion:1,revision:raw.revision,news,releases};
+  return news.length ? {schemaVersion:1,revision:raw.revision,news,releases} : null;
 }
 module.exports = {readNews,catalog:splash.catalogFor,MAX_NEWS};

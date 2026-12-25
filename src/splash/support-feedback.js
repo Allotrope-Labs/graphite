@@ -66,4 +66,19 @@ class SupportFeedback {
   }
   destroy() { this.cancel(); this.destroyed = true; this.session.listeners.delete(this.sessionHandler); }
 }
-module.exports = { SupportFeedback, SUPPORT_BEAT_MS, SUPPORT_PAUSE_MS, supportSessionFor };
+function supportLabel(){return require('../../engine/i18n').tr('Поддержать','1-Click Support');}
+function mountSupport(screen,footer,catalog){
+  const link=screen.link(footer,'graphite-splash-support',catalog.support.href,`${catalog.supportLabel} · ${catalog.support.label}`,
+    event=>screen.supportFeedback.activate(event));
+  const label=screen.el('span',link,'graphite-splash-support-label');
+  const heart=screen.el('span',label,'graphite-splash-support-heart');
+  screen.icon(heart,catalog.support.icon);screen.el('span',label,'',catalog.supportLabel);
+  if(catalog.support.wordmark){
+    const badge=screen.el('span',link,'graphite-splash-lavatop');
+    screen.el('span',badge,'graphite-splash-lava',catalog.support.wordmark[0]);
+    screen.el('span',badge,'graphite-splash-top',catalog.support.wordmark[1]);
+  }else screen.el('span',link,'graphite-splash-support-service',catalog.support.label);
+  return new SupportFeedback(link,heart,{motionQuery:screen.motionQuery,session:screen.supportSession,onError:screen.onError});
+}
+const heart={name:'heart',path:'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z'};
+module.exports = { SupportFeedback, SUPPORT_BEAT_MS, SUPPORT_PAUSE_MS, supportSessionFor, mountSupport, supportLabel, heart };
