@@ -21638,6 +21638,8 @@ var require_ellipse_motion = __commonJS((exports2, module2) => {
 // src/canvas-cursor.js
 var require_canvas_cursor = __commonJS((exports2, module2) => {
   var CURSOR_ANCHOR_MS = 80;
+  var PEN_LIFT_MOUSE_MS = 16;
+  var MOUSE_HANDOFF_MS = 550;
   var RAW_MOTION_DEFAULT_MS = 16;
   var RAW_MOTION_MIN_MS = 10;
   var RAW_MOTION_MAX_MS = 24;
@@ -21665,6 +21667,9 @@ var require_canvas_cursor = __commonJS((exports2, module2) => {
       this.frame = null;
       this.outOfRange = false;
       this.rawMotion = null;
+      this.penLiftAt = -Infinity;
+      this.windowsHandoff = options.windowsHandoff;
+      this.handoffFrame = null;
       this.suspended = false;
       this.setStyle(options.style);
       this.bounds = null;
@@ -21722,6 +21727,14 @@ var require_canvas_cursor = __commonJS((exports2, module2) => {
     move(event) {
       if (event.isPrimary === false)
         return;
+      if (event.pointerType === "mouse") {
+        const sinceLift = event.timeStamp - this.penLiftAt;
+        if (!event.buttons && sinceLift >= 0 && sinceLift < PEN_LIFT_MOUSE_MS && (event.type === "pointerrawupdate" || event.type === "pointermove" || event.type === "pointerover"))
+          return;
+        this.penLiftAt = -Infinity;
+      }
+      if (this.handoffFrame !== null)
+        this.stopMouseHandoff();
       if (event.target?.closest?.('[data-graphite-ui],foreignObject,button,input,a,[role="button"]')) {
         this.hide();
         return;
@@ -21749,6 +21762,8 @@ var require_canvas_cursor = __commonJS((exports2, module2) => {
       }
       const panning = this.isPanning(event);
       const time = Number.isFinite(event.timeStamp) ? event.timeStamp : this.win.performance.now();
+      if (event.pointerType === "pen" && event.type === "pointerup")
+        this.penLiftAt = time;
       const recent = this.last?.pointerId === event.pointerId && this.last.pointerType === event.pointerType && !this.outOfRange && time - this.last.t < CURSOR_ANCHOR_MS;
       if (recent && (event.type === "pointerover" || panning && (event.type === "pointerdown" || event.type === "pointerup" || event.button === 2)))
         return;
@@ -21836,9 +21851,52 @@ var require_canvas_cursor = __commonJS((exports2, module2) => {
       if (this.last.pointerType === "pen" && event.relatedTarget === null && this.containsPoint(event)) {
         this.outOfRange = true;
         this.rawMotion = null;
+        if (this.windowsHandoff)
+          this.startMouseHandoff(event);
         return;
       }
       this.hide();
+    }
+    startMouseHandoff(event) {
+      if (this.handoffFrame !== null || this.suspended || this.native || this.style === "none" || !Number.isFinite(event.screenX) || !Number.isFinite(event.screenY) || !this.doc.hasFocus())
+        return;
+      const win = this.win, until = win.performance.now() + MOUSE_HANDOFF_MS;
+      try {
+        const screen = win.require("@electron/remote").screen;
+        const zoom = win.require("electron").webFrame.getZoomFactor();
+        const left = event.screenX - event.clientX * zoom, top = event.screenY - event.clientY * zoom;
+        let previous = screen.getCursorScreenPoint();
+        const follow = () => {
+          this.handoffFrame = null;
+          const now = win.performance.now();
+          if (now >= until || !this.outOfRange || this.suspended || this.native || this.style === "none" || !this.doc.hasFocus() || this.isSuppressed())
+            return;
+          let point;
+          try {
+            point = screen.getCursorScreenPoint();
+          } catch {
+            return;
+          }
+          if (point.x !== previous.x || point.y !== previous.y) {
+            previous = point;
+            const x = (point.x - left) / zoom, y = (point.y - top) / zoom;
+            if (!this.containsPoint({ clientX: x, clientY: y })) {
+              this.hide();
+              return;
+            }
+            this.target = { x, y };
+            this.recovery = null;
+            this.paint(now);
+          }
+          this.handoffFrame = win.requestAnimationFrame(follow);
+        };
+        this.handoffFrame = win.requestAnimationFrame(follow);
+      } catch {}
+    }
+    stopMouseHandoff() {
+      if (this.handoffFrame !== null)
+        this.win.cancelAnimationFrame(this.handoffFrame);
+      this.handoffFrame = null;
     }
     cancelRecovery() {
       if (this.frame !== null)
@@ -21847,9 +21905,11 @@ var require_canvas_cursor = __commonJS((exports2, module2) => {
       this.recovery = null;
     }
     hide() {
+      this.stopMouseHandoff();
       this.cancelRecovery();
       this.element.hidden = true;
       this.last = this.target = this.position = null;
+      this.penLiftAt = -Infinity;
       this.outOfRange = false;
       this.rawMotion = null;
       this.bounds = null;
@@ -63737,6 +63797,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.canvasCursor?.destroy();
     this.canvasCursor = new CanvasCursor(this.scrollEl, {
       style: this.preferences?.canvasCursorStyle || this.plugin?.settings?.canvasCursorStyle,
+      windowsHandoff: Platform?.isWin,
       motionQuery: this.motionQuery,
       isSuppressed: () => this.inputBlocked() || this.pieMenu?.isPresenting || this.pressMode === "pie",
       isPanning: (event) => Boolean(this.panState) || this.isPanPointer(event)

@@ -1,4 +1,6 @@
 const CURSOR_ANCHOR_MS = 80;
+const PEN_LIFT_MOUSE_MS = 16;
+const MOUSE_HANDOFF_MS = 550;
 const RAW_MOTION_DEFAULT_MS = 16;
 const RAW_MOTION_MIN_MS = 10;
 const RAW_MOTION_MAX_MS = 24;
@@ -28,6 +30,9 @@ class CanvasCursor {
     this.frame = null;
     this.outOfRange = false;
     this.rawMotion = null;
+    this.penLiftAt = -Infinity;
+    this.windowsHandoff = options.windowsHandoff;
+    this.handoffFrame = null;
     this.suspended = false;
     this.setStyle(options.style);
     this.bounds = null;
@@ -76,6 +81,16 @@ class CanvasCursor {
 
   move(event) {
     if (event.isPrimary === false) return;
+    // On Windows a pen lift can replay the parked mouse as a raw/move pair
+    // 4–6 ms later, even after the next pen hover. Compare input timestamps:
+    // committing the stroke can delay delivery of both packets by a frame.
+    if (event.pointerType === "mouse") {
+      const sinceLift = event.timeStamp - this.penLiftAt;
+      if (!event.buttons && sinceLift >= 0 && sinceLift < PEN_LIFT_MOUSE_MS &&
+          (event.type === "pointerrawupdate" || event.type === "pointermove" || event.type === "pointerover")) return;
+      this.penLiftAt = -Infinity;
+    }
+    if (this.handoffFrame !== null) this.stopMouseHandoff();
     if (event.target?.closest?.('[data-graphite-ui],foreignObject,button,input,a,[role="button"]')) { this.hide(); return; }
     if (event.pointerType !== "pen" && event.pointerType !== "mouse") {
       this.hide();
@@ -103,6 +118,7 @@ class CanvasCursor {
     }
     const panning = this.isPanning(event);
     const time = Number.isFinite(event.timeStamp) ? event.timeStamp : this.win.performance.now();
+    if (event.pointerType === "pen" && event.type === "pointerup") this.penLiftAt = time;
     const recent = this.last?.pointerId === event.pointerId && this.last.pointerType === event.pointerType &&
       !this.outOfRange && time - this.last.t < CURSOR_ANCHOR_MS;
     // Capture changes and button packets can repeat an older screen position
@@ -189,9 +205,51 @@ class CanvasCursor {
       // Retain its position for reacquisition, even if Windows assigns a new ID.
       this.outOfRange = true;
       this.rawMotion = null;
+      if (this.windowsHandoff) this.startMouseHandoff(event);
       return;
     }
     this.hide();
+  }
+
+  // Windows can withhold DOM mouse motion for ~500 ms after pen range loss.
+  // Only bridge that gap, never tip-up during writing. Use the exit point to
+  // map Electron screen DIPs to this window's CSS pixels, including popouts.
+  startMouseHandoff(event) {
+    if (this.handoffFrame !== null || this.suspended || this.native || this.style === 'none' ||
+        !Number.isFinite(event.screenX) || !Number.isFinite(event.screenY) || !this.doc.hasFocus()) return;
+    const win = this.win, until = win.performance.now() + MOUSE_HANDOFF_MS;
+    try {
+      const screen = win.require('@electron/remote').screen;
+      const zoom = win.require('electron').webFrame.getZoomFactor();
+      const left = event.screenX - event.clientX * zoom, top = event.screenY - event.clientY * zoom;
+      // Don't jump to a parked mouse when the writer merely lifts the pen.
+      let previous = screen.getCursorScreenPoint();
+      const follow = () => {
+        this.handoffFrame = null;
+        const now = win.performance.now();
+        if (now >= until || !this.outOfRange || this.suspended || this.native || this.style === 'none' ||
+            !this.doc.hasFocus() || this.isSuppressed()) return;
+        let point;
+        try { point = screen.getCursorScreenPoint(); } catch { return; }
+        if (point.x !== previous.x || point.y !== previous.y) {
+          previous = point;
+          const x = (point.x - left) / zoom, y = (point.y - top) / zoom;
+          if (!this.containsPoint({clientX:x,clientY:y})) { this.hide(); return; }
+          // This is visual feedback only. Keep real pointer IDs, timestamps
+          // and raw motion ownership for the next input event.
+          this.target = {x,y};
+          this.recovery = null;
+          this.paint(now);
+        }
+        this.handoffFrame = win.requestAnimationFrame(follow);
+      };
+      this.handoffFrame = win.requestAnimationFrame(follow);
+    } catch { /* Electron screen access is optional; normal input still works. */ }
+  }
+
+  stopMouseHandoff() {
+    if (this.handoffFrame !== null) this.win.cancelAnimationFrame(this.handoffFrame);
+    this.handoffFrame = null;
   }
 
   cancelRecovery() {
@@ -201,9 +259,11 @@ class CanvasCursor {
   }
 
   hide() {
+    this.stopMouseHandoff();
     this.cancelRecovery();
     this.element.hidden = true;
     this.last = this.target = this.position = null;
+    this.penLiftAt = -Infinity;
     this.outOfRange = false;
     this.rawMotion = null;
     this.bounds = null;

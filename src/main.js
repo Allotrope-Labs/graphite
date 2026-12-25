@@ -746,6 +746,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.canvasCursor?.destroy();
     this.canvasCursor = new CanvasCursor(this.scrollEl, {
       style:this.preferences?.canvasCursorStyle || this.plugin?.settings?.canvasCursorStyle,
+      windowsHandoff: Platform?.isWin,
       motionQuery:this.motionQuery,
       isSuppressed:()=>this.inputBlocked() || this.pieMenu?.isPresenting || this.pressMode==='pie',
       isPanning:event => Boolean(this.panState) || this.isPanPointer(event)

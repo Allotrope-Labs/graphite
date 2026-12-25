@@ -13636,6 +13636,88 @@ describe("canvas cursor recovery", () => {
     cursor.destroy();
   });
 
+  test("the parked mouse position reported just after pen lift never owns a frame", () => {
+    const mouse = {pointerType:"mouse",pointerId:1,button:-1};
+    for (const delay of [8,24]) {
+      const {cursor,send,tick,advance} = cursorHarness({autoFrame:false});
+      send("pointerover",139,327,mouse);tick(16);
+      send("pointerrawupdate",554,184,{buttons:1,pressure:.2});tick(16);
+      send("pointerup",554,184,{button:0,timeStamp:100});
+      // Huion: the pair is generated 4–6 ms after lift, but stroke commit
+      // can delay delivery until after a newer pen hover has arrived.
+      advance(delay);
+      const hover = send("pointerrawupdate",555,185,{timeStamp:delay===8 ? 106 : 118});
+      send("pointerrawupdate",139,327,{...mouse,timeStamp:106.2});
+      send("pointermove",139,327,{...mouse,timeStamp:106.2});
+      tick(1);
+      expect(cursor.element.style.transform).toBe("translate3d(543px, 173px, 0)");
+      expect(cursor.hasRecentRawMotion(hover)).toBe(true);
+      send("pointerrawupdate",556,186,{timeStamp:120});tick(6);
+      expect(cursor.element.style.transform).toBe("translate3d(544px, 174px, 0)");
+      send("pointermove",140,328,{...mouse,timeStamp:128});tick(6);
+      expect(cursor.position).toEqual({x:140,y:328});
+      cursor.destroy();
+    }
+  });
+
+  test("a real mouse press takes control immediately after pen lift", () => {
+    const {cursor,send,advance} = cursorHarness();
+    send("pointerup",554,184,{button:0});advance(4);
+    const mouse = {pointerType:"mouse",pointerId:1,button:0};
+    send("pointerdown",139,327,{...mouse,buttons:1});
+    expect(cursor.position).toEqual({x:139,y:327});
+    send("pointerup",140,328,mouse);
+    send("pointermove",142,330,{...mouse,button:-1});
+    expect(cursor.position).toEqual({x:142,y:330});
+    cursor.destroy();
+  });
+
+  test("Windows mouse movement is visible during the half-second gap after pen range loss", () => {
+    const {cursor,doc,send,tick,frames} = cursorHarness({windowsHandoff:true,autoFrame:false});
+    let mouse = {x:500,y:700}, reads = 0;
+    doc.hasFocus = () => true;
+    doc.defaultView.require = name => name === 'electron' ? {webFrame:{getZoomFactor:()=>1.25}}
+      : {screen:{getCursorScreenPoint:()=>{reads++;return mouse;}}};
+    // Window origin (-200, 100) on a secondary display.
+    send('pointerdown',400,200,{buttons:1});tick(8);
+    send('pointerup',400,200);tick(8);
+    expect(reads).toBe(0);
+    send('pointerout',400,200,{relatedTarget:null,screenX:300,screenY:350});tick(8);
+    expect(cursor.position).toEqual({x:400,y:200});
+    mouse = {x:450,y:650};tick(8);
+    expect(cursor.element.style.transform).toBe('translate3d(508px, 428px, 0)');
+    mouse = {x:425,y:625};tick(8);
+    expect(cursor.position).toEqual({x:500,y:420});
+    const count = reads;
+    send('pointerrawupdate',490,399,{pointerType:'mouse',pointerId:1});tick(8);
+    expect(cursor.position).toEqual({x:490,y:399});
+    expect(reads).toBe(count);expect(frames.size).toBe(0);
+    cursor.destroy();
+  });
+
+  test("Windows mouse handoff ends on pen return, timeout, blur or loss of screen access", () => {
+    for (const end of ['pen','timeout','blur','error','destroy']) {
+      const {cursor,doc,send,tick,frames} = cursorHarness({windowsHandoff:true,autoFrame:false});
+      doc.hasFocus = () => true;
+      let fail = false;
+      doc.defaultView.require = () => ({webFrame:{getZoomFactor:()=>1},screen:{getCursorScreenPoint(){
+        if (fail) throw Error('window closed');
+        return {x:450,y:300};
+      }}});
+      send('pointermove',100,100);tick(8);
+      send('pointerout',100,100,{relatedTarget:null,screenX:100,screenY:100});
+      expect(frames.size).toBe(1);
+      if (end==='pen') send('pointerrawupdate',103,104,{pointerId:12});
+      if (end==='blur') send('blur');
+      if (end==='destroy') cursor.destroy();
+      if (end==='error') fail = true;
+      tick(end==='timeout'?600:8);
+      expect(frames.size).toBe(0);
+      if (end==='pen') expect(cursor.position).toEqual({x:103,y:104});
+      if (end!=='destroy') cursor.destroy();
+    }
+  });
+
   test("regular motion takes over after a short raw gap without interpolating an in-range pen", () => {
     for (const [period, fallback] of [[4, 12], [8, 18], [16, 24]]) {
       const {cursor, send, advance, frames} = cursorHarness();
