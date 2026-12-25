@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.4] - 2026-12-25
+
+- [Sketch mode](RELEASE-1.0.4.md) keeps slow and medium-paced hatching as ink and recognizes short, quick scratch-out gestures. Regular writing mode is unchanged.
+- On Windows, the cursor no longer jumps to the parked mouse position on pen lift. It follows the mouse sooner when the pen leaves tablet range.
+- Illustrated Quick Guides are available in [English](QUICK_GUIDE.md) and [Russian](QUICK_GUIDE.ru.md).
+
 ## [1.0.3] - 2026-12-24
 
 - [Wave selection](RELEASE-1.0.3.md) follows the nearest line more closely, keeps dots, crossbars and punctuation with the text, and includes hatching inside hand-drawn outlines.

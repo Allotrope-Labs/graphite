@@ -45612,6 +45612,15 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "1.0.4": {
+        title: tr("Штриховка в режиме эскиза", "Hatching in Sketch mode"),
+        version: "1.0.4",
+        intro: tr("Штрихуйте в медленном или среднем темпе. Чтобы включить ластик, быстро проведите пером туда и обратно несколько раз.", "Shade at a slow or moderate pace. To erase, move the pen quickly back and forth a few times."),
+        sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+          tr("В режиме эскиза ластик лучше распознаёт короткие быстрые зигзаги. В обычном режиме жест работает как раньше.", "Sketch mode recognizes short, quick scratch-outs more reliably. The gesture works as before in regular writing mode."),
+          tr("В Windows при отрыве пера курсор больше не перескакивает к мыши. Когда вы убираете перо от планшета, курсор быстрее реагирует на движение мыши.", "On Windows, the cursor no longer jumps to the mouse when you lift the pen. It follows the mouse sooner when the pen leaves tablet range.")
+        ] }]
+      },
       "1.0.3": {
         title: tr("Более точное выделение волной", "More precise wave selection"),
         version: "1.0.3",

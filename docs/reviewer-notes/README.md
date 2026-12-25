@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](../../README.ru.md) · [Private reporting](../SECURITY.md) · [Build](../../scripts/build.js)
 
-This maintainer disclosure covers [Graphite 1.0.3](../RELEASE-1.0.3.md) for desktop. It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID is `graphite`.
+This maintainer disclosure covers [Graphite 1.0.4](../RELEASE-1.0.4.md) for desktop. It is not an independent audit or Obsidian approval. The minimum version in the manifest is 1.5.0. A declared minimum is not a compatibility test of every private interface. The installed ID is `graphite`.
 
 ## What runs when
 
@@ -58,6 +58,8 @@ One install bundle is not one running worker. [Bun's build script](../../scripts
 | [Storage codec](../../src/storage/codec.js) | Serial queue per vault, separate worker instance. Checks response identity and revision, rejects stale replies and handles cancellation by stopping its worker. Probe timeout is 6 seconds; regular jobs time out after 120 seconds. Failure can make a storage operation unavailable; it does not justify silently changing file format. |
 | [Ink tiles](../../src/ink-tiles.js) | A capable view can use a browser worker with OffscreenCanvas and ImageBitmap. It rasterises disposable tiles, not the document of record. Without this path the view can render vector ink. The Blob URL is revoked after construction. Closing the view releases rendering resources. |
 | Indexing and previews | The built-in desktop adapter can provide a worker factory to local read jobs. These jobs may run without an active drawing. They share the engine code, not necessarily its live instance. |
+
+On Windows, the [canvas cursor](../../src/canvas-cursor.js) can read Electron’s `screen.getCursorScreenPoint()` for up to 550 ms after the pen leaves tablet range in a focused window. This keeps the cursor moving while mouse events are delayed. The coordinates are used only for display. This works independently of the pressure source and does not start the native helper.
 
 ## Windows Native: separate process, distinct consent paths
 
