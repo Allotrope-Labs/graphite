@@ -14,7 +14,7 @@ const files=new Set([
   'engine/handwriting-profiles.json','engine/recognition-subset.json','engine/symbol-vectors.json',
   'scripts/build.js','scripts/profiles.js','scripts/fixture-data.js','scripts/recognition-heldout.json.gz',
   'scripts/ink-negative-fixtures.js','scripts/letter-confusion-fixtures.js','scripts/glyph-replay.js',
-  'scripts/splash-fixture.js','tools/graphite.py',
+  'scripts/splash-fixture.js','scripts/switch-edition.js','tools/graphite.py',
   'scripts/fixtures/edition.js','scripts/fixtures/edition-runtime.js','scripts/fixtures/contours.js',
   'scripts/fixtures/glyphs.js','scripts/fixtures/page.js','scripts/fixtures/storage/document.js',
   'scripts/fixtures/storage/vault.js','scripts/fixtures/storage/legacy.js'
@@ -23,7 +23,7 @@ const files=new Set([
 // Test entry points are opt-in: several Full suites exercise the native launcher
 // or import tooling which must not exist in a standalone checkout.
 const tests=[
-  'profiles','community','storage-migration','alternative-tools','background','braces','checkboxes',
+  'profiles','community','switch-edition','storage-migration','alternative-tools','background','braces','checkboxes',
   'colors','comments','field-tools','file-links','flashcards','gesture','gestures','handwriting','highlights',
   'incremental-background','ink-concealment','ink-dynamics','ink-outline','ink-sources','ink-style','ink-tiles',
   'markdown-embeds','menu-placement','motion-preference','obsidian-files','obsidian-graph','obsidian-tags',
@@ -72,9 +72,13 @@ function generate(paths){
   tree.set('.gitattributes',Buffer.from('* text=auto eol=lf\n*.png binary\n*.webp binary\n*.avif binary\n*.gz binary\n*.graphite binary\n'));
   tree.set('src/edition.js',Buffer.from("module.exports = 'community';\n"));
   tree.set('styles.css',Buffer.from(stylesFor('community',read('styles.css').toString())));
-  tree.set('manifest.json',json(manifestFor('community',require('../../manifest.json'))));
+  const manifest=manifestFor('community',require('../../manifest.json'));
+  tree.set('manifest.json',json(manifest));
   const pkg=require('../../package.json');
-  tree.set('package.json',json({...pkg,graphiteEdition:'community',scripts:{
+  const lock=tree.get('bun.lock').toString(),workspace=`"name": "${pkg.name}"`;
+  if(lock.split(workspace).length!==2)throw Error('Unexpected root workspace in bun.lock');
+  tree.set('bun.lock',Buffer.from(lock.replace(workspace,`"name": "${manifest.id}"`)));
+  tree.set('package.json',json({...pkg,name:manifest.id,graphiteEdition:'community',scripts:{
     build:'bun scripts/build.js community','check:build':'bun scripts/build.js community --check',
     lint:pkg.scripts.lint,test:'bun test ./scripts --only-failures'
   }}));

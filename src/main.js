@@ -5644,9 +5644,18 @@ function obsidianLanguage() {
 }
 
 module.exports = class GraphiteFilesPlugin extends Plugin {
-  async onload() {
+  onload() {
     const defaultLanguage = obsidianLanguage();
     setLanguage(defaultLanguage);
+    const {claimEdition,rejectEdition}=require('./edition-guard');
+    this.releaseEdition=claimEdition(this,()=>new Notice(tr(
+      'Graphite: сначала отключите другую редакцию (Full или Community).',
+      'Graphite: disable the other edition (Full or Community) first.'),10000));
+    if(!this.releaseEdition)return rejectEdition(this);
+    return this.startGraphite(defaultLanguage).catch(error=>{this.onunload();throw error;});
+  }
+
+  async startGraphite(defaultLanguage) {
     this.apiVersion=apiVersion;
     this.diagnosticPlatform=Platform?.isWin?'windows':Platform?.isMacOS?'macos':Platform?.isLinux?'linux':'unknown';
     this.colorEditorMode = "theme";
@@ -5663,6 +5672,7 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       saved = penFile && await adapter.exists(penFile.path) ? await penFile.load() : await this.loadData();
     }
     catch (error) { this.settingsLoadError = error; saved={onboardingState:'completed'}; }
+    if(this.unloading)return;
     this.settingsStore = new SettingsStore({initial:saved,penFile,defaultLanguage,
       read:() => this.loadData(),write:data => this.saveData(data),deviceStorage:createDeviceStorage(this.app),
       onChange:(settings,store,paths) => applySettings(this,settings,paths)});
@@ -5689,12 +5699,15 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     // Bun bundles the JSON for three-file installs. A valid recorder export,
     // including an intentionally empty one, replaces only the default library.
     this.defaultSymbolTemplates = externalTemplates ?? importSamples(JSON.stringify(require("../default_templates.json")), "default");
+    if(this.unloading)return;
     await this.settingsStore.initialize();
+    if(this.unloading)return;
     if(features.interactiveTutorial)this.tutorialFiles=new (require('./onboarding/tutorial-files').TutorialFiles)(this);
     require('./content/feeds').startFeeds(this);
     const ui={Setting,setIcon,screen:(view,coordinator,owner)=>require('./onboarding/screen').mountScreen(view,coordinator,owner)};
     this.onboardingCoordinator=new (require('./onboarding/coordinator').OnboardingCoordinator)(this,ui);
     await this.onboardingCoordinator.initialize();
+    if(this.unloading)return;
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.onboardingCoordinator.syncWindows()));
     this.migration=new (require('./storage/migration').Migration)(this);
     if(FileView&&typeof window!=='undefined'&&window.Worker){
@@ -6048,6 +6061,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
   }
 
   onunload() {
+    if(!this.releaseEdition)return;
+    this.releaseEdition();this.releaseEdition=null;
     this.unloading=true;
     const cleanup=(key,action)=>{
       try { action(); } catch(error) { console.error(`Graphite Files: failed to close ${key}`,error); }

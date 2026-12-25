@@ -2,7 +2,7 @@
 
 [English](../../README.md) · [Русский](../../README.ru.md) · [Switching editions](../SWITCHING-EDITIONS.md) · [Development repository](https://github.com/Allotrope-Labs/graphite)
 
-Maintainer disclosure for the internal desktop build. The manifest declares `graphite` and a minimum of Obsidian 1.5.0. The minimum, optional integrations and concurrent update channels require real-host validation. This document does not record directory approval.
+Maintainer disclosure for the internal desktop build. The manifest declares `graphite-community` and a minimum of Obsidian Desktop 1.5.3. Full uses `graphite` and retains its 1.5.0 minimum. This document does not record directory approval.
 
 ## Reproduce the three-file installation
 
@@ -41,6 +41,8 @@ The adapters rely on implementation details that may change between desktop vers
 | [Breadcrumbs](../../src/obsidian-graph/legacy-breadcrumbs.js) | Checks the installed 3.6.x manifest to keep drawing edges local. Does not wrap the plugin loader. Neither Breadcrumbs nor Graph Banner is a dependency. |
 | [Tags](../../src/obsidian-tags/native-bridge.js), [Search](../../src/obsidian-tags/native-search.js), [Backlinks](../../src/obsidian-files/backlinks-adapter.js) | Extends metadata lookups, query matching and backlink previews. Changes in host internals may suppress projections. Test searches, rename resolution and unloading with an open drawing. |
 
-Full and Community currently share an ID and installation path. Neither the manifest nor the displayed edition establishes independent update routing. Before publication, test the real directory updater with older, equal and newer Full versions, with and without BRAT, including disabled installations. Any silent replacement blocks release. An empty directory search or equal current versions are insufficient evidence.
+The [edition guard](../../src/edition-guard.js) reserves one owner per app before settings load. When both IDs are listed at startup Full takes precedence. Community temporarily wraps the desktop manager’s `enablePlugin` to refuse activation of `graphite`, including releases that predate the guard. It restores its own wrapper on unload. The guard checks the running and pending plugins and removes a rejected instance of itself from the host cache. It does not intercept `loadPlugin`. Use the normal desktop toggles; older Full releases do not implement the guard themselves.
+
+The optional [offline transfer](../../scripts/switch-edition.js) runs outside Obsidian, only on request. It copies settings and templates and maps shared command hotkeys between IDs with a preview and backups. The plugin does not migrate another plugin’s files on startup. Check **Update all** with older, equal and newer Full, with and without BRAT and with either edition disabled. Only `graphite-community` should be a candidate for this repository. Check the other folder and settings before and after installation.
 
 [Authors](../AUTHORS.md) · [AGPL-3.0-only](../../LICENSE) · [Third-party notices](../THIRD_PARTY_NOTICES.md) · [Lucide](../assets/quick-guide/LUCIDE-LICENSE.txt) · [Caveat](../assets/quick-guide/CAVEAT-LICENSE.txt)

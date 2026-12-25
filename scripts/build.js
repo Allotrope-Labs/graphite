@@ -1,5 +1,5 @@
 const { readFileSync, mkdirSync, writeFileSync } = require("fs");
-const {profile,exclusions,verifyComposition,manifestFor,stylesFor,standalone}=require('./profiles');
+const {profile,exclusions,verifyComposition,identity,manifestFor,stylesFor,standalone}=require('./profiles');
 const { resolve } = require("path");
 const { SPLASH_ASSET_FILES } = require("../src/splash/assets");
 const { NAME, isTutorial } = require('../src/onboarding/tutorial-asset');
@@ -25,11 +25,13 @@ async function build(name=standalone?'community':'full',check=false) {
   }
   const root = resolve(__dirname, "..");
   const flags=profile(name),outdir=name==='full'||standalone?root:resolve(root,'dist',name);
-  const manifest=manifestFor(name,require('../manifest.json')),pkg=require('../package.json');
+  const source=require('../manifest.json'),pkg=require('../package.json'),expected=identity(standalone?'community':'full');
+  const manifest=manifestFor(name,source);
   if(`bun@${Bun.version}`!==pkg.packageManager)throw Error(`Use ${pkg.packageManager} to build Graphite`);
-  if(manifest.version!==pkg.version||!/^\d+\.\d+\.\d+$/.test(pkg.version)||manifest.id!=='graphite'||pkg.name!==manifest.id||
+  if(source.id!==expected.id||pkg.name!==source.id||source.minAppVersion!==expected.minAppVersion||
+     manifest.version!==pkg.version||!/^\d+\.\d+\.\d+$/.test(pkg.version)||
      manifest.author!=='Allotrope'||manifest.name!=='Graphite'||
-     manifest.isDesktopOnly!==true||manifest.minAppVersion!=='1.5.0'||pkg.license!=='AGPL-3.0-only')throw Error('Review release metadata');
+     manifest.isDesktopOnly!==true||pkg.license!=='AGPL-3.0-only')throw Error('Review release metadata');
   // Obsidian's installer does not fetch separate notice files. Preserve their
   // complete text in both standalone bundles as well as in manual-install ZIPs.
   const notices = ["docs/THIRD_PARTY_NOTICES.md", "DETEXIFY-ODbL.txt", "FEATHER-LICENSE.txt"]

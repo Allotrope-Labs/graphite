@@ -19,7 +19,10 @@ for(const name of standalone?['community']:['offline','minimal','community'])tes
   const bundle=readFileSync(resolve(dir,'main.js'),'utf8');
   verifyComposition(bundle,flags);
   expect(bundle.includes('fetch(url,')).toBe(flags.networkSettings);
-  expect(JSON.parse(readFileSync(resolve(dir,'manifest.json'))).fundingUrl!=null).toBe(name!=='minimal');
+  const manifest=JSON.parse(readFileSync(resolve(dir,'manifest.json')));
+  expect(manifest.fundingUrl!=null).toBe(name!=='minimal');
+  expect(manifest).toMatchObject(name==='community'?{id:'graphite-community',minAppVersion:'1.5.3'}:{id:'graphite',minAppVersion:'1.5.0'});
+  if(standalone)expect(require('../package.json').name).toBe(manifest.id);
   const commands=[],ready=[],requests=[];
   const deviceKey='graphite:device-prefs:v1';
   const local=new Map([[deviceKey,{initialized:true,version:1,values:{pressureSource:'native',input:{nativeDiagnostics:true}}}]]);
@@ -33,6 +36,7 @@ for(const name of standalone?['community']:['offline','minimal','community'])tes
     fetch:async url=>{requests.push(url);return Response.json(require('../resources'+new URL(url).pathname));},require:id=>{if(id==='obsidian')return obsidian;throw Error(id);}};
   vm.runInNewContext(bundle,context);
   const plugin=new context.module.exports();
+  plugin.manifest=manifest;
   const bus={on:()=>({}),offref(){}};
   const doc={defaultView:{}};
   plugin.app={loadLocalStorage:key=>local.get(key),saveLocalStorage:(key,value)=>local.set(key,value),
@@ -48,6 +52,7 @@ for(const name of standalone?['community']:['offline','minimal','community'])tes
     expect(commands.includes('trace-input')).toBe(flags.developerTools);
     expect(commands.includes('record-default-symbols')).toBe(flags.developerTools);
     expect(commands.includes('calibrate-symbols')).toBe(true);
+    if(name==='community')expect(commands.sort()).toEqual([...require('./switch-edition').sharedCommands].sort());
     if(!flags.nativePenPressure){
       expect(plugin.settings.pressureSource).toBe('native');
       expect(plugin.createView({}).pressureMode).toBe('pointer');expect(plugin.getPenPressureSource(true)).toBeNull();

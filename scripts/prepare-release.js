@@ -5,6 +5,7 @@ const {parseArgs}=require('node:util');
 const {execFileSync}=require('node:child_process');
 const {git,digest,destination}=require('./export-community');
 const {verifyAll,cleanHead}=require('./verify-all');
+const {manifestFor,identity}=require('./profiles');
 const root=resolve(__dirname,'..');
 const community=resolve(root,'../graphite-community');
 const install=['main.js','manifest.json','styles.css'];
@@ -35,13 +36,13 @@ function blockers(version,edition,manifest,previous){
   const reasons=[];
   if(version!==manifest.version||!semver.test(version))reasons.push(`Commit matching package and manifest versions first (current: ${manifest.version})`);
   if(previous&&Bun.semver.order(version,previous)<=0)reasons.push(`Version must be newer than ${previous}`);
+  const expected=identity(edition);
+  if(manifest.id!==expected.id)reasons.push(`Update All requires the ${expected.id} ID`);
+  if(manifest.minAppVersion!==expected.minAppVersion)reasons.push(`Expected Obsidian minimum ${expected.minAppVersion}`);
   if(edition==='community'){
     if(version==='1.1.0')reasons.push('Community 1.1.0 is internal only');
-    // No approval switch. Retire each guard only alongside the reviewed fix
-    // and host/registry evidence. Equal versions do not protect old installs.
-    if(manifest.id==='graphite')reasons.push('Update All: shared ID graphite can replace older Full installations; channel protection unverified');
-    reasons.push(`Obsidian ${manifest.minAppVersion}: exact minimum version unverified`,
-      'Desktop acceptance pending: three-file install, physical pen, integrations, BRAT and switching',
+    // Retire each guard only with the corresponding acceptance evidence.
+    reasons.push('Desktop acceptance pending: physical pen, hardware eraser and visual review',
       'Public source revision, Community Directory review scan and submission requirements pending');
   }
   return reasons;
@@ -54,7 +55,7 @@ function prepare(version,edition='both'){
   const full=latest(root);
   if(!full)throw Error('Missing Full release tags');
   const previous={full};
-  const reasons=selected.flatMap(name=>blockers(version,name,manifest,previous[name]?.version).map(reason=>`${name}: ${reason}`));
+  const reasons=selected.flatMap(name=>blockers(version,name,name==='full'?manifest:manifestFor(name,manifest),previous[name]?.version).map(reason=>`${name}: ${reason}`));
   if(reasons.length){
     console.error(`Graphite ${version} · BLOCKED\n${reasons.join('\n')}\nPublication: NOT STARTED`);
     process.exitCode=1;return;

@@ -6,15 +6,15 @@
 
 Write two words on a page in Obsidian. Pause, then move one word without selecting every stroke. Circle it to link the handwriting to a note, a heading or a website. Graphite keeps the ink editable and stores your work in the vault.
 
-Community Edition is an official edition of [Graphite by Allotrope](https://github.com/Allotrope-Labs/graphite). **Community 1.1.0 is an internal desktop test build.** The installed ID is `graphite`, also used by Full. This build has no Community Directory release. Test in a separate vault.
+Community Edition is an official edition of [Graphite by Allotrope](https://github.com/Allotrope-Labs/graphite). **Community 1.1.0 is an internal desktop test build.** Its ID is `graphite-community`. This build has no Community Directory release. Test in a separate vault.
 
 ## Install or update
 
 1. Build this checkout using the commands below. If Graphite is already installed, follow [Switching editions](docs/SWITCHING-EDITIONS.md) first.
-2. With Graphite disabled, put **`main.js`, `manifest.json` and `styles.css`** from the same build in `<vault>/.obsidian/plugins/graphite/`. Use your vault’s configuration folder if you changed it. To update manually, replace just these three files together.
+2. With Graphite disabled, put **`main.js`, `manifest.json` and `styles.css`** from the same build in `<vault>/.obsidian/plugins/graphite-community/`. Use your vault’s configuration folder if you changed it. To update manually, replace just these three files together.
 3. Restart Obsidian, enable Graphite under **Settings → Community plugins**, and check **Graphite → About → Community Edition**. Right-click a folder and choose **New Graphite file**.
 
-The manifest declares desktop Obsidian 1.5.0 or later. Confirmation on the exact minimum is pending. The news feed never installs plugin updates. Do not track Full in BRAT while using Community: both update channels target the same folder. Protection against switching editions through **Update all** is a release prerequisite.
+Requires Obsidian Desktop **1.5.3+**. Full uses `graphite` and has its own update channel. Enable only one edition per vault. To bring over settings, calibration and command hotkeys, use the [offline transfer tool](docs/SWITCHING-EDITIONS.md) before enabling the destination. The news feed never installs plugin updates.
 
 ## Try the tutorial
 

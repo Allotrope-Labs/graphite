@@ -17,7 +17,7 @@
     "check:build": "bun scripts/build.js full --check",
     "test:profiles": "bun test ./scripts/profiles.test.js",
     "test:community": "bun test ./scripts/community.test.js ./scripts/obsidian-graph.test.js",
-    "test:compatibility": "bun test ./scripts/compatibility.test.js",
+    "test:compatibility": "bun test ./scripts/compatibility.test.js ./scripts/switch-edition.test.js",
     "lint": "eslint src engine manifest.json package.json LICENSE --quiet",
     "lint:community": "eslint src engine manifest.json package.json LICENSE",
     "build:release": "bun run build",

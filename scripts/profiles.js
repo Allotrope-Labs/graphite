@@ -1,6 +1,7 @@
 const {resolve,dirname,relative,extname}=require('path');
 const full=require('../src/features');
 const community=require('../editions/community/profile');
+const ids=require('../src/edition-ids');
 const standalone=require('../package.json').graphiteEdition==='community';
 const profiles=standalone?{community}:{
   full,community,
@@ -85,8 +86,11 @@ function verifyComposition(text,flags){
   if(!flags.interactiveTutorial&&text.includes('class TutorialFiles '))throw Error('Tutorial installer leaked');
   if(!flags.interactiveTutorial && !flags.remoteFounders && text.includes('GRAPHITE_TUTORIAL_BASE64'))throw Error('Tutorial asset reader leaked');
 }
+function identity(name){
+  return name==='community'?{id:ids.community,minAppVersion:'1.5.3'}:{id:ids.full,minAppVersion:'1.5.0'};
+}
 function manifestFor(name,source){
-  const manifest={...source};
+  const manifest={...source,...identity(name)};
   if(name==='minimal')delete manifest.fundingUrl;
   // Pin the reviewed URL without putting a second copy in the Community tree.
   if(name==='community'&&require('node:crypto').createHash('sha256').update(manifest.fundingUrl??'').digest('hex')!==
@@ -109,4 +113,4 @@ function stylesFor(name,source){
   if(/graphite-(?:about-(?:funding|callout|support)|funding|splash-(?:support|lava)|support-|development-label|diagnostics-modal|pie-native-status)/.test(css))throw Error('Full-only stylesheet content');
   return css;
 }
-module.exports={profile,validateFlags,disabledFiles,exclusions,verifyComposition,manifestFor,stylesFor,standalone};
+module.exports={profile,validateFlags,disabledFiles,exclusions,verifyComposition,identity,manifestFor,stylesFor,standalone};

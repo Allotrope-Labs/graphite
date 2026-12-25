@@ -1,9 +1,11 @@
-const {test,expect,beforeAll}=require('bun:test');
+const {test,expect,beforeAll,afterEach}=require('bun:test');
 const {execFileSync}=require('node:child_process');
-const {readFileSync}=require('node:fs');
+const {readFileSync,writeFileSync,existsSync,mkdirSync,realpathSync,mkdtempSync,rmSync}=require('node:fs');
+const {tmpdir}=require('node:os');
 const {resolve}=require('node:path');
 const vm=require('node:vm');
 const {build}=require('./build');
+const {plan,apply}=require('./switch-edition');
 const {runtime}=require('./fixtures/edition');
 const {fakeVault}=require('./fixtures/storage/vault');
 const {compactFixture}=require('./fixtures/storage/document');
@@ -12,10 +14,13 @@ const root=resolve(__dirname,'..');
 const device='graphite:device-prefs:v1';
 const sample={id:'personal-1',symbol:'•',strokes:[[[12,35,.7,1],[14,38,.5,12]]]};
 const releaseFiles=['main.js','manifest.json','styles.css'];
-let community;
+let community,current;
+const configs=[];
+afterEach(()=>{for(const path of configs.splice(0))rmSync(path,{recursive:true,force:true});});
 beforeAll(async()=>{
   await build('community');
   community=Object.fromEntries(releaseFiles.map(name=>[name,readFileSync(resolve(root,'dist/community',name),'utf8')]));
+  current=Object.fromEntries(releaseFiles.map(name=>[name,readFileSync(resolve(root,name),'utf8')]));
 });
 function fromTag(ref){
   return Object.fromEntries(releaseFiles.map(name=>[name,execFileSync('git',['show',`${ref}:${name}`],{cwd:root,encoding:'utf8',maxBuffer:16*1024*1024})]));
@@ -24,26 +29,40 @@ function fromTag(ref){
 // additional runtime files. Every reload gets a fresh JS context.
 function host(){
   const vault=fakeVault(),local=new Map(),requests=[],opened=[];
-  let data;
+  const config=mkdtempSync(resolve(realpathSync.native(tmpdir()),'graphite-switch-host-'));
+  configs.push(config);
+  const file=(id,name)=>resolve(config,'plugins',id,name);
+  for(const files of [community,current]){
+    const {id}=JSON.parse(files['manifest.json']);
+    mkdirSync(resolve(config,'plugins',id),{recursive:true});
+    for(const name of releaseFiles)writeFileSync(file(id,name),files[name]);
+  }
   class Plugin {
     constructor(){this.commands=[];}
-    loadData(){return structuredClone(data);}
-    saveData(next){data=JSON.parse(JSON.stringify(next));}
+    loadData(){const path=file(this.manifest.id,'data.json');return existsSync(path)?JSON.parse(readFileSync(path)):null;}
+    saveData(next){writeFileSync(file(this.manifest.id,'data.json'),JSON.stringify(next));}
     registerEvent(){} registerView(id,create){this.createView=create;} registerExtensions(){} addSettingTab(){} addCommand(c){this.commands.push(c.id);}
   }
   const obsidian={Plugin,TextFileView:class{},Modal:class{},PluginSettingTab:class{},Notice:class{},Platform:{isDesktopApp:true,isWin:true},normalizePath:x=>x};
-  const app={vault,loadLocalStorage:key=>structuredClone(local.get(key)),saveLocalStorage:(key,value)=>local.set(key,structuredClone(value)),
+  const manager={plugins:{},enabledPlugins:new Set(),loadPlugin(){},async enablePlugin(id){return id;},
+    async unloadPlugin(id){this.plugins[id].onunload();delete this.plugins[id];}};
+  const app={vault,plugins:manager,loadLocalStorage:key=>structuredClone(local.get(key)),saveLocalStorage:(key,value)=>local.set(key,structuredClone(value)),
     workspace:{on:()=>({}),onLayoutReady(){},getActiveViewOfType:()=>null,getLeavesOfType:()=>[],getLeaf:()=>({openFile:file=>opened.push(file)})}};
-  async function load(files){
+  function instance(files){
     const context={module:{exports:{}},console,performance,setTimeout,clearTimeout,TextEncoder,TextDecoder,crypto,URL,AbortController,atob,structuredClone,
       Blob,CompressionStream,DecompressionStream,fetch:async url=>{requests.push(url);throw Error('Offline');},
       require:id=>{if(id==='obsidian')return obsidian;throw Error(`Unexpected dependency: ${id}`);}};
     vm.runInNewContext(files['main.js'],context);
     const plugin=new context.module.exports();plugin.app=app;plugin.manifest=JSON.parse(files['manifest.json']);
+    manager.plugins[plugin.manifest.id]=plugin;
+    return plugin;
+  }
+  async function load(files){
+    const plugin=instance(files);
     await plugin.onload();await Promise.all([plugin.news?.ready,plugin.founders?.ready,plugin.funding?.ready]);
     return plugin;
   }
-  return {load,local,vault,requests,opened};
+  return {instance,load,local,vault,requests,opened,config,app,manager,unload:plugin=>manager.unloadPlugin(plugin.manifest.id)};
 }
 
 for(const tag of ['1.0.4','1.1.0'])test(`published Full ${tag} → three-file Community → Full 1.1.0`,async()=>{
@@ -58,11 +77,12 @@ for(const tag of ['1.0.4','1.1.0'])test(`published Full ${tag} → three-file Co
     h.local.set('graphite:founders:v1',{feed:structuredClone(original.founders.value)});
     h.local.set('graphite:news:v1',{feed:{...structuredClone(original.news.value),revision:100,news:[...structuredClone(original.news.value.news),
       {id:'external-card',title:'External',action:{type:'external',href:'https://example.org/'}}]}});
-  }finally{original.onunload();}
+  }finally{await h.unload(original);}
   const caches=new Map([...h.local].filter(([key])=>key!==device));
+  apply(plan(h.config,'community'));
   const plugin=await h.load(community);
   try{
-    expect(plugin.manifest.id).toBe('graphite');expect(plugin.manifest.version).toBe(require('../manifest.json').version);
+    expect(plugin.manifest.id).toBe('graphite-community');expect(plugin.manifest.version).toBe(require('../manifest.json').version);
     expect(plugin.settings.pressureSource).toBe('native');expect(plugin.createView({}).pressureMode).toBe('pointer');
     expect(plugin.getPenPressureSource(true)).toBeNull();expect(plugin.funding).toBeUndefined();
     expect(plugin.news.value.revision).toBe(100);expect(plugin.news.value.news.some(n=>n.action.type==='external')).toBe(false);
@@ -74,7 +94,8 @@ for(const tag of ['1.0.4','1.1.0'])test(`published Full ${tag} → three-file Co
     const installed=h.opened[0];expect(installed.path).toBe(NAME);
     expect(Buffer.from(installed.data).equals(readFileSync(resolve(root,'resources/data',NAME)))).toBe(true);
     for(const [key,value] of caches)expect(h.local.get(key)).toEqual(value);
-  }finally{plugin.onunload();}
+  }finally{await h.unload(plugin);}
+  apply(plan(h.config,'full'),true);
   const restored=await h.load(tag==='1.1.0'?full:fromTag('1.1.0'));
   try{
     expect(restored.createView({}).pressureMode).toBe('native');
@@ -86,8 +107,41 @@ for(const tag of ['1.0.4','1.1.0'])test(`published Full ${tag} → three-file Co
     expect(restored.news.value.news.at(-1).action.type).toBe('external');
     const offer=await restored.tutorialFiles.offer();expect(offer.existing).toBe(true);await offer.accept();
     expect(h.opened[1]).toBe(h.opened[0]);expect(h.vault.writes).toEqual([]);expect(h.requests).toEqual([]);
-  }finally{restored.onunload();}
+  }finally{await h.unload(restored);}
 },30000);
+
+test('one owner per app, including released Full, rejected unload and activation before the first settings read completes',async()=>{
+  for(const files of [current,fromTag('1.0.4'),fromTag('1.1.0')]){
+    const h=host(),{manager}=h,enable=manager.enablePlugin,load=manager.loadPlugin;
+    const primary=await h.load(files);
+    let closed=0;
+    h.app.workspace.getLeavesOfType=()=>[{view:{quickSetup:{close(){closed++;}}}}];
+    await expect(h.load(community)).rejects.toThrow('another edition');
+    expect(closed).toBe(0);expect(Object.keys(manager.plugins)).toEqual(['graphite']);
+    expect(manager.enablePlugin).toBe(enable);expect(primary.funding).toBeTruthy();
+    await h.unload(primary);
+    const pending=h.load(community);
+    expect(await manager.enablePlugin('graphite')).toBe(false);
+    expect(await manager.enablePlugin('graph-banner')).toBe('graph-banner');
+    const ce=await pending;
+    expect(manager.loadPlugin).toBe(load);
+    await expect(h.load(current)).rejects.toThrow('another edition');
+    expect(Object.keys(manager.plugins)).toEqual(['graphite-community']);
+    expect(closed).toBe(1);await h.unload(ce);
+    expect(manager.enablePlugin).toBe(enable);
+    await h.unload(await h.load(files));
+  }
+},30000);
+
+test('1.5.3 does not await onload: reject synchronously and do not register late after immediate disable',async()=>{
+  const h=host(),primary=h.instance(current),pending=primary.onload();
+  const other=h.instance(community);
+  expect(()=>other.onload()).toThrow('another edition');
+  expect(h.manager.plugins['graphite-community']).toBeUndefined();
+  await h.unload(primary);await pending;
+  expect(primary.commands).toEqual([]);expect(primary.createView).toBeUndefined();
+  await h.unload(await h.load(community));
+});
 
 test('Full and Community alternate document saves, backup recovery and a suspended setup',async()=>{
   const [full,ce]=await Promise.all([runtime('full'),runtime()]);

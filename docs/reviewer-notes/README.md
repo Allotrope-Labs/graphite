@@ -112,7 +112,7 @@ Use Bun **1.3.14** as pinned in `package.json`. The [profile definitions](../../
 | `bun run build:offline` | `dist/offline/` | Bundled news and funding data, support UI, Native, Welcome and integrations. Omits the feed loader, network controls and remote Hall of Fame layer. External links can still open in a browser. |
 | `bun run build:minimal` | `dist/minimal/` | Also omits Native, funding UI and manifest link, tutorial installer and asset, developer commands and native Graph, Search, Backlinks, tag and Breadcrumbs adapters. Keeps the internal index and rename support. |
 
-Offline and minimal are test profiles. All four use the same plugin ID. Community filters the Full-only stylesheet sections. Test one profile at a time in a disposable vault. See [Dual Edition verification and release preparation](../DUAL-EDITION.md).
+Offline and minimal are test profiles with Full’s `graphite` ID. Community uses `graphite-community` (desktop 1.5.3+) and filters the Full-only stylesheet sections. Only one edition can own the drawing views and extensions in a vault. See [Dual Edition verification and release preparation](../DUAL-EDITION.md) for the activation guard and offline settings and hotkey transfer.
 
 ## Reproduce the checks
 

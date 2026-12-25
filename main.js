@@ -54572,6 +54572,58 @@ var require_protected_view = __commonJS((exports2, module2) => {
   module2.exports = { protectedView };
 });
 
+// src/edition-ids.js
+var require_edition_ids = __commonJS((exports2, module2) => {
+  module2.exports = Object.freeze({ full: "graphite", community: "graphite-community" });
+});
+
+// src/edition-guard.js
+var require_edition_guard = __commonJS((exports2, module2) => {
+  var ids = require_edition_ids();
+  var owner = Symbol.for("allotrope.graphite.active-edition");
+  function claimEdition(plugin, notify) {
+    const app = plugin.app, manager = app.plugins;
+    const community = require_edition() === "community";
+    const id = community ? ids.community : ids.full, other = community ? ids.full : ids.community;
+    if (plugin.manifest?.id && plugin.manifest.id !== id)
+      throw Error(`Expected plugin ID ${id}`);
+    if (app[owner] || manager?.plugins?.[other] || community && (manager?.loadingPlugins?.has(other) || manager?.enabledPlugins?.has(other) && manager.manifests?.[other])) {
+      notify(other);
+      return null;
+    }
+    const enable = manager?.enablePlugin, own = manager && Object.hasOwn(manager, "enablePlugin");
+    function enableWhileActive(requested, ...args) {
+      if (requested === other && app[owner] === plugin) {
+        notify(other);
+        return Promise.resolve(false);
+      }
+      return enable.call(this, requested, ...args);
+    }
+    if (community && typeof enable === "function")
+      manager.enablePlugin = enableWhileActive;
+    app[owner] = plugin;
+    return () => {
+      if (app[owner] === plugin)
+        delete app[owner];
+      if (manager?.enablePlugin === enableWhileActive) {
+        if (own)
+          manager.enablePlugin = enable;
+        else
+          delete manager.enablePlugin;
+      }
+    };
+  }
+  function rejectEdition(plugin) {
+    const manager = plugin.app.plugins, id = plugin.manifest?.id;
+    if (id && manager?.plugins?.[id] === plugin) {
+      const removal = manager.enabledPlugins?.has(id) && manager.disablePluginAndSave ? manager.disablePluginAndSave(id) : manager.unloadPlugin?.(id);
+      removal?.catch((error) => console.error("Graphite: could not clear the rejected edition", error));
+    }
+    throw Error("Graphite: another edition is active");
+  }
+  module2.exports = { claimEdition, rejectEdition };
+});
+
 // engine/storage/jobs.js
 var require_jobs = __commonJS((exports2, module2) => {
   var { tr: tr2 } = require_i18n();
@@ -69735,9 +69787,19 @@ function obsidianLanguage() {
   return typeof code === "string" && /^ru(?:[-_][a-z0-9]{2,8})*$/i.test(code.trim()) ? "ru" : "en";
 }
 module.exports = class GraphiteFilesPlugin extends Plugin {
-  async onload() {
+  onload() {
     const defaultLanguage = obsidianLanguage();
     setLanguage(defaultLanguage);
+    const { claimEdition, rejectEdition } = require_edition_guard();
+    this.releaseEdition = claimEdition(this, () => new Notice(tr4("Graphite: сначала отключите другую редакцию (Full или Community).", "Graphite: disable the other edition (Full or Community) first."), 1e4));
+    if (!this.releaseEdition)
+      return rejectEdition(this);
+    return this.startGraphite(defaultLanguage).catch((error) => {
+      this.onunload();
+      throw error;
+    });
+  }
+  async startGraphite(defaultLanguage) {
     this.apiVersion = apiVersion;
     this.diagnosticPlatform = Platform?.isWin ? "windows" : Platform?.isMacOS ? "macos" : Platform?.isLinux ? "linux" : "unknown";
     this.colorEditorMode = "theme";
@@ -69756,6 +69818,8 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       this.settingsLoadError = error;
       saved = { onboardingState: "completed" };
     }
+    if (this.unloading)
+      return;
     this.settingsStore = new SettingsStore({
       initial: saved,
       penFile,
@@ -69793,13 +69857,19 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
       }
     }
     this.defaultSymbolTemplates = externalTemplates ?? importSamples(JSON.stringify(require_default_templates()), "default");
+    if (this.unloading)
+      return;
     await this.settingsStore.initialize();
+    if (this.unloading)
+      return;
     if (features.interactiveTutorial)
       this.tutorialFiles = new (require_tutorial_files()).TutorialFiles(this);
     require_feeds().startFeeds(this);
     const ui = { Setting, setIcon, screen: (view, coordinator, owner) => require_screen2().mountScreen(view, coordinator, owner) };
     this.onboardingCoordinator = new (require_coordinator()).OnboardingCoordinator(this, ui);
     await this.onboardingCoordinator.initialize();
+    if (this.unloading)
+      return;
     this.registerEvent(this.app.workspace.on("layout-change", () => this.onboardingCoordinator.syncWindows()));
     this.migration = new (require_migration()).Migration(this);
     if (FileView && typeof window !== "undefined" && window.Worker) {
@@ -70198,6 +70268,10 @@ module.exports = class GraphiteFilesPlugin extends Plugin {
     });
   }
   onunload() {
+    if (!this.releaseEdition)
+      return;
+    this.releaseEdition();
+    this.releaseEdition = null;
     this.unloading = true;
     const cleanup = (key, action) => {
       try {
