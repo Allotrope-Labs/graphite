@@ -579,10 +579,14 @@ function releaseHarness(id='0.19.5') {
   return { ...h, modal, motion, source, closed: () => closed };
 }
 
-test('community and wizard cat stories offer both destinations without adding them to unrelated news',()=>{
-  for(const id of ['community','wizard-cat','launch']){
+test('only the wizard cat story offers community links; Intent Hold renders four bullets and a closing note',()=>{
+  for(const id of ['intent-hold','wizard-cat','launch']){
     const {modal}=releaseHarness(id);
-    expect(Array.from(modal.contentEl.querySelectorAll('a'),a=>a.getAttribute('href'))).toEqual(id==='launch'?[]:communityUrls);
+    expect(Array.from(modal.contentEl.querySelectorAll('a'),a=>a.getAttribute('href'))).toEqual(id==='wizard-cat'?communityUrls:[]);
+    if(id==='intent-hold'){
+      expect(modal.contentEl.querySelectorAll('li')).toHaveLength(4);
+      expect(Array.from(modal.contentEl.querySelectorAll('p')).at(-1).textContent).toContain('Pointer Events');
+    }
     modal.forceClose();
   }
 });

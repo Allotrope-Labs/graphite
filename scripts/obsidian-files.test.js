@@ -372,3 +372,28 @@ test("closing backlinks panes restores native methods and releases their retaine
   leaves = [];adapter.discover();expect(adapter.items.size).toBe(0);expect(contentEl.children).toHaveLength(0);
   expect(backlinks.recomputeBacklink).toBe(original);adapter.close();
 });
+test('a later plugin can keep both backlink hooks across pane reuse and unload without retaining Graphite work', () => {
+  const doc = previewDocument(), contentEl = doc.createElement('div'), listeners = new Set();
+  const backlinks = { recomputeBacklink(file) { return this === backlinks && file; } };
+  const view = { backlink: backlinks, containerEl: contentEl, contentEl };
+  const registry = { backlink(arg) { if (this !== registry || arg !== 'pane') throw Error('lost factory arguments');return view; } };
+  const bus = { on(name, fn) { const event = {name,fn};listeners.add(event);return event; }, offref: ref => listeners.delete(ref) };
+  const app = { workspace: {...bus,getLeavesOfType:()=>[]}, vault: bus, viewRegistry: {viewByType:registry} };
+  const adapter = new BacklinksAdapter(app, {entries:new Map()}).start();
+  const factory = registry.backlink;
+  const outer = registry.backlink = function(...args) { return factory.apply(this,args); };
+  expect(registry.backlink('pane')).toBe(view);
+  const recompute = backlinks.recomputeBacklink;
+  const other = backlinks.recomputeBacklink = function(...args) { return recompute.apply(this,args); };
+  adapter.discover(); // The pane left the workspace. Its native object can be reused.
+  expect(contentEl.children).toHaveLength(0);
+  registry.backlink('pane');
+  const state = adapter.items.get(backlinks), revision = state.revision, file = {};
+  expect(backlinks.recomputeBacklink(file)).toBe(file);
+  expect(state.revision).toBe(revision+1);
+  expect([...listeners].map(event=>event.name)).toEqual(['layout-change','modify']);
+  adapter.close();adapter.close();
+  expect(registry.backlink).toBe(outer);expect(backlinks.recomputeBacklink).toBe(other);
+  expect(registry.backlink('pane')).toBe(view);expect(backlinks.recomputeBacklink(file)).toBe(file);
+  expect(listeners.size).toBe(0);expect(adapter.items.size).toBe(0);expect(contentEl.children).toHaveLength(0);
+});

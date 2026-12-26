@@ -1678,7 +1678,6 @@
   transition: color 160ms ease-out, background-color 160ms ease-out;
 }
 .graphite-splash-social .graphite-splash-icon/* graphite:full */, .graphite-splash-support .graphite-splash-icon/* graphite:end */ { --icon-size: 15px; }
-.graphite-splash-footer > .graphite-splash-social:only-child { flex: 1; justify-content: center; }
 .graphite-splash-footer a:hover { color: var(--graphite-splash-text); background: var(--background-modifier-hover); text-decoration: none; }
 .graphite-canvas-chooser .graphite-splash-social-link:is(:hover, :focus-visible, :active) { color: var(--graphite-splash-accent); }
 .graphite-canvas-chooser .graphite-splash-social-link .graphite-splash-icon,

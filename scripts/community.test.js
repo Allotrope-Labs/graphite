@@ -11,6 +11,26 @@ const mixed={...snapshot,revision:snapshot.revision+1,news:[other,...snapshot.ne
 let api;
 beforeAll(async()=>{api=await runtime();});
 
+test('the embedded Intent Hold release wins over both previous offline caches',async()=>{
+  const old={...snapshot,revision:4,news:[{id:'allotrope-community',title:'Join our communities!',action:{type:'release',releaseId:'launch'}}]};
+  const resource=new api.Resource('news',snapshot,api.readNews,{app:{loadLocalStorage:()=>({feed:old})}});
+  try{
+    await resource.ready;
+    expect(resource.value.revision).toBeGreaterThan(old.revision);
+    for(const lang of ['ru','en']){
+      api.setLanguage(lang);
+      const {news,releases}=api.catalog(resource.value);
+      expect(news.map(card=>card.id)).toEqual(['intent-hold','graphite-launch','wizard-cat']);
+      expect(news[0].title).toBe('Graphite 1.1.0: Intent Hold');
+      expect(news[0].action.type).toBe('release');
+      const release=releases[news[0].action.releaseId];
+      expect(release.version).toBe('1.1.0');
+      expect(release.intro).toContain(lang==='ru'?'Понимаем не только нажим':'Understanding not just pressure');
+      expect(release.intro).toContain('Windows, macOS');
+    }
+  }finally{resource.close();}
+});
+
 test('unsupported cards are skipped in bundled and parsed news without accepting a broken replacement',()=>{
   const {communityNews}=require('../src/content/news-actions');
   const expected=[...snapshot.news.filter(item=>['release','settings'].includes(item.action.type)).map(item=>item.id),'setup'];

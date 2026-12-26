@@ -1,6 +1,7 @@
 const { tr } = require("../../engine/i18n");
 const { buildGraph, localGraph, removeOrphans, drawing } = require("./graph-data");
 const { NodeDecorator } = require("./node-decorator");
+const { wrapHostMethod } = require("../host-method");
 
 class NativeGraphAdapter {
   constructor(app, index, matchers, linksFor) {
@@ -12,11 +13,10 @@ class NativeGraphAdapter {
   }
   wrap(object, name, make, restorers = this.restore) {
     if (typeof object?.[name] !== "function") return;
-    const original = object[name], own = Object.getOwnPropertyDescriptor(object, name), wrapper = make(original);
-    object[name] = wrapper;
-    restorers.push(() => { if (object[name] === wrapper) { if (own) Object.defineProperty(object, name, own); else delete object[name]; } });
+    restorers.push(wrapHostMethod(object, name, make));
   }
   start() {
+    if (this.closed) return this;
     const adapter = this, registry = this.app.viewRegistry?.viewByType;
     for (const type of ["graph", "localgraph"]) this.wrap(registry, type, original => function(...args) {
       const view = original.apply(this, args); adapter.watch(view); return view;
@@ -49,14 +49,15 @@ class NativeGraphAdapter {
     for (const view of new Set([...visible,...next])) this.watch(view);
   }
   watch(view) {
-    if (!view || this.closed) return;
+    if (!view || this.closed || view.renderer?.destroyed) return;
     if (this.attach(view)) return;
     if (this.watchers.has(view)) return;
     const adapter = this, restore = [];this.watchers.set(view, restore);
+    const ready = () => { if (adapter.watchers.get(view) === restore) adapter.attach(view); };
     for (const name of ["onOpen", "onload", "setState"]) this.wrap(view, name, original => function(...args) {
       const result = original.apply(this, args);
-      if (result?.then) result.then(() => { if (adapter.watchers.get(view) === restore) adapter.attach(view); }).catch(() => {});
-      adapter.attach(view); return result;
+      if (result?.then) result.then(ready).catch(() => {});
+      ready(); return result;
     }, restore);
     this.wrap(view, "onClose", original => function(...args) { adapter.unwatch(view);return original.apply(this, args); }, restore);
   }
@@ -65,6 +66,7 @@ class NativeGraphAdapter {
     for (const undo of restore.reverse()) undo();this.watchers.delete(view);
   }
   attach(view) {
+    if (this.closed || !view || view.renderer?.destroyed) return false;
     const engine = view.dataEngine || view.engine, renderer = view.renderer;
     if (!engine || !renderer || this.engines.has(engine)) return !!engine && this.engines.has(engine);
     if (!["render", "setQuery"].every(name => typeof engine[name] === "function") || typeof renderer.setData !== "function" || !engine.options) {
@@ -72,15 +74,19 @@ class NativeGraphAdapter {
     }
     const adapter = this, decorator = new NodeDecorator(), restore = [];
     this.unwatch(view);
-    this.engines.set(engine, { view, renderer, decorator, restore });
+    const state = { view, renderer, decorator, restore };
+    this.engines.set(engine, state);
+    // A native method can synchronously close or replace this very attachment.
+    const current = () => !adapter.closed && adapter.engines.get(engine) === state;
     this.wrap(engine, "setQuery", original => function(...args) {
       // setQuery starts its asynchronous matcher queue immediately. Attach its
       // query instances before the first queued drawing is matched.
       const result = original.apply(this, args);
-      adapter.prepareQueries(this); return result;
+      if (current()) adapter.prepareQueries(this);
+      return result;
     }, restore);
     this.wrap(engine, "render", original => function(...args) {
-      if (adapter.closed) return original.apply(this, args);
+      if (!current()) return original.apply(this, args);
       try { return adapter.render(this); }
       catch (error) {
         adapter.status = `Graphite Graph: ${error.message}`;
@@ -90,7 +96,7 @@ class NativeGraphAdapter {
     }, restore);
     this.wrap(renderer, "setData", original => function(...args) {
       const result = original.apply(this, args);
-      decorator.reconcile(this.nodes || []);
+      if (current()) decorator.reconcile(this.nodes || []);
       return result;
     }, restore);
     this.wrap(renderer, "destroy", original => function(...args) {
@@ -144,20 +150,26 @@ class NativeGraphAdapter {
     const [r, g, b] = context.getImageData(0, 0, 1, 1).data; return r << 16 | g << 8 | b;
   }
   refresh() {
-    if (this.closed || this.timer) return;
-    this.timer = setTimeout(() => {
+    if (this.closed || this.timer != null || !this.engines.size) return;
+    // This batch serves all graph windows. A popout can close before it fires.
+    this.timerWindow = this.app.workspace?.containerEl?.ownerDocument?.defaultView ?? window;
+    this.timer = this.timerWindow.setTimeout(() => {
       this.timer = null;
+      if (this.closed) return;
       for (const [engine, { renderer }] of this.engines) if (!renderer.destroyed) engine.render();
     }, 50);
   }
   release(engine) {
     const state = this.engines.get(engine);if (!state) return;
-    this.matchers?.sync(engine,[]);
-    state.decorator.close();for (const restore of state.restore.reverse()) restore();this.engines.delete(engine);
+    this.engines.delete(engine);
+    for (const restore of state.restore.reverse()) restore();
+    state.decorator.close();this.matchers?.sync(engine,[]);
   }
   close() {
     if(this.closed)return;
-    this.closed = true; clearTimeout(this.timer);
+    this.closed = true;
+    if (this.timer != null) this.timerWindow.clearTimeout(this.timer);
+    this.timer = this.timerWindow = null;
     this.bannerViews.clear();
     for (const [owner, event] of this.events) owner.offref(event);
     const engines = [...this.engines.keys()];

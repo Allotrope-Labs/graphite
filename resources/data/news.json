@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "revision": 4,
+  "revision": 5,
   "news": [
+    {
+      "id": "intent-hold",
+      "title": { "ru": "Graphite 1.1.0: Intent Hold", "en": "Graphite 1.1.0: Intent Hold" },
+      "action": { "type": "release", "releaseId": "intent-hold" }
+    },
     {
       "id": "graphite-launch",
       "title": { "ru": "Мы наконец в релизе!", "en": "Graphite is finally here!" },
       "action": { "type": "release", "releaseId": "launch" }
-    },
-    {
-      "id": "allotrope-community",
-      "title": { "ru": "Присоединяйтесь к нашим сообществам!", "en": "Join our communities!" },
-      "action": { "type": "release", "releaseId": "community" }
     },
     {
       "id": "wizard-cat",
@@ -19,20 +19,20 @@
     }
   ],
   "releases": {
+    "intent-hold": {
+      "version": "1.1.0",
+      "title": { "ru": "Graphite 1.1.0: Intent Hold", "en": "Graphite 1.1.0: Intent Hold" },
+      "intro": {
+        "ru": "Понимаем не только нажим, но и намерение.\n\nПриходилось слегка шевелить кончиком пера, чтобы открыть Pie-меню? На некоторых планшетах Chromium перестаёт сообщать об изменениях нажима, когда перо неподвижно.\n\nЗнакомьтесь: Intent Hold. Теперь Graphite учитывает, насколько ровно вы держите перо, как оно движется и сколько времени прошло с момента касания. Просто коснитесь холста и удерживайте перо на месте.\n\n• На разных платформах: стандартные Pointer Events в Windows, macOS и Linux.\n• Без зависимостей: не нужны дополнительные утилиты и фоновые процессы.\n• Естественное письмо: кривая нажима при рисовании остаётся прежней.\n• Гибкая настройка: подберите чувствительность под свой планшет и манеру письма.\n\nПо умолчанию Intent Hold включён в режимах «Pointer Events» и «Автоматически».",
+        "en": "Understanding not just pressure, but intention.\n\nEver had to slightly wiggle your pen tip just to trigger the Pie-Menu? On some tablets, Chromium stops reporting pressure changes when the pen remains still.\n\nIntroducing Intent Hold: Graphite now evaluates pen stability, movement, and timing to accurately recognize your intention. Simply touch the canvas and hold your pen still.\n\n• Cross-platform: Standard Pointer Events across Windows, macOS, and Linux.\n• Zero dependencies: No native helpers or background processes required.\n• Natural feel: Your actual inking pressure curve remains completely untouched.\n• Fully tunable: Calibrate sensitivity to match your tablet and writing habits.\n\nEnabled by default in Pointer Events / Automatic mode."
+      }
+    },
     "launch": {
       "version": "Allotrope",
       "title": { "ru": "Мы наконец в релизе!", "en": "Graphite is finally here!" },
       "intro": {
         "ru": "Спасибо всем, кто тестировал Graphite и делился идеями! Выберите тетрадный лист или свободный холст, чтобы начать писать.",
         "en": "Thank you to everyone who tested Graphite and shared ideas! Choose a notebook page or a freeform canvas to start writing."
-      }
-    },
-    "community": {
-      "version": "Allotrope",
-      "title": { "ru": "Присоединяйтесь к нашим сообществам!", "en": "Join our communities!" },
-      "intro": {
-        "ru": "Мы в Discord и Telegram! Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Начиная с версии 1.0.2 ссылки доступны внизу стартового экрана и в разделе «О плагине».",
-        "en": "Join us on Discord and Telegram! Share your notes, ask questions and suggest ideas for Graphite. Starting with version 1.0.2, you’ll find the links at the bottom of the start screen and in About."
       }
     },
     "wizard-cat": {

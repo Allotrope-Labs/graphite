@@ -21,6 +21,12 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.1.1": { title: tr("Граф и обратные ссылки", "Graph and backlinks"), version: "1.1.1",
+      intro: tr("После отключения Graphite больше не добавляет значки и панели, даже если другой плагин тоже меняет эти представления.", "When you disable Graphite, it stops adding icons and panels even if another plugin also customizes these views."),
+      sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+        tr("При повторном открытии панели обратных ссылок миниатюры обновляются один раз.", "Reopening a backlinks pane no longer refreshes thumbnails twice."),
+        tr("Описание Intent Hold доступно на стартовом экране без интернета.", "You can read about Intent Hold on the start screen offline.")
+      ] }] },
     "1.1.0": { title: "Intent Hold", version: "1.1.0",
       intro: tr("Коснитесь холста и удерживайте перо на месте. Теперь Pie-menu может открыться, даже если после касания перестали поступать показания давления.", "Touch the canvas and hold the pen still. The Pie menu can now open even if pressure readings stop just after contact."),
       sections: [{ title: tr("Что изменилось", "What’s changed"), items: [

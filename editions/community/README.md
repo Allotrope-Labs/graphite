@@ -1,6 +1,6 @@
 <!-- graphite:header -->
 
-[Русский](README.ru.md) · **Community Edition 1.1.0** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite)
+[Русский](README.ru.md) · **Community Edition 1.1.1** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite)
 
 **[Install Community](#install)** · **[Quick Guide](docs/QUICK_GUIDE.md)** · [Switch editions](docs/SWITCHING-EDITIONS.md) · [Build and verify](#build-and-verify)
 
@@ -14,7 +14,7 @@
 
 ## Install or update
 
-1. [Build this checkout](#build-and-verify). If Graphite is already installed, follow [Switching editions](docs/SWITCHING-EDITIONS.md) first.
+1. Download the three files from a [Community release](https://github.com/Allotrope-Labs/graphite-community/releases) or [build this checkout](#build-and-verify). If Graphite is already installed, follow [Switching editions](docs/SWITCHING-EDITIONS.md) first.
 2. With Graphite disabled, put **`main.js`, `manifest.json` and `styles.css`** from the same build in `<vault>/.obsidian/plugins/graphite-community/`. Use your vault’s configuration folder if you changed it. To update manually, replace just these three files together and keep `data.json`.
 3. Restart Obsidian, enable Graphite under **Settings → Community plugins**, and check **Graphite → About → Community Edition**. Right-click a folder and choose **New Graphite file**.
 
@@ -44,6 +44,8 @@ Pressure comes from Pointer Events. Hold the pen still to open Pie. Intent Hold 
 ## Files and recovery
 
 Both editions use `.gph` and `.graphite` for GRPH Exact, Compact and readable JSON. They share fields, Whisper Ink, Pulse Links, flashcards, Markdown embeds and recovery. Back up linked notes and the configuration folder too. [Format, conversion and recovery](docs/format/README.md) explains how to restore a copy beside the original. Hidden answers and comments are still in the file.
+
+**Files outside your vault.** When you explicitly choose to import a drawing or personal symbol calibration library, Graphite reads the JSON file you select using the system file picker. The selected file may be outside your vault. You can also export personal calibration samples as a JSON download. These operations are performed locally, and the files are not uploaded.
 
 New drawings use **GRPH 2.0 Exact**. Choose **Compact GRPH** for smaller files or **Full JSON** for readable diffs. Existing drawings keep their format until you convert them. You can also use the [offline tool](tools/graphite.py):
 

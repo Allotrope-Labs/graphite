@@ -74,6 +74,53 @@ for(const first of [true,false])test(`Graph Banner 2.3 detached views, banner fi
   expect(adapter.engines.size).toBe(1);adapter.close();
   expect([engine.render,engine.setQuery,renderer.setData,renderer.destroy]).toEqual(before);expect(events.size).toBe(0);
 });
+test('a retained setData delegates during final native render and never redecorates after unload',()=>{
+  const adapter=new NativeGraphAdapter({},{}), node={id:'Sheet.graphite', render(){}}, render=node.render;
+  const renderer={nodes:[node],setData(value){expect(this).toBe(renderer);return value;}};
+  const engine={options:{},setQuery(){},render(){return renderer.setData('native');}};
+  adapter.render=()=>renderer.setData('live');adapter.attach({engine,renderer});
+  const decorator=adapter.engines.get(engine).decorator,hook=renderer.setData;
+  let calls=0;
+  const outer=renderer.setData=function(...args){calls++;return hook.apply(this,args);};
+  expect(node.render).not.toBe(render);
+  adapter.close();adapter.close();
+  expect(calls).toBe(1);expect(renderer.setData).toBe(outer);
+  expect(renderer.setData('later')).toBe('later');expect(calls).toBe(2);
+  expect(node.render).toBe(render);expect(decorator.nodes.size).toBe(0);
+  decorator.reconcile([node]);expect(node.render).toBe(render);
+});
+test('released renderer hooks cannot affect the next attachment of the same engine',()=>{
+  const adapter=new NativeGraphAdapter({},{}), engine={options:{},render(){return 'native';},setQuery(){}};
+  const renderer={setData(){},destroy(){return 'done';}}, view={engine,renderer};
+  adapter.render=()=>42;adapter.attach(view);
+  const previousRender=engine.render,previousDestroy=renderer.destroy;
+  engine.render=function(...args){return previousRender.apply(this,args);};
+  renderer.destroy=function(...args){return previousDestroy.apply(this,args);};
+  adapter.release(engine);expect(engine.render()).toBe('native');
+  adapter.attach(view);expect(engine.render()).toBe(42);
+  expect(previousDestroy.call(renderer)).toBe('done');expect(adapter.engines.size).toBe(1);
+  renderer.destroy();expect(adapter.engines.size).toBe(0);adapter.close();
+});
+test('retained synchronous and pending graph view callbacks cannot revive a closed adapter',async()=>{
+  let finish;
+  const view={onOpen(){return new Promise(resolve=>{finish=resolve;});},setState(value){return value;}};
+  const adapter=new NativeGraphAdapter({},{});adapter.render=()=>0;adapter.watch(view);
+  const pending=view.onOpen(),setState=view.setState;
+  const outer=view.setState=function(...args){return setState.apply(this,args);};
+  adapter.close();
+  const render=()=>0;view.engine={render,setQuery(){},options:{}};view.renderer={setData(){}};
+  finish();await pending;expect(view.setState).toBe(outer);expect(view.setState(17)).toBe(17);
+  expect(view.engine.render).toBe(render);expect(adapter.engines.size).toBe(0);expect(adapter.watchers.size).toBe(0);
+});
+test('graph refresh belongs to the workspace window and is cancelled before the final render',()=>{
+  const h=require('./splash-fixture').fixture(), app={workspace:{containerEl:h.parent}};
+  const adapter=new NativeGraphAdapter(app,{});let draws=0;
+  const engine={options:{},render(){draws++;},setQuery(){}};
+  adapter.render=()=>++draws;adapter.attach({engine,renderer:{setData(){}}});
+  adapter.refresh();adapter.refresh();expect(h.timers.size).toBe(1);
+  adapter.close();expect(h.timers.size).toBe(0);h.advance(100);
+  expect(draws).toBe(2);
+});
 test('a pending banner view cannot attach after its plugin disappears',async()=>{
   let finish;
   const view={onOpen:()=>new Promise(resolve=>{finish=resolve;})},open=view.onOpen;

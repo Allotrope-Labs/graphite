@@ -45452,17 +45452,17 @@ var require_support_link = __commonJS((exports2, module2) => {
 var require_news = __commonJS((exports2, module2) => {
   module2.exports = {
     schemaVersion: 1,
-    revision: 4,
+    revision: 5,
     news: [
+      {
+        id: "intent-hold",
+        title: { ru: "Graphite 1.1.0: Intent Hold", en: "Graphite 1.1.0: Intent Hold" },
+        action: { type: "release", releaseId: "intent-hold" }
+      },
       {
         id: "graphite-launch",
         title: { ru: "Мы наконец в релизе!", en: "Graphite is finally here!" },
         action: { type: "release", releaseId: "launch" }
-      },
-      {
-        id: "allotrope-community",
-        title: { ru: "Присоединяйтесь к нашим сообществам!", en: "Join our communities!" },
-        action: { type: "release", releaseId: "community" }
       },
       {
         id: "wizard-cat",
@@ -45471,20 +45471,42 @@ var require_news = __commonJS((exports2, module2) => {
       }
     ],
     releases: {
+      "intent-hold": {
+        version: "1.1.0",
+        title: { ru: "Graphite 1.1.0: Intent Hold", en: "Graphite 1.1.0: Intent Hold" },
+        intro: {
+          ru: `Понимаем не только нажим, но и намерение.
+
+Приходилось слегка шевелить кончиком пера, чтобы открыть Pie-меню? На некоторых планшетах Chromium перестаёт сообщать об изменениях нажима, когда перо неподвижно.
+
+Знакомьтесь: Intent Hold. Теперь Graphite учитывает, насколько ровно вы держите перо, как оно движется и сколько времени прошло с момента касания. Просто коснитесь холста и удерживайте перо на месте.
+
+• На разных платформах: стандартные Pointer Events в Windows, macOS и Linux.
+• Без зависимостей: не нужны дополнительные утилиты и фоновые процессы.
+• Естественное письмо: кривая нажима при рисовании остаётся прежней.
+• Гибкая настройка: подберите чувствительность под свой планшет и манеру письма.
+
+По умолчанию Intent Hold включён в режимах «Pointer Events» и «Автоматически».`,
+          en: `Understanding not just pressure, but intention.
+
+Ever had to slightly wiggle your pen tip just to trigger the Pie-Menu? On some tablets, Chromium stops reporting pressure changes when the pen remains still.
+
+Introducing Intent Hold: Graphite now evaluates pen stability, movement, and timing to accurately recognize your intention. Simply touch the canvas and hold your pen still.
+
+• Cross-platform: Standard Pointer Events across Windows, macOS, and Linux.
+• Zero dependencies: No native helpers or background processes required.
+• Natural feel: Your actual inking pressure curve remains completely untouched.
+• Fully tunable: Calibrate sensitivity to match your tablet and writing habits.
+
+Enabled by default in Pointer Events / Automatic mode.`
+        }
+      },
       launch: {
         version: "Allotrope",
         title: { ru: "Мы наконец в релизе!", en: "Graphite is finally here!" },
         intro: {
           ru: "Спасибо всем, кто тестировал Graphite и делился идеями! Выберите тетрадный лист или свободный холст, чтобы начать писать.",
           en: "Thank you to everyone who tested Graphite and shared ideas! Choose a notebook page or a freeform canvas to start writing."
-        }
-      },
-      community: {
-        version: "Allotrope",
-        title: { ru: "Присоединяйтесь к нашим сообществам!", en: "Join our communities!" },
-        intro: {
-          ru: "Мы в Discord и Telegram! Показывайте свои конспекты, задавайте вопросы и предлагайте идеи для Graphite. Начиная с версии 1.0.2 ссылки доступны внизу стартового экрана и в разделе «О плагине».",
-          en: "Join us on Discord and Telegram! Share your notes, ask questions and suggest ideas for Graphite. Starting with version 1.0.2, you’ll find the links at the bottom of the start screen and in About."
         }
       },
       "wizard-cat": {
@@ -45521,6 +45543,15 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "1.1.1": {
+        title: tr("Граф и обратные ссылки", "Graph and backlinks"),
+        version: "1.1.1",
+        intro: tr("После отключения Graphite больше не добавляет значки и панели, даже если другой плагин тоже меняет эти представления.", "When you disable Graphite, it stops adding icons and panels even if another plugin also customizes these views."),
+        sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+          tr("При повторном открытии панели обратных ссылок миниатюры обновляются один раз.", "Reopening a backlinks pane no longer refreshes thumbnails twice."),
+          tr("Описание Intent Hold доступно на стартовом экране без интернета.", "You can read about Intent Hold on the start screen offline.")
+        ] }]
+      },
       "1.1.0": {
         title: "Intent Hold",
         version: "1.1.0",
@@ -48937,18 +48968,46 @@ var require_icon_resource = __commonJS((exports2, module2) => {
   module2.exports = { NOTES_PATH, NOTES_SVG };
 });
 
+// src/host-method.js
+var require_host_method = __commonJS((exports2, module2) => {
+  function forward(slot) {
+    return function(...args) {
+      return slot.callable.apply(this, args);
+    };
+  }
+  function wrapHostMethod(target, name, make) {
+    const original = target[name], own = Object.getOwnPropertyDescriptor(target, name);
+    const slot = { callable: make(original) }, wrapper = forward(slot);
+    target[name] = wrapper;
+    return () => {
+      slot.callable = original;
+      if (target[name] !== wrapper)
+        return;
+      if (own)
+        Object.defineProperty(target, name, own);
+      else
+        delete target[name];
+    };
+  }
+  module2.exports = { wrapHostMethod };
+});
+
 // src/obsidian-graph/node-decorator.js
 var require_node_decorator = __commonJS((exports2, module2) => {
   var { NOTES_PATH } = require_icon_resource();
   var { drawing } = require_graph_data();
+  var { wrapHostMethod } = require_host_method();
 
   class NodeDecorator {
     constructor() {
       this.nodes = new Map;
       this.color = 0;
       this.template = null;
+      this.closed = false;
     }
     reconcile(nodes) {
+      if (this.closed)
+        return;
       const alive = new Set(nodes);
       for (const node of this.nodes.keys())
         if (!alive.has(node))
@@ -48965,23 +49024,22 @@ var require_node_decorator = __commonJS((exports2, module2) => {
           state.graphic.tint = color;
     }
     decorate(node) {
-      if (!drawing(node.id) || this.nodes.has(node))
+      if (this.closed || !drawing(node.id) || this.nodes.has(node))
         return;
-      const originals = {}, decorator = this;
+      const state = { restore: [] }, decorator = this;
       for (const name of ["initGraphics", "render", "clearGraphics"]) {
         if (typeof node[name] !== "function")
           continue;
-        const original = originals[name] = node[name];
-        node[name] = function(...args) {
+        state.restore.push(wrapHostMethod(node, name, (original) => function(...args) {
           if (name === "clearGraphics")
             decorator.clear(node);
           const result = original.apply(this, args);
-          if (name !== "clearGraphics")
+          if (name !== "clearGraphics" && decorator.nodes.get(node) === state)
             decorator.sync(node);
           return result;
-        };
+        }));
       }
-      this.nodes.set(node, { originals, wrappers: Object.fromEntries(Object.keys(originals).map((name) => [name, node[name]])) });
+      this.nodes.set(node, state);
       this.sync(node);
     }
     sync(node) {
@@ -49034,13 +49092,15 @@ var require_node_decorator = __commonJS((exports2, module2) => {
       const state = this.nodes.get(node);
       if (!state)
         return;
-      this.clear(node);
-      for (const [name, original] of Object.entries(state.originals))
-        if (node[name] === state.wrappers[name])
-          node[name] = original;
       this.nodes.delete(node);
+      for (const restore of state.restore)
+        restore();
+      state.graphic?.destroy?.();
     }
     close() {
+      if (this.closed)
+        return;
+      this.closed = true;
       for (const node of this.nodes.keys())
         this.release(node);
       this.template?.destroy();
@@ -49055,6 +49115,7 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
   var { tr } = require_i18n();
   var { buildGraph, localGraph, removeOrphans, drawing } = require_graph_data();
   var { NodeDecorator } = require_node_decorator();
+  var { wrapHostMethod } = require_host_method();
 
   class NativeGraphAdapter {
     constructor(app, index, matchers, linksFor) {
@@ -49073,18 +49134,11 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
     wrap(object, name, make, restorers = this.restore) {
       if (typeof object?.[name] !== "function")
         return;
-      const original = object[name], own = Object.getOwnPropertyDescriptor(object, name), wrapper = make(original);
-      object[name] = wrapper;
-      restorers.push(() => {
-        if (object[name] === wrapper) {
-          if (own)
-            Object.defineProperty(object, name, own);
-          else
-            delete object[name];
-        }
-      });
+      restorers.push(wrapHostMethod(object, name, make));
     }
     start() {
+      if (this.closed)
+        return this;
       const adapter = this, registry = this.app.viewRegistry?.viewByType;
       for (const type of ["graph", "localgraph"])
         this.wrap(registry, type, (original) => function(...args) {
@@ -49131,7 +49185,7 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
         this.watch(view);
     }
     watch(view) {
-      if (!view || this.closed)
+      if (!view || this.closed || view.renderer?.destroyed)
         return;
       if (this.attach(view))
         return;
@@ -49139,15 +49193,16 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
         return;
       const adapter = this, restore = [];
       this.watchers.set(view, restore);
+      const ready = () => {
+        if (adapter.watchers.get(view) === restore)
+          adapter.attach(view);
+      };
       for (const name of ["onOpen", "onload", "setState"])
         this.wrap(view, name, (original) => function(...args) {
           const result = original.apply(this, args);
           if (result?.then)
-            result.then(() => {
-              if (adapter.watchers.get(view) === restore)
-                adapter.attach(view);
-            }).catch(() => {});
-          adapter.attach(view);
+            result.then(ready).catch(() => {});
+          ready();
           return result;
         }, restore);
       this.wrap(view, "onClose", (original) => function(...args) {
@@ -49164,6 +49219,8 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
       this.watchers.delete(view);
     }
     attach(view) {
+      if (this.closed || !view || view.renderer?.destroyed)
+        return false;
       const engine = view.dataEngine || view.engine, renderer = view.renderer;
       if (!engine || !renderer || this.engines.has(engine))
         return !!engine && this.engines.has(engine);
@@ -49173,14 +49230,17 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
       }
       const adapter = this, decorator = new NodeDecorator, restore = [];
       this.unwatch(view);
-      this.engines.set(engine, { view, renderer, decorator, restore });
+      const state = { view, renderer, decorator, restore };
+      this.engines.set(engine, state);
+      const current = () => !adapter.closed && adapter.engines.get(engine) === state;
       this.wrap(engine, "setQuery", (original) => function(...args) {
         const result = original.apply(this, args);
-        adapter.prepareQueries(this);
+        if (current())
+          adapter.prepareQueries(this);
         return result;
       }, restore);
       this.wrap(engine, "render", (original) => function(...args) {
-        if (adapter.closed)
+        if (!current())
           return original.apply(this, args);
         try {
           return adapter.render(this);
@@ -49192,7 +49252,8 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
       }, restore);
       this.wrap(renderer, "setData", (original) => function(...args) {
         const result = original.apply(this, args);
-        decorator.reconcile(this.nodes || []);
+        if (current())
+          decorator.reconcile(this.nodes || []);
         return result;
       }, restore);
       this.wrap(renderer, "destroy", (original) => function(...args) {
@@ -49274,10 +49335,13 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
       return r << 16 | g << 8 | b;
     }
     refresh() {
-      if (this.closed || this.timer)
+      if (this.closed || this.timer != null || !this.engines.size)
         return;
-      this.timer = setTimeout(() => {
+      this.timerWindow = this.app.workspace?.containerEl?.ownerDocument?.defaultView ?? window;
+      this.timer = this.timerWindow.setTimeout(() => {
         this.timer = null;
+        if (this.closed)
+          return;
         for (const [engine, { renderer }] of this.engines)
           if (!renderer.destroyed)
             engine.render();
@@ -49287,17 +49351,19 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
       const state = this.engines.get(engine);
       if (!state)
         return;
-      this.matchers?.sync(engine, []);
-      state.decorator.close();
+      this.engines.delete(engine);
       for (const restore of state.restore.reverse())
         restore();
-      this.engines.delete(engine);
+      state.decorator.close();
+      this.matchers?.sync(engine, []);
     }
     close() {
       if (this.closed)
         return;
       this.closed = true;
-      clearTimeout(this.timer);
+      if (this.timer != null)
+        this.timerWindow.clearTimeout(this.timer);
+      this.timer = this.timerWindow = null;
       this.bannerViews.clear();
       for (const [owner, event] of this.events)
         owner.offref(event);
@@ -49321,6 +49387,7 @@ var require_native_graph_adapter = __commonJS((exports2, module2) => {
 var require_backlinks_adapter = __commonJS((exports2, module2) => {
   var { tr } = require_i18n();
   var { renderPreviewSnapshot } = require_static_preview();
+  var { wrapHostMethod } = require_host_method();
 
   class BacklinksAdapter {
     constructor(app, index, preferences, getBaseInk = () => null) {
@@ -49333,17 +49400,15 @@ var require_backlinks_adapter = __commonJS((exports2, module2) => {
       this.closed = false;
     }
     start() {
+      if (this.closed)
+        return this;
       const adapter = this, registry = this.app.viewRegistry?.viewByType;
       if (typeof registry?.backlink === "function") {
-        const original = registry.backlink, wrapped = registry.backlink = function(...args) {
+        this.restore.push(wrapHostMethod(registry, "backlink", (original) => function(...args) {
           const view = original.apply(this, args);
           adapter.attach(view);
           return view;
-        };
-        this.restore.push(() => {
-          if (registry.backlink === wrapped)
-            registry.backlink = original;
-        });
+        }));
       }
       this.event = this.app.workspace.on("layout-change", () => this.discover());
       this.discover();
@@ -49360,29 +49425,31 @@ var require_backlinks_adapter = __commonJS((exports2, module2) => {
         this.attach(view);
     }
     attach(view) {
-      const backlinks = view.backlink;
-      if (!backlinks?.recomputeBacklink || this.items.has(backlinks))
+      if (this.closed)
+        return;
+      const backlinks = view?.backlink;
+      if (typeof backlinks?.recomputeBacklink !== "function" || this.items.has(backlinks))
         return;
       const host = view.containerEl.ownerDocument.createElement("div");
       host.className = "graphite-backlinks";
       view.contentEl.appendChild(host);
       const state = { view, host, revision: 0 };
       this.items.set(backlinks, state);
-      const original = backlinks.recomputeBacklink, adapter = this;
-      const wrapped = backlinks.recomputeBacklink = function(...args) {
+      const adapter = this;
+      const restore = wrapHostMethod(backlinks, "recomputeBacklink", (original) => function(...args) {
         const result = original.apply(this, args);
-        adapter.render(this, args[0]);
+        if (adapter.items.get(this) === state)
+          adapter.render(this, args[0]);
         return result;
-      };
+      });
       const changed = this.app.vault?.on?.("modify", (file) => {
-        if (state.sources?.has(file))
+        if (this.items.get(backlinks) === state && state.sources?.has(file))
           this.render(backlinks, state.file);
       });
       state.restore = () => {
+        restore();
         if (changed)
           this.app.vault.offref(changed);
-        if (backlinks.recomputeBacklink === wrapped)
-          backlinks.recomputeBacklink = original;
       };
       this.render(backlinks, backlinks.file);
     }
@@ -49430,9 +49497,13 @@ var require_backlinks_adapter = __commonJS((exports2, module2) => {
         row.append(title, target);
         host.appendChild(row);
         row.addEventListener("click", async (event) => {
+          if (this.closed || signal.aborted)
+            return;
           const leaf = this.app.workspace.getLeaf(event.ctrlKey || event.metaKey);
           await leaf.openFile(entry.file);
           const view = leaf.view;
+          if (this.closed || view?.file !== entry.file)
+            return;
           if (ref.graphite.reserveId) {
             view.reservePanel?.open({ reserveId: ref.graphite.reserveId });
             return;
@@ -49466,13 +49537,15 @@ var require_backlinks_adapter = __commonJS((exports2, module2) => {
       const state = this.items.get(backlinks);
       if (!state)
         return;
+      this.items.delete(backlinks);
       state.controller?.abort();
       state.revision++;
       state.restore();
       state.host.remove();
-      this.items.delete(backlinks);
     }
     close() {
+      if (this.closed)
+        return;
       this.closed = true;
       if (this.event)
         this.app.workspace.offref(this.event);
@@ -51137,8 +51210,17 @@ var require_release_modal = __commonJS((exports2, module2) => {
         close.setAttribute("aria-label", tr("Закрыть подробности релиза", "Close release notes"));
         splashIcon(close, "action.close", setIcon);
         this.closeInput = new HudButtonInput(close, { enabled: () => !this.closing && !this.closed, activate: () => this.close() });
-        if (this.release.intro)
-          el("p", this.contentEl, this.release.intro);
+        for (const paragraph of (this.release.intro || "").split(/\r?\n\r?\n/)) {
+          if (!paragraph.trim())
+            continue;
+          const lines = paragraph.split(/\r?\n/);
+          if (lines.every((line) => line.startsWith("• "))) {
+            const list = el("ul", this.contentEl);
+            for (const line of lines)
+              el("li", list, line.slice(2));
+          } else
+            el("p", this.contentEl, paragraph);
+        }
         for (const section of this.release.sections) {
           el("h3", this.contentEl, section.title);
           const list = el("ul", this.contentEl);

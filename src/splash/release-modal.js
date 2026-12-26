@@ -49,7 +49,16 @@ function createReleaseModal(Modal, setIcon) {
       const close = el("button", this.contentEl, null, "graphite-release-close"); close.type = "button";
       close.setAttribute("aria-label", tr("Закрыть подробности релиза", "Close release notes")); splashIcon(close, "action.close", setIcon);
       this.closeInput = new HudButtonInput(close, { enabled: () => !this.closing && !this.closed, activate: () => this.close() });
-      if (this.release.intro) el("p", this.contentEl, this.release.intro);
+      // Keep the feed readable by older clients. Render paragraphs and bullet
+      // groups as plain text, never interpret markup from a remote snapshot.
+      for (const paragraph of (this.release.intro || '').split(/\r?\n\r?\n/)) {
+        if (!paragraph.trim()) continue;
+        const lines = paragraph.split(/\r?\n/);
+        if (lines.every(line => line.startsWith('• '))) {
+          const list = el('ul', this.contentEl);
+          for (const line of lines) el('li', list, line.slice(2));
+        } else el('p', this.contentEl, paragraph);
+      }
       for (const section of this.release.sections) {
         el("h3", this.contentEl, section.title);
         const list = el("ul", this.contentEl);

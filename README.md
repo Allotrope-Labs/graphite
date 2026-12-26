@@ -143,6 +143,8 @@ Finish setup and choose your paper. **Let’s do it!** adds the built-in `Welcom
 
 Graphite recognises `.graphite` and `.gph` files. New drawings use **GRPH 2.0 Exact** by default; **Full JSON** is readable UTF-8 for review and Git; **Compact GRPH** is an opt-in space-saving profile. Files retain their existing profile until you explicitly convert them.
 
+**Files outside your vault.** When you explicitly choose to import a drawing or personal symbol calibration library, Graphite reads the JSON file you select using the system file picker. The selected file may be outside your vault. You can also export personal calibration samples as a JSON download. These operations are performed locally, and the files are not uploaded.
+
 - GRPH stores vector strokes and document metadata; it is a format, not encryption.
 - The conversion tool compares sizes before writing, verifies source and output hashes, creates recovery copies, and checks bytes after replacement.
 - `graphite-recovery` journals and verified `.bak` copies can contain private notes, hidden answers and pen samples. Back them up separately and do not publish them.

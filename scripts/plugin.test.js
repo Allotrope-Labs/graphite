@@ -87,7 +87,7 @@ test('three-file install: offline setup, installation and Continue use only the 
     expect(plugin.funding.value.revision).toBe(3);
     expect(plugin.funding.value.tracks.map(t=>[t.tag,t.raised,t.goal])).toEqual([['#Core',0,350],['#Android',0,1000],['#iPad',0,1500]]);
     expect(plugin.news.value.revision).toBe(require('../resources/data/news.json').revision);
-    expect(plugin.news.value.news.map(n=>n.id)).toEqual(['graphite-launch','allotrope-community','wizard-cat']);
+    expect(plugin.news.value.news.map(n=>n.id)).toEqual(['intent-hold','graphite-launch','wizard-cat']);
     await plugin.updateSettings({tutorialSheetsAutoUpdate:true});
     await plugin.funding.refresh();await plugin.news.refresh();
     const offer=await plugin.tutorialFiles.offer();expect(files.size).toBe(0);

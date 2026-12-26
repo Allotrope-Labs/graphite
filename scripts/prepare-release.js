@@ -32,7 +32,34 @@ function latest(dir){
   return {version,files};
 }
 
-function blockers(version,edition,manifest,previous){
+// A review is specific to an immutable pair of commits and the three installed
+// files. Keep the report outside both checkouts so signing off cannot change them.
+const checks={
+  desktop:'minimum and current Obsidian Desktop',
+  visual:'visual review (RU/EN, both themes, narrow windows, reduced motion)',
+  integrations:'Graph Banner and Breadcrumbs in both load orders',
+  updates:'Update all with older Full, disabled and pinned in BRAT',
+  switching:'edition transfer and recovery',
+  requirements:'Community Directory submission requirements',
+  pen:'physical pen',eraser:'hardware eraser',directory:'Community Directory preview scan'
+};
+function acceptanceForm(version,sourceCommit,communityCommit,tree){
+  return {version,sourceCommit,communityCommit,
+    files:Object.fromEntries(install.map(file=>[file,digest(tree.get(file))])),
+    checks:Object.fromEntries(Object.keys(checks).map(key=>[key,{status:'pending',notes:''}]))};
+}
+function acceptanceBlockers(expected,report,previous){
+  if(report && (!expected || ['version','sourceCommit','communityCommit'].some(k=>report[k]!==expected[k]) ||
+      install.some(file=>report.files?.[file]!==expected.files[file])))return ['Acceptance does not match the candidate commits or files'];
+  const pending=[];
+  for(const [key,label] of Object.entries(checks)){
+    const check=report?.checks?.[key];
+    const deferred=key==='directory'&&!previous&&expected?.version==='1.1.1'&&check?.status==='at-submission';
+    if((!deferred&&check?.status!=='pass')||typeof check?.notes!=='string'||!check.notes.trim())pending.push(label);
+  }
+  return pending.map(label=>`Acceptance pending: ${label}`);
+}
+function blockers(version,edition,manifest,previous,{candidate=false,form,report}={}){
   const reasons=[];
   if(version!==manifest.version||!semver.test(version))reasons.push(`Commit matching package and manifest versions first (current: ${manifest.version})`);
   if(previous&&Bun.semver.order(version,previous)<=0)reasons.push(`Version must be newer than ${previous}`);
@@ -41,29 +68,45 @@ function blockers(version,edition,manifest,previous){
   if(manifest.minAppVersion!==expected.minAppVersion)reasons.push(`Expected Obsidian minimum ${expected.minAppVersion}`);
   if(edition==='community'){
     if(version==='1.1.0')reasons.push('Community 1.1.0 is internal only');
-    // Retire each guard only with the corresponding acceptance evidence.
-    reasons.push('Desktop acceptance pending: physical pen, hardware eraser and visual review',
-      'Public source revision, Community Directory review scan and submission requirements pending');
+    if(!candidate)reasons.push(...acceptanceBlockers(form,report,previous));
   }
   return reasons;
 }
 
-function prepare(version,edition='both'){
-  if(!semver.test(version)||!['both',...editions].includes(edition))throw Error('Usage: release:prepare -- X.Y.Z [--edition full|community|both]');
+function prepare(version,edition='both',{candidate=false,acceptance}={}){
+  if(!semver.test(version)||!['both',...editions].includes(edition))throw Error('Usage: release:prepare -- X.Y.Z [--edition full|community|both] [--candidate | --acceptance FILE]');
+  if(candidate&&(edition!=='community'||acceptance))throw Error('Use --candidate only with --edition community and without --acceptance');
+  if(acceptance&&edition==='full')throw Error('Acceptance applies to Community only');
   const sha=cleanHead(),selected=edition==='both'?editions:[edition];
   const manifest=JSON.parse(git(root,['show',`${sha}:manifest.json`]));
   const full=latest(root);
   if(!full)throw Error('Missing Full release tags');
   const previous={full};
-  const reasons=selected.flatMap(name=>blockers(version,name,name==='full'?manifest:manifestFor(name,manifest),previous[name]?.version).map(reason=>`${name}: ${reason}`));
+  let form,report;
+  if(selected.includes('community')){
+    const checkout=destination(community);
+    previous.community=latest(community);
+    if(candidate||acceptance){
+      const commit=git(community,['rev-parse','HEAD']).toString().trim();
+      const source=JSON.parse(checkout.get('SOURCE.json'));
+      if(source.sourceCommit!==sha||source.version!==version)throw Error('Export and commit this source revision first');
+      form=acceptanceForm(version,sha,commit,checkout);
+      if(acceptance)report=JSON.parse(fs.readFileSync(resolve(acceptance),'utf8'));
+    }
+  }
+  const reasons=selected.flatMap(name=>blockers(version,name,name==='full'?manifest:manifestFor(name,manifest),previous[name]?.version,
+    {candidate,form,report}).map(reason=>`${name}: ${reason}`));
   if(reasons.length){
     console.error(`Graphite ${version} · BLOCKED\n${reasons.join('\n')}\nPublication: NOT STARTED`);
     process.exitCode=1;return;
   }
-  if(selected.includes('community')){
-    destination(community);
-    previous.community=latest(community);
-    if(previous.community&&Bun.semver.order(version,previous.community.version)<=0)throw Error('Community tag already released or newer');
+  if(report){
+    for(const [name,commit] of [['graphite',sha],['graphite-community',form.communityCommit]]){
+      const repo=`repos/Allotrope-Labs/${name}`;
+      const read=path=>JSON.parse(execFileSync('gh',['api',repo+path],{encoding:'utf8'}));
+      if(read('').visibility!=='public'||read(`/git/commits/${commit}`).sha!==commit)throw Error(`Missing public revision: ${name} ${commit}`);
+    }
+    if(report.checks.directory.status==='at-submission')console.log('Directory scan: REQUIRED AT SUBMISSION (first GitHub release only)');
   }
   const tree=verifyAll(sha);
   const files={community:tree,full:new Map(install.map(file=>[file,git(root,['show',`${sha}:${file}`])]))};
@@ -72,9 +115,9 @@ function prepare(version,edition='both'){
   if(!plan.length)return;
   if(plan.includes('community')){
     const checkout=destination(community);
-    if(checkout.size!==tree.size||[...tree].some(([file,data])=>!data.equals(checkout.get(file)??Buffer.alloc(0))))throw Error('Community checkout differs from verified export');
+    if(git(community,['rev-parse','HEAD']).toString().trim()!==form.communityCommit||checkout.size!==tree.size||[...tree].some(([file,data])=>!data.equals(checkout.get(file)??Buffer.alloc(0))))throw Error('Community checkout differs from verified export');
   }
-  const out=fs.mkdtempSync(resolve(require('node:os').tmpdir(),`graphite-${version}-`));
+  const out=fs.mkdtempSync(resolve(require('node:os').tmpdir(),`graphite-${version}-${candidate?'candidate-':''}`));
   try{
     for(const name of plan){
       const dir=resolve(out,name);fs.mkdirSync(dir);
@@ -86,12 +129,15 @@ function prepare(version,edition='both'){
         console.log(`SHA-256 ${digest(data)}  ${name}/${file}`);
       }
     }
-    console.log(`Prepared ${plan.join(', ')} at ${out} from ${sha} · Publication: NOT STARTED`);
+    if(candidate){
+      fs.writeFileSync(resolve(out,'acceptance.json'),JSON.stringify(form,null,2)+'\n',{flag:'wx'});
+      console.log(`CANDIDATE ONLY · Acceptance pending: ${out} · Publication: BLOCKED`);
+    }else console.log(`Prepared ${plan.join(', ')} at ${out} from ${sha} · Publication: NOT STARTED`);
   }catch(error){fs.rmSync(out,{recursive:true,force:true});throw error;}
 }
 if(require.main===module){
-  const {values,positionals}=parseArgs({args:process.argv.slice(2).filter(arg=>arg!=='--'),allowPositionals:true,options:{edition:{type:'string'}}});
+  const {values,positionals}=parseArgs({args:process.argv.slice(2).filter(arg=>arg!=='--'),allowPositionals:true,options:{edition:{type:'string'},candidate:{type:'boolean'},acceptance:{type:'string'}}});
   if(positionals.length!==1)throw Error('Expected exactly one release version');
-  prepare(positionals[0],values.edition);
+  prepare(positionals[0],values.edition,values);
 }
-module.exports={changed,blockers,latest};
+module.exports={changed,blockers,latest,acceptanceForm,acceptanceBlockers};

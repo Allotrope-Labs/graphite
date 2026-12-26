@@ -1,8 +1,10 @@
 const { NOTES_PATH } = require("./icon-resource");
 const { drawing } = require("./graph-data");
+const { wrapHostMethod } = require("../host-method");
 class NodeDecorator {
-  constructor() { this.nodes = new Map(); this.color = 0; this.template = null; }
+  constructor() { this.nodes = new Map(); this.color = 0; this.template = null; this.closed = false; }
   reconcile(nodes) {
+    if (this.closed) return;
     const alive = new Set(nodes);
     for (const node of this.nodes.keys()) if (!alive.has(node)) this.release(node);
     for (const node of nodes) this.decorate(node);
@@ -13,19 +15,18 @@ class NodeDecorator {
     for (const state of this.nodes.values()) if (state.graphic) state.graphic.tint = color;
   }
   decorate(node) {
-    if (!drawing(node.id) || this.nodes.has(node)) return;
-    const originals = {}, decorator = this;
+    if (this.closed || !drawing(node.id) || this.nodes.has(node)) return;
+    const state = { restore: [] }, decorator = this;
     for (const name of ["initGraphics", "render", "clearGraphics"]) {
       if (typeof node[name] !== "function") continue;
-      const original = originals[name] = node[name];
-      node[name] = function(...args) {
+      state.restore.push(wrapHostMethod(node, name, original => function(...args) {
         if (name === "clearGraphics") decorator.clear(node);
         const result = original.apply(this, args);
-        if (name !== "clearGraphics") decorator.sync(node);
+        if (name !== "clearGraphics" && decorator.nodes.get(node) === state) decorator.sync(node);
         return result;
-      };
+      }));
     }
-    this.nodes.set(node, { originals, wrappers: Object.fromEntries(Object.keys(originals).map(name => [name, node[name]])) });
+    this.nodes.set(node, state);
     this.sync(node);
   }
   sync(node) {
@@ -66,11 +67,13 @@ class NodeDecorator {
   clear(node) { const state = this.nodes.get(node); state?.graphic?.destroy?.(); if (state) state.graphic = null; }
   release(node) {
     const state = this.nodes.get(node); if (!state) return;
-    this.clear(node);
-    for (const [name, original] of Object.entries(state.originals)) if (node[name] === state.wrappers[name]) node[name] = original;
     this.nodes.delete(node);
+    for (const restore of state.restore) restore();
+    state.graphic?.destroy?.();
   }
   close() {
+    if (this.closed) return;
+    this.closed = true;
     for (const node of this.nodes.keys()) this.release(node);
     this.template?.destroy(); this.template = null;
   }
