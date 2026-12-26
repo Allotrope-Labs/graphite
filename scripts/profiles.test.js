@@ -21,7 +21,9 @@ for(const name of standalone?['community']:['offline','minimal','community'])tes
   expect(bundle.includes('fetch(url,')).toBe(flags.networkSettings);
   const manifest=JSON.parse(readFileSync(resolve(dir,'manifest.json')));
   expect(manifest.fundingUrl!=null).toBe(name!=='minimal');
-  expect(manifest).toMatchObject(name==='community'?{id:'graphite-community',minAppVersion:'1.5.3'}:{id:'graphite',minAppVersion:'1.5.0'});
+  expect(manifest).toMatchObject(name==='community'?
+    {id:'graphite-community',name:'Graphite Community Edition',minAppVersion:'1.5.3'}:
+    {id:'graphite',name:'Graphite',minAppVersion:'1.5.0'});
   if(standalone)expect(require('../package.json').name).toBe(manifest.id);
   const commands=[],ready=[],requests=[];
   const deviceKey='graphite:device-prefs:v1';

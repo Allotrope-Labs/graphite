@@ -1,6 +1,6 @@
 <!-- graphite:header -->
 
-[English](README.md) · **Community Edition 1.1.1** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite/blob/master/README.ru.md)
+[English](README.md) · **Graphite Community Edition 1.1.2** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite/blob/master/README.ru.md)
 
 **[Установить Community](#install)** · **[Шпаргалка](docs/QUICK_GUIDE.ru.md)** · [Смена редакции](docs/SWITCHING-EDITIONS.md#смена-редакции) · [Сборка и проверка](#сборка-и-проверка)
 
@@ -14,9 +14,9 @@
 
 ## Установка и обновление
 
-1. Скачайте три файла из [релиза Community](https://github.com/Allotrope-Labs/graphite-community/releases) или соберите Community [по инструкции ниже](#сборка-и-проверка). Если Graphite уже установлен, сначала прочитайте, [как сменить редакцию](docs/SWITCHING-EDITIONS.md#смена-редакции).
-2. Отключите Graphite. Поместите **`main.js`, `manifest.json` и `styles.css`** из одной сборки в `<хранилище>/.obsidian/plugins/graphite-community/`. Если папка настроек переименована, используйте её вместо `.obsidian`. При обновлении замените только эти три файла, сохранив `data.json`.
-3. Перезапустите Obsidian. Включите Graphite в разделе **Настройки → Сторонние плагины**. В **Graphite → О плагине** проверьте надпись **Community Edition**. Щёлкните правой кнопкой по папке и выберите **Создать файл Graphite**.
+1. Скачайте три файла из [релиза Community](https://github.com/Allotrope-Labs/graphite-community/releases) или соберите Community [по инструкции ниже](#сборка-и-проверка). Если переходите с Graphite Full, сначала прочитайте, [как сменить редакцию](docs/SWITCHING-EDITIONS.md#смена-редакции).
+2. Закройте Obsidian. Поместите **`main.js`, `manifest.json` и `styles.css`** из одной сборки в `<хранилище>/.obsidian/plugins/graphite-community/`. Если папка настроек переименована, используйте её вместо `.obsidian`. При обновлении с Community 1.1.1 замените только эти три файла и сохраните `data.json`. Настройки и горячие клавиши останутся на месте.
+3. Перезапустите Obsidian. Включите **Graphite Community Edition** от **Allotrope** в разделе **Настройки → Сторонние плагины**. Щёлкните правой кнопкой по папке и выберите **Создать файл Graphite**.
 
 Для Community нужен Obsidian Desktop **1.5.3 или новее**. У Full свой ID `graphite` и отдельный канал обновлений. В одном хранилище включайте только одну редакцию. До первого запуска новой редакции [перенесите настройки, калибровку и горячие клавиши](docs/SWITCHING-EDITIONS.md#смена-редакции). Лента новостей не устанавливает обновления плагина.
 

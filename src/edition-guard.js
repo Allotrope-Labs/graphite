@@ -1,4 +1,4 @@
-const ids=require('./edition-ids');
+const {ids,matchesEdition}=require('./edition-ids');
 const owner=Symbol.for('allotrope.graphite.active-edition');
 
 // Reserve before the first await. The two bundles have separate module caches
@@ -8,20 +8,21 @@ function claimEdition(plugin,notify){
   const community=require('./edition')==='community';
   const id=community?ids.community:ids.full,other=community?ids.full:ids.community;
   if(plugin.manifest?.id && plugin.manifest.id!==id)throw Error(`Expected plugin ID ${id}`);
-  // With both present in the startup list prefer Full, including versions
-  // published before this guard existed. Never unload the other edition.
-  if(app[owner]||manager?.plugins?.[other]||community&&(
-    manager?.loadingPlugins?.has(other)||manager?.enabledPlugins?.has(other)&&manager.manifests?.[other])){
+  // Check again on each enable: Obsidian can reload manifests during an update.
+  const otherInstalled=()=>matchesEdition(other,manager?.plugins?.[other]?.manifest??manager?.manifests?.[other]);
+  // Prefer Full in either startup order, including versions predating this guard.
+  if(app[owner]||otherInstalled()&&(manager.plugins?.[other]||community&&(
+    manager.loadingPlugins?.has(other)||manager.enabledPlugins?.has(other)))){
     notify(other);
     return null;
   }
 
   // Full 1.0.4/1.1.0 cannot see the reservation and start feeds before they
-  // register their view. Reject just that ID at the desktop enable boundary.
+  // register their view. Reject only an identified Allotrope edition.
   // Leave loadPlugin and the installer alone, including updates to disabled Full.
   const enable=manager?.enablePlugin,own=manager&&Object.hasOwn(manager,'enablePlugin');
   function enableWhileActive(requested,...args){
-    if(requested===other&&app[owner]===plugin){notify(other);return Promise.resolve(false);}
+    if(requested===other&&app[owner]===plugin&&otherInstalled()){notify(other);return Promise.resolve(false);}
     return enable.call(this,requested,...args);
   }
   if(community&&typeof enable==='function')manager.enablePlugin=enableWhileActive;

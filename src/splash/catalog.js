@@ -21,6 +21,12 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.1.2": { title: "Graphite Community Edition", version: "1.1.2",
+      intro: tr("В списке плагинов Obsidian редакция Community теперь называется Graphite Community Edition.", "Look for Graphite Community Edition in Obsidian’s plugin list."),
+      sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+        tr("При обновлении с Community 1.1.1 настройки и горячие клавиши сохраняются. Переносить их вручную не нужно.", "Updating from Community 1.1.1 keeps your settings and hotkeys without a manual transfer."),
+        tr("Community больше не принимает одноимённый менеджер задач за Graphite Full.", "Community no longer mistakes the unrelated Graphite task manager for Graphite Full.")
+      ] }] },
     "1.1.1": { title: tr("Граф и обратные ссылки", "Graph and backlinks"), version: "1.1.1",
       intro: tr("После отключения Graphite больше не добавляет значки и панели, даже если другой плагин тоже меняет эти представления.", "When you disable Graphite, it stops adding icons and panels even if another plugin also customizes these views."),
       sections: [{ title: tr("Что изменилось", "What’s changed"), items: [

@@ -12,7 +12,8 @@ function fixture(){
   const dir=id=>join(config,'plugins',id),full=dir('graphite'),community=dir('graphite-community');
   for(const id of ['graphite','graphite-community']){
     fs.mkdirSync(dir(id),{recursive:true});
-    fs.writeFileSync(join(dir(id),'manifest.json'),JSON.stringify({...require('../manifest.json'),id}));
+    const name=id==='graphite'?'Graphite':'Graphite Community Edition';
+    fs.writeFileSync(join(dir(id),'manifest.json'),JSON.stringify({...require('../manifest.json'),id,name}));
   }
   const keys=join(config,'hotkeys.json'),enabled=join(config,'community-plugins.json');
   fs.writeFileSync(enabled,'["unrelated"]');
@@ -51,6 +52,16 @@ test('preview and round trip preserve exact settings, explicit empty keys, unkno
   expect(JSON.parse(read(keys))).toEqual(expected);
   apply(restorePlan(config,restore));
   expect(read(data)).toBe(previous);expect(read(keys)).toBe(JSON.stringify(changed));
+});
+
+test('transfer accepts the original 1.1.1 Community name and refuses an unrelated graphite folder',()=>{
+  const {config,community,full,copy}=fixture();
+  const ce=join(community,'manifest.json'),other=join(full,'manifest.json');
+  fs.writeFileSync(ce,JSON.stringify({...JSON.parse(read(ce)),name:'Graphite',version:'1.1.1'}));
+  expect(plan(config,'community').changes.map(c=>c.target)).toContain(copy);
+  fs.writeFileSync(other,JSON.stringify({...JSON.parse(read(other)),author:'Real-Fruit-Snacks'}));
+  for(const to of ['community','full'])expect(()=>plan(config,to)).toThrow('Unexpected manifest');
+  expect(fs.existsSync(copy)).toBe(false);
 });
 
 test('a later disk change rolls back earlier writes without replacing the newer edit',()=>{

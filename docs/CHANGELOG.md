@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.2] - 2026-12-26 (Community Edition)
+
+### Changed
+
+- Obsidian now shows **Graphite Community Edition** in the plugin list. Updating from Community 1.1.1 keeps the `graphite-community` folder, settings and hotkeys.
+
+### Fixed
+
+- Community no longer mistakes the unrelated Graphite task manager for Graphite Full. The [transfer tool](../scripts/switch-edition.js) recognizes both Community display names and checks the author before copying settings.
+
 ## [1.1.0] - 2026-12-25
 
 - [Intent Hold](RELEASE-1.1.0.md) lets a stationary pen open the Pie menu when Pointer Events stop reporting pressure shortly after contact. It works in Pointer Events and Automatic modes without changing ink pressure.

@@ -30,7 +30,7 @@ async function build(name=standalone?'community':'full',check=false) {
   if(`bun@${Bun.version}`!==pkg.packageManager)throw Error(`Use ${pkg.packageManager} to build Graphite`);
   if(source.id!==expected.id||pkg.name!==source.id||source.minAppVersion!==expected.minAppVersion||
      manifest.version!==pkg.version||!/^\d+\.\d+\.\d+$/.test(pkg.version)||
-     manifest.author!=='Allotrope'||manifest.name!=='Graphite'||
+     manifest.author!=='Allotrope'||source.name!==expected.name||
      manifest.isDesktopOnly!==true||pkg.license!=='AGPL-3.0-only')throw Error('Review release metadata');
   // Obsidian's installer does not fetch separate notice files. Preserve their
   // complete text in both standalone bundles as well as in manual-install ZIPs.

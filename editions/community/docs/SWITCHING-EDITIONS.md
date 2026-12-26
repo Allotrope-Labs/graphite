@@ -2,7 +2,7 @@
 
 [English overview](../README.md) · [Смена редакции](#смена-редакции) · [Русский](../README.ru.md)
 
-**One active edition per vault.** Both editions are named Graphite. Community is a public desktop plugin with its own installation folder and update channel. Identify each edition by its folder and `manifest.json` ID, even at the same version.
+**One active edition per vault.** Look for **Graphite** (Full) or **Graphite Community Edition**, both by **Allotrope**. Community 1.1.1 was also displayed as Graphite. Its folder and ID have not changed, so updating Community needs no transfer. An unrelated task manager used the same `graphite` folder as Full. Check the author before installing Full; never overwrite another plugin’s folder.
 
 | Edition | Under your vault’s configuration folder | Desktop | Update channel |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ To undo before making further edits, disable both, quit Obsidian, then preview `
 
 ## Смена редакции
 
-**В одном хранилище включай одну редакцию.** Обе называются Graphite. Community — публичный плагин для настольной версии Obsidian со своим каналом обновлений. У Full папка `plugins/graphite/` и минимум 1.5.0, у Community — `plugins/graphite-community/` и минимум 1.5.3. Проверь ID в `manifest.json`.
+**В одном хранилище включай одну редакцию.** Ищи **Graphite** (Full) или **Graphite Community Edition** от **Allotrope**. У Full папка `plugins/graphite/` и минимум 1.5.0, у Community — `plugins/graphite-community/` и минимум 1.5.3. В Community 1.1.1 отображалось имя Graphite. Папка и ID не менялись, при обновлении Community перенос не нужен. Папку `graphite` также использовал сторонний менеджер задач. Перед установкой Full проверь автора в `manifest.json`, чтобы не перезаписать чужой плагин.
 
 1. Сохрани и закрой рисунки. Отключи обе редакции, дождись синхронизации и закрой Obsidian на всех устройствах с общими настройками. Скопируй хранилище со связанными заметками и папкой настроек, включая шаблоны и `graphite-recovery/`. Сохрани путь к хранилищу и профиль Obsidian.
 2. Оставь исходную редакцию на месте. Установи три файла `main.js`, `manifest.json`, `styles.css` [Community](../README.ru.md#сборка-и-проверка) или [Full](https://github.com/Allotrope-Labs/graphite/releases) в отдельную папку нужной редакции. Для Full в BRAT используй `Allotrope-Labs/graphite` без автоматического включения. Старую внутреннюю Community с ID `graphite` переноси как Full → Community до установки настоящей Full.

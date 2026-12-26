@@ -44,7 +44,10 @@ function host(){
     registerEvent(){} registerView(id,create){this.createView=create;} registerExtensions(){} addSettingTab(){} addCommand(c){this.commands.push(c.id);}
   }
   const obsidian={Plugin,TextFileView:class{},Modal:class{},PluginSettingTab:class{},Notice:class{},Platform:{isDesktopApp:true,isWin:true},normalizePath:x=>x};
-  const manager={plugins:{},enabledPlugins:new Set(),loadPlugin(){},async enablePlugin(id){return id;},
+  const manifests=Object.fromEntries([current,community].map(files=>{
+    const manifest=JSON.parse(files['manifest.json']);return [manifest.id,manifest];
+  }));
+  const manager={plugins:{},manifests,enabledPlugins:new Set(),loadingPlugins:new Set(),loadPlugin(){},async enablePlugin(id){return id;},
     async unloadPlugin(id){this.plugins[id].onunload();delete this.plugins[id];}};
   const app={vault,plugins:manager,loadLocalStorage:key=>structuredClone(local.get(key)),saveLocalStorage:(key,value)=>local.set(key,structuredClone(value)),
     workspace:{on:()=>({}),onLayoutReady(){},getActiveViewOfType:()=>null,getLeavesOfType:()=>[],getLeaf:()=>({openFile:file=>opened.push(file)})}};
@@ -132,6 +135,31 @@ test('one owner per app, including released Full, rejected unload and activation
     await h.unload(await h.load(files));
   }
 },30000);
+
+test('Community can start and stay active alongside an unrelated graphite task manager',async()=>{
+  const h=host(),{manager}=h,enable=manager.enablePlugin,full=manager.manifests.graphite;
+  const tasks={manifest:{id:'graphite',name:'Graphite',author:'Real-Fruit-Snacks',version:'0.1.3'}};
+  manager.manifests.graphite=tasks.manifest;
+  manager.enabledPlugins.add('graphite');manager.loadingPlugins.add('graphite');
+  const ce=await h.load(community);
+  expect(await manager.enablePlugin('graphite')).toBe('graphite');
+  manager.loadingPlugins.clear();manager.plugins.graphite=tasks;
+  await h.unload(ce);
+  const reloaded=await h.load(community);
+  expect(manager.plugins.graphite).toBe(tasks);
+  delete manager.plugins.graphite;manager.enabledPlugins.clear();
+  manager.manifests.graphite=full;
+  expect(await manager.enablePlugin('graphite')).toBe(false);
+  await h.unload(reloaded);expect(manager.enablePlugin).toBe(enable);
+});
+
+test('a loading or startup-enabled Full still gets priority before its plugin instance exists',()=>{
+  for(const state of ['loadingPlugins','enabledPlugins']){
+    const h=host();h.manager[state].add('graphite');
+    expect(()=>h.instance(community).onload()).toThrow('another edition');
+    expect(h.manager.plugins['graphite-community']).toBeUndefined();
+  }
+});
 
 test('1.5.3 does not await onload: reject synchronously and do not register late after immediate disable',async()=>{
   const h=host(),primary=h.instance(current),pending=primary.onload();

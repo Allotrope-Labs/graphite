@@ -45543,6 +45543,15 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "1.1.2": {
+        title: "Graphite Community Edition",
+        version: "1.1.2",
+        intro: tr("В списке плагинов Obsidian редакция Community теперь называется Graphite Community Edition.", "Look for Graphite Community Edition in Obsidian’s plugin list."),
+        sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+          tr("При обновлении с Community 1.1.1 настройки и горячие клавиши сохраняются. Переносить их вручную не нужно.", "Updating from Community 1.1.1 keeps your settings and hotkeys without a manual transfer."),
+          tr("Community больше не принимает одноимённый менеджер задач за Graphite Full.", "Community no longer mistakes the unrelated Graphite task manager for Graphite Full.")
+        ] }]
+      },
       "1.1.1": {
         title: tr("Граф и обратные ссылки", "Graph and backlinks"),
         version: "1.1.1",
@@ -54671,12 +54680,17 @@ var require_protected_view = __commonJS((exports2, module2) => {
 
 // src/edition-ids.js
 var require_edition_ids = __commonJS((exports2, module2) => {
-  module2.exports = Object.freeze({ full: "graphite", community: "graphite-community" });
+  var ids = Object.freeze({ full: "graphite", community: "graphite-community" });
+  var names = Object.freeze({ [ids.full]: "Graphite", [ids.community]: "Graphite Community Edition" });
+  function matchesEdition(id, manifest) {
+    return manifest?.id === id && manifest.author === "Allotrope" && (manifest.name === names[id] || id === ids.community && manifest.name === "Graphite");
+  }
+  module2.exports = { ids, names, matchesEdition };
 });
 
 // src/edition-guard.js
 var require_edition_guard = __commonJS((exports2, module2) => {
-  var ids = require_edition_ids();
+  var { ids, matchesEdition } = require_edition_ids();
   var owner = Symbol.for("allotrope.graphite.active-edition");
   function claimEdition(plugin, notify) {
     const app = plugin.app, manager = app.plugins;
@@ -54684,13 +54698,14 @@ var require_edition_guard = __commonJS((exports2, module2) => {
     const id = community ? ids.community : ids.full, other = community ? ids.full : ids.community;
     if (plugin.manifest?.id && plugin.manifest.id !== id)
       throw Error(`Expected plugin ID ${id}`);
-    if (app[owner] || manager?.plugins?.[other] || community && (manager?.loadingPlugins?.has(other) || manager?.enabledPlugins?.has(other) && manager.manifests?.[other])) {
+    const otherInstalled = () => matchesEdition(other, manager?.plugins?.[other]?.manifest ?? manager?.manifests?.[other]);
+    if (app[owner] || otherInstalled() && (manager.plugins?.[other] || community && (manager.loadingPlugins?.has(other) || manager.enabledPlugins?.has(other)))) {
       notify(other);
       return null;
     }
     const enable = manager?.enablePlugin, own = manager && Object.hasOwn(manager, "enablePlugin");
     function enableWhileActive(requested, ...args) {
-      if (requested === other && app[owner] === plugin) {
+      if (requested === other && app[owner] === plugin && otherInstalled()) {
         notify(other);
         return Promise.resolve(false);
       }

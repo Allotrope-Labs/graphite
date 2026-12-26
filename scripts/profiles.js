@@ -1,7 +1,7 @@
 const {resolve,dirname,relative,extname}=require('path');
 const full=require('../src/features');
 const community=require('../editions/community/profile');
-const ids=require('../src/edition-ids');
+const {ids,names}=require('../src/edition-ids');
 const standalone=require('../package.json').graphiteEdition==='community';
 const profiles=standalone?{community}:{
   full,community,
@@ -87,7 +87,8 @@ function verifyComposition(text,flags){
   if(!flags.interactiveTutorial && !flags.remoteFounders && text.includes('GRAPHITE_TUTORIAL_BASE64'))throw Error('Tutorial asset reader leaked');
 }
 function identity(name){
-  return name==='community'?{id:ids.community,minAppVersion:'1.5.3'}:{id:ids.full,minAppVersion:'1.5.0'};
+  const id=name==='community'?ids.community:ids.full;
+  return {id,name:names[id],minAppVersion:id===ids.community?'1.5.3':'1.5.0'};
 }
 function manifestFor(name,source){
   const manifest={...source,...identity(name)};

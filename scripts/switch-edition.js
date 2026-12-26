@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const {resolve,join,dirname,basename}=require('node:path');
 const {parseArgs}=require('node:util');
 const {createHash,randomUUID}=require('node:crypto');
-const ids=require('../src/edition-ids');
+const {ids,matchesEdition}=require('../src/edition-ids');
 const {migrateSettings}=require('../src/settings/migrations');
 const {importSamples}=require('../engine/symbol-templates');
 
@@ -44,7 +44,7 @@ function configuration(path){
   for(const id of Object.values(ids)){
     const dir=directory(join(plugins,id));
     const manifest=parse(read(join(dir,'manifest.json')));
-    if(manifest.id!==id||manifest.name!=='Graphite'||manifest.author!=='Allotrope')throw Error(`Unexpected manifest in ${dir}`);
+    if(!matchesEdition(id,manifest))throw Error(`Unexpected manifest in ${dir}`);
   }
   return config;
 }
