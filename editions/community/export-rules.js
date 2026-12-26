@@ -34,6 +34,34 @@ for(const name of tests)files.add(`scripts/${name}.test.js`);
 for(const name of ['geometry','fields','transform','whisper','links','embed']){
   for(const variant of ['','-poster'])files.add(`docs/assets/highlights/${name}${variant}.webp`);
 }
+for(const suffix of ['','-light']){
+  files.add(`docs/assets/graphite-banner${suffix}.svg`);
+  for(const badge of ['engine','format','license','reviewer-notes'])files.add(`docs/assets/badges/${badge}${suffix}.svg`);
+}
+
+// Reuse the artwork and walkthrough from Full, but never its BRAT or funding sections.
+function communityReadme(template,full,lang){
+  const intro=full.indexOf(lang?'[English](README.md)':'[Русский](README.ru.md)');
+  const start=full.indexOf(lang?'## Старый способ / решение Graphite':'## The old way / The Graphite solution');
+  const end=full.indexOf('<a name="install-in-30-seconds">');
+  if(intro<0||start<intro||end<start)throw Error('Review shared README sections');
+  const header=full.slice(0,intro).trimEnd().replace('#install-in-30-seconds','#install').replace('Install via BRAT','Install');
+  const result=template.replace('<!-- graphite:header -->',()=>header)
+    .replace('<!-- graphite:highlights -->',()=>full.slice(start,end).trimEnd());
+  if(!result.includes('docs/assets/graphite-banner.svg')||!result.includes('docs/assets/highlights/')||
+    /BRAT|graphite\/releases\/latest|install-in-30-seconds|<!-- graphite:/.test(result))throw Error('Check shared Community README sections');
+  return Buffer.from(result);
+}
+
+// Keep the original pencil strokes, download icon and outlined INSTALL lettering.
+function installBadge(svg){
+  const label=svg.indexOf('<g fill=',svg.indexOf('</g>'));
+  const lineEnd=svg.indexOf('</g>',label);
+  if(label<0||lineEnd<0||!svg.includes('INSTALL · VIA BRAT')||!svg.includes('translate(198 49) scale(0.036000 -0.036000)'))
+    throw Error('Review Community install badge artwork');
+  return Buffer.from(svg.slice(0,lineEnd).replace('INSTALL · VIA BRAT','INSTALL')
+    .replace('translate(198 49) scale(0.036000 -0.036000)','translate(198 77) scale(0.052 -0.052)')+'</g>\n</svg>\n');
+}
 
 function allowed(path){
   if(excluded.has(path))return false;
@@ -47,10 +75,17 @@ function generate(paths){
   const json=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
   for(const path of paths)if(allowed(path))tree.set(path,read(path));
   for(const path of files)if(!tree.has(path))throw Error(`Missing Community input: ${path}`);
-  for(const file of ['README.md','README.ru.md','docs/reviewer-notes/README.md','docs/SWITCHING-EDITIONS.md']){
+  for(const file of ['docs/reviewer-notes/README.md','docs/SWITCHING-EDITIONS.md']){
     tree.set(file,read('editions/community/'+file));
   }
+  for(const suffix of ['','-light']){
+    const badge=`docs/assets/badges/install${suffix}.svg`;
+    tree.set(badge,installBadge(read(badge).toString()));
+  }
+  tree.set('docs/assets/DM-SANS-LICENSE.txt',read('resources/funding/assets/DM-SANS-LICENSE.txt'));
   for(const lang of ['','.ru']){
+    const overviewFile=`README${lang}.md`;
+    tree.set(overviewFile,communityReadme(read('editions/community/'+overviewFile).toString(),read(overviewFile).toString(),lang));
     const guide=`docs/QUICK_GUIDE${lang}.md`;
     const manual=`GUIDE${lang}.md`,overview=`../README${lang}.md`;
     const text=read(guide).toString().replaceAll(`](${manual}`,`](${overview}`)
