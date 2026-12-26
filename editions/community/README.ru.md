@@ -8,8 +8,6 @@
 
 [Скачать трейлер Pulse Links (65 с, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
-> **Тестовая сборка для компьютера.** Community 1.1.0 пока нет в каталоге Obsidian. Попробуйте её в отдельном хранилище. Доступ к сети [по умолчанию выключен](#сетевые-настройки).
-
 <!-- graphite:highlights -->
 
 <a name="install"></a>

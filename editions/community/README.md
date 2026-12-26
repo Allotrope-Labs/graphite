@@ -8,8 +8,6 @@
 
 [Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
-> **Desktop test build.** Community 1.1.0 is not yet available in the Obsidian Community Directory. Try it in a separate vault. Network access is [off by default](#network-access).
-
 <!-- graphite:highlights -->
 
 <a name="install"></a>
