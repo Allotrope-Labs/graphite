@@ -4,7 +4,7 @@
 
 **[Install Community](#install)** · **[Quick Guide](docs/QUICK_GUIDE.md)** · [Switch editions](docs/SWITCHING-EDITIONS.md) · [Build and verify](#build-and-verify)
 
-[Roadmap](https://github.com/Allotrope-Labs/graphite#roadmap) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
+[Support the Project](#support-the-project) · [Roadmap](#roadmap) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
 
 [Download the Pulse Links trailer (65 s, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
@@ -21,6 +21,8 @@
 3. Restart Obsidian, enable Graphite under **Settings → Community plugins**, and check **Graphite → About → Community Edition**. Right-click a folder and choose **New Graphite file**.
 
 Requires Obsidian Desktop **1.5.3+**. Full uses `graphite` and has its own update channel. Enable only one edition per vault. To bring over settings, calibration and command hotkeys, use the [offline transfer tool](docs/SWITCHING-EDITIONS.md) before enabling the destination. The news feed never installs plugin updates.
+
+<!-- graphite:support -->
 
 <a name="try-the-tutorial"></a>
 

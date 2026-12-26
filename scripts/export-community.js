@@ -81,8 +81,15 @@ function checkDistribution(source,tree,sha){
   if(metadata.sourceCommit!==sha||metadata.edition!=='community'||Object.keys(metadata.files).length!==tree.size-1)throw Error('Incomplete Community provenance');
   for(const [file,data] of tree){
     safePath(file);
-    if(excluded.has(file)||/^(native\/|resources\/funding\/|docs\/assets\/(funding\/|support-)|\.github\/|scripts\/(release|native-banner|sync-content|pen-pressure-owner)\.)/.test(file))throw Error(`Full-only file: ${file}`);
-    if(file!=='manifest.json'&&data.includes(url))throw Error(`Manifest-only URL in ${file}`);
+    if(excluded.has(file)||/^(native\/|resources\/funding\/|docs\/assets\/(funding\/|support-(?!allotrope(?:-light)?\.svg$))|\.github\/|scripts\/(release|native-banner|sync-content|pen-pressure-owner)\.)/.test(file))throw Error(`Full-only file: ${file}`);
+    const readme=file==='README.md'||file==='README.ru.md';
+    if(!readme&&file!=='manifest.json'&&data.includes(url))throw Error(`Unexpected funding URL in ${file}`);
+    // Historical exports predate the README support section.
+    if(readme&&(tree.has('docs/assets/support-allotrope.svg')||data.includes(url))){
+      const current='https://raw.githubusercontent.com/DM-13-Prod/Graphite-Resources/main/output/current/';
+      if(!data.includes(`href="${url}"`)||!data.includes(`src="${current}loop.webp"`)||!data.includes(`srcset="${current}still.webp"`))
+        throw Error(`Unexpected support links in ${file}`);
+    }
     if(file!=='SOURCE.json'&&metadata.files[file]!==digest(data))throw Error(`Provenance mismatch: ${file}`);
   }
   const welcome='resources/data/Welcome to Graphite!.graphite';

@@ -36,10 +36,26 @@ for(const name of ['geometry','fields','transform','whisper','links','embed']){
 }
 for(const suffix of ['','-light']){
   files.add(`docs/assets/graphite-banner${suffix}.svg`);
+  files.add(`docs/assets/support-allotrope${suffix}.svg`);
   for(const badge of ['engine','format','license','reviewer-notes'])files.add(`docs/assets/badges/${badge}${suffix}.svg`);
 }
 
-// Reuse the artwork and walkthrough from Full, but never its BRAT or funding sections.
+// The README displays the live images independently of the plugin and its release cycle.
+function supportSection(full,lang){
+  const start=full.indexOf(lang?'## Поддержать проект':'## Support the Project');
+  const end=full.indexOf(lang?'## Первые три минуты':'## First three minutes');
+  const disclosure=lang
+    ?'Поддержка добровольна. Все функции бесплатны. Диаграмму в README загружает браузер из Graphite-Resources на GitHub. Сам плагин Community не запрашивает данные о сборах. Кнопка ниже открывает Lava.top.'
+    :'Support is voluntary. All features are free. Your browser loads the chart in this README from Graphite-Resources on GitHub. The Community plugin never requests funding data. The button below opens Lava.top.';
+  const block=full.slice(start,end).trimEnd()
+    .replace(/^(?:Support is voluntary\.|Поддержка добровольна\.).*$/m,disclosure)
+    .replace(/(output\/current\/(?:loop|still)\.webp)\?v=[a-f0-9]+/g,'$1');
+  if(start<0||end<=start||!block.includes(disclosure)||!block.includes(lang?'## Дорожная карта':'## Roadmap'))
+    throw Error('Review Community support and roadmap sections');
+  return block;
+}
+
+// Reuse Full's artwork and walkthrough while keeping installation specific to Community.
 function communityReadme(template,full,lang){
   const intro=full.indexOf(lang?'[English](README.md)':'[Русский](README.ru.md)');
   const start=full.indexOf(lang?'## Старый способ / решение Graphite':'## The old way / The Graphite solution');
@@ -47,7 +63,8 @@ function communityReadme(template,full,lang){
   if(intro<0||start<intro||end<start)throw Error('Review shared README sections');
   const header=full.slice(0,intro).trimEnd().replace('#install-in-30-seconds','#install').replace('Install via BRAT','Install');
   const result=template.replace('<!-- graphite:header -->',()=>header)
-    .replace('<!-- graphite:highlights -->',()=>full.slice(start,end).trimEnd());
+    .replace('<!-- graphite:highlights -->',()=>full.slice(start,end).trimEnd())
+    .replace('<!-- graphite:support -->',()=>supportSection(full,lang));
   if(!result.includes('docs/assets/graphite-banner.svg')||!result.includes('docs/assets/highlights/')||
     /BRAT|graphite\/releases\/latest|install-in-30-seconds|<!-- graphite:/.test(result))throw Error('Check shared Community README sections');
   return Buffer.from(result);

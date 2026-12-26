@@ -4,7 +4,7 @@
 
 **[Установить Community](#install)** · **[Шпаргалка](docs/QUICK_GUIDE.ru.md)** · [Смена редакции](docs/SWITCHING-EDITIONS.md#смена-редакции) · [Сборка и проверка](#сборка-и-проверка)
 
-[Дорожная карта](https://github.com/Allotrope-Labs/graphite/blob/master/README.ru.md#дорожная-карта) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
+[Поддержать проект](#поддержать-проект) · [Дорожная карта](#дорожная-карта) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
 
 [Скачать трейлер Pulse Links (65 с, MP4, 1080p60)](https://github.com/Allotrope-Labs/graphite/releases/download/1.0.0/Graphite-Pulse-Links.mp4)
 
@@ -21,6 +21,8 @@
 3. Перезапустите Obsidian. Включите Graphite в разделе **Настройки → Сторонние плагины**. В **Graphite → О плагине** проверьте надпись **Community Edition**. Щёлкните правой кнопкой по папке и выберите **Создать файл Graphite**.
 
 Для Community нужен Obsidian Desktop **1.5.3 или новее**. У Full свой ID `graphite` и отдельный канал обновлений. В одном хранилище включайте только одну редакцию. До первого запуска новой редакции [перенесите настройки, калибровку и горячие клавиши](docs/SWITCHING-EDITIONS.md#смена-редакции). Лента новостей не устанавливает обновления плагина.
+
+<!-- graphite:support -->
 
 <a name="попробуй-туториал"></a>
 
