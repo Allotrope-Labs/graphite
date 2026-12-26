@@ -4,7 +4,7 @@ Develop in `Allotrope-Labs/graphite`. Community is a generated, independent chec
 
 ## Build and test
 
-Use Bun 1.3.14, Git with `check-attr --source`, and Python 3.10+ for the Full tests and packager. Fetch the historical Full tags `1.0.4` and `1.1.0` when setting up a new development clone. Use `bun install --frozen-lockfile`, then `bun run build:all`. Full writes to the repository root; `community`, `offline` and `minimal` write to separate `dist` folders. The last two are test builds. Give every new feature an explicit [Community decision](../editions/community/profile.js), register its modules and check its presence or absence in [profiles.js](../scripts/profiles.js).
+Use Bun, Git with `check-attr --source`, and Python 3.10+ for the Full tests and packager. Fetch the historical Full tags `1.0.4` and `1.1.0` when setting up a new development clone. Use `bun install --frozen-lockfile`, then `bun run build:all`. The build uses Bun 1.3.14 from the locked optional platform packages when started with Node or another Bun version. Full writes to the repository root; `community`, `offline` and `minimal` write to separate `dist` folders. The last two are test builds. Give every new feature an explicit [Community decision](../editions/community/profile.js), register its modules and check its presence or absence in [profiles.js](../scripts/profiles.js).
 
 Before committing, run `bun run check:build`, `bun run lint`, `bun run test --only-failures`, `bun run test:profiles`, `bun run test:community`, `bun run test:compatibility` and `bun test ./scripts/community-export.test.js ./scripts/prepare-release.test.js`. `bun run lint:community` also displays warnings in the shared checkout. Review generated Full files together with source changes.
 

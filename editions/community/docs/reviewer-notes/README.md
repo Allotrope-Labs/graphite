@@ -6,7 +6,7 @@ Graphite Community Edition is a public desktop plugin. The manifest declares `gr
 
 ## Reproduce the three-file installation
 
-1. Use Bun 1.3.14. From a fresh checkout run `bun install --frozen-lockfile`, `bun run check:build`, `bun run build`, `bun run lint`, `bun run test`, then `bun run check:build`. The first check compares a rebuild in memory with the supplied files before any overwrite. Compare SHA-256 against [SOURCE.json](../../SOURCE.json); it lists the public development commit and every exported file except itself.
+1. From a fresh checkout run `bun install --frozen-lockfile`, `bun run check:build`, `bun run build`, `bun run lint`, `bun run test`, then `bun run check:build`. The lockfile supplies the Bun 1.3.14 compiler via optional platform packages; no install scripts are required. The first check compares a rebuild in memory with the supplied files before any overwrite. Compare SHA-256 against [SOURCE.json](../../SOURCE.json); it lists the public development commit and every exported file except itself.
 2. Inspect the `// Graphite profile: community` banner in `main.js`, [flags](../../editions/community/profile.js), [module exclusions](../../scripts/profiles.js) and [bundler](../../scripts/build.js). Disabled imports resolve to empty modules before traversal. There is no native pressure process, fundraising UI or developer recorder in the distribution. The optional manifest link is metadata for the host.
 3. In a fresh desktop vault install only `main.js`, `manifest.json` and `styles.css`. Check About, setup, offline Welcome, drawing save/reopen and unload with networking off. Enable the two feeds, then disable them during a request. Test both themes and languages, and compare with [automated checks](../../scripts/community.test.js).
 

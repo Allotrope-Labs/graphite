@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.3] - 2026-12-26 (Community Edition)
+
+- Updated the setup wizard, settings, scrollbars and Pie menu to work with older Obsidian Desktop versions without forcing theme overrides.
+- Refined how the canvas switches between live strokes and saved ink, including Whisper Ink visibility and selection previews.
+- Pinned the build compiler across Windows and Linux and updated the lint dependency chain to resolve two minimatch advisories.
+
 ## [1.1.2] - 2026-12-26 (Community Edition)
 
 ### Changed

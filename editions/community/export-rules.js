@@ -130,7 +130,7 @@ function generate(paths){
   if(lock.split(workspace).length!==2)throw Error('Unexpected root workspace in bun.lock');
   tree.set('bun.lock',Buffer.from(lock.replace(workspace,`"name": "${manifest.id}"`)));
   tree.set('package.json',json({...pkg,name:manifest.id,graphiteEdition:'community',scripts:{
-    build:'bun scripts/build.js community','check:build':'bun scripts/build.js community --check',
+    build:pkg.scripts['build:community'],'check:build':pkg.scripts['build:community']+' --check',
     lint:pkg.scripts.lint,test:'bun test ./scripts --only-failures'
   }}));
   tree.set('.gitignore',Buffer.from('node_modules/\n/dist/\n/data.json\n/graphite-recovery/\n.opencode/\n*.gph\n*.graphite\n!/resources/data/Welcome to Graphite!.graphite\n*.bak\n*.log\n.env*\ngraphite-frame-*.json\n'));

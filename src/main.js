@@ -367,10 +367,9 @@ class GraphiteView extends (FileView || TextFileView) {
     // to clear the visibility, opacity and accessibility of ordinary ink.
     if (!comment && !path.classList.contains("graphite-comment-ink")) return;
     path.classList.toggle("graphite-comment-ink", comment);
-    if (comment) path.style.opacity = String(COMMENT_OPACITY);
-    else if (path.style.opacity !== undefined && path.style.opacity !== "") {
-      if (path.style.removeProperty) path.style.removeProperty("opacity"); else delete path.style.opacity;
-    }
+    // SVG presentation attributes let hidden and selection states override the resting alpha.
+    if (comment) path.setAttribute("opacity", String(COMMENT_OPACITY));
+    else path.removeAttribute("opacity");
     // Detached previews retain immediate display semantics. Live paths stay
     // attached for CSS opacity/visibility transitions (also across reversals).
     if (!comment) path.commentBatch = null;
@@ -2566,7 +2565,7 @@ class GraphiteView extends (FileView || TextFileView) {
       if (!this.strokePaths.has(id)) this.pathCache.delete(id);
     }
     if (this.drawing && this.activePath) {
-      this.activeSurface().appendChild(this.activePath);
+      this.mountActivePath();
       this.erasePreviewIds.clear();
       this.scheduleErasePreview();
     }
@@ -3912,6 +3911,12 @@ class GraphiteView extends (FileView || TextFileView) {
       ? this.penGroup : this.activeGroup;
   }
 
+  mountActivePath() {
+    const surface = this.activeSurface();
+    surface.appendChild(this.activePath);
+    this.penSvg?.classList.toggle('has-active-stroke', surface === this.penGroup);
+  }
+
   startActivePath() {
     if (!this.activePoints || this.activePath) return;
     if (this.activeHighlight) { this.syncHighlights(); return; }
@@ -3920,7 +3925,7 @@ class GraphiteView extends (FileView || TextFileView) {
       ? new InkOutlinePath(this.activePoints, this.activeDynamics.factors, this.activeInk.ink.width) : null;
     this.activePath = this.createActivePath(this.activePoints);
     this.paintedSamples=this.activePoints.length;
-    this.activeSurface().appendChild(this.activePath);
+    this.mountActivePath();
   }
 
   enterPieMode() {
@@ -3939,6 +3944,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.activePath.parentNode.removeChild(this.activePath);
     }
     this.activePath = null;
+    this.penSvg?.classList.remove('has-active-stroke');
     this.activeInkPath = null;
     this.activeOutline = null;
     this.activeDynamics = null;
@@ -4365,6 +4371,7 @@ class GraphiteView extends (FileView || TextFileView) {
     // An adopted path has already moved to the wet or compiled layer. Only
     // retire a temporary preview after the permanent representation exists.
     if(path && (path.parentNode===this.activeGroup || path.parentNode===this.penGroup))path.remove();
+    if(path)this.penSvg?.classList.remove('has-active-stroke');
     this.engine.endRecognitionBatch();
     this.updateHint();
     this.resumeRecognition();
@@ -5559,6 +5566,7 @@ class GraphiteView extends (FileView || TextFileView) {
     if (this.wetGroup) emptyElement(this.wetGroup);
     if (this.activeGroup) emptyElement(this.activeGroup);
     if (this.penGroup) emptyElement(this.penGroup);
+    this.penSvg?.classList.remove('has-active-stroke');
     this.highlightRenderer?.clear();
     this.renderedNodes.clear();
     this.pathCache.clear();this.strokePaths.clear();this.inkPaints?.reset();
@@ -5592,6 +5600,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.activePath.parentNode.removeChild(this.activePath);
     }
     this.activePath = null;
+    this.penSvg?.classList.remove('has-active-stroke');
     this.activeEraseState = null;
 
     if (this.activePointerId !== null && this.svg && this.svg.hasPointerCapture(this.activePointerId)) {

@@ -924,6 +924,7 @@ class PressurePieMenu {
         ...(sector.reserved ? { "data-reserved": "true" } : {}) });
       const position = polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2);
       const iconPosition = createSvgElement(this.doc, "g", { class: "graphite-pie-icon-position" });
+      iconPosition.classList.toggle("is-noti", sector.icon === "noti");
       const icon = sectorIcon(this.doc, sector, this.setIcon, position);
       iconPosition.appendChild(icon); item.appendChild(iconPosition);
       const label = createSvgElement(this.doc, "text", {
@@ -1001,6 +1002,7 @@ class PressurePieMenu {
       entry.label.setAttribute("y", polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2).y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11));
       entry.detail.textContent = sector.detail || "";
       if (sector.icon !== entry.iconId) {
+        entry.iconPosition.classList.toggle("is-noti", sector.icon === "noti");
         const icon = sectorIcon(this.doc, sector, this.setIcon, polar(sector.angle,(INNER_RADIUS+OUTER_RADIUS)/2));
         entry.iconPosition.insertBefore(icon, entry.icon); entry.icon.remove(); entry.icon = icon; entry.iconId = sector.icon;
       }

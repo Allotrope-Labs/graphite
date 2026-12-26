@@ -3,7 +3,27 @@ const vm=require('vm');
 const {resolve}=require('path');
 const {readFileSync}=require('fs');
 const {build}=require('./build');
-const {profile,validateFlags,verifyComposition,standalone}=require('./profiles');
+const {profile,validateFlags,verifyComposition,standalone,stylesFor}=require('./profiles');
+
+test('all distributed styles avoid unsupported desktop features and cascade overrides',()=>{
+  const source=readFileSync(resolve(__dirname,'../styles.css'),'utf8');
+  for(const name of standalone?['community']:['full','community','offline','minimal']){
+    const css=stylesFor(name,source).replace(/\/\*[\s\S]*?\*\//g,'');
+    const issues=css.match(/!\s*important\b|:has\s*\(|(?:^|[;{])\s*(?:scrollbar-(?:color|width)|(?:-webkit-)?(?:clip-path|mask(?:-[\w-]+)?)|column-gap)\s*:/gi);
+    expect(issues).toBeNull();
+    for(const [,rule] of css.matchAll(/\{([^{}]+)\}/g)){
+      if((rule.match(/(?:^|;)\s*color\s*:/gi)||[]).length>1)throw Error(`${name}: duplicate color in ${rule}`);
+    }
+  }
+});
+
+test('platform compilers use the same pinned Bun as the release toolchain',()=>{
+  const pkg=require('../package.json');
+  expect(pkg.optionalDependencies['@oven/bun-linux-x64-baseline']).toBeDefined();
+  for(const [id,version] of Object.entries(pkg.optionalDependencies)){
+    if(id.startsWith('@oven/bun-'))expect(`bun@${version}`).toBe(pkg.packageManager);
+  }
+});
 
 test('new features require an explicit Community decision',()=>{
   const flags=profile('community');

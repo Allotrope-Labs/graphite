@@ -858,22 +858,36 @@ describe("comment pen and view visibility", () => {
     };
     return { ...h, control, add, emit };
   }
+  test('the dedicated pen surface is promoted only while it owns the live stroke', () => {
+    const {view,event}=setup();
+    view.penSvg=new Element(); view.penGroup=new Element(); view.penSvg.appendChild(view.penGroup);
+    const promoted=()=>view.penSvg.classList.contains('has-active-stroke');
+    const start=()=>view.onPointerDown(event(40,90,'pointerdown'));
+    start(); expect(view.activePath.parentNode).toBe(view.penGroup); expect(promoted()).toBe(true);
+    view.activeGroup.setAttribute('mask','url(#guard)'); view.mountActivePath();
+    expect(view.activePath.parentNode).toBe(view.activeGroup); expect(promoted()).toBe(false);
+    view.activeGroup.removeAttribute('mask'); view.mountActivePath(); expect(promoted()).toBe(true);
+    view.onPointerEnd(event(80,90,'pointerup')); expect(promoted()).toBe(false);
+    start(); expect(promoted()).toBe(true); view.abortActiveStroke(); expect(promoted()).toBe(false);
+    start(); expect(promoted()).toBe(true); view.enterPieMode(); expect(promoted()).toBe(false);
+    view.abortActiveStroke();
+  });
   test("comment pen follows ordinary input, recognition, history and reload with muted half-opacity throughout", () => {
     const { view, event, tick, control } = setup();
     view.selectPen("comment-pen"); expect(view.commentsVisible).toBe(true); expect(view.commentVisibility).toBe(false);
     expect(view.toolHost.mode).toBeNull(); expect(view.toolStatusEl.hidden).toBe(true);
     view.onPointerDown(event(40, 90, "pointerdown"));
-    expect(view.activePath.style.opacity).toBe("0.5"); expect(view.activePath.style["--graphite-stroke-color"]).toContain("--text-muted");
+    expect(view.activePath.getAttribute('opacity')).toBe("0.5"); expect(view.activePath.style["--graphite-stroke-color"]).toContain("--text-muted");
     view.onPointerMove(event(200, 90)); tick(); view.onPointerEnd(event(400, 90, "pointerup"));
     let stroke = view.engine.getContentStrokes()[0]; expect(stroke.comment).toBe(true); expect(stroke.color).toBeUndefined();
-    expect(view.strokePaths.get(stroke.id).style.opacity).toBe("0.5"); expect(control.button.hidden).toBe(false);
+    expect(view.strokePaths.get(stroke.id).getAttribute('opacity')).toBe("0.5"); expect(control.button.hidden).toBe(false);
     view.engine.preparePrimitiveStrokes(); view.engine.compileWetStrokes(); view.renderAll();
     stroke = view.engine.getContentStrokes()[0]; expect(stroke).toMatchObject({ primitive: "line", comment: true });
-    expect(view.createStrokePath(stroke, true).style.opacity).toBe("0.5");
+    expect(view.createStrokePath(stroke, true).getAttribute('opacity')).toBe("0.5");
     const loaded = new (require("../engine").GraphiteEngine)(); loaded.load(view.getViewData()); expect(loaded.getContentStrokes()[0].comment).toBe(true);
     view.selectPen("primary-pen"); expect(view.strokePaths.get(stroke.id).classList.contains("is-comment-hidden")).toBe(true);
     view.toggleComments(); expect(view.strokePaths.get(stroke.id).classList.contains("is-comment-hidden")).toBe(false);
-    expect(view.strokePaths.get(stroke.id).style.opacity).toBe("0.5"); expect(view.nodeGroup.children).toHaveLength(view.engine.getNodes().length);
+    expect(view.strokePaths.get(stroke.id).getAttribute('opacity')).toBe("0.5"); expect(view.nodeGroup.children).toHaveLength(view.engine.getNodes().length);
   });
   test("all Pie transitions and field-tool exits preserve the specified pen independently from manual visibility", () => {
     const { view } = setup(); view.leaf = {}; view.app = { workspace: { activeLeaf: view.leaf } };
@@ -903,7 +917,7 @@ describe("comment pen and view visibility", () => {
     expect(view.engine.history.undoCount).toBe(history + 1); expect(view.toolHost.mode).toBeNull();
     view.selectPen("comment-pen"); view.activateTool("spacing");
     view.onPointerDown(event(100, 30, "pointerdown")); view.onPointerMove(event(130, 30)); tick();
-    expect(view.strokePaths.get("comment").style.opacity).toBe("0.5");
+    expect(view.strokePaths.get("comment").getAttribute('opacity')).toBe("0.5");
     view.onPointerEnd(event(145, 30, "pointerup"));
     expect(view.penId).toBe("comment-pen"); expect(view.commentsVisible).toBe(true); expect(view.commentVisibility).toBe(false);
     view.onPointerDown(event(20, 250, "pointerdown")); view.onPointerEnd(event(40, 260, "pointerup"));
@@ -961,7 +975,7 @@ describe("comment pen and view visibility", () => {
     view.requestThemeRefresh(); tick(); color = "#dddddd"; view.requestThemeRefresh(); tick();
     expect(view.nodeGroup.children).toHaveLength(view.engine.getNodes().length); expect(view.debugGroup.children).toHaveLength(view.engine.getNodes().length);
     expect(oldLayer.parentNode).toBeNull(); expect(view.strokePaths.get("comment").classList.contains("is-comment-hidden")).toBe(true);
-    view.toggleComments(); expect(view.nodeGroup.children).toHaveLength(1); expect(view.strokePaths.get("comment").style.opacity).toBe("0.5");
+    view.toggleComments(); expect(view.nodeGroup.children).toHaveLength(1); expect(view.strokePaths.get("comment").getAttribute('opacity')).toBe("0.5");
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(history);
   });
   test("mixed OCR falls back to visible handwriting and neither wet nor compiled VDB reveals hidden regions", () => {
@@ -977,7 +991,7 @@ describe("comment pen and view visibility", () => {
     expect(view.strokePaths.get(comment.id).classList.contains("is-comment-hidden")).toBe(true);
     expect(rendered.debugLayer.children.every(cell => Number(cell.getAttribute("x")) < 100)).toBe(true);
     view.toggleComments(); expect(view.wetPreviewLayer).not.toBeNull();
-    expect(view.strokePaths.get(comment.id).style.opacity).toBe("0.5"); expect(view.getViewData()).toBe(before);
+    expect(view.strokePaths.get(comment.id).getAttribute('opacity')).toBe("0.5"); expect(view.getViewData()).toBe(before);
   });
   test("automatically attached comments stay outside hidden transform overlays but move and scale with the parent", () => {
     const { view, event, tick } = setup(); view.engine.configure({ cellSize: 8 });
@@ -1034,7 +1048,7 @@ describe("comment pen and view visibility", () => {
       expect(view.strokePaths.get(comment.id).getAttribute("aria-hidden")).toBe(view.commentsVisible ? null : "true");
       expect(view.engine.strokeInteractionFilter(comment)).toBe(view.commentsVisible);
       expect(view.engine.eraseTargetFilter(comment)).toBe(view.commentsVisible);
-      expect(glyph.style.opacity).toBe("0.5");
+      expect(glyph.getAttribute('opacity')).toBe("0.5");
       expect(control.button.classList.contains("is-visible")).toBe(view.commentsVisible);
       expect(mixed.commentBatches[0].group.classList.contains("is-comment-hidden")).toBe(!view.commentsVisible);
     }
@@ -1060,7 +1074,7 @@ describe("comment pen and view visibility", () => {
     expect(view.strokePaths.get(offscreen.id).commentBatch.group.classList.contains("graphite-comment-motion")).toBe(false);
     expect(view.strokePaths.get(first.id).commentBatch.group.classList.contains("graphite-comment-motion")).toBe(true);
     for (const stroke of [first, second, last, offscreen]) {
-      const path = view.strokePaths.get(stroke.id); expect(path.style.opacity).toBe("0.5");
+      const path = view.strokePaths.get(stroke.id); expect(path.getAttribute('opacity')).toBe("0.5");
       expect(path.classList.contains("graphite-comment-motion")).toBe(false);
     }
     const order = () => {
@@ -1125,7 +1139,7 @@ describe("comment pen and view visibility", () => {
     expect(cards.begin(event(100, 90, "pointerdown"))).toBe(false); expect(cards.isOpen(record.id)).toBe(false);
     const guard = cards.renderer.guards.get(record.id); expect(guard.frame.classList.contains("is-comment-hidden")).toBe(true);
     view.toggleComments(); expect(cards.exposed(answer)).toBeNull(); expect(cards.isOpen(record.id)).toBe(false);
-    expect(cards.renderer.guards.get(record.id).frame.style.opacity).toBe("0.5");
+    expect(cards.renderer.guards.get(record.id).frame.getAttribute('opacity')).toBe("0.5");
   });
   test("comment button describes its action without a popup on hover, focus or hold", () => {
     const { view, control, add, emit, advance, document: doc } = setup(); add(); view.renderAll(); const button = control.button;
@@ -1282,7 +1296,7 @@ describe("comment pen and view visibility", () => {
     }
     view.onPointerDown({ ...event(100, 200, "pointerdown"), target: view.svg, pointerType: "pen", buttons: 1 });
     emit(doc, "pointermove", { target: view.svg, pointerId: 1, clientX: 140, clientY: 220, pointerType: "pen", buttons: 1, pressure: .5 }); tick();
-    expect(view.activePoints.length).toBeGreaterThan(1); expect(view.activePath.style.opacity).toBe("0.5");
+    expect(view.activePoints.length).toBeGreaterThan(1); expect(view.activePath.getAttribute('opacity')).toBe("0.5");
     view.abortActiveStroke(); expect(view.getViewData()).toBe(before);
     emit(doc.defaultView, "keydown", { code: "Space", target: view.scrollEl }); expect(view.lowerKeyHeld).toBe(true);
     view.onKeyUp({ code: "Space", preventDefault() {}, stopPropagation() {} }); expect(view.penId).toBe("comment-pen");
@@ -2595,9 +2609,9 @@ describe("Markdown embeds on the canvas", () => {
     view.renderAll(); await idle(); expect(view.markdownEmbeds.items.has(embed.id)).toBe(false);
     const before = view.getViewData(), history = view.engine.history.undoCount;
     view.toggleComments(); await idle(); const item = view.markdownEmbeds.items.get(embed.id);
-    expect(item.frame.style.opacity).toBe("0.5"); expect(view.markdownEmbeds.enterReading(embed.id)).toBe(true);
+    expect(item.frame.getAttribute('opacity')).toBe("0.5"); expect(view.markdownEmbeds.enterReading(embed.id)).toBe(true);
     view.toggleComments(); await idle(); expect(view.markdownEmbeds.items.has(embed.id)).toBe(false); expect(item.group.parentNode).toBeNull();
-    view.toggleComments(); await idle(); expect(view.markdownEmbeds.items.get(embed.id).frame.style.opacity).toBe("0.5");
+    view.toggleComments(); await idle(); expect(view.markdownEmbeds.items.get(embed.id).frame.getAttribute('opacity')).toBe("0.5");
     expect(view.getViewData()).toBe(before); expect(view.engine.history.undoCount).toBe(history);
   });
   test("archived comments stay out of the HUD until restoration and keep color and half-opacity in restoration previews", async () => {
@@ -2611,9 +2625,9 @@ describe("Markdown embeds on the canvas", () => {
     expect(previewPaths()[0].getAttribute("stroke")).toBe("#13579b");
     panel.action("restore"); expect(view.engine.embeds.get(embed.id)).toBeNull();
     expect(view.engine.getContentStrokes().find(stroke => stroke.id === ink.id)).toMatchObject({ comment: true, color: "#13579b" });
-    expect(view.strokePaths.get(ink.id).style.opacity).toBe("0.5");
+    expect(view.strokePaths.get(ink.id).getAttribute('opacity')).toBe("0.5");
     view.engine.undo(); view.renderAll(); expect(view.engine.getContentStrokes().some(stroke => stroke.comment)).toBe(false);
-    view.engine.redo(); view.renderAll(); expect(view.strokePaths.get(ink.id).style.opacity).toBe("0.5");
+    view.engine.redo(); view.renderAll(); expect(view.strokePaths.get(ink.id).getAttribute('opacity')).toBe("0.5");
   });
   test("initial menu cleanup tolerates controllers that have not been constructed", () => {
     const { view } = harness(); view.colorPicker = { close() { throw new Error("inactive panel closed"); } };
@@ -7909,14 +7923,15 @@ describe("field tool view integration", () => {
     stroke.comment=true;view.renderAll();
     expect(view.strokePaths.get(stroke.id)).toBe(path);
     expect(path.getAttribute('aria-hidden')).toBe('true');
-    expect(path.style.opacity).toBe('0.5');
+    expect(path.getAttribute('opacity')).toBe('0.5');
+    expect(path.style.opacity).toBeUndefined();
     expect(path.style['--graphite-stroke-color']).toContain('--text-muted');
     delete stroke.comment;stroke.sketch=true;view.renderAll();
     expect(view.strokePaths.get(stroke.id)).toBe(path);
     expect(path.classList.contains('graphite-sketch-ink')).toBe(true);
     expect(path.classList.contains('is-comment-hidden')).toBe(false);
     expect(path.hasAttribute('aria-hidden')).toBe(false);
-    expect(path.style.opacity).toBeUndefined();
+    expect(path.hasAttribute('opacity')).toBe(false);
     expect(path.style['--graphite-stroke-color']).toBeUndefined();
   });
 
@@ -10210,6 +10225,9 @@ describe("field tool view integration", () => {
     plugin.settings.input={profile:'surface',lower:'F13'};modal.syncInput();
     expect(modal.testPie.input.lower).toBe('Space');
     emit("keydown", space); emit("keyup", space); expect(modal.testPie.section).toBe("settings");
+    const icons = [...modal.testPie.pages.get('settings').labelEls.values()];
+    expect(icons.some(entry => entry.iconId === 'noti')).toBe(true);
+    for (const entry of icons) expect(entry.iconPosition.classList.contains('is-noti')).toBe(entry.iconId === 'noti');
     pad.events.pointerup(pointer("pointerup", 233, { clientX: 144 })); expect(modal.statusEl.textContent).toBe("Noti");
     const bubble = modal.testPie.layer.querySelector(".graphite-noti-bubble");
     expect(bubble).toBeTruthy(); expect(writes).toBe(0);

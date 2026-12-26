@@ -6,6 +6,7 @@ const outline = artwork.match(/<path d="([^"]+)"/)[1];
 
 // Keep the visible text searchable and the beta status in the control's name.
 export function decorateLabel(element, item) {
+  element.classList.toggle("graphite-beta-label", !!item.beta);
   if (!item.beta) return item.label;
   const doc = element.ownerDocument;
   const icon = doc.createElementNS(SVG_NS, "svg");

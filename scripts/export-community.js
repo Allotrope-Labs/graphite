@@ -202,6 +202,8 @@ function withSnapshot(ref,callback){
     const source=resolve(temp,'source'),dir=resolve(temp,'community');
     const {sha,paths}=snapshot(ref,source);
     console.log(`Graphite source: ${sha}`);
+    if(paths.includes('editions/community/export-rules.js'))
+      run(source,'install','--frozen-lockfile','--ignore-scripts');
     return callback({sha,paths,source,dir});
   }finally{fs.rmSync(temp,{recursive:true,force:true,maxRetries:3});}
 }

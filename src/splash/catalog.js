@@ -21,6 +21,12 @@ const baseCatalog = localized(() => ({
     { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
   ],
   releases: {
+    "1.1.3": { title: tr("Совместимость с темами", "Theme compatibility"), version: "1.1.3",
+      intro: tr("Обновили оформление мастера настройки, меню пера и полос прокрутки в Obsidian.", "We updated the setup wizard, pen menus and scrollbars to work better with Obsidian themes."),
+      sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+        tr("Холст включает ускорение отдельного слоя пера только на время рисования на этом слое.", "The canvas now requests acceleration for the pen layer only while you draw on it."),
+        tr("Уточнили, как меняется прозрачность комментариев при скрытии и выделении.", "We refined how Whisper Ink fades when you hide or select comments.")
+      ] }] },
     "1.1.2": { title: "Graphite Community Edition", version: "1.1.2",
       intro: tr("В списке плагинов Obsidian редакция Community теперь называется Graphite Community Edition.", "Look for Graphite Community Edition in Obsidian’s plugin list."),
       sections: [{ title: tr("Что изменилось", "What’s changed"), items: [

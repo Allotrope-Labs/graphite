@@ -28403,6 +28403,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         });
         const position = polar(sector.angle, (INNER_RADIUS + OUTER_RADIUS) / 2);
         const iconPosition = createSvgElement(this.doc, "g", { class: "graphite-pie-icon-position" });
+        iconPosition.classList.toggle("is-noti", sector.icon === "noti");
         const icon = sectorIcon(this.doc, sector, this.setIcon, position);
         iconPosition.appendChild(icon);
         item.appendChild(iconPosition);
@@ -28501,6 +28502,7 @@ var require_pie_menu = __commonJS((exports2, module2) => {
         entry.label.setAttribute("y", polar(sector.angle, (INNER_RADIUS + OUTER_RADIUS) / 2).y + (sector.detail ? 6 : sector.id === "top" ? 8 : 11));
         entry.detail.textContent = sector.detail || "";
         if (sector.icon !== entry.iconId) {
+          entry.iconPosition.classList.toggle("is-noti", sector.icon === "noti");
           const icon = sectorIcon(this.doc, sector, this.setIcon, polar(sector.angle, (INNER_RADIUS + OUTER_RADIUS) / 2));
           entry.iconPosition.insertBefore(icon, entry.icon);
           entry.icon.remove();
@@ -42831,6 +42833,18 @@ var require_renderer4 = __commonJS((exports2, module2) => {
         staged.stage.insertBefore(item.sourceTitle.element, staged.stage.firstChild);
       item.content.replaceChildren(staged.stage);
       item.host.classList.remove("is-loading");
+      for (const box of staged.stage.querySelectorAll(".ddc_ink_drawing-embed .ddc_ink_resize-container")) {
+        box.style.removeProperty("max-width");
+        box.style.removeProperty("height");
+      }
+      for (const preview of staged.stage.querySelectorAll(".ddc_ink_drawing-embed-preview")) {
+        preview.style.removeProperty("position");
+        preview.style.removeProperty("height");
+        for (const image of preview.querySelectorAll("svg, img")) {
+          image.style.removeProperty("max-height");
+          image.style.removeProperty("height");
+        }
+      }
       item.sourceTitle?.refresh();
       this.folds.title(item);
       for (const input of item.content.querySelectorAll("input")) {
@@ -45543,6 +45557,15 @@ var require_catalog2 = __commonJS((exports2, module2) => {
       { id: "free-dots", title: tr("Свободный холст", "Freeform canvas"), summary: tr("Точечная сетка", "Dot grid"), icon: "canvas.free" }
     ],
     releases: {
+      "1.1.3": {
+        title: tr("Совместимость с темами", "Theme compatibility"),
+        version: "1.1.3",
+        intro: tr("Обновили оформление мастера настройки, меню пера и полос прокрутки в Obsidian.", "We updated the setup wizard, pen menus and scrollbars to work better with Obsidian themes."),
+        sections: [{ title: tr("Что изменилось", "What’s changed"), items: [
+          tr("Холст включает ускорение отдельного слоя пера только на время рисования на этом слое.", "The canvas now requests acceleration for the pen layer only while you draw on it."),
+          tr("Уточнили, как меняется прозрачность комментариев при скрытии и выделении.", "We refined how Whisper Ink fades when you hide or select comments.")
+        ] }]
+      },
       "1.1.2": {
         title: "Graphite Community Edition",
         version: "1.1.2",
@@ -52477,6 +52500,7 @@ __export(exports_beta_icon, {
   decorateLabel: () => decorateLabel
 });
 function decorateLabel(element, item) {
+  element.classList.toggle("graphite-beta-label", !!item.beta);
   if (!item.beta)
     return item.label;
   const doc = element.ownerDocument;
@@ -63838,13 +63862,9 @@ class GraphiteView extends (FileView || TextFileView) {
       return;
     path.classList.toggle("graphite-comment-ink", comment);
     if (comment)
-      path.style.opacity = String(COMMENT_OPACITY);
-    else if (path.style.opacity !== undefined && path.style.opacity !== "") {
-      if (path.style.removeProperty)
-        path.style.removeProperty("opacity");
-      else
-        delete path.style.opacity;
-    }
+      path.setAttribute("opacity", String(COMMENT_OPACITY));
+    else
+      path.removeAttribute("opacity");
     if (!comment)
       path.commentBatch = null;
     const batched = comment && !immediate && !!path.commentBatch;
@@ -66297,7 +66317,7 @@ class GraphiteView extends (FileView || TextFileView) {
         this.pathCache.delete(id);
     }
     if (this.drawing && this.activePath) {
-      this.activeSurface().appendChild(this.activePath);
+      this.mountActivePath();
       this.erasePreviewIds.clear();
       this.scheduleErasePreview();
     }
@@ -67812,6 +67832,11 @@ class GraphiteView extends (FileView || TextFileView) {
     const d = this.engine.document;
     return this.penGroup && !d.flashcards?.length && !this.flashcards?.cards?.length && !d.markdownEmbeds?.length && !this.toolHost?.mode && !this.activeGroup.hasAttribute("mask") && !this.activeGroup.hasAttribute("clip-path") ? this.penGroup : this.activeGroup;
   }
+  mountActivePath() {
+    const surface = this.activeSurface();
+    surface.appendChild(this.activePath);
+    this.penSvg?.classList.toggle("has-active-stroke", surface === this.penGroup);
+  }
   startActivePath() {
     if (!this.activePoints || this.activePath)
       return;
@@ -67823,7 +67848,7 @@ class GraphiteView extends (FileView || TextFileView) {
     this.activeOutline = this.activeDynamics ? new InkOutlinePath(this.activePoints, this.activeDynamics.factors, this.activeInk.ink.width) : null;
     this.activePath = this.createActivePath(this.activePoints);
     this.paintedSamples = this.activePoints.length;
-    this.activeSurface().appendChild(this.activePath);
+    this.mountActivePath();
   }
   enterPieMode() {
     if (!this.drawing)
@@ -67846,6 +67871,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.activePath.parentNode.removeChild(this.activePath);
     }
     this.activePath = null;
+    this.penSvg?.classList.remove("has-active-stroke");
     this.activeInkPath = null;
     this.activeOutline = null;
     this.activeDynamics = null;
@@ -68329,6 +68355,8 @@ class GraphiteView extends (FileView || TextFileView) {
     }
     if (path && (path.parentNode === this.activeGroup || path.parentNode === this.penGroup))
       path.remove();
+    if (path)
+      this.penSvg?.classList.remove("has-active-stroke");
     this.engine.endRecognitionBatch();
     this.updateHint();
     this.resumeRecognition();
@@ -69804,6 +69832,7 @@ class GraphiteView extends (FileView || TextFileView) {
       emptyElement(this.activeGroup);
     if (this.penGroup)
       emptyElement(this.penGroup);
+    this.penSvg?.classList.remove("has-active-stroke");
     this.highlightRenderer?.clear();
     this.renderedNodes.clear();
     this.pathCache.clear();
@@ -69840,6 +69869,7 @@ class GraphiteView extends (FileView || TextFileView) {
       this.activePath.parentNode.removeChild(this.activePath);
     }
     this.activePath = null;
+    this.penSvg?.classList.remove("has-active-stroke");
     this.activeEraseState = null;
     if (this.activePointerId !== null && this.svg && this.svg.hasPointerCapture(this.activePointerId)) {
       try {

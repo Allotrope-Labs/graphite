@@ -84,7 +84,7 @@ Turning access off cancels checks and keeps the last valid copies. News can only
 
 ## Build and verify
 
-Use **Bun 1.3.14** from this repository’s root. No other checkout or vault is required.
+Run these commands from this repository’s root. The frozen install provides the **Bun 1.3.14** compiler even when your global Bun is newer. Keep optional platform packages enabled. No other checkout or vault is required.
 
 ```sh
 bun install --frozen-lockfile

@@ -18,16 +18,32 @@ const textAssets={name:'graphite-text',setup(build){
   }));
 }};
 
+// Use the locked platform binary directly: clean builders may disable install
+// scripts, and the global Bun running the package manager can be newer.
+function pinnedBuild(name,check,pkg) {
+  const os=process.platform==='win32'?'windows':process.platform;
+  const arch=process.arch==='arm64'?'aarch64':process.arch;
+  const musl=os==='linux'&&!process.report.getReport().header.glibcVersionRuntime;
+  const id=`@oven/bun-${os}-${arch}${musl?'-musl':''}${arch==='x64'?'-baseline':''}`;
+  if(process.env.GRAPHITE_PINNED_BUILD||`bun@${pkg.optionalDependencies[id]}`!==pkg.packageManager)
+    throw Error(`Use ${pkg.packageManager} to build Graphite`);
+  const binary=require.resolve(`${id}/bin/${os==='windows'?'bun.exe':'bun'}`);
+  require('node:child_process').execFileSync(binary,[__filename,name,...(check?['--check']:[])],{
+    stdio:'inherit',env:{...process.env,GRAPHITE_PINNED_BUILD:'1'}
+  });
+}
+
 async function build(name=standalone?'community':'full',check=false) {
+  const pkg=require('../package.json');
+  if(`bun@${process.versions.bun}`!==pkg.packageManager)return pinnedBuild(name,check,pkg);
   if(name==='all'&&!standalone){
     for(const id of ['full','community','offline','minimal'])await build(id,check);
     return;
   }
   const root = resolve(__dirname, "..");
   const flags=profile(name),outdir=name==='full'||standalone?root:resolve(root,'dist',name);
-  const source=require('../manifest.json'),pkg=require('../package.json'),expected=identity(standalone?'community':'full');
+  const source=require('../manifest.json'),expected=identity(standalone?'community':'full');
   const manifest=manifestFor(name,source);
-  if(`bun@${Bun.version}`!==pkg.packageManager)throw Error(`Use ${pkg.packageManager} to build Graphite`);
   if(source.id!==expected.id||pkg.name!==source.id||source.minAppVersion!==expected.minAppVersion||
      manifest.version!==pkg.version||!/^\d+\.\d+\.\d+$/.test(pkg.version)||
      manifest.author!=='Allotrope'||source.name!==expected.name||

@@ -259,6 +259,17 @@ class MarkdownEmbedRenderer {
     item.sourceTitle?.destroy(); item.sourceTitle = staged.result?.path ? new SourceTitle(this.doc, staged.result) : null;
     if (item.sourceTitle) staged.stage.insertBefore(item.sourceTitle.element, staged.stage.firstChild);
     item.content.replaceChildren(staged.stage); item.host.classList.remove("is-loading");
+    // Ink measures its preview in screen pixels. Only clear those measurements
+    // inside our rendered copy so the scaled viewport can use intrinsic sizing.
+    for (const box of staged.stage.querySelectorAll('.ddc_ink_drawing-embed .ddc_ink_resize-container')) {
+      box.style.removeProperty('max-width'); box.style.removeProperty('height');
+    }
+    for (const preview of staged.stage.querySelectorAll('.ddc_ink_drawing-embed-preview')) {
+      preview.style.removeProperty('position'); preview.style.removeProperty('height');
+      for (const image of preview.querySelectorAll('svg, img')) {
+        image.style.removeProperty('max-height'); image.style.removeProperty('height');
+      }
+    }
     item.sourceTitle?.refresh();
     this.folds.title(item);
     for (const input of item.content.querySelectorAll("input")) { input.disabled = true; input.tabIndex = -1; }
