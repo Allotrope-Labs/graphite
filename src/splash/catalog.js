@@ -2,6 +2,7 @@ const { tr, localized } = require("../../engine/i18n");
 const schema = require("../settings/schema");
 const features = require('../features');
 const community = require('../edition')==='community';
+const {communityAction} = require('../content/news-actions');
 const networkText = require('../content/network-text');
 
 // Ordered, offline release content. Updating this catalog never changes document
@@ -154,7 +155,7 @@ function externalHref(value) {
   catch { return null; }
 }
 function allowedNewsAction(action){
-  return action?.type==='settings'||action?.type==='release'||(!community&&action?.type==='external');
+  return communityAction(action)||(!community&&action?.type==='external');
 }
 function normalizeAction(action, releases) {
   if(!allowedNewsAction(action))return null;

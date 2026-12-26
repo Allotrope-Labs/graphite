@@ -26,7 +26,8 @@ function readNews(raw) {
   }
   const available = {...splash.builtinReleases,...releases};
   for (const item of raw.news) {
-    if(item?.action?.type==='external'&&!splash.allowedNewsAction(item.action))continue;
+    // A newer edition may know more actions. Still reject malformed known cards.
+    if (text(item?.action?.type) && !splash.allowedNewsAction(item.action)) continue;
     const id = item?.id, title = copy(item?.title), action = splash.normalizeAction(item?.action,available);
     if (!validId(id) || seen.has(id) || !title || !action) return null;
     seen.add(id);

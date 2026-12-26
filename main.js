@@ -45305,6 +45305,20 @@ var require_edition = __commonJS((exports2, module2) => {
   module2.exports = "full";
 });
 
+// src/content/news-actions.js
+var require_news_actions = __commonJS((exports2, module2) => {
+  function communityAction(action) {
+    return action?.type === "release" || action?.type === "settings";
+  }
+  function communityNews(items) {
+    const news = items.filter((item) => communityAction(item?.action));
+    if (!news.length)
+      throw Error("No supported bundled Community news");
+    return news;
+  }
+  module2.exports = { communityAction, communityNews };
+});
+
 // src/splash/support-feedback.js
 var require_support_feedback = __commonJS((exports2, module2) => {
   var SVG_NS2 = "http://www.w3.org/2000/svg";
@@ -45491,6 +45505,7 @@ var require_catalog2 = __commonJS((exports2, module2) => {
   var schema = require_schema();
   var features = require_features();
   var community = require_edition() === "community";
+  var { communityAction } = require_news_actions();
   var networkText = require_network_text();
   var baseCatalog = localized(() => ({
     brand: "Graphite",
@@ -45684,7 +45699,7 @@ var require_catalog2 = __commonJS((exports2, module2) => {
     }
   }
   function allowedNewsAction(action) {
-    return action?.type === "settings" || action?.type === "release" || !community && action?.type === "external";
+    return communityAction(action) || !community && action?.type === "external";
   }
   function normalizeAction(action, releases) {
     if (!allowedNewsAction(action))
@@ -49936,7 +49951,7 @@ var require_news2 = __commonJS((exports2, module2) => {
     }
     const available = { ...splash.builtinReleases, ...releases };
     for (const item of raw.news) {
-      if (item?.action?.type === "external" && !splash.allowedNewsAction(item.action))
+      if (text(item?.action?.type) && !splash.allowedNewsAction(item.action))
         continue;
       const id = item?.id, title = copy(item?.title), action = splash.normalizeAction(item?.action, available);
       if (!validId(id) || seen.has(id) || !title || !action)

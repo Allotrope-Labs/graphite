@@ -153,6 +153,16 @@ test('cached news remains bilingual and invalid replacements are rejected before
   } finally { setLanguage(previous); }
 });
 
+test('Full skips future news actions between supported cards and keeps HTTPS links', () => {
+  const {readNews} = require('../src/content/news'), raw = require('../resources/data/news.json');
+  const future = {id:'future',title:'Future',action:{type:'future-action'}};
+  const link = {id:'link',title:'Link',action:{type:'external',href:'https://example.org/'}};
+  const feed = readNews({...raw,news:[raw.news[0],future,link]});
+  expect(feed.news.map(item=>item.id)).toEqual([raw.news[0].id,'link']);
+  expect(feed.news[1].action).toEqual(link.action);
+  expect(readNews({...raw,news:[future]})).toBeNull();
+});
+
 test('vault cache survives disabling and ignores stale, invalid and cancelled requests', async () => {
   const {Resource} = require('../src/content/resource'), {readNews} = require('../src/content/news');
   const snapshot = require('../resources/data/news.json'), revision = snapshot.revision+1;

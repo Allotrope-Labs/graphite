@@ -6,9 +6,20 @@ const {runtime}=require('./fixtures/edition');
 const snapshot=require('../resources/data/news.json');
 const {origin,fallback}=require('../resources/cdn.json');
 const other={id:'outside',title:'Outside',action:{type:'external',href:'https://example.com/'}};
-const mixed={...snapshot,revision:snapshot.revision+1,news:[other,...snapshot.news,{id:'setup',title:'Setup',action:{type:'settings',category:'pie'}}]};
+const future={id:'future',title:'Future',action:{type:'future-action'}};
+const mixed={...snapshot,revision:snapshot.revision+1,news:[other,...snapshot.news,future,{id:'setup',title:'Setup',action:{type:'settings',category:'pie'}}]};
 let api;
 beforeAll(async()=>{api=await runtime();});
+
+test('unsupported cards are skipped in bundled and parsed news without accepting a broken replacement',()=>{
+  const {communityNews}=require('../src/content/news-actions');
+  const expected=[...snapshot.news.filter(item=>['release','settings'].includes(item.action.type)).map(item=>item.id),'setup'];
+  expect(communityNews(mixed.news).map(item=>item.id)).toEqual(expected);
+  expect(()=>communityNews([other,future])).toThrow('No supported');
+  expect(api.readNews(mixed).news.map(item=>item.id)).toEqual(expected);
+  expect(api.readNews({...mixed,news:[other,future]})).toBeNull();
+  expect(api.readNews({...mixed,news:[...mixed.news,{...future,action:{type:'release',releaseId:'missing'}}]})).toBeNull();
+});
 
 test('saved preferences are distinct from contact policy, visible settings and draft edits',()=>{
   const base=api.normalizeSettings({pressureSource:'native',input:{nativeDiagnostics:true}});
@@ -41,7 +52,7 @@ function surface(h){
 }
 for(const lang of ['ru','en'])test(`${lang}: offline About, local pads and splash reject external cards at every UI boundary`,async()=>{
   api.setLanguage(lang);
-  const expected=[...snapshot.news.filter(n=>n.action.type!=='external').map(n=>n.id),'setup'];
+  const expected=[...snapshot.news.filter(n=>['release','settings'].includes(n.action.type)).map(n=>n.id),'setup'];
   for(const href of [other.action.href,'javascript:bad',null]){
     const feed=api.readNews({...mixed,news:[{...other,action:{type:'external',href}},...mixed.news.slice(1)]});
     expect(feed.news.map(n=>n.id)).toEqual(expected);
@@ -85,7 +96,7 @@ test('Community reads Full news offline and keeps its own revisions; funding is 
   }});
   try{
     await resource.ready;await resource.refresh();expect(requests).toEqual([]);
-    expect(resource.value.revision).toBe(mixed.revision);expect(resource.value.news.some(n=>n.id==='outside')).toBe(false);
+    expect(resource.value.revision).toBe(mixed.revision);expect(resource.value.news.some(n=>n.id==='outside'||n.id==='future')).toBe(false);
     resource.enabled=true;await resource.refresh();await resource.refresh();
     expect(requests).toEqual([origin,fallback].map(base=>base+'/data/news.json'));
     expect(resource.next-Date.now()).toBeWithin(6*3600000-1000,6*3600000+1);

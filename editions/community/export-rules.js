@@ -64,8 +64,7 @@ function generate(paths){
   tree.set(format,Buffer.from(read(format).toString().replace('../SETTINGS.md#','../../README.ru.md#')
     .replace('both conversion directions, integrity failures and incremental writes','codec and integrity checks')));
   const news=JSON.parse(tree.get('resources/data/news.json'));
-  news.news=news.news.filter(item=>item.action?.type!=='external');
-  if(!news.news.length||news.news.some(item=>!['release','settings'].includes(item.action?.type)))throw Error('Invalid bundled Community news');
+  news.news=require('../../src/content/news-actions').communityNews(news.news);
   tree.set('resources/data/news.json',json(news));
   tree.set('docs/assets/quick-guide/CAVEAT-LICENSE.txt',read('resources/funding/assets/CAVEAT-LICENSE.txt'));
   tree.set('src/features.js',Buffer.from("module.exports = require('../editions/community/profile');\n"));

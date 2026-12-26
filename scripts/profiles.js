@@ -56,7 +56,7 @@ function exclusions(root,flags,name){
     build.onLoad({filter:/.*/,namespace:'graphite'},({path})=>{
       if(path==='local-news'){
         const feed=structuredClone(require('../resources/data/news.json'));
-        if(name==='community')feed.news=feed.news.filter(item=>item.action?.type!=='external');
+        if(name==='community')feed.news=require('../src/content/news-actions').communityNews(feed.news);
         if(!flags.interactiveTutorial){
           feed.news=feed.news.filter(item=>item.action.releaseId!=='wizard-cat');
           delete feed.releases['wizard-cat'];

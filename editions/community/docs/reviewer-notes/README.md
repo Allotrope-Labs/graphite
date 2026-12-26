@@ -24,7 +24,7 @@ The per-vault `onlineContentEnabled` preference defaults to `false`. A saved opt
 
 | Path | Check | Limit | Use |
 | --- | --- | --- | --- |
-| `/data/news.json` | Startup, then every 6 h | 256 KiB | [News parser](../../src/content/news.js): release details and known settings only. External actions are dropped even from Full’s cache. |
+| `/data/news.json` | Startup, then every 6 h | 256 KiB | [News parser](../../src/content/news.js): release details and known settings only. External and unknown actions are skipped individually, including when reading Full’s cache. A feed with no supported cards cannot replace the last valid copy. |
 | `/data/founders.json` | Startup, then every 24 h | 2 MiB | [Constrained Compact GRPH ink](../../src/content/founders.js) for the Hall of Fame. |
 
 Each attempt times out after 15 seconds. After both sources fail the first retry is after 60 seconds, then the usual interval. Opt-out and unloading abort pending work and clear timers. No request body, credentials, referrer, redirects, drawing, local path or device ID. Providers see normal request metadata such as the IP address. No account or telemetry is required.
