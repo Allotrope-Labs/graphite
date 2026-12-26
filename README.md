@@ -12,9 +12,9 @@
 
 Write by hand in Obsidian, move a word like a paragraph and link the ink to a passage in your notes.
 
-[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[1.1.0](docs/RELEASE-1.1.0.md)** · Obsidian Desktop 1.5.0+
+[Русский](README.ru.md) · [Field guide](docs/GUIDE.md) · [Releases](https://github.com/Allotrope-Labs/graphite/releases) · **[Full 1.1.0](docs/RELEASE-1.1.0.md)** · Obsidian Desktop 1.5.0+
 
-**[Install via BRAT](#install-in-30-seconds)** · **[Quick Guide](docs/QUICK_GUIDE.md)**
+**[Install Full via BRAT](#install-in-30-seconds)** · **[Community Edition on Obsidian](https://community.obsidian.md/plugins/graphite-community)** · [Quick Guide](docs/QUICK_GUIDE.md)
 
 [Roadmap](#roadmap) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
 
@@ -75,6 +75,8 @@ Double-tap the frame and choose **Embed → Make collapsible**. Confirm both siz
 <a name="install-in-30-seconds"></a>
 
 ## Install in 30 seconds
+
+These steps install **Graphite Full** (`graphite`). For **Graphite Community Edition** (`graphite-community`, Desktop 1.5.3+), use the [Community installation guide](https://github.com/Allotrope-Labs/graphite-community#install). Both editions open the same drawings. Enable only one per vault. [Switch editions](https://github.com/Allotrope-Labs/graphite-community/blob/main/docs/SWITCHING-EDITIONS.md) to transfer settings and hotkeys.
 
 1. Install and enable [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian Community Plugins.
 2. Open the Command Palette and choose **BRAT: Add a beta plugin for testing**.

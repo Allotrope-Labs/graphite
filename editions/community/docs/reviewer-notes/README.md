@@ -2,11 +2,20 @@
 
 [English](../../README.md) · [Русский](../../README.ru.md) · [Switching editions](../SWITCHING-EDITIONS.md) · [Development repository](https://github.com/Allotrope-Labs/graphite)
 
-Graphite Community Edition is a public desktop plugin. The manifest declares `graphite-community` and a minimum of Obsidian Desktop 1.5.3. Full uses `graphite` and retains its 1.5.0 minimum. These maintainer notes do not imply directory approval.
+The [Obsidian directory listing](https://community.obsidian.md/plugins/graphite-community) is for **Graphite Community Edition** by Allotrope (`graphite-community`, Desktop 1.5.3+). Full uses `graphite` and retains its 1.5.0 minimum.
+
+## Automated review of 1.1.3
+
+On 26 December 2026, the Obsidian scorecard showed **Health: Excellent** and **Review: Satisfactory** for [Community 1.1.3](https://github.com/Allotrope-Labs/graphite-community/releases/tag/1.1.3). The build reproduced `main.js` byte for byte and the dependency scan found no vulnerable dependencies. The two warnings were:
+
+- **File size:** `main.js` is 9,412,630 bytes, above the 5 MB limit for Obsidian Sync Standard. Install the plugin separately on each desktop.
+- **Direct filesystem access:** the desktop [source reader](../../src/storage/source.js) can read drawing bytes through Node.js `fs` with the built-in filesystem adapter. See [local work and data](#local-work-and-data) for file selection, backups and recovery.
+
+The scorecard also flagged missing GitHub artifact attestations, vault enumeration, clipboard access and local storage under **Other**. Malware, obfuscation and network request scans were unavailable. The results apply to this release; the directory listing tracks the latest review.
 
 ## Reproduce the three-file installation
 
-1. From a fresh checkout run `bun install --frozen-lockfile`, `bun run check:build`, `bun run build`, `bun run lint`, `bun run test`, then `bun run check:build`. The lockfile supplies the Bun 1.3.14 compiler via optional platform packages; no install scripts are required. The first check compares a rebuild in memory with the supplied files before any overwrite. Compare SHA-256 against [SOURCE.json](../../SOURCE.json); it lists the public development commit and every exported file except itself.
+1. Check out the release tag in a fresh clone. With Node.js and Bun installed, run `bun install --frozen-lockfile`, `bun run check:build`, `bun run build`, `bun run lint`, `bun run test`, then `bun run check:build`. The lockfile supplies the Bun 1.3.14 compiler via optional platform packages; no install scripts are required. The first check compares a rebuild in memory with the supplied files before any overwrite. Check the three asset hashes against the tag’s [SOURCE.json](https://github.com/Allotrope-Labs/graphite-community/blob/1.1.3/SOURCE.json) for 1.1.3. The [current export](../../SOURCE.json) can point to a later documentation commit.
 2. Inspect the `// Graphite profile: community` banner in `main.js`, [flags](../../editions/community/profile.js), [module exclusions](../../scripts/profiles.js) and [bundler](../../scripts/build.js). Disabled imports resolve to empty modules before traversal. There is no native pressure process, fundraising UI or developer recorder in the distribution. The optional manifest link is metadata for the host.
 3. In a fresh desktop vault install only `main.js`, `manifest.json` and `styles.css`. Check About, setup, offline Welcome, drawing save/reopen and unload with networking off. Enable the two feeds, then disable them during a request. Test both themes and languages, and compare with [automated checks](../../scripts/community.test.js).
 

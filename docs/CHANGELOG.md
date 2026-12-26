@@ -2,9 +2,12 @@
 
 ## [1.1.3] - 2026-12-26 (Community Edition)
 
+[GitHub release](https://github.com/Allotrope-Labs/graphite-community/releases/tag/1.1.3) · [Obsidian directory](https://community.obsidian.md/plugins/graphite-community)
+
 - Updated the setup wizard, settings, scrollbars and Pie menu to work with older Obsidian Desktop versions without forcing theme overrides.
 - Refined how the canvas switches between live strokes and saved ink, including Whisper Ink visibility and selection previews.
 - Pinned the build compiler across Windows and Linux and updated the lint dependency chain to resolve two minimatch advisories.
+- Obsidian’s automated review reproduced the release `main.js` byte for byte and found no vulnerable dependencies. Warnings dropped from 102 to 2: the 5 MB Sync Standard limit and direct filesystem access.
 
 ## [1.1.2] - 2026-12-26 (Community Edition)
 

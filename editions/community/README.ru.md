@@ -1,8 +1,8 @@
 <!-- graphite:header -->
 
-[English](README.md) · **Graphite Community Edition 1.1.2** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite/blob/master/README.ru.md)
+[English](README.md) · **[Graphite Community Edition 1.1.3](https://github.com/Allotrope-Labs/graphite-community/releases/tag/1.1.3)** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite/blob/master/README.ru.md)
 
-**[Установить Community](#install)** · **[Шпаргалка](docs/QUICK_GUIDE.ru.md)** · [Смена редакции](docs/SWITCHING-EDITIONS.md#смена-редакции) · [Сборка и проверка](#сборка-и-проверка)
+**[Добавить в Obsidian](https://community.obsidian.md/plugins/graphite-community)** · [Установка и обновление](#install) · **[Шпаргалка](docs/QUICK_GUIDE.ru.md)** · [Смена редакции](docs/SWITCHING-EDITIONS.md#смена-редакции) · [Сборка и проверка](#сборка-и-проверка)
 
 [Поддержать проект](#поддержать-проект) · [Дорожная карта](#дорожная-карта) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
 
@@ -14,11 +14,21 @@
 
 ## Установка и обновление
 
-1. Скачайте три файла из [релиза Community](https://github.com/Allotrope-Labs/graphite-community/releases) или соберите Community [по инструкции ниже](#сборка-и-проверка). Если переходите с Graphite Full, сначала прочитайте, [как сменить редакцию](docs/SWITCHING-EDITIONS.md#смена-редакции).
-2. Закройте Obsidian. Поместите **`main.js`, `manifest.json` и `styles.css`** из одной сборки в `<хранилище>/.obsidian/plugins/graphite-community/`. Если папка настроек переименована, используйте её вместо `.obsidian`. При обновлении с Community 1.1.1 замените только эти три файла и сохраните `data.json`. Настройки и горячие клавиши останутся на месте.
-3. Перезапустите Obsidian. Включите **Graphite Community Edition** от **Allotrope** в разделе **Настройки → Сторонние плагины**. Щёлкните правой кнопкой по папке и выберите **Создать файл Graphite**.
+**Переходите с Full?** До включения Community [перенесите настройки, калибровку и горячие клавиши](docs/SWITCHING-EDITIONS.md#смена-редакции). В одном хранилище включайте только одну редакцию.
 
-Для Community нужен Obsidian Desktop **1.5.3 или новее**. У Full свой ID `graphite` и отдельный канал обновлений. В одном хранилище включайте только одну редакцию. До первого запуска новой редакции [перенесите настройки, калибровку и горячие клавиши](docs/SWITCHING-EDITIONS.md#смена-редакции). Лента новостей не устанавливает обновления плагина.
+1. Откройте [карточку в каталоге Obsidian](https://community.obsidian.md/plugins/graphite-community) и нажмите **Add to Obsidian**. Если плагин не появился в приложении, воспользуйтесь ручной установкой ниже.
+2. Убедитесь, что перед вами **Graphite Community Edition** от **Allotrope**. Нажмите **«Установить»**, затем **«Включить»**.
+3. Щёлкните правой кнопкой по папке в проводнике Obsidian и выберите **«Создать файл Graphite»**.
+
+**Уже пользуетесь Community?** Проверьте обновления в разделе **«Настройки → Сторонние плагины»**. ID остался прежним — `graphite-community`, переносить настройки не нужно. В версии 1.1.3 мастер настройки и Pie-меню лучше сочетаются с темами Obsidian. Также исправили прозрачность комментариев Whisper Ink при скрытии и выделении.
+
+### Ручная установка и обновление
+
+1. Скачайте **`main.js`, `manifest.json` и `styles.css`** из [последнего релиза Community](https://github.com/Allotrope-Labs/graphite-community/releases/latest) или [соберите их из исходников](#сборка-и-проверка).
+2. Закройте Obsidian и скопируйте три файла в `<хранилище>/.obsidian/plugins/graphite-community/`. Если папка настроек переименована, используйте её вместо `.obsidian`. При обновлении замените только эти три файла и сохраните `data.json`.
+3. Снова откройте Obsidian и включите **Graphite Community Edition** в разделе **«Настройки → Сторонние плагины»**.
+
+**Obsidian Sync Standard:** размер `main.js` превышает лимит в 5 МБ на файл. Устанавливайте и обновляйте Community отдельно на каждом компьютере.
 
 <!-- graphite:support -->
 
@@ -86,10 +96,11 @@ Obsidian показывает заметку, раздел или блок вн�
 
 ## Сборка и проверка
 
-Запустите команды из корня репозитория. Установка по lock-файлу добавит компилятор **Bun 1.3.14**, даже если глобальная версия Bun новее. Оставьте включённой установку опциональных пакетов для вашей платформы. Соседняя копия Full и хранилище Obsidian не требуются.
+Чтобы воспроизвести релиз, переключитесь на его тег, например `git checkout 1.1.3`. Установите Node.js и Bun и запустите команды из корня репозитория. Оставьте включённой установку опциональных пакетов для вашей платформы: они добавят компилятор **Bun 1.3.14**, даже если глобальная версия Bun новее. Первая проверка сверит файлы из репозитория до пересборки.
 
 ```sh
 bun install --frozen-lockfile
+bun run check:build
 bun run build
 bun run lint
 bun run test

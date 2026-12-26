@@ -1,8 +1,8 @@
 <!-- graphite:header -->
 
-[Русский](README.ru.md) · **Graphite Community Edition 1.1.2** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite)
+[Русский](README.ru.md) · **[Graphite Community Edition 1.1.3](https://github.com/Allotrope-Labs/graphite-community/releases/tag/1.1.3)** · Obsidian Desktop 1.5.3+ · [Graphite Full](https://github.com/Allotrope-Labs/graphite)
 
-**[Install Community](#install)** · **[Quick Guide](docs/QUICK_GUIDE.md)** · [Switch editions](docs/SWITCHING-EDITIONS.md) · [Build and verify](#build-and-verify)
+**[Add to Obsidian](https://community.obsidian.md/plugins/graphite-community)** · [Install or update](#install) · **[Quick Guide](docs/QUICK_GUIDE.md)** · [Switch editions](docs/SWITCHING-EDITIONS.md) · [Build and verify](#build-and-verify)
 
 [Support the Project](#support-the-project) · [Roadmap](#roadmap) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
 
@@ -14,11 +14,21 @@
 
 ## Install or update
 
-1. Download the three files from a [Community release](https://github.com/Allotrope-Labs/graphite-community/releases) or [build this checkout](#build-and-verify). Coming from Graphite Full? Follow [Switching editions](docs/SWITCHING-EDITIONS.md) first.
-2. Close Obsidian and put **`main.js`, `manifest.json` and `styles.css`** from the same build in `<vault>/.obsidian/plugins/graphite-community/`. Use your vault’s configuration folder if you changed it. Updating from Community 1.1.1? Replace just these three files and keep `data.json`. Your settings and hotkeys stay in place.
-3. Restart Obsidian and enable **Graphite Community Edition** by **Allotrope** under **Settings → Community plugins**. Right-click a folder and choose **New Graphite file**.
+**Coming from Full?** [Switch editions](docs/SWITCHING-EDITIONS.md) before enabling Community to bring over settings, calibration and hotkeys. Enable only one edition per vault.
 
-Requires Obsidian Desktop **1.5.3+**. Full uses `graphite` and has its own update channel. Enable only one edition per vault. To bring over settings, calibration and command hotkeys, use the [offline transfer tool](docs/SWITCHING-EDITIONS.md) before enabling the destination. The news feed never installs plugin updates.
+1. Open the [Obsidian directory listing](https://community.obsidian.md/plugins/graphite-community) and select **Add to Obsidian**. If the plugin does not appear in the app, use the manual steps below.
+2. Check that the plugin is **Graphite Community Edition** by **Allotrope**, then select **Install** and **Enable**.
+3. Right-click a folder in the file explorer and choose **New Graphite file**.
+
+**Already using Community?** Check for updates under **Settings → Community plugins**. The plugin ID is still `graphite-community`, so no transfer is needed. Version 1.1.3 improves theme compatibility in setup and the Pie menu and fixes Whisper Ink visibility when hiding or selecting comments.
+
+### Manual installation and updates
+
+1. Download **`main.js`, `manifest.json` and `styles.css`** from the [latest Community release](https://github.com/Allotrope-Labs/graphite-community/releases/latest) or [build them together](#build-and-verify).
+2. Close Obsidian and copy the three files into `<vault>/.obsidian/plugins/graphite-community/`. Use your vault’s configuration folder if you changed it. When updating, replace only these files and keep `data.json`.
+3. Reopen Obsidian and enable **Graphite Community Edition** under **Settings → Community plugins**.
+
+**Obsidian Sync Standard:** `main.js` exceeds the 5 MB per-file limit. Install or update Community on each desktop separately.
 
 <!-- graphite:support -->
 
@@ -84,10 +94,11 @@ Turning access off cancels checks and keeps the last valid copies. News can only
 
 ## Build and verify
 
-Run these commands from this repository’s root. The frozen install provides the **Bun 1.3.14** compiler even when your global Bun is newer. Keep optional platform packages enabled. No other checkout or vault is required.
+To reproduce a release, check out its tag (for example, `git checkout 1.1.3`). Run the commands below from the repository root with Node.js and Bun installed. Keep optional platform packages enabled: they supply the **Bun 1.3.14** compiler even if your global Bun is newer. The first check compares the committed bundles before rebuilding.
 
 ```sh
 bun install --frozen-lockfile
+bun run check:build
 bun run build
 bun run lint
 bun run test

@@ -12,9 +12,9 @@
 
 Пишите от руки в Obsidian, перемещайте слова как абзацы и связывайте штрихи с фрагментами заметок.
 
-[English](README.md) · [Руководство](docs/GUIDE.ru.md) · [Релизы](https://github.com/Allotrope-Labs/graphite/releases) · **[1.1.0](docs/RELEASE-1.1.0.md#по-русски)** · Obsidian Desktop 1.5.0+
+[English](README.md) · [Руководство](docs/GUIDE.ru.md) · [Релизы](https://github.com/Allotrope-Labs/graphite/releases) · **[Full 1.1.0](docs/RELEASE-1.1.0.md#по-русски)** · Obsidian Desktop 1.5.0+
 
-**[Установка через BRAT](#install-in-30-seconds)** · **[Шпаргалка](docs/QUICK_GUIDE.ru.md)**
+**[Установить Full через BRAT](#install-in-30-seconds)** · **[Community Edition в каталоге Obsidian](https://community.obsidian.md/plugins/graphite-community)** · [Шпаргалка](docs/QUICK_GUIDE.ru.md)
 
 [Дорожная карта](#дорожная-карта) · [Telegram](https://t.me/AllotropeLabs) · [Discord](https://discord.gg/YRmB8wxTX)
 
@@ -75,6 +75,8 @@
 <a name="install-in-30-seconds"></a>
 
 ## Установка за 30 секунд
+
+Ниже описана установка **Graphite Full** (`graphite`). Для **Graphite Community Edition** (`graphite-community`, Desktop 1.5.3+) есть [отдельная инструкция](https://github.com/Allotrope-Labs/graphite-community/blob/main/README.ru.md#install). Обе редакции открывают одни и те же рисунки. В одном хранилище включайте только одну редакцию. При переходе можно [перенести настройки и горячие клавиши](https://github.com/Allotrope-Labs/graphite-community/blob/main/docs/SWITCHING-EDITIONS.md#смена-редакции).
 
 1. Установите и включите [BRAT](https://github.com/TfTHacker/obsidian42-brat) в Community Plugins Obsidian.
 2. Откройте Command Palette и выберите **BRAT: Add a beta plugin for testing**.

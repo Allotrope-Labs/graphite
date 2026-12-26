@@ -7,7 +7,9 @@
 | Edition | Under your vault’s configuration folder | Desktop | Update channel |
 | --- | --- | --- | --- |
 | Full | `plugins/graphite/` | 1.5.0+ | [Full releases](https://github.com/Allotrope-Labs/graphite/releases) or BRAT `Allotrope-Labs/graphite` |
-| Community | `plugins/graphite-community/` | 1.5.3+ | [Community releases](https://github.com/Allotrope-Labs/graphite-community/releases) or [build from source](../README.md#build-and-verify) |
+| Community | `plugins/graphite-community/` | 1.5.3+ | [Obsidian directory](https://community.obsidian.md/plugins/graphite-community) or [manual installation](../README.md#manual-installation-and-updates) |
+
+**Updating Community 1.1.1 or 1.1.2 to 1.1.3?** Use [the update instructions](../README.md#install). Keep `data.json` and skip the transfer commands below. They are only for switching between Full and Community.
 
 ## Full → Community
 
@@ -36,8 +38,10 @@ To undo before making further edits, disable both, quit Obsidian, then preview `
 
 **В одном хранилище включай одну редакцию.** Ищи **Graphite** (Full) или **Graphite Community Edition** от **Allotrope**. У Full папка `plugins/graphite/` и минимум 1.5.0, у Community — `plugins/graphite-community/` и минимум 1.5.3. В Community 1.1.1 отображалось имя Graphite. Папка и ID не менялись, при обновлении Community перенос не нужен. Папку `graphite` также использовал сторонний менеджер задач. Перед установкой Full проверь автора в `manifest.json`, чтобы не перезаписать чужой плагин.
 
+**Обновляешь Community с 1.1.1 или 1.1.2 до 1.1.3?** Следуй [инструкции по обновлению](../README.ru.md#install) и сохрани `data.json`. Команды ниже нужны только при переходе между Full и Community.
+
 1. Сохрани и закрой рисунки. Отключи обе редакции, дождись синхронизации и закрой Obsidian на всех устройствах с общими настройками. Скопируй хранилище со связанными заметками и папкой настроек, включая шаблоны и `graphite-recovery/`. Сохрани путь к хранилищу и профиль Obsidian.
-2. Оставь исходную редакцию на месте. Установи три файла `main.js`, `manifest.json`, `styles.css` [Community](../README.ru.md#сборка-и-проверка) или [Full](https://github.com/Allotrope-Labs/graphite/releases) в отдельную папку нужной редакции. Для Full в BRAT используй `Allotrope-Labs/graphite` без автоматического включения. Старую внутреннюю Community с ID `graphite` переноси как Full → Community до установки настоящей Full.
+2. Оставь исходную редакцию на месте. Установи три файла `main.js`, `manifest.json`, `styles.css` [Community](../README.ru.md#ручная-установка-и-обновление) или [Full](https://github.com/Allotrope-Labs/graphite/releases) в отдельную папку нужной редакции. Для Full в BRAT используй `Allotrope-Labs/graphite` без автоматического включения. Старую внутреннюю Community с ID `graphite` переноси как Full → Community до установки настоящей Full.
 3. В корне исходников запусти Bun 1.3.14. Подставь путь к папке настроек. Выбери **одну** команду для предварительного просмотра:
 
 ```sh

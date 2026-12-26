@@ -2,6 +2,15 @@
 
 Develop in `Allotrope-Labs/graphite`. Community is a generated, independent checkout of `Allotrope-Labs/graphite-community` on `main`. Do not maintain a second copy of the engine. The `editions/community` Markdown files are templates: their relative links resolve from the root of the **export**.
 
+## Published editions
+
+| Edition | Release | Plugin ID | Desktop | Installation |
+| --- | --- | --- | --- | --- |
+| Full | [1.1.0](https://github.com/Allotrope-Labs/graphite/releases/tag/1.1.0) | `graphite` | 1.5.0+ | [BRAT or manual](../README.md#install-in-30-seconds) |
+| Community | [1.1.3](https://github.com/Allotrope-Labs/graphite-community/releases/tag/1.1.3) | `graphite-community` | 1.5.3+ | [Obsidian directory](https://community.obsidian.md/plugins/graphite-community) or [manual](https://github.com/Allotrope-Labs/graphite-community#install) |
+
+Use each repository’s release tag to reproduce a published version. For example, [Community 1.1.3 provenance](https://github.com/Allotrope-Labs/graphite-community/blob/1.1.3/SOURCE.json) points to development commit `20a490d`. A documentation-only export updates `SOURCE.json` on `main` without changing the three install files or the release tag.
+
 ## Build and test
 
 Use Bun, Git with `check-attr --source`, and Python 3.10+ for the Full tests and packager. Fetch the historical Full tags `1.0.4` and `1.1.0` when setting up a new development clone. Use `bun install --frozen-lockfile`, then `bun run build:all`. The build uses Bun 1.3.14 from the locked optional platform packages when started with Node or another Bun version. Full writes to the repository root; `community`, `offline` and `minimal` write to separate `dist` folders. The last two are test builds. Give every new feature an explicit [Community decision](../editions/community/profile.js), register its modules and check its presence or absence in [profiles.js](../scripts/profiles.js).
